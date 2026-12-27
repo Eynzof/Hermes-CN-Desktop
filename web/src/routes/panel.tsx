@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useAtomValue } from "jotai";
 import { LoadingState } from "@hermes/shared-ui";
 import { useSessions } from "@/hooks/use-sessions";
@@ -21,7 +21,6 @@ const TODAY_START_SEC = () => {
 export function PanelRoute() {
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const { data, isLoading } = useSessions();
-  const [exiting, setExiting] = useState(false);
 
   const sessions = useMemo(
     () => mergeLiveRuntimeSummaries(data?.sessions ?? [], summaryBySession),
@@ -51,8 +50,8 @@ export function PanelRoute() {
 
   return (
     <main className={s.pageWrap}>
-      <div className={s.pageContent} data-exiting={exiting ? "true" : undefined}>
-        <div className={s.heroSlot}>
+      <div className={s.pageContent}>
+        <div className={s.heroSlot} data-send-depart="hero">
           <PanelHero
             activeCount={activeCount}
             completedToday={todayStats.completed}
@@ -63,8 +62,8 @@ export function PanelRoute() {
 
         <section className={s.section} data-hide-heading="true">
           <h2 className={s.srOnly}>新对话</h2>
-          <PanelComposer onSendingChange={setExiting} />
-          <div className={s.belowComposer}>
+          <PanelComposer />
+          <div className={s.belowComposer} data-send-depart="below">
             <FirstRunChecklist sessionsCount={sessions.length} sessionsLoading={isLoading} />
           </div>
         </section>

@@ -134,7 +134,7 @@ import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
-import { useComposerSendLanding } from "./send-transition";
+import { recordDetailComposerDeparture, useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
 
 export interface ComposerHint {
@@ -393,7 +393,7 @@ export function GooseComposer({
   // 回复进行中，纯文字消息默认「立即发送」（steer）；带附件或斜杠指令只能排队。
   const steerable = queueing && !availableAttachments.length && Boolean(submitText) && !submitText.startsWith("/");
   let queueHint = "";
-  if (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing)) {
+  if ((variant !== "big" || loading) && (pendingDrafts.has(draftRevision.current) || (pendingDrafts.size > 0 && !queueing))) {
     queueHint = "上一条还在发送，请稍等。";
   } else if (busyQueueMode && !queueing && availableAttachments.length) {
     queueHint = "压缩指令不能带附件，请先移除附件。";
@@ -1100,12 +1100,16 @@ export function GooseComposer({
 
     setSubmitError("");
     if (submittedIds.size) markAttachmentsProcessing(submittedIds);
+    if (variant !== "big" && transitionSessionId && !queueing) {
+      recordDetailComposerDeparture({ sessionId: transitionSessionId, boxEl: composerBoxRef.current, textareaEl: textareaRef.current });
+    }
     try {
       await onSend?.(payload, { updateAttachment });
       // Edits made during handoff belong to the next message, even if the text is identical.
       if (draftRevision.current === submittedRevision) {
         onDraftChange?.("");
         setValue("");
+        if (textareaRef.current) textareaRef.current.style.height = "";
         setSelectionStart(0);
         setSelectionEnd(0);
         setDismissedSlashToken("");

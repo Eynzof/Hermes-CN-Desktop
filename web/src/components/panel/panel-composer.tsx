@@ -68,11 +68,7 @@ class UnconfiguredModelBlocked extends Error {
   }
 }
 
-export interface PanelComposerProps {
-  onSendingChange?: (sending: boolean) => void;
-}
-
-export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
+export function PanelComposer() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -105,7 +101,8 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
   const skillsQuery = useSkills(profileOverride);
   const { data: sessionsData } = useSessions(50, 0, { profile: chatProfile });
   const saveConfig = useSaveConfig();
-  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const [slowSending, setSlowSending] = useState(false);
   const [showNoModelHint, setShowNoModelHint] = useState(false);
   const lastUsedModel = useLastUsedModel();
   // 「上次用的模型」是当前档案的；发给别的档案时只记这次在这里选的，默认用那个档案自己的模型。
@@ -131,20 +128,11 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
-    // Warm DetailRoute + markdown chunk while idle on home so the first prompt
-    // navigates without a Suspense fallback flash and runs the FLIP handoff cleanly.
-    let idleId: number | undefined;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
-    const warm = () => preloadRoute("/tasks/preload");
-    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-      idleId = window.requestIdleCallback(warm, { timeout: 1200 });
-    } else if (typeof window !== "undefined") {
-      timerId = setTimeout(warm, 120);
-    }
+    // Eagerly warm DetailRoute + markdown chunk on mount so pressing Enter
+    // immediately after opening Home never flashes a Suspense fallback frame.
+    preloadRoute("/tasks/preload");
     return () => {
       mountedRef.current = false;
-      if (idleId !== undefined && typeof window !== "undefined") window.cancelIdleCallback(idleId);
-      if (timerId !== undefined) clearTimeout(timerId);
     };
   }, []);
   // Pre-warmed draft session (created by the effect below). Holds the backend
@@ -320,7 +308,7 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
   ) => {
-    if (sending) return;
+    if (sendingRef.current) return;
     const slashExec = parseSlashExecution(payload.text, commandsCatalog.commands);
     if (slashExec?.mode === "client" && slashExec.action === "memory_pending") {
       openPendingMemoryDialog(profileOverride);
@@ -330,9 +318,12 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
       setShowNoModelHint(true);
       throw new UnconfiguredModelBlocked();
     }
-    setSending(true);
-    onSendingChange?.(true);
-    let opened = false;
+    sendingRef.current = true;
+    // Keep the home composer visually calm during typical 1–150ms session
+    // creation; only show disabled/loading chrome if creation stalls > 260ms.
+    const slowTimer = window.setTimeout(() => {
+      if (mountedRef.current && sendingRef.current) setSlowSending(true);
+    }, 260);
     try {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
@@ -355,17 +346,28 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
+      let opened = false;
       const createdSessionId = await createAndSendSession(payload, controls, {
         ...options,
         defaultModel: contextSelection,
         profile: profileOverride,
-        onBeforeOpen(sessionId) {
+        onBeforeOpen(sessionId, meta) {
           opened = true;
           const box =
             wrapperRef.current?.querySelector<HTMLElement>('[data-part="composer-box"]') ??
             wrapperRef.current;
           if (box) {
-            recordComposerSendSnapshot(sessionId, box.getBoundingClientRect());
+            const pageRoot = wrapperRef.current?.closest("main") ?? document;
+            const textareaEl = box.querySelector<HTMLTextAreaElement>("textarea");
+            const heroEl = pageRoot.querySelector<HTMLElement>('[data-send-depart="hero"]');
+            const belowEl = pageRoot.querySelector<HTMLElement>('[data-send-depart="below"]');
+            recordComposerSendSnapshot(sessionId, box.getBoundingClientRect(), undefined, {
+              boxEl: box,
+              textareaEl,
+              heroEl,
+              belowEl,
+              optimisticTitle: meta?.title,
+            });
           }
         },
       });
@@ -373,19 +375,25 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
         assignSessionToFolder(createdSessionId, targetFolder.id, chatProfile);
       }
       forgetComposerDraftByKey(newTaskDraftKey);
+      // Let React commit the DetailRoute mount before GooseComposer clears its
+      // departing textarea so the home screen never flashes an empty placeholder
+      // during route transition commit.
+      if (opened && typeof window !== "undefined") {
+        await new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
+        });
+      }
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled) && !(err instanceof UnconfiguredModelBlocked)) {
         console.error("Failed to create session:", err);
       }
       throw err;
     } finally {
-      if (mountedRef.current) {
-        setSending(false);
-        if (!opened) onSendingChange?.(false);
-      }
+      window.clearTimeout(slowTimer);
+      sendingRef.current = false;
+      if (mountedRef.current) setSlowSending(false);
     }
   }, [
-    sending,
     hasUsableModel,
     createAndSendSession,
     contextSelection,
@@ -393,7 +401,6 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
     closeSession,
     commandsCatalog.commands,
     newTaskDraftKey,
-    onSendingChange,
     openPendingMemoryDialog,
     profileOverride,
     targetFolder,
@@ -459,12 +466,12 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
             launchProfile={activeProfile}
             value={chatProfile}
             onChange={(name) => setPickedProfile(name === activeProfile ? null : name)}
-            disabled={sending}
+            disabled={slowSending}
           />
         ) : null}
         showCompressCommand={false}
         showMeta={false}
-        loading={sending}
+        loading={slowSending}
         voiceConfig={config ?? null}
         modelPicker={{
           selected: selectedModel,
@@ -476,12 +483,12 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
           // 「设为默认」写的是当前档案的配置；发给别的档案时不提供。
           onSelectAndSetDefault: profileOverride ? undefined : onSelectAndSetDefault,
           onConfigureProvider,
-          disabled: sending,
+          disabled: slowSending,
         }}
         reasoningPicker={{
           value: reasoningEffort,
           onSelect: onReasoningEffortSelect,
-          disabled: sending,
+          disabled: slowSending,
         }}
         skillPicker={{
           skills: enabledSkills,
@@ -489,7 +496,7 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
           error: skillsQuery.isError
             ? (skillsQuery.error instanceof Error ? skillsQuery.error.message : "技能加载失败")
             : undefined,
-          disabled: sending,
+          disabled: slowSending,
         }}
         slashCatalog={{
           commands: commandsCatalog.commands,
@@ -502,7 +509,7 @@ export function PanelComposer({ onSendingChange }: PanelComposerProps = {}) {
           profile: chatProfile,
           isGitRepo,
           listWorkspaceEntries: listWorkspaceFsEntries,
-          disabled: sending,
+          disabled: slowSending,
         }}
         contextInspector={contextInspector}
         contextUsage={

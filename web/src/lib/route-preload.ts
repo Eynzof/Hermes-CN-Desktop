@@ -47,14 +47,47 @@ export const routeLoaders = {
 export type RouteLoaderKey = keyof typeof routeLoaders;
 
 const preloadedKeys = new Set<string>();
+const preloadedPromises = new Map<string, Promise<void>>();
+const settledKeys = new Set<string>();
 
 function runPreload(key: string, loader: () => Promise<unknown>): void {
   if (preloadedKeys.has(key)) return;
   preloadedKeys.add(key);
-  void loader().catch(() => {
-    // Allow retry if a transient network/dev-server error occurred.
-    preloadedKeys.delete(key);
-  });
+  const promise = loader()
+    .then(() => {
+      settledKeys.add(key);
+    })
+    .catch(() => {
+      // Allow retry if a transient network/dev-server error occurred.
+      preloadedKeys.delete(key);
+      preloadedPromises.delete(key);
+    });
+  preloadedPromises.set(key, promise);
+}
+
+/**
+ * Wait briefly for an already-started route/chunk preload to settle before
+ * navigating so `React.lazy()` renders on frame 0 without a Suspense flash.
+ * Resolves immediately if already settled or if no preload was initiated.
+ */
+export async function awaitRoutePreload(
+  key: RouteLoaderKey | "markdown-renderer",
+  timeoutMs = 250,
+): Promise<void> {
+  if (settledKeys.has(key)) return;
+  const inFlight = preloadedPromises.get(key);
+  if (!inFlight) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      inFlight,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
@@ -125,4 +158,6 @@ export function preloadRoute(rawPath: string): void {
 
 export function __resetRoutePreloadForTests(): void {
   preloadedKeys.clear();
+  preloadedPromises.clear();
+  settledKeys.clear();
 }

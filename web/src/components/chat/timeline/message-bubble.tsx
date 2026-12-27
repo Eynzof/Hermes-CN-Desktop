@@ -31,7 +31,7 @@ import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
 import { SkillInvocationMessage } from "../skill-invocation-message";
 import { ReasoningBlock, ToolChain } from "../tool-trace";
-import { useUserBubbleSendEnter } from "../send-transition";
+import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
 import sendTransitionStyles from "../send-transition.module.css";
 import s from "../message-timeline.module.css";
 import checkpointStyles from "../checkpoint-drawer.module.css";
@@ -237,6 +237,10 @@ export const MessageBubble = memo(function MessageBubble({
   const hasBlocks = !isUser && Boolean(message.blocks?.length);
   const hasSkillInvocation = isSkillInvocationText(message.text);
   const sendEnter = useUserBubbleSendEnter(message.id, isUser && !editing && !teammate && !hasSkillInvocation);
+  const assistantSendEnter = useCompanionAssistantSendEnter(
+    message.id,
+    !isUser && !isSystem && !isToolOnly && !teammate && !hasSkillInvocation,
+  );
   const messageStats = message.stats ?? sessionUsageFallbackStats(message, sessionUsage);
   const avatarTrigger = (
     <button
@@ -350,24 +354,35 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  const bubbleSendEnterClass = sendEnter.origin === "home"
-    ? sendTransitionStyles.userBubbleEnterFromHome
-    : sendEnter.origin === "detail"
-      ? sendTransitionStyles.userBubbleEnter
-      : "";
+  const bubbleSendEnterClass = sendEnter.origin && sendEnter.useFallbackCss
+    ? sendTransitionStyles.userBubbleFallbackEnter
+    : "";
   const bubbleClassName = [
     s.bubble,
     isUser && !editing ? b.userBubble : "",
     bubbleSendEnterClass,
   ].filter(Boolean).join(" ");
+  const assistantStaggerClass = assistantSendEnter.staggerOrigin === "home"
+    ? sendTransitionStyles.assistantRowStaggerHome
+    : assistantSendEnter.staggerOrigin === "detail"
+      ? sendTransitionStyles.assistantRowStaggerDetail
+      : "";
+  const rowClassName = [
+    s.messageRow,
+    sendEnter.wasRecentlySent ? sendTransitionStyles.userRowSent : "",
+    assistantStaggerClass,
+  ].filter(Boolean).join(" ");
 
   return (
     <div
-      className={sendEnter.wasRecentlySent ? `${s.messageRow} ${sendTransitionStyles.userRowSent}` : s.messageRow}
+      className={rowClassName}
       data-part="message-row"
       data-role={isUser ? "user" : "assistant"}
       data-message-id={message.id}
       data-send-entered={sendEnter.wasRecentlySent ? "true" : undefined}
+      data-send-flying={sendEnter.hiddenForFlight ? "true" : undefined}
+      data-send-stagger={assistantSendEnter.staggerOrigin ?? undefined}
+      onAnimationEnd={assistantSendEnter.staggerOrigin ? assistantSendEnter.onAnimationEnd : undefined}
     >
       {/* IM 式布局：Hermes 头像独立于气泡左侧一列（点击弹资料卡）；用户侧
           不显示头像与昵称，气泡右贴。 */}

@@ -1,45 +1,142 @@
-/* GPU-composited send transitions.
- * Only transform and opacity are animated/transitioned (zero layout reflow).
- * All static pixel offsets strictly follow the 4px grid.
+/* Unified GPU-composited send choreography styles.
+ * Strict 4px spatial grid, soft-radius tokens, zero layout-reflow animations.
  */
 
-.composerLanding[data-send-transition="composer-landing"] {
+/* ── Unclipped overlay hosts mounted inside DetailRoute .chatColumn ────────── */
+.departingOverlayHost {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.flightOverlayHost {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.departingSceneLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.departingGhost {
+  position: absolute;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* ── Flying outgoing cobalt blue user bubble ───────────────────────────────── */
+.flyingBubble {
+  position: absolute;
+  z-index: 4;
+  transform-origin: 100% 100%;
   will-change: transform;
-  transform-origin: top center;
+  pointer-events: none;
 }
 
-.composerLandingInit[data-send-transition="composer-landing"] {
-  transition: none;
+.flyingBubbleShell {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  background: var(--h-user-bubble-bg);
+  will-change: clip-path, opacity;
+  pointer-events: none;
 }
 
-.composerLandingActive[data-send-transition="composer-landing"] {
-  transition-property: transform;
-  transition-duration: var(--h-send-composer-duration, 260ms);
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+.flyingBubbleContent {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  pointer-events: none;
 }
 
-/* Suppress row-level fadeIn while/after the user bubble runs its own entrance so
-   the newly sent bubble never double-fades or replays fadeIn when settling. */
+.flyingBubbleLightInk {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  will-change: opacity;
+}
+
+.flyingBubbleDarkInk {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  --h-user-bubble-fg: var(--h-text);
+  --h-user-bubble-link: var(--h-accent);
+  --h-user-bubble-code-bg: var(--h-bg-code);
+  --h-user-bubble-code-border: var(--h-line-soft);
+  will-change: opacity;
+}
+
+/* ── Arriving detail composer landing (1:1 non-scaled GPU descent) ─────────── */
+.composerLanding[data-send-transition="composer-landing"],
+.composerLanding[data-flush-bottom="true"][data-send-transition="composer-landing"] {
+  position: relative;
+  z-index: 25;
+  will-change: transform;
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--h-radius-xl);
+  border-bottom-right-radius: var(--h-radius-xl);
+  box-shadow: var(--h-shadow-raised);
+}
+
+.composerLanding[data-send-transition="composer-landing"] :global([data-testid="composer-telemetry-ribbon"]) {
+  animation: hermesTelemetryReveal 180ms cubic-bezier(0.2, 0.7, 0.2, 1) 220ms both;
+}
+
+@keyframes hermesTelemetryReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── Newly sent user row & actions coordination ────────────────────────────── */
 .userRowSent[data-send-entered="true"] {
   animation: none;
 }
 
-.userBubbleEnter[data-send-enter="detail"] {
-  transform-origin: bottom right;
-  will-change: transform, opacity;
-  animation: hermesUserBubbleEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.userRowSent[data-send-flying="true"] :global([data-find-ignore="true"]) {
+  opacity: 0;
 }
 
-.userBubbleEnterFromHome[data-send-enter="home"] {
-  transform-origin: bottom right;
-  will-change: transform, opacity;
-  animation: hermesUserBubbleEnterFromHome 260ms cubic-bezier(0.22, 1, 0.36, 1) 20ms both;
+.userRowSent[data-send-entered="true"]:not([data-send-flying="true"]) :global([data-find-ignore="true"]) {
+  animation: hermesUserActionsFade 160ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
-@keyframes hermesUserBubbleEnter {
+@keyframes hermesUserActionsFade {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Fallback subtle entrance when no composer departure snapshot was recorded. */
+.userBubbleFallbackEnter[data-send-enter="detail"],
+.userBubbleFallbackEnter[data-send-enter="home"] {
+  transform-origin: 100% 100%;
+  will-change: transform, opacity;
+  animation: hermesBubbleFallbackEnter 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes hermesBubbleFallbackEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.98);
   }
   to {
     opacity: 1;
@@ -47,30 +144,95 @@
   }
 }
 
-@keyframes hermesUserBubbleEnterFromHome {
+/* ── Companion optimistic assistant row stagger ────────────────────────────── */
+.assistantRowStaggerDetail[data-send-stagger="detail"] {
+  animation: hermesAssistantStagger 220ms cubic-bezier(0.2, 0.7, 0.2, 1) 220ms both;
+}
+
+.assistantRowStaggerHome[data-send-stagger="home"] {
+  animation: hermesAssistantStagger 220ms cubic-bezier(0.2, 0.7, 0.2, 1) 260ms both;
+}
+
+@keyframes hermesAssistantStagger {
   from {
     opacity: 0;
-    transform: translate3d(0, 20px, 0) scale(0.97);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Keep the cleared composer placeholder hidden while the departing text still
+   overlaps the textarea (0..160ms), then fade it in cleanly once the blue
+   bubble lifts clear of the composer box. */
+:global([data-send-flight-active="true"]) :global([data-part="composer-box"]) textarea::placeholder {
+  animation: hermesPlaceholderReveal 180ms cubic-bezier(0.2, 0.7, 0.2, 1) 160ms both;
+}
+
+@keyframes hermesPlaceholderReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── Home -> Detail chrome stagger (header & date separator) ───────────────── */
+:global([data-home-send-enter="true"]) :global([data-testid="chat-frosted-header"]) {
+  animation: hermesHomeHeaderEnter 180ms cubic-bezier(0.2, 0.7, 0.2, 1) 60ms both;
+}
+
+:global([data-home-send-enter="true"]) :global([data-part="date-separator"]) {
+  animation: hermesHomeDateEnter 180ms cubic-bezier(0.2, 0.7, 0.2, 1) 140ms both;
+}
+
+@keyframes hermesHomeHeaderEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hermesHomeDateEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerLanding[data-send-transition="composer-landing"],
-  .composerLandingInit[data-send-transition="composer-landing"],
-  .composerLandingActive[data-send-transition="composer-landing"] {
-    transition: none;
-    transform: none;
-    will-change: auto;
+  .departingOverlayHost,
+  .flightOverlayHost,
+  .departingGhost,
+  .flyingBubble,
+  .flyingBubbleShell,
+  .flyingBubbleContent {
+    display: none;
   }
 
-  .userBubbleEnter[data-send-enter="detail"],
-  .userBubbleEnterFromHome[data-send-enter="home"] {
+  .composerLanding[data-send-transition="composer-landing"],
+  .composerLanding[data-send-transition="composer-landing"] :global([data-testid="composer-telemetry-ribbon"]),
+  .userBubbleFallbackEnter[data-send-enter="detail"],
+  .userBubbleFallbackEnter[data-send-enter="home"],
+  .userRowSent[data-send-entered="true"] :global([data-find-ignore="true"]),
+  .assistantRowStaggerDetail[data-send-stagger="detail"],
+  .assistantRowStaggerHome[data-send-stagger="home"],
+  :global([data-home-send-enter="true"]) :global([data-testid="chat-frosted-header"]),
+  :global([data-home-send-enter="true"]) :global([data-part="date-separator"]),
+  :global([data-send-flight-active="true"]) :global([data-part="composer-box"]) textarea::placeholder {
     animation: none;
+    transition: none;
     transform: none;
+    opacity: 1;
     will-change: auto;
   }
 }
