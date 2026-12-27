@@ -97,10 +97,7 @@ describe("HermesLogoMark", () => {
     expect(semanticTokensCss).toContain("--h-color-brand-mark: #ffffff;");
     expect(logoMarkCss).toContain("background: transparent;");
     expect(logoMarkCss).toContain("border: 0;");
-    expect(logoMarkCss).toContain(':global([data-theme="dark"]) .mark');
     expect(logoMarkCss).toContain(':global([data-theme="dark-modern"]) .mark');
-    expect(logoMarkCss).toContain(':global([data-theme="dracula"]) .mark');
-    expect(logoMarkCss).toContain(':global([data-theme="catppuccin-mocha"]) .mark');
 
     // Verify selector matching directly in jsdom with resolved token values.
     const styleEl = document.createElement("style");
@@ -116,10 +113,8 @@ describe("HermesLogoMark", () => {
     document.documentElement.setAttribute("data-theme", "light-modern");
     expect(getComputedStyle(svg).color).toBe("rgb(17, 17, 17)");
 
-    for (const darkTheme of ["dark", "dark-modern", "dracula", "catppuccin-mocha"]) {
-      document.documentElement.setAttribute("data-theme", darkTheme);
-      expect(getComputedStyle(svg).color).toBe("rgb(255, 255, 255)");
-    }
+    document.documentElement.setAttribute("data-theme", "dark-modern");
+    expect(getComputedStyle(svg).color).toBe("rgb(255, 255, 255)");
   });
 
   it("keeps white-background SVG asset for favicon while in-app components and brandMark styles stay transparent", () => {

@@ -329,7 +329,7 @@ mod tests {
     fn open_artifact_in_browser_allows_sandbox_and_https_urls() {
         let sandbox = sample_sandbox();
         let valid_sandbox_url =
-            "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo-1/v/2/index.html?mode=dark&theme=dracula";
+            "http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/demo-1/v/2/index.html?mode=dark&theme=dark-modern";
         assert_eq!(
             validate_artifact_browser_url(valid_sandbox_url, Some(&sandbox)).unwrap(),
             valid_sandbox_url

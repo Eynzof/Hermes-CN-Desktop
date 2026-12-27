@@ -12,10 +12,7 @@
   animation: hermesProfileSwitchIn var(--h-duration-normal) var(--h-ease-standard);
 }
 
-:global([data-theme="dark"]) .backdrop,
-:global([data-theme="dark-modern"]) .backdrop,
-:global([data-theme="dracula"]) .backdrop,
-:global([data-theme="catppuccin-mocha"]) .backdrop {
+:global([data-theme="dark-modern"]) .backdrop {
   background: color-mix(in srgb, var(--h-color-ink-000) 52%, transparent);
 }
 

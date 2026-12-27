@@ -304,24 +304,13 @@ describe("file preview safety guard classification", () => {
   });
 });
 
-// ── 5. 6-theme token integration & opaque gutter guarantee ───────────────────
+// ── 5. 2-theme token integration & opaque gutter guarantee ───────────────────
 
-describe("6-theme adaptation and opaque line-number gutter", () => {
-  it("classifies all 2 light + 4 dark themes and avoids hardcoded hex colors", () => {
-    expect(ALL_EDITOR_THEMES).toEqual([
-      "light",
-      "light-modern",
-      "dark",
-      "dark-modern",
-      "dracula",
-      "catppuccin-mocha",
-    ]);
-    expect(isDarkThemeVariant("light")).toBe(false);
+describe("2-theme adaptation and opaque line-number gutter", () => {
+  it("classifies both community themes and avoids hardcoded hex colors", () => {
+    expect(ALL_EDITOR_THEMES).toEqual(["light-modern", "dark-modern"]);
     expect(isDarkThemeVariant("light-modern")).toBe(false);
-    expect(isDarkThemeVariant("dark")).toBe(true);
     expect(isDarkThemeVariant("dark-modern")).toBe(true);
-    expect(isDarkThemeVariant("dracula")).toBe(true);
-    expect(isDarkThemeVariant("catppuccin-mocha")).toBe(true);
 
     const css = readFileSync(resolve(__dirname, "code-editor.module.css"), "utf8");
     const themeTs = readFileSync(resolve(__dirname, "theme.ts"), "utf8");
@@ -331,11 +320,10 @@ describe("6-theme adaptation and opaque line-number gutter", () => {
     expect(css).toContain("--cm-gutter-bg: var(--h-bg-app)");
     expect(css).toContain("position: sticky");
     expect(css).toContain("z-index: 2");
-    expect(css).toContain(':global([data-theme="dracula"]) .host');
-    expect(css).toContain(':global([data-theme="catppuccin-mocha"]) .host');
+    expect(css).toContain(':global([data-theme="dark-modern"]) .host');
   });
 
-  it("reactively switches across all 6 themes without unmounting or losing edits", async () => {
+  it("reactively switches between both community themes without unmounting or losing edits", async () => {
     const store = createStore();
     store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: "light-modern" });
 
@@ -350,13 +338,7 @@ describe("6-theme adaptation and opaque line-number gutter", () => {
     expect(host.getAttribute("data-editor-theme")).toBe("light-modern");
     expect(cmEditor.textContent).toContain("const answer = 42;");
 
-    for (const variant of [
-      "light",
-      "dark",
-      "dark-modern",
-      "dracula",
-      "catppuccin-mocha",
-    ] as ThemeVariant[]) {
+    for (const variant of ["dark-modern", "light-modern"] as ThemeVariant[]) {
       store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: variant });
       await waitFor(() => {
         expect(host.getAttribute("data-editor-theme")).toBe(variant);

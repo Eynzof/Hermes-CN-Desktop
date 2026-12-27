@@ -46,9 +46,9 @@ describe("内置团子头像", () => {
     expect(svg).toMatch(/^<svg [^>]*viewBox="0 0 64 64"[^>]*><rect width="64" height="64" fill="#2a2a2a"\/>/);
     expect(svg).toContain(blobAvatar("blob-03").svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, ""));
     document.documentElement.style.removeProperty("--h-bg-chip");
-    expect(blobBackground()).toBe("#f5f2ec");
+    expect(blobBackground()).toBe("#ececeb");
     expect(blobBackground("light-modern")).toBe("#ececeb");
     expect(blobBackground("dark-modern")).toBe("#2a2a2a");
-    expect(blobBackground("dark")).toBe("#232120");
+    expect(blobBackground("dark")).toBe("#2a2a2a");
   });
 });

@@ -7,7 +7,7 @@
 //! - Constant `connect-src 'self'` in both modes
 //! - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`
 //! - `Access-Control-Allow-Origin: *` only on validated sandbox paths
-//! - Non-intrusive 6-theme HTML bridge `<script>` injected only into `200 OK` `text/html` responses
+//! - Non-intrusive 2-theme HTML bridge `<script>` injected only into `200 OK` `text/html` responses
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -58,8 +58,8 @@ const THEME_BRIDGE_MARKER: &[u8] = b"data-hermes-theme-bridge";
 /// responses. Reads `mode` / `theme` query parameters on load and listens for
 /// `postMessage({ type: "hermes:theme", mode, theme, tokens })` to update
 /// `data-theme`, `data-hermes-theme`, `color-scheme: light dark`, and
-/// `--hermes-{bg,fg,surface,accent,border}` across all 6 desktop themes.
-const THEME_BRIDGE_SCRIPT: &str = r##"<script data-hermes-theme-bridge>(function(){try{var root=document.documentElement;var PRESETS={"light":{mode:"light",bg:"#fbfaf7",fg:"#232120",surface:"#ffffff",accent:"#ff7a3d",border:"#e8e4dc"},"light-modern":{mode:"light",bg:"#f4f4f3",fg:"#171716",surface:"#ffffff",accent:"#171716",border:"#d5d5d2"},"dark":{mode:"dark",bg:"#0a0908",fg:"#faf7f0",surface:"#11100e",accent:"#ff7a3d",border:"#2a2725"},"dark-modern":{mode:"dark",bg:"#111111",fg:"#f1f1ef",surface:"#181818",accent:"#f1f1ef",border:"#3a3a3a"},"dracula":{mode:"dark",bg:"#282a36",fg:"#f8f8f2",surface:"#44475a",accent:"#bd93f9",border:"#6272a4"},"catppuccin-mocha":{mode:"dark",bg:"#1e1e2e",fg:"#cdd6f4",surface:"#181825",accent:"#cba6f7",border:"#45475a"}};var KEYS=["bg","fg","surface","accent","border"];function safeName(v){return typeof v==="string"&&/^[a-zA-Z0-9_-]{1,64}$/.test(v)?v:"";}function resolveMode(m,t){if(m==="light"||m==="dark")return m;var p=PRESETS[t];if(p)return p.mode;try{return window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}catch(_){return"light";}}function apply(mode,theme,tokens){var safeTheme=safeName(theme);var safeMode=resolveMode(mode,safeTheme);if(!safeTheme)safeTheme=safeMode;var preset=PRESETS[safeTheme]||PRESETS[safeMode];root.dataset.theme=safeMode;root.dataset.hermesTheme=safeTheme;root.style.colorScheme="light dark";for(var i=0;i<KEYS.length;i++){var k=KEYS[i];var v=tokens&&typeof tokens==="object"?(tokens[k]||tokens["--hermes-"+k]):"";if((typeof v!=="string"||!v)&&preset)v=preset[k];if(typeof v==="string"&&v.length>0&&v.length<=128){root.style.setProperty("--hermes-"+k,v);}}try{window.dispatchEvent(new CustomEvent("hermes:theme",{detail:{mode:safeMode,theme:safeTheme,tokens:tokens||null}}));}catch(_){}}var qs=new URLSearchParams(window.location.search);apply(qs.get("mode"),qs.get("theme"),null);window.addEventListener("message",function(ev){var d=ev&&ev.data;if(!d||typeof d!=="object"||d.type!=="hermes:theme")return;apply(d.mode,d.theme,d.tokens);});}catch(_){}})();</script>"##;
+/// `--hermes-{bg,fg,surface,accent,border}` across the 2 community desktop themes.
+const THEME_BRIDGE_SCRIPT: &str = r##"<script data-hermes-theme-bridge>(function(){try{var root=document.documentElement;var LIGHT={mode:"light",bg:"#f4f4f3",fg:"#171716",surface:"#ffffff",accent:"#171716",border:"#d5d5d2"};var DARK={mode:"dark",bg:"#111111",fg:"#f1f1ef",surface:"#181818",accent:"#f1f1ef",border:"#3a3a3a"};var PRESETS={"light-modern":LIGHT,"dark-modern":DARK,"light":LIGHT,"dark":DARK};var KEYS=["bg","fg","surface","accent","border"];function safeName(v){return typeof v==="string"&&/^[a-zA-Z0-9_-]{1,64}$/.test(v)?v:"";}function resolveMode(m,t){if(m==="light"||m==="dark")return m;var p=PRESETS[t];if(p)return p.mode;try{return window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}catch(_){return"light";}}function apply(mode,theme,tokens){var safeTheme=safeName(theme);var safeMode=resolveMode(mode,safeTheme);if(!safeTheme)safeTheme=safeMode==="dark"?"dark-modern":"light-modern";var preset=PRESETS[safeTheme]||PRESETS[safeMode];root.dataset.theme=safeMode;root.dataset.hermesTheme=safeTheme;root.style.colorScheme="light dark";for(var i=0;i<KEYS.length;i++){var k=KEYS[i];var v=tokens&&typeof tokens==="object"?(tokens[k]||tokens["--hermes-"+k]):"";if((typeof v!=="string"||!v)&&preset)v=preset[k];if(typeof v==="string"&&v.length>0&&v.length<=128){root.style.setProperty("--hermes-"+k,v);}}try{window.dispatchEvent(new CustomEvent("hermes:theme",{detail:{mode:safeMode,theme:safeTheme,tokens:tokens||null}}));}catch(_){}}var qs=new URLSearchParams(window.location.search);apply(qs.get("mode"),qs.get("theme"),null);window.addEventListener("message",function(ev){var d=ev&&ev.data;if(!d||typeof d!=="object"||d.type!=="hermes:theme")return;apply(d.mode,d.theme,d.tokens);});}catch(_){}})();</script>"##;
 
 type SandboxBody = BoxBody<Bytes, std::io::Error>;
 
@@ -521,7 +521,7 @@ pub fn is_html_content_type(content_type: Option<&str>) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"))
 }
 
-/// Inject the non-intrusive 6-theme bridge `<script>` into an HTML document right
+/// Inject the non-intrusive 2-theme bridge `<script>` into an HTML document right
 /// after `<head...>` (case-insensitive) or at the start of the document (after
 /// any UTF-8 BOM and `<!DOCTYPE ...>` declaration).
 pub fn inject_theme_bridge_html(html: &[u8]) -> Vec<u8> {
@@ -1045,7 +1045,8 @@ mod tests {
         );
         assert!(injected.contains("</script><title>Demo</title>"));
         assert!(injected.contains("hermes:theme"));
-        assert!(injected.contains("catppuccin-mocha"));
+        assert!(injected.contains("light-modern"));
+        assert!(injected.contains("dark-modern"));
 
         // Must not double-inject.
         assert_eq!(

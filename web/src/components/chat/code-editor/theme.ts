@@ -5,29 +5,18 @@ import { tags as t } from "@lezer/highlight";
 import type { ThemeVariant } from "@hermes/shared-ui";
 
 export const ALL_EDITOR_THEMES: readonly ThemeVariant[] = [
-  "light",
   "light-modern",
-  "dark",
   "dark-modern",
-  "dracula",
-  "catppuccin-mocha",
 ] as const;
 
-const DARK_THEMES = new Set<ThemeVariant>([
-  "dark",
-  "dark-modern",
-  "dracula",
-  "catppuccin-mocha",
-]);
-
 export function isDarkThemeVariant(theme: ThemeVariant): boolean {
-  return DARK_THEMES.has(theme);
+  return theme === "dark-modern";
 }
 
 /**
  * Token-driven syntax highlighting style. All colors resolve via `--cm-syn-*`
  * custom properties defined in `code-editor.module.css` from host design tokens,
- * so switching among any of the 6 themes updates colors immediately.
+ * so switching between the 2 community themes updates colors immediately.
  */
 export const TOKEN_HIGHLIGHT_STYLE = HighlightStyle.define([
   {
@@ -134,7 +123,7 @@ export const TOKEN_HIGHLIGHT_STYLE = HighlightStyle.define([
  * Shared layout & chrome theme.
  * - Opaque sticky `.cm-gutters` (`backgroundColor: var(--cm-gutter-bg)` +
  *   `zIndex: 2`) ensures horizontally scrolled code NEVER bleeds through line
- *   numbers across any of the 6 themes.
+ *   numbers across both community themes.
  * - Every spatial dimension complies with the repository's 4px grid and
  *   restrained soft-radius geometry (`scripts/check-4px-grid.mjs`).
  */

@@ -1,11 +1,11 @@
 export {
   DEFAULT_THEME_CONFIG,
-  FROZEN_THEMES,
   PRIMARY_THEMES,
   SCALE_FACTORS,
   applyThemeToDOM,
   hydrateThemeAtom,
   normalizeThemeConfig,
+  normalizeThemeVariant,
   themeAtom,
   themeWriteAtom,
   useTheme,

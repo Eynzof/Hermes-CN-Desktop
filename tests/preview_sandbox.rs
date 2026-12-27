@@ -247,7 +247,7 @@ async fn html_response_injects_non_intrusive_theme_bridge_without_clobbering_mar
     let sandbox = start_with_upstream(upstream, false).await.unwrap();
     let info = sandbox.info();
     let url = format!(
-        "{}/p/{}/a/page-1/v/3/index.html?mode=dark&theme=dracula",
+        "{}/p/{}/a/page-1/v/3/index.html?mode=dark&theme=dark-modern",
         info.base_url, info.nonce
     );
     let res = http_client().get(&url).send().await.unwrap();
@@ -269,14 +269,14 @@ async fn html_response_injects_non_intrusive_theme_bridge_without_clobbering_mar
     assert!(body.contains("--hermes-"));
     assert!(body.contains("light-modern"));
     assert!(body.contains("dark-modern"));
-    assert!(body.contains("dracula"));
-    assert!(body.contains("catppuccin-mocha"));
+    assert!(!body.contains("dracula"));
+    assert!(!body.contains("catppuccin-mocha"));
     assert!(body
         .ends_with("<title>Chart</title></head><body><main id=\"app\">Hello</main></body></html>"));
 
     // HTML fragment without <head> injects right at document start.
     let frag_url = format!(
-        "{}/p/{}/a/page-1/v/3/fragment.html?mode=light&theme=light",
+        "{}/p/{}/a/page-1/v/3/fragment.html?mode=light&theme=light-modern",
         info.base_url, info.nonce
     );
     let frag_res = http_client().get(&frag_url).send().await.unwrap();

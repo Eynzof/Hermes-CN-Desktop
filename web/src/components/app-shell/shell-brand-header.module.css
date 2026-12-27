@@ -125,27 +125,15 @@
   color: var(--h-color-blue-700);
 }
 
-:global([data-theme="dark"]) .versionTag[data-tone="available"],
-:global([data-theme="dark"]) .versionTag[data-tone="downloading"],
 :global([data-theme="dark-modern"]) .versionTag[data-tone="available"],
-:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"],
-:global([data-theme="dracula"]) .versionTag[data-tone="available"],
-:global([data-theme="dracula"]) .versionTag[data-tone="downloading"],
-:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="available"],
-:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="downloading"] {
+:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"] {
   background: color-mix(in srgb, var(--h-color-blue-600) 16%, transparent);
   border-color: color-mix(in srgb, var(--h-color-blue-300) 35%, transparent);
   color: var(--h-session-status-running);
 }
 
-:global([data-theme="dark"]) .versionTag[data-tone="available"]:hover,
-:global([data-theme="dark"]) .versionTag[data-tone="downloading"]:hover,
 :global([data-theme="dark-modern"]) .versionTag[data-tone="available"]:hover,
-:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"]:hover,
-:global([data-theme="dracula"]) .versionTag[data-tone="available"]:hover,
-:global([data-theme="dracula"]) .versionTag[data-tone="downloading"]:hover,
-:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="available"]:hover,
-:global([data-theme="catppuccin-mocha"]) .versionTag[data-tone="downloading"]:hover {
+:global([data-theme="dark-modern"]) .versionTag[data-tone="downloading"]:hover {
   background: color-mix(in srgb, var(--h-color-blue-600) 24%, transparent);
   border-color: color-mix(in srgb, var(--h-color-blue-300) 50%, transparent);
   color: var(--h-color-blue-300);

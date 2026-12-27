@@ -86,7 +86,7 @@ describe("parseSlidesMarkdown", () => {
 
   it("builds a standalone HTML deck with print page breaks and keyboard controls", () => {
     const deck = parseSlidesMarkdown("<!-- aspect: 4:3 -->\n# 标题\n\nNote: 备注\n\n---\n\n## 第二页");
-    const html = buildStandaloneSlidesHtml("季度汇报", deck, buildArtifactThemeMessage("dracula"));
+    const html = buildStandaloneSlidesHtml("季度汇报", deck, buildArtifactThemeMessage("dark-modern"));
 
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain("<title>季度汇报</title>");
@@ -94,6 +94,6 @@ describe("parseSlidesMarkdown", () => {
     expect(html).toContain("@media print");
     expect(html).toContain("ArrowRight");
     expect(html).toContain("备注");
-    expect(html).toContain("#282a36");
+    expect(html).toContain("#111111");
   });
 });

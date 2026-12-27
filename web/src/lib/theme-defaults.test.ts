@@ -1,26 +1,99 @@
+import { createStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_THEME_CONFIG,
+  PRIMARY_THEMES,
   SCALE_FACTORS,
   applyThemeToDOM,
+  hydrateThemeAtom,
   normalizeThemeConfig,
+  normalizeThemeVariant,
+  themeAtom,
 } from "@hermes/shared-ui";
 
-describe("theme defaults", () => {
-  it("defaults to modern light when no skin is stored", () => {
+describe("theme defaults and legacy migration", () => {
+  it("defaults to community light when no skin is stored", () => {
+    expect(PRIMARY_THEMES).toEqual(["light-modern", "dark-modern"]);
     expect(DEFAULT_THEME_CONFIG).toEqual({ theme: "light-modern", density: "comfortable", scale: "md" });
     expect(normalizeThemeConfig(undefined)).toEqual(DEFAULT_THEME_CONFIG);
   });
 
-  it("keeps supported stored skins instead of overwriting user preference", () => {
-    expect(normalizeThemeConfig({ theme: "dark", density: "compact" })).toEqual({ theme: "dark", density: "compact", scale: "md" });
-    expect(normalizeThemeConfig({ theme: "dark-modern" })).toEqual({ theme: "dark-modern", density: "comfortable", scale: "md" });
-    expect(normalizeThemeConfig({ theme: "dracula" })).toEqual({ theme: "dracula", density: "comfortable", scale: "md" });
-    expect(normalizeThemeConfig({ theme: "catppuccin-mocha" })).toEqual({ theme: "catppuccin-mocha", density: "comfortable", scale: "md" });
+  it("keeps the two canonical community themes", () => {
+    expect(normalizeThemeConfig({ theme: "light-modern", density: "compact" })).toEqual({
+      theme: "light-modern",
+      density: "compact",
+      scale: "md",
+    });
+    expect(normalizeThemeConfig({ theme: "dark-modern" })).toEqual({
+      theme: "dark-modern",
+      density: "comfortable",
+      scale: "md",
+    });
   });
 
-  it("falls back to modern light for unsupported stored skins", () => {
+  it("migrates legacy light and dark theme IDs cleanly onto the two community themes", () => {
+    expect(normalizeThemeVariant("light")).toBe("light-modern");
+    expect(normalizeThemeVariant("dark")).toBe("dark-modern");
+    expect(normalizeThemeVariant("dracula")).toBe("dark-modern");
+    expect(normalizeThemeVariant("catppuccin-mocha")).toBe("dark-modern");
+    expect(normalizeThemeVariant("catppuccin")).toBe("dark-modern");
+    expect(normalizeThemeVariant(" Dracula ")).toBe("dark-modern");
+
+    expect(normalizeThemeConfig({ theme: "light" as never, density: "compact" })).toEqual({
+      theme: "light-modern",
+      density: "compact",
+      scale: "md",
+    });
+    expect(normalizeThemeConfig({ theme: "dark" as never, density: "compact" })).toEqual({
+      theme: "dark-modern",
+      density: "compact",
+      scale: "md",
+    });
+    expect(normalizeThemeConfig({ theme: "dracula" as never })).toEqual({
+      theme: "dark-modern",
+      density: "comfortable",
+      scale: "md",
+    });
+    expect(normalizeThemeConfig({ theme: "catppuccin-mocha" as never })).toEqual({
+      theme: "dark-modern",
+      density: "comfortable",
+      scale: "md",
+    });
+  });
+
+  it("falls back to community light for unsupported stored skins", () => {
     expect(normalizeThemeConfig({ theme: "legacy" as never, density: "tiny" as never })).toEqual(DEFAULT_THEME_CONFIG);
+    expect(normalizeThemeVariant(null)).toBe("light-modern");
+    expect(normalizeThemeVariant(123)).toBe("light-modern");
+  });
+
+  it("persists normalized theme back to UI store when hydrating a legacy theme ID", () => {
+    const attrs = new Map<string, string>();
+    const style = new Map<string, string>();
+    (globalThis as { document?: unknown }).document = {
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        style: {
+          setProperty: (k: string, v: string) => style.set(k, v),
+          removeProperty: (k: string) => style.delete(k),
+        },
+      },
+    };
+    const written: Array<[string, unknown]> = [];
+    (globalThis as any).__HERMES_UI_STORE__ = {
+      set: (k: string, v: unknown) => written.push([k, v]),
+    };
+
+    try {
+      const store = createStore();
+      store.set(hydrateThemeAtom, { theme: "dracula" as never, density: "compact", scale: "lg" });
+      expect(store.get(themeAtom)).toEqual({ theme: "dark-modern", density: "compact", scale: "lg" });
+      expect(attrs.get("data-theme")).toBe("dark-modern");
+      expect(written).toEqual([["hermes-theme", { theme: "dark-modern", density: "compact", scale: "lg" }]]);
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+      delete (globalThis as any).__HERMES_UI_STORE__;
+    }
   });
 
   it("keeps a supported interface scale and falls back for unknown values", () => {

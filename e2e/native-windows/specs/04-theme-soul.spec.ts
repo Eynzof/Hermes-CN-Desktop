@@ -3,8 +3,10 @@ import { test, expect, route, chat, api } from '../fixtures';
 test('SET-003 全部主题、缩放、密度和字号切换并保留设置', async ({ app }, testInfo) => {
   await route(app, '/theme');
   const html = app.locator('html');
-  const themes = [['浅色 明亮柔和', 'light'], ['社区浅色 纸白与石墨', 'light-modern'], ['经典深色 暖墨颗粒', 'dark'],
-    ['社区深色 炭黑与暖白', 'dark-modern'], ['Dracula 紫粉高对比', 'dracula'], ['Catppuccin Mocha 柔和蓝灰', 'catppuccin-mocha']];
+  const themes = [
+    ['社区浅色 左灰右白 · 清爽中性', 'light-modern'],
+    ['社区深色 炭黑与暖白', 'dark-modern'],
+  ];
   for (const [label, value] of themes) {
     await app.getByRole('radio', { name: label, exact: true }).click();
     await expect(html).toHaveAttribute('data-theme', value);
@@ -25,10 +27,10 @@ test('SET-003 全部主题、缩放、密度和字号切换并保留设置', asy
   await app.reload();
   await route(app, '/theme');
   await expect(html).toHaveAttribute('data-density', 'compact');
-  await expect(html).toHaveAttribute('data-theme', 'catppuccin-mocha');
+  await expect(html).toHaveAttribute('data-theme', 'dark-modern');
   await app.getByRole('button', { name: '舒适', exact: true }).click();
   await app.getByRole('button', { name: '标准', exact: true }).click();
-  await app.getByRole('radio', { name: '社区浅色 纸白与石墨', exact: true }).click();
+  await app.getByRole('radio', { name: '社区浅色 左灰右白 · 清爽中性', exact: true }).click();
 });
 
 test('SOUL-001 自定义人格保存并在真实对话中生效', async ({ app }, testInfo) => {

@@ -125,10 +125,7 @@
   --hermes-art-accent: #e06d44;
 }
 
-[data-theme="dark"],
-[data-theme="dark-modern"],
-[data-theme="dracula"],
-[data-theme="catppuccin-mocha"] {
+[data-theme="dark-modern"] {
   --h-color-bg-page-canvas: var(--h-bg-pane);
   --h-color-brand-mark: #ffffff;
   --h-icon-duotone-opacity: 0.16;
