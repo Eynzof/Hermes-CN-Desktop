@@ -8,7 +8,7 @@ import type {
 } from "@/components/chat/composer-types";
 import type { StopOutcome } from "@/stores/stopping-turn";
 import { activeProfileAtom } from "@/stores/ui";
-import { rememberSessionProfile, sessionProfileOf, withProfileQuery } from "@/lib/session-profile";
+import { rememberSessionProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom, replayModelBySessionAtom } from "@/stores/prompt-recovery";
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
@@ -245,6 +245,10 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           await setSessionReasoningEffort(sessionId, payload.reasoningEffort);
         }
         dispatch.beforeSend();
+        // Always stage commands and images/files against the target session's
+        // owning profile, not the ambient active profile (cross-profile chats
+        // run on B while A is active, #5).
+        const stagingProfile = sessionProfileOf(sessionId) ?? profile;
         let transportText: string | undefined;
         const skillCommand = resolveComposerSkillCommand(
           payload.text,
@@ -255,6 +259,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             sessionId,
             skillCommand.name,
             skillCommand.arg,
+            stagingProfile,
           );
           if (dispatched.type === "skill" && dispatched.message?.trim()) {
             transportText = dispatched.message;
@@ -282,15 +287,18 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         }
         const workspaceSessionIds = [sessionId, target.sessionId, persistentSessionId];
         const announceWorkspace = workspaceNeedsAnnouncement(workspaceSessionIds, workspacePath);
+        const wiredOwner = wireProfile(stagingProfile);
+        const canonicalGateway = getGatewayClient().isCanonicalGateway;
         const preparation = prepareComposerPrompt(sessionId, payload, {
-          attachImage,
-          attachImageBytes,
-          attachFile,
+          attachImage: (sid, p) => attachImage(sid, p, stagingProfile),
+          attachImageBytes: (sid, b64, name) => attachImageBytes(sid, b64, name, stagingProfile),
+          attachFile: (sid, p, dataUrl, name) => attachFile(sid, p, dataUrl, name, stagingProfile),
           remote: isRemoteConnection(),
+          canonicalGateway,
           readImageBytes: readImageBytesFromPath,
           readFileDataUrl,
-          detectDroppedPath,
-          uploadFile: uploadAttachmentFile,
+          detectDroppedPath: (sid, p) => detectDroppedPath(sid, p, stagingProfile),
+          uploadFile: (sid, file, onProgress) => uploadAttachmentFile(sid, file, onProgress, stagingProfile),
           onAttachmentUpdate(id, patch) {
             if (patch.uploadedPath) paths.set(id, patch.uploadedPath);
             if (!retry) controls.updateAttachment(id, patch);
@@ -301,7 +309,14 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           previousPaths: retry ? paths : undefined,
           stagedFiles: retry ? files : undefined,
           onFileStaged: (id, result) => files.set(id, result),
-          detachImage: (sid, path) => getGatewayClient().request("image.detach", { session_id: sid, path }),
+          detachImage: canonicalGateway
+            ? undefined
+            : (sid, path) =>
+                getGatewayClient().request("image.detach", {
+                  session_id: sid,
+                  path,
+                  ...(wiredOwner ? { profile: wiredOwner } : {}),
+                }),
           announceWorkspace,
         });
         staging = preparation;
@@ -326,6 +341,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           },
           displayText: prepared.displayText,
           displayImages: prepared.displayImages,
+          attachments: prepared.attachments,
           skipOptimisticStart: true,
         });
       },

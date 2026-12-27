@@ -13,12 +13,14 @@ import {
   SkillsResponse,
 } from "@hermes/protocol";
 import { analyticsPath } from "@/hooks/use-analytics";
+import { fetchCronJobsAcrossProfiles } from "@/hooks/use-cron";
 import { SOUL_STALE_TIME_MS } from "@/hooks/use-soul";
 import { sessionStorageKey } from "@/lib/connection-scope";
+import { getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { preloadRoute } from "@/lib/route-preload";
 import { runtime } from "@/lib/runtime";
-import { withProfileQuery } from "@/lib/session-profile";
+import { isExplicitProfileRouting, withProfileQuery } from "@/lib/session-profile";
 import { soulApiPath } from "@/lib/soul-commit";
 import { fetchJSON, raceAbort } from "@/lib/transport";
 
@@ -94,7 +96,8 @@ export function prefetchTier1Resource(
     case "env":
       void qc.prefetchQuery({
         queryKey: ["env", profile],
-        queryFn: ({ signal }) => fetchJSON("/api/env", { signal }, EnvVarsResponse),
+        queryFn: ({ signal }) =>
+          fetchJSON(withProfileQuery("/api/env", profile), { signal }, EnvVarsResponse),
         staleTime: 30_000,
         gcTime: CONFIG_GC_TIME_MS,
       });
@@ -129,7 +132,8 @@ export function prefetchTier1Resource(
     case "skills":
       void qc.prefetchQuery({
         queryKey: ["skills", profile],
-        queryFn: ({ signal }) => fetchJSON("/api/skills", { signal }, SkillsResponse),
+        queryFn: ({ signal }) =>
+          fetchJSON(withProfileQuery("/api/skills", profile), { signal }, SkillsResponse),
         staleTime: 30_000,
         gcTime: CONFIG_GC_TIME_MS,
       });
@@ -138,7 +142,11 @@ export function prefetchTier1Resource(
       void qc.prefetchQuery({
         queryKey: ["mcp-servers-full", profile],
         queryFn: async ({ signal }) => {
-          const response = await fetchJSON("/api/mcp/servers", { signal }, McpServersFullResponse);
+          const response = await fetchJSON(
+            withProfileQuery("/api/mcp/servers", profile),
+            { signal },
+            McpServersFullResponse,
+          );
           return response.servers;
         },
         staleTime: 30_000,
@@ -149,7 +157,9 @@ export function prefetchTier1Resource(
       void qc.prefetchQuery({
         queryKey: ["cron-jobs", profile],
         queryFn: ({ signal }) =>
-          fetchJSON("/api/cron/jobs?profile=all", { signal }, CronJobsResponse),
+          isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway
+            ? fetchCronJobsAcrossProfiles({ signal })
+            : fetchJSON("/api/cron/jobs?profile=all", { signal }, CronJobsResponse),
         staleTime: 30_000,
       });
       return;
@@ -167,7 +177,11 @@ export function prefetchTier1Resource(
           queryKey: [sessionStorageKey("remote-memory-summary"), profile],
           queryFn: async ({ signal }) => {
             try {
-              return await fetchJSON("/api/memory", { signal }, RemoteMemorySummarySchema);
+              return await fetchJSON(
+                withProfileQuery("/api/memory", profile),
+                { signal },
+                RemoteMemorySummarySchema,
+              );
             } catch (error) {
               if (error instanceof Error && /^HTTP (404|405|501)\b/.test(error.message)) {
                 return null;
@@ -188,7 +202,8 @@ export function prefetchTier1Resource(
     case "analytics":
       void qc.prefetchQuery({
         queryKey: ["analytics", profile, 30],
-        queryFn: ({ signal }) => fetchJSON(analyticsPath(30), { signal }, AnalyticsResponse),
+        queryFn: ({ signal }) =>
+          fetchJSON(analyticsPath(30, profile), { signal }, AnalyticsResponse),
         staleTime: 60_000,
       });
       return;

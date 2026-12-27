@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationOkResponse, ToolsetsResponse, type ToolsetInfo } from "@hermes/protocol";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import {
   fetchContextInventory,
   fetchContextItemText,
@@ -74,15 +75,13 @@ export function useContextItemText(sessionId: string, item: string | null) {
   });
 }
 
-function profilePath(path: string, profile?: string): string {
-  return profile ? `${path}?profile=${encodeURIComponent(profile)}` : path;
-}
-
 export function useToolsets(enabled: boolean, profile?: string) {
   const active = useActiveProfileName();
+  const effective = profile?.trim() || active;
   return useQuery<ToolsetInfo[]>({
-    queryKey: ["toolsets", profile || active],
-    queryFn: ({ signal }) => fetchJSON(profilePath("/api/tools/toolsets", profile), { signal }, ToolsetsResponse),
+    queryKey: ["toolsets", effective],
+    queryFn: ({ signal }) =>
+      fetchJSON(withProfileQuery("/api/tools/toolsets", effective), { signal }, ToolsetsResponse),
     enabled,
     retry: false,
     staleTime: 30_000,
@@ -91,10 +90,12 @@ export function useToolsets(enabled: boolean, profile?: string) {
 
 export function useToggleToolset(profile?: string) {
   const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const effective = profile?.trim() || active;
   return useMutation({
     mutationFn: ({ name, enabled }: { name: string; enabled: boolean }) =>
       putJSON(
-        `/api/tools/toolsets/${encodeURIComponent(name)}`,
+        withProfileQuery(`/api/tools/toolsets/${encodeURIComponent(name)}`, effective),
         { enabled, ...(profile ? { profile } : {}) },
         MutationOkResponse,
       ),
@@ -108,10 +109,12 @@ export function useToggleToolset(profile?: string) {
 /** 自动压缩在用到窗口的百分之几时开始。只写这一个键。 */
 export function useSaveCompressionThreshold(profile?: string) {
   const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const effective = profile?.trim() || active;
   return useMutation({
     mutationFn: (percent: number) =>
       putJSON(
-        "/api/config",
+        withProfileQuery("/api/config", effective),
         { config: { compression: { threshold: percent / 100 } }, ...(profile ? { profile } : {}) },
         MutationOkResponse,
       ),

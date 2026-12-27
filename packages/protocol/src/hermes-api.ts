@@ -1672,6 +1672,7 @@ export const SessionResumeResult = z.object({
   session_id: z.string(),
   resumed: z.string().optional(),
   message_count: z.number().optional(),
+  last_sequence: z.number().optional(),
   yolo: z.boolean().optional(),
   info: z.object({
     yolo: z.boolean().optional(),
@@ -1869,6 +1870,8 @@ export const ImageAttachResult = z.object({
   text: z.string().optional(),
   remainder: z.string().optional(),
   name: z.string().optional(),
+  mime: z.string().optional(),
+  mime_type: z.string().optional(),
 }).passthrough();
 export type ImageAttachResult = z.infer<typeof ImageAttachResult>;
 

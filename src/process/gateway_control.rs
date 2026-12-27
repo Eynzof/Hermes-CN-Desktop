@@ -331,6 +331,88 @@ pub fn is_valid_profile_name(name: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Returns `true` for host-level routes where ambient `X-Hermes-Profile` must
+/// not synthesize a sibling-profile query selector or native ticket target.
+pub fn is_host_level_route(path_or_url: &str, _method: Option<&str>) -> bool {
+    let raw_path = if let Ok(url) = url::Url::parse(path_or_url) {
+        url.path().to_string()
+    } else {
+        path_or_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(path_or_url)
+            .to_string()
+    };
+    let path = raw_path.trim_end_matches('/');
+    path == "/api/profiles"
+        || path.starts_with("/api/profiles/")
+        || path == "/api/webapp-access"
+        || path.starts_with("/api/webapp-access/")
+        || path.starts_with("/api/webapp/")
+        || path == "/api/shutdown"
+        || path == "/api/gateway"
+        || path.starts_with("/api/gateway/")
+        || path == "/api/gateway-connections"
+        || path.starts_with("/api/gateway-connections/")
+        || path == "/api/hermes/update"
+        || path == "/api/plugins/kanban/dispatch/freeze"
+        || path == "/api/plugins/kanban/dispatch/unfreeze"
+        || path == "/api/config/schema"
+        || path == "/api/config/defaults"
+}
+
+/// Resolve the target profile name for a native REST grant from the URL, JSON
+/// body, or (when neither specifies `profile` on a profile-scoped route) the
+/// `X-Hermes-Profile` request header.
+///
+/// Returns `(target_profile, from_header)` where `from_header == true` tells
+/// the proxy to also append `?profile=<name>` to the forwarded URL so Core's
+/// FastAPI route handler scopes to the same profile as the minted ticket.
+pub fn native_grant_profile_with_headers(
+    path_or_url: &str,
+    body: Option<&serde_json::Value>,
+    method: Option<&str>,
+    headers: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(Option<String>, bool), GatewayControlError> {
+    let explicit_url = scoped_profile_of(path_or_url, method);
+    let explicit = native_grant_profile(path_or_url, body, method)?;
+    if explicit.is_some() || explicit_url.is_some() {
+        return Ok((explicit, false));
+    }
+    if is_host_level_route(path_or_url, method) {
+        return Ok((None, false));
+    }
+    let header_profile = headers.and_then(|map| {
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-hermes-profile"))
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty())
+    });
+    let Some(profile) = header_profile else {
+        return Ok((None, false));
+    };
+    if !is_valid_profile_name(profile) {
+        return Err(GatewayControlError::InvalidRoute(format!(
+            "invalid X-Hermes-Profile selector: {profile}"
+        )));
+    }
+    Ok((Some(profile.to_string()), true))
+}
+
+/// Append `?profile=<profile>` (or `&profile=<profile>`) before any `#fragment`.
+pub fn append_profile_query(path: &str, profile: &str) -> String {
+    let (without_frag, frag) = match path.find('#') {
+        Some(idx) => (&path[..idx], Some(&path[idx..])),
+        None => (path, None),
+    };
+    let sep = if without_frag.contains('?') { '&' } else { '?' };
+    let encoded = urlencoding::encode(profile);
+    match frag {
+        Some(f) => format!("{without_frag}{sep}profile={encoded}{f}"),
+        None => format!("{without_frag}{sep}profile={encoded}"),
+    }
+}
+
 /// Resolve the target profile name for a native REST grant from the URL or JSON
 /// body's `profile` field. Returns `Ok(None)` when no explicit sibling profile
 /// is selected (meaning the gateway's own profile).
@@ -351,7 +433,7 @@ pub fn native_grant_profile(
         return Ok(None);
     };
     let trimmed = profile.trim();
-    if trimmed.is_empty() || trimmed == "current" {
+    if trimmed.is_empty() {
         return Ok(None);
     }
     if !is_valid_profile_name(trimmed) {
@@ -373,10 +455,7 @@ pub fn routed_gateway_endpoint(
             "cannot route profile on non-local gateway endpoint".to_string(),
         ));
     }
-    let Some(profile) = profile
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && *p != "current")
-    else {
+    let Some(profile) = profile.map(str::trim).filter(|p| !p.is_empty()) else {
         return Ok(endpoint.clone());
     };
     if !is_valid_profile_name(profile) {
@@ -686,9 +765,7 @@ impl GatewayTicketsBridge {
         profile: Option<&str>,
         timeout: Duration,
     ) -> Result<String, GatewayControlError> {
-        let profile = profile
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && *p != "current");
+        let profile = profile.map(str::trim).filter(|p| !p.is_empty());
         if purpose == GatewayTicketPurpose::Interactive && profile.is_some() {
             return Err(GatewayControlError::InvalidRoute(
                 "interactive tickets take no profile".to_string(),
@@ -1431,9 +1508,7 @@ impl NativeGatewayClient {
         let effective_profile = if purpose == GatewayTicketPurpose::Interactive {
             None
         } else {
-            profile
-                .map(str::trim)
-                .filter(|p| !p.is_empty() && *p != "current")
+            profile.map(str::trim).filter(|p| !p.is_empty())
         };
 
         #[cfg(unix)]
@@ -1684,7 +1759,7 @@ mod tests {
         );
         assert_eq!(
             native_grant_profile("/api/sessions?profile=current", None, Some("GET")).unwrap(),
-            None
+            Some("current".to_string())
         );
         assert!(
             native_grant_profile("/api/sessions?profile=../escape", None, Some("GET")).is_err()
@@ -2000,6 +2075,80 @@ exit 2
     }
 
     #[test]
+    fn native_grant_profile_with_headers_routes_x_hermes_profile_on_scoped_routes() {
+        let mut work_hdr = std::collections::HashMap::new();
+        work_hdr.insert("X-Hermes-Profile".to_string(), "work".to_string());
+
+        // Scoped routes without explicit ?profile= pick up X-Hermes-Profile and mark from_header=true
+        assert_eq!(
+            native_grant_profile_with_headers("/api/config", None, Some("PUT"), Some(&work_hdr))
+                .unwrap(),
+            (Some("work".to_string()), true)
+        );
+        assert_eq!(
+            native_grant_profile_with_headers("/api/env", None, Some("PUT"), Some(&work_hdr))
+                .unwrap(),
+            (Some("work".to_string()), true)
+        );
+        assert_eq!(
+            append_profile_query("/api/config", "work"),
+            "/api/config?profile=work"
+        );
+        assert_eq!(
+            append_profile_query("/api/logs?file=agent&lines=50", "work"),
+            "/api/logs?file=agent&lines=50&profile=work"
+        );
+
+        // Explicit ?profile= always takes precedence over ambient X-Hermes-Profile
+        assert_eq!(
+            native_grant_profile_with_headers(
+                "/api/config?profile=default",
+                None,
+                Some("PUT"),
+                Some(&work_hdr),
+            )
+            .unwrap(),
+            (Some("default".to_string()), false)
+        );
+        assert_eq!(
+            native_grant_profile_with_headers(
+                "/api/config/raw?profile=current",
+                None,
+                Some("GET"),
+                Some(&work_hdr),
+            )
+            .unwrap(),
+            (Some("current".to_string()), false)
+        );
+
+        // Host-level routes ignore X-Hermes-Profile
+        for host_route in [
+            "/api/profiles",
+            "/api/profiles/active",
+            "/api/webapp-access/start",
+            "/api/shutdown",
+            "/api/plugins/kanban/dispatch/freeze",
+            "/api/plugins/kanban/dispatch/unfreeze",
+            "/api/config/schema",
+        ] {
+            assert_eq!(
+                native_grant_profile_with_headers(host_route, None, Some("POST"), Some(&work_hdr))
+                    .unwrap(),
+                (None, false),
+                "host route should ignore X-Hermes-Profile: {host_route}"
+            );
+        }
+
+        // Invalid X-Hermes-Profile header fails closed
+        let mut bad_hdr = std::collections::HashMap::new();
+        bad_hdr.insert("x-hermes-profile".to_string(), "../escape".to_string());
+        assert!(matches!(
+            native_grant_profile_with_headers("/api/config", None, Some("PUT"), Some(&bad_hdr)),
+            Err(GatewayControlError::InvalidRoute(_))
+        ));
+    }
+
+    #[test]
     fn ws_subprotocol_and_url_helpers_match_core_wire_contract() {
         assert_eq!(
             gateway_ws_subprotocol_header("tok-abc"),
@@ -2141,5 +2290,24 @@ exit 2
         assert_eq!(fallback_tok, "bridge-fallback-tok");
 
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn literal_current_profile_is_not_folded_into_default() {
+        assert_eq!(
+            native_grant_profile("/api/config?profile=current", None, Some("PUT")).unwrap(),
+            Some("current".to_string())
+        );
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-Hermes-Profile".to_string(), "current".to_string());
+        assert_eq!(
+            native_grant_profile_with_headers("/api/env", None, Some("PUT"), Some(&headers))
+                .unwrap(),
+            (Some("current".to_string()), true)
+        );
+        let ep = sample_endpoint("/tmp/hermes-root");
+        let routed = routed_gateway_endpoint(&ep, Some("current")).unwrap();
+        assert_eq!(routed.profile_id, "/tmp/hermes-root/profiles/current");
+        assert_eq!(routed.control_home.as_deref(), Some("/tmp/hermes-root"));
     }
 }

@@ -36,6 +36,32 @@ describe("composer prompt preparation", () => {
     expect(result.promptText).toBe((exists ? "@file:original.txt" : "@file:restaged.txt") + "\n\n原消息");
   });
 
+  it("on canonical gateway, non-image file retry skips legacy input.detect_drop and restages via file.attach", async () => {
+    vi.stubGlobal("FileReader", FakeFileReader);
+    const file = new File(["keep these bytes"], "notes.txt", { type: "text/plain" });
+    const staged = { attached: true, path: "/profile/attachments/notes.txt", ref_text: "@file:notes.txt" };
+    const attachFile = vi.fn().mockResolvedValue({ ...staged, ref_text: "@file:notes-retry.txt" });
+    const detectDroppedPath = vi.fn();
+    const result = await prepareComposerPrompt(
+      "s1",
+      {
+        text: "重试文件",
+        attachments: [{ id: "f1", source: "browser", kind: "file", name: file.name, file, status: "ready" }],
+      },
+      {
+        uploadFile: vi.fn(),
+        attachImage: vi.fn(),
+        attachFile,
+        detectDroppedPath,
+        canonicalGateway: true,
+      },
+      { stagedFiles: new Map([["f1", staged]]) },
+    );
+    expect(detectDroppedPath).not.toHaveBeenCalled();
+    expect(attachFile).toHaveBeenCalledTimes(1);
+    expect(result.promptText).toBe("@file:notes-retry.txt\n\n重试文件");
+  });
+
   it("attaches an in-browser image File via image.attach_bytes, never REST upload", async () => {
     vi.stubGlobal("FileReader", FakeFileReader);
     const bytes = new Uint8Array([1, 2, 3, 4]);
@@ -184,6 +210,57 @@ describe("composer prompt preparation", () => {
     expect(attachImage).toHaveBeenCalledWith("s1", "/home/me/local.png");
     expect(attachImageBytes).not.toHaveBeenCalled();
     expect(readImageBytes).not.toHaveBeenCalled();
+  });
+
+  it("on canonical gateway, native local path image pick and retry always use image.attach_bytes and never image.attach/image.detach", async () => {
+    const readImageBytes = vi.fn(async () => ({
+      contentBase64: "iVBORw==",
+      filename: "local-picked.png",
+    }));
+    const attachImageBytes = vi.fn(async () => ({
+      attached: true,
+      text: "[User attached image: local-picked.png]",
+      name: "local-picked.png",
+      path: "/home/.hermes/profiles/work/image_cache/local-picked.png",
+      mime: "image/png",
+    }));
+    const attachImage = vi.fn();
+    const detachImage = vi.fn();
+
+    const first = await prepareComposerPrompt(
+      "s1",
+      {
+        text: "看图",
+        attachments: [{
+          id: "a1",
+          source: "path",
+          path: "/Users/enzo/Pictures/local-picked.png",
+          name: "local-picked.png",
+          kind: "image",
+          status: "ready",
+        }],
+      },
+      {
+        attachImage,
+        attachImageBytes,
+        remote: false,
+        canonicalGateway: true,
+        readImageBytes,
+        detectDroppedPath: vi.fn(),
+      },
+      {
+        previousPaths: new Map([["a1", "/home/.hermes/profiles/work/image_cache/old.png"]]),
+        detachImage,
+      },
+    );
+
+    expect(readImageBytes).toHaveBeenCalledWith("/Users/enzo/Pictures/local-picked.png");
+    expect(attachImageBytes).toHaveBeenCalledWith("s1", "iVBORw==", "local-picked.png");
+    expect(attachImage).not.toHaveBeenCalled();
+    expect(detachImage).not.toHaveBeenCalled();
+    expect(first.attachments).toEqual([
+      { path: "/home/.hermes/profiles/work/image_cache/local-picked.png", mime: "image/png" },
+    ]);
   });
 
   it("attaches an in-browser PDF File via file.attach with a data URL", async () => {
@@ -510,5 +587,42 @@ describe("workspace block announcement", () => {
   it("sends only the user text once the workspace was announced", async () => {
     const result = await prepareComposerPrompt("s1", payload, helpers, { announceWorkspace: false });
     expect(result.promptText).toBe("看看 README");
+  });
+
+  it("fills canonical attachment MIME from Core's attached.mime when client mimeType is empty (#5)", async () => {
+    const { PromptSubmitParams } = await import("@hermes/protocol");
+    const result = await prepareComposerPrompt(
+      "s1",
+      {
+        text: "看图",
+        attachments: [
+          {
+            id: "img-1",
+            source: "path",
+            path: "/tmp/a.png",
+            name: "a.png",
+            kind: "image",
+            status: "ready",
+            mimeType: "",
+          },
+        ],
+      },
+      {
+        attachImage: vi.fn(async () => ({
+          attached: true,
+          path: "/img/a.png",
+          mime: "image/png",
+          name: "a.png",
+        })),
+        detectDroppedPath: vi.fn(),
+      },
+    );
+    expect(result.attachments).toEqual([{ path: "/img/a.png", mime: "image/png" }]);
+    const parsed = PromptSubmitParams.safeParse({
+      session_id: "s1",
+      text: result.promptText,
+      attachments: result.attachments,
+    });
+    expect(parsed.success).toBe(true);
   });
 });

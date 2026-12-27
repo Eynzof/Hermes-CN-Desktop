@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { wireProfile, withProfileQuery } from "@/lib/session-profile";
 import {
   BundledSkillsStatus,
   MutationOkResponse,
@@ -38,11 +39,9 @@ export function replaceSkillFrontmatterName(content: string, name: string): stri
   return `${bom}${renamed}${source.slice(frontmatterEnd)}`;
 }
 
-// 给路径追加 ?profile=（管理范围 scope）。override 为空时不动 URL，行为与历史一致。
-function scopedPath(path: string, override?: string | null): string {
-  if (!override) return path;
-  const sep = path.includes("?") ? "&" : "?";
-  return `${path}${sep}profile=${encodeURIComponent(override)}`;
+// 给路径追加 ?profile=（管理范围 scope）；显式路由（多档案网关/Webapp）下总是携带有效档案归属。
+function scopedPath(path: string, effectiveProfile: string, override?: string | null): string {
+  return withProfileQuery(path, override || effectiveProfile);
 }
 
 // profileOverride 不传（默认）= 活跃档案，行为与历史完全一致（聊天/面板等沿用）。
@@ -53,7 +52,7 @@ export function useSkills(profileOverride?: string | null) {
   return useQuery<SkillInfo[]>({
     queryKey: ["skills", eff],
     queryFn: ({ signal }) =>
-      fetchJSON(scopedPath("/api/skills", profileOverride), { signal }, SkillsResponse),
+      fetchJSON(scopedPath("/api/skills", eff, profileOverride), { signal }, SkillsResponse),
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
   });
@@ -61,13 +60,17 @@ export function useSkills(profileOverride?: string | null) {
 
 export function useToggleSkill(profileOverride?: string | null) {
   const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
   return useMutation({
-    mutationFn: (vars: { name: string; enabled: boolean }) =>
-      putJSON(
-        "/api/skills/toggle",
-        profileOverride ? { ...vars, profile: profileOverride } : vars,
+    mutationFn: (vars: { name: string; enabled: boolean }) => {
+      const wired = wireProfile(eff);
+      return putJSON(
+        withProfileQuery("/api/skills/toggle", eff),
+        wired ? { ...vars, profile: wired } : vars,
         MutationOkResponse,
-      ),
+      );
+    },
     // 失效所有档案的 skills query（含 scoped 与活跃），两边都会重新拉。
     onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
   });
@@ -81,7 +84,11 @@ export function useBundledSkills(profileOverride?: string | null) {
     queryKey: ["skills", eff, "bundled"],
     queryFn: async ({ signal }) => {
       try {
-        return await fetchJSON(scopedPath("/api/skills/bundled", profileOverride), { signal }, BundledSkillsStatus);
+        return await fetchJSON(
+          scopedPath("/api/skills/bundled", eff, profileOverride),
+          { signal },
+          BundledSkillsStatus,
+        );
       } catch (error) {
         if (error instanceof Error && /^HTTP (404|405):/.test(error.message)) return null;
         throw error;
@@ -96,13 +103,17 @@ export function useBundledSkills(profileOverride?: string | null) {
 /** 一次写完配置：全部关闭 / 恢复 / 全部开启，或整组（names）开关。 */
 export function useSwitchBundledSkills(profileOverride?: string | null) {
   const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
   return useMutation<BundledSkillsStatus, Error, { action: BundledSkillsAction; names?: string[] }>({
-    mutationFn: (vars) =>
-      putJSON(
-        "/api/skills/bundled",
-        profileOverride ? { ...vars, profile: profileOverride } : vars,
+    mutationFn: (vars) => {
+      const wired = wireProfile(eff);
+      return putJSON(
+        withProfileQuery("/api/skills/bundled", eff),
+        wired ? { ...vars, profile: wired } : vars,
         BundledSkillsStatus,
-      ),
+      );
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
   });
 }
@@ -114,17 +125,18 @@ export function useCopyBuiltinSkill(profileOverride?: string | null) {
   return useMutation({
     mutationFn: async ({ sourceName, name, category }: CopyBuiltinSkillInput) => {
       const source = await fetchJSON(
-        scopedPath(`/api/skills/content?name=${encodeURIComponent(sourceName)}`, profileOverride),
+        scopedPath(`/api/skills/content?name=${encodeURIComponent(sourceName)}`, effectiveProfile, profileOverride),
         undefined,
         SkillContentResponse,
       );
+      const wired = wireProfile(effectiveProfile);
       return postJSON(
-        "/api/skills",
+        withProfileQuery("/api/skills", effectiveProfile),
         {
           name,
           content: replaceSkillFrontmatterName(source.content, name),
           category: category || undefined,
-          profile: profileOverride || undefined,
+          profile: wired || undefined,
         },
         SkillWriteResponse,
       );
@@ -171,6 +183,7 @@ export function useSkillMarkdown(
       if (!name) throw new Error("缺少技能名称");
       const path = scopedPath(
         `/api/skills/content?name=${encodeURIComponent(name)}`,
+        eff,
         profileOverride,
       );
       return fetchJSON(path, { signal }, SkillContentResponse);

@@ -3,6 +3,7 @@ import { getDefaultStore } from "jotai";
 import type { GatewayEvent } from "@hermes/protocol";
 import { subscribeAppVisibility } from "@/lib/app-visibility";
 import { getGatewayClient, parseGatewayFrameParams } from "@/lib/gateway-client";
+import { runtime } from "@/lib/runtime";
 import { createDeltaCoalescer } from "@/lib/gateway-delta-coalescer";
 import {
   isDefinitiveMissingSessionError,
@@ -23,6 +24,7 @@ import {
   gwSessionIdAtom,
   markReplyIncompleteAtom,
   markStreamsReconnectingAtom,
+  rebaseEventSeqAtom,
   resetChatSessionAtom,
   restorePendingClarificationAtom,
   terminateAllStreamsAtom,
@@ -57,13 +59,19 @@ interface ReplayResult {
   events?: unknown;
   reset?: unknown;
   truncated?: unknown;
+  last_sequence?: unknown;
 }
 
-const HOLD_LIMIT_MS = 5_000;
+const MAX_HELD_EVENTS = 2_000;
+
+interface HeldEventBuffer {
+  events: GatewayEvent[];
+  overflowed: boolean;
+}
 
 let runtimeBridge: GatewayRuntimeBridge | null = null;
 let reattachInFlight = false;
-const heldEvents = new Map<string, GatewayEvent[]>();
+const heldEvents = new Map<string, HeldEventBuffer>();
 
 function primaryLease(bridge: GatewayRuntimeBridge | null): GatewayRuntimeLease {
   const first = bridge?.leases[0];
@@ -94,28 +102,53 @@ function applyGatewayEventAndSync(
   }
 }
 
-function holdEvents(sessionId: string): () => void {
-  heldEvents.set(sessionId, []);
-  const release = () => {
-    clearTimeout(timer);
+function holdEvents(sessionId: string): (targetSessionId?: string) => void {
+  const buffer: HeldEventBuffer = { events: [], overflowed: false };
+  heldEvents.set(sessionId, buffer);
+  let released = false;
+  return (targetSessionId?: string) => {
+    if (released) return;
+    released = true;
     const held = heldEvents.get(sessionId);
-    heldEvents.delete(sessionId);
-    const { store } = primaryLease(runtimeBridge);
-    const last = store.get(chatRuntimeBySessionAtom)[sessionId]?.lastEventSeq ?? 0;
-    held
-      ?.filter((event) => (eventSeq(event) ?? Infinity) > last)
+    if (held === buffer) {
+      heldEvents.delete(sessionId);
+    }
+    const { store, queryClient } = primaryLease(runtimeBridge);
+    const activeId = targetSessionId || sessionId;
+    if (held?.overflowed) {
+      store.set(markReplyIncompleteAtom, activeId);
+      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+    }
+    const last = store.get(chatRuntimeBySessionAtom)[activeId]?.lastEventSeq ?? 0;
+    held?.events
+      .filter((event) => (eventSeq(event) ?? Infinity) > last)
       .forEach((event) => runtimeBridge?.dispatchEvent(event));
   };
-  const timer = setTimeout(release, HOLD_LIMIT_MS);
-  return release;
 }
 
-function applyMissedEvents(sessionId: string, replay: ReplayResult | undefined): void {
+function applyMissedEvents(
+  sessionId: string,
+  replay: ReplayResult | undefined,
+  resumedLastSeq?: number,
+): void {
   const { store } = primaryLease(runtimeBridge);
+  const reset = replay?.reset === true;
+  if (reset) {
+    const nextSeq =
+      typeof replay?.last_sequence === "number"
+        ? replay.last_sequence
+        : typeof resumedLastSeq === "number"
+          ? resumedLastSeq
+          : 0;
+    // Lower/rebase lastEventSeq to the resumed snapshot boundary before buffered
+    // events from the new replay epoch are released so lower sequence numbers
+    // are not dropped against the pre-reset high-water mark (#4).
+    store.set(rebaseEventSeqAtom, { sessionId, lastEventSeq: nextSeq });
+    return;
+  }
   const usable =
     replay &&
     replay.session_id === sessionId &&
-    replay.reset !== true &&
     Array.isArray(replay.events);
   if (!usable || replay.truncated === true) {
     store.set(markReplyIncompleteAtom, sessionId);
@@ -205,9 +238,10 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   reattachInFlight = true;
   const { store, queryClient } = primaryLease(runtimeBridge);
   let replay: ReplayResult | undefined;
+  let resumedLastSeq: number | undefined;
   let resumedYolo: boolean | undefined;
   let failedSessionIds: string[] = [];
-  let release = () => {};
+  let release: (targetSessionId?: string) => void = () => {};
   try {
     await reattachAfterReconnect({
       getActiveSessionId: () => store.get(gwSessionIdAtom),
@@ -231,13 +265,19 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
                 : {
                     since_seq: lastSeq,
                     since_session_id: attachedId,
-                    ...(client.replayEpoch ? { epoch: client.replayEpoch } : {}),
+                    // Canonical gateway tracks replay_epoch per session inside
+                    // CanonicalSessionTracker; sending process-level client.replayEpoch
+                    // causes Core to reject replay with a reset.
+                    ...(!runtime.isNativeGateway() && client.replayEpoch
+                      ? { epoch: client.replayEpoch }
+                      : {}),
                   }),
             },
             { timeoutMs: 300_000 },
           ),
         );
         replay = (result as { replay?: ReplayResult }).replay;
+        resumedLastSeq = typeof result.last_sequence === "number" ? result.last_sequence : undefined;
         resumedYolo =
           typeof result.info?.yolo === "boolean"
             ? result.info.yolo
@@ -251,8 +291,11 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
-        applyMissedEvents(gatewaySessionId, replay);
-        release();
+        applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
+        if (replay?.reset === true || replay?.truncated === true) {
+          void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+        }
+        release(gatewaySessionId);
         if (turnStartedAt !== undefined || resumedYolo !== undefined) {
           store.set(applyGatewayEventAtom, {
             type: "session.info",
@@ -359,8 +402,15 @@ export function ensureGatewayRuntime(): GatewayRuntimeBridge {
 
   bridge.unsubscribeAny = client.onAny((event) => {
     const held = event.session_id ? heldEvents.get(event.session_id) : undefined;
-    if (held) held.push(event);
-    else coalescer.dispatch(event);
+    if (held) {
+      if (held.events.length < MAX_HELD_EVENTS) {
+        held.events.push(event);
+      } else {
+        held.overflowed = true;
+      }
+    } else {
+      coalescer.dispatch(event);
+    }
   });
 
   const desktop = typeof window !== "undefined" ? window.hermesDesktop : undefined;

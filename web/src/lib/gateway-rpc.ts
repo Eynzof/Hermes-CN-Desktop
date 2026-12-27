@@ -21,7 +21,7 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { parseGatewayResult } from "@/lib/gateway-result";
 import { ensureGatewayRuntime } from "@/lib/gateway-runtime";
 import { getCachedModelOptions } from "@/lib/model-options-cache";
-import { wireProfile } from "@/lib/session-profile";
+import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
 
 /**
  * Stateless JSON-RPC helpers over the Gateway WebSocket.
@@ -34,9 +34,13 @@ import { wireProfile } from "@/lib/session-profile";
 
 export async function requestSessionUsage(sessionId: string): Promise<SessionUsageResult> {
   ensureGatewayRuntime();
+  const profile = sessionWireProfile(sessionId);
   return parseGatewayResult(
     SessionUsageResult,
-    await getGatewayClient().request("session.usage", { session_id: sessionId }),
+    await getGatewayClient().request("session.usage", {
+      session_id: sessionId,
+      ...(profile ? { profile } : {}),
+    }),
     "session.usage",
   );
 }
@@ -47,6 +51,7 @@ export async function requestSessionCompress(
 ): Promise<SessionCompressResult> {
   ensureGatewayRuntime();
   const focus = focusTopic?.trim();
+  const profile = sessionWireProfile(sessionId);
   return parseGatewayResult(
     SessionCompressResult,
     await getGatewayClient().request(
@@ -54,6 +59,7 @@ export async function requestSessionCompress(
       {
         session_id: sessionId,
         ...(focus ? { focus_topic: focus } : {}),
+        ...(profile ? { profile } : {}),
       },
       { timeoutMs: 180_000 },
     ),
@@ -66,7 +72,9 @@ export async function requestModelOptions(
   profileName?: string | null,
 ): Promise<ModelOptionsResult> {
   ensureGatewayRuntime();
-  const profile = sessionId ? undefined : wireProfile(profileName);
+  const profile = sessionId
+    ? sessionWireProfile(sessionId, profileName ?? undefined)
+    : wireProfile(profileName);
   return getCachedModelOptions(
     sessionId ?? (profile ? `profile:${profile}` : undefined),
     async () =>
@@ -97,12 +105,16 @@ export async function requestCommandsCatalog(opts?: {
   profile?: string | null;
 }): Promise<CommandsCatalogResult> {
   ensureGatewayRuntime();
-  const profile = wireProfile(opts?.profile);
+  const profile = opts?.sessionId
+    ? sessionWireProfile(opts.sessionId, opts.profile ?? undefined)
+    : wireProfile(opts?.profile);
+  // Core `CommandsCatalogParams` and canonical `discover_commands` allow only
+  // `session_id` and `profile` (forbidding `cwd`; project skills resolve from
+  // the session's workspace on Core).
   return parseGatewayResult(
     CommandsCatalogResult,
     await getGatewayClient().request("commands.catalog", {
       ...(opts?.sessionId ? { session_id: opts.sessionId } : {}),
-      ...(opts?.cwd ? { cwd: opts.cwd } : {}),
       ...(profile ? { profile } : {}),
     }),
     "commands.catalog",
@@ -115,7 +127,7 @@ export async function requestExecSlashCommand(
   opts?: { profile?: string | null },
 ): Promise<SlashExecResult> {
   ensureGatewayRuntime();
-  const profile = wireProfile(opts?.profile);
+  const profile = sessionWireProfile(sessionId, opts?.profile ?? undefined);
   return parseGatewayResult(
     SlashExecResult,
     await getGatewayClient().request(
@@ -136,8 +148,12 @@ export async function requestCompletePath(
   opts?: { sessionId?: string; cwd?: string },
 ): Promise<SlashCompletionResult> {
   ensureGatewayRuntime();
-  const params: { word: string; session_id?: string; cwd?: string } = { word };
-  if (opts?.sessionId) params.session_id = opts.sessionId;
+  const params: { word: string; session_id?: string; cwd?: string; profile?: string } = { word };
+  if (opts?.sessionId) {
+    params.session_id = opts.sessionId;
+    const profile = sessionWireProfile(opts.sessionId);
+    if (profile) params.profile = profile;
+  }
   if (opts?.cwd) params.cwd = opts.cwd;
   return parseGatewayResult(
     SlashCompletionResult,
@@ -150,14 +166,17 @@ export async function requestDispatchCommand(
   sessionId: string,
   name: string,
   arg = "",
+  profileName?: string | null,
 ): Promise<CommandDispatchResult> {
   ensureGatewayRuntime();
+  const profile = sessionWireProfile(sessionId, profileName ?? undefined);
   return parseGatewayResult(
     CommandDispatchResult,
     await getGatewayClient().request("command.dispatch", {
       session_id: sessionId,
       name,
       arg,
+      ...(profile ? { profile } : {}),
     }),
     "command.dispatch",
   );
@@ -200,7 +219,7 @@ export async function requestSaveExpiredApprovalRule(
   opts?: { profile?: string | null },
 ): Promise<ApprovalSaveRuleResult> {
   ensureGatewayRuntime();
-  const profile = wireProfile(opts?.profile);
+  const profile = sessionWireProfile(sessionId, opts?.profile ?? undefined);
   return parseGatewayResult(
     ApprovalSaveRuleResult,
     await getGatewayClient().request("approval.save_rule", {
@@ -212,16 +231,25 @@ export async function requestSaveExpiredApprovalRule(
   );
 }
 
+function sessionWireProfile(sessionId: string, profile?: string): string | undefined {
+  // Always prefer the session's registered owner profile over any ambient active
+  // profile so cross-profile chats stage images/files on the owning subscription (#5).
+  return wireProfile(sessionProfileOf(sessionId) ?? profile);
+}
+
 export async function requestAttachImage(
   sessionId: string,
   path: string,
+  profile?: string,
 ): Promise<ImageAttachResult> {
   ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile);
   return parseGatewayResult(
     ImageAttachResult,
     await getGatewayClient().request("image.attach", {
       session_id: sessionId,
       path,
+      ...(wired ? { profile: wired } : {}),
     }),
     "image.attach",
   );
@@ -231,14 +259,17 @@ export async function requestAttachImageBytes(
   sessionId: string,
   contentBase64: string,
   filename?: string,
+  profile?: string,
 ): Promise<ImageAttachResult> {
   ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile);
   return parseGatewayResult(
     ImageAttachResult,
     await getGatewayClient().request("image.attach_bytes", {
       session_id: sessionId,
       content_base64: contentBase64,
       ...(filename ? { filename } : {}),
+      ...(wired ? { profile: wired } : {}),
     }),
     "image.attach_bytes",
   );
@@ -249,8 +280,10 @@ export async function requestAttachFile(
   path?: string,
   dataUrl?: string,
   name?: string,
+  profile?: string,
 ): Promise<FileAttachResult> {
   ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile);
   return parseGatewayResult(
     FileAttachResult,
     await getGatewayClient().request("file.attach", {
@@ -258,6 +291,7 @@ export async function requestAttachFile(
       ...(path ? { path } : {}),
       ...(dataUrl ? { data_url: dataUrl } : {}),
       ...(name ? { name } : {}),
+      ...(wired ? { profile: wired } : {}),
     }),
     "file.attach",
   );
@@ -266,13 +300,16 @@ export async function requestAttachFile(
 export async function requestDetectDroppedPath(
   sessionId: string,
   path: string,
+  profile?: string,
 ): Promise<InputDetectDropResult> {
   ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile);
   return parseGatewayResult(
     InputDetectDropResult,
     await getGatewayClient().request("input.detect_drop", {
       session_id: sessionId,
       text: path,
+      ...(wired ? { profile: wired } : {}),
     }),
     "input.detect_drop",
   );
@@ -282,10 +319,18 @@ export async function requestDetectDroppedPath(
  * Makes sure a session's agent build has started, without waiting for it. Every supported Core starts
  * it on `image.detach`, and detaching a path that was never attached changes nothing else.
  */
-export async function requestAgentBuildStart(sessionId: string): Promise<void> {
+export async function requestAgentBuildStart(sessionId: string, profile?: string): Promise<void> {
   ensureGatewayRuntime();
+  if (getGatewayClient().isCanonicalGateway) return;
+  const wired = sessionWireProfile(sessionId, profile);
   // Not this caller's failure to report: the `config.set` that follows says so if the session is gone.
-  await getGatewayClient().request("image.detach", { session_id: sessionId, path: "-" }).catch(() => undefined);
+  await getGatewayClient()
+    .request("image.detach", {
+      session_id: sessionId,
+      path: "-",
+      ...(wired ? { profile: wired } : {}),
+    })
+    .catch(() => undefined);
 }
 
 export async function requestConfigSet(params: {
@@ -307,12 +352,14 @@ export async function requestSubagentSteer(
   subagentId: string,
   text: string,
 ) {
+  const profile = sessionWireProfile(sessionId);
   return parseGatewayResult(
     SubagentSteerResult,
     await getGatewayClient().request("subagent.steer", {
       session_id: sessionId,
       subagent_id: subagentId,
       text,
+      ...(profile ? { profile } : {}),
     }),
     "subagent.steer",
   );
@@ -322,11 +369,13 @@ export async function requestSubagentInterrupt(
   sessionId: string,
   subagentId: string,
 ) {
+  const profile = sessionWireProfile(sessionId);
   return parseGatewayResult(
     SubagentInterruptResult,
     await getGatewayClient().request("subagent.interrupt", {
       session_id: sessionId,
       subagent_id: subagentId,
+      ...(profile ? { profile } : {}),
     }),
     "subagent.interrupt",
   );

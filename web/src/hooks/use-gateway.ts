@@ -411,6 +411,7 @@ export function useGateway() {
       options?: {
         displayText?: string;
         images?: string[];
+        attachments?: Array<{ path: string; mime?: string }>;
         displayImages?: ImageEntry[];
         skipOptimisticStart?: boolean;
         afterStop?: boolean;
@@ -440,15 +441,23 @@ export function useGateway() {
               !message.metadata?.gatewayTurnId,
           )
           .at(-1)?.metadata?.clientMessageId;
+        const ownerProfile = wireProfile(sessionProfileOf(sessionId));
+        const gateway = getGatewayClient();
+        // Legacy tui_gateway PromptSubmitParams rejects unknown `attachments` with
+        // extra_forbidden; only attach explicit descriptors on canonical gateways (#5).
+        const sendExplicitAttachments =
+          gateway.isCanonicalGateway && Boolean(options?.attachments?.length);
         const params = PromptSubmitParams.parse({
           session_id: sessionId,
           text,
+          ...(ownerProfile ? { profile: ownerProfile } : {}),
           ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(stop || options?.afterStop ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
+          ...(sendExplicitAttachments ? { attachments: options?.attachments } : {}),
         });
 
-        const receipt = await getGatewayClient().request<PromptReceipt>(
+        const receipt = await gateway.request<PromptReceipt>(
           "prompt.submit",
           params,
           options?.dispatch ? { dispatch: options.dispatch } : undefined,

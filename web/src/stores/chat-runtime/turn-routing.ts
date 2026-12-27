@@ -183,6 +183,10 @@ export function noteEventSeq(runtime: ChatSessionRuntime, event: GatewayEvent): 
   return last !== undefined && first > last + 1 ? markActiveReplyIncomplete(next) : next;
 }
 
+export function rebaseSessionEventSeq(runtime: ChatSessionRuntime, nextSeq: number): ChatSessionRuntime {
+  return { ...markActiveReplyIncomplete(runtime), lastEventSeq: nextSeq };
+}
+
 export function markActiveReplyIncomplete(runtime: ChatSessionRuntime): ChatSessionRuntime {
   if (!runtime.messages.some((message) => message.role === "assistant" && message.status === "streaming")) return runtime;
   return {
