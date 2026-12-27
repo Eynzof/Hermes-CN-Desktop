@@ -416,7 +416,7 @@ export function ProfileBuilderRoute() {
                   mono
                 />
               </Field>
-              <Field label="command（stdio）">
+              <Field label="启动命令（stdio）">
                 <Input
                   value={mcpDraft.command}
                   onChange={(e) => setMcpDraft((d) => ({ ...d, command: e.target.value }))}

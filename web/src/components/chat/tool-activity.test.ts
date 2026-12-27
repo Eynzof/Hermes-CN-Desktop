@@ -60,14 +60,27 @@ describe("summarizeToolActivity", () => {
     expect(summary.meta).toBe("3 次浏览器操作、2 次搜索");
   });
 
-  it("falls back to the tool name for unknown tools", () => {
-    const summary = summarizeToolActivity([
+  it("falls back to the tool name for unknown tools and localizes known tools", () => {
+    const known = summarizeToolActivity([
       tool({ tool_id: "m-1", name: "skill_view" }),
       tool({ tool_id: "m-2", name: "skill_view" }),
     ]);
 
-    expect(summary.label).toBe("运行了 2 个工具");
-    expect(summary.meta).toBe("skill view ×2");
+    expect(known.label).toBe("运行了 2 个工具");
+    expect(known.meta).toBe("2 次技能调用");
+
+    const unknown = summarizeToolActivity([
+      tool({ tool_id: "u-1", name: "custom_vendor_tool" }),
+      tool({ tool_id: "u-2", name: "custom_vendor_tool" }),
+    ]);
+    expect(unknown.label).toBe("运行了 2 个工具");
+    expect(unknown.meta).toBe("custom vendor tool ×2");
+  });
+
+  it("renders single non-terminal tool summaries in Chinese instead of raw English names", () => {
+    expect(summarizeToolActivity([tool({ name: "read_file" })]).label).toBe("读取了文件");
+    expect(summarizeToolActivity([tool({ name: "web_search", status: "running" })]).label).toBe("正在网页搜索");
+    expect(summarizeToolActivity([tool({ name: "delegate_task", status: "error", error: "boom" })]).label).toBe("委派子任务失败");
   });
 
   it("follows the currently running tool while a batch is in flight", () => {
@@ -110,6 +123,6 @@ describe("summarizeToolActivity", () => {
     expect(summary.status).toBe("error");
     expect(summary.label).toBe("运行了 2 个工具，1 个失败");
     expect(summary.error).toBe("permission denied");
-    expect(summary.errors).toEqual([{ name: "file read", error: "permission denied" }]);
+    expect(summary.errors).toEqual([{ name: "读取文件", error: "permission denied" }]);
   });
 });

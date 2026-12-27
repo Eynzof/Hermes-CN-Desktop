@@ -1126,7 +1126,7 @@ export async function installTauriBridge(): Promise<void> {
       // and decide what to do (close and reopen, fix env vars, etc).
       // Throwing here would surface in the React error boundary, but
       // we never mounted React; the overlay IS the UI right now.
-      throw new Error(`runtime bootstrap failed: ${result.message}`);
+      throw new Error(`内置内核启动失败：${result.message}`);
     }
     config = await invokeCommand("get_runtime_config");
   }
@@ -1161,7 +1161,7 @@ export async function installTauriBridge(): Promise<void> {
       backendRecoveryDetail = versionState.detail;
     } else if (versionState.kind !== "ok") {
       assertCompatible();
-      throw new Error("version check failed during bridge installation");
+      throw new Error("桌面端初始化时版本校验失败");
     }
   }
 

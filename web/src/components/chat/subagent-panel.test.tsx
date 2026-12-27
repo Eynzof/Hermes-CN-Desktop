@@ -151,7 +151,7 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(traceList).toBeTruthy();
     expect(traceList.closest("[data-collapsible]")?.getAttribute("data-open")).toBe("true");
     expect(screen.getByText("并行调用 3 项")).toBeTruthy();
-    expect(screen.getByText("read_file ×3")).toBeTruthy();
+    expect(screen.getByText("读取文件 ×3")).toBeTruthy();
     expect(screen.getByText("llm-settings-storage.ts")).toBeTruthy();
     const expandedToggle = screen.getByRole("button", { name: "收起工具调用" });
     expect(expandedToggle.getAttribute("aria-expanded")).toBe("true");

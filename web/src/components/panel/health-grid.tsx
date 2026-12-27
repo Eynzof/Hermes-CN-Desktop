@@ -383,7 +383,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         value: modelName,
         sub: modelName !== "—" ? ctxLabel : "还没有选择模型",
         detail: modelName !== "—"
-          ? `Provider：${lastUsedModel?.providerName ?? lastUsedModel?.provider ?? modelInfo?.provider ?? "—"}`
+          ? `服务商：${lastUsedModel?.providerName ?? lastUsedModel?.provider ?? modelInfo?.provider ?? "—"}`
           : "没有默认模型时，新对话可能发不出去。",
         mono: true,
         actionTo: modelName === "—" ? "/models" : undefined,
@@ -444,7 +444,7 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
       {
         id: "skills",
         group: "extensions",
-        label: "Skills",
+        label: "技能",
         tone: skillsQuery.isError ? "err" : skills ? "ok" : "warn",
         value: skillsQuery.isError ? "读取失败" : skills ? `${skillsEnabled} 个已启用` : "检测中",
         sub: skills ? `共 ${skillsTotal} 个` : "正在读取技能列表…",

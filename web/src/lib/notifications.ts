@@ -14,6 +14,8 @@ import { readNotificationSettings, type NotificationSettings } from "@/stores/ui
 import type { DesktopNotifyResult } from "@/lib/runtime";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { queryClient } from "@/lib/query-client";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+import { presentError } from "@/lib/error-presentation";
 
 export interface NotificationAction {
   dedupeKey: string;
@@ -47,6 +49,17 @@ function firstNonEmptyString(values: unknown[]): string | undefined {
     if (typeof value === "string" && value.trim().length > 0) return value;
   }
   return undefined;
+}
+
+function localizeNotificationError(detail: string | undefined): string {
+  if (!detail) return "这次回复没有完成，点击查看详情";
+  const trimmed = detail.trim();
+  if (!trimmed) return "这次回复没有完成，点击查看详情";
+  const humanized = humanizeGatewayError(trimmed);
+  if (humanized !== trimmed) return humanized;
+  if (/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+  const presented = presentError(trimmed);
+  return presented.title !== "这次回复出错了" ? presented.title : trimmed;
 }
 
 function lastUserPromptSummary(
@@ -120,7 +133,7 @@ export function decideNotification(input: {
         dedupeKey,
         kind: "error",
         title: "回复出错",
-        body: truncate(detail ?? "这次回复没有完成，点击查看详情", MAX_BODY_CHARS),
+        body: truncate(localizeNotificationError(detail), MAX_BODY_CHARS),
       };
     }
     return {

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSetAtom } from "jotai";
 import { SysHelpIcon, SysKeyIcon, SysLockIcon } from "@hermes/icons";
 import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
+import { humanizeGatewayError } from "@/lib/gateway-result";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
 import {
   answerClarificationQuestionAtom,
@@ -89,7 +90,7 @@ export function ClarificationDialog({ request }: { request: PendingClarification
         closeCard(request);
       }
     } catch (cause) {
-      setFailure(cause instanceof Error ? cause.message : String(cause));
+      setFailure(humanizeGatewayError(cause));
     } finally {
       setBusy(false);
     }
@@ -151,7 +152,7 @@ export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }
       setValue("");
       remove(request);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(humanizeGatewayError(err));
     } finally {
       setSending(null);
     }

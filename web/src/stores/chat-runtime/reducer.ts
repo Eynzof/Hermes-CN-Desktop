@@ -12,6 +12,7 @@ import {
   normalizeReasoningText,
   providerWaitStatusKind,
 } from "@/lib/reasoning-filter";
+import { toolPreparingLabel } from "@/components/chat/tool-catalog";
 import {
   reduceMoaAggregatingEvent,
   reduceMoaPhaseEvent,
@@ -47,6 +48,7 @@ import {
   isMoaStatusKind,
   isProviderStatusKind,
   isStreamingStatus,
+  localizeWarningNotice,
   looseComparableText,
   mergeFinalTextPart,
   OPTIMISTIC_ASSISTANT_PROGRESS,
@@ -441,10 +443,11 @@ function reduceGatewayEventInner(
         },
       );
 
-      const warningText =
+      const rawWarningText =
         typeof payload.warning === "string" && payload.warning.trim()
           ? payload.warning
           : undefined;
+      const warningText = rawWarningText ? localizeWarningNotice(rawWarningText) : undefined;
       if (warningText) {
         next = appendNoticeMessage(next, sessionId, now + 1, warningText, "warning");
       }
@@ -525,7 +528,7 @@ function reduceGatewayEventInner(
       const name = typeof payload.name === "string" ? payload.name : "";
       return {
         ...runtime,
-        statusMessage: name ? `正在准备调用 ${name}…` : "正在准备调用工具…",
+        statusMessage: toolPreparingLabel(name),
         statusKind: "tool_generating",
         statusUpdatedAt: now,
         retryWait: undefined,

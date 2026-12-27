@@ -167,53 +167,48 @@ fn looks_like_url(s: &str) -> bool {
 fn validate_open_target(raw: &str) -> AppResult<PathBuf> {
     let path = raw.trim();
     if path.is_empty() {
-        return Err(AppError::InvalidRequest("Empty path".to_string()));
+        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
     }
     if looks_like_url(path) {
         return Err(AppError::InvalidRequest(format!(
-            "Refusing to open URL target: {path}"
+            "不支持直接打开 URL 路径：{path}"
         )));
     }
     let candidate = PathBuf::from(path);
-    fs::metadata(&candidate)
-        .map_err(|e| AppError::InvalidRequest(format!("Path is not accessible: {e}")))?;
+    fs::metadata(&candidate).map_err(|e| AppError::InvalidRequest(format!("路径不可访问：{e}")))?;
     Ok(candidate)
 }
 
 fn validate_external_url(raw: &str) -> AppResult<String> {
     let target = raw.trim();
     if target.is_empty() {
-        return Err(AppError::InvalidRequest("Empty URL".to_string()));
+        return Err(AppError::InvalidRequest("链接不能为空".to_string()));
     }
 
     let parsed = url::Url::parse(target)
-        .map_err(|e| AppError::InvalidRequest(format!("Invalid URL: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest(format!("链接格式无效：{e}")))?;
 
     match parsed.scheme() {
         "http" | "https" => {
             if parsed.host().is_none() {
-                return Err(AppError::InvalidRequest(
-                    "URL must include a host".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("链接缺少主机名".to_string()));
             }
         }
         "mailto" => {
             if parsed.path().trim().is_empty() {
-                return Err(AppError::InvalidRequest(
-                    "mailto URL must include an address".to_string(),
-                ));
+                return Err(AppError::InvalidRequest("邮件链接缺少邮箱地址".to_string()));
             }
         }
         "obsidian" => {
             if parsed.host_str().is_none() {
                 return Err(AppError::InvalidRequest(
-                    "obsidian URL must include an action".to_string(),
+                    "Obsidian 链接缺少操作目标".to_string(),
                 ));
             }
         }
         scheme => {
             return Err(AppError::InvalidRequest(format!(
-                "Refusing to open unsupported URL scheme: {scheme}"
+                "不支持打开此链接协议：{scheme}"
             )));
         }
     }
@@ -229,7 +224,7 @@ pub async fn open_workspace_path(
     require_local_filesystem(&state, "本机 Finder / 资源管理器")?;
     let target = validate_open_target(&input.path)?;
 
-    open::that(&target).map_err(|e| AppError::FileError(format!("Failed to open: {}", e)))?;
+    open::that(&target).map_err(|e| AppError::FileError(format!("打开目标失败：{}", e)))?;
 
     Ok(SimpleApiResult {
         ok: true,
@@ -241,7 +236,7 @@ pub async fn open_workspace_path(
 pub async fn open_external_url(input: ExternalUrlInput) -> AppResult<SimpleApiResult> {
     let target = validate_external_url(&input.url)?;
 
-    open::that(&target).map_err(|e| AppError::FileError(format!("Failed to open URL: {}", e)))?;
+    open::that(&target).map_err(|e| AppError::FileError(format!("打开链接失败：{}", e)))?;
 
     Ok(SimpleApiResult {
         ok: true,

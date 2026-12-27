@@ -14,6 +14,7 @@ import {
   type ApprovalSaveRuleStatus,
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { humanizeGatewayError } from "@/lib/gateway-result";
 import { useGateway } from "@/hooks/use-gateway";
 import { removeApprovalAtom, type PendingApproval } from "@/stores/chat";
 import { ApprovalCommandView } from "./approval-command";
@@ -162,7 +163,7 @@ export function ApprovalCard({
       }
       dismiss();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = humanizeGatewayError(err);
       setError(message || "没能发送你的选择，请重试");
     } finally {
       setResponding(null);
@@ -188,7 +189,7 @@ export function ApprovalCard({
       }
       setRuleFeedback(saveRuleFeedback(result));
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = humanizeGatewayError(err);
       setRuleFeedback({
         tone: "err",
         settled: false,

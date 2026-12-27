@@ -1,5 +1,6 @@
 import type { MessagesResponse } from "@hermes/protocol";
 import { GatewayRpcError, type GatewayDispatchObserver } from "./gateway-client";
+import { humanizeGatewayError } from "./gateway-result";
 
 export interface PromptNotice {
   status: "unsent" | "uncertain" | "checking" | "retrying";
@@ -127,7 +128,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
     } catch (error) {
       if (generation !== current) return;
       const failure = error instanceof Error ? error : new Error(String(error));
-      reason = failure.message;
+      reason = humanizeGatewayError(failure);
       uncertainAttempt ||= dispatched && !rejectedBeforeAdmission(error);
       if (uncertainAttempt) {
         const delivered = await reconcile();

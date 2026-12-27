@@ -120,16 +120,27 @@ export function buildCompletePathWord(query: string): string {
   return REF_STARTERS.has(query.toLowerCase()) ? `@${query}:` : `@${query}`;
 }
 
+const CORE_MENTION_META_ZH: Readonly<Record<string, string>> = {
+  "attach file": "引用项目文件内容",
+  "attach folder": "引用项目目录结构",
+  "git diff": "工作区未暂存改动（git diff）",
+  "staged diff": "已暂存改动（git diff --staged）",
+  "git log": "最近提交记录（git log）",
+  "fetch url": "抓取网页内容",
+};
+
 /** Map a backend `complete.path` item into a composer mention candidate. */
 export function classifyMention(item: SlashCompletionItem): MentionCandidate {
   const text = item.text;
   const kindMatch = KIND_RE.exec(text);
   const rawKind = kindMatch?.[1]?.toLowerCase();
   const kind: MentionKind = rawKind === "image" ? "file" : ((rawKind as MentionKind) ?? "simple");
+  const rawMeta = item.meta?.trim();
+  const localizedMeta = rawMeta ? (CORE_MENTION_META_ZH[rawMeta.toLowerCase()] ?? rawMeta) : undefined;
   return {
     insertText: text,
     display: item.display?.trim() || text,
-    meta: item.meta?.trim() || undefined,
+    meta: localizedMeta,
     kind,
     keepOpen: text.endsWith(":"),
   };

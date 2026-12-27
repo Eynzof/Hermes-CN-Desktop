@@ -87,7 +87,7 @@ function isDevBypassEnabled(): boolean {
 
 function parseBackendVersion(data: unknown): BackendVersionInfo {
   if (!data || typeof data !== "object" || typeof (data as { version?: unknown }).version !== "string") {
-    throw new Error("backend version response missing version string");
+    throw new Error("内核版本响应缺少版本号");
   }
   return data as BackendVersionInfo;
 }
@@ -129,7 +129,7 @@ function isExternalBackendUnreachable(error: unknown): boolean {
   // perspective, while all other proxy errors remain strict.
   return code === "proxy_error"
     && error instanceof Error
-    && error.message.includes("Request timed out");
+    && (error.message.includes("Request timed out") || error.message.includes("请求超时"));
 }
 
 /**
@@ -325,5 +325,5 @@ export function assertCompatible(): void {
     throw new Error(`backend version unavailable: ${state.reason}`);
   }
 
-  throw new Error("backend version check has not completed");
+  throw new Error("尚未完成内核版本校验");
 }

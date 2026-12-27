@@ -1,4 +1,9 @@
 import type { ChatToolItem } from "./chat-types";
+import {
+  isTerminalToolName,
+  lookupToolCatalog,
+  toolDisplayLabel,
+} from "./tool-catalog";
 
 export type ToolActivityStatus = ChatToolItem["status"];
 
@@ -12,82 +17,21 @@ export interface ToolActivitySummary {
   elapsedMs?: number;
 }
 
-const TERMINAL_TOOL_NAMES = new Set(["bash", "command", "shell", "terminal"]);
-
-function normalizeName(name: string): string {
-  const trimmed = name.trim();
-  return trimmed || "tool";
-}
-
-function displayName(name: string): string {
-  return normalizeName(name).replace(/[_-]+/g, " ");
-}
-
-function isTerminalTool(name: string): boolean {
-  return TERMINAL_TOOL_NAMES.has(normalizeName(name).toLowerCase());
-}
-
-// 折叠摘要按「做了什么」归类，而不是罗列工具原名：用户关心的是跑了几条
-// 命令、搜了几次、改了几个文件（对照 Claude Desktop 的 "Ran 6 tools"）。
-interface ToolCategory {
-  key: string;
-  matches: (name: string) => boolean;
-  format: (count: number) => string;
-}
-
-const TOOL_CATEGORIES: ToolCategory[] = [
-  {
-    key: "terminal",
-    matches: (name) => TERMINAL_TOOL_NAMES.has(name) || name === "process",
-    format: (count) => `${count} 条终端命令`,
-  },
-  {
-    key: "code",
-    matches: (name) => name === "execute_code" || name === "python" || name === "code_interpreter",
-    format: (count) => `${count} 次代码运行`,
-  },
-  {
-    key: "search",
-    matches: (name) => /(^|_)(search|grep|glob|find)(_|$)/.test(name),
-    format: (count) => `${count} 次搜索`,
-  },
-  {
-    key: "edit",
-    matches: (name) => /^(write_file|file_write|patch|apply_patch|edit|edit_file|str_replace|multi_edit)$/.test(name),
-    format: (count) => `${count} 次文件修改`,
-  },
-  {
-    key: "read",
-    matches: (name) => /^(read_file|file_read|read|view|cat|list_dir|ls)$/.test(name),
-    format: (count) => `${count} 次读取文件`,
-  },
-  {
-    key: "web",
-    matches: (name) => /^(web|web_extract|web_fetch|fetch|fetch_url)$/.test(name),
-    format: (count) => `${count} 次读取网页`,
-  },
-  {
-    key: "browser",
-    matches: (name) => name.startsWith("browser_") || name === "browser",
-    format: (count) => `${count} 次浏览器操作`,
-  },
-];
-
 const MAX_SUMMARY_PARTS = 3;
 
 function summarizeCounts(tools: readonly ChatToolItem[]): string | undefined {
   const counts = new Map<string, { count: number; label: (count: number) => string }>();
   tools.forEach((tool) => {
-    const name = normalizeName(tool.name).toLowerCase().replace(/[\s-]+/g, "_");
-    const category = TOOL_CATEGORIES.find((candidate) => candidate.matches(name));
-    const key = category?.key ?? `tool:${name}`;
+    const entry = lookupToolCatalog(tool.name);
+    const fallbackKey = tool.name.trim().toLowerCase().replace(/[\s-]+/g, "_") || "tool";
+    const key = entry.category?.key ?? `tool:${fallbackKey}`;
     const current = counts.get(key);
     if (current) {
       current.count += 1;
     } else {
       counts.set(key, {
         count: 1,
-        label: category?.format ?? ((count) => `${displayName(tool.name)} ×${count}`),
+        label: entry.category?.format ?? ((count) => `${entry.label} ×${count}`),
       });
     }
   });
@@ -137,9 +81,8 @@ function activityLabel(
   errorCount: number,
 ): string {
   const count = tools.length;
-  const terminalOnly = tools.every((tool) => isTerminalTool(tool.name));
+  const terminalOnly = tools.every((tool) => isTerminalToolName(tool.name));
 
-  // 中文 UI：状态词本地化，工具原始名称（displayName）保留以便识别。
   if (terminalOnly) {
     if (status === "running") return "正在运行终端命令";
     if (status === "error") {
@@ -150,10 +93,10 @@ function activityLabel(
   }
 
   if (count === 1) {
-    const name = displayName(tools[0]?.name ?? "tool");
-    if (status === "running") return `正在运行 ${name}`;
-    if (status === "error") return `${name} 失败`;
-    return `使用了 ${name}`;
+    const entry = lookupToolCatalog(tools[0]?.name ?? "tool");
+    if (status === "running") return entry.singleRunning;
+    if (status === "error") return entry.singleError;
+    return entry.singlePast;
   }
 
   if (status === "running") return `正在运行第 ${count} 个工具`;
@@ -168,7 +111,7 @@ export function summarizeToolActivity(
   const status = activityStatus(tools);
   const failedTool = tools.find((tool) => tool.status === "error");
   const errorCount = tools.filter((tool) => tool.status === "error").length;
-  const terminalOnly = tools.length > 0 && tools.every((tool) => isTerminalTool(tool.name));
+  const terminalOnly = tools.length > 0 && tools.every((tool) => isTerminalToolName(tool.name));
   const singleTool = tools.length === 1 ? tools[0] : undefined;
 
   // 进行中时摘要行跟随「现在在做什么」（最后一个运行中的工具），而不是
@@ -177,7 +120,7 @@ export function summarizeToolActivity(
     ? [...tools].reverse().find((tool) => tool.status === "running")
     : undefined;
   const runningMeta = runningTool && tools.length > 1
-    ? runningTool.context?.trim() || displayName(runningTool.name)
+    ? runningTool.context?.trim() || toolDisplayLabel(runningTool.name)
     : undefined;
 
   return {
@@ -187,7 +130,7 @@ export function summarizeToolActivity(
     error: failedTool?.error,
     errors: tools
       .filter((tool) => tool.status === "error")
-      .map((tool) => ({ name: displayName(tool.name), error: tool.error?.trim() || "执行失败" })),
+      .map((tool) => ({ name: toolDisplayLabel(tool.name), error: tool.error?.trim() || "执行失败" })),
     elapsedMs: activityElapsedMs(tools, status, now),
   };
 }

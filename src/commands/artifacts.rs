@@ -103,16 +103,14 @@ fn looks_like_url_scheme(raw: &str) -> bool {
 pub fn resolve_reveal_path(raw: &str) -> AppResult<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidRequest("Empty path".to_string()));
+        return Err(AppError::InvalidRequest("路径不能为空".to_string()));
     }
     if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
-        return Err(AppError::InvalidRequest(
-            "Path contains invalid control characters".to_string(),
-        ));
+        return Err(AppError::InvalidRequest("路径包含非法控制字符".to_string()));
     }
     if looks_like_url_scheme(trimmed) {
         return Err(AppError::InvalidRequest(format!(
-            "Refusing to reveal URL target: {trimmed}"
+            "不支持在文件管理器中定位 URL：{trimmed}"
         )));
     }
     let canonical = fs::canonicalize(trimmed)
@@ -154,16 +152,14 @@ pub fn validate_artifact_browser_url(
 ) -> AppResult<String> {
     let target = raw.trim();
     if target.is_empty() {
-        return Err(AppError::InvalidRequest("Empty URL".to_string()));
+        return Err(AppError::InvalidRequest("链接不能为空".to_string()));
     }
     if target.contains('\0') || target.chars().any(char::is_control) {
-        return Err(AppError::InvalidRequest(
-            "URL contains invalid control characters".to_string(),
-        ));
+        return Err(AppError::InvalidRequest("链接包含非法控制字符".to_string()));
     }
 
     let parsed = url::Url::parse(target)
-        .map_err(|e| AppError::InvalidRequest(format!("Invalid URL: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest(format!("链接格式无效：{e}")))?;
 
     match parsed.scheme() {
         "https" => {
@@ -244,16 +240,16 @@ pub fn decode_export_payload(content_base64: &str) -> AppResult<Vec<u8>> {
     let trimmed = content_base64.trim();
     if trimmed.len() > MAX_EXPORT_BASE64_LEN {
         return Err(AppError::InvalidRequest(format!(
-            "Export payload exceeds {} MiB limit",
+            "导出内容超过 {} MiB 上限",
             MAX_EXPORT_BYTES / 1024 / 1024
         )));
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(trimmed)
-        .map_err(|e| AppError::InvalidRequest(format!("invalid base64 content: {e}")))?;
+        .map_err(|e| AppError::InvalidRequest(format!("Base64 内容格式无效：{e}")))?;
     if data.len() > MAX_EXPORT_BYTES {
         return Err(AppError::InvalidRequest(format!(
-            "Export payload exceeds {} MiB limit",
+            "导出内容超过 {} MiB 上限",
             MAX_EXPORT_BYTES / 1024 / 1024
         )));
     }

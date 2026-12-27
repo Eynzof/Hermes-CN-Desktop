@@ -68,6 +68,8 @@ import { agentBlobOf, useAgentAvatarUrl } from "@/components/bots/agent-avatar";
 import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state";
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+import { formatSlashCommandOutput } from "@/lib/slash-feedback";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
 import { ClarificationDialog, SecretPromptDialog } from "./detail-prompts";
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
@@ -627,13 +629,13 @@ export function DetailRoute() {
       // reads polled session.usage — refresh it so the bar/count update now.
       await getSessionUsage(sessionId).then(setSessionUsage).catch(() => {});
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const busy = message.toLowerCase().includes("session busy");
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const busy = rawMessage.toLowerCase().includes("session busy");
       appendNotice({
         sessionId,
         text: busy
           ? "Hermes 正在回复，请先停止再压缩上下文。"
-          : `压缩上下文失败：${message}`,
+          : `压缩上下文失败：${humanizeGatewayError(error)}`,
         level: busy ? "info" : "error",
       });
     }
@@ -735,11 +737,7 @@ export function DetailRoute() {
             if (result.text?.trim()) prefillComposerText(result.text.trim());
             checkpoints.reportUndoResult(sessionId, result, turns);
           } catch (error) {
-            appendNotice({
-              sessionId,
-              text: `撤回失败：${error instanceof Error ? error.message : String(error)}`,
-              level: "error",
-            });
+            appendNotice({ sessionId, text: `撤回失败：${humanizeGatewayError(error)}`, level: "error" });
           }
           return;
         }
@@ -748,11 +746,7 @@ export function DetailRoute() {
           try {
             await regenerateSessionMessage(sessionId);
           } catch (error) {
-            appendNotice({
-              sessionId,
-              text: `重新生成失败：${error instanceof Error ? error.message : String(error)}`,
-              level: "error",
-            });
+            appendNotice({ sessionId, text: `重新生成失败：${humanizeGatewayError(error)}`, level: "error" });
           }
           return;
         }
@@ -765,22 +759,23 @@ export function DetailRoute() {
             followAcceptedSend?.();
             return;
           }
-          const text = [result.output, result.display, result.notice, result.warning]
-            .map((part) => (typeof part === "string" ? part.trim() : ""))
-            .filter(Boolean)
-            .join("\n\n");
+          const text = formatSlashCommandOutput(
+            [result.output, result.display, result.notice, result.warning]
+              .map((part) => (typeof part === "string" ? part.trim() : ""))
+              .filter(Boolean)
+              .join("\n\n"),
+          );
           appendNotice({
             sessionId,
             text: text || `已执行 ${slashExec.command}。`,
             level: result.warning && !result.output ? "warning" : "system",
           });
         } catch (error) {
+          const unsupported = isMethodUnsupportedError(error);
           appendNotice({
             sessionId,
-            text: isMethodUnsupportedError(error)
-              ? `当前内核暂不支持执行 ${slashExec.command}。`
-              : `执行 ${slashExec.command} 失败：${error instanceof Error ? error.message : String(error)}`,
-            level: isMethodUnsupportedError(error) ? "info" : "error",
+            text: unsupported ? `当前内核暂不支持执行 ${slashExec.command}。` : `执行 ${slashExec.command} 失败：${humanizeGatewayError(error)}`,
+            level: unsupported ? "info" : "error",
           });
         }
         return;

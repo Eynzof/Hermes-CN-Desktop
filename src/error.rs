@@ -10,77 +10,77 @@ use serde::Serialize;
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AppError {
     // --- Dashboard process ---
-    #[error("Dashboard startup failed: {0}")]
+    #[error("内核启动失败：{0}")]
     DashboardStartup(String),
 
-    #[error("Dashboard not reachable at {0}")]
+    #[error("无法连接到内核服务（{0}）")]
     DashboardUnreachable(String),
 
-    #[error("Dashboard probe failed: {0}")]
+    #[error("内核状态探测失败：{0}")]
     DashboardProbe(String),
 
     // --- Gateway ---
-    #[error("Gateway WebSocket error: {0}")]
+    #[error("网关 WebSocket 错误：{0}")]
     GatewayWs(String),
 
     // --- Runtime management ---
-    #[error("Runtime update manifest not configured")]
+    #[error("尚未配置内置内核更新清单")]
     RuntimeManifestNotConfigured,
 
-    #[error("Runtime update check failed: {0}")]
+    #[error("检查内置内核更新失败：{0}")]
     RuntimeCheckFailed(String),
 
-    #[error("Runtime download failed: {0}")]
+    #[error("内置内核下载失败：{0}")]
     RuntimeDownloadFailed(String),
 
-    #[error("Runtime signature verification failed: {0}")]
+    #[error("内置内核签名校验失败：{0}")]
     RuntimeSignatureInvalid(String),
 
-    #[error("Runtime SHA-256 mismatch: expected {expected}, got {actual}")]
+    #[error("内置内核 SHA-256 校验不一致：期望 {expected}，实际 {actual}")]
     RuntimeChecksumMismatch { expected: String, actual: String },
 
-    #[error("Runtime extraction failed: {0}")]
+    #[error("内置内核解压失败：{0}")]
     RuntimeExtractFailed(String),
 
-    #[error("Runtime smoke check failed: {0}")]
+    #[error("内置内核自检失败：{0}")]
     RuntimeSmokeFailed(String),
 
-    #[error("Runtime install failed: {0}")]
+    #[error("内置内核安装失败：{0}")]
     RuntimeInstallFailed(String),
 
-    #[error("Runtime unavailable: {0}")]
+    #[error("内置内核不可用：{0}")]
     RuntimeUnavailable(String),
 
-    #[error("No previous runtime version to rollback to")]
+    #[error("没有可回滚的上一版本内置内核")]
     RuntimeNoPreviousVersion,
 
     // --- Profile ---
-    #[error("Invalid profile name: {0}")]
+    #[error("无效的档案名称：{0}")]
     ProfileInvalidName(String),
 
-    #[error("Profile directory missing: {0}")]
+    #[error("找不到档案目录：{0}")]
     ProfileDirMissing(String),
 
-    #[error("Profile switch already in progress")]
+    #[error("正在切换档案，请稍后再试")]
     ProfileSwitchInFlight,
 
-    #[error("Desktop is not the dashboard owner")]
+    #[error("当前桌面端并非本机内核的托管者，无法执行此操作")]
     ProfileNotOwner,
 
-    #[error("Profile switch failed: {0}")]
+    #[error("切换档案失败：{0}")]
     ProfileSwitchFailed(String),
 
     // --- API proxy ---
-    #[error("Invalid API request: {0}")]
+    #[error("请求参数无效：{0}")]
     InvalidRequest(String),
 
-    #[error("API proxy error: {0}")]
+    #[error("本地 API 代理出错：{0}")]
     ProxyError(String),
 
-    #[error("API proxy error: Request timed out: {0}")]
+    #[error("本地 API 代理请求超时：{0}")]
     ProxyTimeout(String),
 
-    #[error("Request outside allowed origin: {0}")]
+    #[error("请求地址超出允许范围：{0}")]
     OriginViolation(String),
 
     // --- Remote OAuth session ---
@@ -90,18 +90,18 @@ pub enum AppError {
     AuthSessionExpired(String),
 
     // --- File operations ---
-    #[error("File operation failed: {0}")]
+    #[error("文件操作失败：{0}")]
     FileError(String),
 
     // --- Git ---
-    #[error("Git operation failed: {0}")]
+    #[error("Git 操作失败：{0}")]
     Git(String),
 
     // --- State ---
-    #[error("App state lock poisoned")]
+    #[error("桌面端内部状态锁异常，请重启应用")]
     StateLockPoisoned,
 
-    #[error("Desktop runtime not ready")]
+    #[error("桌面端运行环境尚未就绪")]
     NotReady,
 
     // --- Generic (escape hatch for truly unexpected errors) ---
@@ -304,7 +304,7 @@ mod tests {
             serde_json::json!({
                 "code": "dashboard_startup",
                 "kind": "dashboard",
-                "message": "Dashboard startup failed: boom"
+                "message": "内核启动失败：boom"
             })
         );
     }
@@ -331,7 +331,7 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("abc"));
         assert!(msg.contains("def"));
-        assert!(msg.contains("expected"));
+        assert!(msg.contains("SHA-256"));
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
         let err = AppError::DashboardUnreachable("http://127.0.0.1:9119".to_string());
         assert_eq!(
             err.to_string(),
-            "Dashboard not reachable at http://127.0.0.1:9119"
+            "无法连接到内核服务（http://127.0.0.1:9119）"
         );
     }
 
@@ -352,17 +352,29 @@ mod tests {
     #[test]
     fn display_runtime_no_previous_version_is_static() {
         let err = AppError::RuntimeNoPreviousVersion;
-        assert_eq!(
-            err.to_string(),
-            "No previous runtime version to rollback to"
-        );
+        assert_eq!(err.to_string(), "没有可回滚的上一版本内置内核");
     }
 
     #[test]
     fn display_profile_switch_in_flight_is_static() {
         assert_eq!(
             AppError::ProfileSwitchInFlight.to_string(),
-            "Profile switch already in progress"
+            "正在切换档案，请稍后再试"
         );
+    }
+
+    #[test]
+    fn display_auth_session_expired_preserves_wire_prefix() {
+        let err = AppError::AuthSessionExpired("登录已过期".to_string());
+        assert!(
+            err.to_string().starts_with("AUTH_SESSION_EXPIRED: "),
+            "AUTH_SESSION_EXPIRED: prefix is matched by gateway-relay-socket.ts and must never be translated"
+        );
+        let json: serde_json::Value = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "auth_session_expired");
+        assert!(json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("AUTH_SESSION_EXPIRED: "));
     }
 }

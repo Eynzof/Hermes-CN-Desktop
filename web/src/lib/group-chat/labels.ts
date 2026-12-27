@@ -62,6 +62,8 @@ export function groupReasonText(reason: unknown): string {
 /** 内核常见的英文报错，换成用户看得懂的中文。 */
 const ERROR_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/group chat worker is unavailable|hosted room driver is unavailable/i, "群聊服务没有运行，请重启 Hermes 后再试。"],
+  [/this group chat turn exceeded its configured time limit/i, "本轮群聊回复超过设定时限，已自动停止。"],
+  [/the member could not be reached.*retry disband/i, "暂时无法联系该成员，请待其在线后重试解散群聊。"],
   [/members must contain between/i, "一个群需要 2～6 个成员。"],
   [/is not local to this gateway|profile '.*' is unavailable/i, "有成员身份不在这台电脑上，可能已被删除。"],
   [/member handles must be unique/i, "成员名字重复了。"],

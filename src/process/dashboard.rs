@@ -128,7 +128,7 @@ pub(crate) fn reset_app_exiting_for_tests() {
 }
 
 fn app_exiting_error() -> AppError {
-    AppError::DashboardStartup("the app is exiting; the dashboard was not started".to_string())
+    AppError::DashboardStartup("应用正在退出，未启动内核服务".to_string())
 }
 static SESSION_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"__HERMES_SESSION_TOKEN__="([^"]+)""#).expect("valid session token regex")
@@ -1567,7 +1567,7 @@ fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<Str
     }
 
     Err(AppError::RuntimeUnavailable(format!(
-        "Managed runtime is not installed at {}. The desktop is locked to its bundled managed runtime and will not fall back to PATH or HERMES_DESKTOP_AGENT_COMMAND.",
+        "内置内核尚未安装于 {}。桌面端固定使用内置托管内核，不会回退到系统 PATH 或 HERMES_DESKTOP_AGENT_COMMAND。",
         crate::process::runtime::current_record_path_display()
     )))
 }
@@ -1581,6 +1581,49 @@ fn set_dashboard_working_dir(cmd: &mut Command, home: Option<PathBuf>, profile: 
         profile
     });
     cmd.current_dir(working_dir);
+}
+
+/// Returns true when `$HERMES_HOME/config.yaml` explicitly sets a non-empty `display.language`.
+fn config_yaml_has_explicit_language(hermes_home: &str) -> bool {
+    if hermes_home.is_empty() {
+        return false;
+    }
+    let path = Path::new(hermes_home).join("config.yaml");
+    let Ok(content) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&content) else {
+        return false;
+    };
+    yaml.get("display")
+        .and_then(|display| display.get("language"))
+        .and_then(|value| value.as_str())
+        .map(|lang| !lang.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// Returns true when `$HERMES_HOME/.env` explicitly sets a non-empty `HERMES_LANGUAGE`.
+fn env_file_has_explicit_language(hermes_home: &str) -> bool {
+    crate::env_file::read_env_file(hermes_home)
+        .vars
+        .iter()
+        .any(|(key, value)| key == "HERMES_LANGUAGE" && !value.trim().is_empty())
+}
+
+/// Default managed Core locale to Simplified Chinese (`HERMES_LANGUAGE=zh`) unless
+/// the host environment, `$HERMES_HOME/.env`, or `$HERMES_HOME/config.yaml`
+/// (`display.language`) explicitly selects a language.
+fn apply_default_language_env(cmd: &mut Command, hermes_home: &str) {
+    let host_explicit = std::env::var("HERMES_LANGUAGE")
+        .ok()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    if !host_explicit
+        && !env_file_has_explicit_language(hermes_home)
+        && !config_yaml_has_explicit_language(hermes_home)
+    {
+        cmd.env("HERMES_LANGUAGE", "zh");
+    }
 }
 
 /// Spawn the hermes dashboard subprocess.
@@ -1614,6 +1657,7 @@ fn spawn_dashboard(
     // over file contents. Re-read on every respawn so profile switches and
     // .env edits take effect without restarting the desktop. See #197.
     crate::env_file::inject_env_file(&mut cmd, &options.hermes_home, "dashboard");
+    apply_default_language_env(&mut cmd, &options.hermes_home);
     // The effective PATH (login shell / registry merged) is the lifeline for
     // the whole runtime tree: dashboard → gateway → MCP stdio servers only
     // see node/npx/rg through it (#190 #196 #197). env_file treats PATH as a
@@ -2024,7 +2068,7 @@ pub async fn ensure_hermes_dashboard(
                 Some(pair) => pair,
                 None => {
                     return Err(AppError::DashboardStartup(format!(
-                        "No available port from {} to {} — all dashboard ports are claimed by other Hermes instances.",
+                        "端口 {} 至 {} 均不可用，所有候选端口已被其他 Hermes 实例占用。",
                         options.port,
                         options.port.saturating_add(DASHBOARD_PORT_FALLBACK_LIMIT)
                     )));
@@ -2032,7 +2076,7 @@ pub async fn ensure_hermes_dashboard(
             }
         } else {
             return Err(AppError::DashboardStartup(format!(
-                "Port {} (or associated webhook/proxy ports) is already claimed by another Hermes instance. Stop the other instance, or enable port fallback.",
+                "端口 {}（或关联的 webhook/代理端口）已被其他 Hermes 实例占用。请先关闭其他实例，或启用自动换端口。",
                 options.port
             )));
         }
@@ -2709,7 +2753,7 @@ mod tests {
             Ok(_) => panic!("must not start a dashboard while the app exits"),
             Err(err) => err.to_string(),
         };
-        assert!(err.contains("exiting"), "{err}");
+        assert!(err.contains("正在退出"), "{err}");
         assert!(fake.spawned().is_empty());
         assert!(read_ownership_marker().is_none());
     }
@@ -2736,7 +2780,7 @@ mod tests {
             Ok(_) => panic!("startup must give up while the app exits"),
             Err(err) => err.to_string(),
         };
-        assert!(err.contains("exiting"), "{err}");
+        assert!(err.contains("正在退出"), "{err}");
         assert_eq!(fake.spawned().len(), 1, "respawned during exit");
         assert!(read_ownership_marker().is_none());
     }
@@ -3472,6 +3516,101 @@ mod tests {
     #[test]
     fn ports_to_claim_omits_satellites_outside_u16_range() {
         assert_eq!(ports_to_claim(u16::MAX), vec![u16::MAX]);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn default_language_env_injects_zh_when_unconfigured() {
+        let prev = std::env::var_os("HERMES_LANGUAGE");
+        std::env::remove_var("HERMES_LANGUAGE");
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let home_str = home.path().to_string_lossy().to_string();
+        let mut cmd = Command::new("true");
+        apply_default_language_env(&mut cmd, &home_str);
+
+        let lang = cmd
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("HERMES_LANGUAGE"))
+            .and_then(|(_, v)| v)
+            .and_then(|v| v.to_str());
+        assert_eq!(lang, Some("zh"));
+
+        if let Some(val) = prev {
+            std::env::set_var("HERMES_LANGUAGE", val);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn default_language_env_respects_host_env_dotenv_and_config_yaml() {
+        let prev = std::env::var_os("HERMES_LANGUAGE");
+
+        // 1. Explicit host HERMES_LANGUAGE wins (not overwritten).
+        std::env::set_var("HERMES_LANGUAGE", "en");
+        let home_empty = tempfile::tempdir().expect("tempdir");
+        let mut cmd_host = Command::new("true");
+        apply_default_language_env(&mut cmd_host, &home_empty.path().to_string_lossy());
+        assert!(
+            cmd_host
+                .get_envs()
+                .all(|(k, _)| k != std::ffi::OsStr::new("HERMES_LANGUAGE")),
+            "host HERMES_LANGUAGE must not be overridden"
+        );
+        std::env::remove_var("HERMES_LANGUAGE");
+
+        // 2. Explicit $HERMES_HOME/.env HERMES_LANGUAGE wins.
+        let home_dotenv = tempfile::tempdir().expect("tempdir");
+        std::fs::write(home_dotenv.path().join(".env"), "HERMES_LANGUAGE=ja\n").expect("write");
+        let mut cmd_dotenv = Command::new("true");
+        crate::env_file::inject_env_file(
+            &mut cmd_dotenv,
+            &home_dotenv.path().to_string_lossy(),
+            "test",
+        );
+        apply_default_language_env(&mut cmd_dotenv, &home_dotenv.path().to_string_lossy());
+        let dotenv_lang = cmd_dotenv
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("HERMES_LANGUAGE"))
+            .and_then(|(_, v)| v)
+            .and_then(|v| v.to_str());
+        assert_eq!(dotenv_lang, Some("ja"));
+
+        // 3. Explicit $HERMES_HOME/config.yaml display.language wins.
+        let home_cfg = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            home_cfg.path().join("config.yaml"),
+            "display:\n  language: en\n",
+        )
+        .expect("write");
+        let mut cmd_cfg = Command::new("true");
+        apply_default_language_env(&mut cmd_cfg, &home_cfg.path().to_string_lossy());
+        assert!(
+            cmd_cfg
+                .get_envs()
+                .all(|(k, _)| k != std::ffi::OsStr::new("HERMES_LANGUAGE")),
+            "config.yaml display.language must not be overridden"
+        );
+
+        // 4. Empty display.language still falls back to zh.
+        let home_blank = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            home_blank.path().join("config.yaml"),
+            "display:\n  language: \"\"\n",
+        )
+        .expect("write");
+        let mut cmd_blank = Command::new("true");
+        apply_default_language_env(&mut cmd_blank, &home_blank.path().to_string_lossy());
+        let blank_lang = cmd_blank
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("HERMES_LANGUAGE"))
+            .and_then(|(_, v)| v)
+            .and_then(|v| v.to_str());
+        assert_eq!(blank_lang, Some("zh"));
+
+        if let Some(val) = prev {
+            std::env::set_var("HERMES_LANGUAGE", val);
+        }
     }
 
     #[test]

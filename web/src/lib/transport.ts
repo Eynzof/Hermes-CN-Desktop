@@ -50,9 +50,9 @@ function authOnlyHeaders(extra?: Record<string, string>): Record<string, string>
 
 function abortError(): DOMException | Error {
   if (typeof DOMException !== "undefined") {
-    return new DOMException("The operation was aborted.", "AbortError");
+    return new DOMException("操作已取消。", "AbortError");
   }
-  const error = new Error("The operation was aborted.");
+  const error = new Error("操作已取消。");
   error.name = "AbortError";
   return error;
 }
@@ -242,7 +242,7 @@ export async function fetchExternalJSON<T>(
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
       reportRestFailure(init?.method ?? "GET", url, 0, "request timed out");
-      throw new Error(`Request to ${url} timed out after ${EXTERNAL_FETCH_TIMEOUT_MS / 1000}s`);
+      throw new Error(`请求 ${url} 超时（超过 ${EXTERNAL_FETCH_TIMEOUT_MS / 1000} 秒）`);
     }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
@@ -401,7 +401,7 @@ export async function uploadAttachmentFile(
       if (!event.lengthComputable || !onProgress) return;
       onProgress(Math.round((event.loaded / event.total) * 100));
     };
-    xhr.onerror = () => reject(new Error("Attachment upload failed"));
+    xhr.onerror = () => reject(new Error("附件上传失败"));
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText}`));
