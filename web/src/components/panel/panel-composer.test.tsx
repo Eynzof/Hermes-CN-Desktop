@@ -82,15 +82,19 @@ afterEach(() => {
 });
 
 describe("PanelComposer", () => {
-  it("在新任务工具栏显示当前推理强度入口", () => {
+  it("在新任务工具栏将推理强度整合进统一模型按钮并移除独立思考按钮", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
       <MemoryRouter>
         <PanelComposer />
       </MemoryRouter>,
     );
 
+    expect(html).toContain('data-role="model-picker"');
     expect(html).toContain("思考强度：低");
-    expect(html).toContain(">思考<");
+    expect(html).toContain(">·</span>");
+    expect(html).toContain(">低</span>");
+    expect(html).not.toContain(">思考<");
+    expect(html).not.toContain("使用命令或技能");
   });
 
   it("只有一个档案时不显示档案选择", () => {

@@ -67,7 +67,8 @@ import { Link } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
 import { useOptionalConfirm } from "@/lib/use-confirm";
-import type { ComposerModelPickerProps, ComposerModelSelection } from "./composer-types";
+import type { ComposerModelPickerProps, ComposerModelSelection, ComposerReasoningPickerProps } from "./composer-types";
+import { ModelPickerReasoningBar, resolveModelReasoningSupport } from "./goose-composer-reasoning";
 import s from "./goose-composer.module.css";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -558,6 +559,7 @@ interface ModelPickerViewProps {
   /** Legacy callback kept for callers compiled against the previous picker API.
    * The picker now renders configured providers only. */
   onConfigureProvider?: (providerId: string) => void;
+  reasoningPicker?: ComposerReasoningPickerProps;
 }
 
 interface ModelPickerPanelProps extends ModelPickerViewProps {
@@ -583,6 +585,7 @@ function ModelPickerBody({
   onConfigureProvider,
   onSelectModel,
   onSelectAndSetDefault,
+  reasoningPicker,
   searchInputRef,
   closeControl,
 }: ModelPickerBodyProps) {
@@ -965,6 +968,14 @@ function ModelPickerBody({
         </div>
         <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>
       </div>
+
+      {reasoningPicker ? (
+        <ModelPickerReasoningBar
+          reasoningPicker={reasoningPicker}
+          support={resolveModelReasoningSupport(selected, modelOptions, sessionModelStatus, reasoningPicker)}
+          switchingModel={switchingModel}
+        />
+      ) : null}
 
       {loading || sessionModelStatus === "loading" ? (
         <LoadingState variant="block" label={sessionModelStatus === "loading" ? "正在读取对话模型…" : "正在加载模型…"} />

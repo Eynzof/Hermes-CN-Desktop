@@ -119,6 +119,10 @@ export interface ComposerReasoningPickerProps {
   value: ReasoningEffort | null;
   onSelect: (effort: ReasoningEffort) => void | Promise<void>;
   disabled?: boolean;
+  /** 显式声明当前模型是否支持思考深度调节；省略时结合模型能力元数据自动判断。 */
+  supported?: boolean;
+  /** 不支持或禁用时的补充说明文案。 */
+  disabledReason?: string;
 }
 
 export class ComposerAttachmentError extends Error {

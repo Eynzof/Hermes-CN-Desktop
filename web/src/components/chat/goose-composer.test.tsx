@@ -221,9 +221,77 @@ describe("GooseComposer model picker button", () => {
     expect(html).toContain(">选择模型</span>");
   });
 
-  it("keeps the + attachment button and removes the redundant clipboard-image toolbar button", () => {
+  it("keeps the + attachment button and removes the redundant clipboard-image and slash-hint toolbar controls", () => {
     const html = renderComposer(<GooseComposer />);
     expect(html).toContain('aria-label="添加附件"');
     expect(html).not.toContain("添加剪贴板图片");
+    expect(html).not.toContain("使用命令或技能");
+  });
+
+  it("merges reasoning effort into the unified model button with full long local model name and removes standalone thinking button", () => {
+    const longLocalModel = "huihui-qwen4-35b-a3b-abliterated-ud-q6_k_xl";
+    const html = renderComposer(
+      <GooseComposer
+        modelPicker={{
+          selected: { model: longLocalModel, provider: "custom:local" },
+          loadOptions: async () => ({
+            model: longLocalModel,
+            provider: "custom:local",
+            providers: [],
+          }),
+          onSelect: async () => {},
+        }}
+        reasoningPicker={{
+          value: null,
+          onSelect: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('data-role="model-picker"');
+    expect(html).toContain(`>${longLocalModel}</span>`);
+    expect(html).toContain(">·</span>");
+    expect(html).toContain(">默认·中</span>");
+    expect(html).toContain(`aria-label="模型：${longLocalModel}，思考强度：默认（中）"`);
+    expect(html).toContain(`title="${longLocalModel} · 思考强度：默认（中）"`);
+    expect(html).not.toContain(">思考<");
+    expect(html).not.toContain("使用命令或技能");
+  });
+
+  it("omits the reasoning effort suffix on the toolbar button when the model explicitly does not support reasoning", () => {
+    const html = renderComposer(
+      <GooseComposer
+        modelPicker={{
+          selected: { model: "plain-chat-model", provider: "demo" },
+          initialOptions: {
+            model: "plain-chat-model",
+            provider: "demo",
+            providers: [
+              {
+                slug: "demo",
+                name: "Demo",
+                authenticated: true,
+                models: ["plain-chat-model"],
+                capabilities: {
+                  "plain-chat-model": {
+                    supports_reasoning: false,
+                    supports_reasoning_control: false,
+                  },
+                },
+              },
+            ],
+          },
+          onSelect: async () => {},
+        }}
+        reasoningPicker={{
+          value: "high",
+          onSelect: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('aria-label="模型：plain-chat-model"');
+    expect(html).not.toContain(">高</span>");
+    expect(html).not.toContain(">·</span>");
   });
 });
