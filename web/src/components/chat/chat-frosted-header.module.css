@@ -57,9 +57,66 @@
   flex: 1 1 auto;
   min-width: 0;
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   overflow: hidden;
+}
+
+.moaHeaderPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.moaHeaderPill:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.moaHeaderPillIcon {
+  flex-shrink: 0;
+  color: var(--h-text-3);
+}
+
+.moaHeaderPillLabel {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.moaHeaderPillMembers {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.moaHeaderPillSep {
+  width: 1px;
+  height: 12px;
+  background: var(--h-line);
+  margin-right: 4px;
+}
+
+.moaHeaderPillRatio {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-3);
 }
 
 .titleGroup[data-bot-identity="true"] {

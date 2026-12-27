@@ -40,3 +40,18 @@ export function resolveDetailTimelineStatus(input: {
     historyLoadFailureStatus(input.historyLoadFailed, input.historyLoadError, input.renderedCount)
   );
 }
+
+export function jumpToTraceMessage(messageId: string): void {
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(messageId)
+      : messageId.replace(/"/g, '\\"');
+  const row = document.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+  row?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+export function formatPreviewToggleTitle(isMac: boolean, subagentActive: number): string {
+  const shortcut = isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）";
+  return subagentActive > 0 ? `${shortcut} · ${subagentActive} 个子 Agent 运行中` : shortcut;
+}
+

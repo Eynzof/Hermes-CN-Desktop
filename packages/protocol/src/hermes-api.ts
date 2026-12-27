@@ -346,6 +346,40 @@ export const HermesMessageTiming = z
   .passthrough();
 export type HermesMessageTiming = z.infer<typeof HermesMessageTiming>;
 
+export const MoaTurnSlotState = z
+  .object({
+    index: z.number(),
+    label: z.string(),
+    provider: z.string().optional(),
+    model: z.string().optional(),
+    reasoning_effort: z.string().nullable().optional(),
+    status: z.enum(["pending", "running", "ok", "failed", "skipped"]).optional(),
+    duration_ms: z.number().optional(),
+    output_tokens: z.number().optional(),
+    error: z.string().optional(),
+  })
+  .passthrough();
+export type MoaTurnSlotState = z.infer<typeof MoaTurnSlotState>;
+
+export const MoaTurnMetadata = z
+  .object({
+    preset: z.string().optional(),
+    aggregator: z.string().optional(),
+    aggregatorProvider: z.string().optional(),
+    aggregatorModel: z.string().optional(),
+    aggregatorReasoningEffort: z.string().nullable().optional(),
+    fanout: z.string().optional(),
+    phase: z.enum(["references", "aggregating", "done"]).optional(),
+    refsDone: z.number().optional(),
+    refsTotal: z.number().optional(),
+    startedAt: z.number().optional(),
+    completedAt: z.number().optional(),
+    archived: z.boolean().optional(),
+    slots: z.array(MoaTurnSlotState).optional(),
+  })
+  .passthrough();
+export type MoaTurnMetadata = z.infer<typeof MoaTurnMetadata>;
+
 export const HermesMessageMetadata = z
   .object({
     usage: HermesMessageUsage.optional(),
@@ -375,6 +409,8 @@ export const HermesMessageMetadata = z
     compacted: z.boolean().optional(),
     /** 压缩摘要分界行。 */
     compressedSummary: z.boolean().optional(),
+    /** H147/H167 MoA 回合元数据（实时流与未来 Core 历史快照渐进增强）。 */
+    moa: MoaTurnMetadata.optional(),
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -458,6 +494,13 @@ const HermesMoaReferenceMessagePart = z.object({
   text: z.string(),
   index: z.number().optional(),
   count: z.number().optional(),
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  reasoning_effort: z.string().nullable().optional(),
+  duration_ms: z.number().optional(),
+  output_tokens: z.number().optional(),
+  status: z.string().optional(),
+  error: z.string().optional(),
 });
 
 // 中途转向（steering）：回复进行中用户点「立即发送」送达 agent 的消息。
@@ -2018,6 +2061,34 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       message: z.string().optional(),
     }).passthrough().optional(),
   }).passthrough(),
+  // MoA：扇出开始（PR 3+ 渐进增强：宣布本轮预设名、全部参考席与汇总席）。
+  z.object({
+    type: z.literal("moa.started"),
+    session_id: z.string(),
+    payload: z.object({
+      preset: z.string().optional(),
+      aggregator: z.union([
+        z.string(),
+        z.object({
+          provider: z.string().optional(),
+          model: z.string().optional(),
+          reasoning_effort: z.string().nullable().optional(),
+        }).passthrough(),
+      ]).optional(),
+      aggregator_provider: z.string().optional(),
+      aggregator_model: z.string().optional(),
+      fanout: z.string().optional(),
+      references: z.array(
+        z.object({
+          index: z.number().optional(),
+          label: z.string().optional(),
+          provider: z.string().optional(),
+          model: z.string().optional(),
+          reasoning_effort: z.string().nullable().optional(),
+        }).passthrough(),
+      ).optional(),
+    }).passthrough().optional(),
+  }).passthrough(),
   // MoA：并行参考阶段进度（refs_done / refs_total + 最近完成的参考席 label）。
   z.object({
     type: z.literal("moa.progress"),
@@ -2040,7 +2111,8 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     }).passthrough().optional(),
   }).passthrough(),
   // MoA：每个 reference 模型的完整输出（label=槽位/模型名，text=全文，
-  // index/count=1-based 第几个/共几个）。非流式 delta，一个事件一整块。
+  // index/count=1-based 第几个/共几个；PR 3+ 渐进增强附带 provider/model/
+  // reasoning_effort/duration_ms/output_tokens/status/error）。
   z.object({
     type: z.literal("moa.reference"),
     session_id: z.string(),
@@ -2049,6 +2121,13 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       text: z.string().optional(),
       index: z.number().optional(),
       count: z.number().optional(),
+      provider: z.string().optional(),
+      model: z.string().optional(),
+      reasoning_effort: z.string().nullable().optional(),
+      duration_ms: z.number().optional(),
+      output_tokens: z.number().optional(),
+      status: z.string().optional(),
+      error: z.string().optional(),
     }).passthrough().optional(),
   }).passthrough(),
   // MoA：references 齐了、聚合器开始综合（其回答走普通 message.delta 流）。

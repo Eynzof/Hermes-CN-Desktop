@@ -26,6 +26,7 @@ import {
   mergeAssistantMessages,
   mergeMessageMetadata,
   mergeParts,
+  moaReferencePartToBlock,
   normalizeContent,
   noticeTextFromParts,
   reasoningFromParts,
@@ -497,16 +498,8 @@ function partsToBlocks(
       continue;
     }
     if (part.type === "moa_reference") {
-      const text = normalizeContent(part.text);
-      if (text) {
-        blocks.push({
-          type: "moa_reference",
-          label: part.label,
-          text,
-          index: part.index,
-          count: part.count,
-        });
-      }
+      const moaBlock = moaReferencePartToBlock(part);
+      if (moaBlock) blocks.push(moaBlock);
       continue;
     }
     if (part.type === "tool") {
@@ -807,7 +800,7 @@ export function hermesUIMessageToChatMessage(
         options,
       );
 
-  if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length) {
+  if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length && !msg.metadata?.moa) {
     if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
     return null;
   }
@@ -845,6 +838,7 @@ export function hermesUIMessageToChatMessage(
     ...(msg.metadata?.compacted ? { compacted: true } : {}),
     ...(msg.metadata?.compressedSummary ? { compressedSummary: true } : {}),
     ...(noticeAction ? { noticeAction } : {}),
+    ...(msg.metadata?.moa ? { moa: msg.metadata.moa } : {}),
   };
   if (msg.status !== "streaming") settledChatMessageCache.set(msg, result);
   return result;

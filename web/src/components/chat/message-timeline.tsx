@@ -181,7 +181,8 @@ export function MessageTimeline({
           message.reasoning ||
           message.images?.length ||
           message.tools?.length ||
-          message.blocks?.length,
+          message.blocks?.length ||
+          message.moa,
       ),
     [messages],
   );

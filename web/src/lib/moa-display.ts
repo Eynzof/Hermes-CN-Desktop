@@ -86,10 +86,59 @@ export function isMoaSession(
   return rawModel.toLowerCase() === "default";
 }
 
-function shortSlotModel(model: string): string {
+export function shortMoaModelName(model: string): string {
   const trimmed = model.trim();
   const slash = trimmed.lastIndexOf("/");
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+export interface ParsedMoaSlotLabel {
+  provider: string;
+  model: string;
+  displayModel: string;
+}
+
+/**
+ * Resolves `(provider, model)` from a MoA reference/aggregator label such as
+ * `"openai-codex:gpt-6.3-astra"` or `"custom:my-ep:model-id"`, preferring
+ * explicit structured fields when emitted by Core PR 3+.
+ */
+export function parseMoaSlotLabel(
+  label: string | null | undefined,
+  explicitProvider?: string | null,
+  explicitModel?: string | null,
+): ParsedMoaSlotLabel {
+  const cleanProvider = explicitProvider?.trim() ?? "";
+  const cleanModel = explicitModel?.trim() ?? "";
+  if (cleanProvider || cleanModel) {
+    const fallbackModel = cleanModel || (label?.trim() ?? "");
+    return {
+      provider: cleanProvider,
+      model: fallbackModel,
+      displayModel: shortMoaModelName(fallbackModel) || fallbackModel,
+    };
+  }
+
+  const raw = label?.trim() ?? "";
+  if (!raw) return { provider: "", model: "", displayModel: "" };
+
+  if (raw.toLowerCase().startsWith("custom:")) {
+    const secondColon = raw.indexOf(":", "custom:".length);
+    if (secondColon > 0) {
+      const provider = raw.slice(0, secondColon).trim();
+      const model = raw.slice(secondColon + 1).trim();
+      return { provider, model, displayModel: shortMoaModelName(model) || model };
+    }
+  }
+
+  const colonIndex = raw.indexOf(":");
+  if (colonIndex > 0 && colonIndex < raw.length - 1) {
+    const provider = raw.slice(0, colonIndex).trim();
+    const model = raw.slice(colonIndex + 1).trim();
+    return { provider, model, displayModel: shortMoaModelName(model) || model };
+  }
+
+  return { provider: "", model: raw, displayModel: shortMoaModelName(raw) || raw };
 }
 
 export function formatMoaPresetReasoningSummary(preset: MoaPresetConfig | undefined): string {
@@ -97,11 +146,11 @@ export function formatMoaPresetReasoningSummary(preset: MoaPresetConfig | undefi
   const activeRefs = preset.reference_models.filter((slot) => slot.enabled !== false);
   const refsSummary = activeRefs
     .map((slot) => {
-      const name = shortSlotModel(slot.model);
+      const name = shortMoaModelName(slot.model);
       return slot.reasoning_effort ? `${name}(${slot.reasoning_effort})` : name;
     })
     .join("、");
-  const aggName = shortSlotModel(preset.aggregator.model);
+  const aggName = shortMoaModelName(preset.aggregator.model);
   const aggSummary = preset.aggregator.reasoning_effort
     ? `${aggName}(${preset.aggregator.reasoning_effort})`
     : aggName;
@@ -111,4 +160,20 @@ export function formatMoaPresetReasoningSummary(preset: MoaPresetConfig | undefi
   return refsSummary
     ? `参考席：${refsSummary} · 汇总席：${aggSummary}`
     : `汇总席：${aggSummary}`;
+}
+
+export function formatMoaPresetMembersSummary(preset: MoaPresetConfig | undefined): string {
+  if (!preset) return "";
+  const activeRefs = preset.reference_models.filter((slot) => slot.enabled !== false);
+  const refCount = activeRefs.length;
+  if (!preset.enabled) {
+    return `协作已关闭 · 仅汇总席 ${shortMoaModelName(preset.aggregator.model) || "未配置"}`;
+  }
+  return `${refCount} 参考 → 1 汇总`;
+}
+
+export function moaPresetSeatRatio(preset: MoaPresetConfig | undefined): string {
+  if (!preset) return "";
+  const activeRefs = preset.reference_models.filter((slot) => slot.enabled !== false).length;
+  return `${activeRefs}+1`;
 }

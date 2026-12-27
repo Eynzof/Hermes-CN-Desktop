@@ -1,0 +1,336 @@
+/* H147/H167 MoA Slot Model Picker Popover & Preset Dialogs
+   Strict 4px grid, soft-radius scale, zero hardcoded colors, dual-theme tokens. */
+
+/* ── Unified One-Click Slot Model Picker ── */
+
+.pickerTrigger {
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--h-color-border-default);
+  background: var(--h-color-bg-input);
+  color: var(--h-color-fg-default);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.pickerTrigger:hover {
+  border-color: var(--h-color-border-strong);
+}
+
+.pickerTrigger[data-open="true"] {
+  border-color: var(--h-color-fg-default);
+}
+
+.pickerTriggerMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pickerTriggerText {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.pickerModelId {
+  font-family: var(--h-font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--h-color-fg-default);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pickerProviderMeta {
+  font-size: 11.5px;
+  color: var(--h-color-fg-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pickerPlaceholder {
+  font-size: 12.5px;
+  color: var(--h-color-fg-subtle);
+}
+
+.pickerUnconfigured {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.pickerPopover {
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  border-radius: 12px;
+  border: 1px solid var(--h-color-border-strong);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  z-index: var(--h-z-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: var(--h-font-ui);
+}
+
+.pickerSearchWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--h-color-border-subtle);
+  color: var(--h-color-fg-subtle);
+}
+
+.pickerSearchInput {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--h-color-fg-default);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.pickerList {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pickerGroupLabel {
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--h-color-fg-subtle);
+}
+
+.pickerOption {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--h-color-fg-default);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.1s;
+}
+
+.pickerOption:hover {
+  background: var(--h-fill-subtle);
+}
+
+.pickerOption[data-selected="true"] {
+  background: var(--h-fill-selected);
+}
+
+.pickerOptionMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pickerOptionText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pickerOptionModel {
+  font-family: var(--h-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-color-fg-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerOptionProvider {
+  font-size: 11px;
+  color: var(--h-color-fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerEmpty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--h-color-fg-subtle);
+}
+
+.pickerManualSection {
+  padding: 12px;
+  border-top: 1px solid var(--h-color-border-subtle);
+  background: var(--h-color-bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pickerManualTitle {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--h-color-fg-subtle);
+}
+
+.pickerManualRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Dialogs (New Preset + Dirty Guard) ── */
+
+.dialogOverlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--h-color-fg-default) 32%, transparent);
+  z-index: var(--h-z-modal);
+}
+
+.dialogContent {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  border-radius: 12px;
+  border: 1px solid var(--h-color-border-strong);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
+  z-index: calc(var(--h-z-modal) + 1);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: var(--h-font-ui);
+}
+
+.dialogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--h-color-fg-default);
+}
+
+.closeIconBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h-color-fg-subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.closeIconBtn:hover {
+  background: var(--h-color-bg-subtle);
+  border-color: var(--h-color-border-default);
+  color: var(--h-color-fg-default);
+}
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--h-color-fg-muted);
+}
+
+.dialogHelp {
+  font-size: 11px;
+  color: var(--h-color-fg-subtle);
+}
+
+.templateRadioList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.templateRadioOption {
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--h-color-border-default);
+  background: var(--h-color-bg-surface);
+  color: var(--h-color-fg-default);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.templateRadioOption[data-selected="true"] {
+  border-color: var(--h-color-fg-default);
+  background: var(--h-color-bg-subtle);
+}
+
+.templateRadioDesc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--h-color-fg-subtle);
+}
+
+.dialogError {
+  font-size: 12px;
+  color: var(--h-color-danger-fg);
+}
+
+.dialogFooter {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

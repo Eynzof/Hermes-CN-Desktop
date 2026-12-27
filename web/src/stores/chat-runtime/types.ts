@@ -32,7 +32,20 @@ export type AssistantTurnBlock =
   | { type: "progress"; text: string }
   | { type: "image"; image: ImageEntry }
   | { type: "tool"; tool: ToolEntry }
-  | { type: "moa_reference"; label: string; text: string; index?: number; count?: number }
+  | {
+      type: "moa_reference";
+      label: string;
+      text: string;
+      index?: number;
+      count?: number;
+      provider?: string;
+      model?: string;
+      reasoningEffort?: string | null;
+      durationMs?: number;
+      outputTokens?: number;
+      status?: string;
+      error?: string;
+    }
   | { type: "steer"; text: string };
 
 export interface PendingApproval {

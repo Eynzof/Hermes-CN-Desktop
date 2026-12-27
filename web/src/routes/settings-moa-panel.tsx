@@ -1,102 +1,44 @@
-import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Field, Input, LoadingState, Select } from "@hermes/shared-ui";
-import type { MoaConfigResponse, MoaModelSlot, MoaPresetConfig } from "@hermes/protocol";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAtomValue } from "jotai";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Alert, Button, LoadingState } from "@hermes/shared-ui";
+import type { MoaConfigResponse, MoaPresetConfig } from "@hermes/protocol";
 import { useMoaConfig, useMoaSource, useSaveMoaConfig } from "@/hooks/use-moa-config";
 import { useModelOptions } from "@/hooks/use-model-options";
-import { conflictsWithLegacy, type MoaConfigSource } from "@/lib/moa-config-source";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { ModelCombobox } from "@/components/settings/model-combobox";
-import s from "./settings.module.css";
+import { useGateway } from "@/hooks/use-gateway";
+import { conflictsWithLegacy, type MoaConfigSource } from "@/lib/moa-config-source";
+import {
+  areMoaPresetsEqual,
+  buildPresetFromTemplate,
+  cloneMoaConfig,
+  cloneMoaPreset,
+  validateMoaPresetName,
+  validateMoaPresetSlots,
+  type MoaTemplateKind,
+} from "@/lib/moa-config-utils";
+import { MOA_PROVIDER_SLUG } from "@/lib/moa-display";
+import { rememberLastUsedModel } from "@/lib/last-used-model";
+import { rememberSessionModelOverride } from "@/lib/session-model-override";
+import { resolveGatewaySessionId } from "@/lib/session-map";
+import { readModelUsageLog } from "@/lib/model-usage-log";
+import { activeSessionIdAtom } from "@/stores/ui";
+import { buildCandidates } from "@/components/chat/goose-composer-model-picker";
+import { MoaFlowEditor } from "@/components/settings/moa-flow-editor";
+import {
+  MoaDirtyGuardDialog,
+  MoaNewPresetDialog,
+  type NewPresetSource,
+} from "@/components/settings/moa-new-preset-dialog";
+import { MoaPresetList } from "@/components/settings/moa-preset-list";
+import type { MoaModelCandidate } from "@/components/settings/moa-slot-picker";
+import s from "@/components/settings/settings-moa-panel.module.css";
 
-// MoA（Mixture of Agents）预设编辑器。功能范围与交互对齐官方桌面端
-// （Core apps/desktop settings/model-settings.tsx 的 Mixture of Agents 区块）：
-// - 预设新建 / 删除 / 设为默认立即保存；
-// - 参考模型与聚合器槽位的编辑先落本地，点「保存」才 PUT；
-// - 服务商选择排除 moa 自身（禁止递归 MoA，后端保存时也会拒绝）；
-// - enabled / 温度 / max_tokens 等字段不提供控件，原样 round-trip（官方同样如此）。
-
-const MOA_SLUG = "moa";
-
-interface SlotProviderOption {
-  slug: string;
-  name: string;
-  models: string[];
-}
-
-function cloneSlot(slot: MoaModelSlot): MoaModelSlot {
-  return { ...slot };
-}
-
-function clonePreset(preset: MoaPresetConfig): MoaPresetConfig {
-  return {
-    ...preset,
-    reference_models: preset.reference_models.map(cloneSlot),
-    aggregator: cloneSlot(preset.aggregator),
-  };
-}
-
-function SlotEditor({
-  title,
-  slot,
-  providerOptions,
-  onChange,
-  action,
-}: {
-  title: string;
-  slot: MoaModelSlot;
-  providerOptions: SlotProviderOption[];
-  onChange: (patch: Partial<MoaModelSlot>) => void;
-  action?: React.ReactNode;
-}) {
-  const current = providerOptions.find((p) => p.slug === slot.provider);
-  // 当前 provider 不在网关列表里（如手工编辑过 config.yaml）时补一个占位
-  // 选项，避免 Select 显示成第一个 option 造成误保存。
-  const options = current
-    ? providerOptions
-    : slot.provider
-      ? [{ slug: slot.provider, name: slot.provider, models: [] }, ...providerOptions]
-      : providerOptions;
-
-  return (
-    <div className={s.auxEditorPanel}>
-      <div className={s.auxEditorHeader}>
-        <div>
-          <div className={s.auxEditorTitle}>{title}</div>
-          <div className={s.auxEditorSubtitle}>
-            <code>{slot.provider || "?"}</code> · <code>{slot.model || "未选择模型"}</code>
-          </div>
-        </div>
-        {action}
-      </div>
-      <div className={s.providerFormGrid}>
-        <Field label="服务商" className={s.fieldRow}>
-          <Select
-            aria-label="服务商"
-            value={slot.provider}
-            onChange={(event) => onChange({ provider: event.target.value, model: "" })}
-          >
-            {!slot.provider && <option value="">选择服务商</option>}
-            {options.map((provider) => (
-              <option key={provider.slug} value={provider.slug}>
-                {provider.name} · {provider.slug}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <div className={s.fieldRow}>
-          <div className={s.fieldLabel}>模型</div>
-          <ModelCombobox
-            label="模型"
-            value={slot.model}
-            onChange={(next) => onChange({ model: next })}
-            options={current?.models ?? []}
-            placeholder="搜索或输入模型 ID"
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
+type PendingIntent =
+  | { kind: "select"; target: string }
+  | { kind: "new"; source: NewPresetSource }
+  | { kind: "set-default" }
+  | { kind: "delete" };
 
 export function MoaPanel() {
   const profile = useActiveProfileName();
@@ -104,300 +46,497 @@ export function MoaPanel() {
 }
 
 function MoaEditor() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeSessionId = useAtomValue(activeSessionIdAtom);
+  const { setSessionModel } = useGateway();
+
   const { data: moaData, isLoading, isError, refetch } = useMoaConfig();
   const source = useMoaSource();
-  const [rebuild, setRebuild] = useState<Extract<MoaConfigSource, { kind: "legacy" }> | null>(null);
-  const legacy = source.data?.kind === "legacy" && conflictsWithLegacy(source.data, moaData) ? source.data : null;
   const saveMoaConfig = useSaveMoaConfig();
   const { data: modelOptions } = useModelOptions();
 
-  // 本地编辑副本。服务端数据（首次加载 / 保存回执）到达时整体覆盖，
-  // 与官方桌面端 refresh → setMoa 的语义一致。
-  const [moa, setMoa] = useState<MoaConfigResponse | null>(null);
+  const [rebuild, setRebuild] = useState<Extract<MoaConfigSource, { kind: "legacy" }> | null>(null);
+  const legacy =
+    source.data?.kind === "legacy" && conflictsWithLegacy(source.data, moaData) ? source.data : null;
+
+  // Committed snapshot vs active-preset draft: edits to one preset never leak into
+  // another preset, and failed saves always roll back cleanly to the last committed snapshot.
+  const [committed, setCommitted] = useState<MoaConfigResponse | null>(null);
   const [selectedPreset, setSelectedPreset] = useState("");
-  const [newPresetName, setNewPresetName] = useState("");
+  const [draftPreset, setDraftPreset] = useState<MoaPresetConfig | null>(null);
   const [error, setError] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
 
+  const [newDialogState, setNewDialogState] = useState<{
+    open: boolean;
+    source: NewPresetSource;
+  }>({ open: false, source: "dual-review" });
+  const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(null);
+
+  const requestedPresetParam = searchParams.get("preset")?.trim() || "";
+
   useEffect(() => {
     if (!moaData || rebuild) return;
-    setMoa(moaData);
-    setSelectedPreset((prev) => (prev && moaData.presets[prev] ? prev : moaData.default_preset));
-  }, [moaData, rebuild]);
+    setCommitted(cloneMoaConfig(moaData));
+    setSelectedPreset((prev) => {
+      if (requestedPresetParam && moaData.presets[requestedPresetParam]) {
+        return requestedPresetParam;
+      }
+      if (prev && moaData.presets[prev]) return prev;
+      return moaData.default_preset in moaData.presets
+        ? moaData.default_preset
+        : Object.keys(moaData.presets)[0] ?? "";
+    });
+  }, [moaData, rebuild, requestedPresetParam]);
+
+  useEffect(() => {
+    if (!committed || !selectedPreset) return;
+    const base = committed.presets[selectedPreset];
+    if (base) {
+      setDraftPreset(cloneMoaPreset(base));
+    }
+  }, [committed, selectedPreset]);
 
   useEffect(() => {
     if (!savedFlash) return;
-    const handle = window.setTimeout(() => setSavedFlash(false), 2500);
+    const handle = window.setTimeout(() => setSavedFlash(false), 3000);
     return () => window.clearTimeout(handle);
   }, [savedFlash]);
 
-  // 槽位可选的服务商：网关 model.options 里的真实 provider，排除 moa 自身。
-  const providerOptions = useMemo<SlotProviderOption[]>(() => {
-    return (modelOptions?.providers ?? [])
-      .filter((provider) => provider.slug.toLowerCase() !== MOA_SLUG)
-      .map((provider) => ({
-        slug: provider.slug,
-        name: provider.name || provider.slug,
-        models: provider.models ?? [],
+  const { candidates, configuredProviders } = useMemo(() => {
+    const usage = typeof window !== "undefined" ? readModelUsageLog() : [];
+    const built = buildCandidates(modelOptions ?? null, usage, null);
+    const list: MoaModelCandidate[] = built.configured
+      .filter((c) => c.providerSlug.toLowerCase() !== MOA_PROVIDER_SLUG)
+      .map((c) => ({
+        key: c.key,
+        providerSlug: c.providerSlug,
+        providerName: c.providerName,
+        vendor: c.vendor,
+        model: c.model,
+        iconKey: c.iconKey,
+        baseUrl: c.baseUrl,
       }));
+    const providers = new Set(list.map((c) => c.providerSlug));
+    for (const p of modelOptions?.providers ?? []) {
+      if (p.slug.toLowerCase() !== MOA_PROVIDER_SLUG && p.authenticated !== false) {
+        providers.add(p.slug);
+      }
+    }
+    return { candidates: list, configuredProviders: providers };
   }, [modelOptions]);
 
-  const presetName = useMemo(() => {
-    if (!moa) return "";
-    if (moa.presets[selectedPreset]) return selectedPreset;
-    if (moa.presets[moa.default_preset]) return moa.default_preset;
-    return Object.keys(moa.presets)[0] ?? "";
-  }, [moa, selectedPreset]);
-  const currentPreset = moa && presetName ? moa.presets[presetName] : null;
-  const presetNames = useMemo(() => Object.keys(moa?.presets ?? {}), [moa]);
+  const presetNames = useMemo(() => Object.keys(committed?.presets ?? {}), [committed]);
 
-  const saveNow = async (next: MoaConfigResponse) => {
-    setError("");
-    setMoa(next);
-    try {
-      if (rebuild) {
-        const latest = await source.refetch();
-        if (latest.isError || JSON.stringify(latest.data) !== JSON.stringify(rebuild)) {
-          throw new Error("旧配置有变化，或暂时无法核对。请返回后重新载入。");
+  const effectivePresetName = useMemo(() => {
+    if (!committed) return "";
+    if (committed.presets[selectedPreset]) return selectedPreset;
+    if (committed.presets[committed.default_preset]) return committed.default_preset;
+    return presetNames[0] ?? "";
+  }, [committed, presetNames, selectedPreset]);
+
+  const committedCurrent =
+    committed && effectivePresetName ? committed.presets[effectivePresetName] : null;
+  const activeDraft = draftPreset ?? committedCurrent;
+  const isDirty = Boolean(
+    activeDraft && committedCurrent && !areMoaPresetsEqual(activeDraft, committedCurrent),
+  );
+
+  const commitConfig = useCallback(
+    async (
+      nextConfig: MoaConfigResponse,
+      nextSelected: string,
+      options?: { flash?: boolean },
+    ): Promise<boolean> => {
+      if (!committed) return false;
+      const prevCommitted = cloneMoaConfig(committed);
+      const prevSelected = effectivePresetName;
+      const prevDraft = activeDraft ? cloneMoaPreset(activeDraft) : null;
+
+      setError("");
+      setSavedFlash(false);
+
+      try {
+        if (rebuild) {
+          const latest = await source.refetch();
+          if (latest.isError || JSON.stringify(latest.data) !== JSON.stringify(rebuild)) {
+            throw new Error("旧配置有变化，或暂时无法核对。请返回后重新载入。");
+          }
+        }
+        const saved = await saveMoaConfig.mutateAsync(nextConfig);
+        const confirmed = cloneMoaConfig(saved ?? nextConfig);
+        const resolvedSelected = confirmed.presets[nextSelected]
+          ? nextSelected
+          : confirmed.default_preset in confirmed.presets
+            ? confirmed.default_preset
+            : Object.keys(confirmed.presets)[0] ?? "";
+        setRebuild(null);
+        setCommitted(confirmed);
+        setSelectedPreset(resolvedSelected);
+        if (resolvedSelected && confirmed.presets[resolvedSelected]) {
+          setDraftPreset(cloneMoaPreset(confirmed.presets[resolvedSelected]!));
+        }
+        if (options?.flash !== false) setSavedFlash(true);
+        return true;
+      } catch (err) {
+        // Full rollback: restore previous committed snapshot, selection, and draft.
+        setCommitted(prevCommitted);
+        setSelectedPreset(prevSelected);
+        if (prevDraft) setDraftPreset(prevDraft);
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [activeDraft, committed, effectivePresetName, rebuild, saveMoaConfig, source],
+  );
+
+  const saveCurrentDraft = useCallback(async (): Promise<boolean> => {
+    if (!committed || !effectivePresetName || !activeDraft) return false;
+    const slotError = validateMoaPresetSlots(activeDraft);
+    if (slotError) {
+      setError(slotError);
+      return false;
+    }
+    const nextConfig: MoaConfigResponse = {
+      ...cloneMoaConfig(committed),
+      presets: {
+        ...cloneMoaConfig(committed).presets,
+        [effectivePresetName]: cloneMoaPreset(activeDraft),
+      },
+    };
+    return commitConfig(nextConfig, effectivePresetName);
+  }, [activeDraft, commitConfig, committed, effectivePresetName]);
+
+  const executeIntent = useCallback(
+    async (intent: PendingIntent, baseConfig: MoaConfigResponse) => {
+      if (intent.kind === "select") {
+        setError("");
+        setSavedFlash(false);
+        setSelectedPreset(intent.target);
+        if (requestedPresetParam) {
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.delete("preset");
+          setSearchParams(nextParams, { replace: true });
+        }
+        return;
+      }
+      if (intent.kind === "new") {
+        setError("");
+        setNewDialogState({ open: true, source: intent.source });
+        return;
+      }
+      if (intent.kind === "set-default") {
+        if (!effectivePresetName || baseConfig.default_preset === effectivePresetName) return;
+        const nextConfig: MoaConfigResponse = {
+          ...cloneMoaConfig(baseConfig),
+          default_preset: effectivePresetName,
+        };
+        await commitConfig(nextConfig, effectivePresetName);
+        return;
+      }
+      if (intent.kind === "delete") {
+        const names = Object.keys(baseConfig.presets);
+        if (!effectivePresetName || names.length <= 1) return;
+        const remaining = Object.fromEntries(
+          Object.entries(baseConfig.presets).filter(([name]) => name !== effectivePresetName),
+        );
+        const remainingNames = Object.keys(remaining);
+        const nextDefault = remaining[baseConfig.default_preset]
+          ? baseConfig.default_preset
+          : remainingNames[0]!;
+        const nextActive =
+          baseConfig.active_preset && remaining[baseConfig.active_preset]
+            ? baseConfig.active_preset
+            : "";
+        const nextConfig: MoaConfigResponse = {
+          ...baseConfig,
+          presets: remaining,
+          default_preset: nextDefault,
+          active_preset: nextActive,
+        };
+        await commitConfig(nextConfig, nextDefault);
+      }
+    },
+    [commitConfig, effectivePresetName, requestedPresetParam, searchParams, setSearchParams],
+  );
+
+  const guardedRun = useCallback(
+    (intent: PendingIntent) => {
+      if (!committed) return;
+      if (intent.kind === "select" && intent.target === effectivePresetName) return;
+      if (isDirty) {
+        setPendingIntent(intent);
+        return;
+      }
+      void executeIntent(intent, committed);
+    },
+    [committed, effectivePresetName, executeIntent, isDirty],
+  );
+
+  const handleCreatePreset = async (name: string, presetSource: NewPresetSource) => {
+    if (!committed) return;
+    const nameCheck = validateMoaPresetName(name, presetNames);
+    if (!nameCheck.valid) {
+      setError(nameCheck.error ?? "预设名称不合法");
+      return;
+    }
+    const basePreset =
+      presetSource === "clone-current"
+        ? cloneMoaPreset(committed.presets[effectivePresetName]!)
+        : buildPresetFromTemplate(presetSource, candidates, committed.presets[effectivePresetName]);
+
+    const slotError = validateMoaPresetSlots(basePreset);
+    if (slotError) {
+      setError(slotError);
+      setNewDialogState((prev) => ({ ...prev, open: false }));
+      return;
+    }
+
+    const nextConfig: MoaConfigResponse = {
+      ...cloneMoaConfig(committed),
+      presets: {
+        ...cloneMoaConfig(committed).presets,
+        [nameCheck.normalized]: basePreset,
+      },
+    };
+    setNewDialogState((prev) => ({ ...prev, open: false }));
+    await commitConfig(nextConfig, nameCheck.normalized);
+  };
+
+  const handleRenamePreset = async (nextName: string) => {
+    if (!committed || !effectivePresetName || !activeDraft) return;
+    const nameCheck = validateMoaPresetName(nextName, presetNames, {
+      currentName: effectivePresetName,
+    });
+    if (!nameCheck.valid) {
+      setError(nameCheck.error ?? "预设名称不合法");
+      return;
+    }
+    const slotError = validateMoaPresetSlots(activeDraft);
+    if (slotError) {
+      setError(slotError);
+      return;
+    }
+    const nextPresets: Record<string, MoaPresetConfig> = {};
+    for (const [k, v] of Object.entries(committed.presets)) {
+      if (k === effectivePresetName) {
+        nextPresets[nameCheck.normalized] = cloneMoaPreset(activeDraft);
+      } else {
+        nextPresets[k] = cloneMoaPreset(v);
+      }
+    }
+    const nextConfig: MoaConfigResponse = {
+      ...committed,
+      presets: nextPresets,
+      default_preset:
+        committed.default_preset === effectivePresetName
+          ? nameCheck.normalized
+          : committed.default_preset,
+      active_preset:
+        committed.active_preset === effectivePresetName
+          ? nameCheck.normalized
+          : committed.active_preset,
+    };
+    await commitConfig(nextConfig, nameCheck.normalized);
+  };
+
+  const handleTryInChat = async () => {
+    if (!committed || !effectivePresetName || !activeDraft) return;
+    if (isDirty) {
+      const saved = await saveCurrentDraft();
+      if (!saved) return;
+    }
+    const selection = {
+      provider: MOA_PROVIDER_SLUG,
+      model: effectivePresetName,
+      providerName: "Mixture of Agents",
+    };
+    rememberLastUsedModel(selection);
+    if (activeSessionId) {
+      rememberSessionModelOverride(activeSessionId, selection);
+      const gatewaySessionId = resolveGatewaySessionId(activeSessionId);
+      if (gatewaySessionId) {
+        try {
+          await setSessionModel(gatewaySessionId, effectivePresetName, MOA_PROVIDER_SLUG);
+        } catch {
+          // Best-effort: fallback override still guides the chat view.
         }
       }
-      if (rebuild || JSON.stringify(next) !== JSON.stringify(moaData)) {
-        await saveMoaConfig.mutateAsync(next);
-      }
-      setRebuild(null);
-      setSavedFlash(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      navigate(`/tasks/${encodeURIComponent(activeSessionId)}`);
+      return;
     }
-  };
-
-  const updateCurrentPreset = (mutate: (preset: MoaPresetConfig) => MoaPresetConfig) => {
-    setMoa((prev) => {
-      if (!prev || !presetName) return prev;
-      const preset = prev.presets[presetName];
-      if (!preset) return prev;
-      return { ...prev, presets: { ...prev.presets, [presetName]: mutate(preset) } };
-    });
-  };
-
-  const setDefaultPreset = () => {
-    if (!moa || !presetName) return;
-    void saveNow({ ...moa, default_preset: presetName });
-  };
-
-  const deletePreset = () => {
-    if (!moa || !presetName || presetNames.length <= 1) return;
-    const remaining = Object.fromEntries(
-      Object.entries(moa.presets).filter(([name]) => name !== presetName),
-    );
-    const names = Object.keys(remaining);
-    const nextDefault = remaining[moa.default_preset] ? moa.default_preset : names[0];
-    const nextActive = moa.active_preset && remaining[moa.active_preset] ? moa.active_preset : "";
-    setSelectedPreset(nextDefault);
-    void saveNow({ ...moa, presets: remaining, default_preset: nextDefault, active_preset: nextActive });
-  };
-
-  const addPreset = () => {
-    const name = newPresetName.trim();
-    if (!moa || !currentPreset || !name || moa.presets[name]) return;
-    setSelectedPreset(name);
-    setNewPresetName("");
-    void saveNow({ ...moa, presets: { ...moa.presets, [name]: clonePreset(currentPreset) } });
-  };
-
-  const addReference = () => {
-    updateCurrentPreset((preset) => ({
-      ...preset,
-      // 官方行为：新参考槽位从聚合器克隆，用户在此基础上改。
-      reference_models: [...preset.reference_models.map(cloneSlot), cloneSlot(preset.aggregator)],
-    }));
-  };
-
-  const removeReference = (index: number) => {
-    updateCurrentPreset((preset) => {
-      if (preset.reference_models.length <= 1) return preset;
-      return {
-        ...preset,
-        reference_models: preset.reference_models.filter((_, i) => i !== index),
-      };
-    });
-  };
-
-  const updateReference = (index: number, patch: Partial<MoaModelSlot>) => {
-    updateCurrentPreset((preset) => ({
-      ...preset,
-      reference_models: preset.reference_models.map((slot, i) =>
-        i === index ? { ...slot, ...patch } : slot,
-      ),
-    }));
-  };
-
-  const updateAggregator = (patch: Partial<MoaModelSlot>) => {
-    updateCurrentPreset((preset) => ({ ...preset, aggregator: { ...preset.aggregator, ...patch } }));
+    navigate("/");
   };
 
   if (isLoading || source.isLoading) {
     return <LoadingState variant="block" label="正在加载 MoA 配置…" />;
   }
-  if (isError || !moa || !currentPreset) {
+  if (isError || !committed || !activeDraft) {
     return (
       <Alert
         tone="warning"
         title="MoA 配置不可用"
-        actions={<Button variant="outline" tone="warning" onClick={() => void refetch()}>重试</Button>}
+        actions={
+          <Button variant="outline" tone="warning" onClick={() => void refetch()}>
+            重试
+          </Button>
+        }
       >
-        <p>没能读取 MoA 配置（/api/model/moa）。可能是内核版本低于 0.18、还不支持 MoA，或者内核暂时连不上。</p>
+        <p>
+          没能读取 MoA 配置（/api/model/moa）。可能是内核版本低于 0.18、还不支持 MoA，或者内核暂时连不上。
+        </p>
       </Alert>
     );
   }
 
   if (legacy && !rebuild && moaData) {
-    const acting = moaData.presets[moaData.default_preset].aggregator;
+    const acting = moaData.presets[moaData.default_preset]?.aggregator;
     return (
-      <Alert tone="warning" title="检测到旧版 MoA 配置" actions={
-        <Button variant="outline" onClick={() => {
-          setRebuild(legacy);
-          setSelectedPreset("default");
-          setMoa({ default_preset: "default", active_preset: "", presets: { default: clonePreset(legacy.preset) } });
-          setError("");
-          setSavedFlash(false);
-        }}>从旧配置重建</Button>
-      }>
-        <p>内核当前实际使用的组合与旧配置不一致，汇总模型是 <code>{acting.provider} / {acting.model}</code>。你可以从旧配置重建组合，或在对话中换一个模型。</p>
+      <Alert
+        tone="warning"
+        title="检测到旧版 MoA 配置"
+        actions={
+          <Button
+            variant="outline"
+            onClick={() => {
+              const rebuiltConfig: MoaConfigResponse = {
+                default_preset: "default",
+                active_preset: "",
+                presets: { default: cloneMoaPreset(legacy.preset) },
+              };
+              setRebuild(legacy);
+              setCommitted(rebuiltConfig);
+              setSelectedPreset("default");
+              setDraftPreset(cloneMoaPreset(legacy.preset));
+              setError("");
+              setSavedFlash(false);
+            }}
+          >
+            从旧配置重建
+          </Button>
+        }
+      >
+        <p>
+          内核当前实际使用的组合与旧配置不一致
+          {acting ? (
+            <>
+              ，汇总模型是 <code>{acting.provider} / {acting.model}</code>
+            </>
+          ) : null}
+          。你可以从旧配置重建组合，或在对话中换一个模型。
+        </p>
       </Alert>
     );
   }
 
   return (
-    <div className={s.auxModels}>
-      <div className={s.auxIntroCard}>
-        <div>
-          <div className={s.auxIntroTitle}>MoA 多模型协作（Mixture of Agents）</div>
-          <p>
-            在这里创建预设，预设会出现在模型选择器的“MoA”分组里，可以像普通模型一样选用。
-            <b>汇总模型（aggregator）负责最终回答和调用工具</b>；参考模型先同时运行，从不同角度给汇总模型提供参考。
-          </p>
-          <p>
-            默认预设：<code>{moa.default_preset}</code>
-            {moa.active_preset && <> · 当前对话使用：<code>{moa.active_preset}</code></>}
-          </p>
-        </div>
-      </div>
-
-      {rebuild && (
+    <>
+      {rebuild ? (
         <Alert tone="warning" title="核对旧配置中的模型">
           <p>下面是当前档案里的旧配置，保存后会成为名为 default 的组合。</p>
-          {rebuild.privacy && <p>当前正式版内核保存时会清空隐私过滤设置（privacy_filter）。如果需要保留，请取消并选择其他模型。</p>}
+          {rebuild.privacy ? (
+            <p>
+              当前正式版内核保存时会清空隐私过滤设置（privacy_filter）。如果需要保留，请取消并选择其他模型。
+            </p>
+          ) : null}
         </Alert>
-      )}
-      {!rebuild && <div className={s.auxToolbar}>
-        <div className={s.providerFormGrid}>
-          <Field label="预设" className={s.fieldRow}>
-            <Select value={presetName} onChange={(event) => setSelectedPreset(event.target.value)}>
-              {presetNames.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                  {name === moa.default_preset ? "（默认）" : ""}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="新预设名称" className={s.fieldRow}>
-            <Input
-              mono
-              value={newPresetName}
-              placeholder="例如 review、fast"
-              onChange={(event) => setNewPresetName(event.target.value)}
-            />
-          </Field>
-        </div>
-        <div className={s.providerActions}>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saveMoaConfig.isPending || presetName === moa.default_preset}
-            onClick={setDefaultPreset}
-          >
-            设为默认
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saveMoaConfig.isPending || presetNames.length <= 1}
-            title={presetNames.length <= 1 ? "至少保留一个预设" : undefined}
-            onClick={deletePreset}
-          >
-            删除这个预设
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={
-              saveMoaConfig.isPending ||
-              !newPresetName.trim() ||
-              Boolean(moa.presets[newPresetName.trim()])
+      ) : null}
+
+      <div className={s.workbench} data-testid="moa-workbench">
+        {!rebuild ? (
+          <MoaPresetList
+            presetNames={presetNames}
+            presets={committed.presets}
+            selectedPreset={effectivePresetName}
+            defaultPreset={committed.default_preset}
+            activePreset={committed.active_preset}
+            isDirty={isDirty}
+            disabled={saveMoaConfig.isPending}
+            onSelectPreset={(target) => guardedRun({ kind: "select", target })}
+            onOpenNewDialog={(tpl?: MoaTemplateKind) =>
+              guardedRun({ kind: "new", source: tpl ?? "dual-review" })
             }
-            onClick={addPreset}
-          >
-            新建预设（复制当前）
-          </Button>
-        </div>
-      </div>}
+          />
+        ) : null}
 
-      {currentPreset.reference_models.map((slot, index) => (
-        <SlotEditor
-          key={`reference-${index}`}
-          title={`参考模型 ${index + 1}`}
-          slot={slot}
-          providerOptions={providerOptions}
-          onChange={(patch) => updateReference(index, patch)}
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              disabled={currentPreset.reference_models.length <= 1}
-              title={currentPreset.reference_models.length <= 1 ? "至少保留一个参考模型" : undefined}
-              onClick={() => removeReference(index)}
-            >
-              移除
-            </Button>
-          }
+        <MoaFlowEditor
+          presetName={effectivePresetName}
+          preset={activeDraft}
+          existingNames={presetNames}
+          defaultPreset={committed.default_preset}
+          isDirty={isDirty}
+          isSaving={saveMoaConfig.isPending || Boolean(rebuild && source.isFetching)}
+          isRebuild={Boolean(rebuild)}
+          canDelete={presetNames.length > 1}
+          error={error}
+          savedFlash={savedFlash}
+          candidates={candidates}
+          configuredProviders={configuredProviders}
+          onChangePreset={(updater) => {
+            setError("");
+            setSavedFlash(false);
+            setDraftPreset((prev) => (prev ? updater(prev) : prev));
+          }}
+          onRenamePreset={(nextName) => void handleRenamePreset(nextName)}
+          onSetDefault={() => guardedRun({ kind: "set-default" })}
+          onDuplicate={() => guardedRun({ kind: "new", source: "clone-current" })}
+          onDelete={() => guardedRun({ kind: "delete" })}
+          onSave={() => void saveCurrentDraft()}
+          onTryInChat={() => void handleTryInChat()}
+          onCancelRebuild={() => {
+            setError("");
+            setRebuild(null);
+            if (moaData) {
+              setCommitted(cloneMoaConfig(moaData));
+            }
+          }}
         />
-      ))}
-
-      <div className={s.providerActions}>
-        <Button type="button" variant="outline" onClick={addReference}>
-          + 添加参考模型
-        </Button>
       </div>
 
-      <SlotEditor
-        title="汇总模型（负责最终回答）"
-        slot={currentPreset.aggregator}
-        providerOptions={providerOptions}
-        onChange={updateAggregator}
+      <MoaNewPresetDialog
+        open={newDialogState.open}
+        initialSource={newDialogState.source}
+        currentPresetName={effectivePresetName}
+        existingNames={presetNames}
+        busy={saveMoaConfig.isPending}
+        onOpenChange={(open) => setNewDialogState((prev) => ({ ...prev, open }))}
+        onConfirm={(name, presetSource) => void handleCreatePreset(name, presetSource)}
       />
 
-      {error && <div className={s.modelPickerError}>保存失败：{error}</div>}
-      {savedFlash && <div className={s.auxSavedHint}>✓ MoA 配置已保存</div>}
-
-      <div className={s.providerActions}>
-        <Button
-          type="button"
-          variant="solid"
-          tone="accent"
-          loading={saveMoaConfig.isPending || Boolean(rebuild && source.isFetching)}
-          onClick={() => void saveNow(moa)}
-        >
-          {rebuild ? "保存重建的组合" : "保存 MoA 配置"}
-        </Button>
-        {rebuild ? <Button variant="outline" disabled={saveMoaConfig.isPending || source.isFetching} onClick={() => {
-          setError("");
-          setRebuild(null);
-        }}>取消重建</Button> : <div className={s.modelPickerHint}>
-          新建、删除预设和设为默认会立即保存；修改参考模型和汇总模型后，需要点击“保存 MoA 配置”。
-        </div>}
-      </div>
-    </div>
+      <MoaDirtyGuardDialog
+        open={pendingIntent !== null}
+        presetName={effectivePresetName}
+        busy={saveMoaConfig.isPending}
+        onCancel={() => setPendingIntent(null)}
+        onDiscardAndContinue={() => {
+          const intent = pendingIntent;
+          setPendingIntent(null);
+          if (!intent || !committed) return;
+          if (committed.presets[effectivePresetName]) {
+            setDraftPreset(cloneMoaPreset(committed.presets[effectivePresetName]!));
+          }
+          void executeIntent(intent, committed);
+        }}
+        onSaveAndContinue={async () => {
+          const intent = pendingIntent;
+          if (!intent || !committed || !activeDraft) {
+            setPendingIntent(null);
+            return;
+          }
+          const ok = await saveCurrentDraft();
+          setPendingIntent(null);
+          if (!ok) return;
+          const updatedConfig: MoaConfigResponse = {
+            ...cloneMoaConfig(committed),
+            presets: {
+              ...cloneMoaConfig(committed).presets,
+              [effectivePresetName]: cloneMoaPreset(activeDraft),
+            },
+          };
+          void executeIntent(intent, updatedConfig);
+        }}
+      />
+    </>
   );
 }

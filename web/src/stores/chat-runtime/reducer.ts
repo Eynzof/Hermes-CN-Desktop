@@ -18,6 +18,8 @@ import {
   reduceMoaPhaseEvent,
   reduceMoaProgressEvent,
   reduceMoaReferenceEvent,
+  reduceMoaStartedEvent,
+  settleMoaMetadataOnOutput,
 } from "./moa-events";
 import {
   parseRetryWaitPayload,
@@ -255,6 +257,14 @@ function reduceGatewayEventInner(
         (message) => ({
           ...message,
           status: "streaming",
+          ...(message.metadata?.moa
+            ? {
+                metadata: {
+                  ...message.metadata,
+                  moa: settleMoaMetadataOnOutput(message.metadata.moa, now),
+                },
+              }
+            : {}),
           parts: appendImageParts(appendTextPart(message.parts, text), images),
         }),
       );
@@ -277,6 +287,9 @@ function reduceGatewayEventInner(
       );
     }
 
+    case "moa.started":
+      return reduceMoaStartedEvent(runtime, payload, sessionId, now);
+
     case "moa.progress":
       return reduceMoaProgressEvent(runtime, payload, sessionId, now);
 
@@ -287,7 +300,7 @@ function reduceGatewayEventInner(
       return reduceMoaReferenceEvent(runtime, payload, sessionId, now);
 
     case "moa.aggregating":
-      return reduceMoaAggregatingEvent(runtime, payload, now);
+      return reduceMoaAggregatingEvent(runtime, payload, sessionId, now);
 
     case "thinking.delta":
     case "reasoning.delta": {
