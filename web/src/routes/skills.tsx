@@ -760,7 +760,7 @@ function SkillDetail({
         </div>
         <div className={s.detailHeadRow2}>
           <span className={`${s.rowTag} ${tab === "builtin" ? s.rowTagBuiltin : s.rowTagUser}`}>
-            {tab === "builtin" ? "内置" : "自建"}
+            {tab === "builtin" ? "内置" : sourceLabel(origin)}
           </span>
           <div className={s.detailPills}>
             <Pill tone={skill.enabled ? "ok" : "neutral"}>
