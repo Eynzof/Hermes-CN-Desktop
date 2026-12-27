@@ -14,7 +14,7 @@ describe("session title helpers", () => {
     );
   });
 
-  it("stops naturally at Chinese punctuation within 28 visual units without ellipsis", () => {
+  it("stops naturally at Chinese punctuation within 30 visual units without ellipsis", () => {
     const title = titleFromPrompt("这是一次调度连通性测试。请调用终端工具检查当前机器架构与目录");
     expect(title).toBe("这是一次调度连通性测试");
     expect(title).not.toContain("...");
@@ -28,12 +28,12 @@ describe("session title helpers", () => {
     expect(textVisualWidth(withEarlyComma)).toBeLessThanOrEqual(GENERATED_TITLE_MAX_WIDTH);
 
     const pureCjk = titleFromPrompt("排查左侧双栏宽度字体对比度和文件夹展开动画收口清单");
-    expect(pureCjk).toBe("排查左侧双栏宽度字体对比度和");
+    expect(pureCjk).toBe("排查左侧双栏宽度字体对比度和文");
     expect(pureCjk).not.toContain("...");
     expect(textVisualWidth(pureCjk)).toBeLessThanOrEqual(GENERATED_TITLE_MAX_WIDTH);
   });
 
-  it("caps English and mixed prompts on word boundaries within 28 visual units without ellipsis", () => {
+  it("caps English and mixed prompts on word boundaries within 30 visual units without ellipsis", () => {
     const english = titleFromPrompt("Investigate websocket reconnection loop after macOS wake");
     expect(english).toBe("Investigate websocket");
     expect(english).not.toContain("...");
@@ -42,6 +42,10 @@ describe("session title helpers", () => {
     const mixed = titleFromPrompt("修复 MoA 配置页面报错与 subagent watchdog 误报问题");
     expect(mixed).not.toContain("...");
     expect(textVisualWidth(mixed)).toBeLessThanOrEqual(GENERATED_TITLE_MAX_WIDTH);
+
+    const markerPrompt = titleFromPrompt("e2e-busy-run-00m1234567 slow-reply-e2e 正在回复的对话");
+    expect(markerPrompt).toContain("e2e-busy-run-00m1234567");
+    expect(textVisualWidth(markerPrompt)).toBeLessThanOrEqual(GENERATED_TITLE_MAX_WIDTH);
   });
 
   it("falls back from title to preview to id for display", () => {

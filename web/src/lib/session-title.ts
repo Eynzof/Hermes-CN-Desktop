@@ -2,8 +2,8 @@ import { stripMarkdownPreview } from "./strip-markdown-preview";
 
 /** Visual width budget for auto-generated titles (CJK=2, ASCII=1).
  *  Fits cleanly on 1 line in the 288px sidebar column without wrapping or ellipsis
- *  (~14 Chinese characters or ~28 ASCII characters). */
-export const GENERATED_TITLE_MAX_WIDTH = 28;
+ *  (~15 Chinese characters or ~30 ASCII characters). */
+export const GENERATED_TITLE_MAX_WIDTH = 30;
 const DISPLAY_TITLE_MAX = 60;
 
 const SENTENCE_BREAK_RE = /[。！？；.!?]/;
