@@ -2,14 +2,21 @@ import { detectHostOS, type HostOS } from "./runtime";
 import { readUiValue, subscribeUiKey } from "./ui-store";
 
 export const DISCRETE_WHEEL_SMOOTH_KEY = "hermes.discrete-wheel-smooth";
-export const DEFAULT_SPRING_OMEGA = 22;
+export const DEFAULT_SPRING_OMEGA = 17;
+export const INITIAL_VELOCITY_RATIO = 0.7;
 export const PRECISE_LOCKOUT_MS = 400;
+export const NATIVE_DISCRETE_FRESHNESS_MS = 150;
+export const DISCRETE_MIN_STEP_PX = 36;
+export const DISCRETE_IDENTITY_KNEE_PX = 64;
 
 const LINE_DELTA_PX = 20;
 const PAGE_DELTA_RATIO = 0.85;
 const SETTLE_DISTANCE_PX = 0.35;
 const SETTLE_VELOCITY_PX_PER_SEC = 8;
 const EXTERNAL_SCROLL_DRIFT_PX = 2;
+const BURST_WINDOW_MS = 160;
+const BURST_MAX_STREAK = 4;
+const BURST_STEP_GAIN = 0.11;
 
 const INTERRUPT_KEYS = new Set([
   "ArrowUp",
@@ -20,6 +27,13 @@ const INTERRUPT_KEYS = new Set([
   "End",
   " ",
 ]);
+
+export type NativeMacosWheelKind = "discrete" | "precise";
+
+export interface NativeWheelSignal {
+  kind?: NativeMacosWheelKind;
+  lastDiscreteTs?: number;
+}
 
 export interface WheelEventSample {
   deltaMode: number;
@@ -45,18 +59,43 @@ export interface DiscreteWheelSmootherStats {
   intercepted: number;
   bypassed: number;
   preciseLocked: number;
+  nativeDiscreteHits: number;
+  nativePreciseHits: number;
 }
 
 declare global {
   interface Window {
     __HERMES_WHEEL_SMOOTHER_STATS__?: DiscreteWheelSmootherStats;
+    __HERMES_MACOS_WHEEL_KIND__?: NativeMacosWheelKind;
+    __HERMES_LAST_DISCRETE_WHEEL_TS__?: number;
   }
+}
+
+export function readNativeMacosWheelSignal(): NativeWheelSignal {
+  if (typeof window === "undefined") return {};
+  return {
+    kind: window.__HERMES_MACOS_WHEEL_KIND__,
+    lastDiscreteTs: window.__HERMES_LAST_DISCRETE_WHEEL_TS__,
+  };
+}
+
+export function isFreshNativeDiscreteSignal(
+  signal: NativeWheelSignal | undefined,
+  now: number,
+  freshnessMs: number = NATIVE_DISCRETE_FRESHNESS_MS,
+): boolean {
+  if (signal?.kind !== "discrete") return false;
+  const ts = signal.lastDiscreteTs;
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return false;
+  const age = now - ts;
+  return age >= -5 && age <= freshnessMs;
 }
 
 /**
  * Analytical closed-form step for a critically damped harmonic oscillator
  * (zeta = 1, angular frequency omega rad/s). Unconditionally stable at any
- * frame rate (60/120/240Hz) with mathematically zero overshoot.
+ * frame rate (60/120/240Hz) with mathematically zero overshoot whenever the
+ * initial velocity stays within `omega * |target - pos|`.
  */
 export function stepCriticallyDampedSpring(
   pos: number,
@@ -87,15 +126,51 @@ export function stepCriticallyDampedSpring(
 }
 
 /**
- * Strict macOS wheel classifier separating discrete mechanical mouse wheels
- * from trackpads, Magic Mouse, and third-party smooth-scroll utilities
- * (Mos / LinearMouse). Any horizontal delta, fractional pixel delta, or
- * sub-20px / high-frequency small-delta stream immediately locks the session
- * into precise pass-through for `lockoutMs` (default 400ms) to guarantee zero
- * double-smoothing.
+ * Normalize macOS discrete mechanical mouse pixel deltas (`deltaMode === 0`).
+ *
+ * macOS HID acceleration sends tiny first-notch values (`4.000244px`–`32px`) to
+ * WKWebView; smoothing 4–12px directly feels sluggish and staccato. Deltas below
+ * `DISCRETE_IDENTITY_KNEE_PX` (64px) are lifted onto a strictly monotonic curve
+ * starting around ~38px (~1.5 chat lines) with a restrained burst gain for rapid
+ * same-direction rolling, joining 1:1 identity seamlessly at 64px so fast HID
+ * acceleration, line mode, and page mode are never over-amplified.
  */
-export function createDiscreteWheelClassifier(options: { lockoutMs?: number } = {}) {
+export function mapDiscreteWheelDelta(
+  rawDeltaPx: number,
+  deltaMode: number,
+  burstStreak = 0,
+): number {
+  if (!Number.isFinite(rawDeltaPx) || rawDeltaPx === 0) return 0;
+  if (deltaMode !== 0) return rawDeltaPx;
+
+  const abs = Math.abs(rawDeltaPx);
+  if (abs >= DISCRETE_IDENTITY_KNEE_PX) return rawDeltaPx;
+
+  const clampedStreak = Math.max(0, Math.min(BURST_MAX_STREAK, Math.floor(burstStreak)));
+  const burstGain = 1 + clampedStreak * BURST_STEP_GAIN;
+  const lift =
+    (DISCRETE_IDENTITY_KNEE_PX - abs) * (DISCRETE_MIN_STEP_PX / DISCRETE_IDENTITY_KNEE_PX);
+  return Math.sign(rawDeltaPx) * (abs + lift * burstGain);
+}
+
+/**
+ * macOS wheel classifier separating discrete mechanical mouse wheels from
+ * trackpads, Magic Mouse, and third-party smooth-scroll utilities (Mos /
+ * LinearMouse / Mac Mouse Fix).
+ *
+ * Inside the Tauri macOS desktop shell, the Rust AppKit `NSEvent` local monitor
+ * reports ground-truth hardware `hasPreciseScrollingDeltas` state via
+ * `nativeSignal`. When fresh native discrete confirmation is present, small or
+ * fractional WKWebView deltas (`4.000244px`, `12px`, `16.5px`, `24px`, `32px`)
+ * are classified directly as `"discrete"` without being locked out. In pure
+ * browser / non-Tauri environments without a native signal, the strict
+ * heuristic fallback preserves 100% pass-through for trackpads and Mos.
+ */
+export function createDiscreteWheelClassifier(
+  options: { lockoutMs?: number; nativeFreshnessMs?: number } = {},
+) {
   const lockoutMs = options.lockoutMs ?? PRECISE_LOCKOUT_MS;
+  const nativeFreshnessMs = options.nativeFreshnessMs ?? NATIVE_DISCRETE_FRESHNESS_MS;
   let preciseLockUntil = -Infinity;
   let lastTime = -Infinity;
 
@@ -104,6 +179,7 @@ export function createDiscreteWheelClassifier(options: { lockoutMs?: number } = 
       sample: WheelEventSample,
       now: number,
       activeDiscrete = false,
+      nativeSignal?: NativeWheelSignal,
     ): WheelDeviceClass {
       const dt = now - lastTime;
       lastTime = now;
@@ -119,9 +195,25 @@ export function createDiscreteWheelClassifier(options: { lockoutMs?: number } = 
         return "precise";
       }
 
+      if (sample.deltaX !== 0) {
+        preciseLockUntil = Math.max(preciseLockUntil, now + lockoutMs);
+        return "precise";
+      }
+
+      // Ground-truth macOS AppKit hardware classification when available.
+      if (nativeSignal?.kind === "precise") {
+        preciseLockUntil = Math.max(preciseLockUntil, now + lockoutMs);
+        return "precise";
+      }
+
+      if (isFreshNativeDiscreteSignal(nativeSignal, now, nativeFreshnessMs)) {
+        preciseLockUntil = -Infinity;
+        return "discrete";
+      }
+
+      // Pure-JS fallback for web browsers or stale/absent native markers.
       const absY = Math.abs(sample.deltaY);
       const hasPreciseSignal =
-        sample.deltaX !== 0 ||
         (sample.deltaMode === 0 && !Number.isInteger(sample.deltaY)) ||
         (sample.deltaMode === 0 && absY < 20) ||
         (sample.deltaMode === 0 && dt >= 0 && dt < 25 && absY < 40);
@@ -145,7 +237,6 @@ export function createDiscreteWheelClassifier(options: { lockoutMs?: number } = 
 
       if (
         sample.deltaMode === 0 &&
-        sample.deltaX === 0 &&
         Number.isInteger(sample.deltaY) &&
         absY >= 40 &&
         (dt >= 25 || activeDiscrete)
@@ -153,8 +244,8 @@ export function createDiscreteWheelClassifier(options: { lockoutMs?: number } = 
         return "discrete";
       }
 
-      // Ambiguous 20..39px pixel event: prefer safe pass-through so we never
-      // interfere with trackpad or Mos interpolation streams.
+      // Ambiguous 20..39px pixel event without OS confirmation: prefer safe
+      // pass-through so browser mode never interferes with trackpad or Mos.
       preciseLockUntil = Math.max(preciseLockUntil, now + lockoutMs);
       return "precise";
     },
@@ -181,8 +272,9 @@ function canScrollInDirection(el: HTMLElement, deltaY: number): boolean {
 
 /**
  * Find the nearest vertically scrollable ancestor from `target` that can accept
- * scrolling in `deltaY`'s direction (preserving standard scroll chaining and
- * respecting opted-out regions such as embedded terminals).
+ * scrolling in `deltaY`'s direction (preserving standard scroll chaining,
+ * traversing through `SVGElement` icons, and respecting opted-out regions such
+ * as embedded terminals).
  */
 export function findScrollableAncestor(
   target: EventTarget | null,
@@ -196,27 +288,29 @@ export function findScrollableAncestor(
         ? target.parentElement
         : null;
 
-  while (current && current instanceof HTMLElement) {
-    if (
-      current.dataset.wheelSmooth === "off" ||
-      current.classList.contains("xterm") ||
-      current.classList.contains("xterm-viewport")
-    ) {
-      return null;
-    }
-
-    const style = window.getComputedStyle(current);
-    if (isScrollableOverflow(style.overflowY) && current.scrollHeight - current.clientHeight > 1) {
-      if (canScrollInDirection(current, deltaY)) {
-        return current;
-      }
-      if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") {
+  while (current) {
+    if (current instanceof HTMLElement) {
+      if (
+        current.dataset.wheelSmooth === "off" ||
+        current.classList.contains("xterm") ||
+        current.classList.contains("xterm-viewport")
+      ) {
         return null;
       }
-    }
 
-    if (current === document.body || current === document.documentElement) {
-      break;
+      const style = window.getComputedStyle(current);
+      if (isScrollableOverflow(style.overflowY) && current.scrollHeight - current.clientHeight > 1) {
+        if (canScrollInDirection(current, deltaY)) {
+          return current;
+        }
+        if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") {
+          return null;
+        }
+      }
+
+      if (current === document.body || current === document.documentElement) {
+        break;
+      }
     }
     current = current.parentElement;
   }
@@ -230,6 +324,19 @@ function wheelDeltaToPixels(event: WheelEvent, container: HTMLElement): number {
   return event.deltaY;
 }
 
+function applyScrollTop(el: HTMLElement, top: number, hasSmoothScrollCss: boolean): void {
+  if (hasSmoothScrollCss && typeof el.scrollTo === "function") {
+    const before = el.scrollTop;
+    el.scrollTo({ top, behavior: "instant" });
+    // Some test DOM environments stub `scrollTo` as a no-op; keep `scrollTop` in sync.
+    if (el.scrollTop === before && Math.abs(top - before) > 0.01) {
+      el.scrollTop = top;
+    }
+    return;
+  }
+  el.scrollTop = top;
+}
+
 interface ActiveSpringState {
   el: HTMLElement;
   pos: number;
@@ -238,6 +345,7 @@ interface ActiveSpringState {
   lastAppliedTop: number;
   lastFrameTime: number;
   rafId: number;
+  hasSmoothScrollCss: boolean;
 }
 
 export interface InstallDiscreteWheelSmootherOptions {
@@ -245,6 +353,7 @@ export interface InstallDiscreteWheelSmootherOptions {
   omega?: number;
   isEnabled?: () => boolean;
   subscribeEnabled?: (listener: () => void) => () => void;
+  readNativeSignal?: () => NativeWheelSignal;
 }
 
 export function readDiscreteWheelSmoothEnabled(): boolean {
@@ -270,6 +379,7 @@ export function installDiscreteWheelSmoother(
   const subscribeEnabled =
     options.subscribeEnabled ??
     ((listener: () => void) => subscribeUiKey(DISCRETE_WHEEL_SMOOTH_KEY, listener));
+  const readNativeSignal = options.readNativeSignal ?? readNativeMacosWheelSignal;
   const classifier = createDiscreteWheelClassifier();
 
   const stats: DiscreteWheelSmootherStats = {
@@ -277,11 +387,22 @@ export function installDiscreteWheelSmoother(
     intercepted: 0,
     bypassed: 0,
     preciseLocked: 0,
+    nativeDiscreteHits: 0,
+    nativePreciseHits: 0,
   };
   window.__HERMES_WHEEL_SMOOTHER_STATS__ = stats;
 
   let activeSpring: ActiveSpringState | null = null;
   let listenersAttached = false;
+  let lastDiscreteTickTime = -Infinity;
+  let lastDiscreteDirection = 0;
+  let burstStreak = 0;
+
+  const resetBurst = () => {
+    lastDiscreteTickTime = -Infinity;
+    lastDiscreteDirection = 0;
+    burstStreak = 0;
+  };
 
   const stopAnimation = () => {
     if (!activeSpring) return;
@@ -323,7 +444,7 @@ export function installDiscreteWheelSmoother(
     );
 
     const clampedPos = Math.max(0, Math.min(maxTop, next.pos));
-    state.el.scrollTop = clampedPos;
+    applyScrollTop(state.el, clampedPos, state.hasSmoothScrollCss);
     state.lastAppliedTop = state.el.scrollTop;
     state.pos = clampedPos;
     state.velocity = next.velocity;
@@ -334,7 +455,7 @@ export function installDiscreteWheelSmoother(
 
     if (next.settled || hitBoundary) {
       if (hitBoundary) {
-        state.el.scrollTop = clampedPos <= 0 ? 0 : maxTop;
+        applyScrollTop(state.el, clampedPos <= 0 ? 0 : maxTop, state.hasSmoothScrollCss);
       }
       activeSpring = null;
       return;
@@ -345,32 +466,49 @@ export function installDiscreteWheelSmoother(
 
   const onWheel = (event: WheelEvent) => {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const kind = classifier.classify(event, now, activeSpring !== null);
+    const nativeSignal = readNativeSignal();
+    const kind = classifier.classify(event, now, activeSpring !== null, nativeSignal);
     if (kind !== "discrete") {
       stats.bypassed += 1;
+      if (nativeSignal.kind === "precise") {
+        stats.nativePreciseHits += 1;
+      }
       if (classifier.isPreciseLocked(now)) {
         stats.preciseLocked += 1;
       }
+      resetBurst();
       stopAnimation();
       return;
     }
 
-    const container =
-      activeSpring &&
-      activeSpring.el.isConnected &&
-      event.target instanceof Node &&
-      activeSpring.el.contains(event.target) &&
-      canScrollInDirection(activeSpring.el, event.deltaY)
-        ? activeSpring.el
-        : findScrollableAncestor(event.target, event.deltaY);
+    if (isFreshNativeDiscreteSignal(nativeSignal, now)) {
+      stats.nativeDiscreteHits += 1;
+    }
 
+    const container = findScrollableAncestor(event.target, event.deltaY);
     if (!container) {
+      resetBurst();
       stopAnimation();
       return;
     }
 
-    const deltaPx = wheelDeltaToPixels(event, container);
-    if (!Number.isFinite(deltaPx) || deltaPx === 0) return;
+    const rawDeltaPx = wheelDeltaToPixels(event, container);
+    if (!Number.isFinite(rawDeltaPx) || rawDeltaPx === 0) return;
+
+    const direction = Math.sign(rawDeltaPx);
+    if (
+      direction === lastDiscreteDirection &&
+      now - lastDiscreteTickTime > 0 &&
+      now - lastDiscreteTickTime <= BURST_WINDOW_MS
+    ) {
+      burstStreak = Math.min(BURST_MAX_STREAK, burstStreak + 1);
+    } else {
+      burstStreak = 0;
+    }
+    lastDiscreteTickTime = now;
+    lastDiscreteDirection = direction;
+
+    const deltaPx = mapDiscreteWheelDelta(rawDeltaPx, event.deltaMode, burstStreak);
 
     event.preventDefault();
     stats.intercepted += 1;
@@ -385,12 +523,24 @@ export function installDiscreteWheelSmoother(
         activeSpring.velocity = 0;
       }
       const remaining = activeSpring.target - activeSpring.pos;
-      // Instant direction reversal: clear opposite residual displacement & velocity.
+      // Instant direction reversal: drop residual displacement and reverse immediately.
       if (remaining * deltaPx < 0) {
-        activeSpring.target = Math.max(0, Math.min(maxTop, activeSpring.pos + deltaPx));
-        activeSpring.velocity = 0;
+        burstStreak = 0;
+        const reversalDeltaPx = mapDiscreteWheelDelta(rawDeltaPx, event.deltaMode, 0);
+        activeSpring.target = Math.max(0, Math.min(maxTop, activeSpring.pos + reversalDeltaPx));
+        activeSpring.velocity =
+          INITIAL_VELOCITY_RATIO * omega * (activeSpring.target - activeSpring.pos);
       } else {
         activeSpring.target = Math.max(0, Math.min(maxTop, activeSpring.target + deltaPx));
+        const nextRemaining = activeSpring.target - activeSpring.pos;
+        const maxSafeSpeed = omega * Math.abs(nextRemaining);
+        const minCrispSpeed =
+          INITIAL_VELOCITY_RATIO * omega * Math.min(Math.abs(deltaPx), Math.abs(nextRemaining));
+        const nextSpeed = Math.min(
+          maxSafeSpeed,
+          Math.max(Math.abs(activeSpring.velocity), minCrispSpeed),
+        );
+        activeSpring.velocity = Math.sign(nextRemaining) * nextSpeed;
       }
       if (!activeSpring.rafId) {
         activeSpring.lastFrameTime = now;
@@ -404,24 +554,28 @@ export function installDiscreteWheelSmoother(
     const target = Math.max(0, Math.min(maxTop, startPos + deltaPx));
     if (Math.abs(target - startPos) < 0.5) return;
 
+    const hasSmoothScrollCss = window.getComputedStyle(container).scrollBehavior === "smooth";
     activeSpring = {
       el: container,
       pos: startPos,
       target,
-      velocity: 0,
+      velocity: INITIAL_VELOCITY_RATIO * omega * (target - startPos),
       lastAppliedTop: startPos,
       lastFrameTime: now,
       rafId: 0,
+      hasSmoothScrollCss,
     };
     activeSpring.rafId = window.requestAnimationFrame(stepFrame);
   };
 
   const onPointerOrTouchInterrupt = () => {
+    resetBurst();
     stopAnimation();
   };
 
   const onKeyDownInterrupt = (event: KeyboardEvent) => {
     if (INTERRUPT_KEYS.has(event.key)) {
+      resetBurst();
       stopAnimation();
     }
   };
@@ -437,6 +591,7 @@ export function installDiscreteWheelSmoother(
   };
 
   const detach = () => {
+    resetBurst();
     stopAnimation();
     if (!listenersAttached) return;
     listenersAttached = false;

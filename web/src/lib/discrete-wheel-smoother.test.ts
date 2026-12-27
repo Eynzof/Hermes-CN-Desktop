@@ -3,15 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeUiValue } from "./ui-store";
 import {
   DEFAULT_SPRING_OMEGA,
+  DISCRETE_IDENTITY_KNEE_PX,
+  DISCRETE_MIN_STEP_PX,
   DISCRETE_WHEEL_SMOOTH_KEY,
+  INITIAL_VELOCITY_RATIO,
+  NATIVE_DISCRETE_FRESHNESS_MS,
   PRECISE_LOCKOUT_MS,
   createDiscreteWheelClassifier,
+  findScrollableAncestor,
   installDiscreteWheelSmoother,
+  mapDiscreteWheelDelta,
   stepCriticallyDampedSpring,
 } from "./discrete-wheel-smoother";
 
 describe("createDiscreteWheelClassifier", () => {
-  it("classifies discrete mechanical mouse wheel ticks (line mode and integer >=40px)", () => {
+  it("classifies discrete mechanical mouse wheel ticks in browser fallback (line mode and integer >=40px)", () => {
     const classifier = createDiscreteWheelClassifier();
 
     expect(
@@ -29,7 +35,77 @@ describe("createDiscreteWheelClassifier", () => {
     ).toBe("discrete");
   });
 
-  it("bypasses trackpad, Magic Mouse, and Mos/LinearMouse 100% and locks out for 400ms", () => {
+  it("accepts real macOS small and fractional mechanical wheel deltas when AppKit confirms discrete hardware", () => {
+    const classifier = createDiscreteWheelClassifier();
+
+    // First lock out via trackpad / precise stream
+    expect(
+      classifier.classify(
+        { deltaMode: 0, deltaX: 0, deltaY: -6.5 },
+        1000,
+        false,
+        { kind: "precise", lastDiscreteTs: 0 },
+      ),
+    ).toBe("precise");
+    expect(classifier.isPreciseLocked(1050)).toBe(true);
+
+    // Immediately switch to a mechanical mouse: macOS WebKit delivers 4.000244, 4, 12, 16.5, 24, 32px
+    let t = 1060;
+    for (const dy of [4.000244, 4, -12, 16.5, -24, 32]) {
+      expect(
+        classifier.classify(
+          { deltaMode: 0, deltaX: 0, deltaY: dy },
+          t,
+          false,
+          { kind: "discrete", lastDiscreteTs: t - 2 },
+        ),
+      ).toBe("discrete");
+      expect(classifier.isPreciseLocked(t)).toBe(false);
+      t += 80;
+    }
+  });
+
+  it("immediately bypasses when AppKit switches back to hasPreciseScrollingDeltas=true (trackpad/Magic Mouse/Mos)", () => {
+    const classifier = createDiscreteWheelClassifier();
+
+    // Active discrete mechanical wheel
+    expect(
+      classifier.classify(
+        { deltaMode: 0, deltaX: 0, deltaY: -12 },
+        2000,
+        false,
+        { kind: "discrete", lastDiscreteTs: 1998 },
+      ),
+    ).toBe("discrete");
+
+    // 16ms later user touches trackpad -> Rust clears marker to kind="precise", ts=0.
+    // Even an exact integer -80px from trackpad must bypass 100%.
+    expect(
+      classifier.classify(
+        { deltaMode: 0, deltaX: 0, deltaY: -80 },
+        2016,
+        true,
+        { kind: "precise", lastDiscreteTs: 0 },
+      ),
+    ).toBe("precise");
+    expect(classifier.isPreciseLocked(2016)).toBe(true);
+  });
+
+  it("expires stale native discrete markers past the freshness window and falls back safely", () => {
+    const classifier = createDiscreteWheelClassifier();
+
+    // Stale native discrete timestamp (> 150ms old) must NOT blindly smooth a tiny 8px event.
+    expect(
+      classifier.classify(
+        { deltaMode: 0, deltaX: 0, deltaY: -8 },
+        1000 + NATIVE_DISCRETE_FRESHNESS_MS + 10,
+        false,
+        { kind: "discrete", lastDiscreteTs: 1000 },
+      ),
+    ).toBe("precise");
+  });
+
+  it("bypasses trackpad, Magic Mouse, and Mos/LinearMouse 100% in fallback mode and locks out for 400ms", () => {
     const classifier = createDiscreteWheelClassifier();
 
     // Trackpad fractional sub-pixel delta
@@ -69,45 +145,111 @@ describe("createDiscreteWheelClassifier", () => {
     expect(classifier.isPreciseLocked(t + 100)).toBe(true);
   });
 
-  it("always bypasses zoom/modifier chords and already-prevented wheel events", () => {
+  it("always bypasses zoom/modifier chords, horizontal deltas, and already-prevented wheel events even with native discrete signal", () => {
     const classifier = createDiscreteWheelClassifier();
+    const freshDiscrete = { kind: "discrete" as const, lastDiscreteTs: 998 };
+
     expect(
-      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -120, ctrlKey: true }, 1000),
+      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -12, ctrlKey: true }, 1000, false, freshDiscrete),
     ).toBe("precise");
     expect(
-      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -120, shiftKey: true }, 1200),
+      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -12, shiftKey: true }, 1010, false, freshDiscrete),
     ).toBe("precise");
     expect(
-      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -120, defaultPrevented: true }, 1400),
+      classifier.classify({ deltaMode: 0, deltaX: 4, deltaY: -12 }, 1020, false, freshDiscrete),
+    ).toBe("precise");
+    expect(
+      classifier.classify({ deltaMode: 0, deltaX: 0, deltaY: -12, defaultPrevented: true }, 1030, false, freshDiscrete),
     ).toBe("precise");
   });
 });
 
-describe("stepCriticallyDampedSpring", () => {
-  it("converges monotonically within ~150-220ms with zero overshoot", () => {
-    let pos = 1000;
-    const target = 880; // -120px upward tick
-    let velocity = 0;
-    const dt = 1 / 60;
-    let settledFrame = -1;
-
-    for (let frame = 1; frame <= 30; frame += 1) {
-      const next = stepCriticallyDampedSpring(pos, target, velocity, dt, DEFAULT_SPRING_OMEGA);
-      // Zero overshoot: position must never pass below target when moving downward to 880
-      expect(next.pos).toBeGreaterThanOrEqual(target);
-      expect(next.pos).toBeLessThanOrEqual(pos);
-      pos = next.pos;
-      velocity = next.velocity;
-      if (next.settled && settledFrame < 0) {
-        settledFrame = frame;
-        break;
+describe("mapDiscreteWheelDelta", () => {
+  it("lifts tiny macOS first-notch deltas monotonically and joins 1:1 identity at 64px", () => {
+    const samples = [4, 4.000244, 12, 16.5, 24, 36, 48, 64, 120];
+    let prev = 0;
+    for (const raw of samples) {
+      const mapped = mapDiscreteWheelDelta(raw, 0, 0);
+      expect(mapped).toBeGreaterThan(prev);
+      if (raw < DISCRETE_IDENTITY_KNEE_PX) {
+        expect(mapped).toBeGreaterThan(DISCRETE_MIN_STEP_PX);
+        expect(mapped).toBeLessThan(DISCRETE_IDENTITY_KNEE_PX);
+      } else {
+        expect(mapped).toBe(raw);
       }
+      prev = mapped;
     }
 
-    expect(pos).toBe(target);
-    // At omega=22, >85% done by ~160ms and fully settled within 30 frames (500ms)
-    expect(settledFrame).toBeGreaterThan(0);
-    expect(settledFrame).toBeLessThanOrEqual(25);
+    // Preserves sign and leaves line/page modes untouched
+    expect(mapDiscreteWheelDelta(-12, 0, 0)).toBeLessThan(-DISCRETE_MIN_STEP_PX);
+    expect(mapDiscreteWheelDelta(60, 1, 3)).toBe(60);
+    expect(mapDiscreteWheelDelta(500, 2, 3)).toBe(500);
+  });
+
+  it("remains strictly monotonic under continuous burst gain without jumping at the 64px knee", () => {
+    const samples = [4, 12, 24, 48, 63.9, 64, 120];
+    let prev = 0;
+    for (const raw of samples) {
+      const mapped = mapDiscreteWheelDelta(raw, 0, 4);
+      expect(mapped).toBeGreaterThan(prev);
+      prev = mapped;
+    }
+    expect(mapDiscreteWheelDelta(4, 0, 3)).toBeGreaterThan(mapDiscreteWheelDelta(4, 0, 0));
+    expect(mapDiscreteWheelDelta(64, 0, 4)).toBe(64);
+  });
+});
+
+describe("stepCriticallyDampedSpring", () => {
+  it("converges monotonically with zero overshoot both from rest and with initial velocity kick", () => {
+    for (const ratio of [0, INITIAL_VELOCITY_RATIO]) {
+      let pos = 1000;
+      const target = 880; // -120px upward tick
+      let velocity = ratio * DEFAULT_SPRING_OMEGA * (target - pos);
+      const dt = 1 / 60;
+      let settledFrame = -1;
+
+      for (let frame = 1; frame <= 35; frame += 1) {
+        const next = stepCriticallyDampedSpring(pos, target, velocity, dt, DEFAULT_SPRING_OMEGA);
+        // Zero overshoot: position must never pass below target when moving downward to 880
+        expect(next.pos).toBeGreaterThanOrEqual(target);
+        expect(next.pos).toBeLessThanOrEqual(pos);
+        pos = next.pos;
+        velocity = next.velocity;
+        if (next.settled && settledFrame < 0) {
+          settledFrame = frame;
+          break;
+        }
+      }
+
+      expect(pos).toBe(target);
+      expect(settledFrame).toBeGreaterThan(0);
+      expect(settledFrame).toBeLessThanOrEqual(32);
+    }
+  });
+});
+
+describe("findScrollableAncestor", () => {
+  it("finds the scrollable ancestor even when wheel target is an SVGElement icon inside a scrollable list", () => {
+    const scroller = document.createElement("div");
+    scroller.style.overflowY = "auto";
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1600 });
+    scroller.scrollTop = 200;
+
+    const button = document.createElement("button");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    svg.appendChild(path);
+    button.appendChild(svg);
+    scroller.appendChild(button);
+    document.body.appendChild(scroller);
+
+    try {
+      expect(findScrollableAncestor(path, 12)).toBe(scroller);
+      expect(findScrollableAncestor(svg, -12)).toBe(scroller);
+    } finally {
+      scroller.remove();
+    }
   });
 });
 
@@ -119,6 +261,8 @@ describe("installDiscreteWheelSmoother", () => {
 
   beforeEach(() => {
     writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, true);
+    delete window.__HERMES_MACOS_WHEEL_KIND__;
+    delete window.__HERMES_LAST_DISCRETE_WHEEL_TS__;
     rafQueue = [];
     nowMs = 1000;
     nextRafId = 1;
@@ -142,6 +286,8 @@ describe("installDiscreteWheelSmoother", () => {
 
   afterEach(() => {
     scroller.remove();
+    delete window.__HERMES_MACOS_WHEEL_KIND__;
+    delete window.__HERMES_LAST_DISCRETE_WHEEL_TS__;
     vi.restoreAllMocks();
     writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, true);
   });
@@ -178,7 +324,58 @@ describe("installDiscreteWheelSmoother", () => {
     linuxCleanup();
   });
 
-  it("smoothly interpolates discrete macOS wheel ticks, bypasses trackpad, and stops on pointerdown", () => {
+  it("intercepts macOS native-confirmed small & fractional mechanical ticks (4px / 12px / 16.5px / 24px) and bypasses trackpad", () => {
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    try {
+      for (const dy of [4, 12, 16.5, 24]) {
+        nowMs += 200;
+        window.__HERMES_MACOS_WHEEL_KIND__ = "discrete";
+        window.__HERMES_LAST_DISCRETE_WHEEL_TS__ = nowMs - 1;
+
+        const before = scroller.scrollTop;
+        const evt = new WheelEvent("wheel", {
+          deltaY: dy,
+          deltaMode: 0,
+          cancelable: true,
+          bubbles: true,
+        });
+        scroller.dispatchEvent(evt);
+        expect(evt.defaultPrevented).toBe(true);
+
+        // First 120Hz frame starts gliding immediately without a 1-step teleport
+        flushFrames(1, 8.33);
+        expect(scroller.scrollTop).toBeGreaterThan(before);
+        expect(scroller.scrollTop).toBeLessThan(before + mapDiscreteWheelDelta(dy, 0, 0));
+
+        flushFrames(60, 8.33);
+        const expectedDelta = mapDiscreteWheelDelta(dy, 0, 0);
+        expect(Math.abs(scroller.scrollTop - (before + expectedDelta))).toBeLessThan(0.5);
+      }
+
+      expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.nativeDiscreteHits).toBe(4);
+      expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.intercepted).toBe(4);
+
+      // Trackpad reports hasPreciseScrollingDeltas=true -> kind="precise", ts=0 -> 100% bypassed
+      nowMs += 16;
+      window.__HERMES_MACOS_WHEEL_KIND__ = "precise";
+      window.__HERMES_LAST_DISCRETE_WHEEL_TS__ = 0;
+
+      const trackpadEvt = new WheelEvent("wheel", {
+        deltaY: -80,
+        deltaMode: 0,
+        cancelable: true,
+        bubbles: true,
+      });
+      scroller.dispatchEvent(trackpadEvt);
+      expect(trackpadEvt.defaultPrevented).toBe(false);
+      expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.nativePreciseHits).toBe(1);
+      expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.bypassed).toBe(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("smoothly interpolates discrete macOS wheel ticks, reverses immediately on opposite tick, and stops on pointerdown", () => {
     const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
     try {
       const discreteEvt = new WheelEvent("wheel", {
@@ -206,10 +403,29 @@ describe("installDiscreteWheelSmoother", () => {
       scroller.dispatchEvent(discreteEvt2);
       expect(discreteEvt2.defaultPrevented).toBe(true);
 
-      flushFrames(25);
+      flushFrames(30);
       expect(Math.round(scroller.scrollTop)).toBe(1760);
 
-      // Trackpad small fractional delta is 100% bypassed (not prevented)
+      // Opposite direction mid-flight reverses immediately without drifting further upward
+      nowMs += 300;
+      window.__HERMES_MACOS_WHEEL_KIND__ = "discrete";
+      window.__HERMES_LAST_DISCRETE_WHEEL_TS__ = nowMs - 1;
+      scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, deltaMode: 0, cancelable: true, bubbles: true }),
+      );
+      flushFrames(2, 8.33);
+      const posBeforeReverse = scroller.scrollTop;
+
+      window.__HERMES_LAST_DISCRETE_WHEEL_TS__ = nowMs - 1;
+      scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 16, deltaMode: 0, cancelable: true, bubbles: true }),
+      );
+      flushFrames(1, 8.33);
+      expect(scroller.scrollTop).toBeGreaterThan(posBeforeReverse);
+
+      // Trackpad small fractional delta (fallback without native marker) is 100% bypassed
+      delete window.__HERMES_MACOS_WHEEL_KIND__;
+      delete window.__HERMES_LAST_DISCRETE_WHEEL_TS__;
       nowMs += 500;
       const trackpadEvt = new WheelEvent("wheel", {
         deltaY: -6.5,
@@ -244,8 +460,10 @@ describe("installDiscreteWheelSmoother", () => {
     const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
     try {
       writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, false);
+      window.__HERMES_MACOS_WHEEL_KIND__ = "discrete";
+      window.__HERMES_LAST_DISCRETE_WHEEL_TS__ = nowMs - 1;
       const evt = new WheelEvent("wheel", {
-        deltaY: -120,
+        deltaY: -12,
         deltaMode: 0,
         cancelable: true,
         bubbles: true,
