@@ -89,3 +89,25 @@ test("release build scopes Apple secrets to macOS and verifies runtime zip witho
   const verifyStep = build.steps.find(step => step.run?.includes("--verify-runtime-zip"));
   assert.ok(verifyStep, "release build must verify runtime zip with compiled release binary");
 });
+
+test("release workflow enables pnpm cache only after pnpm/action-setup in jobs that use pnpm", () => {
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    const pnpmIdx = job.steps.findIndex(step => step.uses?.startsWith("pnpm/action-setup"));
+    const nodeIdx = job.steps.findIndex(step => step.uses?.startsWith("actions/setup-node"));
+    const nodeStep = nodeIdx >= 0 ? job.steps[nodeIdx] : undefined;
+    const hasPnpmCache = nodeStep?.with?.cache === "pnpm";
+
+    if (hasPnpmCache) {
+      assert.ok(
+        pnpmIdx >= 0 && pnpmIdx < nodeIdx,
+        `job ${name} sets cache: pnpm on setup-node without an earlier pnpm/action-setup step`,
+      );
+    }
+
+    if (name === "preflight" || name === "build") {
+      assert.equal(hasPnpmCache, true, `job ${name} should enable cache: pnpm`);
+    } else {
+      assert.equal(hasPnpmCache, false, `job ${name} does not use pnpm and must not set cache: pnpm`);
+    }
+  }
+});

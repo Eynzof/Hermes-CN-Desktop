@@ -97,12 +97,13 @@ jobs:
           ref: ${{ inputs.recovery_source_sha && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.0"
       - uses: pnpm/action-setup@v3
         with:
           version: "9"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Resolve immutable release inputs
         id: meta
@@ -238,12 +239,13 @@ jobs:
       - name: Set macOS deployment target
         if: matrix.runtime_platform == 'darwin'
         run: echo 'MACOSX_DEPLOYMENT_TARGET=14.0' >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.0"
       - uses: pnpm/action-setup@v3
         with:
           version: "9"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
