@@ -1,13 +1,9 @@
 .wpBackdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  z-index: var(--h-z-dialog-overlay);
   background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
   backdrop-filter: blur(2px);
-  padding: 24px;
 }
 
 .wpModal {
