@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useSetAtom } from "jotai";
+import { SysHelpIcon, SysKeyIcon, SysLockIcon } from "@hermes/icons";
 import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
 import {
@@ -103,7 +104,10 @@ export function ClarificationDialog({ request }: { request: PendingClarification
         void submitAnswer();
       }}
     >
-      <div className={s.approvalHeader}>{current.question}{progress}</div>
+      <div className={s.approvalHeader}>
+        <SysHelpIcon size={16} aria-hidden="true" />
+        <span>{current.question}{progress}</span>
+      </div>
       <ClarificationOptions
         options={current.choices}
         multiple={current.multiSelect}
@@ -155,12 +159,18 @@ export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }
   const title = isSudo ? "需要 sudo 密码" : `需要填写 ${request.envVar || "密钥"}`;
   return (
     <form className={s.approvalCard} aria-label={title} onSubmit={(event) => { event.preventDefault(); if (value) void respond(value, "submit"); }}>
-      <div className={s.approvalHeader}>🔒 {title}</div>
+      <div className={s.approvalHeader}>
+        {isSudo ? (
+          <SysLockIcon size={16} aria-hidden="true" />
+        ) : (
+          <SysKeyIcon size={16} aria-hidden="true" />
+        )}
+        <span>{title}</span>
+      </div>
       {isSudo && request.command && <div className={s.approvalCommand}>{request.command}</div>}
       {!isSudo && request.prompt && <div className={s.approvalReason}>{request.prompt}</div>}
       <input
-        className={s.clarificationInput}
-        style={{ minHeight: 0 }}
+        className={s.secretInput}
         type="password"
         autoComplete="off"
         aria-label={isSudo ? "sudo 密码" : "密钥"}

@@ -2,7 +2,7 @@
   margin: 16px 0 0;
   border: 1px solid var(--h-color-warning-border);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-pane);
+  background: var(--h-color-warning-bg);
   box-shadow: var(--h-shadow-rest);
   padding: 16px;
   display: flex;
@@ -56,7 +56,7 @@
   padding: 8px 12px;
   border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
-  background: var(--h-fill-subtle);
+  background: var(--h-bg-pane);
 }
 
 .runsOnSection[data-risk="high"] {
@@ -281,9 +281,9 @@
 
 /* ── Command, reason & policy why line ── */
 .commandBox {
-  border: 1px solid var(--h-line-soft);
+  border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
-  background: var(--h-bg-code);
+  background: var(--h-bg-pane);
   color: var(--h-text);
   font-family: var(--h-font-mono);
   font-size: 12px;
@@ -399,63 +399,68 @@
 }
 
 .btnPrimary,
+.btnSaveRule,
 .btnSecondary,
 .btnGhost {
+  box-sizing: border-box;
+  height: var(--h-button-height-md);
+  padding: 0 16px;
   border-radius: var(--h-radius-sm);
   cursor: pointer;
-  font-family: var(--h-font-cn);
+  font-family: var(--h-font-ui);
   font-size: 12px;
-  padding: 8px 16px;
+  font-weight: 500;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
 }
 
 .btnPrimary:disabled,
+.btnSaveRule:disabled,
 .btnSecondary:disabled,
 .btnGhost:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
-.btnPrimary {
-  border: 1px solid var(--h-status-success);
-  background: var(--h-status-success);
-  color: var(--h-accent-contrast);
-}
-
+.btnPrimary,
 .btnSaveRule {
   border: 1px solid var(--h-accent);
   background: var(--h-accent);
   color: var(--h-accent-contrast);
-  border-radius: var(--h-radius-sm);
-  cursor: pointer;
-  font-family: var(--h-font-cn);
-  font-size: 12px;
-  padding: 8px 16px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
-.btnSaveRule:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
+.btnPrimary:hover:not(:disabled),
+.btnSaveRule:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
 }
 
 .btnSecondary {
   border: 1px solid var(--h-line);
-  background: transparent;
+  background: var(--h-bg-pane);
   color: var(--h-text);
 }
 
+.btnSecondary:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
+}
+
 .btnGhost {
-  border: 1px solid var(--h-line);
-  background: var(--h-bg-chip);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--h-text-2);
 }
 
 .btnGhost:hover:not(:disabled) {
+  background: var(--h-fill-subtle);
   color: var(--h-text);
-  border-color: var(--h-accent-border);
 }
