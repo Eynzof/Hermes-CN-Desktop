@@ -1,11 +1,17 @@
 import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { ProfileCreateResponse } from "@hermes/protocol";
 import { useGateway } from "@/hooks/use-gateway";
+import { activeSessionIdAtom } from "@/stores/ui";
 import { postJSON } from "@/lib/transport";
 import { groupGatewayPhaseKey } from "@/lib/group-chat/gateway-phase-key";
 import { rememberSessionProfiles, sessionRoute } from "@/lib/session-profile";
+import {
+  provisionDefaultChiefOfStaff,
+  type ProvisionChiefOfStaffResult,
+} from "@/lib/bots/default-chief-of-staff";
 import {
   BOT_CHAT_TITLE,
   BotMetaConflictError,
@@ -249,5 +255,32 @@ export function useAgentAvatar(agent: Pick<Agent, "name" | "hasAvatar"> | null |
     enabled: !!agent?.hasAvatar,
     staleTime: 5 * 60_000,
     retry: false,
+  });
+}
+
+/** 一键启用内置「幕僚长」长期助理，并直接进入其常驻对话。 */
+export function useProvisionChiefOfStaff() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const setActiveSessionId = useSetAtom(activeSessionIdAtom);
+  const { createSession, setSessionTitle } = useGateway();
+
+  return useMutation<ProvisionChiefOfStaffResult, Error, { title?: string } | void>({
+    mutationFn: (input) =>
+      provisionDefaultChiefOfStaff({
+        title: input && typeof input === "object" ? input.title : undefined,
+        source: "manual",
+        sessionCreator: { createSession, setSessionTitle },
+        queryClient,
+      }),
+    onSuccess: (result) => {
+      if (
+        (result.status === "created" || result.status === "existing_preserved") &&
+        result.route
+      ) {
+        if (result.sessionId) setActiveSessionId(result.sessionId);
+        navigate(result.route);
+      }
+    },
   });
 }

@@ -19,6 +19,7 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { openExternalUrl } from "@/lib/external-links";
+import { syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { RECOMMENDED_LOCAL_CONTEXT_LENGTH } from "@/lib/local-provider-context";
 import {
@@ -304,8 +305,10 @@ export function StepModelSetup({
 
       setSaving(true);
       try {
+        const envUpdates: Array<{ key: string; value: string }> = [];
         if (trimmedKey && isWritableEnvKey(activeCatalogPreset.apiKeyLabel)) {
           await setEnv.mutateAsync({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
+          envUpdates.push({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
         }
         const nextConfig = buildProviderConfigUpdate(config, activeCatalogPreset, {
           apiKey: trimmedKey,
@@ -313,6 +316,7 @@ export function StepModelSetup({
           model: targetModel,
         });
         await saveConfig.mutateAsync(nextConfig);
+        void syncDefaultModelToFollowingAgents({ envUpdates, config: nextConfig, providerId: activeCatalogPreset.id, modelChanged: true });
         rememberLastUsedModel({
           model: targetModel,
           provider: desktopRuntimeProvider(activeCatalogPreset.id),
@@ -392,6 +396,7 @@ export function StepModelSetup({
         [candidate, ...allProviders.map((item) => item.id)],
       );
       await saveConfig.mutateAsync(nextConfig);
+      void syncDefaultModelToFollowingAgents({ config: nextConfig, providerId: candidate, modelChanged: true });
       rememberLastUsedModel({ model, provider: candidate, providerName: presetName });
       try {
         await setRuntimeModel(model, candidate);

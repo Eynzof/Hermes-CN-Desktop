@@ -93,6 +93,8 @@ export interface MessageTimelineProps {
   findExternal?: ExternalTimelineFind;
   /** 单条消息操作（编辑重发 / 重新生成 / 从此分叉 / 回溯）。 */
   messageActions?: TimelineMessageActionsProps;
+  /** 空会话时替换默认「还没有消息」占位内容（例如默认幕僚长破冰卡片）。 */
+  emptyState?: ReactNode;
   /** 长对话初始挂载尾部消息数（默认 80）。 */
   windowInitialSize?: number;
   /** 每次向上加载的历史消息步长（默认 60）。 */
@@ -138,6 +140,7 @@ export function MessageTimeline({
   onCloseFind,
   findExternal,
   messageActions,
+  emptyState,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE,
   windowStep = TIMELINE_WINDOW_EXPAND_STEP,
 }: MessageTimelineProps) {
@@ -594,10 +597,12 @@ export function MessageTimeline({
         <div ref={messagesRef} className={s.messages} data-part="timeline-messages">
           {loading ? <MessageSkeleton /> : null}
           {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
-            <div className={s.empty}>
-              <div className={s.emptyTitle}>还没有消息</div>
-              <div className={s.emptySub}>发一条消息，继续这个对话。</div>
-            </div>
+            emptyState ?? (
+              <div className={s.empty}>
+                <div className={s.emptyTitle}>还没有消息</div>
+                <div className={s.emptySub}>发一条消息，继续这个对话。</div>
+              </div>
+            )
           ) : null}
 
           {hiddenEarlierCount > 0 ? (

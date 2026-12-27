@@ -70,6 +70,7 @@ import { useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import { translateEnvCategory, translateEnvVar } from "@/lib/env-translations";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
+import { isSyncableProviderEnvKey, syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
 import { useConfirm } from "@/lib/use-confirm";
 import { reportPromoClick } from "@/lib/telemetry";
 import { openExternalUrl } from "@/lib/external-links";
@@ -993,7 +994,20 @@ export function ModelsSection() {
   };
 
   const handleSave = (key: string) => {
-    setEnv.mutate({ key, value: editVal });
+    const nextValue = editVal;
+    const isProviderKey = resolvedEnvVars[key]?.category === "provider";
+    setEnv.mutate(
+      { key, value: nextValue },
+      {
+        onSuccess: () => {
+          if (profile === "default" && isProviderKey && isSyncableProviderEnvKey(key)) {
+            void syncDefaultModelToFollowingAgents({
+              envUpdates: [{ key, value: nextValue }],
+            });
+          }
+        },
+      },
+    );
     setEditKey(null);
     setEditVal("");
   };
@@ -1061,24 +1075,24 @@ export function ModelsSection() {
   const syncProviderApiKeyToCanonicalEnv = async (
     provider: ProviderPreset,
     explicitApiKey: string,
-  ) => {
-    if (provider.id.startsWith("custom:")) return;
+  ): Promise<{ key: string; value: string } | null> => {
+    if (provider.id.startsWith("custom:")) return null;
 
     const canonicalKey = provider.apiKeyLabel.trim();
-    if (!isWritableProviderEnvKey(canonicalKey)) return;
+    if (!isWritableProviderEnvKey(canonicalKey)) return null;
 
     const newApiKey = explicitApiKey.trim();
     if (newApiKey) {
       await setEnv.mutateAsync({ key: canonicalKey, value: newApiKey });
-      return;
+      return { key: canonicalKey, value: newApiKey };
     }
 
-    if (resolvedEnvVars?.[canonicalKey]?.is_set) return;
+    if (resolvedEnvVars?.[canonicalKey]?.is_set) return null;
 
     const storedApiKey = config ? getStoredProviderApiKey(config, provider.id) : "";
     if (storedApiKey) {
       await setEnv.mutateAsync({ key: canonicalKey, value: storedApiKey });
-      return;
+      return { key: canonicalKey, value: storedApiKey };
     }
 
     for (const aliasKey of providerApiKeyLabels(provider).slice(1)) {
@@ -1087,8 +1101,9 @@ export function ModelsSection() {
       const aliasValue = revealed.value.trim();
       if (!aliasValue) continue;
       await setEnv.mutateAsync({ key: canonicalKey, value: aliasValue });
-      return;
+      return { key: canonicalKey, value: aliasValue };
     }
+    return null;
   };
 
   const handleProviderSave = async () => {
@@ -1121,7 +1136,7 @@ export function ModelsSection() {
     setProviderSavePending(true);
     setProviderSaveError("");
     try {
-      await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
+      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
       let settingsUpdate;
       if (shouldUpdateDefaultModel) {
         // buildProviderConfigUpdate = providers.<id> + model.*（provider +
@@ -1133,6 +1148,14 @@ export function ModelsSection() {
         settingsUpdate = buildProviderSettingsUpdate(config, selectedProvider, providerForm);
       }
       await saveConfig.mutateAsync(settingsUpdate);
+      if (profile === "default") {
+        void syncDefaultModelToFollowingAgents({
+          envUpdates: syncedEnv ? [syncedEnv] : undefined,
+          config: settingsUpdate,
+          providerId,
+          modelChanged: shouldUpdateDefaultModel,
+        });
+      }
       if (shouldUpdateDefaultModel) {
         // 工作台 composer 从 UI store 读默认模型；配置已落盘就立刻播种，
         // 让「切换模型」/ 新任务的模型设置显示新模型。
@@ -1180,14 +1203,21 @@ export function ModelsSection() {
     setProviderSetCurrentPending(true);
     setProviderSaveError("");
     try {
-      await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
+      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
       // Persist both providers.<id> and model.* before asking the live gateway
       // to hot-switch. First-run setups otherwise have no current provider for
       // gateway _apply_model_switch() to resolve, so it can fail before it ever
       // considers the explicit `--provider <id>` argument.
-      await saveConfig.mutateAsync(
-        buildProviderConfigUpdate(config, selectedProvider, providerForm),
-      );
+      const nextConfig = buildProviderConfigUpdate(config, selectedProvider, providerForm);
+      await saveConfig.mutateAsync(nextConfig);
+      if (profile === "default") {
+        void syncDefaultModelToFollowingAgents({
+          envUpdates: syncedEnv ? [syncedEnv] : undefined,
+          config: nextConfig,
+          providerId,
+          modelChanged: true,
+        });
+      }
       setProviderForm((prev) => ({ ...prev, apiKey: "" }));
       setSavedSnapshot({
         baseUrl: savedBaseUrl,
@@ -1295,6 +1325,13 @@ export function ModelsSection() {
       nextConfig,
       {
         onSuccess: async () => {
+          if (profile === "default") {
+            void syncDefaultModelToFollowingAgents({
+              config: nextConfig,
+              providerId: candidate,
+              modelChanged: true,
+            });
+          }
           rememberLastUsedModel({ model, provider: candidate, providerName: name });
           try { await setRuntimeModel(model, candidate); } catch (error) {
             console.warn("保存自定义主模型后热切换失败", error);

@@ -1071,12 +1071,56 @@ fn is_bot_profile(dir: &Path) -> bool {
         .is_some_and(serde_yaml::Value::is_mapping)
 }
 
-/// Why the gateway should run, if it should: messaging platforms first (the
-/// existing reason), then bot profiles.
-pub fn gateway_wanted_reason(platforms: &[String], bots: &[String]) -> Option<String> {
+/// Whether any non-disbanded hosted group chat room exists under the HERMES root.
+///
+/// Current kernels store hosted rooms in `<root>/shared-state.db`; older builds
+/// used `<root>/state.db`. Opening read-only avoids creating files or colliding
+/// with live writers. Missing files, missing tables, or unreadable DBs count as
+/// having no active rooms.
+pub fn has_active_group_rooms(root: &Path) -> bool {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    for filename in ["shared-state.db", "state.db"] {
+        let path = root.join(filename);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(conn) = rusqlite::Connection::open_with_flags(&path, flags) else {
+            continue;
+        };
+        let _ = conn.busy_timeout(Duration::from_millis(50));
+        let has_room = conn
+            .query_row(
+                "SELECT 1 FROM hosted_rooms WHERE disbanded_at IS NULL LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if has_room {
+            return true;
+        }
+    }
+    false
+}
+
+/// Why the gateway should run, if it should:
+/// 1. Enabled messaging platforms (IM bots);
+/// 2. Active hosted group chat rooms (even with a single bot profile);
+/// 3. Two or more bot profiles (agents message each other through the gateway).
+///
+/// A single standalone bot with no IM platforms and no group rooms chats 1v1
+/// over the dashboard's `/api/ws` and does not need a background `hermes gateway`
+/// process (~150–250 MB).
+pub fn gateway_wanted_reason(
+    platforms: &[String],
+    bots: &[String],
+    has_group_rooms: bool,
+) -> Option<String> {
     if !platforms.is_empty() {
         Some(format!("enabled messaging platforms {platforms:?}"))
-    } else if !bots.is_empty() {
+    } else if has_group_rooms {
+        Some(format!("active group chat rooms (bots: {bots:?})"))
+    } else if bots.len() >= 2 {
         Some(format!(
             "bot profiles {bots:?} (agents message each other and keep group rooms through the gateway)"
         ))
@@ -1626,7 +1670,9 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
                 Ok(body) => {
                     startup_checked = true;
                     let enabled = enabled_platforms(&body);
-                    if let Some(why) = gateway_wanted_reason(&enabled, &bot_profiles(&root)) {
+                    let bots = bot_profiles(&root);
+                    let has_rooms = has_active_group_rooms(&root);
+                    if let Some(why) = gateway_wanted_reason(&enabled, &bots, has_rooms) {
                         watchdog
                             .want_for_startup(format!("kernel started with {why} and no gateway"));
                     }
@@ -1638,12 +1684,13 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             }
         }
 
-        // A profile that became a bot while this kernel runs (a new agent)
-        // needs the gateway too. Cheap: a directory listing and a few small
-        // YAML files, and only while no gateway is wanted.
+        // A second bot or a newly created group room while this kernel runs
+        // needs the gateway too. Cheap: a directory listing, a few small YAML
+        // files, and a read-only SQLite probe, only while no gateway is wanted.
         if !watchdog.wants() && watchdog.phase() != Phase::Stopped {
             let bots = bot_profiles(&root);
-            if let Some(why) = gateway_wanted_reason(&[], &bots) {
+            let has_rooms = has_active_group_rooms(&root);
+            if let Some(why) = gateway_wanted_reason(&[], &bots, has_rooms) {
                 watchdog.want_for_startup(why);
             }
         }
@@ -1731,12 +1778,17 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             // Only a gateway that serves messaging platforms or bots is worth
             // bringing back. If the list cannot be read, start as before.
             if let Ok(body) = get_json(&snap.api_base, "/api/messaging/platforms", token).await {
-                if gateway_wanted_reason(&enabled_platforms(&body), &bot_profiles(&root)).is_none()
+                if gateway_wanted_reason(
+                    &enabled_platforms(&body),
+                    &bot_profiles(&root),
+                    has_active_group_rooms(&root),
+                )
+                .is_none()
                 {
                     watchdog.stand_down();
                     record(
                         log::Level::Info,
-                        "gateway is down but no messaging platform is enabled and no profile is a bot; not starting one",
+                        "gateway is down but no messaging platform is enabled, no active group rooms exist, and fewer than 2 bot profiles exist; not starting one",
                     );
                     decision = Decision::Idle;
                 }
@@ -3081,17 +3133,64 @@ mod tests {
     }
 
     #[test]
-    fn gateway_is_wanted_for_platforms_or_bots() {
+    fn gateway_is_wanted_for_platforms_group_rooms_or_two_plus_bots() {
         let feishu = vec!["feishu".to_string()];
-        let bots = vec!["alice".to_string()];
-        assert!(gateway_wanted_reason(&[], &[]).is_none());
-        assert!(gateway_wanted_reason(&feishu, &[])
+        let one_bot = vec!["chief-of-staff".to_string()];
+        let two_bots = vec!["chief-of-staff".to_string(), "researcher".to_string()];
+
+        // No platforms, no rooms, 0 or 1 bot -> do NOT spawn gateway.
+        assert!(gateway_wanted_reason(&[], &[], false).is_none());
+        assert!(gateway_wanted_reason(&[], &one_bot, false).is_none());
+
+        // 2+ bots without IM or rooms -> spawn gateway for inter-agent messaging.
+        let two_reason = gateway_wanted_reason(&[], &two_bots, false).unwrap();
+        assert!(two_reason.contains("chief-of-staff"));
+        assert!(two_reason.contains("researcher"));
+
+        // Single bot + active group room -> spawn gateway.
+        let room_reason = gateway_wanted_reason(&[], &one_bot, true).unwrap();
+        assert!(room_reason.contains("group chat rooms"));
+
+        // Single bot + enabled IM platform -> spawn gateway.
+        let im_reason = gateway_wanted_reason(&feishu, &one_bot, false).unwrap();
+        assert!(im_reason.contains("feishu"));
+
+        // Enabled IM platform alone -> spawn gateway.
+        assert!(gateway_wanted_reason(&feishu, &[], false)
             .unwrap()
             .contains("feishu"));
-        assert!(gateway_wanted_reason(&[], &bots).unwrap().contains("alice"));
-        assert!(gateway_wanted_reason(&feishu, &bots)
-            .unwrap()
-            .contains("feishu"));
+    }
+
+    #[test]
+    fn has_active_group_rooms_reads_shared_state_db_and_ignores_disbanded() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!has_active_group_rooms(root.path()));
+
+        let db_path = root.path().join("shared-state.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE hosted_rooms (room_id TEXT PRIMARY KEY, disbanded_at REAL)",
+            [],
+        )
+        .unwrap();
+        // Empty table -> false
+        assert!(!has_active_group_rooms(root.path()));
+
+        // Only a disbanded room -> false
+        conn.execute(
+            "INSERT INTO hosted_rooms (room_id, disbanded_at) VALUES ('r-old', 1700000000.0)",
+            [],
+        )
+        .unwrap();
+        assert!(!has_active_group_rooms(root.path()));
+
+        // An active room (disbanded_at IS NULL) -> true
+        conn.execute(
+            "INSERT INTO hosted_rooms (room_id, disbanded_at) VALUES ('r-live', NULL)",
+            [],
+        )
+        .unwrap();
+        assert!(has_active_group_rooms(root.path()));
     }
 
     #[test]

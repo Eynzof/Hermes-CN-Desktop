@@ -8,6 +8,12 @@ import {
   ImQrScanIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { AgentBlobAvatar } from "@/components/bots/agent-avatar";
+import {
+  CHIEF_OF_STAFF_DEFAULT_BLOB,
+  CHIEF_OF_STAFF_DEFAULT_TITLE,
+  CHIEF_OF_STAFF_PROFILE,
+} from "@/lib/bots/default-chief-of-staff";
 import { detectHostOS } from "@/lib/runtime";
 import { getPlatformShortcuts } from "@/lib/onboarding-state";
 import { IM_PLATFORM_PILLS } from "./onboarding-presets";
@@ -16,6 +22,11 @@ import s from "./onboarding-steps.module.css";
 export interface StepQuickTourProps {
   replay: boolean;
   busy?: boolean;
+  showChiefOfStaffCard?: boolean;
+  createChiefOfStaff?: boolean;
+  chiefOfStaffTitle?: string;
+  onToggleChiefOfStaff?: (enabled: boolean) => void;
+  onChiefOfStaffTitleChange?: (title: string) => void;
   onBack: () => void;
   onBindImNow: () => void;
   onFinish: () => void;
@@ -24,11 +35,17 @@ export interface StepQuickTourProps {
 export function StepQuickTour({
   replay,
   busy = false,
+  showChiefOfStaffCard = !replay,
+  createChiefOfStaff = true,
+  chiefOfStaffTitle = CHIEF_OF_STAFF_DEFAULT_TITLE,
+  onToggleChiefOfStaff,
+  onChiefOfStaffTitleChange,
   onBack,
   onBindImNow,
   onFinish,
 }: StepQuickTourProps) {
   const shortcuts = getPlatformShortcuts(detectHostOS());
+  const displayTitle = chiefOfStaffTitle.trim() || CHIEF_OF_STAFF_DEFAULT_TITLE;
 
   return (
     <div className={s.stepWrap} data-testid="onboarding-step-tour">
@@ -148,6 +165,61 @@ export function StepQuickTour({
           <span className={s.imBannerHint}>也可进工作台后再绑</span>
         </div>
       </section>
+
+      {showChiefOfStaffCard && (
+        <section
+          className={s.cosCard}
+          data-enabled={createChiefOfStaff ? "true" : "false"}
+          aria-labelledby="onboarding-cos-title-heading"
+          data-testid="onboarding-chief-of-staff-card"
+        >
+          <div className={s.cosCardTop}>
+            <AgentBlobAvatar
+              agent={{ name: CHIEF_OF_STAFF_PROFILE, blob: CHIEF_OF_STAFF_DEFAULT_BLOB }}
+              size={40}
+            />
+            <div className={s.cosCardBody}>
+              <div className={s.cosCardHead}>
+                <label className={s.cosToggleLabel}>
+                  <input
+                    type="checkbox"
+                    className={s.cosCheckbox}
+                    checked={createChiefOfStaff}
+                    disabled={busy}
+                    onChange={(event) => onToggleChiefOfStaff?.(event.target.checked)}
+                  />
+                  <span id="onboarding-cos-title-heading" className={s.cosTitle}>
+                    同时创建专属「{displayTitle}」长期助理
+                  </span>
+                </label>
+                <span className={s.cosBadge}>推荐 · 随时可改</span>
+              </div>
+              <p className={s.cosDesc}>
+                独立长期记忆与常驻对话，自动沿用你刚配置的模型。进入工作台后即可在左侧「对话」/「智能体」中找到它，随时可修改提示词或停用。
+              </p>
+            </div>
+          </div>
+
+          {createChiefOfStaff && (
+            <div className={s.cosRenameRow}>
+              <label className={s.cosRenameLabel} htmlFor="onboarding-cos-title">
+                称呼
+              </label>
+              <input
+                id="onboarding-cos-title"
+                className={s.cosRenameInput}
+                type="text"
+                value={chiefOfStaffTitle}
+                maxLength={24}
+                disabled={busy}
+                placeholder={CHIEF_OF_STAFF_DEFAULT_TITLE}
+                onChange={(event) => onChiefOfStaffTitleChange?.(event.target.value)}
+              />
+              <span className={s.cosRenameHint}>留空默认「幕僚长」，也可改成「总助」「大总管」</span>
+            </div>
+          )}
+        </section>
+      )}
 
       <footer className={s.stepFooter}>
         <Button

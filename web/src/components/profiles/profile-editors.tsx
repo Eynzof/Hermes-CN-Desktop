@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button, Field, LoadingState, Textarea } from "@hermes/shared-ui";
 import { AiSkillsIcon } from "@hermes/icons";
 import type { ProfileSummary } from "@hermes/protocol";
@@ -7,6 +8,7 @@ import {
   useSetProfileModel,
   useUpdateProfileDescription,
 } from "@/hooks/use-profiles";
+import { detachFollowDefaultModel } from "@/lib/bots/default-chief-of-staff";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
 import { useSoulEditor } from "@/hooks/use-soul-editor";
 import { ProfileDialogShell } from "./profile-dialog-shell";
@@ -30,6 +32,7 @@ export function ProfileModelDialog({
   profile: ProfileSummary;
   onClose: () => void;
 }) {
+  const queryClient = useQueryClient();
   const { choices, loading } = useModelChoices();
   const setModel = useSetProfileModel();
   const currentKey = p.provider && p.model ? modelChoiceKey(p.provider, p.model) : "";
@@ -47,7 +50,12 @@ export function ProfileModelDialog({
     if (!parsed) return;
     setModel.mutate(
       { name: p.name, provider: parsed.provider, model: parsed.model },
-      { onSuccess: onClose },
+      {
+        onSuccess: () => {
+          void detachFollowDefaultModel(p.name, { queryClient });
+          onClose();
+        },
+      },
     );
   };
 

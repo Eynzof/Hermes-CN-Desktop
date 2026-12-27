@@ -3,10 +3,19 @@ import { useSearchParams } from "react-router-dom";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
-import { AgentAvatar } from "@/components/bots/agent-avatar";
+import { AgentAvatar, AgentBlobAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
 import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
-import { useAgents, useOpenAgentChat, useUpdateAgent } from "@/hooks/use-agents";
+import {
+  useAgents,
+  useOpenAgentChat,
+  useProvisionChiefOfStaff,
+  useUpdateAgent,
+} from "@/hooks/use-agents";
+import {
+  CHIEF_OF_STAFF_DEFAULT_BLOB,
+  CHIEF_OF_STAFF_PROFILE,
+} from "@/lib/bots/default-chief-of-staff";
 import { agentHandle, agentLabel, type Agent, type RosterProfile } from "@/lib/bots/roster";
 import { groupErrorText } from "@/lib/group-chat/labels";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -128,10 +137,12 @@ export function AgentsRoute() {
   const { profiles, agents, others, isLoading, isError, error, refetch } = useAgents();
   const open = useOpenAgentChat();
   const update = useUpdateAgent();
+  const provisionChief = useProvisionChiefOfStaff();
   const creating = params.get("new") === "1";
   // `?edit=名字`：侧栏菜单「编辑智能体」也走这里。
   const editing = agents.find((agent) => agent.name === params.get("edit"));
   const names = profiles.map((p) => p.name);
+  const hasChiefOfStaff = profiles.some((p) => p.name === CHIEF_OF_STAFF_PROFILE);
 
   const setParam = (key: "new" | "edit", value: string | null) => {
     const next = new URLSearchParams(params);
@@ -153,18 +164,31 @@ export function AgentsRoute() {
       <div className={s.layout}>
         <ContentActionStrip
           className={s.actionStrip}
-          lead="在智能体的对话里说「问问 @某某……」，它会自己把问题发给对方，对方回完再接着回答你。智能体之间传话要靠内核网关，有智能体时桌面端会让它一直运行。"
+          lead="在智能体的对话里说「问问 @某某……」，它会自己把问题发给对方，对方回完再接着回答你。智能体之间传话要靠内核网关，多个智能体协作或群聊时桌面端会自动运行网关。"
           actions={
             !showEmptyCard && !isLoading ? (
-              <Button
-                variant="solid"
-                tone="accent"
-                size="md"
-                leadingIcon={<CtrlPlusIcon size={16} />}
-                onClick={() => setCreating(true)}
-              >
-                新建智能体
-              </Button>
+              <div className={s.headerActions}>
+                {!hasChiefOfStaff && (
+                  <Button
+                    variant="outline"
+                    size="md"
+                    loading={provisionChief.isPending}
+                    data-testid="agents-enable-chief-of-staff-btn"
+                    onClick={() => provisionChief.mutate()}
+                  >
+                    一键启用默认幕僚长
+                  </Button>
+                )}
+                <Button
+                  variant="solid"
+                  tone="accent"
+                  size="md"
+                  leadingIcon={<CtrlPlusIcon size={16} />}
+                  onClick={() => setCreating(true)}
+                >
+                  新建智能体
+                </Button>
+              </div>
             ) : undefined
           }
         />
@@ -177,6 +201,11 @@ export function AgentsRoute() {
         {open.error ? (
           <div className={s.banner} data-tone="error" role="alert">
             没能打开对话：{open.error.message}
+          </div>
+        ) : null}
+        {provisionChief.error ? (
+          <div className={s.banner} data-tone="error" role="alert">
+            没能启用默认幕僚长：{provisionChief.error.message}
           </div>
         ) : null}
 
@@ -195,15 +224,39 @@ export function AgentsRoute() {
           <>
             {agents.length === 0 ? (
               <div className={s.empty}>
-                <NavAgentIcon size={28} />
+                {!hasChiefOfStaff ? (
+                  <AgentBlobAvatar
+                    agent={{ name: CHIEF_OF_STAFF_PROFILE, blob: CHIEF_OF_STAFF_DEFAULT_BLOB }}
+                    size={40}
+                  />
+                ) : (
+                  <NavAgentIcon size={28} />
+                )}
                 <h2>还没有智能体</h2>
                 <p>
-                  比如建一个「资料研究员」专门查资料、一个「审稿人」专门挑毛病。你跟其中一个说「让审稿人看看」，
-                  它们会自己传话。也可以把已有的档案直接设为智能体。
+                  可以先一键启用内置的「幕僚长」长期助理，自动沿用主模型并沉淀你的工作背景与偏好；
+                  也可以新建自定义角色（如「资料研究员」「审稿人」）多角色协作。
                 </p>
-                <Button variant="solid" tone="accent" onClick={() => setCreating(true)}>
-                  新建智能体
-                </Button>
+                <div className={s.emptyActions}>
+                  {!hasChiefOfStaff && (
+                    <Button
+                      variant="solid"
+                      tone="accent"
+                      loading={provisionChief.isPending}
+                      data-testid="agents-empty-enable-chief-of-staff-btn"
+                      onClick={() => provisionChief.mutate()}
+                    >
+                      一键启用默认幕僚长
+                    </Button>
+                  )}
+                  <Button
+                    variant={hasChiefOfStaff ? "solid" : "outline"}
+                    tone={hasChiefOfStaff ? "accent" : "neutral"}
+                    onClick={() => setCreating(true)}
+                  >
+                    新建智能体
+                  </Button>
+                </div>
               </div>
             ) : (
               <section>

@@ -15,6 +15,8 @@ import { FirstRunChecklist, FIRST_RUN_PROMPT_CHIPS } from "./first-run-checklist
 const mocks = vi.hoisted(() => ({
   modelInfo: { model: "deepseek-v4-flash", provider: "deepseek" } as { model?: string; provider?: string },
   status: { gateway_platforms: {} } as Record<string, unknown>,
+  profiles: [{ name: "default" }] as Array<{ name: string }>,
+  provisionChief: { mutate: vi.fn(), isPending: false, error: null as Error | null },
 }));
 
 vi.mock("@/hooks/use-config", () => ({
@@ -25,9 +27,28 @@ vi.mock("@/hooks/use-status", () => ({
   useStatus: () => ({ data: mocks.status }),
 }));
 
+vi.mock("@/hooks/use-agents", () => ({
+  useAgents: () => ({
+    profiles: mocks.profiles,
+    agents: [],
+    visible: [],
+    hidden: [],
+    others: [],
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useProvisionChiefOfStaff: () => mocks.provisionChief,
+}));
+
 beforeEach(() => {
   mocks.modelInfo = { model: "deepseek-v4-flash", provider: "deepseek" };
   mocks.status = { gateway_platforms: {} };
+  mocks.profiles = [{ name: "default" }];
+  mocks.provisionChief.mutate.mockClear();
+  mocks.provisionChief.isPending = false;
+  mocks.provisionChief.error = null;
   window.localStorage.clear();
   __resetUiStoreForTests();
   __resetOnboardingStateCacheForTests();
@@ -90,5 +111,17 @@ describe("FirstRunChecklist", () => {
     renderChecklist(1);
     expect(screen.queryByTestId("first-run-checklist")).toBeNull();
     expect(readOnboardingState().checklistDismissed).toBe(true);
+  });
+
+  it("offers one-click default Chief of Staff enablement once a model is configured and chief-of-staff does not exist", () => {
+    renderChecklist(0);
+    const btn = screen.getByTestId("checklist-enable-chief-of-staff-btn");
+    fireEvent.click(btn);
+    expect(mocks.provisionChief.mutate).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    mocks.profiles = [{ name: "default" }, { name: "chief-of-staff" }];
+    renderChecklist(0);
+    expect(screen.queryByTestId("checklist-chief-of-staff-promo")).toBeNull();
   });
 });

@@ -9,11 +9,21 @@ const ONBOARDING_CHANGED_EVENT = "hermes:onboarding-v2-changed";
 
 export type OnboardingStep = 1 | 2 | 3;
 
+export type DefaultAgentSeedState =
+  | "unseeded"
+  | "created"
+  | "skipped"
+  | "existing_preserved";
+
+export const DEFAULT_AGENT_PROFILE_SLUG = "chief-of-staff";
+
 export interface OnboardingV2State {
   lastStep: OnboardingStep;
   checklistDismissed: boolean;
   skippedAt: number | null;
   completedAt: number | null;
+  defaultAgentSeed: DefaultAgentSeedState;
+  defaultAgentProfile: string;
 }
 
 export const DEFAULT_ONBOARDING_V2_STATE: OnboardingV2State = {
@@ -21,6 +31,8 @@ export const DEFAULT_ONBOARDING_V2_STATE: OnboardingV2State = {
   checklistDismissed: false,
   skippedAt: null,
   completedAt: null,
+  defaultAgentSeed: "unseeded",
+  defaultAgentProfile: DEFAULT_AGENT_PROFILE_SLUG,
 };
 
 let cachedRawJson = "";
@@ -40,6 +52,23 @@ function normalizeTimestamp(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function normalizeDefaultAgentSeed(value: unknown): DefaultAgentSeedState {
+  if (
+    value === "created" ||
+    value === "skipped" ||
+    value === "existing_preserved" ||
+    value === "unseeded"
+  ) {
+    return value;
+  }
+  return "unseeded";
+}
+
+function normalizeDefaultAgentProfile(value: unknown): string {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return DEFAULT_AGENT_PROFILE_SLUG;
+}
+
 export function normalizeOnboardingState(raw: unknown): OnboardingV2State {
   if (!isRecord(raw)) return DEFAULT_ONBOARDING_V2_STATE;
   return {
@@ -47,6 +76,8 @@ export function normalizeOnboardingState(raw: unknown): OnboardingV2State {
     checklistDismissed: raw.checklistDismissed === true,
     skippedAt: normalizeTimestamp(raw.skippedAt),
     completedAt: normalizeTimestamp(raw.completedAt),
+    defaultAgentSeed: normalizeDefaultAgentSeed(raw.defaultAgentSeed),
+    defaultAgentProfile: normalizeDefaultAgentProfile(raw.defaultAgentProfile),
   };
 }
 
@@ -129,6 +160,20 @@ export function dismissOnboardingChecklist(): OnboardingV2State {
 
 export function restoreOnboardingChecklist(): OnboardingV2State {
   return updateOnboardingState({ checklistDismissed: false });
+}
+
+export function readDefaultAgentSeed(): DefaultAgentSeedState {
+  return readOnboardingState().defaultAgentSeed;
+}
+
+export function setDefaultAgentSeed(
+  seed: DefaultAgentSeedState,
+  profile: string = DEFAULT_AGENT_PROFILE_SLUG,
+): OnboardingV2State {
+  return updateOnboardingState({
+    defaultAgentSeed: seed,
+    defaultAgentProfile: profile.trim() || DEFAULT_AGENT_PROFILE_SLUG,
+  });
 }
 
 export function subscribeOnboardingState(listener: () => void): () => void {
