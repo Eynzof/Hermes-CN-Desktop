@@ -68,6 +68,14 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "Codex 代写",
     description: "委托 OpenAI Codex CLI 完成代码任务：功能、重构、PR 审查、批量修复。需要 codex CLI 和 git 仓库。",
   },
+  dsh: {
+    displayName: "DeepSeek Harness 代写",
+    description: "委托 DeepSeek Harness (dsh) CLI 完成代码任务（功能开发、重构、PR 审查）。",
+  },
+  "gemini-cli": {
+    displayName: "Gemini CLI 代写",
+    description: "委托 Google Gemini CLI 完成代码任务（功能开发、重构、PR 审查）。",
+  },
   "hermes-agent": {
     displayName: "Hermes Agent 自身",
     description: "配置、扩展或为 Hermes Agent 贡献代码。",
