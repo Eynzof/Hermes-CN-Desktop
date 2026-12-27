@@ -1,13 +1,70 @@
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::task;
 
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+
+static MEMORY_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+struct MemoryFileLock {
+    // Field order matters: `_file` unlocks and closes before `_in_process` is released.
+    _file: fs::File,
+    _in_process: MutexGuard<'static, ()>,
+}
+
+impl Drop for MemoryFileLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self._file);
+    }
+}
+
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+fn acquire_memory_write_lock(path: &Path) -> AppResult<MemoryFileLock> {
+    let in_process = MEMORY_WRITE_LOCK
+        .lock()
+        .map_err(|_| AppError::StateLockPoisoned)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock_path = lock_path_for(path);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|err| {
+            AppError::FileError(format!(
+                "Failed to open memory lock {}: {}",
+                lock_path.display(),
+                err
+            ))
+        })?;
+    file.lock_exclusive().map_err(|err| {
+        AppError::FileError(format!(
+            "Failed to lock memory file {}: {}",
+            lock_path.display(),
+            err
+        ))
+    })?;
+    Ok(MemoryFileLock {
+        _file: file,
+        _in_process: in_process,
+    })
+}
 
 const ENTRY_DELIMITER: &str = "\n§\n";
 const DEFAULT_MEMORY_CHAR_LIMIT: usize = 2200;
@@ -133,22 +190,27 @@ fn unix_modified(path: &Path) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-fn read_file_safe(path: &Path, limit: usize) -> MemoryFileInfo {
+fn read_file_safe(path: &Path, limit: usize) -> AppResult<MemoryFileInfo> {
     match fs::read_to_string(path) {
-        Ok(content) => MemoryFileInfo {
+        Ok(content) => Ok(MemoryFileInfo {
             char_count: char_count(&content),
             content,
             exists: true,
             last_modified: unix_modified(path),
             char_limit: limit,
-        },
-        Err(_) => MemoryFileInfo {
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(MemoryFileInfo {
             content: String::new(),
             exists: false,
             last_modified: None,
             char_count: 0,
             char_limit: limit,
-        },
+        }),
+        Err(err) => Err(AppError::FileError(format!(
+            "Failed to read {}: {}",
+            path.display(),
+            err
+        ))),
     }
 }
 
@@ -178,15 +240,31 @@ fn serialize_entries(entries: &[MemoryEntry]) -> String {
 }
 
 fn write_file_safe(path: &Path, content: &str) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path.parent().ok_or_else(|| {
+        AppError::FileError("Memory file path has no parent directory".to_string())
+    })?;
+    fs::create_dir_all(parent)?;
+
+    let existing_permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
+        AppError::FileError(format!(
+            "Failed to create temp file in {}: {}",
+            parent.display(),
+            err
+        ))
+    })?;
+    tmp.write_all(content.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    if let Some(perms) = existing_permissions {
+        let _ = tmp.as_file().set_permissions(perms);
     }
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, content)?;
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
-    fs::rename(tmp_path, path)?;
+    tmp.persist(path).map_err(|err| {
+        AppError::FileError(format!(
+            "Failed to replace {}: {}",
+            path.display(),
+            err.error
+        ))
+    })?;
     Ok(())
 }
 
@@ -203,14 +281,14 @@ fn active_hermes_home(state: &State<'_, AppState>) -> AppResult<PathBuf> {
     Ok(PathBuf::from(inner.hermes_home.clone()))
 }
 
-fn read_memory_from_home(home: &Path) -> MemoryInfo {
+fn read_memory_from_home(home: &Path) -> AppResult<MemoryInfo> {
     let memory_char_limit = configured_memory_char_limit(home);
-    let mem_file = read_file_safe(&memory_path(home), memory_char_limit);
+    let mem_file = read_file_safe(&memory_path(home), memory_char_limit)?;
     let user_char_limit = configured_user_char_limit(home);
-    let user_file = read_file_safe(&user_path(home), user_char_limit);
+    let user_file = read_file_safe(&user_path(home), user_char_limit)?;
     let entries = parse_memory_entries(&mem_file.content);
 
-    MemoryInfo {
+    Ok(MemoryInfo {
         memory: AgentMemoryInfo {
             content: mem_file.content,
             exists: mem_file.exists,
@@ -226,7 +304,121 @@ fn read_memory_from_home(home: &Path) -> MemoryInfo {
             total_sessions: 0,
             total_messages: 0,
         },
+    })
+}
+
+fn add_memory_entry_in_home(home: &Path, content: String) -> AppResult<MemoryMutationResult> {
+    let trimmed = content.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(MemoryMutationResult {
+            success: false,
+            error: Some("记忆内容不能为空".to_string()),
+        });
     }
+
+    let path = memory_path(home);
+    let _lock = acquire_memory_write_lock(&path)?;
+    let memory_char_limit = configured_memory_char_limit(home);
+    let existing = read_file_safe(&path, memory_char_limit)?;
+    let mut entries = parse_memory_entries(&existing.content);
+    entries.push(MemoryEntry {
+        index: entries.len(),
+        content: trimmed,
+    });
+    let next = serialize_entries(&entries);
+    if char_count(&next) > memory_char_limit {
+        return Ok(MemoryMutationResult {
+            success: false,
+            error: Some(format!(
+                "超过记忆上限（{} / {} 字符）",
+                char_count(&next),
+                memory_char_limit
+            )),
+        });
+    }
+
+    write_file_safe(&path, &next)?;
+    Ok(MemoryMutationResult {
+        success: true,
+        error: None,
+    })
+}
+
+fn update_memory_entry_in_home(
+    home: &Path,
+    index: usize,
+    content: String,
+) -> AppResult<MemoryMutationResult> {
+    let next_content = content.trim().to_string();
+    let path = memory_path(home);
+    let _lock = acquire_memory_write_lock(&path)?;
+    let memory_char_limit = configured_memory_char_limit(home);
+    let existing = read_file_safe(&path, memory_char_limit)?;
+    let mut entries = parse_memory_entries(&existing.content);
+
+    if index >= entries.len() {
+        return Ok(MemoryMutationResult {
+            success: false,
+            error: Some("没有找到这条记忆".to_string()),
+        });
+    }
+
+    entries[index].content = next_content;
+    let next = serialize_entries(&entries);
+    if char_count(&next) > memory_char_limit {
+        return Ok(MemoryMutationResult {
+            success: false,
+            error: Some(format!(
+                "超过记忆上限（{} / {} 字符）",
+                char_count(&next),
+                memory_char_limit
+            )),
+        });
+    }
+
+    write_file_safe(&path, &next)?;
+    Ok(MemoryMutationResult {
+        success: true,
+        error: None,
+    })
+}
+
+fn remove_memory_entry_in_home(home: &Path, index: usize) -> AppResult<bool> {
+    let path = memory_path(home);
+    let _lock = acquire_memory_write_lock(&path)?;
+    let memory_char_limit = configured_memory_char_limit(home);
+    let existing = read_file_safe(&path, memory_char_limit)?;
+    let mut entries = parse_memory_entries(&existing.content);
+
+    if index >= entries.len() {
+        return Ok(false);
+    }
+
+    entries.remove(index);
+    write_file_safe(&path, &serialize_entries(&entries))?;
+    Ok(true)
+}
+
+fn write_user_profile_in_home(home: &Path, content: String) -> AppResult<MemoryMutationResult> {
+    let user_char_limit = configured_user_char_limit(home);
+    let count = char_count(&content);
+    if count > user_char_limit {
+        return Ok(MemoryMutationResult {
+            success: false,
+            error: Some(format!(
+                "超过用户画像上限（{} / {} 字符）",
+                count, user_char_limit
+            )),
+        });
+    }
+
+    let path = user_path(home);
+    let _lock = acquire_memory_write_lock(&path)?;
+    write_file_safe(&path, &content)?;
+    Ok(MemoryMutationResult {
+        success: true,
+        error: None,
+    })
 }
 
 async fn run_memory_io<T, F>(work: F) -> AppResult<T>
@@ -242,7 +434,7 @@ where
 #[tauri::command]
 pub async fn read_memory(state: State<'_, AppState>) -> AppResult<MemoryInfo> {
     let home = active_hermes_home(&state)?;
-    run_memory_io(move || Ok(read_memory_from_home(&home))).await
+    run_memory_io(move || read_memory_from_home(&home)).await
 }
 
 #[tauri::command]
@@ -250,43 +442,8 @@ pub async fn add_memory_entry(
     content: String,
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
-    let trimmed = content.trim().to_string();
-    if trimmed.is_empty() {
-        return Ok(MemoryMutationResult {
-            success: false,
-            error: Some("记忆内容不能为空".to_string()),
-        });
-    }
-
     let home = active_hermes_home(&state)?;
-    run_memory_io(move || {
-        let path = memory_path(&home);
-        let memory_char_limit = configured_memory_char_limit(&home);
-        let existing = read_file_safe(&path, memory_char_limit);
-        let mut entries = parse_memory_entries(&existing.content);
-        entries.push(MemoryEntry {
-            index: entries.len(),
-            content: trimmed,
-        });
-        let next = serialize_entries(&entries);
-        if char_count(&next) > memory_char_limit {
-            return Ok(MemoryMutationResult {
-                success: false,
-                error: Some(format!(
-                    "超过记忆上限（{} / {} 字符）",
-                    char_count(&next),
-                    memory_char_limit
-                )),
-            });
-        }
-
-        write_file_safe(&path, &next)?;
-        Ok(MemoryMutationResult {
-            success: true,
-            error: None,
-        })
-    })
-    .await
+    run_memory_io(move || add_memory_entry_in_home(&home, content)).await
 }
 
 #[tauri::command]
@@ -295,61 +452,14 @@ pub async fn update_memory_entry(
     content: String,
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
-    let next_content = content.trim().to_string();
     let home = active_hermes_home(&state)?;
-    run_memory_io(move || {
-        let path = memory_path(&home);
-        let memory_char_limit = configured_memory_char_limit(&home);
-        let existing = read_file_safe(&path, memory_char_limit);
-        let mut entries = parse_memory_entries(&existing.content);
-
-        if index >= entries.len() {
-            return Ok(MemoryMutationResult {
-                success: false,
-                error: Some("没有找到这条记忆".to_string()),
-            });
-        }
-
-        entries[index].content = next_content;
-        let next = serialize_entries(&entries);
-        if char_count(&next) > memory_char_limit {
-            return Ok(MemoryMutationResult {
-                success: false,
-                error: Some(format!(
-                    "超过记忆上限（{} / {} 字符）",
-                    char_count(&next),
-                    memory_char_limit
-                )),
-            });
-        }
-
-        write_file_safe(&path, &next)?;
-        Ok(MemoryMutationResult {
-            success: true,
-            error: None,
-        })
-    })
-    .await
+    run_memory_io(move || update_memory_entry_in_home(&home, index, content)).await
 }
 
 #[tauri::command]
 pub async fn remove_memory_entry(index: usize, state: State<'_, AppState>) -> AppResult<bool> {
     let home = active_hermes_home(&state)?;
-    run_memory_io(move || {
-        let path = memory_path(&home);
-        let memory_char_limit = configured_memory_char_limit(&home);
-        let existing = read_file_safe(&path, memory_char_limit);
-        let mut entries = parse_memory_entries(&existing.content);
-
-        if index >= entries.len() {
-            return Ok(false);
-        }
-
-        entries.remove(index);
-        write_file_safe(&path, &serialize_entries(&entries))?;
-        Ok(true)
-    })
-    .await
+    run_memory_io(move || remove_memory_entry_in_home(&home, index)).await
 }
 
 #[tauri::command]
@@ -358,26 +468,7 @@ pub async fn write_user_profile(
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
     let home = active_hermes_home(&state)?;
-    let user_char_limit = configured_user_char_limit(&home);
-    let count = char_count(&content);
-    if count > user_char_limit {
-        return Ok(MemoryMutationResult {
-            success: false,
-            error: Some(format!(
-                "超过用户画像上限（{} / {} 字符）",
-                count, user_char_limit
-            )),
-        });
-    }
-
-    run_memory_io(move || {
-        write_file_safe(&user_path(&home), &content)?;
-        Ok(MemoryMutationResult {
-            success: true,
-            error: None,
-        })
-    })
-    .await
+    run_memory_io(move || write_user_profile_in_home(&home, content)).await
 }
 
 #[cfg(test)]
@@ -565,7 +656,7 @@ mod tests {
         fs::write(mem_dir.join("MEMORY.md"), "some memory content").unwrap();
         fs::write(mem_dir.join("USER.md"), "some user profile").unwrap();
 
-        let info = read_memory_from_home(home.path());
+        let info = read_memory_from_home(home.path()).unwrap();
 
         // The memory char_limit must come from config (20000), not 8000
         assert_eq!(
@@ -576,6 +667,111 @@ mod tests {
         assert_eq!(
             info.user.char_limit, 10000,
             "user char_limit should read from config, not hardcoded default"
+        );
+    }
+
+    #[test]
+    fn non_utf8_memory_file_fails_loudly_and_preserves_original_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let mem_dir = home.path().join("memories");
+        fs::create_dir_all(&mem_dir).unwrap();
+
+        // GBK bytes for "你好" — invalid UTF-8.
+        let gbk_bytes: &[u8] = &[0xc4, 0xe3, 0xba, 0xc3, 0x0a];
+        let mem_path = mem_dir.join("MEMORY.md");
+        fs::write(&mem_path, gbk_bytes).unwrap();
+
+        assert!(matches!(
+            read_memory_from_home(home.path()),
+            Err(AppError::FileError(_))
+        ));
+        assert!(matches!(
+            add_memory_entry_in_home(home.path(), "new entry".to_string()),
+            Err(AppError::FileError(_))
+        ));
+        assert!(matches!(
+            update_memory_entry_in_home(home.path(), 0, "updated".to_string()),
+            Err(AppError::FileError(_))
+        ));
+        assert!(matches!(
+            remove_memory_entry_in_home(home.path(), 0),
+            Err(AppError::FileError(_))
+        ));
+        assert_eq!(fs::read(&mem_path).unwrap(), gbk_bytes);
+
+        // Also verify non-UTF-8 USER.md fails read_memory_from_home without altering it.
+        fs::write(&mem_path, "valid memory").unwrap();
+        let user_file_path = mem_dir.join("USER.md");
+        fs::write(&user_file_path, gbk_bytes).unwrap();
+        assert!(matches!(
+            read_memory_from_home(home.path()),
+            Err(AppError::FileError(_))
+        ));
+        assert_eq!(fs::read(&user_file_path).unwrap(), gbk_bytes);
+    }
+
+    #[test]
+    fn missing_memory_file_allows_add_to_create_cleanly() {
+        let home = tempfile::tempdir().unwrap();
+        let initial = read_memory_from_home(home.path()).unwrap();
+        assert!(!initial.memory.exists);
+        assert!(initial.memory.entries.is_empty());
+        assert!(!initial.user.exists);
+
+        let res = add_memory_entry_in_home(home.path(), "first memory".to_string()).unwrap();
+        assert!(res.success);
+        assert_eq!(res.error, None);
+
+        let after = read_memory_from_home(home.path()).unwrap();
+        assert!(after.memory.exists);
+        assert_eq!(
+            after.memory.entries,
+            vec![MemoryEntry {
+                index: 0,
+                content: "first memory".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn concurrent_memory_writes_preserve_all_entries_and_leave_no_tmp_files() {
+        use std::collections::BTreeSet;
+        use std::sync::{Arc, Barrier};
+
+        let home = tempfile::tempdir().unwrap();
+        let home_path = Arc::new(home.path().to_path_buf());
+        let workers = 12usize;
+        let barrier = Arc::new(Barrier::new(workers));
+
+        let mut handles = Vec::with_capacity(workers);
+        for i in 0..workers {
+            let hp = Arc::clone(&home_path);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                add_memory_entry_in_home(&hp, format!("entry-{i:02}")).unwrap()
+            }));
+        }
+
+        for h in handles {
+            let res = h.join().unwrap();
+            assert!(res.success, "concurrent add failed: {:?}", res.error);
+        }
+
+        let info = read_memory_from_home(home.path()).unwrap();
+        assert_eq!(info.memory.entries.len(), workers);
+        let actual: BTreeSet<String> = info.memory.entries.into_iter().map(|e| e.content).collect();
+        let expected: BTreeSet<String> = (0..workers).map(|i| format!("entry-{i:02}")).collect();
+        assert_eq!(actual, expected);
+
+        // Verify no leftover temp files remain in memories/.
+        let files: BTreeSet<String> = fs::read_dir(home.path().join("memories"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            files,
+            BTreeSet::from(["MEMORY.md".to_string(), "MEMORY.md.lock".to_string()])
         );
     }
 }
