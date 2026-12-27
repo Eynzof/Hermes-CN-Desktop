@@ -147,4 +147,53 @@ describe("WorkbenchSessionRow", () => {
     ) as HTMLButtonElement;
     expect(disabledUndoBtn.disabled).toBe(true);
   });
+
+  it("renders MoA · <preset> badge instead of bare default for MoA sessions in standard and compact modes", () => {
+    const defaultMoaSession = makeSession({
+      id: "sess-moa-default",
+      title: "联合评审测试",
+      model: "default",
+    });
+
+    const { container, rerender } = render(
+      <WorkbenchSessionRow
+        session={defaultMoaSession}
+        visualState={completedVisual}
+        active={false}
+        summary="已完成评审"
+        displayMode="standard"
+        pinned={false}
+        onClick={vi.fn()}
+      />,
+    );
+
+    const badge = container.querySelector('[data-moa-badge="true"]') as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toBe("MoA · default");
+    expect(badge.getAttribute("title")).toBe("MoA · default");
+
+    const customMoaSession = makeSession({
+      id: "sess-moa-custom",
+      title: "Neon + Astra 架构复核",
+      model: "Neon x Astra",
+      provider: "moa",
+    });
+    rerender(
+      <WorkbenchSessionRow
+        session={customMoaSession}
+        visualState={completedVisual}
+        active={false}
+        summary="正在综合参考意见…"
+        displayMode="compact"
+        pinned={false}
+        moaPresetNames={new Set(["default", "Neon x Astra"])}
+        onClick={vi.fn()}
+      />,
+    );
+
+    const customBadge = container.querySelector('[data-moa-badge="true"]') as HTMLElement;
+    expect(customBadge).not.toBeNull();
+    expect(customBadge.textContent).toBe("MoA · Neon x Astra");
+    expect(customBadge.getAttribute("title")).toBe("MoA · Neon x Astra");
+  });
 });

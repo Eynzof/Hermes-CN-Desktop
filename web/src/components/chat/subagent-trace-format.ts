@@ -47,19 +47,19 @@ export const DEFAULT_VISIBLE_TRACE_COUNT = 5;
 const FILLER_THINKING_RE =
   /^(?:(?:still|deeply|quietly|carefully|briefly|currently|now)\s+)?(?:reasoning|musing|mulling|brainstorming|pondering|thinking|deliberating|reflecting|contemplating|considering|ruminating|percolating|noodling|cogitating|analyzing|analysing|synthesizing|synthesising|working|processing|planning|ideating|evaluating|brewing|scheming|formulating|computing|loading|waiting|hatching|meditating|tinkering|conjuring|exploring|investigating|checking|reviewing|drafting|preparing)(?:\s+(?:it\s+over|things\s+over|ahead|next|through|step))?$|^正在思考(?:下一步)?$|^思考(?:中|下一步)$|^正在推理$|^推理中$|^正在分析$|^分析中$|^正在处理$|^处理中$|^准备中$|^等待中$/i;
 
-// Leading decorative emojis, stars, hearts, sparkles, shuffle icon, etc.
+// Leading decorative emojis, stars, hearts, sparkles, braille spinners, shuffle icon, etc.
 const LEADING_DECORATION_RE =
-  /^(?:[\p{Extended_Pictographic}\uFE0F\u200D\u20E3☆★♡♥♪♫✦✧❖◆◇•·◦▪▫▸▹→⇒⚡⚙🛠🔍🔎📖📝🧠💭🤔✨🚀✅❌🔀]+[\s]*)+/u;
+  /^(?:[\p{Extended_Pictographic}\uFE0F\u200D\u20E3\u2800-\u28FF☆★♡♥♪♫✦✧❖◆◇•·◦▪▫▸▹→⇒⚡⚙🛠🔍🔎📖📝🧠💭🤔✨🚀✅❌🔀]+[\s]*)+/u;
 
 const TRAILING_DECORATION_RE =
   /(?:[\s]*[\p{Extended_Pictographic}\uFE0F\u200D\u20E3☆★♡♥♪♫✦✧❖◆◇]+)+$/u;
 
 // Leading kaomoji prefixes such as:
-//   ヽ(>∀<☆)☆  /  (¬■_■)  /  (⊙_⊙)  /  ( ˘͈ ᵕ ˘͈ )♡  /  ۹(⊙●ᴗ●⊙)۶  /  ʕ•ᴥ•ʔ
+//   ヽ(>∀<☆)☆  /  (¬■_■)  /  ( •_•)>⌐■-■  /  ( ˘▽˘)っ  /  (⊙_⊙)  /  ( ˘͈ ᵕ ˘͈ )♡  /  ۹(⊙●ᴗ●⊙)۶  /  ʕ•ᴥ•ʔ
 // Requires the inner face to avoid normal multi-letter words or CJK characters so
 // parenthesized real text like "(auth) middleware" is never stripped.
 const LEADING_KAOMOJI_PAREN_RE =
-  /^(?:[ヽヾﾉ٩۹oOつづ¯\\_~*☆♡♥♪♫✦✧°`´'.,^<>=-]{0,4})\s*[(（ʕ][^(）)\n]{1,28}[)）ʔ](?:[☆★♡♥♪♫✦✧۶وﾉづつブ°*•_~\\/`'oOω^<>=-]{0,6})\s*/u;
+  /^(?:[ヽヾﾉ٩۹oOつづっ¯\\_~*☆♡♥♪♫✦✧°`´'.,^<>=-]{0,4})\s*[(（ʕ][^(）)\n]{1,28}[)）ʔ](?:[☆★♡♥♪♫✦✧۶وﾉづつっブ°*•_~\\/`'oOω^<>⌐■=-]{0,8})\s*/u;
 
 // Standalone non-parenthesized kaomoji at the start, e.g. `¯\_(ツ)_/¯`, `ಠ_ಠ`, `>_<`, `^.^`, `o_O`, `T_T`.
 const LEADING_KAOMOJI_BARE_RE =

@@ -227,6 +227,8 @@ export const SessionSummary = z.object({
   // 1.0 内核给 /api/sessions 的每一行标上它属于哪个档案（请求带 ?profile= 时就是那个档案）。
   // 桌面端据此在同一个内核里打开别的档案的对话，见 web/src/lib/session-profile.ts。
   profile: z.string().optional(),
+  provider: z.string().nullable().optional(),
+  model_config: z.unknown().optional(),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -760,6 +762,8 @@ export type ModelInfo = z.infer<typeof ModelInfo>;
 export const MoaModelSlot = z.object({
   provider: z.string(),
   model: z.string(),
+  reasoning_effort: z.string().nullable().optional(),
+  enabled: z.boolean().optional(),
 }).passthrough();
 export type MoaModelSlot = z.infer<typeof MoaModelSlot>;
 
@@ -1928,8 +1932,29 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       message: z.string().optional(),
     }).passthrough().optional(),
   }).passthrough(),
+  // MoA：并行参考阶段进度（refs_done / refs_total + 最近完成的参考席 label）。
+  z.object({
+    type: z.literal("moa.progress"),
+    session_id: z.string(),
+    payload: z.object({
+      label: z.string().optional(),
+      refs_done: z.number().optional(),
+      refs_total: z.number().optional(),
+    }).passthrough().optional(),
+  }).passthrough(),
+  // MoA：阶段切换（如 fan-out 完成切入 aggregator 汇总阶段）。
+  z.object({
+    type: z.literal("moa.phase"),
+    session_id: z.string(),
+    payload: z.object({
+      phase: z.string().optional(),
+      aggregator: z.string().optional(),
+      refs_done: z.number().optional(),
+      refs_total: z.number().optional(),
+    }).passthrough().optional(),
+  }).passthrough(),
   // MoA：每个 reference 模型的完整输出（label=槽位/模型名，text=全文，
-  // index/count=第几个/共几个）。非流式 delta，一个事件一整块。
+  // index/count=1-based 第几个/共几个）。非流式 delta，一个事件一整块。
   z.object({
     type: z.literal("moa.reference"),
     session_id: z.string(),
@@ -1946,6 +1971,7 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     session_id: z.string(),
     payload: z.object({
       aggregator: z.string().optional(),
+      ref_count: z.number().optional(),
     }).passthrough().optional(),
   }).passthrough(),
   // P-047：CLI 委派（Claude Code / Codex）。后端识别出 terminal 命令是一次

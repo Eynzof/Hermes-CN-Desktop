@@ -1,4 +1,6 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { resolveModelBrand } from "@hermes/icons";
 import { fetchJSON, putJSON } from "@/lib/transport";
 import { refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
@@ -72,4 +74,28 @@ export function useSaveMoaConfig() {
       void qc.invalidateQueries({ queryKey: ["moa-source"] });
     },
   });
+}
+
+/** Lazily loads configured MoA preset names only when a session list has an unknown non-default model name. */
+export function useMoaPresetNames(
+  sessions: ReadonlyArray<{ model?: string | null }>,
+): ReadonlySet<string> | undefined {
+  const needsLookup = useMemo(
+    () =>
+      sessions.some((sess) => {
+        const model = sess.model?.trim();
+        return Boolean(
+          model &&
+            model.toLowerCase() !== "default" &&
+            !/^moa[:/]/i.test(model) &&
+            resolveModelBrand({ model }) === "unknown",
+        );
+      }),
+    [sessions],
+  );
+  const { data } = useMoaConfig(needsLookup);
+  return useMemo(() => {
+    const keys = Object.keys(data?.presets ?? {});
+    return keys.length > 0 ? new Set(keys) : undefined;
+  }, [data?.presets]);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
-import { buildCandidates, modelPickerHost, groupPickerRows } from "./goose-composer-model-picker";
+import { buildCandidates, modelButtonText, modelPickerHost, groupPickerRows } from "./goose-composer-model-picker";
 import {
   buildProviderFilterOptions,
   LIVE_DISCOVERY_FALLBACK_WARNING,
@@ -322,6 +322,38 @@ describe("buildCandidates", () => {
 
     expect(buckets.recent).toHaveLength(0);
     expect(buckets.moa.map((candidate) => candidate.key)).toEqual(["moa:default"]);
+  });
+
+  it("formats modelButtonText with MoA · <preset> when provider is moa", () => {
+    expect(
+      modelButtonText(
+        {
+          selected: { model: "default", provider: "moa" },
+          onSelect: async () => {},
+        },
+        null,
+      ),
+    ).toBe("MoA · default");
+
+    expect(
+      modelButtonText(
+        {
+          selected: null,
+          onSelect: async () => {},
+        },
+        { model: "Neon x Astra", provider: "moa", providers: [] },
+      ),
+    ).toBe("MoA · Neon x Astra");
+
+    expect(
+      modelButtonText(
+        {
+          selected: { model: "gemini-4-neon", provider: "google-ai-ultra" },
+          onSelect: async () => {},
+        },
+        null,
+      ),
+    ).toBe("gemini-4-neon");
   });
 });
 

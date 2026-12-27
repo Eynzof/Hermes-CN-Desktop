@@ -6,50 +6,95 @@ import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
+import { formatMoaReferencePosition } from "@/lib/moa-display";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
 import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
+import { stripDecorativeNoise } from "../subagent-trace-format";
 import { ReasoningBlock, SmoothCollapse, ToolActivity, type ActivityEntry } from "../tool-trace";
 import s from "../message-timeline.module.css";
 import b from "./message-bubble.module.css";
 
+// 收敛 CLI 娱乐动词（含英/中文 skin 词表）为平直工程状态词，剥离一切颜文字装饰。
 const PROGRESS_TRANSLATIONS: Record<string, string> = {
   analyzing: "分析中",
-  brainstorming: "头脑风暴中",
-  cogitating: "沉思中",
-  computing: "计算中",
-  contemplating: "推理中",
+  brainstorming: "思考中",
+  cogitating: "思考中",
+  computing: "处理中",
+  contemplating: "思考中",
   deliberating: "思考中",
-  decrypting: "解密中",
-  forging: "锻造中",
-  formulating: "构思中",
-  "hammering plans": "敲定方案中",
-  "jacking in": "接入中",
-  mulling: "琢磨中",
-  musing: "遐想中",
-  plotting: "谋划中",
-  pondering: "斟酌中",
+  decrypting: "处理中",
+  forging: "处理中",
+  formulating: "思考中",
+  "hammering plans": "规划中",
+  "jacking in": "连接中",
+  mulling: "思考中",
+  musing: "思考中",
+  plotting: "思考中",
+  pondering: "思考中",
   processing: "处理中",
   reasoning: "推理中",
-  reflecting: "反思中",
-  ruminating: "深思中",
+  reflecting: "思考中",
+  ruminating: "思考中",
   synthesizing: "综合分析中",
+  thinking: "思考中",
   uploading: "上传中",
+  头脑风暴: "思考中",
+  头脑风暴中: "思考中",
+  思索: "思考中",
+  思索中: "思考中",
+  琢磨: "思考中",
+  琢磨中: "思考中",
+  沉思: "思考中",
+  沉思中: "思考中",
+  推敲: "思考中",
+  推敲中: "思考中",
+  斟酌: "思考中",
+  斟酌中: "思考中",
+  权衡: "思考中",
+  权衡中: "思考中",
+  盘算: "思考中",
+  盘算中: "思考中",
+  遐想: "思考中",
+  遐想中: "思考中",
+  谋划: "思考中",
+  谋划中: "思考中",
+  反思: "思考中",
+  反思中: "思考中",
+  构思: "思考中",
+  构思中: "思考中",
+  深思: "思考中",
+  深思中: "思考中",
+  计算: "处理中",
+  计算中: "处理中",
+  处理: "处理中",
+  处理中: "处理中",
+  分析: "分析中",
+  分析中: "分析中",
+  推理: "推理中",
+  推理中: "推理中",
+  归纳: "综合分析中",
+  归纳中: "综合分析中",
 };
 
-function localizeProgressLabel(text?: string): string {
+export function localizeProgressLabel(text?: string): string {
   if (!text) return "思考中";
-  const normalized = text.replace(/\s+/g, " ").trim();
-  const base = normalized.replace(/\.{2,}|…/g, "").trim();
+  const cleaned = stripDecorativeNoise(text);
+  if (!cleaned) return "思考中";
+  const base = cleaned.replace(/\.{2,}|…/g, "").trim();
   if (!base) return "思考中";
-  for (const [en, zh] of Object.entries(PROGRESS_TRANSLATIONS)) {
-    if (base.toLowerCase().endsWith(en)) {
-      return base.slice(0, base.length - en.length) + zh;
+  const lower = base.toLowerCase();
+  const exact = PROGRESS_TRANSLATIONS[lower];
+  if (exact) return exact;
+  for (const [term, zh] of Object.entries(PROGRESS_TRANSLATIONS)) {
+    if (lower.endsWith(` ${term}`)) {
+      const prefix = stripDecorativeNoise(base.slice(0, base.length - term.length));
+      return prefix ? `${prefix} ${zh}` : zh;
     }
   }
-  return normalized;
+  return cleaned;
 }
 
 export const LONG_THINKING_THRESHOLD_S = 25;
@@ -154,7 +199,7 @@ function MoaReferenceBlock({
   count?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const position = index !== undefined && count !== undefined ? `（${index + 1}/${count}）` : "";
+  const position = formatMoaReferencePosition(index, count);
 
   return (
     <div className={s.reasoning}>

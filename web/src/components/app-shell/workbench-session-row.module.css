@@ -658,6 +658,7 @@
 .brandFallbackBadge {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   height: 16px;
   padding: 0 4px;
   border-radius: var(--h-radius-xs);
@@ -670,6 +671,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.brandFallbackBadge[data-moa="true"] {
+  max-width: 116px;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-weight: 500;
+}
+
+.brandFallbackBadge[data-moa="true"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moaBadgeIcon {
+  flex: 0 0 auto;
+  color: var(--h-text-2);
 }
 
 /* ── Transient Workbench Feedback Toast (Copy ID / Move to Project) ───────── */

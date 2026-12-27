@@ -2,6 +2,7 @@ import { memo, type CSSProperties, type MouseEvent } from "react";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
+  DocTreeIcon,
   ModelBrandIcon,
   SysSuccessIcon,
   resolveModelBrand,
@@ -9,6 +10,7 @@ import {
 import type { SessionSummary } from "@hermes/protocol";
 import { AgentAvatar } from "@/components/bots/agent-avatar";
 import type { Agent } from "@/lib/bots/roster";
+import { formatMoaPresetLabel, isMoaSession } from "@/lib/moa-display";
 import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
@@ -43,6 +45,8 @@ export interface WorkbenchSessionRowProps {
   contextMenuOpen?: boolean;
   /** Non-null while this row is in the in-place delayed archive countdown / collapse state. */
   pendingArchive?: PendingArchiveEntry | null;
+  /** Known MoA preset names so sessions storing bare preset names render `MoA · <preset>`. */
+  moaPresetNames?: ReadonlySet<string>;
   onClick: (session: SessionSummary) => void;
   onHover?: (session: SessionSummary) => void;
   onContextMenu?: (session: SessionSummary, event: MouseEvent<HTMLDivElement>) => void;
@@ -67,6 +71,7 @@ function WorkbenchSessionRowInner({
   actionsDisabled = false,
   contextMenuOpen = false,
   pendingArchive = null,
+  moaPresetNames,
   onClick,
   onHover,
   onContextMenu,
@@ -91,9 +96,17 @@ function WorkbenchSessionRowInner({
   );
   const hasTopActions = showQuickUnarchive || showQuickArchive;
 
-  const modelBrand = session.model ? resolveModelBrand({ model: session.model }) : "unknown";
-  const modelFallbackLabel =
-    session.model && modelBrand === "unknown" ? compactModelBadge(session.model) : "";
+  const isMoa = isMoaSession(session, moaPresetNames);
+  const modelBrand = !isMoa && session.model ? resolveModelBrand({ model: session.model }) : "unknown";
+  const modelFallbackLabel = session.model && (isMoa || modelBrand === "unknown")
+    ? compactModelBadge(session.model, {
+        sessionId: session.id,
+        provider: isMoa ? "moa" : session.provider,
+        modelConfig: session.model_config,
+        moaPresetNames,
+      })
+    : "";
+  const modelBadgeTitle = isMoa ? formatMoaPresetLabel(session.model) : session.model;
 
   const profileTitle = profileSlug
     ? profileLabel && profileLabel !== profileSlug
@@ -166,10 +179,16 @@ function WorkbenchSessionRowInner({
       <span
         className={r.brandSlot}
         data-model-badge="true"
+        data-moa-badge={isMoa ? "true" : undefined}
         data-hide-on-hover={hideOnHover ? "true" : undefined}
-        title={session.model}
+        title={modelBadgeTitle}
       >
-        {modelBrand !== "unknown" ? (
+        {isMoa ? (
+          <span className={r.brandFallbackBadge} data-moa="true">
+            <DocTreeIcon size={12} className={r.moaBadgeIcon} aria-hidden="true" />
+            <span>{modelFallbackLabel}</span>
+          </span>
+        ) : modelBrand !== "unknown" ? (
           <ModelBrandIcon model={session.model} size={12} aria-hidden="true" />
         ) : (
           <span className={r.brandFallbackBadge}>{modelFallbackLabel}</span>
@@ -486,6 +505,7 @@ function areWorkbenchSessionRowPropsEqual(
     prev.actionsDisabled === next.actionsDisabled &&
     prev.contextMenuOpen === next.contextMenuOpen &&
     arePendingArchivesEqual(prev.pendingArchive, next.pendingArchive) &&
+    prev.moaPresetNames === next.moaPresetNames &&
     prev.onClick === next.onClick &&
     prev.onHover === next.onHover &&
     prev.onContextMenu === next.onContextMenu &&
