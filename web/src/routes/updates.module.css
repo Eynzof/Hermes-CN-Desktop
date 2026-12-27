@@ -281,7 +281,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .changelogHeaderCopy h2 {
@@ -297,58 +297,88 @@
   color: var(--h-text-3);
 }
 
-.changelogTools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.filterGroup {
-  display: inline-flex;
-  align-items: center;
+.trackTabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
+  margin-bottom: 16px;
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   background: var(--h-fill-subtle);
 }
 
-.filterPill {
-  height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--h-radius-xs);
+.trackTab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
   background: transparent;
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
 }
 
-.filterPill:hover {
+.trackTab:hover {
   color: var(--h-text);
 }
 
-.filterPill[data-active="true"] {
+.trackTab:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 0;
+}
+
+.trackTab[data-active="true"] {
   background: var(--h-bg-thumb);
+  border-color: var(--h-line-soft);
   color: var(--h-text);
   font-weight: 600;
   box-shadow: var(--h-shadow-thumb);
+}
+
+.trackTabLabel,
+.trimmedText {
+  display: inline-block;
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  text-box: trim-both cap alphabetic;
 }
 
 .allReleasesLink {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 24px;
   font-size: 12px;
   color: var(--h-text-3);
   text-decoration: none;
-  transition: color 0.12s ease;
+  transition: color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .allReleasesLink:hover {
   color: var(--h-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trackTab,
+  .allReleasesLink {
+    transition-duration: 0.01ms;
+  }
 }
 
 .changelogCard {

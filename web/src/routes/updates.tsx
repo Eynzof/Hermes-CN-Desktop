@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   CtrlCheckIcon,
@@ -19,10 +19,14 @@ import { useChangelogFeed } from "@/hooks/use-changelog-feed";
 import { applyUpdateLabel, updateImpact } from "@/lib/software-update";
 import {
   CHANGELOG_CATEGORY_LABELS,
+  CHANGELOG_RELEASES_URLS,
+  CHANGELOG_TRACK_LABELS,
   formatReleaseDateLabel,
+  getChangelogReleases,
+  normalizeChangelogVersion,
   splitInlineCodeSegments,
-  type ChangelogCategory,
   type ChangelogRelease,
+  type ChangelogTrack,
 } from "@/lib/changelog-feed";
 import { openExternalUrl } from "@/lib/external-links";
 import { versionLabel } from "@/lib/build-info";
@@ -31,9 +35,7 @@ import { runtime } from "@/lib/runtime";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
 import s from "./updates.module.css";
 
-const RELEASES_PAGE_URL = "https://github.com/Eynzof/Hermes-CN-Desktop/releases";
-
-type CategoryFilter = "all" | ChangelogCategory;
+const CHANGELOG_TRACKS: readonly ChangelogTrack[] = ["desktop", "core"];
 
 interface DisplayRelease extends ChangelogRelease {
   isCurrent: boolean;
@@ -46,7 +48,7 @@ function bytes(value: number | null) {
 }
 
 function normalizeVer(version: string | null | undefined): string {
-  return (version ?? "").trim().replace(/^[vV]/, "");
+  return normalizeChangelogVersion(version) ?? (version ?? "").trim().replace(/^(?:runtime-)?[vV]/, "");
 }
 
 function InlineCodeText({ text }: { text: string }) {
@@ -71,7 +73,8 @@ export function UpdatesRoute() {
   const changelog = useChangelogFeed();
   const { confirm } = useConfirm();
   const [advanced, setAdvanced] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [activeTrack, setActiveTrack] = useState<ChangelogTrack>("desktop");
+  const trackTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const advancedRef = useRef<HTMLDetailsElement>(null);
   const location = useLocation();
 
@@ -96,10 +99,21 @@ export function UpdatesRoute() {
     : null;
 
   const currentNorm = normalizeVer(state.currentVersion);
+  const runtimeVersion = runtimeInfo?.current?.runtimeVersion;
   const kernelVersion = runtimeInfo?.current?.kernelVersion;
+  const currentCoreNorm = runtimeVersion && !runtimeVersion.startsWith("dev-local-")
+    ? normalizeVer(runtimeVersion)
+    : "";
+  const statusKernelLabel = currentCoreNorm || (kernelVersion ? versionLabel(kernelVersion) : null);
 
-  const releases = useMemo<DisplayRelease[]>(() => {
-    const availableVersions = new Set(state.targets.map((target) => normalizeVer(target.version)).filter(Boolean));
+  const desktopReleases = useMemo<DisplayRelease[]>(() => {
+    const baseReleases = getChangelogReleases(changelog, "desktop");
+    const availableVersions = new Set(
+      state.targets
+        .filter((target) => target.kind === "app" || target.kind === "ui")
+        .map((target) => normalizeVer(target.version))
+        .filter(Boolean),
+    );
     const merged: DisplayRelease[] = [];
     const seen = new Set<string>();
 
@@ -109,12 +123,12 @@ export function UpdatesRoute() {
       if (target.kind !== "app" && target.kind !== "ui") continue;
       const ver = normalizeVer(target.version);
       if (!ver || seen.has(ver)) continue;
-      const existing = changelog.releases.find((entry) => normalizeVer(entry.version) === ver);
+      const existing = baseReleases.find((entry) => normalizeVer(entry.version) === ver);
       if (existing) {
         seen.add(ver);
         merged.push({
           ...existing,
-          isCurrent: ver === currentNorm,
+          isCurrent: Boolean(currentNorm) && ver === currentNorm,
           isAvailable: true,
         });
       } else {
@@ -138,29 +152,100 @@ export function UpdatesRoute() {
       }
     }
 
-    for (const entry of changelog.releases) {
+    for (const entry of baseReleases) {
       const ver = normalizeVer(entry.version);
       if (!ver || seen.has(ver)) continue;
       seen.add(ver);
       merged.push({
         ...entry,
-        isCurrent: ver === currentNorm,
+        isCurrent: Boolean(currentNorm) && ver === currentNorm,
         isAvailable: availableVersions.has(ver),
       });
     }
 
     return merged;
-  }, [changelog.releases, currentNorm, state.targets]);
+  }, [changelog, currentNorm, state.targets]);
 
-  const filteredReleases = useMemo(() => {
-    if (categoryFilter === "all") return releases;
-    return releases
-      .map((release) => ({
-        ...release,
-        items: release.items.filter((item) => item.category === categoryFilter),
-      }))
-      .filter((release) => release.items.length > 0);
-  }, [categoryFilter, releases]);
+  const coreReleases = useMemo<DisplayRelease[]>(() => {
+    const baseReleases = getChangelogReleases(changelog, "core");
+    const availableVersions = new Set(
+      state.targets
+        .filter((target) => target.kind === "runtime")
+        .map((target) => normalizeVer(target.version))
+        .filter(Boolean),
+    );
+    const merged: DisplayRelease[] = [];
+    const seen = new Set<string>();
+
+    for (const target of state.targets) {
+      if (target.kind !== "runtime") continue;
+      const ver = normalizeVer(target.version);
+      if (!ver || seen.has(ver)) continue;
+      const existing = baseReleases.find((entry) => normalizeVer(entry.version) === ver);
+      if (existing) {
+        seen.add(ver);
+        merged.push({
+          ...existing,
+          isCurrent: Boolean(currentCoreNorm) && ver === currentCoreNorm,
+          isAvailable: true,
+        });
+      } else {
+        seen.add(ver);
+        const publishedDate = target.publishedAt
+          ? new Date(target.publishedAt).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+        merged.push({
+          version: ver,
+          date: publishedDate,
+          items: [
+            {
+              category: "improvement",
+              title: `社区内核 ${ver} 更新`,
+              description: target.notes || "更新内置内核，获取最新社区适配和问题修复。",
+            },
+          ],
+          isCurrent: false,
+          isAvailable: true,
+        });
+      }
+    }
+
+    for (const entry of baseReleases) {
+      const ver = normalizeVer(entry.version);
+      if (!ver || seen.has(ver)) continue;
+      seen.add(ver);
+      merged.push({
+        ...entry,
+        isCurrent: Boolean(currentCoreNorm) && ver === currentCoreNorm,
+        isAvailable: availableVersions.has(ver),
+      });
+    }
+
+    return merged;
+  }, [changelog, currentCoreNorm, state.targets]);
+
+  const activeReleases = activeTrack === "desktop" ? desktopReleases : coreReleases;
+  const allReleasesUrl = CHANGELOG_RELEASES_URLS[activeTrack];
+  const allReleasesTitle = activeTrack === "desktop"
+    ? "在 GitHub 查看桌面端全部版本"
+    : "在 GitHub 查看内核全部版本";
+
+  const handleTrackKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let targetIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      targetIndex = (currentIndex + 1) % CHANGELOG_TRACKS.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      targetIndex = (currentIndex - 1 + CHANGELOG_TRACKS.length) % CHANGELOG_TRACKS.length;
+    } else if (event.key === "Home") {
+      targetIndex = 0;
+    } else if (event.key === "End") {
+      targetIndex = CHANGELOG_TRACKS.length - 1;
+    }
+    if (targetIndex === null) return;
+    event.preventDefault();
+    setActiveTrack(CHANGELOG_TRACKS[targetIndex]);
+    trackTabRefs.current[targetIndex]?.focus();
+  };
 
   const isUpToDate = state.phase === "completed" || (Boolean(state.checkedAt) && !available && !state.error);
   const channelLabel = state.channel === "stable" ? "正式版" : `${state.channel} 测试版`;
@@ -204,10 +289,10 @@ export function UpdatesRoute() {
               </div>
               <p className={s.versionSub}>
                 <span>Hermes Desktop v{state.currentVersion}</span>
-                {kernelVersion ? (
+                {statusKernelLabel ? (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>内置内核 {versionLabel(kernelVersion)}</span>
+                    <span>内置内核 {statusKernelLabel}</span>
                   </>
                 ) : null}
               </p>
@@ -342,102 +427,131 @@ export function UpdatesRoute() {
         <div className={s.changelogHeader}>
           <div className={s.changelogHeaderCopy}>
             <h2 id="changelog-heading">近期更新日志</h2>
-            <p>最近版本的新功能、体验改进与问题修复一览</p>
+            <p>按桌面端与内核分类查看近期版本更新</p>
           </div>
-          <div className={s.changelogTools}>
-            <div className={s.filterGroup} role="group" aria-label="按变更类型筛选">
-              {([
-                ["all", "全部"],
-                ["feature", "新功能"],
-                ["improvement", "改进"],
-                ["fix", "修复"],
-              ] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={s.filterPill}
-                  data-active={categoryFilter === key ? "true" : undefined}
-                  onClick={() => setCategoryFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <a
-              className={s.allReleasesLink}
-              href={RELEASES_PAGE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(event) => {
-                event.preventDefault();
-                void openExternalUrl(RELEASES_PAGE_URL);
-              }}
-            >
-              全部版本
-              <NavExternalIcon size={12} aria-hidden="true" />
-            </a>
-          </div>
+          <a
+            className={s.allReleasesLink}
+            href={allReleasesUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={allReleasesTitle}
+            aria-label={allReleasesTitle}
+            onClick={(event) => {
+              event.preventDefault();
+              void openExternalUrl(allReleasesUrl);
+            }}
+          >
+            <span className={s.trimmedText}>全部版本</span>
+            <NavExternalIcon size={12} aria-hidden="true" />
+          </a>
         </div>
 
-        <div className={s.changelogCard}>
-          {filteredReleases.map((release) => (
-            <article
-              key={release.version}
-              className={s.releaseGroup}
-              data-available={release.isAvailable ? "true" : undefined}
-            >
-              <div className={s.releaseMetaRow}>
-                <div className={s.releaseDateBlock}>
-                  <time className={s.releaseDate} dateTime={release.date}>
-                    {formatReleaseDateLabel(release.date)}
-                  </time>
-                  {release.kernelVersion && (
-                    <span className={s.releaseKernel}>内核 {release.kernelVersion}</span>
-                  )}
-                </div>
-                <div className={s.releaseVersionBlock}>
-                  {release.isAvailable && <span className={s.tagAvailable}>可更新</span>}
-                  {release.isCurrent && <span className={s.tagCurrent}>当前版本</span>}
-                  {release.releaseUrl ? (
-                    <a
-                      className={s.releaseVersionLink}
-                      href={release.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        void openExternalUrl(release.releaseUrl!);
-                      }}
-                    >
-                      <span>{versionLabel(release.version)}</span>
-                      <NavExternalIcon size={12} aria-hidden="true" />
-                    </a>
-                  ) : (
-                    <span className={s.releaseVersion}>{versionLabel(release.version)}</span>
-                  )}
-                </div>
-              </div>
+        <div className={s.trackTabs} role="tablist" aria-label="更新日志分组">
+          {CHANGELOG_TRACKS.map((track, index) => {
+            const active = activeTrack === track;
+            return (
+              <button
+                key={track}
+                ref={(node) => {
+                  trackTabRefs.current[index] = node;
+                }}
+                id={`changelog-tab-${track}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`changelog-panel-${track}`}
+                tabIndex={active ? 0 : -1}
+                className={s.trackTab}
+                data-active={active ? "true" : undefined}
+                onClick={() => setActiveTrack(track)}
+                onKeyDown={(event) => handleTrackKeyDown(event, index)}
+              >
+                <span className={s.trackTabLabel}>{CHANGELOG_TRACK_LABELS[track]}</span>
+              </button>
+            );
+          })}
+        </div>
 
-              <ul className={s.changelogList}>
-                {release.items.map((item, idx) => (
-                  <li key={`${release.version}-${idx}`} className={s.changelogRow}>
-                    <span className={s.categoryBadge} data-category={item.category}>
-                      {CHANGELOG_CATEGORY_LABELS[item.category]}
-                    </span>
-                    <p className={s.changelogBody}>
-                      <strong className={s.changelogTitle}>
-                        <InlineCodeText text={item.title} />
-                      </strong>
-                      <span className={s.changelogDash} aria-hidden="true">——</span>
-                      <span className={s.changelogDesc}>
-                        <InlineCodeText text={item.description} />
+        <div
+          id={`changelog-panel-${activeTrack}`}
+          role="tabpanel"
+          aria-labelledby={`changelog-tab-${activeTrack}`}
+          className={s.changelogCard}
+        >
+          {activeReleases.map((release) => {
+            const displayVersion = activeTrack === "desktop" ? versionLabel(release.version) : release.version;
+            const currentBadgeText = activeTrack === "desktop" ? "当前版本" : "当前内核";
+            return (
+              <article
+                key={`${activeTrack}-${release.version}`}
+                className={s.releaseGroup}
+                data-available={release.isAvailable ? "true" : undefined}
+              >
+                <div className={s.releaseMetaRow}>
+                  <div className={s.releaseDateBlock}>
+                    <time className={s.releaseDate} dateTime={release.date}>
+                      {formatReleaseDateLabel(release.date)}
+                    </time>
+                    {activeTrack === "desktop" && release.kernelVersion && (
+                      <span className={s.releaseKernel}>
+                        <span className={s.trimmedText}>内置内核 {release.kernelVersion}</span>
                       </span>
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </article>
-          ))}
+                    )}
+                  </div>
+                  <div className={s.releaseVersionBlock}>
+                    {release.isAvailable && (
+                      <span className={s.tagAvailable}>
+                        <span className={s.trimmedText}>可更新</span>
+                      </span>
+                    )}
+                    {release.isCurrent && (
+                      <span className={s.tagCurrent}>
+                        <span className={s.trimmedText}>{currentBadgeText}</span>
+                      </span>
+                    )}
+                    {release.releaseUrl ? (
+                      <a
+                        className={s.releaseVersionLink}
+                        href={release.releaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          void openExternalUrl(release.releaseUrl!);
+                        }}
+                      >
+                        <span className={s.trimmedText}>{displayVersion}</span>
+                        <NavExternalIcon size={12} aria-hidden="true" />
+                      </a>
+                    ) : (
+                      <span className={s.releaseVersion}>
+                        <span className={s.trimmedText}>{displayVersion}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <ul className={s.changelogList}>
+                  {release.items.map((item, idx) => (
+                    <li key={`${activeTrack}-${release.version}-${idx}`} className={s.changelogRow}>
+                      <span className={s.categoryBadge} data-category={item.category}>
+                        <span className={s.trimmedText}>{CHANGELOG_CATEGORY_LABELS[item.category]}</span>
+                      </span>
+                      <p className={s.changelogBody}>
+                        <strong className={s.changelogTitle}>
+                          <InlineCodeText text={item.title} />
+                        </strong>
+                        <span className={s.changelogDash} aria-hidden="true">——</span>
+                        <span className={s.changelogDesc}>
+                          <InlineCodeText text={item.description} />
+                        </span>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            );
+          })}
         </div>
       </section>
 

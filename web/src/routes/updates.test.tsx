@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 
-vi.mock("@/hooks/use-runtime-update", () => ({ useRuntimeInfo: () => ({ data: undefined }) }));
+let mockRuntimeInfo: { current?: { runtimeVersion?: string; kernelVersion?: string } } | undefined;
+
+vi.mock("@/hooks/use-runtime-update", () => ({ useRuntimeInfo: () => ({ data: mockRuntimeInfo }) }));
 vi.mock("@/lib/use-confirm", () => ({ useConfirm: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock("./managed-runtime-panel", () => ({ ManagedRuntimePanel: () => <div>高级组件入口</div> }));
 vi.mock("@/lib/runtime", () => ({ runtime: { isManaged: () => true } }));
@@ -33,6 +35,7 @@ const available = {
 beforeEach(() => {
   localStorage.clear();
   __resetChangelogFeedForTests();
+  mockRuntimeInfo = undefined;
   Element.prototype.scrollIntoView = vi.fn();
   current = available;
   acceptSoftwareUpdateState(current);
@@ -82,13 +85,90 @@ describe("consumer software updates", () => {
     expect(screen.getByText("高级组件入口")).toBeTruthy();
   });
 
-  it("filters release history entries by category pill", async () => {
+  it("replaces old category filter pills with desktop/core segmented tabs and version badges", async () => {
+    current = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.0.6",
+      phase: "idle",
+      checkedAt: 1,
+      targets: [],
+    };
+    mockRuntimeInfo = {
+      current: {
+        runtimeVersion: "1.0.3-cn.13",
+        kernelVersion: "1.0.3",
+      },
+    };
+    acceptSoftwareUpdateState(current);
     await mount();
-    fireEvent.click(screen.getByRole("button", { name: "修复" }));
-    expect(screen.getByText(/聊天时间线回合对齐/)).toBeTruthy();
-    expect(screen.queryByText(/Bot 模式、多智能体名册/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+
+    // Old top category filter controls are completely removed.
+    expect(screen.queryByRole("group", { name: "按变更类型筛选" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "全部" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "新功能" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "改进" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "修复" })).toBeNull();
+
+    // Default tab is 桌面端 with matching 当前版本 badge, semantic row badges, and Desktop Releases link.
+    const desktopTab = screen.getByRole("tab", { name: "桌面端" });
+    const coreTab = screen.getByRole("tab", { name: "内核" });
+    expect(desktopTab.getAttribute("aria-selected")).toBe("true");
+    expect(coreTab.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByText("当前版本")).toBeTruthy();
     expect(screen.getByText(/Bot 模式、多智能体名册/)).toBeTruthy();
+    expect(screen.getAllByText("新功能").length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: "在 GitHub 查看桌面端全部版本" }).getAttribute("href"))
+      .toBe("https://github.com/Eynzof/Hermes-CN-Desktop/releases");
+
+    // Switching to 内核 renders core releases, 当前内核 badge, and Core Releases link.
+    fireEvent.click(coreTab);
+    expect(desktopTab.getAttribute("aria-selected")).toBe("false");
+    expect(coreTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("当前内核")).toBeTruthy();
+    expect(screen.getByText("1.0.3-cn.13")).toBeTruthy();
+    expect(screen.getByText("1.0.3-cn.5")).toBeTruthy();
+    expect(screen.getByText("1.0.3-cn.4")).toBeTruthy();
+    expect(screen.getByText(/前缀缓存稳态与火山方舟原生提供方/)).toBeTruthy();
+    expect(screen.queryByText(/Bot 模式、多智能体名册/)).toBeNull();
+    expect(screen.getByRole("link", { name: "在 GitHub 查看内核全部版本" }).getAttribute("href"))
+      .toBe("https://github.com/Eynzof/Hermes-CN-Core/releases");
+
+    // Keyboard arrow switches back to 桌面端 cleanly.
+    fireEvent.keyDown(coreTab, { key: "ArrowLeft" });
+    expect(desktopTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText(/Bot 模式、多智能体名册/)).toBeTruthy();
+  });
+
+  it("surfaces live available runtime update on the core tab with 可更新 badge", async () => {
+    current = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.0.6",
+      phase: "available",
+      checkedAt: 1,
+      targets: [
+        {
+          kind: "runtime",
+          currentVersion: "1.0.3-cn.13",
+          version: "1.0.3-cn.15",
+          notes: "新增热更新核心优化",
+          publishedAt: "2026-12-28T00:00:00Z",
+          size: 4096,
+        },
+      ],
+    };
+    mockRuntimeInfo = {
+      current: {
+        runtimeVersion: "1.0.3-cn.13",
+        kernelVersion: "1.0.3",
+      },
+    };
+    acceptSoftwareUpdateState(current);
+    await mount();
+
+    fireEvent.click(screen.getByRole("tab", { name: "内核" }));
+    expect(screen.getByText("1.0.3-cn.15")).toBeTruthy();
+    expect(screen.getByText("可更新")).toBeTruthy();
+    expect(screen.getByText("当前内核")).toBeTruthy();
   });
 
   it("shows received bytes and cancellation while the footer shares progress", async () => {
