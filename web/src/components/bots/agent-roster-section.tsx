@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import type { SessionSummary } from "@hermes/protocol";
@@ -34,6 +34,7 @@ import { subagentsBySessionAtom } from "@/stores/subagents";
 import sidebar from "@/components/app-shell/workbench-sidebar.module.css";
 import menu from "@/components/session-actions/session-actions.module.css";
 import { AgentAvatar } from "./agent-avatar";
+import type { BlobMotionState } from "./blob-avatar";
 import { useAgentDialogs, type AgentDialogKind } from "./agent-profile-card";
 import s from "./bots.module.css";
 
@@ -249,7 +250,16 @@ function AgentRow({
   onDialog: (kind: AgentDialogKind) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const { visualState, runtimeSummary } = liveStatus;
+  const blobState: BlobMotionState =
+    visualState.status === "needs_human"
+      ? "attention"
+      : visualState.status === "error"
+        ? "error"
+        : visualState.status === "running" || visualState.status === "waiting"
+          ? "thinking"
+          : "idle";
   const statusPresentation = describeAgentLiveStatus(visualState, runtimeSummary);
   const fallbackPreview =
     stripMarkdownPreview(runtimeSummary?.latestMessagePreview) ||
@@ -259,6 +269,7 @@ function AgentRow({
   const when = agentActivityText(agent.canonical?.lastActive ?? 0);
   return (
     <div
+      ref={rowRef}
       className={sidebar.sessionRow}
       data-active={active ? "true" : undefined}
       data-visual-status={visualState.status}
@@ -275,7 +286,13 @@ function AgentRow({
       title={`和 ${agent.label} 的常驻对话`}
     >
       <span className={s.rosterAvatar}>
-        <AgentAvatar agent={agent} size={24} />
+        <AgentAvatar
+          agent={agent}
+          size={24}
+          tier="interactive"
+          state={blobState}
+          trackRef={rowRef}
+        />
       </span>
       <div className={sidebar.rowMain}>
         <div className={sidebar.ttl}>

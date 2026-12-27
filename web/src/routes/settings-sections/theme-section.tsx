@@ -3,8 +3,11 @@ import { useAtom } from "jotai";
 import { useTheme, type ThemeConfig } from "@hermes/shared-ui";
 import { interfaceScaleOptions } from "@/lib/interface-scale";
 import {
+  BLOB_MOTION_MODE_OPTIONS,
   CONVERSATION_FONT_SIZE_OPTIONS,
+  blobMotionModeAtom,
   conversationFontSizeAtom,
+  type BlobMotionMode,
   type ConversationFontSizeMode,
 } from "@/stores/ui";
 import s from "../settings.module.css";
@@ -13,6 +16,7 @@ import { RadioGroup, type SettingsSectionProps } from "./shared";
 export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
   const { config, update } = useTheme();
   const [conversationFontSize, setConversationFontSize] = useAtom(conversationFontSizeAtom);
+  const [blobMotionMode, setBlobMotionMode] = useAtom(blobMotionModeAtom);
   const activeFontSizeOption =
     CONVERSATION_FONT_SIZE_OPTIONS.find((option) => option.value === conversationFontSize)
     ?? CONVERSATION_FONT_SIZE_OPTIONS[1];
@@ -72,6 +76,17 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
                 预览：这是一段对话正文示例，调节上方档位可实时感受阅读节奏。
               </p>
             </div>
+          }
+        />
+        <AppearanceRow
+          label="小团子动效"
+          sub="控制内置小团子头像的眨眼、目光追随与状态反馈；自定义上传头像始终静态，自动遵循系统“减弱动态效果”。"
+          right={
+            <RadioGroup
+              value={blobMotionMode}
+              options={BLOB_MOTION_MODE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+              onChange={(v) => setBlobMotionMode(v as BlobMotionMode)}
+            />
           }
         />
       </div>

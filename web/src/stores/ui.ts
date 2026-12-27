@@ -123,6 +123,29 @@ export const CONVERSATION_FONT_SIZE_OPTIONS = [
 
 export type ConversationFontSizeMode = typeof CONVERSATION_FONT_SIZE_OPTIONS[number]["value"];
 
+export const BLOB_MOTION_MODE_OPTIONS = [
+  { value: "restrained", label: "克制推荐" },
+  { value: "lively", label: "活泼" },
+  { value: "off", label: "关闭动效" },
+] as const;
+
+export type BlobMotionMode = typeof BLOB_MOTION_MODE_OPTIONS[number]["value"];
+export const BLOB_MOTION_MODE_KEY = "hermes.blob-motion-mode";
+const DEFAULT_BLOB_MOTION_MODE: BlobMotionMode = "restrained";
+const BLOB_MOTION_MODE_VALUES = BLOB_MOTION_MODE_OPTIONS.map((option) => option.value);
+
+export function normalizeBlobMotionMode(value: unknown): BlobMotionMode {
+  return BLOB_MOTION_MODE_VALUES.includes(value as BlobMotionMode)
+    ? (value as BlobMotionMode)
+    : DEFAULT_BLOB_MOTION_MODE;
+}
+
+export function applyBlobMotionMode(mode: BlobMotionMode): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.blobMotion = normalizeBlobMotionMode(mode);
+  }
+}
+
 export const DEFAULT_ASSISTANT_DISPLAY_NAME = "Hermes";
 export const ASSISTANT_DISPLAY_NAME_KEY = "hermes.assistant-display-name";
 export const ASSISTANT_AVATAR_KEY = "hermes.assistant-avatar-data-url";
@@ -192,6 +215,20 @@ export const conversationFontSizeAtom = atom(
     const value = normalizeConversationFontSizeMode(next);
     set(conversationFontSizeBaseAtom, value);
     writeUiValue(CONVERSATION_FONT_SIZE_KEY, value);
+  },
+);
+
+const blobMotionModeBaseAtom = persistedUiBaseAtom<BlobMotionMode>(
+  () => normalizeBlobMotionMode(readUiValue(BLOB_MOTION_MODE_KEY, DEFAULT_BLOB_MOTION_MODE)),
+  BLOB_MOTION_MODE_KEY,
+);
+export const blobMotionModeAtom = atom(
+  (get) => get(blobMotionModeBaseAtom),
+  (_get, set, next: BlobMotionMode) => {
+    const value = normalizeBlobMotionMode(next);
+    set(blobMotionModeBaseAtom, value);
+    writeUiValue(BLOB_MOTION_MODE_KEY, value);
+    applyBlobMotionMode(value);
   },
 );
 
@@ -424,6 +461,18 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     if (store.get(conversationFontSizeBaseAtom) !== normalized) {
       store.set(conversationFontSizeBaseAtom as any, normalized);
     }
+  }
+
+  // 2b. Living blob avatar motion mode
+  const blobMotion = readUiValue(BLOB_MOTION_MODE_KEY, undefined);
+  if (blobMotion !== undefined) {
+    const normalized = normalizeBlobMotionMode(blobMotion);
+    if (store.get(blobMotionModeBaseAtom) !== normalized) {
+      store.set(blobMotionModeBaseAtom as any, normalized);
+    }
+    applyBlobMotionMode(normalized);
+  } else {
+    applyBlobMotionMode(store.get(blobMotionModeBaseAtom));
   }
 
   // 3. Active profile

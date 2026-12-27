@@ -92,6 +92,9 @@ function MemberChip({
   onError: (message: string) => void;
 }) {
   const { name } = useMemberIdentity(member);
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const isWorking = status?.phase === "working";
+  const blobState = isWorking ? (status.tool ? "tool" : "thinking") : "idle";
   return (
     <GroupMemberCard
       member={member}
@@ -100,13 +103,20 @@ function MemberChip({
       onError={onError}
       trigger={
         <button
+          ref={chipRef}
           type="button"
           className={s.memberChip}
           data-phase={status?.phase ?? "idle"}
           data-handle={member.handle}
           title={`查看 ${name} 的资料`}
         >
-          <GroupMemberAvatar member={member} size={20} />
+          <GroupMemberAvatar
+            member={member}
+            size={20}
+            state={blobState}
+            tier={isWorking ? "hero" : "interactive"}
+            trackRef={chipRef}
+          />
           <span>{name}</span>
           {lead ? <span className={s.leadBadge}>组长</span> : null}
           {status ? <span className={s.dot} aria-label={status.phase === "working" ? "正在回复" : "排队中"} /> : null}

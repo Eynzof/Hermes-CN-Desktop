@@ -29,7 +29,7 @@ import {
   shouldKeepWorkbenchDuringTransition,
   subscribeRuntimeTransition,
 } from "@/lib/runtime-transition";
-import { profileSwitchingAtom, runtimeUpdatingAtom } from "@/stores/ui";
+import { applyBlobMotionMode, blobMotionModeAtom, profileSwitchingAtom, runtimeUpdatingAtom } from "@/stores/ui";
 
 // ---------------------------------------------------------------------------
 // Route-level code splitting.
@@ -191,6 +191,10 @@ export function App() {
   );
   const profileSwitching = useAtomValue(profileSwitchingAtom);
   const runtimeUpdating = useAtomValue(runtimeUpdatingAtom);
+  const blobMotionMode = useAtomValue(blobMotionModeAtom);
+  useEffect(() => {
+    applyBlobMotionMode(blobMotionMode);
+  }, [blobMotionMode]);
   const hadWorkbenchRef = useRef(backendReady);
   const keepingWorkbench = shouldKeepWorkbenchDuringTransition({
     backendReady,
