@@ -84,6 +84,18 @@ export interface DownloadedImageResult {
   size: number;
 }
 
+export interface ClipboardImagePayload {
+  mime: string;
+  filename: string;
+  dataBase64: string;
+}
+
+export type ClipboardMediaResult =
+  | { kind: "files"; paths: string[] }
+  | { kind: "image"; mime: string; filename: string; dataBase64: string }
+  | { kind: "bundle"; paths: string[]; images: ClipboardImagePayload[] }
+  | { kind: "none" };
+
 /** 原生「保存」对话框存文件（`save_download_file`）。 */
 export interface SaveDownloadFileInput {
   fileName: string;
@@ -517,6 +529,7 @@ declare global {
       externalRequest?(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
       uploadFile?(input: FileUploadInput): Promise<ElectronApiRequestResult>;
       downloadExternalImage?(input: DownloadExternalImageInput): Promise<DownloadedImageResult>;
+      readClipboardMedia?(): Promise<ClipboardMediaResult>;
       pickFiles?(): Promise<ElectronFilePickerResult>;
       pickDirectory?(): Promise<ElectronFilePickerResult>;
       requestMicrophoneAccess?(): Promise<boolean>;

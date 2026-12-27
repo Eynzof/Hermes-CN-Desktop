@@ -68,6 +68,7 @@ import type {
   YoloModeStatus,
 } from "@hermes/protocol";
 import type {
+  ClipboardMediaResult,
   DesktopNotifyInput,
   DesktopNotifyResult,
   DesktopFileDropPayload,
@@ -298,6 +299,10 @@ const tauriBridge = {
 
   async downloadExternalImage(input: DownloadExternalImageInput): Promise<DownloadedImageResult> {
     return invokeCommand("download_external_image", { input });
+  },
+
+  async readClipboardMedia(): Promise<ClipboardMediaResult> {
+    return invokeCommand("read_clipboard_media");
   },
 
   async pickFiles(): Promise<FilePickerResult> {

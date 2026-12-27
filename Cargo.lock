@@ -2057,6 +2057,7 @@ name = "hermes-agent-cn-desktop"
 version = "1.0.6"
 dependencies = [
  "aes-gcm",
+ "arboard",
  "base64 0.22.1",
  "bytes",
  "cookie",
@@ -2070,11 +2071,13 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "keyring",
  "libc",
  "log",
  "notify",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "open",
  "portable-pty",

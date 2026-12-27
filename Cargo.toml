@@ -71,6 +71,8 @@ sysinfo = { version = "0.38.4", default-features = false, features = ["system"] 
 # Only from_path_iter is used — the desktop process env is never mutated.
 dotenvy = "0.15"
 tauri-plugin-clipboard-manager = "2.3.2"
+# Cross-platform TIFF/RGBA -> PNG conversion for universal clipboard image paste (clipboard_media.rs).
+image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.38.2"
@@ -80,15 +82,39 @@ windows-core = "0.61"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_DataExchange",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 # Read-only registry access for live PATH/PATHEXT resolution (path_resolver.rs).
 winreg = "0.55"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSBitmapImageRep",
+    "NSImage",
+    "NSImageRep",
+    "NSPasteboard",
+    "NSPasteboardItem",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSProcessInfo",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
 pretty_assertions = "1"
