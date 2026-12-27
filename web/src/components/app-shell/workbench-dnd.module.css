@@ -146,7 +146,8 @@
 /* ── Floating DragOverlay Card ────────────────────────────────────────────── */
 
 .dragOverlayCard {
-  width: 240px;
+  width: calc(var(--h-workbench-pane-w) - 16px);
+  max-width: 340px;
   margin-top: 20px;
   padding: 8px 12px;
   border: 1px solid var(--h-line-strong);

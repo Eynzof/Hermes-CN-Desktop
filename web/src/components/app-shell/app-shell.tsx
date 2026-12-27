@@ -9,6 +9,11 @@ import { ConnectionTargetNotice } from "./connection-target-notice";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
 import { useRememberTopTabPath } from "./use-active-top-tab";
+import {
+  MIN_WORKBENCH_PANE_WIDTH,
+  WORKBENCH_RAIL_WIDTH,
+  useSidebarWidth,
+} from "./use-sidebar-width";
 import s from "./app-shell.module.css";
 
 interface AppShellProps {
@@ -19,6 +24,14 @@ function AppShellLayout({ children }: AppShellProps) {
   const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
   const [toolbarWidth, setToolbarWidth] = useState<number>(220);
+  const {
+    paneWidth,
+    sidebarWidth,
+    maxSidebarWidth,
+    resizing,
+    onResizeStart,
+    onResizeReset,
+  } = useSidebarWidth();
 
   useRememberTopTabPath(activeProfile);
 
@@ -31,6 +44,11 @@ function AppShellLayout({ children }: AppShellProps) {
     setToolbarWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
   }, []);
 
+  const shellStyle = {
+    "--h-workbench-pane-w": `${paneWidth}px`,
+    "--h-workbench-sidebar-w": `${sidebarWidth}px`,
+  } as CSSProperties;
+
   const mainStyle = {
     "--h-floating-toolbar-w": `${toolbarWidth}px`,
   } as CSSProperties;
@@ -38,13 +56,30 @@ function AppShellLayout({ children }: AppShellProps) {
   return (
     <div
       className={s.shell}
+      style={shellStyle}
       data-testid="app-shell"
       data-sidebar-layout="dual-rail"
       data-sidebar-visible="true"
+      data-sidebar-resizing={resizing ? "true" : undefined}
       onMouseDown={onShellTopStripDragMouseDown}
     >
       <div id="app-sidebar" className={s.sidebarSlot}>
         <AppSidebar />
+        <div
+          className={s.sidebarResizeHandle}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整侧边栏宽度"
+          aria-valuemin={MIN_WORKBENCH_PANE_WIDTH + WORKBENCH_RAIL_WIDTH}
+          aria-valuemax={maxSidebarWidth}
+          aria-valuenow={sidebarWidth}
+          title="拖拽调整侧边栏宽度，双击恢复默认"
+          data-testid="sidebar-resize-handle"
+          data-resizing={resizing ? "true" : undefined}
+          data-no-drag="true"
+          onPointerDown={onResizeStart}
+          onDoubleClick={onResizeReset}
+        />
       </div>
 
       <div className={s.mainSlot} style={mainStyle}>

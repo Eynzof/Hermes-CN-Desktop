@@ -6,11 +6,17 @@
   position: relative;
   display: grid;
   grid-template-rows: 1fr;
-  grid-template-columns: var(--h-workbench-sidebar-w) 1fr;
+  grid-template-columns: var(--h-workbench-sidebar-w) minmax(0, 1fr);
   overflow: hidden;
   background: var(--h-bg-chrome);
   color: var(--h-text);
   font-family: var(--h-font-ui);
+}
+
+.shell[data-sidebar-resizing="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: col-resize;
 }
 
 .sidebarSlot {
@@ -24,6 +30,38 @@
   position: relative;
   z-index: 40;
   background: var(--h-bg-rail-pane);
+}
+
+.sidebarResizeHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  z-index: 50;
+}
+
+.sidebarResizeHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 140ms ease;
+  pointer-events: none;
+}
+
+.sidebarResizeHandle:hover::after,
+.sidebarResizeHandle:active::after,
+.sidebarResizeHandle[data-resizing="true"]::after {
+  background: var(--h-accent-border);
 }
 
 .sidebarTopStrip {
