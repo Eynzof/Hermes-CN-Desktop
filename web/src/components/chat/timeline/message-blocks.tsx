@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useAtomValue } from "jotai";
-import { CtrlChevronRightIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
@@ -11,7 +10,6 @@ import {
   retryWaitRemainingSeconds,
 } from "@/stores/chat-runtime/retry-wait";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
-import { formatMoaReferencePosition } from "@/lib/moa-display";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
@@ -19,6 +17,7 @@ import { MessageImage } from "../message-image";
 import { MessageText } from "../message-text";
 import { stripDecorativeNoise } from "../subagent-trace-format";
 import { ReasoningBlock, SmoothCollapse, ToolActivity, type ActivityEntry } from "../tool-trace";
+import { MoaTurnPanel, type MoaReferenceBlockItem } from "./moa-turn-panel";
 import s from "../message-timeline.module.css";
 import b from "./message-bubble.module.css";
 
@@ -255,41 +254,6 @@ export function ProgressBlock({
   );
 }
 
-function MoaReferenceBlock({
-  label,
-  text,
-  index,
-  count,
-}: {
-  label: string;
-  text: string;
-  index?: number;
-  count?: number;
-}) {
-  const [open, setOpen] = useState(false);
-  const position = formatMoaReferencePosition(index, count);
-
-  return (
-    <div className={s.reasoning}>
-      <button
-        type="button"
-        className={`${s.disclosure} ${b.moaTrigger}`}
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        data-open={open}
-      >
-        <CtrlChevronRightIcon className={b.moaChevron} size={12} aria-hidden="true" />
-        <span>{`参考模型 ${label}${position}`}</span>
-      </button>
-      <SmoothCollapse open={open}>
-        <div className={s.moaReferenceBody}>
-          <MessageText text={text} />
-        </div>
-      </SmoothCollapse>
-    </div>
-  );
-}
-
 // 系统通知超过此长度默认折叠——后台进程通知（notify_on_complete）会携带
 // 完整命令与输出尾部（stream-json 委派动辄数 KB），对 agent 是必要输入，
 // 对人只需首行摘要（"后台进程通知：proc_x completed normally (exit 0)"）。
@@ -377,6 +341,33 @@ export function MessageBlocks({
   const items: ReactNode[] = [];
   // 一段连续的工具调用 + 中间推理。正文、图片、委派卡、中途补充都会切断它。
   let pending: ActivityEntry[] = [];
+  // 一段连续的 MoA 参考输出块，聚合渲染为一个 MoaTurnPanel。
+  let pendingMoaRefs: MoaReferenceBlockItem[] = [];
+  let renderedMoaPanel = false;
+
+  const hasAggregatorOutput = blocks.some(
+    (block) =>
+      block.type === "tool" ||
+      block.type === "image" ||
+      (block.type === "text" && Boolean(block.text.trim())),
+  );
+
+  const flushMoaRefs = (key: string, hasFollowingOutput: boolean) => {
+    if (pendingMoaRefs.length === 0) return;
+    const refs = pendingMoaRefs;
+    pendingMoaRefs = [];
+    renderedMoaPanel = true;
+    items.push(
+      <MoaTurnPanel
+        key={key}
+        references={refs}
+        meta={message.moa}
+        streaming={streaming}
+        hasAggregatorOutput={hasFollowingOutput}
+        turnStartedAt={turnStartedAt}
+      />,
+    );
+  };
 
   const flushActivity = (key: string) => {
     if (pending.length === 0) return;
@@ -405,6 +396,28 @@ export function MessageBlocks({
   };
 
   blocks.forEach((block, index) => {
+    if (block.type === "moa_reference") {
+      flushActivity(`tools-before-moa-${index}`);
+      pendingMoaRefs.push(block);
+      return;
+    }
+
+    if (block.type === "progress") {
+      return;
+    }
+
+    flushMoaRefs(
+      `moa-turn-${index}`,
+      blocks
+        .slice(index)
+        .some(
+          (later) =>
+            later.type === "tool" ||
+            later.type === "image" ||
+            (later.type === "text" && Boolean(later.text.trim())),
+        ),
+    );
+
     if (block.type === "tool") {
       // CLI 委派（Claude Code / Codex）升级为品牌化卡片：live store 命中
       // 优先（P-047 事件或旧内核回退），历史重载走渲染时按需重建。委派卡
@@ -417,10 +430,6 @@ export function MessageBlocks({
         return;
       }
       pending.push({ kind: "tool", tool: block.tool });
-      return;
-    }
-
-    if (block.type === "progress") {
       return;
     }
 
@@ -459,25 +468,32 @@ export function MessageBlocks({
       );
       return;
     }
-
-    if (block.type === "moa_reference") {
-      // MoA 参考模型输出块——不受 showReasoning 门控：它是委员会成员的
-      // 实际回答（MoA 的核心卖点），不是模型的内心独白；默认折叠不扰。
-      items.push(
-        <MoaReferenceBlock
-          key={`moa-ref-${index}`}
-          label={block.label}
-          text={block.text}
-          index={block.index}
-          count={block.count}
-        />,
-      );
-    }
   });
 
+  flushMoaRefs("moa-turn-last", false);
   flushActivity("tools-last");
 
-  if (streaming) {
+  // 实时并行期（例如已收到 moa.started / moa.progress 但尚未收到任何 moa.reference）
+  // 直接展示 live MoaTurnPanel，消除并行等待盲区。
+  if (!renderedMoaPanel && message.moa) {
+    items.unshift(
+      <MoaTurnPanel
+        key="moa-turn-meta"
+        references={[]}
+        meta={message.moa}
+        streaming={streaming}
+        hasAggregatorOutput={hasAggregatorOutput}
+        turnStartedAt={turnStartedAt}
+      />,
+    );
+    renderedMoaPanel = true;
+  }
+
+  const moaLivePanelActive = Boolean(
+    streaming && renderedMoaPanel && !hasAggregatorOutput && message.moa?.phase !== "done",
+  );
+
+  if (streaming && !moaLivePanelActive) {
     const progressPart = blocks?.find((b) => b.type === "progress");
     const nonProgressBlocks = blocks?.filter((b) => b.type !== "progress") ?? [];
     const lastContent = nonProgressBlocks.at(-1);

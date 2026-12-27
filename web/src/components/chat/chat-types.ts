@@ -1,4 +1,4 @@
-import type { HermesNoticeAction, MessageCheckpoint } from "@hermes/protocol";
+import type { HermesNoticeAction, MessageCheckpoint, MoaTurnMetadata } from "@hermes/protocol";
 import type { AssistantTurnBlock, ImageEntry, ToolEntry } from "@/stores/chat";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool";
@@ -50,4 +50,6 @@ export interface ChatMessage {
   compressedSummary?: boolean;
   /** Optional interactive CTA attached to a system notice (e.g. open Checkpoints Drawer). */
   noticeAction?: HermesNoticeAction;
+  /** H147/H167 MoA collaboration turn metadata (live stream & future Core history snapshot). */
+  moa?: MoaTurnMetadata;
 }

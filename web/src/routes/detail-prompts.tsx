@@ -3,15 +3,43 @@ import { useSetAtom } from "jotai";
 import { SysHelpIcon, SysKeyIcon, SysLockIcon } from "@hermes/icons";
 import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
+import { ApprovalCard } from "@/components/chat/approval";
 import {
   answerClarificationQuestionAtom,
   nextClarificationIndex,
   removeClarificationAtom,
   removeSecretPromptAtom,
+  type PendingApproval,
   type PendingClarification,
   type PendingSecretPrompt,
 } from "@/stores/chat";
 import s from "./detail.module.css";
+
+export function DetailPendingOverlays({
+  pendingApproval,
+  pendingSecret,
+  pendingClarification,
+  ownerProfile,
+}: {
+  pendingApproval?: PendingApproval | null;
+  pendingSecret?: PendingSecretPrompt | null;
+  pendingClarification?: PendingClarification | null;
+  ownerProfile: string;
+}) {
+  if (!pendingApproval && !pendingSecret && !pendingClarification) return null;
+  return (
+    <>
+      {pendingApproval ? <ApprovalCard approval={pendingApproval} profile={ownerProfile} /> : null}
+      {pendingSecret ? <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} /> : null}
+      {pendingClarification ? (
+        <ClarificationDialog
+          key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
+          request={pendingClarification}
+        />
+      ) : null}
+    </>
+  );
+}
 
 function ClarificationOptions({ options, multiple, chosen, disabled, name, onChange }: {
   options: string[];

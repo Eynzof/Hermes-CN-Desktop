@@ -292,7 +292,7 @@ export const MessageBubble = memo(function MessageBubble({
     : undefined;
   const speechStatus = speech?.state.messageId === message.id ? speech.state.status : "idle";
   const speechBusy = speechStatus === "preparing" || speechStatus === "speaking";
-  const hasBlocks = !isUser && Boolean(message.blocks?.length);
+  const hasBlocks = !isUser && Boolean(message.blocks?.length || message.moa);
   const publishedArtifacts = !isUser && !isSystem
     ? extractPublishedArtifacts(message)
     : { published: [], pending: [] };

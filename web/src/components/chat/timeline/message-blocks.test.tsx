@@ -105,7 +105,7 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(localizeProgressLabel("正在综合参考意见…")).toBe("正在综合参考意见…");
   });
 
-  it("renders MoaReferenceBlock with 1-based positions and never shows numerator > denominator", () => {
+  it("aggregates MoA reference blocks into MoaTurnPanel with 1-based positions and never shows numerator > denominator", () => {
     const now = Date.now();
     const msg: ChatMessage = {
       id: "moa-1",
@@ -145,10 +145,11 @@ describe("ProgressBlock slow wait feedback", () => {
     };
 
     render(<MessageBlocks message={msg} streaming={false} />);
-    expect(screen.getByText("参考模型 openai-codex:gpt-6.3-astra（1/1）")).toBeTruthy();
-    expect(screen.getByText("参考模型 google-ai-ultra:gemini-4-neon（1/2）")).toBeTruthy();
-    expect(screen.getByText("参考模型 openai-codex:gpt-6.3-astra（2/2）")).toBeTruthy();
-    expect(screen.getByText("参考模型 legacy-zero（1/2）")).toBeTruthy();
+    const panel = screen.getByTestId("moa-turn-panel");
+    expect(panel.textContent).toContain("1/1 gpt-6.3-astra");
+    expect(panel.textContent).toContain("1/2 gemini-4-neon");
+    expect(panel.textContent).toContain("2/2 gpt-6.3-astra");
+    expect(panel.textContent).toContain("1/2 legacy-zero");
     expect(screen.queryByText(/2\/1|0\/2/)).toBeNull();
   });
 

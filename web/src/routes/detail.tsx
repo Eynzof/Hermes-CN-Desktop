@@ -30,7 +30,6 @@ import {
 } from "@/stores/chat";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import {
-  ApprovalCard,
   SessionYoloNoticeToast,
   useSessionYolo,
 } from "@/components/chat/approval";
@@ -69,7 +68,7 @@ import { useChatBlobMotionState } from "@/components/bots/use-blob-motion-state"
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
-import { ClarificationDialog, SecretPromptDialog } from "./detail-prompts";
+import { DetailPendingOverlays } from "./detail-prompts";
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
 import { buildComposerContextUsage } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
@@ -81,12 +80,18 @@ import {
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
+import { SessionMoaHeaderPill } from "@/components/chat/moa-header-pill";
 import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
 import { GooseComposer } from "@/components/chat/goose-composer";
 import { SendFlightOverlay } from "@/components/chat/send-flight-overlay";
 import { useHomeSendChromeEnter } from "@/components/chat/send-transition";
 import { buildDetailComposerTelemetry } from "@/components/chat/composer-telemetry-ribbon";
-import { historyLoadFailureStatus, resolveDetailTimelineStatus } from "./detail-status";
+import {
+  formatPreviewToggleTitle,
+  historyLoadFailureStatus,
+  jumpToTraceMessage,
+  resolveDetailTimelineStatus,
+} from "./detail-status";
 import { useDetailFindController } from "./use-detail-find-controller";
 import { useDetailSendQueue } from "./use-detail-send-queue";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
@@ -1078,40 +1083,17 @@ export function DetailRoute() {
   }, [preview]);
   const openTraceForMessage = useCallback(
     (target: { messageId?: string; turnIndex?: number }) => {
-      setTraceFocus((prev) => ({
-        messageId: target.messageId,
-        turnIndex: target.turnIndex,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+      setTraceFocus((prev) => ({ messageId: target.messageId, turnIndex: target.turnIndex, nonce: (prev?.nonce ?? 0) + 1 }));
       preview.select("logs");
     },
     [preview],
   );
-  const jumpToTraceMessage = useCallback((messageId: string) => {
-    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(messageId)
-      : messageId.replace(/"/g, '\\"');
-    const row = document.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
-    row?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, []);
-  const traceChatContextValue = useMemo<TraceChatContextValue>(
-    () => ({ openTraceForMessage }),
-    [openTraceForMessage],
-  );
-  const subagentChatContextValue = useMemo<SubagentChatContextValue>(
-    () => ({ openSubagentPanel }),
-    [openSubagentPanel],
-  );
+  const traceChatContextValue = useMemo<TraceChatContextValue>(() => ({ openTraceForMessage }), [openTraceForMessage]);
+  const subagentChatContextValue = useMemo<SubagentChatContextValue>(() => ({ openSubagentPanel }), [openSubagentPanel]);
   const artifactChatContextValue = useMemo<ArtifactChatContextValue>(
-    () => ({
-      sessionId: restSessionId ?? taskId ?? undefined,
-      sessionTitle: title,
-      openArtifact: openChatArtifact,
-    }),
+    () => ({ sessionId: restSessionId ?? taskId ?? undefined, sessionTitle: title, openArtifact: openChatArtifact }),
     [openChatArtifact, restSessionId, taskId, title],
   );
-
-  const isMac = detectHostOS() === "macos";
 
   const chatBlobState = useChatBlobMotionState({
     sessionKey: taskId,
@@ -1122,9 +1104,7 @@ export function DetailRoute() {
   });
 
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
-  const previewToggleTitle = subagentActive > 0
-    ? `${isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）"} · ${subagentActive} 个子 Agent 运行中`
-    : (isMac ? "预览面板（⌘B）" : "预览面板（Ctrl+B）");
+  const previewToggleTitle = formatPreviewToggleTitle(detectHostOS() === "macos", subagentActive);
 
   return (
     <div className={s.page} data-conversation-width={conversationWidthMode} style={pageStyle}>
@@ -1134,6 +1114,7 @@ export function DetailRoute() {
             title={title}
             sub={topBarSub}
             botIdentity={chatAgent ? <BotChatIdentityBar agent={chatAgent} motionState={chatBlobState} /> : undefined}
+            moaIdentity={!chatAgent ? <SessionMoaHeaderPill selection={contextSelection} /> : undefined}
             previewOpen={Boolean(preview.panel)}
             previewToggleTitle={previewToggleTitle}
             subagentActive={subagentActive}
@@ -1171,16 +1152,14 @@ export function DetailRoute() {
                   retryWait={runtimeIsBusy ? runtime.retryWait : undefined}
                   onRetryNow={runtimeIsBusy ? onRetryNow : undefined}
                   pendingApproval={
-                    pendingApproval || pendingClarification || pendingSecret ? <>
-                      {pendingApproval && <ApprovalCard approval={pendingApproval} profile={ownerProfile} />}
-                      {pendingSecret && <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} />}
-                      {pendingClarification && (
-                        <ClarificationDialog
-                          key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
-                          request={pendingClarification}
-                        />
-                      )}
-                    </> : undefined
+                    pendingApproval || pendingClarification || pendingSecret ? (
+                      <DetailPendingOverlays
+                        pendingApproval={pendingApproval}
+                        pendingSecret={pendingSecret}
+                        pendingClarification={pendingClarification}
+                        ownerProfile={ownerProfile}
+                      />
+                    ) : undefined
                   }
                   turnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
                   sessionUsage={runtimeIsBusy ? sessionUsage : undefined}

@@ -1448,6 +1448,65 @@ describe("lastActivityAt (stall watchdog source)", () => {
     expect(assistantMessage(thinking).parts).toEqual([{ type: "progress", text: placeholder }]);
   });
 
+  it("handles progressive moa.started and enriched moa.reference metadata and settles phase on aggregator output", () => {
+    let rt = reduceGatewayEvent(
+      createEmptyChatRuntime(1),
+      {
+        type: "moa.started",
+        session_id: "s1",
+        payload: {
+          preset: "Neon × Astra 联合评审",
+          fanout: "user_turn",
+          aggregator: { provider: "google-ai-ultra", model: "gemini-4-neon", reasoning_effort: "xhigh" },
+          references: [
+            { index: 1, provider: "google-ai-ultra", model: "gemini-4-neon", reasoning_effort: "xhigh" },
+            { index: 2, provider: "openai-codex", model: "gpt-6.3-astra", reasoning_effort: "xhigh" },
+          ],
+        },
+      },
+      1_000,
+    );
+    expect(rt.statusKind).toBe("moa_progress");
+    expect(assistantMessage(rt).metadata?.moa?.preset).toBe("Neon × Astra 联合评审");
+    expect(assistantMessage(rt).metadata?.moa?.slots).toHaveLength(2);
+    expect(assistantMessage(rt).metadata?.moa?.slots?.[0]?.status).toBe("running");
+
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "moa.reference",
+        session_id: "s1",
+        payload: {
+          index: 1,
+          count: 2,
+          label: "google-ai-ultra:gemini-4-neon",
+          provider: "google-ai-ultra",
+          model: "gemini-4-neon",
+          reasoning_effort: "xhigh",
+          duration_ms: 11_200,
+          output_tokens: 580,
+          status: "ok",
+          text: "Neon 独立观点",
+        },
+      },
+      12_200,
+    );
+    expect(assistantMessage(rt).metadata?.moa?.refsDone).toBe(1);
+    expect(assistantMessage(rt).metadata?.moa?.slots?.[0]).toMatchObject({
+      status: "ok",
+      duration_ms: 11_200,
+      output_tokens: 580,
+    });
+
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.delta", session_id: "s1", payload: { text: "汇总结论" } },
+      24_000,
+    );
+    expect(assistantMessage(rt).metadata?.moa?.phase).toBe("done");
+    expect(assistantMessage(rt).metadata?.moa?.completedAt).toBe(24_000);
+  });
+
   describe("empty message.delta should not create messages", () => {
     it("message.delta with empty text should NOT create a new assistant message when no turn is active", () => {
       // Simulate the real bug: backend emits empty-string deltas during

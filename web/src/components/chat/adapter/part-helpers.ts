@@ -137,6 +137,31 @@ export function mergeAssistantMessages(current: HermesUIMessage, incoming: Herme
 // 来，工具输出还原成原样，用户那句话还原成 steer part，排在该工具之后。
 const STEER_INJECTION_MARKER = "\n\nUser injection prompt: ";
 
+import type { AssistantTurnBlock } from "@/stores/chat";
+
+export function moaReferencePartToBlock(
+  part: Extract<HermesMessagePart, { type: "moa_reference" }>,
+): Extract<AssistantTurnBlock, { type: "moa_reference" }> | null {
+  const text = normalizeContent(part.text) ?? "";
+  const isDegraded =
+    part.status === "failed" || part.status === "skipped" || Boolean(part.error);
+  if (!text && !isDegraded) return null;
+  return {
+    type: "moa_reference",
+    label: part.label,
+    text,
+    index: part.index,
+    count: part.count,
+    ...(part.provider !== undefined ? { provider: part.provider } : {}),
+    ...(part.model !== undefined ? { model: part.model } : {}),
+    ...(part.reasoning_effort !== undefined ? { reasoningEffort: part.reasoning_effort } : {}),
+    ...(part.duration_ms !== undefined ? { durationMs: part.duration_ms } : {}),
+    ...(part.output_tokens !== undefined ? { outputTokens: part.output_tokens } : {}),
+    ...(part.status !== undefined ? { status: part.status } : {}),
+    ...(part.error !== undefined ? { error: part.error } : {}),
+  };
+}
+
 export function splitSteerInjections(content: string | null | undefined): {
   content: string | null | undefined;
   steers: string[];

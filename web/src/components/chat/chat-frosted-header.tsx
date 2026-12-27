@@ -19,6 +19,8 @@ export interface ChatFrostedHeaderProps {
   sub?: string;
   /** Optional lightweight Bot identity strip rendered in place of the plain title/sub. */
   botIdentity?: ReactNode;
+  /** Optional lightweight MoA preset identity pill rendered next to the conversation title. */
+  moaIdentity?: ReactNode;
   /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
   previewOpen: boolean;
   previewToggleTitle: string;
@@ -42,6 +44,7 @@ export function ChatFrostedHeader({
   title,
   sub,
   botIdentity,
+  moaIdentity,
   previewOpen,
   previewToggleTitle,
   subagentActive,
@@ -167,6 +170,7 @@ export function ChatFrostedHeader({
               <h1 className={s.title} title={title}>
                 {title}
               </h1>
+              {moaIdentity}
               {sub ? (
                 <span className={s.sub} title={sub}>
                   {sub}
