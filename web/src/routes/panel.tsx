@@ -13,7 +13,6 @@ import {
 import { HealthGrid } from "@/components/panel/health-grid";
 import { PanelComposer } from "@/components/panel/panel-composer";
 import { PanelHero } from "@/components/panel/panel-hero";
-import { QuickStart } from "@/components/panel/quick-start";
 import { RecentTable } from "@/components/panel/recent-table";
 import { TaskCard } from "@/components/panel/task-card";
 import type { SessionSummary } from "@hermes/protocol";
@@ -127,13 +126,6 @@ export function PanelRoute() {
             </div>
           </Section>
         )}
-
-        <Section
-          title="快速起手"
-          meta="点击填入输入框"
-        >
-          <QuickStart />
-        </Section>
 
         {recent.length > 0 && (
           <Section
