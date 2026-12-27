@@ -1,0 +1,137 @@
+/* Unified 5-state semantic session status icon slot (20×20px slot, 16×16px glyph). */
+
+.slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  line-height: 0;
+  box-sizing: border-box;
+  --status-tint: transparent;
+}
+
+.svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.needsHuman {
+  color: var(--h-session-status-needs-human);
+  --status-tint: var(--h-session-status-needs-human-tint);
+}
+
+.running {
+  color: var(--h-session-status-running);
+}
+
+.runningGlyph {
+  animation: sessionStatusSpin 3.2s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes sessionStatusSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runningGlyph {
+    animation: none;
+  }
+}
+
+.waiting {
+  color: var(--h-session-status-waiting);
+  --status-tint: var(--h-session-status-waiting-tint);
+}
+
+.error {
+  color: var(--h-session-status-error);
+  --status-tint: var(--h-session-status-error-tint);
+}
+
+.completed {
+  color: var(--h-session-status-completed);
+  --status-tint: var(--h-session-status-completed-tint);
+}
+
+.pinnedCompleted {
+  color: var(--h-session-status-pinned);
+  --status-tint: var(--h-session-status-pinned-tint);
+}
+
+/* Interactive 1-click archive micro-button (only used in Recent Chats for completed/error). */
+.archiveAction {
+  appearance: none;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.archiveAction:hover:not(:disabled),
+.archiveAction:focus-visible:not(:disabled) {
+  color: var(--h-session-status-action-fg);
+  --status-tint: var(--h-session-status-action-tint);
+  background: var(--h-session-status-action-bg);
+  border-color: var(--h-session-status-action-border);
+  box-shadow: var(--h-session-status-action-shadow);
+}
+
+.archiveAction:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
+  outline-offset: 0;
+}
+
+.archiveAction:disabled {
+  cursor: default;
+  opacity: 0.52;
+}
+
+/* Error row hover-to-archive glyph swap: crisp red circle-x at rest, archive tray on button hover/focus. */
+.glyphLayer {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.hoverArchiveLayer {
+  opacity: 0;
+}
+
+.errorSwappable:hover:not(:disabled) .primaryGlyphLayer,
+.errorSwappable:focus-visible:not(:disabled) .primaryGlyphLayer {
+  opacity: 0;
+}
+
+.errorSwappable:hover:not(:disabled) .hoverArchiveLayer,
+.errorSwappable:focus-visible:not(:disabled) .hoverArchiveLayer {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .archiveAction,
+  .glyphLayer {
+    transition-duration: 0.01ms;
+  }
+}

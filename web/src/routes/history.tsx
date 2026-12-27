@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Button, EmptyState, LoadingState, Popover, StatusDot } from "@hermes/shared-ui";
+import { Button, EmptyState, LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChatArchiveIcon,
   ChatDeleteIcon,
@@ -10,11 +10,12 @@ import {
   ChatPinIcon,
   ChatPinOffIcon,
   ChatSearchIcon,
-  ChatUnarchiveIcon,
   CtrlChevronDownIcon,
   NavHistoryIcon,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
@@ -31,9 +32,12 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
   chatSessionSummaryMapAtom,
-  isSessionRunningFromSummary,
+  deriveSessionVisualState,
+  isSessionActiveStatus,
   sessionIdMatches,
+  type SessionVisualState,
 } from "@/lib/session-activity";
+import { SessionStatusIcon } from "@/components/session-status-icon";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { lastActivitySec } from "@/lib/sidebar-session-lists";
 import {
@@ -102,13 +106,18 @@ interface SessionStatus {
   label: string;
 }
 
-function classifySession(
-  session: SessionSummary,
-  liveRunning: boolean,
-): SessionStatus {
-  if (liveRunning) return { kind: "running", label: "运行中" };
-  if (session.end_reason === "error" || session.end_reason === "interrupted") {
-    return { kind: "failed", label: session.end_reason === "interrupted" ? "已停止" : "失败" };
+function classifyVisualState(visualState: SessionVisualState): SessionStatus {
+  if (visualState.status === "needs_human") {
+    return { kind: "running", label: "待人工确认" };
+  }
+  if (visualState.status === "running") {
+    return { kind: "running", label: "运行中" };
+  }
+  if (visualState.status === "waiting") {
+    return { kind: "running", label: "后台等待中" };
+  }
+  if (visualState.status === "error") {
+    return { kind: "failed", label: visualState.interrupted ? "已中断" : "执行失败" };
   }
   return { kind: "done", label: "已完成" };
 }
@@ -239,6 +248,12 @@ function SourcePopover({
 export function HistoryRoute() {
   const navigate = useNavigate();
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
+  const subagentsBySession = useAtomValue(subagentsBySessionAtom);
+  const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
+  const visualInput = useMemo(
+    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
+    [cliDelegationsBySession, subagentsBySession, summaryBySession],
+  );
   // Always fetch with archived sessions included (annotated `archived: true` by
   // the Rust proxy) so both scopes share one query and their counts are always
   // known; we split client-side by `archived`. The sidebar keeps the default
@@ -330,25 +345,33 @@ export function HistoryRoute() {
     if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
   }, [data, pinnedSessionIds, sessions]);
 
+  const visualStateById = useMemo(() => {
+    const map = new Map<string, SessionVisualState>();
+    for (const session of scopedSessions) {
+      map.set(session.id, deriveSessionVisualState(session, visualInput));
+    }
+    return map;
+  }, [scopedSessions, visualInput]);
+
   // status counts (across all sessions, ignoring source/search filters)
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = { all: 0, running: 0, done: 0, failed: 0 };
     for (const session of scopedSessions) {
       counts.all += 1;
-      const live = isSessionRunningFromSummary(session, summaryBySession);
-      const status = classifySession(session, live).kind;
+      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const status = classifyVisualState(visualState).kind;
       counts[status] += 1;
     }
     return counts;
-  }, [summaryBySession, scopedSessions]);
+  }, [scopedSessions, visualInput, visualStateById]);
 
   // source counts (across sessions matching status + search, ignoring source filter)
   const sourceCounts = useMemo(() => {
     const counts = new Map<string, number>();
     const q = searchQuery.trim().toLowerCase();
     for (const session of scopedSessions) {
-      const live = isSessionRunningFromSummary(session, summaryBySession);
-      const status = classifySession(session, live).kind;
+      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const status = classifyVisualState(visualState).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
       if (q) {
         const haystack =
@@ -359,7 +382,7 @@ export function HistoryRoute() {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return counts;
-  }, [summaryBySession, searchQuery, scopedSessions, statusFilter]);
+  }, [scopedSessions, searchQuery, statusFilter, visualInput, visualStateById]);
 
   // inline sources: pinned first (sorted by count), then top remaining by count, capped to INLINE_SOURCE_LIMIT
   const inlineSourceKeys = useMemo(() => {
@@ -381,8 +404,8 @@ export function HistoryRoute() {
     const q = searchQuery.trim().toLowerCase();
     const matches: SessionSummary[] = [];
     for (const session of scopedSessions) {
-      const live = isSessionRunningFromSummary(session, summaryBySession);
-      const status = classifySession(session, live).kind;
+      const visualState = visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput);
+      const status = classifyVisualState(visualState).kind;
       if (statusFilter !== "all" && status !== statusFilter) continue;
       if (selectedSource) {
         const sourceKey = getSourceMeta(session.source).key;
@@ -397,7 +420,7 @@ export function HistoryRoute() {
     }
     matches.sort((a, b) => lastActivitySec(b) - lastActivitySec(a));
     return matches;
-  }, [summaryBySession, searchQuery, selectedSource, scopedSessions, statusFilter]);
+  }, [scopedSessions, searchQuery, selectedSource, statusFilter, visualInput, visualStateById]);
 
   const dayGroups = useMemo(() => {
     const groups = new Map<string, { label: string; sessions: SessionSummary[]; sortKey: number }>();
@@ -887,8 +910,11 @@ export function HistoryRoute() {
                 ) : null}
 
                 {group.sessions.map((session) => {
-                  const live = isSessionRunningFromSummary(session, summaryBySession);
-                  const status = classifySession(session, live);
+                  const visualState =
+                    visualStateById.get(session.id) ??
+                    deriveSessionVisualState(session, visualInput);
+                  const live = isSessionActiveStatus(visualState.status);
+                  const status = classifyVisualState(visualState);
                   const meta = getSourceMeta(session.source);
                   const selected = selectedSessionIds.has(session.id);
                   const pinned = pinnedSessionIds.has(session.id);
@@ -899,7 +925,7 @@ export function HistoryRoute() {
                     : "";
                   const ts = lastActivitySec(session);
                   const updatedDisplay =
-                    isToday(ts) && status.kind === "running"
+                    isToday(ts) && visualState.status === "running"
                       ? `${timeOfDay(ts)} 启动`
                       : isToday(ts)
                         ? timeOfDay(ts)
@@ -909,6 +935,7 @@ export function HistoryRoute() {
                       key={session.id}
                       className={s.convRow}
                       data-status={status.kind}
+                      data-visual-status={visualState.status}
                       data-selected={selected ? "true" : undefined}
                       data-bulk={bulkDeleteMode ? "true" : undefined}
                       onClick={() => goSession(session)}
@@ -928,13 +955,27 @@ export function HistoryRoute() {
                       ) : null}
                       <span className={s.cellId}>{shortId(session.id)}</span>
                       <span className={s.cellTitle}>
-                        {status.kind === "running" ? (
-                          <StatusDot tone="success" aria-hidden />
-                        ) : status.kind === "failed" ? (
-                          <StatusDot tone="danger" aria-hidden />
+                        <SessionStatusIcon
+                          status={visualState.status}
+                          pinnedCompleted={pinned && visualState.status === "completed"}
+                        />
+                        {pinned && visualState.status !== "completed" ? (
+                          <ChatPinIcon size={12} className={s.titlePin} aria-hidden="true" />
                         ) : null}
-                        {pinned ? <ChatPinIcon size={12} className={s.titlePin} aria-hidden /> : null}
                         <span className={s.titleText}>{sessionDisplayTitle(session)}</span>
+                        {visualState.status === "needs_human" ? (
+                          <span className={s.statusTag} data-tone="needs_human">
+                            {visualState.pendingApprovalCount > 0
+                              ? `待确认 · ${visualState.pendingApprovalCount}`
+                              : "待确认"}
+                          </span>
+                        ) : visualState.status === "waiting" ? (
+                          <span className={s.statusTag} data-tone="waiting">
+                            {visualState.waitingTaskCount > 0
+                              ? `等待中 · ${visualState.waitingTaskCount}`
+                              : "等待中"}
+                          </span>
+                        ) : null}
                       </span>
                       <SourceBadge meta={meta} />
                       <span className={s.cellMono}>{session.model || "—"}</span>

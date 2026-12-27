@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
-import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
+import { Popover } from "@hermes/shared-ui";
 import {
   ChatMoreIcon,
   NavAgentIcon,
@@ -13,6 +13,8 @@ import {
   NavNewChatIcon,
   NavProjectIcon,
 } from "@hermes/icons";
+import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -27,10 +29,14 @@ import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
   chatSessionSummaryMapAtom,
+  deriveSessionVisualState,
+  isSessionActiveStatus,
   isSessionRunningFromSummary,
   mergeLiveRuntimeSummaries,
   sessionIdMatches,
+  type SessionVisualState,
 } from "@/lib/session-activity";
+import { SessionStatusIcon } from "@/components/session-status-icon";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readPinnedSessionIds,
@@ -91,15 +97,48 @@ function modelShort(model: string | null | undefined) {
   return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
 }
 
+function sidebarSessionMeta(
+  session: SessionSummary,
+  visualState: SessionVisualState,
+  now: Date,
+): string {
+  switch (visualState.status) {
+    case "needs_human":
+      return visualState.pendingApprovalCount > 0
+        ? `待人工确认 · ${visualState.pendingApprovalCount} 项审批`
+        : "待人工确认 · 待确认";
+    case "running":
+      return `进行中 · ${modelShort(session.model)} · ${elapsed(session.started_at, now)}`;
+    case "waiting":
+      if (visualState.waitingTaskCount > 0) {
+        return `后台等待中 · ${visualState.waitingTaskCount} 个子任务`;
+      }
+      if (visualState.waitingKind === "provider_retry") {
+        return "后台等待中 · 重试中";
+      }
+      if (visualState.waitingKind === "moa_aggregating") {
+        return "后台等待中 · 汇总中";
+      }
+      return "后台等待中";
+    case "error":
+      return `${visualState.interrupted ? "已中断" : "执行失败"} · ${relTime(lastActivitySec(session), now)}`;
+    case "completed":
+      return relTime(lastActivitySec(session), now);
+  }
+}
 interface SessionRowProps {
   session: SessionSummary;
-  state: "live" | "ok" | "err" | "idle";
+  visualState: SessionVisualState;
   active: boolean;
   meta: string;
   projectName?: string;
   /** 别的档案的对话标上档案名；当前档案的不标。 */
   profileName?: string;
   pinned: boolean;
+  /** True only in the Pinned Chats section when completed, to render the subtle pin and block 1-click archive. */
+  pinnedCompleted?: boolean;
+  /** True only in Recent Chats so completed/error rows expose the 1-click archive icon button. */
+  allowQuickArchive?: boolean;
   menuDisabled?: boolean;
   actions: UseSessionRowActions;
   onClick: () => void;
@@ -113,12 +152,14 @@ interface SessionRowProps {
 
 function SessionRow({
   session,
-  state,
+  visualState,
   active,
   meta,
   projectName,
   profileName,
   pinned,
+  pinnedCompleted = false,
+  allowQuickArchive = false,
   menuDisabled = false,
   actions,
   onClick,
@@ -130,20 +171,13 @@ function SessionRow({
   onMoveToProject,
 }: SessionRowProps) {
   const title = sessionDisplayTitle(session);
-  const dotState = state === "idle" ? undefined : state;
-  const dotTone: StatusDotTone | null = dotState === "live"
-    ? "success"
-    : dotState === "ok"
-      ? "warning"
-      : dotState === "err"
-        ? "danger"
-        : null;
   const actionMenuDisabled = menuDisabled || actions.isDeleting || branching;
   return (
-    // role=button (not a real <button>) so the "⋯" trigger can nest inside it.
+    // role=button (not a real <button>) so the left 1-click archive micro-button and right "⋯" trigger can nest inside it.
     <div
       className={s.sessionRow}
       data-active={active ? "true" : undefined}
+      data-visual-status={visualState.status}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -157,13 +191,20 @@ function SessionRow({
       onFocus={onHover}
       title={title}
     >
+      <SessionStatusIcon
+        status={visualState.status}
+        pinnedCompleted={pinnedCompleted}
+        onArchive={allowQuickArchive ? () => actions.handleArchive(session) : undefined}
+        disabled={actionMenuDisabled}
+      />
       <div className={s.rowMain}>
         <div className={s.ttl}>
-          {dotTone ? <StatusDot tone={dotTone} size="xs" /> : <span className={s.dotPlaceholder} />}
           <span className={s.ttlText}>{title}</span>
         </div>
         <div className={s.meta}>
-          <span className={s.metaText}>{meta}</span>
+          <span className={s.metaText} data-status-tone={visualState.status}>
+            {meta}
+          </span>
           {projectName ? (
             <span className={s.metaProject} title={projectName}>
               {projectName}
@@ -218,6 +259,8 @@ export function WorkbenchSidebar() {
   const location = useLocation();
   const setActiveId = useSetAtom(activeSessionIdAtom);
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
+  const subagentsBySession = useAtomValue(subagentsBySessionAtom);
+  const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
   // 最近对话包括所有档案的对话；别的档案的对话点开就在那个档案里续聊，不用切换档案。
@@ -275,18 +318,39 @@ export function WorkbenchSidebar() {
     if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
   }, [allProfilesLoaded, data, pinnedSessionIds, sessions]);
 
+  const visualInput = useMemo(
+    () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
+    [cliDelegationsBySession, subagentsBySession, summaryBySession],
+  );
+
+  const visualStateById = useMemo(() => {
+    const map = new Map<string, SessionVisualState>();
+    for (const sess of sessions) {
+      map.set(sess.id, deriveSessionVisualState(sess, visualInput));
+    }
+    return map;
+  }, [sessions, visualInput]);
+
+  const visualStateOf = (sess: SessionSummary): SessionVisualState =>
+    visualStateById.get(sess.id) ?? deriveSessionVisualState(sess, visualInput);
+
   const { active, pinned, recent } = useMemo(
     () =>
       deriveSidebarSessionLists(
         sessions,
         pinnedSessionIds,
-        (session) => isSessionRunningFromSummary(session, summaryBySession),
+        (session) =>
+          isSessionActiveStatus(
+            (visualStateById.get(session.id) ?? deriveSessionVisualState(session, visualInput)).status,
+          ),
       ),
-    [pinnedSessionIds, summaryBySession, sessions],
+    [pinnedSessionIds, sessions, visualInput, visualStateById],
   );
 
   // Tick elapsed counters once per second ONLY while at least one visible row is running.
-  const hasRunningSidebarSession = active.length > 0 || pinned.some((sess) => isSessionRunningFromSummary(sess, summaryBySession));
+  const hasRunningSidebarSession =
+    active.some((sess) => visualStateOf(sess).status === "running") ||
+    pinned.some((sess) => visualStateOf(sess).status === "running");
   const [, setElapsedTick] = useState(0);
   useEffect(() => {
     if (!hasRunningSidebarSession) return;
@@ -478,25 +542,31 @@ export function WorkbenchSidebar() {
       <div className={s.scrollY}>
         {active.length > 0 ? (
           <section className={s.section}>
-            <h2 className={s.workbenchHeading}>进行中</h2>
-            {active.map((sess) => (
-              <SessionRow
-                key={`${ownerOf(sess)}:${sess.id}`}
-                session={sess}
-                state="live"
-                active={sessionIdMatches(sess.id, activeSessionId)}
-                meta={`${modelShort(sess.model)} · ${elapsed(sess.started_at, now)}`}
-                projectName={projectNameBySessionId.get(sess.id)}
-                profileName={profileTag(sess)}
-                pinned={pinnedSessionIds.has(sess.id)}
-                menuDisabled
-                actions={rowActions}
-                onClick={() => goSession(sess)}
-                onHover={() => hoverSession(sess)}
-                onBranch={() => void sessionBranch.branchSession(sess)}
-                branching={sessionBranch.branchingSessionId === sess.id}
-              />
-            ))}
+            <h2 className={s.workbenchHeading}>
+              <span>进行中</span>
+              <span className={s.labelNum}>{active.length}</span>
+            </h2>
+            {active.map((sess) => {
+              const visualState = visualStateOf(sess);
+              return (
+                <SessionRow
+                  key={`${ownerOf(sess)}:${sess.id}`}
+                  session={sess}
+                  visualState={visualState}
+                  active={sessionIdMatches(sess.id, activeSessionId)}
+                  meta={sidebarSessionMeta(sess, visualState, now)}
+                  projectName={projectNameBySessionId.get(sess.id)}
+                  profileName={profileTag(sess)}
+                  pinned={pinnedSessionIds.has(sess.id)}
+                  menuDisabled
+                  actions={rowActions}
+                  onClick={() => goSession(sess)}
+                  onHover={() => hoverSession(sess)}
+                  onBranch={() => void sessionBranch.branchSession(sess)}
+                  branching={sessionBranch.branchingSessionId === sess.id}
+                />
+              );
+            })}
           </section>
         ) : null}
 
@@ -506,26 +576,21 @@ export function WorkbenchSidebar() {
           <section className={s.section}>
             <h2 className={s.workbenchHeading}>置顶对话</h2>
             {pinned.map((sess) => {
-              const running = isSessionRunningFromSummary(sess, summaryBySession);
-              const state: "live" | "ok" | "err" =
-                running
-                  ? "live"
-                  : sess.end_reason === "error" || sess.end_reason === "interrupted"
-                    ? "err"
-                    : "ok";
-              const ts = lastActivitySec(sess);
+              const visualState = visualStateOf(sess);
+              const isActive = isSessionActiveStatus(visualState.status);
               return (
                 <SessionRow
                   key={`${ownerOf(sess)}:${sess.id}`}
                   session={sess}
-                  state={state}
+                  visualState={visualState}
                   active={sessionIdMatches(sess.id, activeSessionId)}
-                  meta={running ? `${modelShort(sess.model)} · ${elapsed(sess.started_at, now)}` : relTime(ts, now)}
+                  meta={sidebarSessionMeta(sess, visualState, now)}
                   projectName={projectNameBySessionId.get(sess.id)}
                   {...moveProps(sess)}
                   profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
-                  menuDisabled={running}
+                  pinnedCompleted={visualState.status === "completed"}
+                  menuDisabled={isActive}
                   actions={rowActions}
                   onClick={() => goSession(sess)}
                   onHover={() => hoverSession(sess)}
@@ -567,20 +632,19 @@ export function WorkbenchSidebar() {
             <div className={s.empty}>还没有对话</div>
           ) : (
             recent.map((sess) => {
-              const state: "ok" | "err" =
-                sess.end_reason === "error" || sess.end_reason === "interrupted" ? "err" : "ok";
-              const meta = relTime(lastActivitySec(sess), now);
+              const visualState = visualStateOf(sess);
               return (
                 <SessionRow
                   key={`${ownerOf(sess)}:${sess.id}`}
                   session={sess}
-                  state={state}
+                  visualState={visualState}
                   active={sessionIdMatches(sess.id, activeSessionId)}
-                  meta={meta}
+                  meta={sidebarSessionMeta(sess, visualState, now)}
                   projectName={projectNameBySessionId.get(sess.id)}
                   {...moveProps(sess)}
                   profileName={profileTag(sess)}
                   pinned={pinnedSessionIds.has(sess.id)}
+                  allowQuickArchive
                   actions={rowActions}
                   onClick={() => goSession(sess)}
                   onHover={() => hoverSession(sess)}

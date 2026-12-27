@@ -67,6 +67,27 @@
   --h-focus-outline-danger: 2px solid var(--h-err);
   --h-focus-ring: none;
   --h-focus-ring-danger: none;
+
+  /* Session 5-state semantic status icon & metadata tokens (light themes). */
+  --h-session-status-needs-human: #d97706;
+  --h-session-status-needs-human-tint: rgba(217, 119, 6, 0.12);
+  --h-session-status-needs-human-text: #b45309;
+  --h-session-status-running: #2563eb;
+  --h-session-status-running-text: #2563eb;
+  --h-session-status-waiting: #71717a;
+  --h-session-status-waiting-tint: rgba(113, 113, 122, 0.1);
+  --h-session-status-error: #dc2626;
+  --h-session-status-error-tint: rgba(220, 38, 38, 0.1);
+  --h-session-status-error-text: #dc2626;
+  --h-session-status-completed: #9ca3af;
+  --h-session-status-completed-tint: rgba(156, 163, 175, 0.1);
+  --h-session-status-pinned: #a1a1aa;
+  --h-session-status-pinned-tint: rgba(161, 161, 170, 0.1);
+  --h-session-status-action-fg: #18181b;
+  --h-session-status-action-tint: rgba(24, 24, 27, 0.08);
+  --h-session-status-action-bg: #ffffff;
+  --h-session-status-action-border: #d4d4d8;
+  --h-session-status-action-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 [data-theme="dark"],
@@ -77,4 +98,25 @@
   --h-color-brand-mark: #ffffff;
   --h-icon-duotone-opacity: 0.16;
   --h-texture-pinhole-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M0 0H24M0 0V24' fill='none' stroke='%23f1f1ef' stroke-opacity='.055' stroke-width='1'/%3E%3Ccircle cx='0' cy='0' r='1.5' fill='%23f1f1ef' fill-opacity='.16'/%3E%3C/svg%3E");
+
+  /* Session 5-state semantic status icon & metadata tokens (dark themes). */
+  --h-session-status-needs-human: #fbbf24;
+  --h-session-status-needs-human-tint: rgba(251, 191, 36, 0.16);
+  --h-session-status-needs-human-text: #fbbf24;
+  --h-session-status-running: #60a5fa;
+  --h-session-status-running-text: #60a5fa;
+  --h-session-status-waiting: #a1a1aa;
+  --h-session-status-waiting-tint: rgba(161, 161, 170, 0.12);
+  --h-session-status-error: #f87171;
+  --h-session-status-error-tint: rgba(248, 113, 113, 0.15);
+  --h-session-status-error-text: #f87171;
+  --h-session-status-completed: #71717a;
+  --h-session-status-completed-tint: rgba(113, 113, 122, 0.14);
+  --h-session-status-pinned: #71717a;
+  --h-session-status-pinned-tint: rgba(113, 113, 122, 0.14);
+  --h-session-status-action-fg: #fafafa;
+  --h-session-status-action-tint: rgba(250, 250, 250, 0.12);
+  --h-session-status-action-bg: #2c2c33;
+  --h-session-status-action-border: #3f3f46;
+  --h-session-status-action-shadow: none;
 }
