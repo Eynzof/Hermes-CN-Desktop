@@ -2,6 +2,7 @@ import ReactDOMServer from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { CodingAgentStatus, SkillInfo } from "@hermes/protocol";
+import { skillTranslations } from "@/lib/skill-translations";
 import { CodingAgentToolbar, DelegationSkillControl } from "./settings-coding-agents";
 
 const agent: CodingAgentStatus = {
@@ -83,5 +84,34 @@ describe("CodingAgentToolbar", () => {
     expect(html.match(/data-coding-agent-action="true"/g)).toHaveLength(2);
     expect(html).toContain("刷新检测");
     expect(html).toContain("复制诊断信息");
+  });
+});
+
+describe("dsh 与 gemini-cli 委派技能映射", () => {
+  it("在 skillTranslations 中为 dsh 和 gemini-cli 提供中文展示名与描述", () => {
+    expect(skillTranslations.dsh?.displayName).toContain("DeepSeek Harness");
+    expect(skillTranslations.dsh?.description).toContain("dsh");
+    expect(skillTranslations["gemini-cli"]?.displayName).toContain("Gemini CLI");
+    expect(skillTranslations["gemini-cli"]?.description).toContain("Gemini CLI");
+  });
+
+  it.each([
+    { id: "dsh", label: "DeepSeek Harness (DSH)", skillName: "dsh" },
+    { id: "gemini", label: "Gemini CLI", skillName: "gemini-cli" },
+  ])("内核已内置 $skillName 时展示为已启用委派技能", ({ id, label, skillName }) => {
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <DelegationSkillControl
+        agent={{ ...agent, id, label, skillName }}
+        skill={skill({ name: skillName, enabled: true })}
+        onToggle={() => undefined}
+        pending={false}
+      />,
+    );
+
+    expect(html).toContain('data-state="enabled"');
+    expect(html).toContain(`aria-label="${label} 委派技能"`);
+    expect(html).toContain(skillName);
+    expect(html).toContain("已启用");
+    expect(html).toContain("停用技能");
   });
 });
