@@ -1,0 +1,32 @@
+{
+  "maxNewFileLines": 800,
+  "grandfathered": {
+    "web/src/components/artifacts/artifacts-library.module.css": 1360,
+    "web/src/components/artifacts/artifacts.module.css": 1060,
+    "web/src/components/chat/goose-composer-model-picker.tsx": 1180,
+    "web/src/components/chat/goose-composer.module.css": 2220,
+    "web/src/components/chat/goose-composer.tsx": 2040,
+    "web/src/components/chat/message-adapter.ts": 920,
+    "web/src/components/chat/message-timeline.module.css": 1570,
+    "web/src/components/chat/message-timeline.tsx": 1450,
+    "web/src/components/chat/preview-rail/file-preview-tab.tsx": 1090,
+    "web/src/components/chat/preview-rail/preview-rail.module.css": 1280,
+    "web/src/components/kanban/board.tsx": 1340,
+    "web/src/components/kanban/task-drawer.tsx": 960,
+    "web/src/components/persona/soul-workbench.module.css": 900,
+    "web/src/hooks/use-gateway.ts": 880,
+    "web/src/lib/provider-catalog.ts": 1860,
+    "web/src/lib/runtime.ts": 920,
+    "web/src/lib/tauri-bridge.ts": 1220,
+    "web/src/routes/analytics.tsx": 880,
+    "web/src/routes/detail.tsx": 1620,
+    "web/src/routes/history.tsx": 1090,
+    "web/src/routes/im-onboarding/shared.tsx": 1070,
+    "web/src/routes/settings-models-section.tsx": 3020,
+    "web/src/routes/settings.module.css": 4090,
+    "web/src/routes/settings.tsx": 2100,
+    "web/src/routes/skills.module.css": 1080,
+    "web/src/routes/skills.tsx": 1050,
+    "web/src/stores/chat.ts": 1100
+  }
+}

@@ -808,7 +808,7 @@ const MessageBubble = memo(function MessageBubble({
 
   if (teammate) {
     return (
-      <div className={s.messageRow} data-role="teammate" data-teammate={teammate.kind}>
+      <div className={s.messageRow} data-part="message-row" data-role="teammate" data-teammate={teammate.kind}>
         <TeammateCard message={teammate} />
       </div>
     );
@@ -816,7 +816,7 @@ const MessageBubble = memo(function MessageBubble({
 
   if (hasSkillInvocation) {
     return (
-      <div className={s.messageRow} data-role="system" data-system-kind="skill-invocation">
+      <div className={s.messageRow} data-part="message-row" data-role="system" data-system-kind="skill-invocation">
         <div
           className={s.systemNotice}
           data-kind="skill-invocation"
@@ -839,7 +839,7 @@ const MessageBubble = memo(function MessageBubble({
 
   if (isToolOnly) {
     return (
-      <div className={s.messageRow} data-role="assistant">
+      <div className={s.messageRow} data-part="message-row" data-role="assistant">
         {/* 与带头像的行保持左缘对齐的占位列。 */}
         <div className={s.avatarCol} aria-hidden />
         <div className={s.messageContent}>
@@ -852,7 +852,7 @@ const MessageBubble = memo(function MessageBubble({
   if (isSystem) {
     const text = message.text || message.reasoning || "";
     return (
-      <div className={s.messageRow} data-role="system">
+      <div className={s.messageRow} data-part="message-row" data-role="system">
         <div
           className={s.systemNotice}
           data-error={message.error ? "true" : undefined}
@@ -877,7 +877,7 @@ const MessageBubble = memo(function MessageBubble({
   }
 
   return (
-    <div className={s.messageRow} data-role={isUser ? "user" : "assistant"}>
+    <div className={s.messageRow} data-part="message-row" data-role={isUser ? "user" : "assistant"}>
       {/* IM 式布局：Hermes 头像独立于气泡左侧一列（点击弹资料卡）；用户侧
           不显示头像与昵称，气泡右贴。 */}
       {!isUser ? (
@@ -906,6 +906,7 @@ const MessageBubble = memo(function MessageBubble({
         ) : null}
         <div
           className={s.bubble}
+          data-part="message-bubble"
           data-role={isUser ? "user" : "assistant"}
           data-find-searchable={editing ? undefined : "true"}
           data-streaming={streaming ? "true" : undefined}
@@ -1306,7 +1307,7 @@ export function MessageTimeline({
   }, []);
 
   return (
-    <div className={s.timelineFrame}>
+    <div className={s.timelineFrame} data-part="timeline-frame">
       <FindBar
         open={findOpen}
         query={findQuery}
@@ -1321,6 +1322,7 @@ export function MessageTimeline({
       <div
         ref={containerRef}
         className={s.scroll}
+        data-part="timeline-scroll"
         onWheel={onWheel}
         onScroll={() => { onScroll(); scheduleUpdateActiveTurnFromScroll(); }}
         onPointerDownCapture={() => { navigationTarget.current = null; }}
