@@ -15,6 +15,12 @@ function tabFor(path: string) {
 }
 
 describe("TOP_TABS", () => {
+  it("places the capability overview first and keeps the models landing page", () => {
+    expect(tabFor("/capabilities")).toBe("skills");
+    expect(CONFIG_ITEMS[0]).toMatchObject({ label: "能力总览", path: "/capabilities" });
+    expect(TOP_TABS.find((tab) => tab.id === "skills")?.href).toBe("/models");
+  });
+
   it("keeps config migration under the 02 config tab", () => {
     expect(tabFor("/config-migration")).toBe("skills");
     expect(tabFor("/config-migration/details")).toBe("skills");

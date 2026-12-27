@@ -51,7 +51,7 @@ function sectionFromPath(pathname: string): AdvancedSection | null {
 }
 
 export function AdvancedRoute() {
-  const { hash, pathname } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const section = sectionFromPath(pathname);
 
   if (!section) return <Navigate to="/common" replace />;
@@ -61,11 +61,12 @@ export function AdvancedRoute() {
   if (normalizedPathname !== canonicalPath) return <Navigate to={`${canonicalPath}${hash}`} replace />;
 
   const meta = SECTION_META[section];
+  const query = new URLSearchParams(search).get("q") ?? "";
   return (
     <SectionShell title={meta.title} sub={meta.sub}>
       {section === "general" && <GeneralSection showHeading={false} />}
       {section === "notifications" && <NotificationSection showHeading={false} />}
-      {section === "config" && <ConfigSection showHeading={false} />}
+      {section === "config" && <ConfigSection key={query} initialSearch={query} showHeading={false} />}
       {section === "connection" && <ConnectionSection showHeading={false} />}
       {section === "kernel" && <KernelSection showHeading={false} />}
       {section === "env" && <EnvironmentSection showHeading={false} />}

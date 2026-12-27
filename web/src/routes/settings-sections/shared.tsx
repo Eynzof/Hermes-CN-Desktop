@@ -21,6 +21,7 @@ export const CATEGORY_CN: Record<string, string> = {
   compression: "上下文压缩",
   security: "安全",
   browser: "浏览器",
+  web: "网页",
   voice: "语音",
   tts: "TTS",
   stt: "STT",

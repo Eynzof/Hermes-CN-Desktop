@@ -57,6 +57,7 @@ const GroupsRoute = lazy(() => routeLoaders.groups().then((m) => ({ default: m.G
 const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ default: m.GroupRoomRoute })));
 const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
 const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
+const CapabilitiesRoute = lazy(() => routeLoaders.capabilities().then((m) => ({ default: m.CapabilitiesRoute })));
 const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
 const VoiceRoute = lazy(() => routeLoaders.voice().then((m) => ({ default: m.VoiceRoute })));
 const BackupRoute = lazy(() => routeLoaders.backup().then((m) => ({ default: m.BackupRoute })));
@@ -125,6 +126,7 @@ function BackendApp() {
             <Route path="/groups/:roomId" element={bound(<GroupRoomRoute />)} />
             <Route path="/agents" element={bound(<AgentsRoute />)} />
             <Route path="/skills" element={bound(<SkillsRoute />)} />
+            <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
             <Route path="/models" element={bound(<ModelsRoute />)} />
             <Route path="/voice" element={bound(<VoiceRoute />)} />
             <Route path="/backup" element={bound(<BackupRoute />)} />

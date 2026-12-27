@@ -98,6 +98,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/backup") ||
       path.startsWith("/mcp") ||
       path.startsWith("/profiles") ||
+      isRoute(path, "/capabilities") ||
       path.startsWith("/models") ||
       path.startsWith("/voice") ||
       path.startsWith("/config-migration") ||

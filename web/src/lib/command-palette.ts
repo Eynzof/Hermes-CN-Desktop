@@ -211,6 +211,17 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     priority: 4,
   },
   {
+    id: "command-capabilities",
+    group: "commands",
+    label: "能力总览",
+    subtitle: "查看当前档案的核心能力与配置入口",
+    keywords: ["capabilities", "能力", "联网检索", "浏览器自动化", "图片理解", "内置记忆", "外置记忆"],
+    icon: "config",
+    action: { type: "navigate", to: "/capabilities" },
+    defaultVisible: false,
+    priority: 5,
+  },
+  {
     id: "command-models",
     group: "commands",
     label: "模型配置",

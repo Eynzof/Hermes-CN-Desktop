@@ -13,6 +13,7 @@ import {
   AiTerminalIcon,
   AiVoiceIcon,
   ImChatMultiIcon,
+  ImNetworkIcon,
   ImGatewayIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
@@ -32,6 +33,7 @@ interface CapabilityItem {
 }
 
 export const CONFIG_ITEMS: readonly CapabilityItem[] = [
+  { label: "能力总览", path: "/capabilities", icon: ImNetworkIcon },
   { label: "模型", path: "/models", icon: AiModelIcon },
   { label: "语音", path: "/voice", icon: AiVoiceIcon },
   {

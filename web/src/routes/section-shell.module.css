@@ -107,3 +107,18 @@
     background: color-mix(in srgb, var(--h-bg-pane) 96%, transparent);
   }
 }
+
+.returnLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  padding-right: var(--h-space-3);
+  margin-right: var(--h-space-3);
+  border-right: 1px solid var(--h-line-strong);
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-sm);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.returnLink:hover { text-decoration: underline; }

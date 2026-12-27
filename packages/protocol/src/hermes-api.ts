@@ -909,6 +909,23 @@ export const ToolsetInfo = z.object({
 export type ToolsetInfo = z.infer<typeof ToolsetInfo>;
 export const ToolsetsResponse = z.array(ToolsetInfo);
 
+// Only keep routing and readiness metadata. Provider credentials stay out of the overview.
+export const ToolsetConfig = z.object({
+  active_search_backend: z.string().nullish(),
+  active_extract_backend: z.string().nullish(),
+  search_via_nous: z.boolean().optional(),
+  extract_via_nous: z.boolean().optional(),
+  providers: z.array(z.object({
+    name: z.string(),
+    is_active: z.boolean(),
+    status: z.string(),
+    web_backend: z.string().optional(),
+    capabilities: z.array(z.string()).optional(),
+    managed_nous_feature: z.string().nullish(),
+  })),
+});
+export type ToolsetConfig = z.infer<typeof ToolsetConfig>;
+
 // ── MCP Servers (/api/mcp-servers) ────────────────────────────────────
 
 export const McpServerInfo = z.object({

@@ -20,6 +20,7 @@ export const routeLoaders = {
   groupRoom: () => import("@/routes/group-room"),
   agents: () => import("@/routes/agents"),
   skills: () => import("@/routes/skills"),
+  capabilities: () => import("@/routes/capabilities"),
   models: () => import("@/routes/models"),
   voice: () => import("@/routes/voice"),
   backup: () => import("@/routes/backup"),
@@ -103,6 +104,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path.startsWith("/groups/")) return "groupRoom";
   if (path === "/agents") return "agents";
   if (path === "/skills") return "skills";
+  if (path === "/capabilities") return "capabilities";
   if (path === "/models") return "models";
   if (path === "/voice") return "voice";
   if (path === "/backup") return "backup";

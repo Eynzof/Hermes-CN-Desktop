@@ -935,7 +935,24 @@ export function ModelsSection() {
   useEffect(() => {
     if (location.hash === "#moa") setActiveModelTab("moa");
     if (location.hash === "#image-gen") setActiveModelTab("image");
+    if (location.hash === "#auxiliary-vision") {
+      setActiveModelTab("auxiliary");
+      setSelectedAuxTask("vision");
+    }
   }, [location.hash]);
+
+  const hasToolKeys = nonProviderGroups.some((group) => group.category === "tool");
+  useEffect(() => {
+    if (location.hash !== "#tool-keys" || configLoading || !hasToolKeys) return;
+    setActiveModelTab("main");
+    setExpandedEnvGroups((groups) => ({ ...groups, tool: true }));
+    const frame = window.requestAnimationFrame(() => {
+      const header = document.getElementById("tool-keys");
+      header?.scrollIntoView({ block: "start" });
+      header?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [location, configLoading, hasToolKeys]);
 
   // A provider link may arrive before its catalog entry. Once resolved, the
   // link must not override a newer selection when the user adds a provider.
@@ -2003,7 +2020,9 @@ export function ModelsSection() {
             return (
               <div key={group.category} className={s.advancedEnvBlock}>
                 <button
+                  id={group.category === "tool" ? "tool-keys" : undefined}
                   className={s.providerCardHeader}
+                  aria-expanded={expanded}
                   onClick={() =>
                     setExpandedEnvGroups((prev) => ({ ...prev, [group.category]: !expanded }))
                   }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { ImRefreshIcon } from "@hermes/icons";
 import { Alert, Button, Input, LoadingState, StatusDot } from "@hermes/shared-ui";
 import type { CronJob } from "@hermes/protocol";
@@ -22,12 +23,15 @@ import {
 
 const CONFIG_SEARCH_PREVIEW_LIMIT = 50;
 
-export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
+export function ConfigSection({
+  showHeading = true,
+  initialSearch = "",
+}: SettingsSectionProps & { initialSearch?: string }) {
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const saveConfig = useSaveConfig();
   const [activeCategory, setActiveCategory] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(initialSearch);
 
   const [showAllMatches, setShowAllMatches] = useState(false);
   const fieldListRef = useRef<HTMLDivElement>(null);
@@ -63,9 +67,11 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
 
   const isSearching = searchQuery.trim().length > 0;
   const lowerSearch = searchQuery.toLowerCase();
+  const toolSection = lowerSearch === "web." || lowerSearch === "browser.";
 
   const displayFields = isSearching
     ? Object.entries(schema.fields).filter(([key, f]) => {
+        if (toolSection) return key.startsWith(lowerSearch);
         const label = key.split(".").pop()?.replace(/_/g, " ") ?? key;
         return key.toLowerCase().includes(lowerSearch)
           || label.toLowerCase().includes(lowerSearch)
@@ -83,8 +89,16 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
     <div>
       {showHeading && <h2 className={s.heading}>配置</h2>}
       <p className={s.desc}>
-        Hermes Agent 共有 {Object.keys(schema.fields).length} 个配置项，
-        分为 {categories.length} 类。修改后点击旁边的“保存”即可生效。
+        {toolSection ? (
+          <>
+            {lowerSearch === "web."
+              ? "网页搜索和正文提取可以分别指定服务。"
+              : "在这里设置浏览器引擎或连接已有浏览器。"}
+            如需服务密钥，请前往 <Link className={s.toolKeysLink} to="/models#tool-keys">模型 → 工具密钥</Link>。
+          </>
+        ) : (
+          <>Hermes Agent 共有 {Object.keys(schema.fields).length} 个配置项，分为 {categories.length} 类。修改后点击旁边的“保存”即可生效。</>
+        )}
       </p>
 
       <div style={{ marginBottom: 12 }}>

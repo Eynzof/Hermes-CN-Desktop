@@ -118,6 +118,13 @@ afterEach(() => {
 });
 
 describe("桌面模型页的 HashRouter 深链", () => {
+  it("从能力总览直达辅助模型的视觉分析", async () => {
+    window.history.replaceState(null, "", "/index.html#/models#auxiliary-vision");
+    renderDesktopRoutes();
+    expect(await screen.findByText("图片输入模式")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /视觉分析/ }).getAttribute("data-active")).toBe("true");
+  });
+
   it("首次配置模型选中 DeepSeek，并显示其密钥字段和官方地址", async () => {
     renderDesktopRoutes();
     fireEvent.click(screen.getByRole("button", { name: "去设置 DeepSeek" }));

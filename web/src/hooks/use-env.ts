@@ -26,6 +26,7 @@ export function useSetEnv() {
       putJSON("/api/env", vars, MutationOkResponse),
     onSuccess: () => {
       clearProviderListings(qc);
+      void qc.invalidateQueries({ queryKey: ["toolsets"] });
       return qc.invalidateQueries({ queryKey: ["env"] });
     },
   });
@@ -37,6 +38,7 @@ export function useDeleteEnv() {
     mutationFn: (key: string) => deleteJSON("/api/env", { key }, MutationOkResponse),
     onSuccess: () => {
       clearProviderListings(qc);
+      void qc.invalidateQueries({ queryKey: ["toolsets"] });
       return qc.invalidateQueries({ queryKey: ["env"] });
     },
   });

@@ -80,6 +80,8 @@ export function useSaveConfig() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });
+      // The overview may be inactive while the user edits web, browser or vision settings.
+      void qc.invalidateQueries({ queryKey: ["toolsets"] });
       // 服务商已变更，工作台须重新请求模型清单。
       void refreshModelOptions(qc);
     },

@@ -4031,3 +4031,9 @@ button.providerWebsiteButton:hover {
   font: inherit;
   cursor: pointer;
 }
+
+.toolKeysLink {
+  font-weight: 600;
+  color: var(--h-text);
+  text-underline-offset: 0.2em;
+}
