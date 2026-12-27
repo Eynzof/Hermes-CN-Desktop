@@ -547,10 +547,20 @@ pub async fn gateway_ws_open(
             // tell the frontend explicitly (the close-code event handles the
             // reconnect-suppression, this drives the banner).
             if close_code == Some(4401) {
-                if let Ok(inner) = app_r.state::<AppState>().inner.lock() {
-                    if inner.oauth_session.is_some() {
-                        emit_ws_auth_expired(&app_r, &inner.api_base_url.clone());
-                    }
+                let expired_base_url =
+                    app_r
+                        .state::<AppState>()
+                        .inner
+                        .lock()
+                        .ok()
+                        .and_then(|inner| {
+                            inner
+                                .oauth_session
+                                .is_some()
+                                .then(|| inner.api_base_url.clone())
+                        });
+                if let Some(base_url) = expired_base_url {
+                    emit_ws_auth_expired(&app_r, &base_url);
                 }
             }
             let _ = app_r.emit(
@@ -626,39 +636,56 @@ fn emit_ws_auth_expired(app: &tauri::AppHandle, base_url: &str) {
     );
 }
 
+fn send_relay_frame<F>(
+    state: &AppState,
+    connection_id: &str,
+    data: String,
+    on_outbound: F,
+) -> Result<(), AppError>
+where
+    F: FnOnce(turn_notify::Outbound),
+{
+    let tx = {
+        let inner = state.inner.lock()?;
+        match &inner.gateway_ws {
+            Some(handle) if handle.connection_id == connection_id => handle.tx.clone(),
+            _ => {
+                return Err(AppError::GatewayWs(
+                    "no active relay connection".to_string(),
+                ));
+            }
+        }
+    };
+
+    // 记下页面发起的回合（prompt.submit / session.interrupt），供收进托盘时兜底通知。
+    // 只看不改；排进发送队列成功后才记，没发出去的 prompt 不算回合。
+    // `state.inner` 必须在此之前释放，避免后续 `tray::sync_menu_from_runtime` 再次锁 `AppState::inner` 导致自死锁。
+    let observed = turn_notify::parse_outbound(&data);
+    tx.send(data)
+        .map_err(|_| AppError::GatewayWs("relay send channel closed".to_string()))?;
+    if let Some(outbound) = observed {
+        on_outbound(outbound);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gateway_ws_send(
     app: tauri::AppHandle,
     input: GatewayWsSendInput,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let inner = state.inner.lock()?;
-    match &inner.gateway_ws {
-        Some(handle) if handle.connection_id == input.connection_id => {
-            // 记下页面发起的回合（prompt.submit / session.interrupt），供收进托盘时兜底通知。
-            // 只看不改；排进发送队列成功后才记，没发出去的 prompt 不算回合。
-            let observed = turn_notify::parse_outbound(&input.data);
-            handle
-                .tx
-                .send(input.data)
-                .map_err(|_| AppError::GatewayWs("relay send channel closed".to_string()))?;
-            if let Some(outbound) = observed {
-                if let Ok(mut watch) = turn_notify::watch().lock() {
-                    watch.on_outbound(outbound);
-                }
-                let live = crate::background::live_telemetry();
-                crate::prevent_sleep::sync_runtime_activity(
-                    crate::background::current_active_task_count(),
-                    live.gateway_running,
-                );
-                crate::tray::sync_menu_from_runtime(&app);
-            }
-            Ok(())
+    send_relay_frame(&state, &input.connection_id, input.data, |outbound| {
+        if let Ok(mut watch) = turn_notify::watch().lock() {
+            watch.on_outbound(outbound);
         }
-        _ => Err(AppError::GatewayWs(
-            "no active relay connection".to_string(),
-        )),
-    }
+        let live = crate::background::live_telemetry();
+        crate::prevent_sleep::sync_runtime_activity(
+            crate::background::current_active_task_count(),
+            live.gateway_running,
+        );
+        crate::tray::sync_menu_from_runtime(&app);
+    })
 }
 
 #[tauri::command]
@@ -748,5 +775,63 @@ mod tests {
         }
         let full = batcher.push(delta_frame(RELAY_MAX_BATCH_FRAMES, "last"), t1);
         assert_eq!(full.map(|v| v.len()), Some(RELAY_MAX_BATCH_FRAMES));
+    }
+
+    #[test]
+    fn send_relay_frame_releases_app_state_lock_before_outbound_hook() {
+        let state = AppState::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.gateway_ws = Some(GatewayWsHandle {
+                connection_id: "conn-1".to_string(),
+                tx,
+                abort: Arc::new(AtomicBool::new(false)),
+                notify: Arc::new(Notify::new()),
+            });
+        }
+
+        let prompt_frame = r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{"session_id":"s-1","text":"hello"}}"#
+            .to_string();
+        let mut prompt_hook_ran = false;
+        send_relay_frame(&state, "conn-1", prompt_frame.clone(), |outbound| {
+            prompt_hook_ran = true;
+            assert!(matches!(
+                outbound,
+                turn_notify::Outbound::Prompt { ref session_id, .. } if session_id == "s-1"
+            ));
+            // Simulates `tray::sync_menu_from_runtime` re-acquiring `AppState::inner`.
+            // If `send_relay_frame` still held the mutex, `try_lock` would fail with WouldBlock
+            // (and a blocking `.lock()` would self-deadlock).
+            let guard = state
+                .inner
+                .try_lock()
+                .expect("AppState::inner must not be held during post-send hook");
+            assert!(guard.gateway_ws.is_some());
+        })
+        .unwrap();
+        assert!(prompt_hook_ran);
+        assert_eq!(rx.try_recv().unwrap(), prompt_frame);
+
+        let interrupt_frame =
+            r#"{"jsonrpc":"2.0","id":2,"method":"session.interrupt","params":{"session_id":"s-1"}}"#
+                .to_string();
+        let mut interrupt_hook_ran = false;
+        send_relay_frame(&state, "conn-1", interrupt_frame.clone(), |outbound| {
+            interrupt_hook_ran = true;
+            assert_eq!(
+                outbound,
+                turn_notify::Outbound::Interrupt {
+                    session_id: "s-1".to_string(),
+                }
+            );
+            let _guard = state
+                .inner
+                .try_lock()
+                .expect("AppState::inner must not be held during interrupt post-send hook");
+        })
+        .unwrap();
+        assert!(interrupt_hook_ran);
+        assert_eq!(rx.try_recv().unwrap(), interrupt_frame);
     }
 }
