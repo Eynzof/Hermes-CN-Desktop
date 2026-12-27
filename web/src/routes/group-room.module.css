@@ -66,12 +66,18 @@
 .memberBar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   width: 100%;
   max-width: var(--conversation-max-width);
   box-sizing: border-box;
   margin: 0 auto;
   padding: 8px 28px 4px;
+}
+
+.memberSettings {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .memberChip {

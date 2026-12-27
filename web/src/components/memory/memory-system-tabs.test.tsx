@@ -68,4 +68,14 @@ describe("MemorySystemTabs", () => {
     expect(screen.getByRole("tab", { name: "OpenViking" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Hindsight" })).toBeNull();
   });
+
+  it("支持通过 end 槽位在 Tab 行右端承载操作按钮", () => {
+    render(
+      <MemoryRouter initialEntries={["/memory"]}>
+        <MemorySystemTabs active="memory" end={<button type="button">刷新</button>} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
+  });
 });

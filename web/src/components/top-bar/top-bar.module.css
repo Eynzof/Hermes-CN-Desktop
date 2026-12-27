@@ -1,7 +1,6 @@
 .topBar {
   width: 100%;
-  height: 48px;
-  padding-right: calc(var(--h-floating-toolbar-w, 220px) + 24px);
+  height: var(--h-shell-topbar-h, 44px);
   background: transparent;
   border-bottom: 1px solid var(--h-line-soft);
   font-family: var(--h-font-ui);
@@ -13,11 +12,11 @@
 }
 
 .inner {
-  width: calc(100% - var(--h-page-content-gutter-x));
-  max-width: var(--h-page-content-max-width);
+  width: 100%;
   height: 100%;
-  margin-left: var(--h-page-content-gutter-x);
-  margin-right: auto;
+  padding-left: var(--h-page-content-gutter-x);
+  padding-right: calc(var(--h-floating-toolbar-w, 220px) + 24px);
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -32,8 +31,13 @@
   overflow: hidden;
 }
 
+.titleGroup button,
+.titleGroup a {
+  -webkit-app-region: no-drag;
+}
+
 .title {
-  /* 长标题单行省略，绝不折行撑破 44px 顶栏，且把副标题与右侧操作区让出来。 */
+  /* 长标题单行省略，绝不折行撑破 44px 顶栏，且把副标题与右侧全局胶囊安全区让出来。 */
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
@@ -58,67 +62,8 @@
   white-space: nowrap;
 }
 
-.spacer {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.actions {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  align-self: center;
-  -webkit-app-region: no-drag;
-}
-
 @media (max-width: 960px) {
   .sub {
     flex-shrink: 1;
   }
-}
-
-.actions button {
-  box-sizing: border-box;
-  height: var(--h-button-height-sm);
-  min-height: var(--h-button-height-sm);
-  padding-block: 0;
-  padding-inline: var(--h-button-padding-x-sm);
-  font-family: var(--h-font-ui);
-  font-size: var(--h-button-font-size-sm);
-  line-height: 1;
-}
-
-.actions button[data-icon-only="true"] {
-  width: var(--h-button-height-sm);
-  padding-inline: 0;
-}
-
-.actions button > svg {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-}
-
-.chip {
-  height: var(--h-button-height-sm);
-  min-height: var(--h-button-height-sm);
-  font-size: var(--h-button-font-size-sm);
-  color: var(--h-text-2);
-  padding: 0 var(--h-button-padding-x-sm);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  cursor: pointer;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  gap: var(--h-button-gap);
-}
-.chip[data-active="true"] {
-  color: var(--h-text);
-  background: var(--h-bg-chip);
-  border-color: var(--h-accent-border);
-}
-.chip:hover {
-  background: var(--h-bg-soft);
 }

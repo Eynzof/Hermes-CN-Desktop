@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ImRefreshIcon, SysAnalyticsIcon } from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { SectionShell } from "./section-shell";
-import { TopBarActionButton } from "@/components/top-bar/top-bar";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { useAnalytics } from "@/hooks/use-analytics";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import { useStatus } from "@/hooks/use-status";
@@ -510,23 +510,30 @@ export function AnalyticsRoute() {
   };
 
   return (
-    <SectionShell
-      title="数据分析"
-      sub={subtitle}
-      right={(
-        <>
-          <PeriodSwitch days={days} onChange={setDays} />
-          <TopBarActionButton
-            onClick={refreshAll}
-            loading={query.isFetching || statsLoading}
-            leadingIcon={<ImRefreshIcon size={12} />}
-          >
-            刷新
-          </TopBarActionButton>
-        </>
-      )}
-    >
+    <SectionShell title="数据分析" sub={subtitle}>
       <div className={s.page}>
+        <ContentActionStrip
+          className={s.actionStrip}
+          lead={
+            vm
+              ? `统计范围：最近 ${vm.periodDays} 天 · 包含 Token 用量、对话分布、缓存命中率与模型性能。`
+              : "按时间范围查看 Token 用量、对话分布、缓存命中率与模型性能。"
+          }
+          actions={(
+            <>
+              <PeriodSwitch days={days} onChange={setDays} />
+              <Button
+                variant="outline"
+                size="md"
+                onClick={refreshAll}
+                loading={query.isFetching || statsLoading}
+                leadingIcon={<ImRefreshIcon size={16} />}
+              >
+                刷新
+              </Button>
+            </>
+          )}
+        />
         {query.isLoading ? (
           <AnalyticsLoading />
         ) : errorView ? (

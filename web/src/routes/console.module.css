@@ -20,37 +20,6 @@
   gap: 16px;
 }
 
-.topActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.secondaryButton,
-.dangerButton {
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  padding: 8px 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--h-bg-chip);
-  color: var(--h-text-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.secondaryButton:hover,
-.dangerButton:hover:not(:disabled) {
-  color: var(--h-text);
-  border-color: rgba(255, 122, 61, 0.42);
-}
-
-.dangerButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
 .summaryCard,
 .terminalCard,
 .panel,
@@ -132,13 +101,30 @@
 }
 
 .terminalHeader {
-  height: 44px;
-  padding: 0 16px;
+  min-height: 44px;
+  padding: 8px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   border-bottom: 1px solid var(--h-line);
   background: var(--h-bg-pane);
+}
+
+.terminalHeaderLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.terminalActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .terminalTitle,

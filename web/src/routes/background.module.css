@@ -5,11 +5,8 @@
   padding-bottom: 32px;
 }
 
-.headerActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.actionStrip {
+  margin-bottom: 0;
 }
 
 .card {

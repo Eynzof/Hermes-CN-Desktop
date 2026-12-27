@@ -17,21 +17,11 @@
   margin: 16px auto 0;
 }
 
-.tabHint {
+.tabActions {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
-  color: var(--h-text-3);
   white-space: nowrap;
-}
-
-.tabHint code {
-  font-family: var(--h-font-mono);
-  background: var(--h-bg-code);
-  padding: 4px 4px;
-  border-radius: var(--h-radius-xs);
-  font-size: 11px;
 }
 
 /* 主体 split：360px 列表 + 1fr 详情 */
@@ -266,12 +256,25 @@
   color: var(--h-accent);
 }
 
-/* 列表底部"还有 N 个未翻译"提示 */
+/* 列表底部说明提示 */
 .listFooterHint {
-  padding: 16px 20px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px 24px;
   font-size: 11.5px;
   color: var(--h-text-3);
   text-align: center;
+  line-height: 1.5;
+}
+
+.listFooterHint code {
+  font-family: var(--h-font-mono);
+  background: var(--h-bg-code);
+  padding: 0 4px;
+  border-radius: var(--h-radius-xs);
+  font-size: 11px;
 }
 
 /* === 右侧详情 === */

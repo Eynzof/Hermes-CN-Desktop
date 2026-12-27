@@ -199,13 +199,21 @@ export function ProfileBuilderRoute() {
 
   return (
     <SectionShell
-      title="新建档案"
+      title={(
+        <span className={s.titleWithBack}>
+          <button
+            type="button"
+            className={s.backButton}
+            aria-label="返回档案"
+            title="返回档案"
+            onClick={() => navigate("/profiles")}
+          >
+            <CtrlArrowLeftIcon size={16} />
+          </button>
+          <span className={s.titleText}>新建档案</span>
+        </span>
+      )}
       sub="按步骤创建"
-      right={
-        <Button variant="outline" size="sm" leadingIcon={<CtrlArrowLeftIcon size={16} />} onClick={() => navigate("/profiles")}>
-          返回档案
-        </Button>
-      }
     >
       <div className={s.wrap}>
         <div className={s.stepper}>

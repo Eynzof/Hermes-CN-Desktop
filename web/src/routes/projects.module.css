@@ -51,10 +51,17 @@
 }
 
 .sortHint {
-  margin-left: auto;
   font-size: 11.5px;
   color: var(--h-text-3);
   font-family: var(--h-font-ui);
+}
+
+.filterActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .scroll {

@@ -77,7 +77,7 @@ import {
   SessionRenameModal,
   SessionRowMenu,
 } from "@/components/session-actions";
-import { TopBar, TopBarActionButton } from "@/components/top-bar/top-bar";
+import { TopBar } from "@/components/top-bar/top-bar";
 import { HistoryModelCell, HistorySourceBadge } from "./history-badges";
 import s from "./history.module.css";
 
@@ -667,22 +667,6 @@ export function HistoryRoute() {
               ? undefined
               : `${filtered.length} / ${scopedSessions.length} 个对话`
         }
-        right={
-          showEmptyZeroState ? undefined : (
-            <>
-              <span className={s.headerStat}>
-                今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
-              </span>
-              <TopBarActionButton
-                onClick={startBulkDeleteMode}
-                disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
-              >
-                <ChatDeleteIcon size={12} />
-                批量删除
-              </TopBarActionButton>
-            </>
-          )
-        }
       />
 
       {!showEmptyZeroState ? (
@@ -771,6 +755,20 @@ export function HistoryRoute() {
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
+          </div>
+          <div className={s.filtersActions}>
+            <span className={s.headerStat}>
+              今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              leadingIcon={<ChatDeleteIcon size={12} />}
+              onClick={startBulkDeleteMode}
+              disabled={bulkDeleteMode || deleteSessions.isPending || filtered.length === 0}
+            >
+              批量删除
+            </Button>
           </div>
           </div>
 

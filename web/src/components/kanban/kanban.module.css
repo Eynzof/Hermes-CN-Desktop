@@ -12,7 +12,7 @@
   overflow: hidden;
 }
 
-.topActions,
+.toolbarActions,
 .row,
 .toolbar,
 .headerActions {
@@ -28,9 +28,16 @@
 .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 
 .toolbar {
+  min-height: 44px;
+  box-sizing: border-box;
   flex-wrap: wrap;
   padding: 8px var(--h-page-content-gutter-x);
   border-bottom: 1px solid var(--h-line-soft);
+}
+
+.toolbarActions {
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .headerActions { margin-left: auto; gap: 4px; }

@@ -16,6 +16,14 @@
   text-decoration: underline;
 }
 
+.tabsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .pageTabs {
   width: fit-content;
   display: inline-flex;
@@ -50,28 +58,6 @@
   color: var(--h-text);
   font-weight: 600;
   box-shadow: var(--h-shadow-thumb);
-}
-
-/* ── header right slot ─────────────────────────────────────── */
-.headRight {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.profileChip {
-  font-family: var(--h-font-mono);
-  font-size: 11px;
-  color: var(--h-text-2);
-  background: var(--h-bg-chip);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  display: inline-flex;
-  align-items: center;
-  box-sizing: border-box;
-  height: var(--h-button-height-sm);
-  padding: 0 12px;
-  line-height: 1;
 }
 
 /* ── panel ─────────────────────────────────────────────────── */

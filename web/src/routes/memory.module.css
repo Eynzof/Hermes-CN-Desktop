@@ -5,12 +5,6 @@
   max-width: var(--h-page-content-max-width);
 }
 
-.headerActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .pendingWrap {
   margin-bottom: 16px;
   max-width: var(--h-page-content-max-width);

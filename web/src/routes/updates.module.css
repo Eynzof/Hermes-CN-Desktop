@@ -1,35 +1,7 @@
 .page {
   width: 100%;
-  max-width: 920px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
   box-sizing: border-box;
-  margin: 0 auto;
-  padding: 28px 32px 48px;
   color: var(--h-text);
-}
-
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 20px;
-}
-
-.header h1 {
-  margin: 0 0 4px;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.header p {
-  margin: 0;
-  color: var(--h-text-2);
-  font-size: 12.5px;
-  line-height: 1.6;
 }
 
 /* ── Current Version & Update Status Card ────────────────────────────── */
@@ -632,18 +604,9 @@
 }
 
 @media (max-width: 640px) {
-  .page {
-    padding: 16px;
-  }
-
   .card,
   .releaseGroup {
     padding: 16px;
-  }
-
-  .header {
-    align-items: flex-start;
-    gap: 12px;
   }
 
   .changelogRow {

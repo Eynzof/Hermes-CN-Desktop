@@ -6,11 +6,8 @@
   font-family: var(--h-font-cn);
 }
 
-.intro {
-  margin: 0;
-  color: var(--h-text-2);
-  font-size: 13px;
-  line-height: 1.7;
+.actionStrip {
+  margin-bottom: 0;
 }
 
 .banner {

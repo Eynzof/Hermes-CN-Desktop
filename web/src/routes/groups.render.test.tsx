@@ -147,11 +147,11 @@ describe("群聊列表：网关没在跑时", () => {
     ready();
     h.gatewayChecking = true;
     renderList();
-    // 顶栏和空列表里的两个「新建群聊」都灰着。
-    for (const create of createButtons()) {
-      expect(create.disabled).toBe(true);
-      expect(create.title).toBe("正在确认群聊服务状态，稍等一下再建群");
-    }
+    // 空态下只保留唯一实心主按钮「新建群聊」，且保持禁用提示。
+    const buttons = createButtons();
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
+    expect(buttons[0].title).toBe("正在确认群聊服务状态，稍等一下再建群");
   });
 
   it("启动太久（超过上限）：还提示启动中，但能新建群", () => {

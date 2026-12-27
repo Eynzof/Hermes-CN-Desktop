@@ -38,27 +38,10 @@ export function SoulRoute() {
   const error = soulQuery.error;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;
 
-  const right = (
-    <div className={s.headRight}>
-      <span className={s.profileChip} title="当前档案">
-        {profile}
-      </span>
-      <Button
-        type="button"
-        variant="outline"
-        loading={soulQuery.isFetching}
-        leadingIcon={<ImRefreshIcon size={16} />}
-        onClick={() => void soulQuery.refetch()}
-      >
-        刷新
-      </Button>
-    </div>
-  );
-
   const clean = !errorMessage && !editor.dirty && !editor.conflict && !editor.pendingDraft;
 
   return (
-    <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md" right={right}>
+    <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md">
       <SettingsHero
         ok={!errorMessage}
         icon={<AiSoulIcon size={24} />}
@@ -82,26 +65,38 @@ export function SoulRoute() {
         <div className={s.soulPage}>
           {errorMessage && <div className={s.errorState}>{errorMessage}</div>}
 
-          <div className={s.pageTabs} role="tablist" aria-label="人格市场或自定义人格">
-            <button
+          <div className={s.tabsBar}>
+            <div className={s.pageTabs} role="tablist" aria-label="人格市场或自定义人格">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={page === "market"}
+                data-active={page === "market" ? "true" : undefined}
+                onClick={() => setPage("market")}
+              >
+                <NavMarketplaceIcon size={16} /> 人格市场
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={page === "custom"}
+                data-active={page === "custom" ? "true" : undefined}
+                onClick={() => setPage("custom")}
+              >
+                <NavUserIcon size={16} /> {HERMES_PERSONA_TAB_LABEL}
+                {(editor.dirty || editor.pendingDraft) && <span className={s.tabDot} aria-label="有未保存的改动" />}
+              </button>
+            </div>
+            <Button
               type="button"
-              role="tab"
-              aria-selected={page === "market"}
-              data-active={page === "market" ? "true" : undefined}
-              onClick={() => setPage("market")}
+              variant="outline"
+              size="md"
+              loading={soulQuery.isFetching}
+              leadingIcon={<ImRefreshIcon size={16} />}
+              onClick={() => void soulQuery.refetch()}
             >
-              <NavMarketplaceIcon size={16} /> 人格市场
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={page === "custom"}
-              data-active={page === "custom" ? "true" : undefined}
-              onClick={() => setPage("custom")}
-            >
-              <NavUserIcon size={16} /> {HERMES_PERSONA_TAB_LABEL}
-              {(editor.dirty || editor.pendingDraft) && <span className={s.tabDot} aria-label="有未保存的改动" />}
-            </button>
+              刷新
+            </Button>
           </div>
 
           {page === "market" ? (

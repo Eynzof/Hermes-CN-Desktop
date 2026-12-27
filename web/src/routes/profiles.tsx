@@ -21,6 +21,7 @@ import {
   ProfileRenameDialog,
   ProfileSoulDialog,
 } from "@/components/profiles";
+import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { SectionShell } from "./section-shell";
 import s from "./profiles.module.css";
 
@@ -79,37 +80,33 @@ export function ProfilesRoute() {
     setEditor({ kind, profile });
 
   return (
-    <SectionShell
-      title="档案"
-      sub={sub}
-      right={
-        !isError && !isLoading ? (
-          <span style={{ display: "inline-flex", gap: 8 }}>
-            <Button
-              variant="outline"
-              size="sm"
-              leadingIcon={<AiMigrationIcon size={16} />}
-              onClick={() => navigate("/profiles/new")}
-            >
-              创建向导
-            </Button>
-            <Button
-              variant="solid"
-              tone="accent"
-              size="sm"
-              leadingIcon={<CtrlPlusIcon size={16} />}
-              onClick={open("create")}
-            >
-              新建档案
-            </Button>
-          </span>
-        ) : undefined
-      }
-    >
-      <p className={s.desc}>
-        每个档案都是一套独立的环境，有各自的配置、密钥、人格（SOUL.md）、对话、技能和记忆。
-        Hermes 启动时会加载当前档案的数据。
-      </p>
+    <SectionShell title="档案" sub={sub}>
+      <ContentActionStrip
+        lead="每个档案都是一套独立的环境，有各自的配置、密钥、人格（SOUL.md）、对话、技能和记忆。Hermes 启动时会加载当前档案的数据。"
+        actions={
+          !isError && !isLoading ? (
+            <>
+              <Button
+                variant="outline"
+                size="md"
+                leadingIcon={<AiMigrationIcon size={16} />}
+                onClick={() => navigate("/profiles/new")}
+              >
+                创建向导
+              </Button>
+              <Button
+                variant="solid"
+                tone="accent"
+                size="md"
+                leadingIcon={<CtrlPlusIcon size={16} />}
+                onClick={open("create")}
+              >
+                新建档案
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
 
       {runtime.isAttached() ? (
         <div className={s.warning}>

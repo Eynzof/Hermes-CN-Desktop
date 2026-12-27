@@ -99,6 +99,8 @@
 .hero {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
   padding: 20px;
   border: 1px solid var(--h-line-soft);
@@ -108,9 +110,18 @@
 
 .heroLeft {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 16px;
   min-width: 0;
+}
+
+.heroActions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .iconBox {
