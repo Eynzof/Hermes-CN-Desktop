@@ -18,6 +18,11 @@ import {
   reduceMoaProgressEvent,
   reduceMoaReferenceEvent,
 } from "./moa-events";
+import {
+  parseRetryWaitPayload,
+  reduceStatusUpdateEvent,
+  reduceTurnPhaseEvent,
+} from "./retry-wait";
 import type {
   ChatSessionRuntime,
   HermesToolPart,
@@ -42,7 +47,6 @@ import {
   isMoaStatusKind,
   isProviderStatusKind,
   isStreamingStatus,
-  localizeStatusUpdate,
   looseComparableText,
   mergeFinalTextPart,
   OPTIMISTIC_ASSISTANT_PROGRESS,
@@ -209,6 +213,7 @@ function reduceGatewayEventInner(
           statusMessage: "",
           statusKind: undefined,
           statusUpdatedAt: undefined,
+          retryWait: undefined,
           activeAssistantId: id,
           turnStartedAt: changedTurn ? now : runtime.turnStartedAt ?? now,
           turnFirstTokenAt: undefined,
@@ -320,6 +325,7 @@ function reduceGatewayEventInner(
       if (waitNotice) {
         const waitKind = providerWaitStatusKind(waitNotice);
         const displayWait = localizeProviderWaitNotice(waitNotice) || waitNotice;
+        const parsedRetry = parseRetryWaitPayload(payload, waitKind, waitNotice, now);
         return updateActiveAssistant(
           {
             ...runtime,
@@ -329,6 +335,7 @@ function reduceGatewayEventInner(
             statusMessage: displayWait,
             statusKind: waitKind,
             statusUpdatedAt: now,
+            retryWait: parsedRetry.action === "set" ? parsedRetry.state : undefined,
             updatedAt: now,
           },
           sessionId,
@@ -465,6 +472,7 @@ function reduceGatewayEventInner(
         statusMessage: warningText ?? "",
         statusKind: warningText ? "warn" : undefined,
         statusUpdatedAt: warningText ? now : undefined,
+        retryWait: undefined,
         turnStartedAt: undefined,
         turnFirstTokenAt: undefined,
         turnJoinedMidway: undefined,
@@ -520,6 +528,7 @@ function reduceGatewayEventInner(
         statusMessage: name ? `正在准备调用 ${name}…` : "正在准备调用工具…",
         statusKind: "tool_generating",
         statusUpdatedAt: now,
+        retryWait: undefined,
         updatedAt: now,
       };
     }
@@ -647,37 +656,11 @@ function reduceGatewayEventInner(
       };
     }
 
-    case "status.update": {
-      const kind = typeof payload.kind === "string" ? payload.kind : "status";
-      const text = typeof payload.text === "string" ? payload.text : "";
-      const isReadyClear = kind === "ready" || text === "ready";
-      const localized = localizeStatusUpdate(kind, text);
-      const nextStatusMessage = localized !== undefined ? localized : runtime.statusMessage;
-      const nextRuntime: ChatSessionRuntime = {
-        ...runtime,
-        statusMessage: nextStatusMessage,
-        statusKind: isReadyClear ? undefined : kind,
-        statusUpdatedAt: isReadyClear ? undefined : now,
-        updatedAt: now,
-      };
-      if (
-        runtime.activeAssistantId &&
-        (kind === "provider_wait" || kind === "provider_retry" || kind === "provider_stalled") &&
-        nextStatusMessage
-      ) {
-        return updateMessage(nextRuntime, runtime.activeAssistantId, (message) => ({
-          ...message,
-          parts: upsertProgressPart(message.parts, nextStatusMessage),
-        }));
-      }
-      if (runtime.activeAssistantId && isReadyClear && isProviderStatusKind(runtime.statusKind)) {
-        return updateMessage(nextRuntime, runtime.activeAssistantId, (message) => ({
-          ...message,
-          parts: withoutProgressParts(message.parts),
-        }));
-      }
-      return nextRuntime;
-    }
+    case "status.update":
+      return reduceStatusUpdateEvent(runtime, payload, now);
+
+    case "turn.phase":
+      return reduceTurnPhaseEvent(runtime, payload, now);
 
     case "error": {
       const text = pickErrorText(payload, "发生错误");
@@ -700,6 +683,7 @@ function reduceGatewayEventInner(
         statusMessage: text,
         statusKind: "error",
         statusUpdatedAt: now,
+        retryWait: undefined,
         activeAssistantId: undefined,
         interrupted: undefined,
         updatedAt: now,
@@ -722,6 +706,7 @@ function reduceGatewayEventInner(
         statusMessage: "连接已断开",
         statusKind: "error",
         statusUpdatedAt: now,
+        retryWait: undefined,
         activeAssistantId: undefined,
         updatedAt: now,
       };

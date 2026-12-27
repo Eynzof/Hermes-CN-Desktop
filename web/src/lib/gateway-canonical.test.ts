@@ -89,6 +89,11 @@ describe("gateway-canonical protocol adapter", () => {
       method: "session.interrupt",
       params: { session_id: "s1", execution_generation: 2, profile: "work" },
     });
+    expect(translateCanonicalRequest("session.retry_now", { session_id: "s1" }, tracker)).toEqual({
+      kind: "send",
+      method: "session.retry_now",
+      params: { session_id: "s1", profile: "work" },
+    });
     expect(
       translateCanonicalRequest("session.redirect", { session_id: "s1", text: "pivot" }, tracker),
     ).toEqual({

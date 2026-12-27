@@ -46,12 +46,14 @@ import sendTransitionStyles from "../send-transition.module.css";
 import s from "../message-timeline.module.css";
 import checkpointStyles from "../checkpoint-drawer.module.css";
 import b from "./message-bubble.module.css";
+import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import {
   MessageBlocks,
   ProgressBlock,
   SystemNoticeText,
   getCopyableText,
   getReadableText,
+  type RetryNowResult,
 } from "./message-blocks";
 import { MessageStatsFooter, sessionUsageFallbackStats } from "./message-stats";
 
@@ -90,6 +92,8 @@ export interface MessageBubbleProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   liveStatusMessage?: string;
+  retryWait?: RetryWaitState;
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
   actionPlan?: MessageActionPlan;
@@ -217,6 +221,8 @@ export const MessageBubble = memo(function MessageBubble({
   sessionUsage,
   progressModel,
   liveStatusMessage,
+  retryWait,
+  onRetryNow,
   speech,
   onRetry,
   actionPlan,
@@ -545,6 +551,8 @@ export const MessageBubble = memo(function MessageBubble({
                 sessionUsage={sessionUsage}
                 progressModel={progressModel}
                 liveStatusMessage={liveStatusMessage}
+                retryWait={retryWait}
+                onRetryNow={onRetryNow}
               />
               {hasPublishedArtifacts ? (
                 <PublishedArtifactList
@@ -586,6 +594,8 @@ export const MessageBubble = memo(function MessageBubble({
                   sessionUsage={sessionUsage}
                   progressModel={progressModel}
                   statusText={liveStatusMessage}
+                  retryWait={retryWait}
+                  onRetryNow={onRetryNow}
                   replying={Boolean(message.text?.trim())}
                 />
               ) : null}

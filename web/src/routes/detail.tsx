@@ -188,19 +188,10 @@ export function DetailRoute() {
   const gateway = useGateway();
   const submitRecoverable = useSubmitRecoverablePrompt(gateway);
   const {
-    closeSession,
-    resumeSession,
-    interruptSession,
-    redirectSession,
-    getSessionUsage,
-    compressSession,
-    getModelOptions,
-    setSessionModel,
-    setSessionReasoningEffort,
-    completePath,
-    execSlashCommand,
-    undoSessionTurns,
-    regenerateSessionMessage,
+    closeSession, resumeSession, interruptSession, retryNowSession, redirectSession,
+    getSessionUsage, compressSession, getModelOptions, setSessionModel,
+    setSessionReasoningEffort, completePath, execSlashCommand,
+    undoSessionTurns, regenerateSessionMessage,
   } = gateway;
   const { data: modelOptionsCache } = useModelOptions();
   const activeProfile = useActiveProfileName();
@@ -969,6 +960,11 @@ export function DetailRoute() {
   }, [interruptSession, runtimeIsBusy, runtimeSessionId, sendQueue, taskId]);
   onStopRef.current = onStop;
 
+  const onRetryNow = useCallback(() => {
+    const id = runtimeSessionId ?? taskId;
+    return id && runtimeIsBusy ? retryNowSession(id) : Promise.resolve({ ok: false, woke: false });
+  }, [retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
+
   const homeSendEnter = useHomeSendChromeEnter(taskId);
   const title = chatAgent
     ? chatAgent.label
@@ -1170,6 +1166,8 @@ export function DetailRoute() {
                   deliveryNotices={deliveryNotices}
                   loading={isLoading && runtime.messages.length === 0}
                   statusMessage={timelineStatus}
+                  retryWait={runtimeIsBusy ? runtime.retryWait : undefined}
+                  onRetryNow={runtimeIsBusy ? onRetryNow : undefined}
                   pendingApproval={
                     pendingApproval || pendingClarification || pendingSecret ? <>
                       {pendingApproval && <ApprovalCard approval={pendingApproval} profile={ownerProfile} />}

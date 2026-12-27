@@ -1811,6 +1811,12 @@ export const SessionYoloConfigResult = z.object({
 }).passthrough();
 export type SessionYoloConfigResult = z.infer<typeof SessionYoloConfigResult>;
 
+export const SessionRetryNowResult = z.object({
+  ok: z.boolean(),
+  woke: z.boolean(),
+}).passthrough();
+export type SessionRetryNowResult = z.infer<typeof SessionRetryNowResult>;
+
 export const GatewayMessageUsage = z
   .object({
     model: z.string().optional(),
@@ -1899,6 +1905,26 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     payload: z.object({
       kind: z.string().optional(),
       text: z.string().optional(),
+      attempt: z.number().optional(),
+      max_attempts: z.number().optional(),
+      retry_in_s: z.number().optional(),
+      retry_at_ms: z.number().optional(),
+      can_retry_now: z.boolean().optional(),
+    }).passthrough().optional(),
+  }).passthrough(),
+  z.object({
+    type: z.literal("turn.phase"),
+    session_id: z.string().optional(),
+    payload: z.object({
+      phase: z.string(),
+      text: z.string().optional(),
+      at: z.number().optional(),
+      attempt: z.number().optional(),
+      max_attempts: z.number().optional(),
+      retry_in_s: z.number().optional(),
+      retry_at_ms: z.number().optional(),
+      can_retry_now: z.boolean().optional(),
+      reason: z.string().optional(),
     }).passthrough().optional(),
   }).passthrough(),
   z.object({

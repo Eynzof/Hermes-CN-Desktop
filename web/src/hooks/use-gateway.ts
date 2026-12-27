@@ -10,13 +10,18 @@ import {
   SessionRedirectResult,
   SessionRegenerateResult,
   SessionResumeResult,
+  SessionRetryNowResult,
   SessionTitleResult,
   SessionUndoResult,
   SessionYoloConfigResult,
   type MessagesResponse,
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
-import { getGatewayClient, type GatewayDispatchObserver } from "@/lib/gateway-client";
+import {
+  GatewayRpcError,
+  getGatewayClient,
+  type GatewayDispatchObserver,
+} from "@/lib/gateway-client";
 import { runningTurnStartedAt } from "@/lib/gateway-reconnect";
 import { humanizeGatewayError, parseGatewayResult } from "@/lib/gateway-result";
 import {
@@ -704,6 +709,35 @@ export function useGateway() {
     [ensureSubscribed, markSessionInterrupted, setSessionError, store],
   );
 
+  const retryNowSession = useCallback(
+    async (sessionId: string): Promise<{ ok: boolean; woke: boolean; unsupported?: boolean }> => {
+      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
+      if (!gatewaySessionId) return { ok: false, woke: false };
+      ensureSubscribed();
+      try {
+        const raw = await getGatewayClient().request(
+          "session.retry_now",
+          { session_id: gatewaySessionId },
+          { timeoutMs: 10_000 },
+        );
+        const parsed = parseGatewayResult(SessionRetryNowResult, raw, "session.retry_now");
+        return { ok: parsed.ok, woke: parsed.woke };
+      } catch (error) {
+        const isUnsupported =
+          (error instanceof GatewayRpcError && error.code === -32601) ||
+          /unknown method|method not found|-32601/i.test(
+            error instanceof Error ? error.message : String(error),
+          );
+        if (isUnsupported) {
+          return { ok: false, woke: false, unsupported: true };
+        }
+        console.warn("session.retry_now failed:", error);
+        return { ok: false, woke: false };
+      }
+    },
+    [ensureSubscribed],
+  );
+
   const redirectSession = useCallback(
     async (sessionId: string, text: string): Promise<"redirected" | "queued" | "rejected"> => {
       const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
@@ -807,6 +841,7 @@ export function useGateway() {
     attachFile: requestAttachFile,
     detectDroppedPath: requestDetectDroppedPath,
     interruptSession,
+    retryNowSession,
     redirectSession,
     setSessionTitle,
     disconnect,

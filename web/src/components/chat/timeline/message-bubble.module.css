@@ -100,3 +100,42 @@
     transition: none;
   }
 }
+
+.retryNowButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--h-button-height-xs);
+  padding: 0 var(--h-button-padding-x-xs);
+  border-radius: var(--h-button-radius);
+  border: 1px solid var(--h-color-border-default);
+  background: var(--h-color-bg-surface);
+  color: var(--h-color-fg-default);
+  font-family: var(--h-font-cn);
+  font-size: var(--h-button-font-size-sm);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.retryNowButton:hover:not(:disabled) {
+  background: var(--h-color-bg-subtle);
+  border-color: var(--h-color-border-strong);
+}
+
+.retryNowButton:focus-visible {
+  outline: var(--h-focus-outline);
+  outline-offset: 1px;
+}
+
+.retryNowButton:disabled {
+  cursor: default;
+  opacity: 0.65;
+  color: var(--h-color-fg-muted);
+}

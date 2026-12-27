@@ -5,6 +5,11 @@ import { CtrlChevronRightIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
 import { cliDelegationsByToolIdAtom } from "@/stores/cli-delegations";
+import type { RetryWaitState } from "@/stores/chat-runtime/types";
+import {
+  formatRetryWaitLabel,
+  retryWaitRemainingSeconds,
+} from "@/stores/chat-runtime/retry-wait";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
 import { formatMoaReferencePosition } from "@/lib/moa-display";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
@@ -108,6 +113,8 @@ function isExplicitWaitProgress(text?: string): boolean {
   return EXPLICIT_WAIT_PROGRESS_RE.test(normalized) || isProviderWaitNotice(normalized);
 }
 
+export type RetryNowResult = { ok: boolean; woke: boolean; unsupported?: boolean };
+
 export interface ProgressBlockProps {
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
@@ -115,6 +122,10 @@ export interface ProgressBlockProps {
   progressText?: string;
   /** Transient runtime status phrase (e.g. `正在准备调用 delegate_task...`) folded into the status line. */
   statusText?: string;
+  /** Structured API retry backoff wait state driving 1s countdown & immediate-retry button (H175). */
+  retryWait?: RetryWaitState;
+  /** Invoke `session.retry_now` to wake an active backoff sleep immediately. */
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
   /** 正文已经开始输出（最后一块是正文）：显示「回复中」而不是「思考中」。 */
   replying?: boolean;
   /** 本轮尚未产生正文、推理或工具块：超过等待阈值后切换为明确的等待响应/排队提示。 */
@@ -126,43 +137,90 @@ export function ProgressBlock({
   sessionUsage,
   progressText,
   statusText,
+  retryWait,
+  onRetryNow,
   replying,
   awaitingFirstOutput,
 }: ProgressBlockProps) {
   const [elapsed, setElapsed] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [retryingNow, setRetryingNow] = useState(false);
+  const [retryUnsupported, setRetryUnsupported] = useState(false);
+
   useEffect(() => {
-    if (!turnStartedAt) return;
-    setElapsed(Date.now() - turnStartedAt);
-    const timer = window.setInterval(() => {
-      setElapsed(Date.now() - turnStartedAt);
-    }, 1000);
+    if (!turnStartedAt && !retryWait) return;
+    const syncClock = () => {
+      const current = Date.now();
+      setNowMs(current);
+      if (turnStartedAt) setElapsed(Math.max(0, current - turnStartedAt));
+    };
+    syncClock();
+    const timer = window.setInterval(syncClock, 1000);
     return () => window.clearInterval(timer);
-  }, [turnStartedAt]);
+  }, [turnStartedAt, retryWait]);
+
+  useEffect(() => {
+    setRetryingNow(false);
+    if (!retryWait) {
+      setRetryUnsupported(false);
+    }
+  }, [retryWait?.retryAtMs, retryWait?.attempt, Boolean(retryWait)]);
 
   const trimmedStatus = statusText?.replace(/\s+/g, " ").trim();
   const elapsedSeconds = Math.floor(elapsed / 1000);
   const isAwaitingFirstOutput = awaitingFirstOutput ?? !replying;
-  const explicitWait = isExplicitWaitProgress(trimmedStatus) || isExplicitWaitProgress(progressText);
+  const retryRemainingSeconds = retryWait ? retryWaitRemainingSeconds(retryWait, nowMs) : 0;
+  const explicitWait =
+    Boolean(retryWait) ||
+    isExplicitWaitProgress(trimmedStatus) ||
+    isExplicitWaitProgress(progressText);
   const showSlowWait =
+    !retryWait &&
     !trimmedStatus &&
     !replying &&
     !explicitWait &&
     isAwaitingFirstOutput &&
     elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
   const showLongHint =
+    !retryWait &&
     !replying &&
     !explicitWait &&
     !isAwaitingFirstOutput &&
     elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
-  const label = trimmedStatus
-    ? localizeProgressLabel(trimmedStatus)
-    : explicitWait
-      ? localizeProgressLabel(progressText)
-      : showSlowWait
-        ? "等待模型响应中（可能正在排队）"
-        : replying
-          ? "回复中"
-          : localizeProgressLabel(progressText);
+  const label = retryWait
+    ? formatRetryWaitLabel(retryWait, retryRemainingSeconds, retryingNow)
+    : trimmedStatus
+      ? localizeProgressLabel(trimmedStatus)
+      : explicitWait
+        ? localizeProgressLabel(progressText)
+        : showSlowWait
+          ? "等待模型响应中（可能正在排队）"
+          : replying
+            ? "回复中"
+            : localizeProgressLabel(progressText);
+
+  const showRetryNowButton = Boolean(
+    retryWait &&
+      retryWait.canRetryNow &&
+      !retryUnsupported &&
+      onRetryNow &&
+      (retryingNow || retryRemainingSeconds > 0),
+  );
+
+  const handleRetryNow = () => {
+    if (!onRetryNow || retryingNow) return;
+    setRetryingNow(true);
+    void Promise.resolve(onRetryNow())
+      .then((result) => {
+        if (result && typeof result === "object" && result.unsupported) {
+          setRetryUnsupported(true);
+          setRetryingNow(false);
+        }
+      })
+      .catch(() => {
+        setRetryingNow(false);
+      });
+  };
 
   const tokenValue =
     typeof sessionUsage?.context_used === "number" &&
@@ -177,6 +235,16 @@ export function ProgressBlock({
       <span className={s.thinkingLabel}>
         {label}{showLongHint ? "（耗时较长）" : ""}
       </span>
+      {showRetryNowButton ? (
+        <button
+          type="button"
+          className={b.retryNowButton}
+          disabled={retryingNow}
+          onClick={handleRetryNow}
+        >
+          {retryingNow ? "正在重试…" : "立即重试"}
+        </button>
+      ) : null}
       {tokenValue ? (
         <span className={s.thinkingMeta}>
           <span>{formatTokens(tokenValue)} tokens</span>
@@ -289,6 +357,8 @@ export interface MessageBlocksProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   liveStatusMessage?: string;
+  retryWait?: RetryWaitState;
+  onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
 }
 
 export function MessageBlocks({
@@ -298,6 +368,8 @@ export function MessageBlocks({
   sessionUsage,
   progressModel,
   liveStatusMessage,
+  retryWait,
+  onRetryNow,
 }: MessageBlocksProps) {
   const showReasoning = useAtomValue(showReasoningAtom);
   const cliDelegations = useAtomValue(cliDelegationsByToolIdAtom);
@@ -417,6 +489,8 @@ export function MessageBlocks({
         progressModel={progressModel}
         progressText={progressPart?.type === "progress" ? progressPart.text : undefined}
         statusText={liveStatusMessage}
+        retryWait={retryWait}
+        onRetryNow={onRetryNow}
         replying={lastContent?.type === "text" && Boolean(lastContent.text.trim())}
         awaitingFirstOutput={nonProgressBlocks.length === 0}
       />,

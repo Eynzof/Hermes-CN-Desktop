@@ -38,6 +38,7 @@ import {
   type PendingClarification,
   type PendingSecretPrompt,
   type PromptReceipt,
+  type RetryWaitState,
   type StreamStatus,
   type ToolEntry,
 } from "./chat-runtime/types";
@@ -88,6 +89,7 @@ export type {
   PendingApproval,
   PendingClarification,
   PendingSecretPrompt,
+  RetryWaitState,
   PromptReceipt,
   StreamStatus,
   ToolEntry,
@@ -228,6 +230,7 @@ export const markSessionInterruptedAtom = atom(null, (get, set, sessionId: strin
       statusMessage: "",
       statusKind: undefined,
       statusUpdatedAt: undefined,
+      retryWait: undefined,
       updatedAt: now,
     })),
   );
