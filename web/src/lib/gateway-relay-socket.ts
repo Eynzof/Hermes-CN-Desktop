@@ -36,6 +36,27 @@ interface RelayClosedPayload {
 const AUTH_EXPIRED_PREFIX = "AUTH_SESSION_EXPIRED";
 
 type UnlistenFn = () => void;
+type TauriInvokeFn = typeof import("@tauri-apps/api/core").invoke;
+
+let cachedInvoke: TauriInvokeFn | null = null;
+let invokePromise: Promise<TauriInvokeFn> | null = null;
+
+function getTauriInvoke(): Promise<TauriInvokeFn> {
+  if (cachedInvoke) return Promise.resolve(cachedInvoke);
+  if (!invokePromise) {
+    invokePromise = import("@tauri-apps/api/core").then(
+      ({ invoke }) => {
+        cachedInvoke = invoke;
+        return invoke;
+      },
+      (error) => {
+        invokePromise = null;
+        throw error;
+      },
+    );
+  }
+  return invokePromise;
+}
 
 function nextConnectionId(): string {
   try {
@@ -77,8 +98,8 @@ export class GatewayRelaySocket {
 
   private async open(): Promise<void> {
     try {
-      const [{ invoke }, { listen }] = await Promise.all([
-        import("@tauri-apps/api/core"),
+      const [invoke, { listen }] = await Promise.all([
+        getTauriInvoke(),
         import("@tauri-apps/api/event"),
       ]);
 
@@ -124,25 +145,29 @@ export class GatewayRelaySocket {
       // Native WebSocket throws on send-before-open; GatewayClient catches it.
       throw new Error("Relay socket is not open");
     }
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) =>
-        invoke("gateway_ws_send", { input: { connectionId: this.connectionId, data } }),
-      )
-      .catch((error) => {
-        // An async send failure means the relay died under us — surface it as
-        // a connection loss so GatewayClient's reconnect path takes over.
-        this.onerror?.(error);
-        this.settleClosed(error instanceof Error ? error.message : String(error));
-      });
+    const call = cachedInvoke
+      ? cachedInvoke("gateway_ws_send", { input: { connectionId: this.connectionId, data } })
+      : getTauriInvoke().then((invoke) =>
+          invoke("gateway_ws_send", { input: { connectionId: this.connectionId, data } }),
+        );
+    void call.catch((error) => {
+      // An async send failure means the relay died under us — surface it as
+      // a connection loss so GatewayClient's reconnect path takes over.
+      this.onerror?.(error);
+      this.settleClosed(error instanceof Error ? error.message : String(error));
+    });
   }
 
   close(): void {
     if (this.readyState === GatewayRelaySocket.CLOSED) return;
     this.closedByUs = true;
     this.readyState = GatewayRelaySocket.CLOSING;
-    void import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke("gateway_ws_close", { input: { connectionId: this.connectionId } }))
-      .catch(() => {});
+    const call = cachedInvoke
+      ? cachedInvoke("gateway_ws_close", { input: { connectionId: this.connectionId } })
+      : getTauriInvoke().then((invoke) =>
+          invoke("gateway_ws_close", { input: { connectionId: this.connectionId } }),
+        );
+    void call.catch(() => {});
     this.settleClosed("closed");
   }
 

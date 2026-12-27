@@ -190,6 +190,8 @@ function findUnescaped(text: string, needle: string, from: number): number {
 }
 
 function normalizeTexMathDelimiters(text: string): string {
+  // Fast O(1) bailout: most replies contain no LaTeX \(...\) or \[...\] delimiters.
+  if (!text.includes("\\(") && !text.includes("\\[")) return text;
   let result = "";
   let index = 0;
   let fence: { marker: "`" | "~"; length: number } | null = null;
@@ -679,7 +681,7 @@ export const MarkdownText = memo(function MarkdownText({
         isAnimating={streaming}
         lineNumbers={false}
         linkSafety={streamdownLinkSafety}
-        mode="streaming"
+        mode={streaming ? "streaming" : "static"}
         plugins={streamdownPlugins}
         rehypePlugins={streamdownRehypePlugins}
         remarkPlugins={streamdownRemarkPlugins}
@@ -715,7 +717,7 @@ export const MarkdownText = memo(function MarkdownText({
             isAnimating={streaming && index === segments.length - 1}
             lineNumbers={false}
             linkSafety={streamdownLinkSafety}
-            mode="streaming"
+            mode={streaming && index === segments.length - 1 ? "streaming" : "static"}
             plugins={streamdownPlugins}
             rehypePlugins={streamdownRehypePlugins}
             remarkPlugins={streamdownRemarkPlugins}

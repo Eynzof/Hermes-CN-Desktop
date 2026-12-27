@@ -94,6 +94,7 @@ import { GooseComposer } from "@/components/chat/goose-composer";
 import { QueuePanel } from "@/components/composer/queue-panel";
 import {
   canSteerQueuedEntry,
+  composerQueueStorageKey,
   enqueueQueuedPrompt,
   removeQueuedPrompt,
   shouldAutoDrainOnSettle,
@@ -432,13 +433,17 @@ export function DetailRoute() {
     () => composerDraftStorageKey({
       kind: "session",
       sessionId: restSessionId ?? taskId,
-      profile: activeProfile,
+      profile: ownerProfile,
     }),
-    [activeProfile, restSessionId, taskId],
+    [ownerProfile, restSessionId, taskId],
   );
   const routeDraftKey = useMemo(
-    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: activeProfile }),
-    [activeProfile, taskId],
+    () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: ownerProfile }),
+    [ownerProfile, taskId],
+  );
+  const queueKey = useMemo(
+    () => composerQueueStorageKey(restSessionId ?? taskId, ownerProfile),
+    [ownerProfile, restSessionId, taskId],
   );
   const storedComposerDraft = useMemo(
     () => readComposerDraftByKey(routeDraftKey) || readComposerDraftByKey(composerDraftKey),
@@ -450,12 +455,14 @@ export function DetailRoute() {
   }, [composerDraftKey, routeDraftKey]);
 
   // Sync URL → atom on mount and whenever URL changes (browser back/forward
-  // or a deep-link entry). Sidebar / history clicks already update the atom
-  // synchronously *before* navigating, so this only matters for the cases
-  // where atom was empty/stale when this component mounted.
+  // or a deep-link entry). Read activeSessionId imperatively from the store so
+  // optimistic sidebar clicks (setActiveId(B) + navigate(B)) do not bounce back
+  // to stale urlTaskId A during React Router's transition commit.
   useEffect(() => {
-    if (urlTaskId && urlTaskId !== activeSessionId) setActiveId(urlTaskId);
-  }, [urlTaskId, activeSessionId, setActiveId]);
+    if (urlTaskId && store.get(activeSessionIdAtom) !== urlTaskId) {
+      setActiveId(urlTaskId);
+    }
+  }, [urlTaskId, setActiveId, store]);
 
   const openFindBar = useCallback(() => {
     setFindOpen(true);
@@ -803,7 +810,7 @@ export function DetailRoute() {
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
       const { deliveryMode, ...queued } = payload;
-      const entry = enqueueQueuedPrompt(taskId, queued, Date.now());
+      const entry = enqueueQueuedPrompt(queueKey, { ...queued, ownerProfile }, Date.now());
       // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
       if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
     }
@@ -835,6 +842,7 @@ export function DetailRoute() {
     ownerProfile,
     pendingClarification,
     prefillComposerText,
+    queueKey,
     regenerateSessionMessage,
     removeClarification,
     runManualCompress,
@@ -854,14 +862,16 @@ export function DetailRoute() {
   }, [chatMessages, onSend]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
-  const queuedPrompts = useQueuedPrompts(taskId);
+  const queuedPrompts = useQueuedPrompts(queueKey);
   const drainingRef = useRef(false);
   const normalCompletions = runtime.normalCompletionCount ?? 0;
-  const previousTurnRef = useRef({ taskId, busy: runtimeIsBusy, normalCompletions });
+  const previousTurnRef = useRef({ queueKey, taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
 
   const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
-    if (!taskId || drainingRef.current) return;
+    if (!taskId || !queueKey || drainingRef.current) return;
+    // Guard against cross-profile auto-drain when equal session IDs exist in multiple profiles.
+    if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
     drainingRef.current = true;
     try {
       await submitPayload({
@@ -869,20 +879,20 @@ export function DetailRoute() {
         skillCommandNames: entry.skillCommandNames ?? enabledSkills.map((skill) => skill.name),
       }, undefined, { queued: true });
       onAccepted?.();
-      removeQueuedPrompt(taskId, entry.id);
+      removeQueuedPrompt(queueKey, entry.id);
     } catch (error) {
       console.error("Failed to drain queued prompt:", error);
     } finally {
       drainingRef.current = false;
     }
-  }, [enabledSkills, submitPayload, taskId]);
+  }, [enabledSkills, ownerProfile, queueKey, submitPayload, taskId]);
 
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop just interrupted the turn.
   useEffect(() => {
     const previous = previousTurnRef.current;
-    previousTurnRef.current = { taskId, busy: runtimeIsBusy, normalCompletions };
-    if (previous.taskId !== taskId) {
+    previousTurnRef.current = { queueKey, taskId, busy: runtimeIsBusy, normalCompletions };
+    if (previous.queueKey !== queueKey || previous.taskId !== taskId) {
       userInterruptedRef.current = false;
       return;
     }
@@ -904,7 +914,7 @@ export function DetailRoute() {
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, normalCompletions, queuedPrompts, runtimeIsBusy, taskId]);
+  }, [drainEntry, normalCompletions, queueKey, queuedPrompts, runtimeIsBusy, taskId]);
 
   // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
   // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
@@ -912,7 +922,8 @@ export function DetailRoute() {
   const [steeringQueuedId, setSteeringQueuedId] = useState<string | null>(null);
   const [steerNotice, setSteerNotice] = useState<string | undefined>(undefined);
   const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
-    if (!taskId || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
+    if (!taskId || !queueKey || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
+    if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
     setSteerNotice(undefined);
     setSteeringQueuedId(entry.id);
     void redirectSession(runtimeSessionId ?? taskId, entry.text)
@@ -921,11 +932,11 @@ export function DetailRoute() {
           setSteerNotice("这条消息没能立即送达，会在这次回复结束后自动发送。");
           return;
         }
-        removeQueuedPrompt(taskId, entry.id);
+        removeQueuedPrompt(queueKey, entry.id);
         timelineRef.current?.();
       })
       .finally(() => setSteeringQueuedId(null));
-  }, [redirectSession, runtimeSessionId, steeringQueuedId, taskId]);
+  }, [ownerProfile, queueKey, redirectSession, runtimeSessionId, steeringQueuedId, taskId]);
   steerQueuedEntryRef.current = steerQueuedEntry;
 
   const onQueueSendNow = useCallback((id: string) => {
@@ -941,7 +952,7 @@ export function DetailRoute() {
 
   useEffect(() => {
     setSteerNotice(undefined);
-  }, [taskId]);
+  }, [queueKey, taskId]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
     setComposerPrefill((prefill) => ({
@@ -950,12 +961,36 @@ export function DetailRoute() {
       nonce: prefill.nonce + 1,
       sessionId: taskId,
     }));
-    removeQueuedPrompt(taskId, entry.id);
-  }, [taskId]);
+    removeQueuedPrompt(queueKey, entry.id);
+  }, [queueKey, taskId]);
 
   const onQueueDelete = useCallback((id: string) => {
-    removeQueuedPrompt(taskId, id);
-  }, [taskId]);
+    removeQueuedPrompt(queueKey, id);
+  }, [queueKey]);
+
+  const handleCloseFind = useCallback(() => setFindOpen(false), []);
+  const timelineMessageActions = useMemo(
+    () => ({
+      capabilities: messageActions.capabilities,
+      busy: runtimeIsBusy,
+      isBotChat: Boolean(chatAgent),
+      busyMessageId: messageActions.busyMessageId,
+      onEditResend: messageActions.editAndResend,
+      onRegenerate: messageActions.regenerate,
+      onFork: messageActions.forkFromMessage,
+      onRewind: messageActions.rewindToMessage,
+    }),
+    [
+      chatAgent,
+      messageActions.busyMessageId,
+      messageActions.capabilities,
+      messageActions.editAndResend,
+      messageActions.forkFromMessage,
+      messageActions.regenerate,
+      messageActions.rewindToMessage,
+      runtimeIsBusy,
+    ],
+  );
 
   // A queued edit belongs to the session that opened it.
   useEffect(() => {
@@ -1199,7 +1234,7 @@ export function DetailRoute() {
             <ArtifactChatContext.Provider value={artifactChatContextValue}>
               <MessageTimeline
               jumpRef={timelineRef}
-              key={taskId}
+              key={`${ownerProfile}:${taskId ?? ""}`}
               messages={chatMessages}
               deliveryNotices={deliveryNotices}
               loading={isLoading && runtime.messages.length === 0}
@@ -1223,17 +1258,8 @@ export function DetailRoute() {
               onRetryError={runtimeIsBusy ? undefined : retryLastPrompt}
               findOpen={findOpen}
               findFocusNonce={findFocusNonce}
-              onCloseFind={() => setFindOpen(false)}
-              messageActions={{
-                capabilities: messageActions.capabilities,
-                busy: runtimeIsBusy,
-                isBotChat: Boolean(chatAgent),
-                busyMessageId: messageActions.busyMessageId,
-                onEditResend: messageActions.editAndResend,
-                onRegenerate: messageActions.regenerate,
-                onFork: messageActions.forkFromMessage,
-                onRewind: messageActions.rewindToMessage,
-              }}
+              onCloseFind={handleCloseFind}
+              messageActions={timelineMessageActions}
             />
             </ArtifactChatContext.Provider>
           </AssistantIdentityContext.Provider>

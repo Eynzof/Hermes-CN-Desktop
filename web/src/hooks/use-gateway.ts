@@ -61,6 +61,7 @@ import {
 import { sessionCreateParams } from "@/lib/session-create";
 import { attachedSessionOwner, rememberSessionProfiles, sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import {
+  activeGwStreamStatusAtom,
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
   appendSteerAtom,
@@ -79,6 +80,7 @@ import {
   setSessionYoloAtom,
   startPromptAtom,
   terminateAllStreamsAtom,
+  terminateSessionStreamAtom,
   type ImageEntry,
   type PromptReceipt,
 } from "@/stores/chat";
@@ -253,6 +255,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   const store = getDefaultStore();
   let replay: ReplayResult | undefined;
   let resumedYolo: boolean | undefined;
+  let failedSessionIds: string[] = [];
   let release = () => {};
   try {
     await reattachAfterReconnect({
@@ -265,6 +268,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         const profile = wireProfile(owner);
         const client = getGatewayClient();
         const attachedId = store.get(gwSessionIdAtom);
+        failedSessionIds = [attachedId, persistentId].filter((id): id is string => Boolean(id));
         const lastSeq = attachedId ? store.get(chatRuntimeBySessionAtom)[attachedId]?.lastEventSeq : undefined;
         if (attachedId && lastSeq !== undefined) release = holdEvents(attachedId);
         const result = SessionResumeResult.parse(
@@ -324,9 +328,16 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         // A timeout or temporarily wedged backend does not mean the persistent
         // session vanished. Keep the runtime in reconnecting state so it stays
         // visible and can recover on the next reconnect. Only an explicit
-        // server-side "session missing" response is terminal.
+        // server-side "session missing" response is terminal — and only for
+        // the missing session itself, never terminating unrelated live turns.
         if (isDefinitiveMissingSessionError(error)) {
-          store.set(terminateAllStreamsAtom);
+          if (failedSessionIds.length > 0) {
+            for (const id of new Set(failedSessionIds)) {
+              store.set(terminateSessionStreamAtom, id);
+            }
+          } else {
+            store.set(terminateAllStreamsAtom);
+          }
         }
       },
     });
@@ -449,12 +460,20 @@ function subscribeGateway(
   setConnectionState(getGatewayClient().state);
 
   return () => {
+    const isLastSubscriber =
+      bridge.subscribers.length === 1 &&
+      bridge.subscribers[0] === subscriber &&
+      gatewayBridge === bridge;
+    // Flush buffered text deltas BEFORE removing the sole sink so final tokens
+    // are never dropped when the last React subscriber unmounts.
+    if (isLastSubscriber) {
+      bridge.flushPendingDeltas();
+    }
     const index = bridge.subscribers.indexOf(subscriber);
     if (index >= 0) {
       bridge.subscribers.splice(index, 1);
     }
     if (bridge.subscribers.length === 0 && gatewayBridge === bridge) {
-      bridge.flushPendingDeltas();
       bridge.unsubscribeState();
       bridge.unsubscribeAny();
       bridge.unsubscribeDisconnect();
@@ -524,7 +543,10 @@ export function useGateway() {
   const queryClient = useQueryClient();
   const connectionState = useAtomValue(gwConnectionAtom);
   const gwSessionId = useAtomValue(gwSessionIdAtom);
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
+  // Subscribe only to the active session's discrete streamStatus string rather
+  // than the full chatRuntimeBySessionAtom map, so pure RPC callers (sidebar,
+  // settings, agents, history, composer) never re-render at 60 FPS on deltas.
+  const streamStatus = useAtomValue(activeGwStreamStatusAtom);
   const setRuntimeBySession = useSetAtom(chatRuntimeBySessionAtom);
   const setConnectionState = useSetAtom(gwConnectionAtom);
   const setGwSessionId = useSetAtom(gwSessionIdAtom);
@@ -571,9 +593,6 @@ export function useGateway() {
       void queryClient.invalidateQueries({ queryKey: ["artifacts"] });
     }
   }, [activeProfile, applyGatewayEvent, queryClient]);
-
-  const activeRuntime = gwSessionId ? runtimeBySession[gwSessionId] : undefined;
-  const streamStatus = activeRuntime?.streamStatus ?? "idle";
 
   useEffect(() => {
     return subscribeGateway(setConnectionState, applyGatewayEventAndSync, terminateAllStreams);

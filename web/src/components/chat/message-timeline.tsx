@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useAtomValue } from "jotai";
 import {
@@ -117,6 +117,17 @@ interface TurnAnchor {
   title: string;
 }
 
+const DAY_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  month: "long",
+  day: "numeric",
+  weekday: "long",
+});
+
+const TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function formatDay(timestamp: number): string {
   const date = new Date(timestamp);
   const now = new Date();
@@ -125,18 +136,11 @@ function formatDay(timestamp: number): string {
 
   if (date.toDateString() === now.toDateString()) return "今天";
   if (date.toDateString() === yesterday.toDateString()) return "昨天";
-  return date.toLocaleDateString("zh-CN", {
-    month: "long",
-    day: "numeric",
-    weekday: "long",
-  });
+  return DAY_FORMATTER.format(date);
 }
 
 function formatTime(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return TIME_FORMATTER.format(new Date(timestamp));
 }
 
 function turnAnchorTitle(message: ChatMessage, index: number): string {
@@ -896,8 +900,8 @@ interface MessageBubbleProps {
   actionPlan?: MessageActionPlan;
   actions?: TimelineMessageActionsProps;
   editing?: boolean;
-  onStartEdit?: () => void;
-  onCancelEdit?: () => void;
+  onStartEdit?: (messageId: string) => void;
+  onCancelEdit?: (messageId: string) => void;
 }
 
 function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
@@ -1010,7 +1014,7 @@ function InlineUserEditBox({
   );
 }
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   message,
   messageIndex,
   turnStartedAt,
@@ -1168,10 +1172,10 @@ function MessageBubble({
             <InlineUserEditBox
               initialText={message.text ?? ""}
               disabled={actions.busyMessageId === message.id}
-              onCancel={() => onCancelEdit?.()}
+              onCancel={() => onCancelEdit?.(message.id)}
               onSave={async (nextText, keepOriginal) => {
                 const ok = await actions.onEditResend!(message, nextText, actionPlan, { keepOriginal });
-                if (ok) onCancelEdit?.();
+                if (ok) onCancelEdit?.(message.id);
               }}
             />
           ) : hasBlocks ? (
@@ -1244,7 +1248,7 @@ function MessageBubble({
                   <button
                     type="button"
                     className={s.messageActionButton}
-                    onClick={() => onStartEdit?.()}
+                    onClick={() => onStartEdit?.(message.id)}
                     disabled={Boolean(actions.busyMessageId)}
                     title="编辑并重新发送"
                   >
@@ -1299,7 +1303,7 @@ function MessageBubble({
       </div>
     </div>
   );
-}
+});
 
 export function MessageTimeline({
   jumpRef,
@@ -1436,6 +1440,26 @@ export function MessageTimeline({
     }
   }, [turnAnchors]);
 
+  const scrollTurnRafRef = useRef<number | null>(null);
+  const scheduleUpdateActiveTurnFromScroll = useCallback(() => {
+    if (scrollTurnRafRef.current !== null) return;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+      updateActiveTurnFromScroll();
+      return;
+    }
+    scrollTurnRafRef.current = window.requestAnimationFrame(() => {
+      scrollTurnRafRef.current = null;
+      updateActiveTurnFromScroll();
+    });
+  }, [updateActiveTurnFromScroll]);
+
+  useEffect(() => () => {
+    if (scrollTurnRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(scrollTurnRafRef.current);
+      scrollTurnRafRef.current = null;
+    }
+  }, []);
+
   const scrollToTurn = useCallback((id: string, behavior: ScrollBehavior = "smooth") => {
     const container = containerRef.current;
     const node = turnAnchorRefs.current.get(id);
@@ -1471,23 +1495,27 @@ export function MessageTimeline({
     setActiveTurnId((previous) => previous === lastId ? previous : lastId);
   }, [activeTurnId, scrollMode, turnAnchors]);
 
-  // 会话内查找：按可见消息变化与查询词高亮匹配，关闭或卸载时干净还原 DOM。
+  // 会话内查找：仅在查找栏打开时计算签名与高亮，关闭时跳过 DOM 扫描。
   const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
   const searchableSignature = useMemo(
     () =>
-      visibleMessages
-        .map((message) => `${message.id}:${message.status ?? ""}:${message.text?.length ?? 0}:${message.blocks?.length ?? 0}`)
-        .join("|"),
-    [visibleMessages],
+      findOpen && findQuery.trim()
+        ? visibleMessages
+            .map((message) => `${message.id}:${message.status ?? ""}:${message.text?.length ?? 0}:${message.blocks?.length ?? 0}`)
+            .join("|")
+        : "",
+    [findOpen, findQuery, visibleMessages],
   );
 
   useIsomorphicLayoutEffect(() => {
     const root = messagesRef.current;
     if (!findOpen || !findQuery.trim()) {
-      clearFindMarks(root);
-      findMarksRef.current = [];
-      setFindMatchCount(0);
-      setFindActiveIndex(0);
+      if (findMarksRef.current.length > 0) {
+        clearFindMarks(root);
+        findMarksRef.current = [];
+      }
+      setFindMatchCount((prev) => (prev === 0 ? prev : 0));
+      setFindActiveIndex((prev) => (prev === 0 ? prev : 0));
       return;
     }
 
@@ -1532,6 +1560,14 @@ export function MessageTimeline({
     onCloseFind?.();
   }, [onCloseFind]);
 
+  const handleStartEdit = useCallback((messageId: string) => {
+    setEditingMessageId(messageId);
+  }, []);
+
+  const handleCancelEdit = useCallback((messageId: string) => {
+    setEditingMessageId((current) => (current === messageId ? null : current));
+  }, []);
+
   return (
     <div className={s.timelineFrame}>
       <FindBar
@@ -1549,7 +1585,7 @@ export function MessageTimeline({
         ref={containerRef}
         className={s.scroll}
         onWheel={onWheel}
-        onScroll={() => { onScroll(); updateActiveTurnFromScroll(); }}
+        onScroll={() => { onScroll(); scheduleUpdateActiveTurnFromScroll(); }}
         onPointerDownCapture={() => { navigationTarget.current = null; }}
         onKeyDownCapture={event => {
           navigationTarget.current = null;
@@ -1617,8 +1653,8 @@ export function MessageTimeline({
                   actionPlan={actionPlans?.get(message.id)}
                   actions={messageActions}
                   editing={editingMessageId === message.id}
-                  onStartEdit={() => setEditingMessageId(message.id)}
-                  onCancelEdit={() => setEditingMessageId((current) => (current === message.id ? null : current))}
+                  onStartEdit={handleStartEdit}
+                  onCancelEdit={handleCancelEdit}
                 />
                 {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
                   <PromptActions key={notice.messageId} notice={notice} />

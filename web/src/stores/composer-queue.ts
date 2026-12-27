@@ -8,12 +8,38 @@ import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/cha
 export interface QueuedPromptEntry extends ComposerSubmitPayload {
   id: string;
   queuedAt: number;
+  /** Conversation owner profile captured at enqueue time (guards against equal-ID cross-profile drain). */
+  ownerProfile?: string;
 }
 
 export type QueueState = Record<string, QueuedPromptEntry[]>;
 
 const STORAGE_KEY = "hermes.desktop.composerQueue.v1";
 const EMPTY: readonly QueuedPromptEntry[] = [];
+
+function cleanScopePart(value: string | null | undefined, fallback: string): string {
+  const text = (value ?? "").trim();
+  return encodeURIComponent(text || fallback);
+}
+
+/**
+ * Build an owner- and connection-scoped queue key so equal persistent session
+ * IDs in different profiles (or different remote targets) never alias or
+ * auto-drain across owners. Legacy unscoped v1 keys remain isolated and will
+ * never be matched or auto-dispatched under a v2 scoped key.
+ */
+export function composerQueueStorageKey(
+  sessionId: string | null | undefined,
+  ownerProfile?: string | null,
+): string | null {
+  const id = (sessionId ?? "").trim();
+  if (!id) return null;
+  const rt = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
+  const mode = cleanScopePart(rt?.connectionMode, "managed");
+  const baseUrl = cleanScopePart(rt?.dashboardApiBaseUrl ?? rt?.apiBaseUrl, "relative");
+  const profile = cleanScopePart(ownerProfile, "default");
+  return `v2:${mode}:${baseUrl}:${profile}:${encodeURIComponent(id)}`;
+}
 
 // ---- Pure reducers (unit-tested) -------------------------------------------
 
@@ -225,7 +251,7 @@ installBeforeUnloadWarning();
 
 export function enqueueQueuedPrompt(
   key: string | null | undefined,
-  input: ComposerSubmitPayload,
+  input: ComposerSubmitPayload & { ownerProfile?: string },
   now: number,
 ): QueuedPromptEntry | null {
   if (!key) return null;

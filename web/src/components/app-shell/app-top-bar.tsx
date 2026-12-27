@@ -7,7 +7,7 @@ import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { openExternalUrl } from "@/lib/external-links";
-import { detectHostOS } from "@/lib/runtime";
+import { detectHostOS, runtime } from "@/lib/runtime";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { TOP_TABS, rememberTopTabPath, topTabDestination } from "./use-active-top-tab";
@@ -31,14 +31,42 @@ export function AppTopBar() {
   const ThemeIcon =
     isDarkTheme ? Sun : Moon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
-  const searchShortcutLabel = detectHostOS() === "windows" ? "Ctrl K" : "⌘ K";
+  const searchShortcutLabel = detectHostOS() === "macos" ? "⌘ K" : "Ctrl K";
   const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     void openExternalUrl(BRAND_URL);
   };
 
+  // Explicit Tauri v2 window drag & double-click maximize handler for macOS
+  // unified overlay titlebar. We omit `data-tauri-drag-region` on `<header>` so
+  // Tauri's document-level handler never double-fires `toggleMaximize()`.
+  const onTopBarMouseDown = (event: MouseEvent<HTMLElement>) => {
+    if (runtime.platform !== "tauri" || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'a, button, input, textarea, select, [role="button"], [role="combobox"], [role="tab"], [data-no-drag]',
+      )
+    ) {
+      return;
+    }
+    if (event.detail === 2) {
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().toggleMaximize())
+        .catch(() => {});
+      return;
+    }
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().startDragging())
+      .catch(() => {});
+  };
+
   return (
-    <header className={s.topbar} data-window-drag data-tauri-drag-region="deep">
+    <header
+      className={s.topbar}
+      data-window-drag
+      onMouseDown={onTopBarMouseDown}
+    >
       <a
         className={s.brand}
         aria-label="打开 Hermes Agent 中文社区官网"

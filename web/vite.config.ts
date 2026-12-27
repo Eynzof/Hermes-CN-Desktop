@@ -461,7 +461,14 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          // Keep Vite's virtual preload helper and tiny shared utility modules
+          // out of lazy heavy vendor chunks (otherwise Rollup hoists them into
+          // vendor-markdown and forces 770 KB of Streamdown/KaTeX onto cold start).
+          if (id.includes("vite/preload-helper") || id.includes("commonjsHelpers")) {
+            return "vendor-runtime";
+          }
           if (!id.includes("node_modules")) return undefined;
+          if (id.includes("/clsx/")) return "vendor-runtime";
           if (id.includes("xterm")) return "vendor-terminal";
           if (id.includes("recharts")) return "vendor-charts";
           if (id.includes("mermaid") || id.includes("cytoscape") || id.includes("dagre") || id.includes("elkjs") || id.includes("khroma")) return "vendor-mermaid";

@@ -12,7 +12,6 @@
   background: var(--h-bg-chrome);
   color: var(--h-text);
   font-family: var(--h-font-ui);
-  transition: grid-template-columns var(--h-duration-normal) var(--h-ease-standard);
 }
 
 .shell[data-sidebar-visible="false"] {

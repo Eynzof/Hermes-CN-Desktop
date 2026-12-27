@@ -6,17 +6,8 @@
   box-sizing: border-box;
 }
 
-/* Community UI invariants: depth comes from restrained surface layers and
-   tokenized subtle shadows rather than arbitrary gradients or text shadows. */
-#root,
-#root *,
-#root *::before,
-#root *::after {
-  background-image: none !important;
-  text-shadow: none !important;
-}
-
-#root :focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
+/* Focus-visible outline covers both #root and body-portaled Radix dialogs/popovers. */
+body :focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
   outline: var(--h-focus-outline) !important;
   outline-offset: 2px;
 }
@@ -28,6 +19,7 @@ body,
   padding: 0;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 html,
@@ -60,9 +52,22 @@ body {
   font-variant-east-asian: normal;
 }
 
-/* WebKitGTK overlaps consecutive digits after Han text with numeric autospacing. */
+/* WebKitGTK overlaps consecutive digits after Han text with numeric autospacing,
+   and software-composited backdrop-filter blurs stutter during modal/scroll motion. */
 body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] {
   --h-text-autospace: ideograph-alpha;
+}
+
+body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  body * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }
 
 /* Grayscale antialiasing is a macOS preference; on Windows it disables ClearType
@@ -87,7 +92,7 @@ body[data-hermes-host-os="macos"] {
   font-family: var(--h-font-mono);
 }
 
-#root :where(input, textarea, select, [contenteditable="true"], [contenteditable="true"] *) {
+body :where(input, textarea, select, [contenteditable="true"], [contenteditable="true"] *) {
   -webkit-user-select: text;
   user-select: text;
 }

@@ -1,4 +1,5 @@
 .shell { width: 100vw; height: 100vh; display: grid; grid-template-columns: 220px 1fr; color: var(--h-text); background: var(--h-bg-chrome); font-family: var(--h-font-ui); overflow: hidden; }
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .shell { --h-window-control-safe-top: 16px; }
 .shell > aside { display: flex; flex-direction: column; gap: 24px; padding: calc(24px + var(--h-window-control-safe-top, 0px)) 16px 20px; border-right: 0; background: transparent; }
 .brand { display: flex; align-items: center; gap: 8px; padding: 0 8px; }
 .brandMark { flex-shrink: 0; }

@@ -364,7 +364,7 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
 
         <AppearanceRow
           label="主题"
-          sub="社区浅色和社区深色是默认主题，其他主题作为备选保留。"
+          sub="重点维护「社区浅色」与「社区深色」双主题；其余 4 套皮肤已冻结维护，仅作兼容保留。"
           right={
             <ThemeSkinPicker
               value={config.theme}
@@ -543,6 +543,7 @@ function ThemeSkinPicker({
             role="radio"
             aria-checked={active}
             data-active={active ? "true" : undefined}
+            data-tier={skin.value === "light-modern" || skin.value === "dark-modern" ? "primary" : "frozen"}
             onClick={() => onChange(skin.value)}
           >
             <span className={s.skinPreview} aria-hidden="true">

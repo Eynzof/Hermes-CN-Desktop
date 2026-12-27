@@ -21,6 +21,7 @@ use hermes_agent_cn::connection::{self, ConnectionBackend, ConnectionMode};
 use hermes_agent_cn::desktop_control;
 use hermes_agent_cn::process::{dashboard, instance, runtime, ui_update};
 use hermes_agent_cn::state::{AppState, DashboardHandle};
+use hermes_agent_cn::system_resume;
 use hermes_agent_cn::tray;
 
 /// Build a `DashboardHandle` describing an externally-managed dev dashboard we
@@ -241,9 +242,17 @@ fn build_hermesui_response(
     } else {
         relative.to_string()
     };
+    let is_index = asset_key.eq_ignore_ascii_case("index.html");
     if let Some(asset) = app.asset_resolver().get(asset_key) {
+        let cache = if is_index {
+            "no-cache"
+        } else {
+            "public, max-age=31536000, immutable"
+        };
         let mut builder = tauri::http::Response::builder().status(200);
-        builder = builder.header("Content-Type", asset.mime_type());
+        builder = builder
+            .header("Content-Type", asset.mime_type())
+            .header("Cache-Control", cache);
         if let Some(csp) = asset.csp_header() {
             builder = builder.header("Content-Security-Policy", csp);
         }
@@ -402,7 +411,9 @@ fn main() {
                 // 收到托盘后页面还要发通知、刷新状态；系统默认几分钟后会把隐藏的页面整个暂停。
                 .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
             #[cfg(target_os = "macos")]
-            let window_builder = window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+            let window_builder = window_builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
             // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
             let start_hidden = launched_at_login && !cfg!(target_os = "linux");
             window_builder.visible(!start_hidden).build()?;
@@ -414,6 +425,7 @@ fn main() {
             // handoff even while the kernel is still starting.
             instance::clear_stale_focus_request();
             instance::spawn_focus_watcher(app.handle().clone());
+            system_resume::spawn(app.handle().clone());
 
             match tray::install(app) {
                 Ok(()) => {

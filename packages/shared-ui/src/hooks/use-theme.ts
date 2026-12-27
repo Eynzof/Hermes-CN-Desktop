@@ -39,14 +39,18 @@ export const SCALE_FACTORS: Record<ScaleVariant, number> = {
   "2xl": 1.5,
 };
 
-const THEME_VARIANTS = new Set<ThemeVariant>([
+/** Actively maintained flagship themes. */
+export const PRIMARY_THEMES: readonly ThemeVariant[] = ["light-modern", "dark-modern"] as const;
+
+/** Frozen compatibility themes (kept working for existing configs, no new visual work). */
+export const FROZEN_THEMES: readonly ThemeVariant[] = [
   "light",
-  "light-modern",
   "dark",
-  "dark-modern",
   "dracula",
   "catppuccin-mocha",
-]);
+] as const;
+
+const THEME_VARIANTS = new Set<ThemeVariant>([...PRIMARY_THEMES, ...FROZEN_THEMES]);
 const SCALE_VARIANTS = new Set<ScaleVariant>(["sm", "md", "lg", "xl", "2xl"]);
 
 function isThemeVariant(value: unknown): value is ThemeVariant {

@@ -51,14 +51,31 @@ type Listener = () => void;
 const UI_STORE_BACKUP_KEY = "hermes_ui_backup";
 
 const listeners = new Set<Listener>();
+const keyListeners = new Map<string, Set<Listener>>();
 /** 每次（重新）加载存储加一：切换档案后存储换成了新档案的那份，缓存了旧内容的模块据此重读。 */
 let generation = 0;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let initPromise: Promise<void> | null = null;
 
-function notify(): void {
+interface DebouncedEntry {
+  op: "set" | "remove";
+  value?: unknown;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const debouncedWrites = new Map<string, DebouncedEntry>();
+let unloadFlushInstalled = false;
+
+function notify(key?: string): void {
   listeners.forEach((listener) => listener());
+  if (key !== undefined) {
+    keyListeners.get(key)?.forEach((listener) => listener());
+    return;
+  }
+  keyListeners.forEach((set) => {
+    set.forEach((listener) => listener());
+  });
 }
 
 function bridge() {
@@ -66,12 +83,59 @@ function bridge() {
 }
 
 function clone<T>(value: T): T {
-  if (value === undefined || value === null) return value;
+  // Primitives (strings, numbers, booleans) are immutable — skip expensive
+  // JSON.parse(JSON.stringify(...)), especially for large base64 avatar data URLs.
+  if (value === undefined || value === null || typeof value !== "object") return value;
   try {
     return JSON.parse(JSON.stringify(value)) as T;
   } catch {
     return value;
   }
+}
+
+function persistLocalStorageBackup(): void {
+  if (bridge()) return;
+  try {
+    localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
+  } catch {
+    // localStorage full or unavailable — silently skip
+  }
+}
+
+function commitPersistedKey(key: string, op: "set" | "remove", value?: unknown): void {
+  if (op === "set") {
+    trackWrite(bridge()?.uiStoreSetKv?.({ key, value }));
+  } else {
+    trackWrite(bridge()?.uiStoreRemoveKv?.({ key }));
+  }
+  persistLocalStorageBackup();
+}
+
+function cancelDebouncedKey(key: string): void {
+  const existing = debouncedWrites.get(key);
+  if (!existing) return;
+  clearTimeout(existing.timer);
+  debouncedWrites.delete(key);
+}
+
+/** Flush any pending debounced UI store writes immediately (used on blur/send/unload/flushUiStore). */
+export function flushDebouncedUiWrites(): void {
+  if (debouncedWrites.size === 0) return;
+  const entries = Array.from(debouncedWrites.entries());
+  debouncedWrites.clear();
+  for (const [key, entry] of entries) {
+    clearTimeout(entry.timer);
+    commitPersistedKey(key, entry.op, entry.value);
+  }
+}
+
+function ensureUnloadFlush(): void {
+  if (unloadFlushInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    return;
+  }
+  unloadFlushInstalled = true;
+  window.addEventListener("pagehide", flushDebouncedUiWrites);
+  window.addEventListener("beforeunload", flushDebouncedUiWrites);
 }
 
 export async function initUiStore(): Promise<void> {
@@ -137,6 +201,7 @@ function trackWrite(promise: Promise<unknown> | undefined): void {
 
 /** Await the native persistence barrier before an update can close the renderer. */
 export async function flushUiStore(): Promise<void> {
+  flushDebouncedUiWrites();
   await Promise.allSettled([...pendingWrites]);
   if (lastWriteError) {
     const error = lastWriteError;
@@ -146,30 +211,42 @@ export async function flushUiStore(): Promise<void> {
 }
 
 export function writeUiValue(key: string, value: unknown): void {
+  cancelDebouncedKey(key);
   kvCache[key] = clone(value);
-  notify();
-  trackWrite(bridge()?.uiStoreSetKv?.({ key, value }));
-  // localStorage fallback for web mode (no native bridge)
-  if (!bridge()) {
-    try {
-      localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
-    } catch {
-      // localStorage full or unavailable — silently skip
-    }
-  }
+  notify(key);
+  commitPersistedKey(key, "set", value);
+}
+
+export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): void {
+  cancelDebouncedKey(key);
+  kvCache[key] = clone(value);
+  notify(key);
+  ensureUnloadFlush();
+  const timer = setTimeout(() => {
+    debouncedWrites.delete(key);
+    commitPersistedKey(key, "set", value);
+  }, delayMs);
+  debouncedWrites.set(key, { op: "set", value, timer });
 }
 
 export function removeUiValue(key: string): void {
+  cancelDebouncedKey(key);
   delete kvCache[key];
-  notify();
-  trackWrite(bridge()?.uiStoreRemoveKv?.({ key }));
-  if (!bridge()) {
-    try {
-      localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
-    } catch {
-      // localStorage full or unavailable — silently skip
-    }
-  }
+  notify(key);
+  commitPersistedKey(key, "remove");
+}
+
+export function removeUiValueDebounced(key: string, delayMs = 250): void {
+  cancelDebouncedKey(key);
+  const existed = key in kvCache;
+  delete kvCache[key];
+  if (existed) notify(key);
+  ensureUnloadFlush();
+  const timer = setTimeout(() => {
+    debouncedWrites.delete(key);
+    commitPersistedKey(key, "remove");
+  }, delayMs);
+  debouncedWrites.set(key, { op: "remove", timer });
 }
 
 export function uiStoreGeneration(): number {
@@ -181,7 +258,25 @@ export function subscribeUiStore(listener: Listener): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Subscribe only to mutations affecting `key` (plus full store init/reload/reset). */
+export function subscribeUiKey(key: string, listener: Listener): () => void {
+  let set = keyListeners.get(key);
+  if (!set) {
+    set = new Set();
+    keyListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = keyListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) keyListeners.delete(key);
+  };
+}
+
 export function __resetUiStoreForTests(seed: Record<string, unknown> = {}): void {
+  debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
+  debouncedWrites.clear();
   pendingWrites.clear();
   lastWriteError = undefined;
   kvCache = clone(seed);

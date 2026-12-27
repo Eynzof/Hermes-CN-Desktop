@@ -1,6 +1,12 @@
+import { atom } from "jotai";
 import type { HermesMessagePart, HermesUIMessage, SessionSummary } from "@hermes/protocol";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
-import type { ChatRuntimeBySession, ChatSessionRuntime } from "@/stores/chat";
+import {
+  chatRuntimeBySessionAtom,
+  type ChatRuntimeBySession,
+  type ChatSessionRuntime,
+  type StreamStatus,
+} from "@/stores/chat";
 
 export function isRuntimeRunning(runtime: ChatSessionRuntime | undefined): boolean {
   if (!runtime) return false;
@@ -193,6 +199,142 @@ export function mergeLiveRuntimeSessions(
     }
     const summary = liveRuntimeSessionSummary(runtimeSessionId, runtime);
     if (summary) synthetic.push(summary);
+  }
+
+  synthetic.sort((a, b) => b.started_at - a.started_at);
+  return [...synthetic, ...merged];
+}
+
+export interface ChatSessionSummary {
+  running: boolean;
+  streamStatus: StreamStatus;
+  pendingApprovalCount: number;
+  startedAt: number;
+  model: string;
+  preview?: string;
+  messageCount: number;
+}
+
+export type ChatSessionSummaryMap = Record<string, ChatSessionSummary>;
+
+function buildChatSessionSummary(runtime: ChatSessionRuntime): ChatSessionSummary {
+  const running = isRuntimeRunning(runtime);
+  return {
+    running,
+    streamStatus: runtime.streamStatus,
+    pendingApprovalCount: runtime.pendingApprovals.length,
+    startedAt: running ? runtimeStartedAt(runtime) : 0,
+    model: running
+      ? runtime.messages.find((message) => message.metadata?.model)?.metadata?.model ?? ""
+      : "",
+    preview: running ? firstUserPreview(runtime) : undefined,
+    messageCount: running ? runtime.messages.length : 0,
+  };
+}
+
+function sameChatSessionSummary(a: ChatSessionSummary | undefined, b: ChatSessionSummary): boolean {
+  return Boolean(
+    a &&
+      a.running === b.running &&
+      a.streamStatus === b.streamStatus &&
+      a.pendingApprovalCount === b.pendingApprovalCount &&
+      a.startedAt === b.startedAt &&
+      a.model === b.model &&
+      a.preview === b.preview &&
+      a.messageCount === b.messageCount,
+  );
+}
+
+/**
+ * Lightweight, referentially-stable summary of live session status.
+ *
+ * Returns the exact previous map reference whenever streaming text/reasoning
+ * deltas do not change discrete session state (running / pending approvals /
+ * message count), shielding Sidebar, Panel, History, and TaskCard from 60 FPS
+ * re-renders while an assistant reply streams.
+ */
+const prevSummaryMapByStore = new WeakMap<ChatRuntimeBySession, ChatSessionSummaryMap>();
+let lastSummaryMap: ChatSessionSummaryMap = {};
+
+export const chatSessionSummaryMapAtom = atom<ChatSessionSummaryMap>((get) => {
+  const runtimeBySession = get(chatRuntimeBySessionAtom);
+  const cached = prevSummaryMapByStore.get(runtimeBySession);
+  if (cached) return cached;
+
+  const entries = Object.entries(runtimeBySession);
+  const prevKeys = Object.keys(lastSummaryMap);
+  let changed = entries.length !== prevKeys.length;
+  const next: ChatSessionSummaryMap = {};
+
+  for (const [sessionId, runtime] of entries) {
+    const candidate = buildChatSessionSummary(runtime);
+    const prev = lastSummaryMap[sessionId];
+    if (sameChatSessionSummary(prev, candidate)) {
+      next[sessionId] = prev!;
+    } else {
+      changed = true;
+      next[sessionId] = candidate;
+    }
+  }
+
+  const result = changed ? next : lastSummaryMap;
+  if (changed) lastSummaryMap = result;
+  prevSummaryMapByStore.set(runtimeBySession, result);
+  return result;
+});
+
+function findSummaryForSession(
+  sessionId: string,
+  summaryBySession: ChatSessionSummaryMap,
+): ChatSessionSummary | undefined {
+  const direct = summaryBySession[sessionId];
+  if (direct) return direct;
+  for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
+    if (resolvePersistentSessionId(runtimeSessionId) === sessionId) {
+      return summary;
+    }
+  }
+  return undefined;
+}
+
+export function isSessionRunningFromSummary(
+  session: SessionSummary,
+  summaryBySession: ChatSessionSummaryMap = {},
+): boolean {
+  const summary = findSummaryForSession(session.id, summaryBySession);
+  if (summary) return summary.running;
+  return session.is_active === true && session.message_count === 0;
+}
+
+export function mergeLiveRuntimeSummaries(
+  sessions: readonly SessionSummary[],
+  summaryBySession: ChatSessionSummaryMap = {},
+): SessionSummary[] {
+  const merged = [...sessions];
+  const synthetic: SessionSummary[] = [];
+
+  for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
+    if (!summary.running) continue;
+    if (merged.some((session) => sessionMatchesRuntimeId(session, runtimeSessionId))) {
+      continue;
+    }
+    const persistentSessionId = resolvePersistentSessionId(runtimeSessionId) ?? runtimeSessionId;
+    synthetic.push({
+      id: persistentSessionId,
+      source: "gateway",
+      user_id: null,
+      model: summary.model,
+      title: null,
+      preview: summary.preview,
+      started_at: summary.startedAt,
+      ended_at: null,
+      end_reason: null,
+      message_count: summary.messageCount,
+      input_tokens: 0,
+      output_tokens: 0,
+      estimated_cost_usd: null,
+      is_active: true,
+    });
   }
 
   synthetic.sort((a, b) => b.started_at - a.started_at);

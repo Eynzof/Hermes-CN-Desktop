@@ -1,18 +1,18 @@
 import { atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
-import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { readUiValue, removeUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { clearTelemetryLocalState } from "@/lib/telemetry";
 import { themeAtom } from "@hermes/shared-ui";
 import { blobAvatarImageUrl, blobBackground, blobIdOf } from "@/lib/bots/blob-avatars";
 import { normalizeCronSeen, type CronSeenMap } from "@/lib/cron-results";
 
-function persistedUiBaseAtom<T>(read: () => T) {
+function persistedUiBaseAtom<T>(read: () => T, key?: string) {
   const baseAtom = atom<T>(read());
   baseAtom.onMount = (setValue) => {
     const syncFromUiStore = () => setValue(read());
     syncFromUiStore();
-    return subscribeUiStore(syncFromUiStore);
+    return key ? subscribeUiKey(key, syncFromUiStore) : subscribeUiStore(syncFromUiStore);
   };
   return baseAtom;
 }
@@ -92,6 +92,7 @@ export const commandPaletteOpenAtom = atom(false);
 const APP_SIDEBAR_VISIBLE_KEY = "hermes.app-sidebar-visible";
 const appSidebarVisibleBaseAtom = persistedUiBaseAtom<boolean>(
   () => readUiValue<unknown>(APP_SIDEBAR_VISIBLE_KEY, true) !== false,
+  APP_SIDEBAR_VISIBLE_KEY,
 );
 export const appSidebarVisibleAtom = atom(
   (get) => get(appSidebarVisibleBaseAtom),
@@ -169,6 +170,7 @@ export function normalizeAssistantAvatarDataUrl(value: unknown): string {
 
 const conversationWidthModeBaseAtom = persistedUiBaseAtom<ConversationWidthMode>(
   () => normalizeConversationWidthMode(readUiValue(CONVERSATION_WIDTH_KEY, DEFAULT_CONVERSATION_WIDTH_MODE)),
+  CONVERSATION_WIDTH_KEY,
 );
 export const conversationWidthModeAtom = atom(
   (get) => get(conversationWidthModeBaseAtom),
@@ -181,6 +183,7 @@ export const conversationWidthModeAtom = atom(
 
 const conversationFontSizeBaseAtom = persistedUiBaseAtom<ConversationFontSizeMode>(
   () => normalizeConversationFontSizeMode(readUiValue(CONVERSATION_FONT_SIZE_KEY, DEFAULT_CONVERSATION_FONT_SIZE_MODE)),
+  CONVERSATION_FONT_SIZE_KEY,
 );
 export const conversationFontSizeAtom = atom(
   (get) => get(conversationFontSizeBaseAtom),
@@ -203,6 +206,7 @@ export const conversationFontSizeAtom = atom(
 // 未来 fork 改造支持 per-request 路由用的占位（direction C）。
 const activeProfileBaseAtom = persistedUiBaseAtom<string>(
   () => readUiValue("hermes.active-profile", "default"),
+  "hermes.active-profile",
 );
 export const activeProfileAtom = atom(
   (get) => get(activeProfileBaseAtom),
@@ -220,6 +224,7 @@ export const managementProfileAtom = atom<string | null>(null);
 
 const assistantDisplayNameBaseAtom = persistedUiBaseAtom<string>(
   () => normalizeAssistantDisplayName(readUiValue(ASSISTANT_DISPLAY_NAME_KEY, DEFAULT_ASSISTANT_DISPLAY_NAME)),
+  ASSISTANT_DISPLAY_NAME_KEY,
 );
 export const assistantDisplayNameAtom = atom(
   (get) => get(assistantDisplayNameBaseAtom),
@@ -236,6 +241,7 @@ export const assistantDisplayNameAtom = atom(
 
 const assistantAvatarDataUrlBaseAtom = persistedUiBaseAtom<string>(
   () => normalizeAssistantAvatarDataUrl(readUiValue(ASSISTANT_AVATAR_KEY, "")),
+  ASSISTANT_AVATAR_KEY,
 );
 export const assistantAvatarDataUrlAtom = atom(
   (get) => get(assistantAvatarDataUrlBaseAtom),
@@ -261,6 +267,7 @@ export const assistantAvatarEffectiveAtom = atom((get) => {
 
 const showReasoningBaseAtom = persistedUiBaseAtom<boolean>(
   () => readUiValue("hermes.show-reasoning", false),
+  "hermes.show-reasoning",
 );
 export const showReasoningAtom = atom(
   (get) => get(showReasoningBaseAtom),
@@ -275,6 +282,7 @@ export const showReasoningAtom = atom(
 const TELEMETRY_ENABLED_UI_KEY = "hermes.telemetry-enabled";
 const telemetryEnabledBaseAtom = persistedUiBaseAtom<boolean>(
   () => readUiValue<unknown>(TELEMETRY_ENABLED_UI_KEY, true) !== false,
+  TELEMETRY_ENABLED_UI_KEY,
 );
 export const telemetryEnabledAtom = atom(
   (get) => get(telemetryEnabledBaseAtom),
@@ -294,6 +302,7 @@ function normalizeComposerSubmitShortcut(value: unknown): ComposerSubmitShortcut
 
 const composerSubmitShortcutBaseAtom = persistedUiBaseAtom<ComposerSubmitShortcut>(
   () => normalizeComposerSubmitShortcut(readUiValue(COMPOSER_SUBMIT_SHORTCUT_KEY, "enter")),
+  COMPOSER_SUBMIT_SHORTCUT_KEY,
 );
 export const composerSubmitShortcutAtom = atom(
   (get) => get(composerSubmitShortcutBaseAtom),
@@ -319,7 +328,7 @@ function readNotifyFlag(key: string): boolean {
 }
 
 function makeNotifyFlagAtom(key: string) {
-  const baseAtom = persistedUiBaseAtom<boolean>(() => readNotifyFlag(key));
+  const baseAtom = persistedUiBaseAtom<boolean>(() => readNotifyFlag(key), key);
   return atom(
     (get) => get(baseAtom),
     (_get, set, next: boolean) => {

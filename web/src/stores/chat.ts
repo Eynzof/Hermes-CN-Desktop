@@ -203,6 +203,22 @@ export const gwSessionIdAtom = atom(
 
 export const chatRuntimeBySessionAtom = atom<ChatRuntimeBySession>({});
 
+/** Shared immutable empty runtime so idle session selectors never allocate a fresh object on every unrelated update. */
+export const EMPTY_CHAT_RUNTIME: ChatSessionRuntime = Object.freeze({
+  messages: Object.freeze([]) as unknown as HermesUIMessage[],
+  streamStatus: "idle" as const,
+  pendingApprovals: Object.freeze([]) as unknown as PendingApproval[],
+  statusMessage: "",
+  updatedAt: 0,
+});
+
+/** Narrow derived atom for the active gateway session's stream status (string equality prevents 60 FPS re-renders on text deltas). */
+export const activeGwStreamStatusAtom = atom<StreamStatus>((get) => {
+  const id = get(gwSessionIdAtom);
+  if (!id) return "idle";
+  return get(chatRuntimeBySessionAtom)[id]?.streamStatus ?? "idle";
+});
+
 // Profile switches and backup restores replace the Core process. Its gateway
 // IDs no longer exist, even when we later return to a previously opened profile.
 // Keep the durable ID map so old deep links can resume their stored sessions.
@@ -1644,10 +1660,13 @@ function updateSessionRuntime(
   sessionId: string,
   updater: (runtime: ChatSessionRuntime) => ChatSessionRuntime,
 ): ChatRuntimeBySession {
-  const current = state[sessionId] ?? createEmptyChatRuntime();
+  const existing = state[sessionId];
+  const current = existing ?? createEmptyChatRuntime();
+  const next = updater(current);
+  if (existing && next === existing) return state;
   return {
     ...state,
-    [sessionId]: updater(current),
+    [sessionId]: next,
   };
 }
 
@@ -2303,6 +2322,35 @@ export const drainLiveMessagesAtom = atom(
     return drained;
   },
 );
+
+export const terminateSessionStreamAtom = atom(null, (_get, set, sessionId: string | null | undefined) => {
+  if (!sessionId) return;
+  const now = Date.now();
+  set(chatRuntimeBySessionAtom, (state) => {
+    const rt = state[sessionId];
+    if (!rt || (rt.streamStatus !== "streaming" && rt.streamStatus !== "connecting")) return state;
+    const activeId = rt.activeAssistantId;
+    const marked = activeId
+      ? updateMessage(rt, activeId, (message) => ({
+          ...message,
+          status: "error",
+          parts: terminateRunningTools(withoutProgressParts(message.parts)),
+        }))
+      : rt;
+    return {
+      ...state,
+      [sessionId]: {
+        ...marked,
+        streamStatus: "error",
+        statusMessage: "连接已断开",
+        statusKind: "error",
+        statusUpdatedAt: now,
+        activeAssistantId: undefined,
+        updatedAt: now,
+      },
+    };
+  });
+});
 
 export const terminateAllStreamsAtom = atom(null, (_get, set) => {
   const now = Date.now();

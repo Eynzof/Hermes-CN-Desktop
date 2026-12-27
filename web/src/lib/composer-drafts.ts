@@ -1,4 +1,9 @@
-import { readUiValue, removeUiValue, writeUiValue } from "@/lib/ui-store";
+import {
+  readUiValue,
+  removeUiValue,
+  removeUiValueDebounced,
+  writeUiValueDebounced,
+} from "@/lib/ui-store";
 
 const STORAGE_KEY_PREFIX = "hermes-cn-ui.composerDraft";
 
@@ -49,13 +54,15 @@ export function readComposerDraftByKey(key: string | null | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
+const DRAFT_PERSIST_DEBOUNCE_MS = 250;
+
 export function writeComposerDraftByKey(key: string | null | undefined, text: string): void {
   if (!key) return;
   if (!text.trim()) {
-    removeUiValue(key);
+    removeUiValueDebounced(key, DRAFT_PERSIST_DEBOUNCE_MS);
     return;
   }
-  writeUiValue(key, text);
+  writeUiValueDebounced(key, text, DRAFT_PERSIST_DEBOUNCE_MS);
 }
 
 export function forgetComposerDraftByKey(key: string | null | undefined): void {

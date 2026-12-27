@@ -4,7 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Popover, StatusDot, type StatusDotTone } from "@hermes/shared-ui";
 import { Bot, Folder, MessageSquare, MoreHorizontal, Package, Plus, Users } from "lucide-react";
-import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -17,8 +16,9 @@ import { sessionProfileOf, sessionRoute } from "@/lib/session-profile";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
-  isSessionRunning,
-  mergeLiveRuntimeSessions,
+  chatSessionSummaryMapAtom,
+  isSessionRunningFromSummary,
+  mergeLiveRuntimeSummaries,
   sessionIdMatches,
 } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
@@ -219,7 +219,7 @@ export function WorkbenchSidebar() {
   const navigate = useNavigate();
   const location = useLocation();
   const setActiveId = useSetAtom(activeSessionIdAtom);
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
+  const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
   // 最近对话包括所有档案的对话；别的档案的对话点开就在那个档案里续聊，不用切换档案。
@@ -259,15 +259,15 @@ export function WorkbenchSidebar() {
       const agentNames = new Set(agents.map((agent) => agent.name));
       const isAgentChat = (sess: SessionSummary) =>
         sess.title === BOT_CHAT_TITLE && agentNames.has(sess.profile ?? sessionProfileOf(sess.id) ?? profile);
-      return mergeLiveRuntimeSessions(
+      return mergeLiveRuntimeSummaries(
         (data?.sessions ?? []).map((sess) => {
           const override = titleOverrides[sess.id];
           return override ? { ...sess, title: override } : sess;
         }),
-        runtimeBySession,
+        summaryBySession,
       ).filter((sess) => !isAgentChat(sess));
     },
-    [agents, data?.sessions, profile, runtimeBySession, titleOverrides],
+    [agents, data?.sessions, profile, summaryBySession, titleOverrides],
   );
 
   useEffect(() => {
@@ -277,17 +277,26 @@ export function WorkbenchSidebar() {
     if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
   }, [allProfilesLoaded, data, pinnedSessionIds, sessions]);
 
-  const now = new Date();
-
   const { active, pinned, recent } = useMemo(
     () =>
       deriveSidebarSessionLists(
         sessions,
         pinnedSessionIds,
-        (session) => isSessionRunning(session, runtimeBySession),
+        (session) => isSessionRunningFromSummary(session, summaryBySession),
       ),
-    [pinnedSessionIds, runtimeBySession, sessions],
+    [pinnedSessionIds, summaryBySession, sessions],
   );
+
+  // Tick elapsed counters once per second ONLY while at least one visible row is running.
+  const hasRunningSidebarSession = active.length > 0 || pinned.some((sess) => isSessionRunningFromSummary(sess, summaryBySession));
+  const [, setElapsedTick] = useState(0);
+  useEffect(() => {
+    if (!hasRunningSidebarSession) return;
+    const id = window.setInterval(() => setElapsedTick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunningSidebarSession]);
+
+  const now = new Date();
 
   // 置顶按项目 id 记；老数据的 id 就是原路径。
   const pinnedProjects = useMemo(
@@ -337,7 +346,7 @@ export function WorkbenchSidebar() {
       moveSessionToProject({
         sessionId: sess.id,
         profile: ownerOf(sess),
-        busy: isSessionRunning(sess, runtimeBySession),
+        busy: isSessionRunningFromSummary(sess, summaryBySession),
       }, project).catch((error: unknown) => {
         setMoveError(error instanceof Error ? error.message : String(error));
       });
@@ -473,7 +482,7 @@ export function WorkbenchSidebar() {
             <h2 className={s.workbenchHeading}>进行中</h2>
             {active.map((sess) => (
               <SessionRow
-                key={sess.id}
+                key={`${ownerOf(sess)}:${sess.id}`}
                 session={sess}
                 state="live"
                 active={sessionIdMatches(sess.id, activeSessionId)}
@@ -498,7 +507,7 @@ export function WorkbenchSidebar() {
           <section className={s.section}>
             <h2 className={s.workbenchHeading}>置顶对话</h2>
             {pinned.map((sess) => {
-              const running = isSessionRunning(sess, runtimeBySession);
+              const running = isSessionRunningFromSummary(sess, summaryBySession);
               const state: "live" | "ok" | "err" =
                 running
                   ? "live"
@@ -508,7 +517,7 @@ export function WorkbenchSidebar() {
               const ts = lastActivitySec(sess);
               return (
                 <SessionRow
-                  key={sess.id}
+                  key={`${ownerOf(sess)}:${sess.id}`}
                   session={sess}
                   state={state}
                   active={sessionIdMatches(sess.id, activeSessionId)}
@@ -564,7 +573,7 @@ export function WorkbenchSidebar() {
               const meta = relTime(lastActivitySec(sess), now);
               return (
                 <SessionRow
-                  key={sess.id}
+                  key={`${ownerOf(sess)}:${sess.id}`}
                   session={sess}
                   state={state}
                   active={sessionIdMatches(sess.id, activeSessionId)}

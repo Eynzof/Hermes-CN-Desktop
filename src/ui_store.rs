@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -134,17 +135,80 @@ fn json_err(e: serde_json::Error) -> AppError {
     AppError::Internal(format!("UI store json error: {}", e))
 }
 
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(not(unix))]
+type FileIdentity = u64;
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() == 0 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        // Use created timestamp (or 1 if unsupported) so a deleted/recreated file re-runs init.
+        let created = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        Some(created)
+    }
+}
+
+fn initialized_dbs() -> &'static Mutex<HashMap<PathBuf, FileIdentity>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, FileIdentity>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_db_initialized(path: &Path) -> bool {
+    let Some(id) = file_identity(path) else {
+        return false;
+    };
+    initialized_dbs()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.get(path) == Some(&id))
+}
+
+fn mark_db_initialized(path: &Path) {
+    let Some(id) = file_identity(path) else {
+        return;
+    };
+    if let Ok(mut map) = initialized_dbs().lock() {
+        if map.len() > 64 {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), id);
+    }
+}
+
 fn connect(hermes_home: &str) -> AppResult<Connection> {
     let path = db_path(hermes_home);
+    if is_db_initialized(&path) {
+        let conn = Connection::open(&path).map_err(sqlite_err)?;
+        conn.pragma_update(None, "busy_timeout", 5000)
+            .map_err(sqlite_err)?;
+        return Ok(conn);
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path).map_err(sqlite_err)?;
+    let conn = Connection::open(&path).map_err(sqlite_err)?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(sqlite_err)?;
     conn.pragma_update(None, "busy_timeout", 5000)
         .map_err(sqlite_err)?;
     init_schema(&conn)?;
+    mark_db_initialized(&path);
     Ok(conn)
 }
 

@@ -241,8 +241,12 @@ export function mergeProfileSessionLists(
   const seen = new Set<string>();
   const sessions: SessionSummary[] = [];
   for (const session of [own, ...loaded].flatMap((list) => list.sessions)) {
-    if (seen.has(session.id)) continue;
-    seen.add(session.id);
+    const owner = session.profile?.trim();
+    // Preserve equal session IDs belonging to explicitly distinct profiles
+    // while still deduplicating identical rows with the same owner.
+    const dedupeKey = owner ? `${owner}:${session.id}` : session.id;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     sessions.push(session);
   }
   sessions.sort((a, b) => sessionRecency(b) - sessionRecency(a));

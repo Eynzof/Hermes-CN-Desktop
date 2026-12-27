@@ -12,7 +12,7 @@ const jsxDimension = /\b(size|width|height)=\{(-?\d+(?:\.\d+)?)\}/g;
 const styleProperty = "gap|rowGap|columnGap|margin|marginTop|marginRight|marginBottom|marginLeft|padding|paddingTop|paddingRight|paddingBottom|paddingLeft|top|right|bottom|left|width|height|minWidth|minHeight|maxWidth|maxHeight|borderRadius|borderTopLeftRadius|borderTopRightRadius|borderBottomLeftRadius|borderBottomRightRadius";
 const numericStyle = new RegExp(`\\b(${styleProperty})\\s*:\\s*(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}])`, "g");
 const stringStyle = new RegExp(`\\b(${styleProperty})\\s*:\\s*(["'])([^"']+)\\2`, "g");
-const svgRadius = /\\b(rx|ry)\\s*=\\s*(?:\\{\\s*)?["']?(-?\\d+(?:\\.\\d+)?)/g;
+const svgRadius = /\b(rx|ry)\s*=\s*(?:\{\s*)?["']?(-?\d+(?:\.\d+)?)/g;
 const layoutToken = /^--.*(?:space|gap|pad|width|height|radius|offset|inset|row|column|sidebar|bar|control|button|input|card|dialog|switch|tab)/i;
 
 // Restrained soft-radius scale:
@@ -76,6 +76,10 @@ export function checkCodeSource(source, file = "<inline>") {
     }
   }
   for (const match of source.matchAll(svgRadius)) {
+    const rawNum = Number(match[2]);
+    // Sub-4px glyph corners (<= 2) on tiny 16-24px SVG icons are icon geometry,
+    // not CSS layout radii; still reject off-scale/oversized SVG radii (e.g. 16, 20).
+    if (Number.isFinite(rawNum) && rawNum >= 0 && rawNum <= 2) continue;
     checkRadius(file, source, match.index, match[1], match[2], match[0], violations, { allowUnitlessNumber: true });
   }
   checkCss(source, file, violations);

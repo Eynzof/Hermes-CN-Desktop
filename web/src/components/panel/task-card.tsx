@@ -1,5 +1,5 @@
 import { useAtomValue } from "jotai";
-import { chatRuntimeBySessionAtom } from "@/stores/chat";
+import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { formatTokens, relativeTime } from "@/lib/format";
 import { Dot, Pill } from "@/components/ui/pill";
@@ -16,9 +16,8 @@ interface TaskCardProps {
 }
 
 export function TaskCard({ session, onClick }: TaskCardProps) {
-  const runtimeBySession = useAtomValue(chatRuntimeBySessionAtom);
-  const runtime = runtimeBySession[session.id];
-  const pendingCount = runtime?.pendingApprovals.length ?? 0;
+  const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
+  const pendingCount = summaryBySession[session.id]?.pendingApprovalCount ?? 0;
 
   const toolCount = session.tool_call_count ?? 0;
   const tokens = (session.input_tokens ?? 0) + (session.output_tokens ?? 0);

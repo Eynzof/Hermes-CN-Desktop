@@ -4,16 +4,26 @@ import styles from "./error-boundary.module.css";
 
 interface Props {
   children: ReactNode;
+  /** Changing this value (e.g. current route pathname) automatically clears a prior error. */
+  resetKey?: string;
 }
 
 interface State {
   error: Error | null;
+  prevResetKey?: string;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null };
+  state: State = { error: null, prevResetKey: this.props.resetKey };
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return { error: null, prevResetKey: props.resetKey };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError(error: Error): Partial<State> {
     return { error };
   }
 
