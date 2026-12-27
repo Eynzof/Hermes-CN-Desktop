@@ -1,4 +1,6 @@
+import { useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import type { GroupRoom } from "@hermes/protocol";
 import { CtrlPlusIcon, NavGroupsIcon } from "@hermes/icons";
 import {
   groupCreateHoldText,
@@ -9,7 +11,64 @@ import {
 import { isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { relTime } from "./workbench-chat-helpers";
+import g from "./workbench-groups-pane.module.css";
 import s from "./workbench-sidebar.module.css";
+
+function GroupSidebarRow({
+  room,
+  active,
+  now,
+  onSelect,
+}: {
+  room: GroupRoom;
+  active: boolean;
+  now: Date;
+  onSelect: () => void;
+}) {
+  const rowRef = useRef<HTMLButtonElement | null>(null);
+  const members = room.members ?? [];
+  const previewMembers = members.slice(0, 3);
+
+  return (
+    <button
+      ref={rowRef}
+      type="button"
+      className={g.groupRow}
+      data-active={active ? "true" : undefined}
+      onClick={onSelect}
+      title={room.name}
+    >
+      <span className={g.groupAvatars} aria-hidden="true">
+        {previewMembers.length > 0 ? (
+          previewMembers.map((member, index) => (
+            <span key={member.member_id} className={g.groupAvatarCell}>
+              <ProfileAvatar
+                profile={member.profile || member.member_id}
+                size={16}
+                tier="subtle"
+                trackRef={rowRef}
+                enterDelayMs={index * 40}
+              />
+            </span>
+          ))
+        ) : (
+          <NavGroupsIcon size={16} />
+        )}
+      </span>
+      <span className={s.rowMain}>
+        <span className={s.ttl}>
+          <span className={s.ttlText}>{room.name}</span>
+          {room.updated_at ? (
+            <span className={s.rowTime}>{relTime(room.updated_at, now)}</span>
+          ) : null}
+        </span>
+        <span className={s.meta}>
+          <span className={s.metaText}>{members.length} 位成员</span>
+        </span>
+      </span>
+    </button>
+  );
+}
 
 export function WorkbenchGroupsPane() {
   const navigate = useNavigate();
@@ -72,44 +131,15 @@ export function WorkbenchGroupsPane() {
           </div>
         ) : (
           <section className={s.section} aria-label="群聊列表">
-            {list.map((room) => {
-              const active = activeRoomId === room.room_id;
-              const members = room.members ?? [];
-              const previewMembers = members.slice(0, 3);
-              return (
-                <button
-                  key={room.room_id}
-                  type="button"
-                  className={s.groupRow}
-                  data-active={active ? "true" : undefined}
-                  onClick={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}
-                  title={room.name}
-                >
-                  <span className={s.groupAvatars} aria-hidden="true">
-                    {previewMembers.length > 0 ? (
-                      previewMembers.map((member) => (
-                        <span key={member.member_id} className={s.groupAvatarCell}>
-                          <ProfileAvatar profile={member.profile || member.member_id} size={16} />
-                        </span>
-                      ))
-                    ) : (
-                      <NavGroupsIcon size={16} />
-                    )}
-                  </span>
-                  <span className={s.rowMain}>
-                    <span className={s.ttl}>
-                      <span className={s.ttlText}>{room.name}</span>
-                      {room.updated_at ? (
-                        <span className={s.rowTime}>{relTime(room.updated_at, now)}</span>
-                      ) : null}
-                    </span>
-                    <span className={s.meta}>
-                      <span className={s.metaText}>{members.length} 位成员</span>
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+            {list.map((room) => (
+              <GroupSidebarRow
+                key={room.room_id}
+                room={room}
+                active={activeRoomId === room.room_id}
+                now={now}
+                onSelect={() => navigate(`/groups/${encodeURIComponent(room.room_id)}`)}
+              />
+            ))}
           </section>
         )}
       </div>

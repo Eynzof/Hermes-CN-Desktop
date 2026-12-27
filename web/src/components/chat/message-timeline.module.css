@@ -13,6 +13,7 @@
   overflow-anchor: auto;
   position: relative;
   scroll-padding-top: var(--h-timeline-top-inset, 0px);
+  scroll-padding-bottom: var(--h-timeline-bottom-inset, 0px);
   scrollbar-gutter: stable both-edges;
 }
 
@@ -27,7 +28,7 @@
   width: 100%;
   max-width: var(--conversation-max-width, 780px);
   margin: 0 auto;
-  padding: var(--h-timeline-top-inset, 20px) 28px 24px;
+  padding: var(--h-timeline-top-inset, 20px) 28px calc(var(--h-timeline-bottom-inset, 0px) + 40px);
 }
 
 .loadEarlierBar {
@@ -1320,7 +1321,7 @@
 
 @media (max-width: 720px) {
   .messages {
-    padding: 16px 16px 20px;
+    padding: var(--h-timeline-top-inset, 16px) 16px calc(var(--h-timeline-bottom-inset, 0px) + 32px);
   }
 
   .messageContent {

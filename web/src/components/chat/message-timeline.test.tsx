@@ -1,12 +1,25 @@
 import ReactDOMServer from "react-dom/server";
+import { createStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 
 import { MarkdownText } from "./markdown-renderer";
+import {
+  chatMessageProjectionOptionsFromRuntime,
+  hermesUIMessagesToChatMessages,
+  mergeHermesUIMessages,
+} from "./message-adapter";
 import { MessageTimeline } from "./message-timeline";
 import { modeAfterScroll } from "./use-timeline-scroll";
 import type { ChatMessage } from "./chat-types";
+import {
+  chatRuntimeBySessionAtom,
+  markSessionInterruptedAtom,
+  reduceGatewayEvent,
+  startPromptAtom,
+  type ChatSessionRuntime,
+} from "@/stores/chat";
 
 // MessageTimeline 内部的资料卡用到 useNavigate，SSR 渲染需要 Router 上下文。
 const renderTimeline = (node: ReactElement) =>
@@ -469,6 +482,100 @@ describe("MessageTimeline", () => {
     expect(html.match(/data-part="message-row"/g)).toHaveLength(2);
     expect(html.match(/data-part="message-bubble"/g)).toHaveLength(2);
     expect(html.match(/messageRow/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
+
+  it("H164: SSR timeline keeps assistant row mounted 1→1→1 with stable data-message-id across provider wait silence and drops it cleanly on Stop", () => {
+    const store = createStore();
+    const sessionId = "s-ssr-h164";
+    store.set(startPromptAtom, { sessionId, text: "测试重连保活", now: 1_000, historyBoundaryId: null });
+
+    const countAssistantRows = (rt: ChatSessionRuntime) => {
+      const projected = hermesUIMessagesToChatMessages(
+        mergeHermesUIMessages([], rt.messages),
+        chatMessageProjectionOptionsFromRuntime(rt),
+      );
+      const html = renderTimeline(
+        <MessageTimeline messages={projected} turnStartedAt={rt.turnStartedAt} />,
+      );
+      const assistantMatches = html.match(/data-part="message-row" data-role="assistant" data-message-id="([^"]+)"/g) ?? [];
+      return { html, count: assistantMatches.length, rows: assistantMatches };
+    };
+
+    let rt = store.get(chatRuntimeBySessionAtom)[sessionId]!;
+    const expectedId = rt.activeAssistantId!;
+
+    // Step 1: optimistic submit
+    const s1 = countAssistantRows(rt);
+    expect(s1.count).toBe(1);
+    expect(s1.rows[0]).toContain(`data-message-id="${expectedId}"`);
+
+    // Step 2: provider_wait
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: sessionId, payload: { text: "⏳ waiting on model — 3s" } },
+      2_000,
+    );
+    const s2 = countAssistantRows(rt);
+    expect(s2.count).toBe(1);
+    expect(s2.rows[0]).toContain(`data-message-id="${expectedId}"`);
+
+    // Step 3: empty thinking.delta clears progress → 6s recovery silence
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "thinking.delta", session_id: sessionId, payload: { text: "" } },
+      3_000,
+    );
+    const s3 = countAssistantRows(rt);
+    expect(s3.count).toBe(1);
+    expect(s3.rows[0]).toContain(`data-message-id="${expectedId}"`);
+    expect(s3.html).toContain("思考中");
+
+    // Step 4: next provider_wait → first real token → complete
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "status.update", session_id: sessionId, payload: { kind: "provider_wait", text: "仍在等待模型响应…" } },
+      9_000,
+    );
+    expect(countAssistantRows(rt).count).toBe(1);
+
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.delta", session_id: sessionId, payload: { text: "恢复成功" } },
+      12_000,
+    );
+    const s5 = countAssistantRows(rt);
+    expect(s5.count).toBe(1);
+    expect(s5.rows[0]).toContain(`data-message-id="${expectedId}"`);
+    expect(s5.html).toContain("恢复成功");
+
+    rt = reduceGatewayEvent(
+      rt,
+      { type: "message.complete", session_id: sessionId, payload: { text: "恢复成功", status: "complete" } },
+      13_000,
+    );
+    const s6 = countAssistantRows(rt);
+    expect(s6.count).toBe(1);
+    expect(s6.rows[0]).toContain(`data-message-id="${expectedId}"`);
+    expect(s6.html).not.toContain('role="status" aria-live="polite"');
+
+    // Step 5: Verify Stop during silence produces 0 ghost assistant rows
+    const stopStore = createStore();
+    stopStore.set(startPromptAtom, { sessionId, text: "中途停止", now: 20_000 });
+    let stopRt = stopStore.get(chatRuntimeBySessionAtom)[sessionId]!;
+    stopRt = reduceGatewayEvent(
+      stopRt,
+      { type: "status.update", session_id: sessionId, payload: { kind: "provider_wait", text: "等待中" } },
+      21_000,
+    );
+    stopRt = reduceGatewayEvent(
+      stopRt,
+      { type: "status.update", session_id: sessionId, payload: { kind: "ready", text: "ready" } },
+      22_000,
+    );
+    expect(countAssistantRows(stopRt).count).toBe(1);
+    stopStore.set(chatRuntimeBySessionAtom, { [sessionId]: stopRt });
+    stopStore.set(markSessionInterruptedAtom, sessionId);
+    expect(countAssistantRows(stopStore.get(chatRuntimeBySessionAtom)[sessionId]!).count).toBe(0);
   });
 
 });

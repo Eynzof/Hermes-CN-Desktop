@@ -1,3 +1,5 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { WorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
 import s from "./workbench-session-row.module.css";
 
@@ -5,6 +7,17 @@ export interface WorkbenchSessionStatusIconProps {
   kind: WorkbenchSemanticStatus;
   tooltip: string;
 }
+
+type TooltipPlacement = "bottom" | "top";
+
+interface TooltipPosition {
+  left: number;
+  top: number;
+  placement: TooltipPlacement;
+}
+
+const TOOLTIP_OFFSET_PX = 4;
+const VIEWPORT_MARGIN_PX = 8;
 
 function RunningGlyph() {
   return (
@@ -192,21 +205,131 @@ function renderGlyph(kind: WorkbenchSemanticStatus) {
 
 /**
  * Pure non-interactive semantic status icon rendered at the left edge of row 2.
- * Never triggers archive or navigation on click; reveals a clear tooltip on hover.
+ * Never triggers archive or navigation on click; reveals a portaled top-layer tooltip on hover/focus.
  */
 export function WorkbenchSessionStatusIcon({ kind, tooltip }: WorkbenchSessionStatusIconProps) {
+  const tooltipId = useId();
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<TooltipPosition | null>(null);
+
+  const handleShow = useCallback(() => {
+    if (!tooltip) return;
+    setOpen(true);
+  }, [tooltip]);
+
+  const handleHide = useCallback(() => {
+    setOpen(false);
+    setPos(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || !tooltip) {
+      setPos(null);
+      return;
+    }
+    const triggerEl = triggerRef.current;
+    const tooltipEl = tooltipRef.current;
+    if (!triggerEl || !tooltipEl) return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const tooltipRect = tooltipEl.getBoundingClientRect();
+    const tooltipWidth = tooltipRect.width || tooltipEl.offsetWidth || 0;
+    const tooltipHeight = tooltipRect.height || tooltipEl.offsetHeight || 24;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+
+    let placement: TooltipPlacement = "bottom";
+    let top = triggerRect.bottom + TOOLTIP_OFFSET_PX;
+
+    if (
+      top + tooltipHeight > viewportH - VIEWPORT_MARGIN_PX &&
+      triggerRect.top - TOOLTIP_OFFSET_PX - tooltipHeight >= VIEWPORT_MARGIN_PX
+    ) {
+      placement = "top";
+      top = triggerRect.top - TOOLTIP_OFFSET_PX - tooltipHeight;
+    } else {
+      const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewportH - tooltipHeight - VIEWPORT_MARGIN_PX);
+      top = Math.min(Math.max(VIEWPORT_MARGIN_PX, top), maxTop);
+    }
+
+    const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewportW - tooltipWidth - VIEWPORT_MARGIN_PX);
+    const left = Math.min(Math.max(VIEWPORT_MARGIN_PX, triggerRect.left), maxLeft);
+
+    setPos({
+      left: Math.round(left),
+      top: Math.round(top),
+      placement,
+    });
+  }, [open, tooltip]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = () => handleHide();
+    const onResize = () => handleHide();
+    const onBlur = () => handleHide();
+    const onPointerDown = () => handleHide();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleHide();
+      }
+    };
+
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, handleHide]);
+
+  const portalTooltip =
+    open && tooltip && typeof document !== "undefined"
+      ? createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            className={s.statusTooltip}
+            role="tooltip"
+            data-status-tooltip="true"
+            data-placement={pos?.placement ?? "bottom"}
+            style={
+              pos
+                ? { left: `${pos.left}px`, top: `${pos.top}px` }
+                : { left: 0, top: 0, visibility: "hidden" }
+            }
+          >
+            {tooltip}
+          </span>,
+          document.body,
+        )
+      : null;
+
   return (
-    <span
-      className={s.statusIcon}
-      data-session-status={kind}
-      role="img"
-      aria-label={tooltip}
-      title={tooltip}
-    >
-      {renderGlyph(kind)}
-      <span className={s.statusTooltip} role="tooltip" aria-hidden="true">
-        {tooltip}
+    <>
+      <span
+        ref={triggerRef}
+        className={s.statusIcon}
+        data-session-status={kind}
+        role="img"
+        aria-label={tooltip}
+        aria-describedby={open && tooltip ? tooltipId : undefined}
+        onMouseEnter={handleShow}
+        onMouseLeave={handleHide}
+        onFocus={handleShow}
+        onBlur={handleHide}
+        onPointerDown={handleHide}
+      >
+        {renderGlyph(kind)}
       </span>
-    </span>
+      {portalTooltip}
+    </>
   );
 }

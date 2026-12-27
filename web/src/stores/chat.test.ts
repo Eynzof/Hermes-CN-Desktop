@@ -1520,5 +1520,53 @@ describe("lastActivityAt (stall watchdog source)", () => {
       const assistants = runtime.messages.filter((m) => m.role === "assistant");
       expect(assistants).toHaveLength(0);
     });
+
+    it("session.info(running=true) midway without activeAssistantId marks busy without fabricating an empty assistant row and resets cleanly on running=false", () => {
+      let runtime = createEmptyChatRuntime(0);
+      runtime = reduceGatewayEvent(
+        runtime,
+        { type: "session.info", session_id: "s1", payload: { running: true, turn_started_at: 100 } },
+        105_000,
+      );
+
+      expect(runtime.streamStatus).toBe("streaming");
+      expect(runtime.turnStartedAt).toBe(100_000);
+      expect(runtime.turnJoinedMidway).toBe(true);
+      expect(runtime.activeAssistantId).toBeUndefined();
+      expect(runtime.messages).toHaveLength(0);
+
+      // Running=false resets cleanly to idle because no fake streaming assistant was inserted.
+      runtime = reduceGatewayEvent(
+        runtime,
+        { type: "session.info", session_id: "s1", payload: { running: false } },
+        106_000,
+      );
+      expect(runtime.streamStatus).toBe("idle");
+      expect(runtime.turnStartedAt).toBeUndefined();
+    });
+
+    it("stale session.info(running=true) on a settled turn does not pollute turnStartedAt or turnJoinedMidway", () => {
+      let runtime = reduceGatewayEvent(
+        createEmptyChatRuntime(0),
+        { type: "message.start", session_id: "s1", payload: { turn_id: "t1" } },
+        100_000,
+      );
+      runtime = reduceGatewayEvent(
+        runtime,
+        { type: "message.complete", session_id: "s1", payload: { text: "完成", status: "complete", turn_id: "t1" } },
+        102_000,
+      );
+      expect(runtime.settledTurn).toBeDefined();
+      expect(runtime.turnStartedAt).toBeUndefined();
+
+      runtime = reduceGatewayEvent(
+        runtime,
+        { type: "session.info", session_id: "s1", payload: { running: true, turn_started_at: 100 } },
+        103_000,
+      );
+      expect(runtime.streamStatus).toBe("complete");
+      expect(runtime.turnStartedAt).toBeUndefined();
+      expect(runtime.turnJoinedMidway).toBeUndefined();
+    });
   });
 });

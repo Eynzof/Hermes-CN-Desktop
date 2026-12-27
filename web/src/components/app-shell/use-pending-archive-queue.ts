@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-/** Aligned 1:1 with Monoid's `toast_action_ms` (5000 ms). */
-export const ARCHIVE_COUNTDOWN_MS = 5_000;
+/** Delayed archive undo countdown window (4000 ms). */
+export const ARCHIVE_COUNTDOWN_MS = 4_000;
 
 /** Matches `--h-duration-slow` (220 ms) for smooth grid-row height collapse. */
 export const ARCHIVE_COLLAPSE_MS = 220;
@@ -15,7 +15,7 @@ export interface PendingArchiveEntry {
   startedAt: number;
   durationMs: number;
   phase: PendingArchivePhase;
-  /** Whole remaining seconds shown in the tray (`5` -> `1`). */
+  /** Whole remaining seconds shown in the tray (`4` -> `1`). */
   remainingSec: number;
 }
 
@@ -29,7 +29,7 @@ export interface UsePendingArchiveQueueOptions {
   onCommit: (sessionId: string, meta: PendingArchiveCommitMeta) => void;
   /** Currently known non-archived session ids; rows removed externally are pruned without duplicate commits. */
   liveSessionIds?: ReadonlySet<string>;
-  /** Override countdown duration (defaults to `ARCHIVE_COUNTDOWN_MS` = 5000 ms). */
+  /** Override countdown duration (defaults to `ARCHIVE_COUNTDOWN_MS` = 4000 ms). */
   durationMs?: number;
   /** Override collapse transition duration (defaults to `ARCHIVE_COLLAPSE_MS` = 220 ms). */
   collapseMs?: number;

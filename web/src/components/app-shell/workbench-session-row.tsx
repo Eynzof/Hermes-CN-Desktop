@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type MouseEvent } from "react";
+import { memo, useRef, type CSSProperties, type MouseEvent } from "react";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
@@ -9,6 +9,7 @@ import {
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { AgentAvatar } from "@/components/bots/agent-avatar";
+import type { BlobMotionState } from "@/components/bots/blob-avatar";
 import type { Agent } from "@/lib/bots/roster";
 import { formatMoaPresetLabel, isMoaSession } from "@/lib/moa-display";
 import type { SessionVisualState } from "@/lib/session-activity";
@@ -79,6 +80,7 @@ function WorkbenchSessionRowInner({
   onCancelArchive,
   onUnarchive,
 }: WorkbenchSessionRowProps) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const title = botAgent ? botAgent.label : sessionDisplayTitle(session);
   const rawSemanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
   const semanticStatus =
@@ -86,6 +88,15 @@ function WorkbenchSessionRowInner({
       ? { kind: "completed" as const, tooltip: "常驻对话" }
       : rawSemanticStatus;
   const isArchiving = pendingArchive !== null;
+  // L1 轻量反馈：仅选中或运行/待确认/异常行启语义态，普通未选中行静息完全静止，hover 给 0.75x 轻回应。
+  const botBlobState: BlobMotionState =
+    visualState.status === "needs_human"
+      ? "attention"
+      : visualState.status === "error"
+        ? "error"
+        : visualState.status === "running" || visualState.status === "waiting"
+          ? "thinking"
+          : "idle";
 
   const hasVisibleFolder = Boolean(folderName && !groupedUnderFolder);
   const showProfileTag = Boolean(!botAgent && profileLabel);
@@ -285,6 +296,7 @@ function WorkbenchSessionRowInner({
   const rowNode =
     displayMode === "compact" ? (
       <div
+        ref={rowRef}
         className={r.row}
         data-display-mode="compact"
         data-active={active ? "true" : undefined}
@@ -307,7 +319,6 @@ function WorkbenchSessionRowInner({
         }}
         onMouseEnter={handleHover}
         onFocus={handleHover}
-        title={title}
       >
         <div className={r.compactLine}>
           <WorkbenchSessionStatusIcon
@@ -316,10 +327,18 @@ function WorkbenchSessionRowInner({
           />
           {botAgent ? (
             <span className={r.botAvatarSlotCompact} aria-hidden="true">
-              <AgentAvatar agent={botAgent} size={16} />
+              <AgentAvatar
+                agent={botAgent}
+                size={16}
+                tier="subtle"
+                state={botBlobState}
+                trackRef={rowRef}
+              />
             </span>
           ) : null}
-          <span className={r.title}>{title}</span>
+          <span className={r.title} title={title}>
+            {title}
+          </span>
           {folderName && groupedUnderFolder ? (
             <span className={r.srOnly}>{folderName}</span>
           ) : null}
@@ -349,6 +368,7 @@ function WorkbenchSessionRowInner({
       </div>
     ) : (
       <div
+        ref={rowRef}
         className={r.row}
         data-display-mode="standard"
         data-active={active ? "true" : undefined}
@@ -371,16 +391,23 @@ function WorkbenchSessionRowInner({
         }}
         onMouseEnter={handleHover}
         onFocus={handleHover}
-        title={title}
       >
         {/* Row 1: Left-aligned title + restrained badges (rest) / 1-click archive button (hover) */}
         <div className={r.topLine}>
           {botAgent ? (
             <span className={r.botAvatarSlot} aria-hidden="true">
-              <AgentAvatar agent={botAgent} size={20} />
+              <AgentAvatar
+                agent={botAgent}
+                size={20}
+                tier="subtle"
+                state={botBlobState}
+                trackRef={rowRef}
+              />
             </span>
           ) : null}
-          <span className={r.title}>{title}</span>
+          <span className={r.title} title={title}>
+            {title}
+          </span>
 
           {hasRestTopMeta ? (
             <span

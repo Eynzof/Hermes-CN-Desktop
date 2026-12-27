@@ -30,16 +30,16 @@ describe("usePendingArchiveQueue", () => {
       sessionId: "s-1",
       phase: "countdown",
       durationMs: ARCHIVE_COUNTDOWN_MS,
-      remainingSec: 5,
+      remainingSec: 4,
     });
 
     act(() => {
       vi.advanceTimersByTime(2_100);
     });
     expect(onCommit).not.toHaveBeenCalled();
-    expect(result.current.pendingById.get("s-1")?.remainingSec).toBe(3);
+    expect(result.current.pendingById.get("s-1")?.remainingSec).toBe(2);
 
-    // At 5000ms: transitions to collapsing phase, still not committed until collapse completes.
+    // At 4000ms: transitions to collapsing phase, still not committed until collapse completes.
     act(() => {
       vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS - 2_100);
     });
@@ -109,15 +109,15 @@ describe("usePendingArchiveQueue", () => {
     expect(result.current.pendingIds.has("s-b")).toBe(false);
     expect(result.current.pendingIds.has("s-c")).toBe(true);
 
-    // Advance to t=5000+220ms: s-a commits, s-c still counting down.
+    // Advance to t=4000+220ms: s-a commits, s-c still counting down.
     act(() => {
-      vi.advanceTimersByTime(2_000 + ARCHIVE_COLLAPSE_MS);
+      vi.advanceTimersByTime(1_000 + ARCHIVE_COLLAPSE_MS);
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit).toHaveBeenLastCalledWith("s-a", { fromFlush: false });
     expect(result.current.pendingById.get("s-c")?.phase).toBe("countdown");
 
-    // Advance remaining ~3000ms for s-c to commit.
+    // Advance remaining ~3000ms for s-c to commit (scheduled at t=3000 -> commits at t=7220ms).
     act(() => {
       vi.advanceTimersByTime(3_000);
     });

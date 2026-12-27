@@ -7,9 +7,11 @@
   display: grid;
   grid-template-rows: 1fr;
   width: 100%;
+  margin-bottom: 0;
   opacity: 1;
   transition:
     grid-template-rows var(--h-duration-slow) var(--h-ease-standard),
+    margin-bottom var(--h-duration-slow) var(--h-ease-standard),
     opacity var(--h-duration-normal) var(--h-ease-standard);
 }
 
@@ -53,7 +55,7 @@
   inset: 0;
   display: flex;
   align-items: center;
-  border: 1px solid var(--h-line);
+  border: 1px solid var(--h-line-soft);
   border-radius: var(--h-radius-md);
   background: var(--h-fill-subtle);
   overflow: hidden;
@@ -67,21 +69,21 @@
   transform-origin: left center;
   pointer-events: none;
   will-change: transform;
-  animation: archiveCountdownSweep var(--archive-countdown-ms, 5000ms) linear forwards;
+  animation: archiveCountdownSweep var(--archive-countdown-ms, 4000ms) linear forwards;
 }
 
 .undoProgressBar {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 4px;
+  right: 4px;
   bottom: 0;
   height: 1px;
-  background: var(--h-text-3);
-  opacity: 0.4;
+  background: var(--h-text-4);
+  opacity: 0.35;
   transform-origin: left center;
   pointer-events: none;
   will-change: transform;
-  animation: archiveCountdownSweep var(--archive-countdown-ms, 5000ms) linear forwards;
+  animation: archiveCountdownSweep var(--archive-countdown-ms, 4000ms) linear forwards;
 }
 
 .undoProgressFill[data-paused="true"],
@@ -587,10 +589,7 @@
 }
 
 .statusTooltip {
-  position: absolute;
-  left: 0;
-  top: 100%;
-  margin-top: 4px;
+  position: fixed;
   z-index: var(--h-z-popover);
   padding: 4px 8px;
   border: 1px solid var(--h-line);
@@ -604,14 +603,22 @@
   line-height: 16px;
   white-space: nowrap;
   pointer-events: none;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s ease, visibility 0.12s ease;
+  animation: workbenchStatusTooltipFade var(--h-duration-fast, 100ms) ease-out;
 }
 
-.statusIcon:hover .statusTooltip {
-  opacity: 1;
-  visibility: visible;
+@keyframes workbenchStatusTooltipFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusTooltip {
+    animation: none;
+  }
 }
 
 .summaryText {
