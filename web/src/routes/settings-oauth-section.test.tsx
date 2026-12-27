@@ -562,4 +562,68 @@ describe("OAuthProvidersSection PKCE loopback flow", () => {
     expect(screen.queryByText("登录 Google AI Ultra")).toBeNull();
     expect(transportDelete).not.toHaveBeenCalled();
   });
+
+  it("shows 自动续期 instead of 59 分钟后过期 for google-ai-ultra with 1h access token TTL", async () => {
+    const in59Minutes = new Date(Date.now() + 59.5 * 60_000).toISOString();
+    transportFetch.mockResolvedValue({
+      providers: [
+        makePkceProvider(true, {
+          account_email: "ultra@example.com",
+          expires_at: in59Minutes,
+          has_refresh_token: true,
+          expired: false,
+        }),
+      ],
+    });
+
+    renderSection();
+    await flush();
+
+    expect(screen.getByText("已连接")).toBeTruthy();
+    expect(screen.getByText(/自动续期/)).toBeTruthy();
+    expect(screen.queryByText(/分钟后过期/)).toBeNull();
+    expect(screen.queryByText("已过期")).toBeNull();
+  });
+
+  it("keeps google-ai-ultra connected with 自动续期 after 1h access token expires unless refresh grant expires", async () => {
+    const expiredAccessToken = new Date(Date.now() - 65 * 60_000).toISOString();
+    transportFetch.mockResolvedValue({
+      providers: [
+        makePkceProvider(true, {
+          account_email: "ultra@example.com",
+          expires_at: expiredAccessToken,
+          has_refresh_token: true,
+          expired: false,
+        }),
+      ],
+    });
+
+    renderSection();
+    await flush();
+
+    expect(screen.getByText("已连接")).toBeTruthy();
+    expect(screen.getByText(/自动续期/)).toBeTruthy();
+    expect(screen.queryByText("已过期")).toBeNull();
+  });
+
+  it("marks google-ai-ultra expired when Core reports expired=true or refresh_token_expires_at is past", async () => {
+    const expiredRefresh = new Date(Date.now() - 10 * 60_000).toISOString();
+    transportFetch.mockResolvedValue({
+      providers: [
+        makePkceProvider(true, {
+          account_email: "ultra@example.com",
+          expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+          refresh_token_expires_at: expiredRefresh,
+          expired: true,
+        }),
+      ],
+    });
+
+    renderSection();
+    await flush();
+
+    expect(screen.getByText("已过期")).toBeTruthy();
+    expect(screen.queryByText("已连接")).toBeNull();
+    expect(screen.queryByText(/自动续期/)).toBeNull();
+  });
 });
