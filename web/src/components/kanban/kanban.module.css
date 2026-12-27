@@ -325,6 +325,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+  will-change: transform;
 }
 :global(body[data-kanban-dragging]) { cursor: grabbing; user-select: none; }
 .cardTitle {
@@ -502,11 +503,13 @@
   height: var(--h-switch-thumb-size);
   border-radius: 50%;
   background: var(--h-bg-pane);
-  transform: translateY(-50%);
-  transition: left var(--h-duration-fast, 120ms) ease;
+  transform: translate3d(0, -50%, 0);
+  transition:
+    transform var(--h-duration-fast, 120ms) ease,
+    background-color var(--h-duration-fast, 120ms) ease;
 }
 .switch[data-checked="true"] .switchThumb {
-  left: 16px;
+  transform: translate3d(12px, -50%, 0);
   background: var(--h-accent-contrast);
 }
 
@@ -529,7 +532,7 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
+  transition: color 0.12s, background-color 0.12s;
 }
 .segment:hover { color: var(--h-text); }
 .segment[aria-selected="true"] {

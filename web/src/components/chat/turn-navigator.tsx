@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, FocusEvent as ReactFocusEvent, MouseEvent as ReactMouseEvent } from "react";
 import { CtrlCloseIcon, DocListIcon } from "@hermes/icons";
 import type { ChatMessage } from "./chat-types";
@@ -12,9 +12,38 @@ export interface TurnNavigatorItem {
   searchText: string;
 }
 
+export interface ActiveTurnStore {
+  getSnapshot: () => string | null;
+  subscribe: (listener: () => void) => () => void;
+  set: (next: string | null) => void;
+}
+
+export function createActiveTurnStore(initial: string | null = null): ActiveTurnStore {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => value,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next) {
+      if (next === value) return;
+      value = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const noopSubscribe = () => () => {};
+const getNullSnapshot = () => null;
+
 interface TurnNavigatorProps {
   turns: TurnNavigatorItem[];
-  activeTurnId: string | null;
+  activeTurnId?: string | null;
+  activeTurnStore?: ActiveTurnStore;
   onSelectTurn: (turnId: string) => void;
 }
 
@@ -143,11 +172,19 @@ function tickProximity(
   return undefined;
 }
 
-export function TurnNavigator({
+export const TurnNavigator = memo(function TurnNavigator({
   turns,
-  activeTurnId,
+  activeTurnId = null,
+  activeTurnStore,
   onSelectTurn,
 }: TurnNavigatorProps) {
+  const subscribedTurnId = useSyncExternalStore(
+    activeTurnStore ? activeTurnStore.subscribe : noopSubscribe,
+    activeTurnStore ? activeTurnStore.getSnapshot : getNullSnapshot,
+    activeTurnStore ? activeTurnStore.getSnapshot : getNullSnapshot,
+  );
+  const resolvedActiveTurnId = activeTurnStore ? subscribedTurnId : activeTurnId;
+
   const rootRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLElement>(null);
   const directoryListRef = useRef<HTMLDivElement>(null);
@@ -162,8 +199,8 @@ export function TurnNavigator({
   const [searchQuery, setSearchQuery] = useState("");
 
   const activeIndex = useMemo(
-    () => turns.findIndex((turn) => turn.id === activeTurnId),
-    [activeTurnId, turns],
+    () => turns.findIndex((turn) => turn.id === resolvedActiveTurnId),
+    [resolvedActiveTurnId, turns],
   );
   const hoveredIndex = useMemo(
     () => (hoveredTurnId ? turns.findIndex((turn) => turn.id === hoveredTurnId) : -1),
@@ -192,9 +229,9 @@ export function TurnNavigator({
 
   // Keep active tick centered inside the ruler track when the conversation is very long.
   useEffect(() => {
-    if (!activeTurnId) return;
+    if (!resolvedActiveTurnId) return;
     const track = trackRef.current;
-    const activeButton = tickRefs.current.get(activeTurnId);
+    const activeButton = tickRefs.current.get(resolvedActiveTurnId);
     if (!track || !activeButton) return;
     if (track.scrollHeight <= track.clientHeight) return;
 
@@ -205,7 +242,7 @@ export function TurnNavigator({
     } else if (buttonBottom > track.scrollTop + track.clientHeight) {
       track.scrollTop = buttonBottom - track.clientHeight + 16;
     }
-  }, [activeTurnId, turns.length]);
+  }, [resolvedActiveTurnId, turns.length]);
 
   // Focus search input, reveal the active turn row, and bind outside-click / Escape dismissal.
   useEffect(() => {
@@ -213,7 +250,7 @@ export function TurnNavigator({
     searchInputRef.current?.focus();
 
     const list = directoryListRef.current;
-    const activeRow = activeTurnId ? directoryItemRefs.current.get(activeTurnId) : undefined;
+    const activeRow = resolvedActiveTurnId ? directoryItemRefs.current.get(resolvedActiveTurnId) : undefined;
     if (list && activeRow && list.scrollHeight > list.clientHeight) {
       const targetTop = activeRow.offsetTop - Math.max(0, (list.clientHeight - activeRow.offsetHeight) / 2);
       list.scrollTop = Math.max(0, targetTop);
@@ -238,7 +275,7 @@ export function TurnNavigator({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [activeTurnId, closeDirectory, directoryOpen]);
+  }, [resolvedActiveTurnId, closeDirectory, directoryOpen]);
 
   const updatePreviewAnchor = useCallback((button: HTMLButtonElement | null) => {
     const root = rootRef.current;
@@ -313,7 +350,7 @@ export function TurnNavigator({
         onBlur={handleRulerBlur}
       >
         {turns.map((turn, index) => {
-          const active = turn.id === activeTurnId;
+          const active = turn.id === resolvedActiveTurnId;
           const hovered = !directoryOpen && turn.id === hoveredTurnId;
           const proximity = active || hovered
             ? undefined
@@ -406,7 +443,7 @@ export function TurnNavigator({
               <div className={s.directoryEmpty}>没有找到匹配的消息</div>
             ) : (
               filteredTurns.map((turn) => {
-                const active = turn.id === activeTurnId;
+                const active = turn.id === resolvedActiveTurnId;
                 const timeLabel = formatTurnTime(turn.createdAt);
                 return (
                   <button
@@ -435,4 +472,4 @@ export function TurnNavigator({
       ) : null}
     </div>
   );
-}
+});

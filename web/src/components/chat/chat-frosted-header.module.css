@@ -1,4 +1,4 @@
-/* Full-bleed frosted-glass fade header overlay for chat detail view. */
+/* Full-bleed smooth-fade header overlay for chat detail view. */
 
 .header {
   position: absolute;
@@ -17,14 +17,11 @@
   pointer-events: none;
   background: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--h-bg-canvas) 92%, transparent) 0%,
-    color-mix(in srgb, var(--h-bg-canvas) 74%, transparent) 62%,
+    var(--h-bg-canvas) 0%,
+    color-mix(in srgb, var(--h-bg-canvas) 94%, transparent) 58%,
+    color-mix(in srgb, var(--h-bg-canvas) 45%, transparent) 82%,
     transparent 100%
   );
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  -webkit-mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
 }
 
 .inner {
@@ -122,9 +119,7 @@
   padding: 0;
   border: 1px solid var(--h-line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--h-bg-pane) 78%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--h-bg-elevated) 95%, transparent);
   box-shadow: var(--h-shadow-rest);
   color: var(--h-text-2);
   display: inline-flex;

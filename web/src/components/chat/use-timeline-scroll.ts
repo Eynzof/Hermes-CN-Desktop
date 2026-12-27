@@ -76,10 +76,12 @@ export function useTimelineScroll(
       return;
     }
     if (readingHistory || current.current === "following") return;
-    const unit = event.deltaMode === 1 ? parseFloat(getComputedStyle(el).lineHeight) || 16
-      : event.deltaMode === 2 ? el.clientHeight : 1;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
     const remaining = el.scrollHeight - el.clientHeight - el.scrollTop - event.deltaY * unit;
-    if (remaining <= downwardTolerance) jumpToLatest();
+    // Only re-enter follow mode — never snap `el.scrollTop = el.scrollHeight`
+    // during wheel/scroll so native inertia (or discrete wheel smoothing) glides
+    // cleanly to the bottom without an abrupt jump.
+    if (remaining <= downwardTolerance) changeMode("following");
   };
 
   const onScroll = () => {
@@ -95,8 +97,7 @@ export function useTimelineScroll(
     if (readingHistory) return;
     const distance = el.scrollHeight - el.clientHeight - top;
     const next = modeAfterScroll(current.current, distance, movement);
-    if (next === "following" && current.current !== "following") jumpToLatest();
-    else changeMode(next);
+    changeMode(next);
   };
 
   // Only a changed message marks new content. Resizing a window or wrapping text does not.

@@ -106,7 +106,7 @@ export function ContextIndicator({
       <span className={s.contextPopoverTitle}>上下文窗口</span>
       {usage.model ? <span className={s.contextPopoverModel}>{usage.model}</span> : null}
       <span className={s.contextPopoverMeter} aria-hidden="true">
-        <span style={{ width: `${percent}%` }} />
+        <span style={{ transform: `scaleX(${percent / 100})` }} />
       </span>
       <span className={s.contextPopoverStats}>
         <span>{label}</span>

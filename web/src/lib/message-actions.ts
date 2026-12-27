@@ -99,6 +99,48 @@ export function findCompactionBoundaryIndex(messages: readonly ChatMessage[]): n
   return boundary;
 }
 
+/** Shared immutable disabled plans so busy/streaming frames preserve memo(MessageBubble) identity. */
+export const DISABLED_ACTION_PLAN: MessageActionPlan = Object.freeze({
+  canEdit: false,
+  editTruncatesMessages: 0,
+  canRegenerate: false,
+  regenerateIsLastTurn: false,
+  regenerateDiscardsTurns: 0,
+  canFork: false,
+  canRewind: false,
+  rewindTurns: 0,
+  rewindKeepsCurrentTurn: false,
+  rewindLabel: "回溯",
+});
+
+export const COMPACTED_DISABLED_ACTION_PLAN: MessageActionPlan = Object.freeze({
+  ...DISABLED_ACTION_PLAN,
+  compacted: true,
+});
+
+function sameActionPlan(a: MessageActionPlan | undefined, b: MessageActionPlan): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  return (
+    a.canEdit === b.canEdit &&
+    a.editTruncatesMessages === b.editTruncatesMessages &&
+    a.canRegenerate === b.canRegenerate &&
+    a.regenerateIsLastTurn === b.regenerateIsLastTurn &&
+    a.regenerateSourceUser === b.regenerateSourceUser &&
+    a.regenerateDiscardsTurns === b.regenerateDiscardsTurns &&
+    a.canFork === b.canFork &&
+    a.canRewind === b.canRewind &&
+    a.rewindRole === b.rewindRole &&
+    a.rewindTurns === b.rewindTurns &&
+    a.rewindKeepsCurrentTurn === b.rewindKeepsCurrentTurn &&
+    a.rewindTargetUser === b.rewindTargetUser &&
+    a.rewindLabel === b.rewindLabel &&
+    a.compacted === b.compacted &&
+    a.userOrdinal === b.userOrdinal &&
+    a.sameRoleOrdinal === b.sameRoleOrdinal
+  );
+}
+
 /**
  * Plan which single-message actions are genuinely supported and safe for each
  * visible message in the timeline. Respects compacted archive boundaries so
@@ -107,12 +149,27 @@ export function findCompactionBoundaryIndex(messages: readonly ChatMessage[]): n
 export function planTimelineMessageActions(
   messages: readonly ChatMessage[],
   capabilities: MessageActionCapabilities,
-  options: { busy?: boolean; isBotChat?: boolean } = {},
+  options: {
+    busy?: boolean;
+    isBotChat?: boolean;
+    previousPlans?: ReadonlyMap<string, MessageActionPlan>;
+  } = {},
 ): Map<string, MessageActionPlan> {
   const plans = new Map<string, MessageActionPlan>();
   const busy = Boolean(options.busy);
   const isBotChat = Boolean(options.isBotChat);
+  const previousPlans = options.previousPlans;
   const compactionBoundary = findCompactionBoundaryIndex(messages);
+
+  // Fast path while busy: every message shares a frozen module-level disabled
+  // constant so React.memo(MessageBubble) hits 100% on unchanged history bubbles.
+  if (busy) {
+    messages.forEach((message, index) => {
+      const isCompacted = Boolean(message.compacted) || index <= compactionBoundary;
+      plans.set(message.id, isCompacted ? COMPACTED_DISABLED_ACTION_PLAN : DISABLED_ACTION_PLAN);
+    });
+    return plans;
+  }
 
   // Track active (post-compaction) user turns and preceding active user per assistant.
   const activeUserTurns: Array<{ index: number; ordinal: number; message: ChatMessage }> = [];
@@ -150,35 +207,27 @@ export function planTimelineMessageActions(
     }
   });
 
+  const setStablePlan = (id: string, next: MessageActionPlan) => {
+    const prev = previousPlans?.get(id);
+    plans.set(id, sameActionPlan(prev, next) ? prev! : next);
+  };
+
   messages.forEach((message, index) => {
     const isCompacted = Boolean(message.compacted) || index <= compactionBoundary;
-    const empty: MessageActionPlan = {
-      canEdit: false,
-      editTruncatesMessages: 0,
-      canRegenerate: false,
-      regenerateIsLastTurn: false,
-      regenerateDiscardsTurns: 0,
-      canFork: false,
-      canRewind: false,
-      rewindTurns: 0,
-      rewindKeepsCurrentTurn: false,
-      rewindLabel: "回溯",
-      ...(isCompacted ? { compacted: true } : {}),
-    };
+    const disabledPlan = isCompacted ? COMPACTED_DISABLED_ACTION_PLAN : DISABLED_ACTION_PLAN;
 
     if (
-      busy ||
       message.status === "streaming" ||
       message.role === "system" ||
       message.role === "tool"
     ) {
-      plans.set(message.id, empty);
+      plans.set(message.id, disabledPlan);
       return;
     }
 
     if (isCompacted) {
       // Never allow edit/regenerate/rewind across the compaction archive boundary (prevents 4018).
-      plans.set(message.id, empty);
+      plans.set(message.id, disabledPlan);
       return;
     }
 
@@ -195,8 +244,8 @@ export function planTimelineMessageActions(
       const canFork = capabilities.fork && !isBotChat;
       const canRewind = capabilities.rewind && rewindTurns > 0;
 
-      plans.set(message.id, {
-        ...empty,
+      setStablePlan(message.id, {
+        ...DISABLED_ACTION_PLAN,
         canEdit,
         editTruncatesMessages: Math.max(0, messages.length - index - 1),
         canFork,
@@ -241,8 +290,8 @@ export function planTimelineMessageActions(
         ? activeUserTurns[turnOrdinal]?.message
         : precedingUser;
 
-      plans.set(message.id, {
-        ...empty,
+      setStablePlan(message.id, {
+        ...DISABLED_ACTION_PLAN,
         canRegenerate,
         regenerateIsLastTurn: canRegenerateLast,
         regenerateSourceUser: precedingUser,
@@ -260,7 +309,7 @@ export function planTimelineMessageActions(
       return;
     }
 
-    plans.set(message.id, empty);
+    plans.set(message.id, disabledPlan);
   });
 
   return plans;

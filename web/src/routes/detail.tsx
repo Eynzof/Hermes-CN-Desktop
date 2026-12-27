@@ -50,7 +50,7 @@ import { CONTEXT_INVENTORY_KEY, type ContextInspector } from "@/hooks/use-contex
 import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
-import { useComposerTimer } from "@/hooks/use-composer-timer";
+import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estimate";
 import { useStallWatchdog } from "@/hooks/use-stall-watchdog";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
@@ -69,14 +69,10 @@ import { BotChatNote } from "@/components/bots/bot-chat-note";
 import { useAgentAvatarUrl } from "@/components/bots/agent-avatar";
 import { AssistantIdentityContext, type AssistantIdentity } from "@/components/chat/assistant-identity";
 import { formatCompressNotice } from "@/lib/compress-feedback";
-import { formatElapsedTimer } from "@/lib/format";
 import { requestClarifyRespond } from "@/lib/gateway-rpc";
 import { ClarificationDialog, SecretPromptDialog } from "./detail-prompts";
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
-import {
-  buildComposerContextUsage,
-  estimateRenderedContextTokens,
-} from "@/lib/context-usage";
+import { buildComposerContextUsage } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { pickedEffortsAtom, reasoningEffortFromConfig, reasoningEffortFromSession, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { sessionDisplayTitle } from "@/lib/session-title";
@@ -1117,14 +1113,11 @@ export function DetailRoute() {
   const pendingApproval = runtime.pendingApprovals[0] ?? null;
   const pendingSecret = runtime.pendingSecrets?.[0] ?? null;
 
-  const composerTick = useComposerTimer(runtimeIsBusy, runtime.turnStartedAt);
   // Task-level stall watchdog: detects a turn wedged on a dead provider call
   // (the connection heartbeat can't — the gateway keeps answering pings).
   const stall = useStallWatchdog(runtime);
 
-  const composerLoadingPlaceholder = runtimeIsBusy && runtime.turnStartedAt
-    ? `${assistantIdentity?.name ?? assistantDisplayName} 思考中 · ${formatElapsedTimer(composerTick)}`
-    : undefined;
+  const composerLoadingPlaceholderPrefix = `${assistantIdentity?.name ?? assistantDisplayName} 思考中`;
 
   // 错误已经作为时间线里的错误卡出现，底部状态行不再重复一遍（P0-3）。
   const timelineStatus =
@@ -1132,12 +1125,16 @@ export function DetailRoute() {
     (runtimeIsBusy && chatMessages.length === 0 ? "正在处理，请稍候…" : undefined) ||
     historyLoadFailureStatus(messagesQuery.isError && !messagesData, messagesQuery.error, chatMessages.length);
   // `session.usage.context_used` 是运行时回报的当前上下文窗口用量，最准确。
-  // 刚 resume 的 gw session 可能暂时返回 0，此时只能用当前已渲染消息做近似估算。
-  // 不要再回退到 REST `input_tokens + output_tokens`：那是会话累计账单用量，
-  // 多轮对话会重复计算历史 prompt，30K 级别上下文很容易被显示成 1M+。
-  const estimatedContextUsed = useMemo(
-    () => estimateRenderedContextTokens(chatMessages),
-    [chatMessages],
+  // 已有 >0 实时值时跳过全量 JSON.stringify 估算；回退场景在流式期间按 1s 节流。
+  const hasLiveContextUsed =
+    typeof sessionUsage?.context_used === "number" &&
+    Number.isFinite(sessionUsage.context_used) &&
+    sessionUsage.context_used > 0;
+  const estimatedContextUsed = useThrottledContextEstimate(
+    chatMessages,
+    hasLiveContextUsed,
+    runtimeIsBusy,
+    taskId,
   );
   const contextUsage = buildComposerContextUsage({
     live: sessionUsage,
@@ -1351,7 +1348,8 @@ export function DetailRoute() {
               initialAttachments={hasActiveComposerPrefill ? composerPrefill.attachments : undefined}
               onDraftChange={onComposerDraftChange}
               onSend={onSend}
-              loadingPlaceholder={composerLoadingPlaceholder}
+              loadingPlaceholderPrefix={composerLoadingPlaceholderPrefix}
+              loadingTurnStartedAt={runtimeIsBusy ? runtime.turnStartedAt : undefined}
               showMeta={false}
               loading={runtimeIsBusy && !stop}
               busySubmitMode={pendingClarification ? "follow-up" : "queue"}

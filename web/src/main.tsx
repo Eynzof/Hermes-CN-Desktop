@@ -8,6 +8,7 @@ import { queryClient } from "./lib/query-client";
 import { applyHostOSToDOM, runtime } from "./lib/runtime";
 import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
+import { installDiscreteWheelSmoother } from "./lib/discrete-wheel-smoother";
 import { installExternalLinkHandling } from "./lib/external-links";
 import { initUiStore, readUiValue } from "./lib/ui-store";
 import { ErrorBoundary } from "./components/error-boundary";
@@ -63,6 +64,7 @@ async function bootstrap() {
   // query mounts so TanStack's refetchInterval follows it from the start.
   installAppVisibility();
   installDebugCapture();
+  installDiscreteWheelSmoother();
 
   const { App } = await import("./app");
   // Hydrate persisted atoms after UI store is initialized and App modules

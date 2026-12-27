@@ -3,6 +3,7 @@ import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { readUiValue, removeUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { clearTelemetryLocalState } from "@/lib/telemetry";
+import { DISCRETE_WHEEL_SMOOTH_KEY } from "@/lib/discrete-wheel-smoother";
 import { themeAtom } from "@hermes/shared-ui";
 import { blobAvatarImageUrl, blobBackground, blobIdOf } from "@/lib/bots/blob-avatars";
 import { normalizeCronSeen, type CronSeenMap } from "@/lib/cron-results";
@@ -277,6 +278,19 @@ export const showReasoningAtom = atom(
   },
 );
 
+const discreteWheelSmoothBaseAtom = persistedUiBaseAtom<boolean>(
+  () => readUiValue<unknown>(DISCRETE_WHEEL_SMOOTH_KEY, true) !== false,
+  DISCRETE_WHEEL_SMOOTH_KEY,
+);
+export const discreteWheelSmoothAtom = atom(
+  (get) => get(discreteWheelSmoothBaseAtom),
+  (_get, set, next: boolean) => {
+    const enabled = next === true;
+    set(discreteWheelSmoothBaseAtom, enabled);
+    writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, enabled);
+  },
+);
+
 // 使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
 // 这个 atom 只服务设置页 UI。key 与 lib/telemetry.ts 的 TELEMETRY_ENABLED_KEY 一致。
 const TELEMETRY_ENABLED_UI_KEY = "hermes.telemetry-enabled";
@@ -444,6 +458,15 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     const enabled = showReasoning === true;
     if (store.get(showReasoningBaseAtom) !== enabled) {
       store.set(showReasoningBaseAtom as any, enabled);
+    }
+  }
+
+  // 6b. macOS discrete wheel smooth scrolling
+  const discreteWheelSmooth = readUiValue<unknown>(DISCRETE_WHEEL_SMOOTH_KEY, undefined);
+  if (discreteWheelSmooth !== undefined) {
+    const enabled = discreteWheelSmooth !== false;
+    if (store.get(discreteWheelSmoothBaseAtom) !== enabled) {
+      store.set(discreteWheelSmoothBaseAtom as any, enabled);
     }
   }
 

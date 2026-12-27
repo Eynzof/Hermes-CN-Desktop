@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { atom, useAtom, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -97,6 +97,10 @@ export function useMessageActions({
   const appendNotice = useSetAtom(appendNoticeAtom);
   const [capabilities, setCapabilities] = useAtom(messageActionCapabilitiesAtom);
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
+  // Keep latest messages in a ref so action handlers stay referentially stable
+  // across streaming deltas (preserving React.memo on historical MessageBubbles).
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   const degradeCapability = useCallback(
     (key: keyof MessageActionCapabilities, sessionId: string, label: string) => {
@@ -202,7 +206,7 @@ export function useMessageActions({
       const keepOriginal = Boolean(options?.keepOriginal);
 
       const fallbackSpec = buildEditConfirmSpec(plan, keepOriginal);
-      const impact = collectRewindImpact(messages, message, "edit", plan);
+      const impact = collectRewindImpact(messagesRef.current, message, "edit", plan);
       const decision = await askConfirmation(
         {
           kind: "edit",
@@ -285,7 +289,6 @@ export function useMessageActions({
       degradeCapability,
       ensureGatewaySession,
       gateway,
-      messages,
       onBeforeMutate,
       ownerProfile,
       restSessionId,
@@ -299,7 +302,7 @@ export function useMessageActions({
       if (busyMessageId || !plan.canRegenerate) return false;
 
       const fallbackSpec = buildRegenerateConfirmSpec(plan);
-      const impact = collectRewindImpact(messages, message, "regenerate", plan);
+      const impact = collectRewindImpact(messagesRef.current, message, "regenerate", plan);
       const decision = await askConfirmation(
         {
           kind: "regenerate",
@@ -385,7 +388,6 @@ export function useMessageActions({
       degradeCapability,
       ensureGatewaySession,
       gateway,
-      messages,
       onBeforeMutate,
       ownerProfile,
       restSessionId,
@@ -448,7 +450,7 @@ export function useMessageActions({
             }
           }
           if (sliced.length === 0) {
-            const visiblePrefix = messages
+            const visiblePrefix = messagesRef.current
               .slice(0, messageIndex + 1)
               .filter((item) => (item.role === "user" || item.role === "assistant") && item.text?.trim());
             if (visiblePrefix.length === 0) {
@@ -477,7 +479,7 @@ export function useMessageActions({
         }
 
         const owner = ownerProfile ?? sessionSummary?.profile ?? launchProfile();
-        const preview = messages.find((item) => item.role === "user" && item.text?.trim())?.text?.trim();
+        const preview = messagesRef.current.find((item) => item.role === "user" && item.text?.trim())?.text?.trim();
         const summary: SessionSummary = {
           id: storedBranchId,
           parent_session_id: parentId,
@@ -526,7 +528,6 @@ export function useMessageActions({
       degradeCapability,
       ensureGatewaySession,
       gateway,
-      messages,
       navigate,
       onBeforeMutate,
       ownerProfile,
@@ -544,7 +545,7 @@ export function useMessageActions({
       if (busyMessageId || !plan.canRewind || plan.rewindTurns < 1) return false;
 
       const fallbackSpec = buildRewindConfirmSpec(plan);
-      const impact = collectRewindImpact(messages, message, "rewind", plan);
+      const impact = collectRewindImpact(messagesRef.current, message, "rewind", plan);
       const decision = await askConfirmation(
         {
           kind: "rewind",
@@ -659,7 +660,6 @@ export function useMessageActions({
       degradeCapability,
       ensureGatewaySession,
       gateway,
-      messages,
       onBeforeMutate,
       onPrefillComposer,
       ownerProfile,

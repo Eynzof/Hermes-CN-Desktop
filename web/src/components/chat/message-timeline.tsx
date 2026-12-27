@@ -13,9 +13,15 @@ import {
   stepFindIndex,
   type FindMatchItem,
 } from "@/lib/chat-find";
-import { planTimelineMessageActions } from "@/lib/message-actions";
+import { planTimelineMessageActions, type MessageActionPlan } from "@/lib/message-actions";
 import { MessageSkeleton } from "./message-skeleton";
-import { TurnNavigator, buildTurnNavigatorItems, type TurnNavigatorItem } from "./turn-navigator";
+import {
+  TurnNavigator,
+  buildTurnNavigatorItems,
+  createActiveTurnStore,
+  type ActiveTurnStore,
+  type TurnNavigatorItem,
+} from "./turn-navigator";
 import s from "./message-timeline.module.css";
 import { useTimelineScroll } from "./use-timeline-scroll";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
@@ -127,12 +133,16 @@ export function MessageTimeline({
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
-  const turnAnchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const autoTtsSeenRef = useRef<Set<string>>(new Set());
   const autoTtsSessionKeyRef = useRef<string | undefined>(undefined);
   const pendingScrollRestoreRef = useRef<{ scrollHeight: number; scrollTop: number; detach: boolean } | null>(null);
   const pendingTurnJumpRef = useRef<{ id: string; behavior: ScrollBehavior } | null>(null);
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const activeTurnStoreRef = useRef<ActiveTurnStore | null>(null);
+  if (!activeTurnStoreRef.current) {
+    activeTurnStoreRef.current = createActiveTurnStore(null);
+  }
+  const activeTurnStore = activeTurnStoreRef.current;
+  const previousActionPlansRef = useRef<Map<string, MessageActionPlan> | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [findQuery, setFindQuery] = useState("");
   const [findActiveIndex, setFindActiveIndex] = useState(0);
@@ -201,17 +211,31 @@ export function MessageTimeline({
     () => buildTurnNavigatorItems(visibleMessages, (message) => isSkillInvocationText(message.text)),
     [visibleMessages],
   );
+  const turnAnchorsRef = useRef(turnAnchors);
+  turnAnchorsRef.current = turnAnchors;
+  const mountedTurnIdsKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const message of mountedMessages) {
+      if (message.role === "user" && !isSkillInvocationText(message.text)) {
+        ids.push(message.id);
+      }
+    }
+    return ids.join("\0");
+  }, [mountedMessages]);
   const showTurnRail = turnAnchors.length > 1;
-  const actionPlans = useMemo(
-    () =>
-      messageActions
-        ? planTimelineMessageActions(visibleMessages, messageActions.capabilities, {
-            busy: messageActions.busy,
-            isBotChat: messageActions.isBotChat,
-          })
-        : null,
-    [messageActions, visibleMessages],
-  );
+  const actionPlans = useMemo(() => {
+    if (!messageActions) {
+      previousActionPlansRef.current = null;
+      return null;
+    }
+    const nextPlans = planTimelineMessageActions(visibleMessages, messageActions.capabilities, {
+      busy: messageActions.busy,
+      isBotChat: messageActions.isBotChat,
+      previousPlans: previousActionPlansRef.current ?? undefined,
+    });
+    previousActionPlansRef.current = nextPlans;
+    return nextPlans;
+  }, [messageActions, visibleMessages]);
 
   useEffect(() => {
     if (messageActions?.busy) setEditingMessageId(null);
@@ -266,8 +290,8 @@ export function MessageTimeline({
       });
     }
     jumpToLatest();
-    setActiveTurnId(lastTurnId);
-  }, [effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
+    activeTurnStore.set(lastTurnId);
+  }, [activeTurnStore, effectiveFindOpen, jumpToLatest, lastTurnId, mountedWindowStart, sessionWindowKey, visibleMessages.length, windowInitialSize]);
 
   useImperativeHandle(jumpRef, () => showLatestTurn, [showLatestTurn]);
 
@@ -293,61 +317,82 @@ export function MessageTimeline({
     if (target && text) void playSpeech(target.id, text);
   }, [autoTts, messages, playSpeech]);
 
-  const setTurnAnchorNode = useCallback((id: string, node: HTMLDivElement | null) => {
-    if (node) {
-      turnAnchorRefs.current.set(id, node);
-    } else {
-      turnAnchorRefs.current.delete(id);
-    }
+  const findTurnAnchorNode = useCallback((id: string): HTMLDivElement | null => {
+    const root = messagesRef.current;
+    if (!root) return null;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(id)
+      : id.replace(/["\\]/g, "\\$&");
+    return root.querySelector<HTMLDivElement>(`[data-turn-id="${escaped}"]`);
   }, []);
 
-  const updateActiveTurnFromScroll = useCallback(() => {
+  // Track the active turn with a single IntersectionObserver rooted at the
+  // scroll container (zero per-frame gBCR reflows, zero MessageTimeline
+  // re-renders: updates flow directly into activeTurnStore -> TurnNavigator).
+  useEffect(() => {
     const container = containerRef.current;
-    if (!container || turnAnchors.length < 2) return;
-
-    const containerRect = container.getBoundingClientRect();
-    const thresholdY = containerRect.top + Math.min(container.clientHeight * 0.35, 180);
-    let currentId: string | null = null;
-
-    for (const turn of turnAnchors) {
-      const node = turnAnchorRefs.current.get(turn.id);
-      if (!node) continue;
-      if (currentId === null) currentId = turn.id;
-      if (node.getBoundingClientRect().top <= thresholdY) {
-        currentId = turn.id;
-      } else {
-        break;
-      }
-    }
-
-    if (currentId) {
-      setActiveTurnId((previous) => previous === currentId ? previous : currentId);
-    }
-  }, [turnAnchors]);
-
-  const scrollTurnRafRef = useRef<number | null>(null);
-  const scheduleUpdateActiveTurnFromScroll = useCallback(() => {
-    if (scrollTurnRafRef.current !== null) return;
-    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-      updateActiveTurnFromScroll();
+    const listRoot = messagesRef.current;
+    if (!container || !listRoot || !showTurnRail || typeof IntersectionObserver === "undefined") {
       return;
     }
-    scrollTurnRafRef.current = window.requestAnimationFrame(() => {
-      scrollTurnRafRef.current = null;
-      updateActiveTurnFromScroll();
-    });
-  }, [updateActiveTurnFromScroll]);
 
-  useEffect(() => () => {
-    if (scrollTurnRafRef.current !== null && typeof window !== "undefined") {
-      window.cancelAnimationFrame(scrollTurnRafRef.current);
-      scrollTurnRafRef.current = null;
-    }
-  }, []);
+    const zones = new Map<string, "above" | "in" | "below">();
+    const resolveActiveFromZones = () => {
+      const anchors = turnAnchorsRef.current;
+      if (anchors.length < 2) {
+        activeTurnStore.set(null);
+        return;
+      }
+      if (scrollMode.current === "following") {
+        activeTurnStore.set(anchors[anchors.length - 1]?.id ?? null);
+        return;
+      }
+      let currentId: string | null = null;
+      let firstObservedId: string | null = null;
+      for (const turn of anchors) {
+        const zone = zones.get(turn.id);
+        if (!zone) continue;
+        if (firstObservedId === null) firstObservedId = turn.id;
+        if (zone === "above" || zone === "in") {
+          currentId = turn.id;
+        }
+      }
+      const nextId = currentId ?? firstObservedId;
+      if (nextId) activeTurnStore.set(nextId);
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.turnId;
+          if (!id) continue;
+          if (entry.isIntersecting) {
+            zones.set(id, "in");
+          } else {
+            const bandBottom = entry.rootBounds?.bottom ?? 0;
+            zones.set(id, entry.boundingClientRect.top <= bandBottom ? "above" : "below");
+          }
+        }
+        resolveActiveFromZones();
+      },
+      {
+        root: container,
+        rootMargin: "0px 0px -65% 0px",
+        threshold: 0,
+      },
+    );
+
+    const anchorNodes = listRoot.querySelectorAll<HTMLElement>("[data-turn-id]");
+    anchorNodes.forEach((node) => observer.observe(node));
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeTurnStore, mountedTurnIdsKey, scrollMode, showTurnRail]);
 
   const scrollToMountedTurn = useCallback((id: string, behavior: ScrollBehavior = "smooth"): boolean => {
     const container = containerRef.current;
-    const node = turnAnchorRefs.current.get(id);
+    const node = findTurnAnchorNode(id);
     if (!container || !node) return false;
 
     const containerRect = container.getBoundingClientRect();
@@ -357,9 +402,9 @@ export function MessageTimeline({
     const targetTop = Math.min(Math.max(0, top), maxTop);
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     scrollToPosition(targetTop, reducedMotion ? "instant" : behavior, false);
-    setActiveTurnId(id);
+    activeTurnStore.set(id);
     return true;
-  }, [scrollToPosition]);
+  }, [activeTurnStore, findTurnAnchorNode, scrollToPosition]);
 
   const scrollToTurn = useCallback((id: string, behavior: ScrollBehavior = "smooth") => {
     if (scrollToMountedTurn(id, behavior)) {
@@ -385,24 +430,18 @@ export function MessageTimeline({
   }, [mountedWindowStart, scrollToMountedTurn]);
 
   useEffect(() => {
-    const knownIds = new Set(turnAnchors.map((turn) => turn.id));
-    for (const id of Array.from(turnAnchorRefs.current.keys())) {
-      if (!knownIds.has(id)) turnAnchorRefs.current.delete(id);
-    }
-  }, [turnAnchors]);
-
-  useEffect(() => {
     if (turnAnchors.length < 2) {
-      setActiveTurnId((previous) => previous === null ? previous : null);
+      activeTurnStore.set(null);
       return;
     }
 
-    const hasActive = activeTurnId != null && turnAnchors.some((turn) => turn.id === activeTurnId);
+    const currentActive = activeTurnStore.getSnapshot();
+    const hasActive = currentActive != null && turnAnchors.some((turn) => turn.id === currentActive);
     if (hasActive && scrollMode.current !== "following") return;
 
     const lastId = turnAnchors[turnAnchors.length - 1]?.id ?? null;
-    setActiveTurnId((previous) => previous === lastId ? previous : lastId);
-  }, [activeTurnId, scrollMode, turnAnchors]);
+    activeTurnStore.set(lastId);
+  }, [activeTurnStore, scrollMode, turnAnchors]);
 
   // 会话内查找：仅在查找打开时计算签名与高亮，关闭时跳过 DOM 扫描。
   const searchableSignature = useMemo(
@@ -490,7 +529,6 @@ export function MessageTimeline({
 
   const handleContainerScroll = useCallback(() => {
     onScroll();
-    scheduleUpdateActiveTurnFromScroll();
     const container = containerRef.current;
     if (
       container &&
@@ -500,7 +538,7 @@ export function MessageTimeline({
     ) {
       loadEarlierMessages(false);
     }
-  }, [hiddenEarlierCount, loadEarlierMessages, onScroll, scheduleUpdateActiveTurnFromScroll, scrollMode]);
+  }, [hiddenEarlierCount, loadEarlierMessages, onScroll, scrollMode]);
 
   return (
     <div className={s.timelineFrame} data-part="timeline-frame">
@@ -569,10 +607,10 @@ export function MessageTimeline({
             return (
               <div
                 key={message.id}
-                ref={isUserTurn ? (node) => setTurnAnchorNode(message.id, node) : undefined}
                 className={s.timelineItem}
                 data-part="timeline-item"
                 data-turn-anchor={isUserTurn ? "true" : undefined}
+                data-turn-id={isUserTurn ? message.id : undefined}
                 data-streaming={isStreaming ? "true" : undefined}
                 data-editing={isEditing ? "true" : undefined}
               >
@@ -608,7 +646,7 @@ export function MessageTimeline({
       {showTurnRail ? (
         <TurnNavigator
           turns={turnAnchors}
-          activeTurnId={activeTurnId}
+          activeTurnStore={activeTurnStore}
           onSelectTurn={scrollToTurn}
         />
       ) : null}
