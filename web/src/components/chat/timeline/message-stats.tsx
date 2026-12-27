@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SysInfoIcon } from "@hermes/icons";
+import { DocTreeIcon, SysInfoIcon } from "@hermes/icons";
 import type { SessionUsageResult } from "@hermes/protocol";
 import {
   formatDurationMs,
@@ -8,6 +8,8 @@ import {
   formatTokens,
 } from "@/lib/format";
 import type { AssistantMessageStats, ChatMessage } from "../chat-types";
+import { TraceChatContext } from "../preview-rail/trace-context";
+import traceStyles from "../preview-rail/trace-tab.module.css";
 import s from "../message-timeline.module.css";
 
 const POPOVER_GAP_PX = 8;
@@ -103,11 +105,32 @@ export function sessionUsageFallbackStats(
   return Object.keys(stats).length > 0 ? stats : undefined;
 }
 
-export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) {
+export function MessageStatsFooter({
+  stats,
+  messageId,
+  onOpenTrace,
+}: {
+  stats: AssistantMessageStats;
+  messageId?: string;
+  onOpenTrace?: () => void;
+}) {
+  const traceChat = useContext(TraceChatContext);
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const canOpenTrace = Boolean(onOpenTrace || traceChat);
+
+  const handleOpenTrace = useCallback(() => {
+    setOpen(false);
+    if (onOpenTrace) {
+      onOpenTrace();
+      return;
+    }
+    const resolvedId =
+      messageId ?? buttonRef.current?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
+    traceChat?.openTraceForMessage({ messageId: resolvedId });
+  }, [messageId, onOpenTrace, traceChat]);
 
   const updatePosition = useCallback((closeIfHidden = false) => {
     const button = buttonRef.current;
@@ -279,6 +302,20 @@ export function MessageStatsFooter({ stats }: { stats: AssistantMessageStats }) 
                 </>
               ) : null}
             </dl>
+            {canOpenTrace ? (
+              <div className={traceStyles.statsTraceFooter}>
+                <span className={traceStyles.statsTraceLabel}>排查全链路明细</span>
+                <button
+                  type="button"
+                  className={traceStyles.statsTraceBtn}
+                  data-testid="message-stats-open-trace"
+                  onClick={handleOpenTrace}
+                >
+                  <DocTreeIcon size={12} aria-hidden="true" />
+                  <span>查看本轮轨迹 →</span>
+                </button>
+              </div>
+            ) : null}
           </div>,
           document.body,
         )

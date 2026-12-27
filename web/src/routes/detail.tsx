@@ -118,6 +118,11 @@ import {
 import { CheckpointDrawer } from "@/components/chat/checkpoint-drawer";
 import { RewindConfirmDialog, useRewindConfirmDialog } from "@/components/chat/rewind-confirm-dialog";
 import { PreviewRail } from "@/components/chat/preview-rail/preview-rail";
+import {
+  TraceChatContext,
+  type TraceChatContextValue,
+  type TraceFocusRequest,
+} from "@/components/chat/preview-rail/trace-context";
 import type { PreviewPanel } from "@/lib/preview-rail";
 import { ArtifactChatContext, type ArtifactChatContextValue } from "@/components/artifacts/artifact-card";
 import { activeArtifactSelectionAtom, type ActiveArtifactSelection } from "@/hooks/use-artifacts";
@@ -207,6 +212,7 @@ export function DetailRoute() {
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findMatches, setFindMatches] = useState<FindMatchItem[]>([]);
   const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [traceFocus, setTraceFocus] = useState<TraceFocusRequest | null>(null);
   const panelBeforeFindRef = useRef<PreviewPanel | null>(null);
   const findActive = preview.panel === "find";
   const recoverCompletedTurnFromStoredMessages = useSetAtom(recoverCompletedTurnFromStoredMessagesAtom);
@@ -487,6 +493,7 @@ export function DetailRoute() {
     setFindQuery("");
     setFindActiveIndex(0);
     setFindMatches([]);
+    setTraceFocus(null);
     panelBeforeFindRef.current = null;
   }, [taskId]);
 
@@ -1200,6 +1207,28 @@ export function DetailRoute() {
   const openSubagentPanel = useCallback(() => {
     preview.select("subagents");
   }, [preview]);
+  const openTraceForMessage = useCallback(
+    (target: { messageId?: string; turnIndex?: number }) => {
+      setTraceFocus((prev) => ({
+        messageId: target.messageId,
+        turnIndex: target.turnIndex,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      preview.select("logs");
+    },
+    [preview],
+  );
+  const jumpToTraceMessage = useCallback((messageId: string) => {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(messageId)
+      : messageId.replace(/"/g, '\\"');
+    const row = document.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    row?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, []);
+  const traceChatContextValue = useMemo<TraceChatContextValue>(
+    () => ({ openTraceForMessage }),
+    [openTraceForMessage],
+  );
   const subagentChatContextValue = useMemo<SubagentChatContextValue>(
     () => ({ openSubagentPanel }),
     [openSubagentPanel],
@@ -1256,7 +1285,8 @@ export function DetailRoute() {
           <AssistantIdentityContext.Provider value={assistantIdentity}>
             <SubagentChatContext.Provider value={subagentChatContextValue}>
               <ArtifactChatContext.Provider value={artifactChatContextValue}>
-                <MessageTimeline
+                <TraceChatContext.Provider value={traceChatContextValue}>
+                  <MessageTimeline
                   jumpRef={timelineRef}
                   key={`${ownerProfile}:${taskId ?? ""}`}
                   messages={chatMessages}
@@ -1283,6 +1313,7 @@ export function DetailRoute() {
                   findExternal={timelineFindExternal}
                   messageActions={timelineMessageActions}
                 />
+                </TraceChatContext.Provider>
               </ArtifactChatContext.Provider>
             </SubagentChatContext.Provider>
           </AssistantIdentityContext.Provider>
@@ -1382,6 +1413,26 @@ export function DetailRoute() {
             active={preview.panel}
             onSelect={preview.select}
             onClose={() => preview.select(null)}
+            traceTab={{
+              sessionId: restSessionId ?? taskId,
+              gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
+              ownerProfile,
+              rawMessages: messagesData?.messages,
+              runtimeMessages: isLiveSession ? runtime.messages : undefined,
+              chatMessages,
+              turnStats,
+              sessionDetail: sessionData,
+              sessionUsage,
+              contextInspector,
+              subagents,
+              cliDelegations,
+              isLiveSession,
+              runtimeIsBusy,
+              turnStartedAt: runtime.turnStartedAt,
+              turnFirstTokenAt: runtime.turnFirstTokenAt,
+              focusRequest: traceFocus,
+              onJumpToMessage: jumpToTraceMessage,
+            }}
             subagentTab={{
               gatewaySessionId: runtimeSessionId || activeMappedGatewaySessionId || usageGatewaySessionId || undefined,
               subagents,
