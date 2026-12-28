@@ -53,7 +53,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 1fr;
   gap: 16px;
 }
 
@@ -105,7 +105,7 @@
 
 .providerGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 12px;
   margin: 12px 0 16px;
 }
@@ -137,6 +137,21 @@
   opacity: 0.8;
 }
 
+.providerBrand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.providerBrand > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .providerName {
   display: flex;
   align-items: center;
@@ -145,12 +160,6 @@
   min-width: 0;
   font-size: 13px;
   font-weight: 650;
-}
-
-.providerName > span:first-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .providerCard p {

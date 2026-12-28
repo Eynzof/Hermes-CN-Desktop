@@ -18,6 +18,7 @@ import {
 } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { EnvironmentSection } from "./environment";
+import { EnvVarsSection } from "./env-vars";
 
 type AdvancedSection =
   | "general"
@@ -27,6 +28,7 @@ type AdvancedSection =
   | "connection"
   | "kernel"
   | "env"
+  | "env-vars"
   | "about";
 
 const SECTION_PATHS: Record<AdvancedSection, string> = {
@@ -37,6 +39,7 @@ const SECTION_PATHS: Record<AdvancedSection, string> = {
   connection: "/connection",
   kernel: "/kernel",
   env: "/env",
+  "env-vars": "/env-vars",
   about: "/about",
 };
 
@@ -48,6 +51,7 @@ const LEGACY_SECTION_PATHS: Record<string, AdvancedSection> = {
   "/advanced/connection": "connection",
   "/advanced/kernel": "kernel",
   "/advanced/env": "env",
+  "/advanced/env-vars": "env-vars",
   "/advanced/about": "about",
 };
 
@@ -60,12 +64,12 @@ const PREFERENCES_SHELL = {
 
 const ENGINE_SHELL = {
   title: "引擎与连接",
-  sub: "管理内核连接目标、网页访问、后台常驻守护与底层参数。",
+  sub: "管理内核连接目标、后台服务、内核版本、高级参数与全量环境变量。",
 } as const;
 
 const DIAGNOSTICS_SHELL = {
   title: "诊断与日志",
-  sub: "检查运行健康、本机依赖环境、实时日志与排障诊断包。",
+  sub: "检查运行健康、本机依赖环境、实时日志、排障诊断与命令行。",
 } as const;
 
 const UPDATES_ABOUT_SHELL = {
@@ -80,6 +84,7 @@ const SECTION_META: Record<AdvancedSection, { title: string; sub: string; tabs: 
   connection: { ...ENGINE_SHELL, tabs: <EngineTabs active="connection" /> },
   kernel: { ...ENGINE_SHELL, tabs: <EngineTabs active="kernel" /> },
   config: { ...ENGINE_SHELL, tabs: <EngineTabs active="config" /> },
+  "env-vars": { ...ENGINE_SHELL, tabs: <EngineTabs active="env-vars" /> },
   env: { ...DIAGNOSTICS_SHELL, tabs: <DiagnosticsTabs active="env" /> },
   about: { ...UPDATES_ABOUT_SHELL, tabs: <UpdatesAboutTabs active="about" /> },
 };
@@ -103,13 +108,19 @@ function sectionFromPath(pathname: string): AdvancedSection | null {
 }
 
 export function AdvancedRoute() {
-  const { hash, pathname } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const section = sectionFromPath(pathname);
 
   if (!section) return <Navigate to="/common" replace />;
 
   if (section === "general" && SECURITY_MIGRATED_HASHES.has(hash)) {
     return <Navigate to={`/security${hash}`} replace />;
+  }
+
+  if (section === "config") {
+    const query = new URLSearchParams(search).get("q")?.trim().toLowerCase() ?? "";
+    if (query === "web.") return <Navigate to="/web" replace />;
+    if (query === "browser.") return <Navigate to="/browser" replace />;
   }
 
   const canonicalPath = SECTION_PATHS[section];
@@ -126,6 +137,7 @@ export function AdvancedRoute() {
       {section === "connection" && <ConnectionSection showHeading={false} />}
       {section === "kernel" && <KernelSection showHeading={false} />}
       {section === "env" && <EnvironmentSection showHeading={false} />}
+      {section === "env-vars" && <EnvVarsSection />}
       {section === "about" && <AboutSection showHeading={false} />}
     </SectionShell>
   );

@@ -41,7 +41,7 @@ export const SETTINGS_ITEMS: readonly AdvancedItem[] = [
     label: "引擎与连接",
     path: "/connection",
     icon: ImGatewayIcon,
-    title: "连接与访问、后台服务、内核管理与高级参数",
+    title: "连接与访问、后台服务、内核管理、高级参数与密钥环境变量",
     matches: isEngineRoute,
   },
 ];
@@ -57,7 +57,7 @@ export const OBSERVABILITY_MAINTENANCE_ITEMS: readonly AdvancedItem[] = [
     label: "诊断与日志",
     path: "/health",
     icon: SysHealthIcon,
-    title: "健康检查、本机环境、运行日志与调试排障",
+    title: "健康检查、本机环境、运行日志、调试排障与命令行",
     matches: isDiagnosticsRoute,
   },
   {

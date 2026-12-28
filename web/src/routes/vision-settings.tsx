@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, LoadingState, Select } from "@hermes/shared-ui";
+import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
+import { useConfig, useModelInfo, usePatchConfig } from "@/hooks/use-config";
+import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { describeAuxiliarySlot } from "@/lib/auxiliary-config";
+import { runtime } from "@/lib/runtime";
+import { SectionShell } from "./section-shell";
+import s from "@/components/settings/capability-hub.module.css";
+
+type ImageInputMode = "auto" | "text" | "native";
+
+export function VisionSettingsRoute() {
+  const navigate = useNavigate();
+  const profile = useActiveProfileName();
+  const { data: config, isLoading } = useConfig();
+  const { data: modelInfo } = useModelInfo();
+  const { data: toolsets } = useToolsets(runtime.isBackendReady(), profile);
+  const toggleToolset = useToggleToolset(profile);
+  const patchConfig = usePatchConfig(profile);
+  const [modeSaved, setModeSaved] = useState(false);
+
+  const visionEnabled = toolsets?.find((item) => item.name === "vision")?.enabled ?? true;
+  const rawMode = config?.agent?.image_input_mode;
+  const imageInputMode: ImageInputMode =
+    rawMode === "text" || rawMode === "native" ? rawMode : "auto";
+  const primaryVision =
+    (typeof config?.model === "object" ? config?.model?.supports_vision : undefined) ??
+    modelInfo?.capabilities?.supports_vision;
+
+  const handleModeChange = async (next: ImageInputMode) => {
+    setModeSaved(false);
+    await patchConfig.mutateAsync({ agent: { image_input_mode: next } });
+    setModeSaved(true);
+  };
+
+  return (
+    <SectionShell
+      title="图像与语音"
+      sub="图片理解、图片生成与语音识别 / 朗读配置"
+      tabs={<MediaHubTabs active="vision" />}
+    >
+      {isLoading || !config ? (
+        <LoadingState variant="page" label="正在加载图片理解配置…" />
+      ) : (
+        <div className={s.page}>
+          <Alert
+            tone={primaryVision === true ? "success" : "warning"}
+            layout="inline"
+            actions={(
+              <Button type="button" variant="outline" size="xs" onClick={() => navigate("/models")}>
+                切换主模型
+              </Button>
+            )}
+          >
+            <p>
+              {primaryVision === true ? (
+                <>
+                  当前主模型 <code>{modelInfo?.model || "当前模型"}</code> 原生支持看图。「自动」模式下直接发原图给主模型，无需额外配置视觉模型。
+                </>
+              ) : (
+                <>
+                  当前主模型 <code>{modelInfo?.model || "未知模型"}</code> 可能不支持原图输入。无需更换主模型，在下方指定一个视觉分析模型即可补齐看图能力。
+                </>
+              )}
+            </p>
+          </Alert>
+
+          <section className={s.card}>
+            <div>
+              <div className={s.row}>
+                <div className={s.rowText}>
+                  <div className={s.rowLabel}>
+                    <span>启用图片理解工具集</span>
+                    <code className={s.mono}>vision</code>
+                  </div>
+                  <div className={s.rowSub}>控制 <code>vision_analyze</code> 工具是否向当前档案暴露。</div>
+                </div>
+                <button
+                  type="button"
+                  className={s.toggle}
+                  aria-label="启用图片理解工具集"
+                  data-on={visionEnabled ? "true" : undefined}
+                  disabled={toggleToolset.isPending}
+                  onClick={() => toggleToolset.mutate({ name: "vision", enabled: !visionEnabled })}
+                />
+              </div>
+
+              <div className={s.row}>
+                <div className={s.rowText}>
+                  <div className={s.rowLabel}>
+                    <span>图片输入模式</span>
+                    <code className={s.mono}>agent.image_input_mode</code>
+                  </div>
+                  <div className={s.rowSub}>控制对话里的图片附件直接发给主模型，还是先经视觉模型解析为文字。</div>
+                </div>
+                <div className={s.rowActions}>
+                  <Select
+                    aria-label="图片输入模式"
+                    value={imageInputMode}
+                    disabled={patchConfig.isPending}
+                    onChange={(event) => void handleModeChange(event.target.value as ImageInputMode)}
+                    style={{ width: 320 }}
+                  >
+                    <option value="auto">自动 · 主模型能看图直发，否则转视觉模型</option>
+                    <option value="text">文字 · 总是先用视觉模型把图片转文字</option>
+                    <option value="native">原图 · 总是直接把图片发给主模型</option>
+                  </Select>
+                </div>
+              </div>
+              {modeSaved ? <div className={s.feedbackOk} style={{ marginTop: 8 }}>✓ 图片输入模式已保存</div> : null}
+            </div>
+          </section>
+
+          <section className={s.card}>
+            <div className={s.cardHead}>
+              <div className={s.cardHeadMeta}>
+                <h3 className={s.cardTitle}>
+                  辅助视觉模型 <code className={s.mono}>auxiliary.vision</code>
+                </h3>
+                <p className={s.cardSub}>负责解析图片附件与浏览器截图，可复用已配置的多模态服务商或自定义地址。</p>
+              </div>
+              <span className={s.badge}>{describeAuxiliarySlot(config, "vision")}</span>
+            </div>
+            <AuxiliarySlotEditor taskId="vision" saveLabel="保存图片理解设置" />
+          </section>
+        </div>
+      )}
+    </SectionShell>
+  );
+}

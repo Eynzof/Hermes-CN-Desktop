@@ -71,11 +71,13 @@ describe("AdvancedSidebar 14 -> 5 reorganization", () => {
     ["/background", "引擎与连接"],
     ["/kernel", "引擎与连接"],
     ["/config", "引擎与连接"],
+    ["/env-vars", "引擎与连接"],
     ["/analytics", "数据分析"],
     ["/health", "诊断与日志"],
     ["/env", "诊断与日志"],
     ["/logs", "诊断与日志"],
     ["/debug", "诊断与日志"],
+    ["/console", "诊断与日志"],
     ["/updates", "更新与关于"],
     ["/about", "更新与关于"],
   ])("highlights parent hub item for child route %s -> %s", (route, expectedLabel) => {

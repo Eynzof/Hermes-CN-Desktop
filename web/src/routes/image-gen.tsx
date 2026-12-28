@@ -1,0 +1,351 @@
+import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { ToolsetProviderRow } from "@hermes/protocol";
+import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
+import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
+import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { useConfig, usePatchConfig } from "@/hooks/use-config";
+import { useEnvVars } from "@/hooks/use-env";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useProviderCatalog } from "@/hooks/use-provider-catalog";
+import {
+  useSelectToolsetModel,
+  useSelectToolsetProvider,
+  useToolsetConfig,
+  useToolsetModels,
+} from "@/hooks/use-toolset-config";
+import { IMAGE_GEN_OFF, IMAGE_GEN_OPENAI, imageGenStateFromConfig, isOtherBackend } from "@/lib/image-gen-config";
+import { customProviderPresetsFromConfig } from "@/lib/provider-catalog";
+import { runtime } from "@/lib/runtime";
+import { SectionShell } from "./section-shell";
+import { ImageGenPanel } from "./settings-image-gen-panel";
+import s from "@/components/settings/capability-hub.module.css";
+
+type ImageGenChannelMode = "off" | "custom" | "toolset";
+
+function isOpenAiImageRow(row: ToolsetProviderRow): boolean {
+  const lower = row.name.toLowerCase();
+  return lower === "openai" || (lower.includes("openai") && !lower.includes("codex"));
+}
+
+function imageGenStatusBadge(row: ToolsetProviderRow): string {
+  if (row.status === "ready") return "已就绪";
+  if (row.managed_nous_feature) return "订阅托管";
+  const raw = `${row.badge} ${row.tag}`.toLowerCase();
+  if (raw.includes("free") || raw.includes("codex")) return "免Key";
+  if (raw.includes("paid")) return "需Key";
+  return "待配置";
+}
+
+function imageGenProviderNote(row: ToolsetProviderRow): string {
+  const lower = row.name.toLowerCase();
+  if (row.managed_nous_feature) return "一份 Nous 订阅同时托管 FAL、Krea 与 Nous Portal 生图模型。";
+  if (lower.includes("fal")) return "FLUX 2 / Nano Banana 2 / Seedream 5 / Ideogram / Recraft / Qwen Image 等全量目录。";
+  if (lower.includes("krea")) return "Krea 3（生图与编辑）及 Krea 2 系列模型。";
+  if (lower.includes("openrouter")) return "通过 OpenRouter 统一调用多厂商旗舰生图模型。";
+  if (lower.includes("codex")) return "复用已登录的 ChatGPT / Codex 订阅直接生图，无需额外 API Key。";
+  if (lower.includes("xai") || lower.includes("grok")) return "使用 XAI_API_KEY 或 xAI OAuth 调用 Grok Imagine 系列。";
+  if (lower.includes("deepinfra")) return "OpenAI 兼容生图接口，实时拉取 FLUX / Qwen-Image 目录。";
+  if (lower.includes("meta")) return "Meta Model API 生图通道。";
+  return row.tag || row.badge || "专业生图服务后端";
+}
+
+export function ImageGenRoute() {
+  const navigate = useNavigate();
+  const profile = useActiveProfileName();
+  const { data: config, isLoading: configLoading } = useConfig();
+  const { data: envVars } = useEnvVars();
+  const { catalog } = useProviderCatalog();
+  const patchConfig = usePatchConfig(profile);
+  const imageToolset = useToolsetConfig("image_gen", runtime.isBackendReady(), profile);
+  const selectProvider = useSelectToolsetProvider("image_gen", profile);
+  const selectModel = useSelectToolsetModel("image_gen", profile);
+
+  const savedImageState = useMemo(() => imageGenStateFromConfig(config), [config]);
+  const derivedChannelMode: ImageGenChannelMode = useMemo(() => {
+    if (savedImageState.backend === IMAGE_GEN_OFF) return "off";
+    if (isOtherBackend(savedImageState.backend)) return "toolset";
+    return "custom";
+  }, [savedImageState.backend]);
+
+  const [channelOverride, setChannelOverride] = useState<ImageGenChannelMode | null>(null);
+  const channelMode = channelOverride ?? derivedChannelMode;
+
+  const customProviders = useMemo(
+    () => customProviderPresetsFromConfig(config, catalog.providers).filter((p) => p.id.startsWith("custom:")),
+    [catalog.providers, config],
+  );
+
+  // P0 Guardrail T2: keep OpenAI/custom relay on Desktop `image_gen.openai.*`, and route
+  // non-OpenAI specialized backends (FAL, Krea, OpenRouter, Codex, xAI, DeepInfra, Meta, Nous)
+  // through Core toolset `/provider` + `/models` + `/model`.
+  const specializedProviders = useMemo(
+    () => (imageToolset.data?.providers ?? []).filter((row) => !isOpenAiImageRow(row)),
+    [imageToolset.data?.providers],
+  );
+
+  const activeToolsetRow =
+    specializedProviders.find((row) => row.is_active) ?? specializedProviders[0];
+  const modelsQuery = useToolsetModels(
+    "image_gen",
+    activeToolsetRow?.name,
+    channelMode === "toolset" && Boolean(activeToolsetRow),
+    profile,
+  );
+
+  const [modelSearch, setModelSearch] = useState("");
+  const [needsNousNotice, setNeedsNousNotice] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionSaved, setActionSaved] = useState("");
+
+  const visibleModels = useMemo(() => {
+    const list = modelsQuery.data?.models ?? [];
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.display.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.strengths.toLowerCase().includes(q),
+    );
+  }, [modelSearch, modelsQuery.data?.models]);
+
+  const handleChannelPick = async (next: ImageGenChannelMode) => {
+    setActionError("");
+    setActionSaved("");
+    setNeedsNousNotice(false);
+    setChannelOverride(next);
+    if (next === "off") {
+      try {
+        await patchConfig.mutateAsync({ image_gen: { provider: "" } });
+        setChannelOverride(null);
+        setActionSaved("已关闭固定生图后端（恢复默认回退）");
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "保存失败");
+      }
+    }
+  };
+
+  const handleSelectToolsetProvider = async (providerName: string) => {
+    setActionError("");
+    setActionSaved("");
+    setNeedsNousNotice(false);
+    try {
+      const res = await selectProvider.mutateAsync({ provider: providerName });
+      if (res.needs_nous_auth) setNeedsNousNotice(true);
+      setChannelOverride(null);
+      setActionSaved(`已将专业生图服务切换为 ${providerName}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "切换生图后端失败");
+    }
+  };
+
+  const handleSelectToolsetModel = async (modelId: string) => {
+    setActionError("");
+    setActionSaved("");
+    try {
+      await selectModel.mutateAsync({ model: modelId, provider: activeToolsetRow?.name });
+      setActionSaved(`已选定生图模型：${modelId}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "切换生图模型失败");
+    }
+  };
+
+  return (
+    <SectionShell
+      title="图像与语音"
+      sub="图片理解、图片生成与语音识别 / 朗读配置"
+      tabs={<MediaHubTabs active="image-gen" />}
+    >
+      {configLoading || !config ? (
+        <LoadingState variant="page" label="正在加载图片生成配置…" />
+      ) : (
+        <div className={s.page}>
+          <section className={s.card}>
+            <h3 className={s.cardTitle}>生图服务通道</h3>
+            <div className={s.choiceGrid3}>
+              <button
+                type="button"
+                className={s.choiceCard}
+                data-active={channelMode === "off" ? "true" : undefined}
+                onClick={() => void handleChannelPick("off")}
+              >
+                <div className={s.choiceHead}>
+                  <span className={s.choiceName}>不启用 / 默认</span>
+                </div>
+                <p className={s.choiceDesc}>关闭固定配置，或按环境变量自动回退。</p>
+              </button>
+
+              <button
+                type="button"
+                className={s.choiceCard}
+                data-active={channelMode === "custom" ? "true" : undefined}
+                onClick={() => void handleChannelPick("custom")}
+              >
+                <div className={s.choiceHead}>
+                  <span className={s.choiceBrand}>
+                    <CapabilityBrandIcon brand="openai" size={20} />
+                    <span className={s.choiceName}>中转站 / OpenAI</span>
+                  </span>
+                  <span className={s.badge}>OpenAI 兼容</span>
+                </div>
+                <p className={s.choiceDesc}>沿用「主模型」里的自定义中转站或 OpenAI 官方 Key。</p>
+              </button>
+
+              <button
+                type="button"
+                className={s.choiceCard}
+                data-active={channelMode === "toolset" ? "true" : undefined}
+                onClick={() => void handleChannelPick("toolset")}
+              >
+                <div className={s.choiceHead}>
+                  <span className={s.choiceBrand}>
+                    <CapabilityBrandIcon brand="fal" size={20} />
+                    <span className={s.choiceName}>专业生图服务</span>
+                  </span>
+                  <span className={s.badge}>{specializedProviders.length || 8} 家后端</span>
+                </div>
+                <p className={s.choiceDesc}>FAL、Krea、OpenRouter、Codex、xAI、DeepInfra、Meta AI、Nous。</p>
+              </button>
+            </div>
+
+            {actionError ? <div className={s.feedbackErr} role="alert">{actionError}</div> : null}
+            {actionSaved ? <div className={s.feedbackOk}>{actionSaved}</div> : null}
+
+            {channelMode === "custom" ? (
+              <div style={{ marginTop: 8 }}>
+                <ImageGenPanel
+                  config={config}
+                  customProviders={customProviders}
+                  envVars={envVars ?? {}}
+                />
+                {savedImageState.backend === IMAGE_GEN_OPENAI && !envVars?.OPENAI_API_KEY?.is_set ? (
+                  <div style={{ marginTop: 12 }}>
+                    <InlineEnvKeyCard envKey="OPENAI_API_KEY" label="OpenAI API Key" isSet={false} />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {channelMode === "toolset" ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
+                {imageToolset.isLoading ? (
+                  <LoadingState variant="inline" label="正在读取专业生图后端目录…" />
+                ) : (
+                  <>
+                    <div className={s.sectionHeading}>
+                      <span>选择专业生图后端（{specializedProviders.length} 家）</span>
+                    </div>
+                    <div className={s.choiceGrid}>
+                      {specializedProviders.map((row) => {
+                        const active = activeToolsetRow?.name === row.name;
+                        const brand = resolveCapabilityBrand(row.name, Boolean(row.managed_nous_feature), "image");
+                        return (
+                          <button
+                            key={row.name}
+                            type="button"
+                            className={s.choiceCard}
+                            data-active={active ? "true" : undefined}
+                            disabled={selectProvider.isPending}
+                            onClick={() => void handleSelectToolsetProvider(row.name)}
+                          >
+                            <div className={s.choiceHead}>
+                              <span className={s.choiceBrand}>
+                                <CapabilityBrandIcon brand={brand} />
+                                <span className={s.choiceName} title={row.name}>{row.name}</span>
+                              </span>
+                              <span className={s.badge} data-tone={row.status === "ready" ? "ok" : undefined}>
+                                {imageGenStatusBadge(row)}
+                              </span>
+                            </div>
+                            <p className={s.choiceDesc}>{imageGenProviderNote(row)}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(activeToolsetRow?.env_vars ?? []).map((env) => (
+                      <InlineEnvKeyCard
+                        key={env.key}
+                        envKey={env.key}
+                        label={env.prompt}
+                        isSet={Boolean(envVars?.[env.key]?.is_set ?? env.is_set)}
+                        redactedValue={envVars?.[env.key]?.redacted_value}
+                        url={env.url}
+                        toolsetName="image_gen"
+                      />
+                    ))}
+
+                    {needsNousNotice || (activeToolsetRow?.managed_nous_feature && activeToolsetRow.status !== "ready") ? (
+                      <Alert
+                        tone="warning"
+                        layout="inline"
+                        actions={(
+                          <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => navigate("/subscriptions")}>
+                            前往「模型 → 账号订阅」
+                          </Button>
+                        )}
+                      >
+                        <p>所选托管生图服务需要已登录的对应订阅账号。</p>
+                      </Alert>
+                    ) : null}
+
+                    {modelsQuery.isLoading ? (
+                      <LoadingState variant="inline" label="正在读取生图模型目录…" />
+                    ) : modelsQuery.data?.has_models && modelsQuery.data.models.length > 0 ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        <div className={s.cardHead}>
+                          <div className={s.cardHeadMeta}>
+                            <strong className={s.cardTitle}>
+                              {activeToolsetRow?.name} 模型目录（共 {modelsQuery.data.models.length} 款）
+                            </strong>
+                          </div>
+                          {modelsQuery.data.models.length > 6 ? (
+                            <Input
+                              aria-label="筛选生图模型"
+                              placeholder="筛选模型名或特性…"
+                              value={modelSearch}
+                              onChange={(event) => setModelSearch(event.target.value)}
+                              style={{ width: 220 }}
+                            />
+                          ) : null}
+                        </div>
+                        <div className={s.scrollBox}>
+                          <div className={s.choiceGrid}>
+                            {visibleModels.map((model) => {
+                              const selected =
+                                (modelsQuery.data?.current ?? modelsQuery.data?.default) === model.id;
+                              return (
+                                <button
+                                  key={model.id}
+                                  type="button"
+                                  className={s.choiceCard}
+                                  data-active={selected ? "true" : undefined}
+                                  disabled={selectModel.isPending}
+                                  onClick={() => void handleSelectToolsetModel(model.id)}
+                                >
+                                  <div className={s.choiceHead}>
+                                    <span className={s.choiceName} title={model.id}>{model.display}</span>
+                                    {model.speed ? <span className={`${s.badge} ${s.mono}`}>{model.speed}</span> : null}
+                                  </div>
+                                  <p className={s.choiceDesc}>
+                                    {[model.strengths, model.price].filter(Boolean).join(" · ") || model.id}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
+          </section>
+        </div>
+      )}
+    </SectionShell>
+  );
+}

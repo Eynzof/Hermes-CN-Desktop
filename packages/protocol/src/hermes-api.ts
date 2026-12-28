@@ -972,6 +972,102 @@ export const ToolsetInfo = z.object({
 export type ToolsetInfo = z.infer<typeof ToolsetInfo>;
 export const ToolsetsResponse = z.array(ToolsetInfo);
 
+export const ToolsetProviderEnvVar = z.object({
+  key: z.string(),
+  prompt: z.string().optional(),
+  url: z.string().nullish(),
+  default: z.string().nullish(),
+  is_set: z.boolean().default(false),
+});
+export type ToolsetProviderEnvVar = z.infer<typeof ToolsetProviderEnvVar>;
+
+export const ToolsetProviderRow = z.object({
+  name: z.string(),
+  badge: z.string().optional().default(""),
+  tag: z.string().optional().default(""),
+  env_vars: z.array(ToolsetProviderEnvVar).optional().default([]),
+  post_setup: z.string().nullish(),
+  requires_nous_auth: z.boolean().optional().default(false),
+  managed_nous_feature: z.string().nullish(),
+  is_active: z.boolean().default(false),
+  status: z.string().default("unknown"),
+  web_backend: z.string().optional(),
+  capabilities: z.array(z.string()).optional(),
+  tts_provider: z.string().optional(),
+});
+export type ToolsetProviderRow = z.infer<typeof ToolsetProviderRow>;
+
+export const ToolsetConfig = z.object({
+  name: z.string().optional(),
+  has_category: z.boolean().optional(),
+  active_provider: z.string().nullish(),
+  active_search_backend: z.string().nullish(),
+  active_extract_backend: z.string().nullish(),
+  search_via_nous: z.boolean().optional(),
+  extract_via_nous: z.boolean().optional(),
+  providers: z.array(ToolsetProviderRow).default([]),
+});
+export type ToolsetConfig = z.infer<typeof ToolsetConfig>;
+
+export const ToolsetModelItem = z.object({
+  id: z.string(),
+  display: z.string(),
+  speed: z.string().optional().default(""),
+  strengths: z.string().optional().default(""),
+  price: z.string().optional().default(""),
+});
+export type ToolsetModelItem = z.infer<typeof ToolsetModelItem>;
+
+export const ToolsetModelsResponse = z.object({
+  name: z.string(),
+  has_models: z.boolean().default(false),
+  provider: z.string().nullish(),
+  plugin: z.string().nullish(),
+  models: z.array(ToolsetModelItem).default([]),
+  current: z.string().nullish(),
+  default: z.string().nullish(),
+});
+export type ToolsetModelsResponse = z.infer<typeof ToolsetModelsResponse>;
+
+export const ToolsetProviderSelectResponse = z.object({
+  ok: z.boolean().default(true),
+  name: z.string().optional(),
+  provider: z.string().optional(),
+  capability: z.string().optional(),
+  needs_nous_auth: z.boolean().optional(),
+  feature: z.string().optional(),
+});
+export type ToolsetProviderSelectResponse = z.infer<typeof ToolsetProviderSelectResponse>;
+
+export const ToolsetEnvUpdateResponse = z.object({
+  ok: z.boolean().default(true),
+  name: z.string().optional(),
+  saved: z.array(z.string()).optional().default([]),
+  skipped: z.array(z.string()).optional().default([]),
+  is_set: z.record(z.boolean()).optional().default({}),
+});
+export type ToolsetEnvUpdateResponse = z.infer<typeof ToolsetEnvUpdateResponse>;
+
+export const ToolsetPostSetupResponse = z.object({
+  ok: z.boolean().optional(),
+  status: z.string().optional(),
+  key: z.string().optional(),
+  action: z.string().optional(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+});
+export type ToolsetPostSetupResponse = z.infer<typeof ToolsetPostSetupResponse>;
+
+export const ToolsPostSetupActionStatus = z.object({
+  status: z.string().optional(),
+  running: z.boolean().optional(),
+  exit_code: z.number().nullish(),
+  lines: z.array(z.string()).optional(),
+  output: z.string().optional(),
+  error: z.string().nullish(),
+});
+export type ToolsPostSetupActionStatus = z.infer<typeof ToolsPostSetupActionStatus>;
+
 // ── MCP Servers (/api/mcp-servers) ────────────────────────────────────
 
 export const McpServerInfo = z.object({

@@ -23,6 +23,7 @@ import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 import { reloadUiStore } from "@/lib/ui-store";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { composerPrefillAtom } from "@/stores/panel";
+import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -344,7 +345,11 @@ function ConfigMigrationAssistantRoute() {
   }, []);
 
   return (
-    <SectionShell title="配置迁移" sub="把已有的 Hermes 配置迁移到桌面端">
+    <SectionShell
+      title="备份与迁移"
+      sub="把已有的 Hermes 配置迁移到桌面端"
+      tabs={<BackupMigrationHubTabs active="migration" />}
+    >
       <SettingsHero
         ok={!preparing}
         icon={<AiMigrationIcon size={24} />}
@@ -412,7 +417,11 @@ export function ConfigMigrationRoute() {
   const [searchParams] = useSearchParams();
   if (runtime.isAttached()) {
     return (
-      <SectionShell title="配置迁移" sub="配置迁移只适用于内置内核">
+      <SectionShell
+        title="备份与迁移"
+        sub="配置迁移只适用于内置内核"
+        tabs={<BackupMigrationHubTabs active="migration" />}
+      >
         <Alert tone="info" size="sm">
           当前正在使用外部 Hermes，桌面端不会把本机配置复制过去。请在那台 Hermes 上自行迁移，或先切回内置内核。
         </Alert>

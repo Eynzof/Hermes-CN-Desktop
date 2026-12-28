@@ -98,7 +98,10 @@ export function useToggleToolset(profile?: string) {
         { enabled, ...(profile ? { profile } : {}) },
         MutationOkResponse,
       ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["toolsets"] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["config"] });
+      return qc.invalidateQueries({ queryKey: ["toolsets"] });
+    },
   });
 }
 
