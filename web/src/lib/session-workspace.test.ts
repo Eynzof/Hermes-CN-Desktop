@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CanonicalSessionTracker } from "./gateway-canonical";
+import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import {
   CWD_BUSY_MESSAGE,
@@ -221,5 +223,60 @@ describe("停止回复后马上改工作目录", () => {
       cwd: "/srv/gone", runtimeSessionId: "gw-1", settleMs: TURN_SETTLE_MS,
     })).rejects.toMatchObject({ reason: "missing" });
     expect(missing.calls).toHaveLength(1);
+  });
+});
+
+describe("Canonical workspace", () => {
+  function canonicalWorkspace(generation: number | null = 3) {
+    const tracker = new CanonicalSessionTracker();
+    const { calls, request: send } = fakeRequest((method, params) => {
+      if (method === "session.active_list") return { sessions: [] };
+      if (method === "session.resume") return { session_id: params.session_id, revision: 7, execution_generation: generation };
+      if (params.session_id === "busy") throw new GatewayRpcError(4001, "session_busy", { reason: "session_busy" });
+      return { cwd: "/real", branch: "main" };
+    });
+    const request: GatewayRequest = (method, params) => executeCanonicalRequest(method, params ?? {}, tracker, {
+      send, replayOpenRequests: vi.fn(), isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
+    });
+    return { request, calls };
+  }
+
+  it.each(["live", "stored", "batch"])("uses a profile-scoped fenced mutation for %s", async (path) => {
+    const { request, calls } = canonicalWorkspace();
+    const target = { sessionKey: "s", cwd: "/dir", profile: "team" };
+    if (path === "batch") {
+      await expect(relocateSessionWorkspaces(request, [target], "/dir")).resolves.toMatchObject({ cwd: "/real", moved: ["s"] });
+    } else {
+      const result = path === "live"
+        ? changeSessionWorkingDirectory(request, { runtimeSessionId: "s", cwd: "/dir", profile: "team" })
+        : moveStoredSessionWorkspace(request, target);
+      await expect(result).resolves.toEqual({ cwd: "/real", branch: "main" });
+    }
+    expect(calls.filter(({ method }) => method !== "session.active_list")).toEqual([
+      { method: "session.resume", params: { session_id: "s", profile: "team", omit_messages: true } },
+      { method: "session.mutate", params: {
+        session_id: "s", profile: "team", request_id: expect.any(String),
+        expected_revision: 7, expected_generation: 3, operation: "workspace", payload: { cwd: "/dir" },
+      } },
+    ]);
+  });
+
+  it("refuses to mutate a workspace without an execution generation after resume", async () => {
+    const { request, calls } = canonicalWorkspace(null);
+    await expect(changeSessionWorkingDirectory(request, { cwd: "/dir", runtimeSessionId: "s", profile: "team" }))
+      .rejects.toMatchObject({ reason: "failed" });
+    expect(calls.map(({ method }) => method)).toEqual(["session.resume"]);
+  });
+
+  it("does not mistake a 4001 session_busy refusal for a reaped legacy runtime", async () => {
+    const { request, calls } = canonicalWorkspace();
+    await expect(changeSessionWorkingDirectory(request, {
+      cwd: "/dir", runtimeSessionId: "busy", storedSessionId: "other", profile: "team",
+    })).rejects.toMatchObject({ reason: "busy", message: CWD_BUSY_MESSAGE });
+    expect(calls.map(({ method }) => method)).toEqual(["session.resume", "session.mutate"]);
+    await expect(moveStoredSessionWorkspace(request, { sessionKey: "busy", cwd: "/dir", profile: "team" }))
+      .rejects.toMatchObject({ reason: "busy", message: MOVE_BUSY_MESSAGE });
+    await expect(relocateSessionWorkspaces(request, [{ sessionKey: "busy", profile: "team" }], "/dir"))
+      .resolves.toMatchObject({ busy: ["busy"], failed: [], moved: [] });
   });
 });

@@ -83,6 +83,8 @@ function formatTime(timestamp: number): string {
 }
 
 export interface MessageBubbleProps {
+  sessionId?: string;
+  profile?: string;
   message: ChatMessage;
   messageIndex: number;
   /** 仅当前对话最新一条 assistant 消息联动流式思考与完成轻跳，所有历史消息静态。 */
@@ -189,6 +191,7 @@ function InlineUserEditBox({
 }
 
 export const MessageBubble = memo(function MessageBubble({
+  sessionId, profile,
   message,
   messageIndex,
   isLatestAssistant = false,
@@ -556,6 +559,8 @@ export const MessageBubble = memo(function MessageBubble({
           ) : hasBlocks ? (
             <>
               <MessageBlocks
+                sessionId={sessionId}
+                profile={profile}
                 message={message}
                 streaming={streaming}
                 turnStartedAt={turnStartedAt}

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { SessionCompressResult } from "@hermes/protocol";
+import { CanonicalSessionTracker, normalizeCanonicalResult, translateCanonicalRequest } from "./gateway-canonical";
 import { formatCompressNotice } from "./compress-feedback";
 
 describe("formatCompressNotice", () => {
@@ -38,5 +40,29 @@ describe("formatCompressNotice", () => {
 
   it("degrades gracefully when the backend omits counts", () => {
     expect(formatCompressNotice({ status: "compressed", removed: 5 })).toBe("已压缩上下文。");
+  });
+});
+
+describe("Canonical manual compression", () => {
+  const notice = (result: Record<string, unknown>, focus = "") => formatCompressNotice(
+    SessionCompressResult.parse(normalizeCanonicalResult("session.compress", { operation: "compress", ...result }, {})),
+    focus,
+  );
+
+  it("sends --preview as the raw argument and shows Core's read-only report", () => {
+    expect(translateCanonicalRequest("session.compress", {
+      session_id: "s", focus_topic: "--preview",
+    }, new CanonicalSessionTracker())).toMatchObject({ operation: "compress", payload: { focus: "--preview" } });
+    const lines = ["Preview — no changes made.", "Would compress 5 of 8 message(s)."];
+    const text = notice({ status: "preview", lines }, "--preview");
+    expect(text).toContain("预览");
+    expect(text).toContain(lines.join("\n"));
+    expect(text).not.toMatch(/已压缩上下文|聚焦/);
+    expect(notice({ status: "preview", lines: [null, {}] })).toBe("上下文压缩预览（未更改对话）");
+  });
+
+  it("recognizes noop with only a structured summary and a committed result without legacy counts", () => {
+    expect(notice({ status: "noop", summary: { noop: true } })).toBe("上下文无需压缩。");
+    expect(notice({ revision: 3, message_count: 2, summary: { noop: false } })).toBe("已压缩上下文。");
   });
 });

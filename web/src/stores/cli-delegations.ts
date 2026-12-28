@@ -1,4 +1,6 @@
 import { atom } from "jotai";
+import { getSessionRuntimeAtom } from "./chat";
+import { activeProfileAtom } from "./ui";
 import type { GatewayEvent } from "@hermes/protocol";
 
 import {
@@ -31,6 +33,7 @@ export type CliDelegationExecution = "foreground" | "background";
 
 export interface CliDelegationEntry {
   id: string; // delegation_id == tool_call_id
+  profile?: string; // History-only entries have no live owner.
   agent: CliDelegationAgent;
   origin: CliDelegationOrigin;
   execution: CliDelegationExecution;
@@ -234,6 +237,8 @@ export function applyFallbackToolStart(
     ? classifyCliDelegation(command, args)
     : classifyFromContext(str(payload.context) || undefined, args);
   if (!spec) return list;
+  // Deduplicate per call. One session may mix native events and launchers
+  // recognized only on Desktop (e.g. codex.cmd on an older Core).
   if (list.some((item) => item.id === id)) return list;
   const entry: CliDelegationEntry = {
     id,
@@ -438,8 +443,8 @@ export const activeCliDelegationCount = (items: readonly CliDelegationEntry[]) =
   items.filter((item) => item.status === "running").length;
 
 /** 面板「清空已结束」：只留仍在运行的委派（detached 视为已结束，可清）。 */
-export function dropFinishedCliDelegations(list: readonly CliDelegationEntry[]): CliDelegationEntry[] {
-  const next = list.filter((item) => item.status === "running");
+export function dropFinishedCliDelegations(list: readonly CliDelegationEntry[], profile?: string): CliDelegationEntry[] {
+  const next = list.filter((item) => item.status === "running" || (profile && (item.profile ?? "default") !== profile));
   return next.length === list.length ? (list as CliDelegationEntry[]) : next;
 }
 
@@ -447,23 +452,10 @@ export function dropFinishedCliDelegations(list: readonly CliDelegationEntry[]):
 
 export const cliDelegationsBySessionAtom = atom<Record<string, CliDelegationEntry[]>>({});
 
-/** tool_call_id → 条目的全局索引（tool_call_id 全局唯一，跨会话不冲突）。
- *  聊天时间线据此把 terminal 工具卡升级为委派卡，无需向下传 sessionId。 */
-export const cliDelegationsByToolIdAtom = atom((get) => {
-  const map = new Map<string, CliDelegationEntry>();
-  for (const list of Object.values(get(cliDelegationsBySessionAtom))) {
-    for (const entry of list) map.set(entry.id, entry);
-  }
-  return map;
-});
-
-// Renderer 级单例：已发出原生 delegation.cli.* 事件的会话。原生会话跳过回退
-// 合成，避免双路径重复计数。镜像 subagents.ts 的 nativeSubagentSessions 手法。
-const nativeCliSessions = new Set<string>();
-
-/** Test-only: reset the native-session tracking between cases. */
-export function __resetNativeCliSessions() {
-  nativeCliSessions.clear();
+// Keep the existing session-id index for activity consumers. A tool id is
+// unique only inside one owner's session, including for native/fallback routing.
+export function delegationsForProfile(list: CliDelegationEntry[], profile: string) {
+  return list.filter((entry) => (entry.profile ?? "default") === profile);
 }
 
 const CLI_DELEGATION_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -477,39 +469,32 @@ const CLI_DELEGATION_EVENT_TYPES: ReadonlySet<string> = new Set([
  *  routing. 注意不随 message.start 清空（后台委派跨回合存续）。 */
 export const routeCliDelegationGatewayEventAtom = atom(
   null,
-  (_get, set, event: GatewayEvent, now: number = Date.now()) => {
+  (get, set, event: GatewayEvent, now: number = Date.now()) => {
     const sid = event.session_id;
-    if (!sid) return;
     const type = event.type;
-    const payload = (
-      event.payload && typeof event.payload === "object" ? event.payload : {}
-    ) as Record<string, unknown>;
+    const native = CLI_DELEGATION_EVENT_TYPES.has(type);
+    if (!sid || (!native && type !== "tool.start" && type !== "tool.complete")) return;
+    const payload = isRecord(event.payload) ? event.payload : {};
+    if (!native && (str(payload.name) || str(payload.tool_name)) !== "terminal") return;
 
-    if (CLI_DELEGATION_EVENT_TYPES.has(type)) {
-      nativeCliSessions.add(sid);
-      set(cliDelegationsBySessionAtom, (state) => {
-        const prevList = state[sid] ?? [];
-        let next = prevList;
-        if (type === "delegation.cli.started") next = applyStarted(prevList, payload, now);
-        else if (type === "delegation.cli.output") next = applyOutput(prevList, payload);
-        else next = applyCompleted(prevList, payload, now);
-        return next === prevList ? state : { ...state, [sid]: next };
-      });
-      return;
-    }
-
-    if (nativeCliSessions.has(sid) && type === "tool.start") return;
-    if (type !== "tool.start" && type !== "tool.complete") return;
-    const toolName = str(payload.name) || str(payload.tool_name);
-    if (toolName !== "terminal") return;
+    // Canonical frames often carry only replay_epoch/subscription_id. The
+    // gateway reducer has already verified and bound their owner to the runtime.
+    const profile = str(event.profile).trim() || get(getSessionRuntimeAtom(sid)).ownerProfile || get(activeProfileAtom);
 
     set(cliDelegationsBySessionAtom, (state) => {
-      const prevList = state[sid] ?? [];
-      const next =
-        type === "tool.start"
-          ? applyFallbackToolStart(prevList, payload, now)
-          : applyFallbackToolComplete(prevList, payload, now);
-      return next === prevList ? state : { ...state, [sid]: next };
+      const list = state[sid] ?? [];
+      const prev = delegationsForProfile(list, profile);
+      let next: CliDelegationEntry[];
+      switch (type) {
+        case "delegation.cli.started": next = applyStarted(prev, payload, now); break;
+        case "delegation.cli.output": next = applyOutput(prev, payload); break;
+        case "delegation.cli.completed": next = applyCompleted(prev, payload, now); break;
+        case "tool.start": next = applyFallbackToolStart(prev, payload, now); break;
+        default: next = applyFallbackToolComplete(prev, payload, now);
+      }
+      if (next === prev) return state;
+      const others = list.filter((entry) => (entry.profile ?? "default") !== profile);
+      return { ...state, [sid]: [...others, ...next.map((entry) => entry.profile ? entry : { ...entry, profile })] };
     });
   },
 );
@@ -517,7 +502,7 @@ export const routeCliDelegationGatewayEventAtom = atom(
 /** 面板「清空已结束」动作：对给到的候选会话 id 逐个清掉终态/未跟踪的委派。 */
 export const clearFinishedCliDelegationsAtom = atom(
   null,
-  (_get, set, sessionIds: (string | undefined)[]) => {
+  (_get, set, sessionIds: (string | undefined)[], profile?: string) => {
     set(cliDelegationsBySessionAtom, (state) => {
       let next = state;
       let changed = false;
@@ -525,7 +510,7 @@ export const clearFinishedCliDelegationsAtom = atom(
         if (!sid) continue;
         const prevList = next[sid];
         if (!prevList?.length) continue;
-        const filtered = dropFinishedCliDelegations(prevList);
+        const filtered = dropFinishedCliDelegations(prevList, profile);
         if (filtered !== prevList) {
           if (!changed) {
             next = { ...next };

@@ -136,6 +136,9 @@ async function executeCanonicalMutation(
       : `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (action.operation === "workspace" && (meta?.revision === undefined || meta.executionGeneration === undefined)) {
+      throw new Error("无法确认当前对话的状态，请重新打开对话后再更改工作目录。");
+    }
     const expectedRevision = meta?.revision ?? 0;
     const expectedGeneration = meta?.executionGeneration;
     const mutateParams: Record<string, unknown> = {

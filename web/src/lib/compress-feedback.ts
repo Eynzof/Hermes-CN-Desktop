@@ -13,6 +13,10 @@ function formatTokens(value: number | undefined): string {
  * its English `summary`, so the Chinese UI stays consistent.
  */
 export function formatCompressNotice(result: SessionCompressResult, focus = ""): string {
+  if (result.status === "preview") {
+    const lines = Array.isArray(result.lines) ? result.lines.filter((line) => typeof line === "string") : [];
+    return ["上下文压缩预览（未更改对话）", ...lines].join("\n");
+  }
   const before = result.before_messages;
   const after = result.after_messages;
   const beforeTok = result.before_tokens;
@@ -21,6 +25,7 @@ export function formatCompressNotice(result: SessionCompressResult, focus = ""):
   const focusSuffix = focusText ? `（聚焦：${focusText}）` : "";
 
   const noChange =
+    result.status === "noop" ||
     result.removed === 0 ||
     (typeof before === "number" && typeof after === "number" && before === after);
 

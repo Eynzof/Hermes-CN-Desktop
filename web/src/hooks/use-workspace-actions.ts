@@ -200,13 +200,16 @@ export function useWorkspaceActions() {
       const known = Boolean(row) || stored !== key || STORED_SESSION_ID.test(stored);
       targets.set(stored, {
         sessionKey: stored,
-        profile: wireProfile(row?.profile ?? sessionProfileOf(stored)),
+        profile: wireProfile(row?.profile ?? profile ?? sessionProfileOf(stored)),
         alias: !known,
       });
     }
     for (const session of knownSessions) {
       if (normalizeWorkspacePath(session.cwd) === from && !targets.has(session.id)) {
-        targets.set(session.id, { sessionKey: session.id, profile: wireProfile(session.profile ?? sessionProfileOf(session.id)) });
+        targets.set(session.id, {
+          sessionKey: session.id,
+          profile: wireProfile(session.profile ?? profile ?? sessionProfileOf(session.id)),
+        });
       }
     }
     const outcome = targets.size > 0

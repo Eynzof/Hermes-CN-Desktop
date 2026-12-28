@@ -105,6 +105,8 @@ export interface MessageTimelineProps {
   active?: boolean;
   /** 稳定的会话标识（如 `profile:sessionId`），服务端前插更早历史时不重置滚动窗口。 */
   sessionKey?: string;
+  sessionId?: string;
+  profile?: string;
   /** 服务端仍有更早历史页（对接 Core P-205 尾窗分页）。 */
   hasMoreOlderFromServer?: boolean;
   /** 正在向服务端加载更早一页历史。 */
@@ -152,7 +154,7 @@ export function MessageTimeline({
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE,
   windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true,
-  sessionKey,
+  sessionKey, sessionId, profile,
   hasMoreOlderFromServer = false,
   isLoadingOlderFromServer = false,
   onLoadOlderFromServer,
@@ -741,6 +743,8 @@ export function MessageTimeline({
                     >
                       {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(message.createdAt)}</div> : null}
                       <MessageBubble
+                        sessionId={sessionId}
+                        profile={profile}
                         message={message}
                         messageIndex={index}
                         isLatestAssistant={isLatestAssistant}
