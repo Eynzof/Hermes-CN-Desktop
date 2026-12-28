@@ -149,17 +149,15 @@ function changePercent(current: number, previous: number): number | null {
   return ((current - previous) / previous) * 100;
 }
 
-function utcDayString(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
+function localDayString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
-function addUtcDays(date: Date, days: number): Date {
-  const next = new Date(date.getTime());
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
+function addLocalDays(date: Date, days: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 }
 
 function formatDayLabel(day: string): string {
@@ -170,11 +168,11 @@ function formatDayLabel(day: string): string {
 
 function fillDaily(daily: AnalyticsDay[], periodDays: number, now: Date): AnalyticsDailyPoint[] {
   const byDay = new Map(daily.map((item) => [item.day, item]));
-  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const start = addUtcDays(end, -(Math.max(1, periodDays) - 1));
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const start = addLocalDays(end, -(Math.max(1, periodDays) - 1));
   const points: AnalyticsDailyPoint[] = [];
   for (let i = 0; i < Math.max(1, periodDays); i += 1) {
-    const day = utcDayString(addUtcDays(start, i));
+    const day = localDayString(addLocalDays(start, i));
     const row = byDay.get(day);
     points.push({
       day,

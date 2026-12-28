@@ -104,6 +104,25 @@ describe("command palette item building and filtering", () => {
     expect(groupLabels("group chat")).toContain("群聊");
   });
 
+  it("includes /agents, /voice, /coding-agents, and /config-migration routes with Chinese and English search aliases", () => {
+    const expected: Array<[string, string[]]> = [
+      ["/agents", ["智能体", "agents"]],
+      ["/voice", ["语音", "voice", "tts"]],
+      ["/coding-agents", ["编程 Agent", "coding-agents", "claude code"]],
+      ["/config-migration", ["配置迁移", "config-migration", "wsl"]],
+    ];
+
+    for (const [route, queries] of expected) {
+      const cmd = COMMAND_PALETTE_COMMANDS.find(
+        (item) => item.action.type === "navigate" && item.action.to === route,
+      );
+      expect(cmd, `missing command palette entry for ${route}`).toBeDefined();
+      for (const query of queries) {
+        expect(groupLabels(query)).toContain(cmd!.label);
+      }
+    }
+  });
+
   it("includes artifacts library command, sandbox offline command, and direct artifact entries", () => {
     const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-artifacts");
     expect(command?.action).toEqual({ type: "navigate", to: "/artifacts" });

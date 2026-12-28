@@ -954,25 +954,31 @@ export function ModelsSection() {
       navigate("/image-gen", { replace: true });
       return;
     }
-    if (location.hash === "#auxiliary-vision") {
-      navigate("/vision", { replace: true });
-      return;
-    }
-    if (location.hash === "#auxiliary-compression") {
-      navigate("/models/context", { replace: true });
-      return;
-    }
-    if (location.hash === "#auxiliary-web_extract") {
-      navigate("/web", { replace: true });
-      return;
-    }
     if (location.hash === "#tool-keys") {
       navigate("/env-vars", { replace: true });
       return;
     }
-    if (location.hash.startsWith("#auxiliary-")) {
-      navigate(`/models/auxiliary${location.hash}`, { replace: true });
+    const params = new URLSearchParams(location.search);
+    const queryFocus = params.get("focus")?.trim() || "";
+    const querySection = params.get("section")?.trim() || "";
+    const auxTarget =
+      queryFocus ||
+      (querySection.startsWith("auxiliary-") ? querySection.slice("auxiliary-".length).trim() : "") ||
+      (location.hash.startsWith("#auxiliary-") ? location.hash.slice("#auxiliary-".length).trim() : "");
+    if (!auxTarget) return;
+    if (auxTarget === "vision") {
+      navigate("/vision", { replace: true });
+      return;
     }
+    if (auxTarget === "compression") {
+      navigate("/models/context", { replace: true });
+      return;
+    }
+    if (auxTarget === "web_extract") {
+      navigate("/web", { replace: true });
+      return;
+    }
+    navigate(`/models/auxiliary?focus=${encodeURIComponent(auxTarget)}`, { replace: true });
   }, [location.hash, location.search, navigate]);
 
   // A provider link may arrive before its catalog entry. Once resolved, the
@@ -1003,28 +1009,24 @@ export function ModelsSection() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    let rafHandle: number | null = null;
-    const openApprovalAuxiliaryTask = () => {
-      if (window.location.hash !== "#auxiliary-approval") return;
-      setActiveModelTab("auxiliary");
-      setSelectedAuxTask("approval");
-      if (rafHandle != null) window.cancelAnimationFrame(rafHandle);
-      rafHandle = window.requestAnimationFrame(() => {
-        const el = document.getElementById("auxiliary-approval");
-        if (!el) return;
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.focus({ preventScroll: true });
-        rafHandle = null;
-      });
-    };
-    openApprovalAuxiliaryTask();
-    const onHashChange = () => openApprovalAuxiliaryTask();
-    window.addEventListener("hashchange", onHashChange);
+    const params = new URLSearchParams(location.search);
+    const wantsApproval =
+      params.get("section") === "auxiliary-approval" ||
+      params.get("focus") === "approval" ||
+      location.hash === "#auxiliary-approval";
+    if (!wantsApproval) return;
+    setActiveModelTab("auxiliary");
+    setSelectedAuxTask("approval");
+    const rafHandle = window.requestAnimationFrame(() => {
+      const el = document.getElementById("auxiliary-approval");
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    });
     return () => {
-      if (rafHandle != null) window.cancelAnimationFrame(rafHandle);
-      window.removeEventListener("hashchange", onHashChange);
+      window.cancelAnimationFrame(rafHandle);
     };
-  }, [configLoading]);
+  }, [configLoading, location.hash, location.search]);
 
   const handleReveal = async (key: string) => {
     if (revealedValues[key]) {

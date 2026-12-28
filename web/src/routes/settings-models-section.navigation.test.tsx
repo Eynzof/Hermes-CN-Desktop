@@ -3,9 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { OAuthProvider } from "@hermes/protocol";
-import { HashRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { ModelsAuxiliaryRoute } from "./models-auxiliary";
 import { ModelsSection } from "./settings-models-section";
 
 const oauthProviders: OAuthProvider[] = [];
@@ -20,6 +21,7 @@ vi.mock("@/hooks/use-config", () => ({
   useConfig: () => ({ data: config, isLoading: false }),
   useModelInfo: () => ({ data: modelInfo, isLoading: false, isError: false }),
   useSaveConfig: () => ({ mutate: saveConfig }),
+  usePatchConfig: () => ({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue({ ok: true }), isPending: false }),
 }));
 vi.mock("@/hooks/use-env", () => ({
   useEnvVars: () => ({ data: envVars, isLoading: false }),
@@ -64,6 +66,7 @@ function desktopRoutes(client: QueryClient) {
           <Routes>
             <Route path="/" element={<div>工作台</div>} />
             <Route path="/models" element={<ModelsSection />} />
+            <Route path="/models/auxiliary" element={<ModelsAuxiliaryRoute />} />
             <Route path="/subscriptions" element={<div data-testid="subscriptions-redirect-target">订阅页</div>} />
           </Routes>
         </ConfirmProvider>
@@ -234,5 +237,39 @@ it("创建自定义服务商时可选 Responses，默认仍是 OpenAI 兼容", a
     api_mode: "codex_responses",
     transport: "codex_responses",
     model: "responses-model",
+  });
+});
+
+describe("HashRouter 下智能审批辅助模型深链（P1-8）", () => {
+  it("访问 /models/auxiliary?focus=approval 自动选中智能审批任务并滚动定位", async () => {
+    window.history.replaceState(null, "", "/index.html#/models/auxiliary?focus=approval");
+    renderDesktopRoutes();
+    const approvalOption = await screen.findByRole("option", { name: /智能审批/ });
+    await waitFor(() => {
+      expect(approvalOption.getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  it("访问 /models?section=auxiliary-approval 与兼容旧链接 /models#auxiliary-approval 都能跳转并选中智能审批", async () => {
+    window.history.replaceState(null, "", "/index.html#/models?section=auxiliary-approval");
+    renderDesktopRoutes();
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/models/auxiliary?focus=approval");
+    });
+    const optionFromQuery = await screen.findByRole("option", { name: /智能审批/ });
+    await waitFor(() => {
+      expect(optionFromQuery.getAttribute("aria-selected")).toBe("true");
+    });
+    cleanup();
+
+    window.history.replaceState(null, "", "/index.html#/models#auxiliary-approval");
+    renderDesktopRoutes();
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/models/auxiliary?focus=approval");
+    });
+    const optionFromHash = await screen.findByRole("option", { name: /智能审批/ });
+    await waitFor(() => {
+      expect(optionFromHash.getAttribute("aria-selected")).toBe("true");
+    });
   });
 });

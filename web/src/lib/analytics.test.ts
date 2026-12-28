@@ -72,6 +72,44 @@ describe("buildAnalyticsViewModel", () => {
     expect(vm.kpis.find((item) => item.key === "apiCalls")?.changePercent).toBe(200);
   });
 
+  it("uses local calendar date keys so UTC+8 00:00-08:00 includes today's localtime SQLite bucket", () => {
+    // Simulates 2026-06-08 02:30 Asia/Shanghai (UTC+8) = 2026-06-07T18:30:00Z.
+    // Core SQLite `date(..., 'localtime')` emits `2026-06-08`, while UTC date is still `2026-06-07`.
+    const utcMoment = new Date("2026-06-07T18:30:00.000Z");
+    const localEarlyMorning = Object.assign(new Date(utcMoment.getTime()), {
+      getFullYear: () => 2026,
+      getMonth: () => 5, // June (0-indexed)
+      getDate: () => 8,
+    });
+
+    const vm = buildAnalyticsViewModel(
+      response({
+        period_days: 7,
+        daily: [
+          {
+            day: "2026-06-08",
+            input_tokens: 120,
+            output_tokens: 80,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            sessions: 2,
+            api_calls: 4,
+          },
+        ],
+        totals: totals({ total_input: 120, total_output: 80, total_tokens: 200, total_sessions: 2, total_api_calls: 4 }),
+      }),
+      localEarlyMorning,
+    );
+
+    expect(vm.daily).toHaveLength(7);
+    expect(vm.daily[0]?.day).toBe("2026-06-02");
+    expect(vm.daily[6]?.day).toBe("2026-06-08");
+    expect(vm.daily[6]?.totalTokens).toBe(200);
+    expect(vm.daily[6]?.sessions).toBe(2);
+    expect(vm.daily[6]?.label).toBe("6/8");
+  });
+
   it("sorts models by token volume and computes token share", () => {
     const vm = buildAnalyticsViewModel(response({
       totals: totals({ total_tokens: 300, total_sessions: 2 }),

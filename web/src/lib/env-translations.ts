@@ -562,7 +562,7 @@ const ENV_VAR_TRANSLATIONS: Record<string, EnvVarTranslation> = {
   },
   HERMES_YOLO_MODE: {
     label: "YOLO 模式",
-    description: "自动批准高风险命令，也可以在“高级 → 常规”里切换。",
+    description: "自动批准高风险命令，也可以在「高级 → 偏好设置 → 安全与隐私」里切换。",
   },
 };
 

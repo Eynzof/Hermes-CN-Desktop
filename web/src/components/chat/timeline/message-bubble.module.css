@@ -139,3 +139,9 @@
   opacity: 0.65;
   color: var(--h-color-fg-muted);
 }
+
+.retryNowFeedback {
+  font-family: var(--h-font-cn);
+  font-size: var(--h-button-font-size-sm);
+  color: var(--h-color-fg-muted);
+}

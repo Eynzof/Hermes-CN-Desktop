@@ -265,4 +265,68 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("模型服务繁忙，第 1/3 次重试 · 12 秒后尝试");
   });
+
+  it("resets retryingNow and shows lightweight feedback when onRetryNow resolves with woke: false", async () => {
+    const now = Date.now();
+    const onRetryNow = vi.fn().mockResolvedValue({ ok: true, woke: false });
+
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 5_000}
+        retryWait={{
+          attempt: 2,
+          maxAttempts: 3,
+          retryInS: 12,
+          retryAtMs: now + 12_000,
+          canRetryNow: true,
+          reasonLabel: "模型响应异常",
+        }}
+        onRetryNow={onRetryNow}
+        awaitingFirstOutput
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "立即重试" }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+
+    expect(onRetryNow).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("立即重试");
+    expect(screen.getByRole("status").textContent).toContain("未能立即触发");
+  });
+
+  it("resets retryingNow and shows lightweight feedback when onRetryNow rejects", async () => {
+    const now = Date.now();
+    const onRetryNow = vi.fn().mockRejectedValue(new Error("RPC timeout"));
+
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 5_000}
+        retryWait={{
+          attempt: 1,
+          maxAttempts: 3,
+          retryInS: 10,
+          retryAtMs: now + 10_000,
+          canRetryNow: true,
+          reasonLabel: "请求触发限流",
+        }}
+        onRetryNow={onRetryNow}
+        awaitingFirstOutput
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "立即重试" }) as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+
+    expect(onRetryNow).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("立即重试");
+    expect(screen.getByRole("status").textContent).toContain("立即重试失败");
+  });
 });

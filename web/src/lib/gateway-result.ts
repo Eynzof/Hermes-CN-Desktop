@@ -144,7 +144,7 @@ export function humanizeGatewayError(error: unknown): string {
     return "内核正在初始化中（加载工具与模型配置），请稍候再试。";
   }
   if (lower.includes("no api key configured") || lower.includes("launch_credentials_unavailable")) {
-    return "尚未配置可用的模型访问凭证，请前往「设置 → 模型」检查 API Key 或重新登录。";
+    return "尚未配置可用的模型访问凭证，请前往「配置 → 模型」检查 API Key 或重新登录。";
   }
   return message;
 }

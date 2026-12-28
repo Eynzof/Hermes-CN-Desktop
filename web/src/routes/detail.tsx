@@ -83,6 +83,12 @@ import {
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
+import {
+  buildRetryPromptPayload,
+  getRecordedPromptForSession,
+  recordLastSubmittedPrompt,
+  updateRecordedPromptAttachment,
+} from "@/lib/retry-last-prompt";
 import { ChatFrostedHeader } from "@/components/chat/chat-frosted-header";
 import { SessionMoaHeaderPill } from "@/components/chat/moa-header-pill";
 import { BotChatIdentityBar } from "@/components/bots/bot-chat-identity-bar";
@@ -671,13 +677,19 @@ export function DetailRoute() {
     delivery: { queued?: boolean; stoppedTurn?: Promise<StopOutcome> } = {},
   ) => {
     if (!taskId) return;
+    const sessionKeys = [taskId, restSessionId, runtimeSessionId];
+    recordLastSubmittedPrompt(sessionKeys, payload);
+    const wrappedUpdateAttachment: ComposerSubmitControls["updateAttachment"] = (id, patch) => {
+      updateRecordedPromptAttachment(sessionKeys, id, patch);
+      updateAttachment(id, patch);
+    };
     await submitRecoverable({
       kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
     }, {
       ...payload,
       workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,
-    }, { updateAttachment });
-  }, [connectForPrompt, restSessionId, sessionWorkspace, sessionWorkspaceMissing, submitRecoverable, taskId]);
+    }, { updateAttachment: wrappedUpdateAttachment });
+  }, [connectForPrompt, restSessionId, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing, submitRecoverable, taskId]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -839,12 +851,16 @@ export function DetailRoute() {
     undoSessionTurns,
   ]);
 
-  // 错误卡上的「重试」：把这一轮的提问原样再发一次（附件不重发）。
+  // 错误卡上的「重试」：保留这一轮提问的原文与原有附件（含图片/文件）重新发送。
   const retryLastPrompt = useCallback(() => {
-    const lastUser = [...chatMessages].reverse().find((message) => message.role === "user" && message.text?.trim());
-    if (!lastUser?.text) return;
-    void onSend({ text: lastUser.text, attachments: [] }, { updateAttachment: () => {} });
-  }, [chatMessages, onSend]);
+    const lastUser = [...chatMessages]
+      .reverse()
+      .find((message) => message.role === "user" && (message.text?.trim() || message.images?.length));
+    const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId]);
+    const retryPayload = buildRetryPromptPayload(lastUser, recorded);
+    if (!retryPayload) return;
+    void onSend(retryPayload, { updateAttachment: () => {} });
+  }, [chatMessages, onSend, restSessionId, runtimeSessionId, taskId]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const enabledSkillNames = useMemo(() => enabledSkills.map((skill) => skill.name), [enabledSkills]);
@@ -1165,6 +1181,7 @@ export function DetailRoute() {
                       sessionUsage: runtimeIsBusy ? sessionUsage : undefined,
                       progressModel: runtimeIsBusy ? model || undefined : undefined,
                       autoTts,
+                      voiceProfile: ownerProfile,
                       onRetryError: runtimeIsBusy ? undefined : retryLastPrompt,
                       findExternal: find.timelineFindExternal,
                       messageActions: timelineMessageActions,
@@ -1214,6 +1231,7 @@ export function DetailRoute() {
               busySubmitMode={pendingClarification ? "follow-up" : "queue"}
               onStop={onStop}
               voiceConfig={config ?? null}
+              voiceProfile={ownerProfile}
               modelPicker={{
                 selected: contextSelection,
                 sessionModelStatus: model ? undefined : unresolvedModelStatus,

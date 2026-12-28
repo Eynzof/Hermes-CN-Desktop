@@ -131,4 +131,101 @@ describe("retry-wait state & reducer (H175)", () => {
     expect(reduceGatewayEvent(seedWaiting(), ev("message.complete", { text: "done", status: "complete" }), baseNow + 1000).retryWait).toBeUndefined();
     expect(reduceGatewayEvent(seedWaiting(), ev("error", { message: "boom" }), baseNow + 1000).retryWait).toBeUndefined();
   });
+
+  it("prefers relative duration (retry_in_s, delay_seconds, retry_after) over skewed server retry_at_ms", () => {
+    // Server clock is 60s behind client clock: retry_at_ms appears in the past.
+    const skewedPast = parseRetryWaitPayload(
+      {
+        attempt: 2,
+        max_attempts: 3,
+        retry_in_s: 15,
+        retry_at_ms: baseNow - 45_000,
+        can_retry_now: true,
+      },
+      "provider_retry",
+      "retrying in 15s",
+      baseNow,
+    );
+    expect(skewedPast.action).toBe("set");
+    if (skewedPast.action === "set") {
+      expect(skewedPast.state.retryAtMs).toBe(baseNow + 15_000);
+      expect(retryWaitRemainingSeconds(skewedPast.state, baseNow)).toBe(15);
+    }
+
+    // Supports delay_seconds and retry_after relative fields too.
+    const fromDelaySeconds = parseRetryWaitPayload(
+      {
+        attempt: 1,
+        max_attempts: 4,
+        delay_seconds: 20,
+        retry_at_ms: baseNow - 10_000,
+        can_retry_now: true,
+      },
+      "provider_retry",
+      "",
+      baseNow,
+    );
+    expect(fromDelaySeconds.action).toBe("set");
+    if (fromDelaySeconds.action === "set") {
+      expect(fromDelaySeconds.state.retryInS).toBe(20);
+      expect(fromDelaySeconds.state.retryAtMs).toBe(baseNow + 20_000);
+      expect(retryWaitRemainingSeconds(fromDelaySeconds.state, baseNow + 3_000)).toBe(17);
+    }
+
+    const fromRetryAfter = parseRetryWaitPayload(
+      {
+        retry_after: 9,
+        retry_at_ms: baseNow + 120_000,
+        can_retry_now: true,
+      },
+      "rate_limited",
+      "429",
+      baseNow,
+    );
+    expect(fromRetryAfter.action).toBe("set");
+    if (fromRetryAfter.action === "set") {
+      expect(fromRetryAfter.state.retryInS).toBe(9);
+      expect(fromRetryAfter.state.retryAtMs).toBe(baseNow + 9_000);
+      expect(retryWaitRemainingSeconds(fromRetryAfter.state, baseNow)).toBe(9);
+    }
+  });
+
+  it("does not clear retryWait when unrelated non-provider status.update events arrive", () => {
+    let rt = createEmptyChatRuntime(baseNow);
+    rt = reduceGatewayEvent(rt, ev("message.start", {}), baseNow);
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "provider_retry",
+        text: "⏳ 模型响应异常，15s 后重试 (attempt 2/3)",
+        attempt: 2,
+        max_attempts: 3,
+        retry_in_s: 15,
+        can_retry_now: true,
+      }),
+      baseNow,
+    );
+    expect(rt.retryWait?.attempt).toBe(2);
+
+    // Non-provider status updates (lifecycle, warn, status, compressing) must NOT clear retryWait.
+    for (const nonProvider of [
+      { kind: "status", text: "background sync" },
+      { kind: "lifecycle", text: "heartbeat" },
+      { kind: "warn", text: "memory warning" },
+      { kind: "compressing", text: "" },
+    ]) {
+      rt = reduceGatewayEvent(rt, ev("status.update", nonProvider), baseNow + 1_000);
+      expect(rt.retryWait).toBeDefined();
+      expect(rt.retryWait?.attempt).toBe(2);
+      expect(rt.retryWait?.retryAtMs).toBe(baseNow + 15_000);
+    }
+
+    // Explicit provider retry clear (can_retry_now: false) clears retryWait.
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", { kind: "provider_retry", can_retry_now: false, text: "" }),
+      baseNow + 2_000,
+    );
+    expect(rt.retryWait).toBeUndefined();
+  });
 });

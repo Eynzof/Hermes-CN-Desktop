@@ -24,7 +24,7 @@ export interface SessionYoloController {
 }
 
 const UNSUPPORTED_NOTICE =
-  "当前内核版本暂不支持单会话免重启 YOLO，请升级内核或在「高级 → 通用」中调整全局审批模式。";
+  "当前内核版本暂不支持单会话免重启 YOLO，请升级内核或在「高级 → 偏好设置 → 安全与隐私」中调整全局审批模式。";
 
 export function useSessionYolo({
   runtimeSessionId,

@@ -24,10 +24,12 @@ export interface SpeechPlaybackControls {
  * 朗读消息：同一时间只念一条，换一条念或卸载时停掉上一条。普通对话和群聊共用。
  * `play` 给自动朗读用（等念完才返回），按钮用 `controls`。
  */
-export function useSpeechPlayback(): {
+export function useSpeechPlayback(profile?: string | null): {
   controls: SpeechPlaybackControls;
   play: (messageId: string, text: string) => Promise<void>;
 } {
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
   const sequenceRef = useRef(0);
@@ -64,7 +66,7 @@ export function useSpeechPlayback(): {
     setState({ messageId, status: "preparing" });
 
     try {
-      const response = await speakText(speakableText);
+      const response = await speakText(speakableText, profileRef.current);
       if (sequenceRef.current !== ownSequence) return;
 
       const audio = new Audio(response.data_url);

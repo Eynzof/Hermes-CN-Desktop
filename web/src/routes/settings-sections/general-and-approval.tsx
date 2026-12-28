@@ -391,7 +391,7 @@ function ApprovalModeSection() {
   };
 
   const openSmartModelConfig = () => {
-    navigate("/models#auxiliary-approval");
+    navigate("/models/auxiliary?focus=approval");
   };
 
   return (

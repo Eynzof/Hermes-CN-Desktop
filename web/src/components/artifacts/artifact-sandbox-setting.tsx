@@ -46,11 +46,18 @@ export function ArtifactSandboxOfflineSetting() {
     return () => window.removeEventListener("hashchange", focusFromHash);
   }, [routerHash]);
 
-  const pureOffline = sandboxQuery.data?.pureOffline ?? false;
-  const busy = setOffline.isPending || sandboxQuery.isLoading;
+  const loading = supported && (sandboxQuery.isLoading || (sandboxQuery.isFetching && !sandboxQuery.data));
+  const loadFailed = supported && !loading && (sandboxQuery.isError || sandboxQuery.data == null);
+  const pureOffline: boolean | undefined = loadFailed ? undefined : sandboxQuery.data?.pureOffline;
+  const busy = setOffline.isPending || loading;
+  const readErrorMessage = sandboxQuery.isError
+    ? sandboxQuery.error instanceof Error
+      ? sandboxQuery.error.message
+      : String(sandboxQuery.error || "无法读取沙箱状态")
+    : "未能获取当前沙箱状态";
 
   const handleChange = async (nextOffline: boolean) => {
-    if (!supported || busy || nextOffline === pureOffline) return;
+    if (!supported || busy || loadFailed || nextOffline === pureOffline) return;
     setError("");
     try {
       await setOffline.mutateAsync(nextOffline);
@@ -77,13 +84,16 @@ export function ArtifactSandboxOfflineSetting() {
               {supported ? (
                 <span
                   className={s.sandboxStatusBadge}
-                  data-offline={!sandboxQuery.isLoading && pureOffline ? "true" : undefined}
+                  data-offline={!loading && pureOffline === true ? "true" : undefined}
+                  data-error={loadFailed ? "true" : undefined}
                 >
-                  {sandboxQuery.isLoading
+                  {loading
                     ? "读取状态中…"
-                    : pureOffline
-                      ? "已开启 · 零外链纯离线"
-                      : "已关闭 · 白名单静态 CDN"}
+                    : loadFailed
+                      ? "状态读取失败"
+                      : pureOffline
+                        ? "已开启 · 零外链纯离线"
+                        : "已关闭 · 白名单静态 CDN"}
                 </span>
               ) : (
                 <span className={s.sandboxStatusBadge}>仅桌面端可用</span>
@@ -99,10 +109,10 @@ export function ArtifactSandboxOfflineSetting() {
           <button
             type="button"
             role="radio"
-            aria-checked={!pureOffline}
+            aria-checked={pureOffline === false}
             className={s.segBtn}
-            data-active={!pureOffline ? "true" : undefined}
-            disabled={!supported || busy}
+            data-active={pureOffline === false ? "true" : undefined}
+            disabled={!supported || busy || loadFailed}
             onClick={() => void handleChange(false)}
           >
             关闭
@@ -110,10 +120,10 @@ export function ArtifactSandboxOfflineSetting() {
           <button
             type="button"
             role="radio"
-            aria-checked={pureOffline}
+            aria-checked={pureOffline === true}
             className={s.segBtn}
-            data-active={pureOffline ? "true" : undefined}
-            disabled={!supported || busy}
+            data-active={pureOffline === true ? "true" : undefined}
+            disabled={!supported || busy || loadFailed}
             onClick={() => void handleChange(true)}
           >
             开启
@@ -121,6 +131,22 @@ export function ArtifactSandboxOfflineSetting() {
         </div>
       </div>
 
+      {loadFailed ? (
+        <div className={s.sandboxErrorRow} role="alert">
+          <span className={s.sandboxError}>读取沙箱状态失败：{readErrorMessage}</span>
+          <button
+            type="button"
+            className={s.sandboxRetryBtn}
+            disabled={sandboxQuery.isFetching}
+            onClick={() => {
+              setError("");
+              void sandboxQuery.refetch();
+            }}
+          >
+            {sandboxQuery.isFetching ? "重试中…" : "重试"}
+          </button>
+        </div>
+      ) : null}
       {error ? <div className={s.sandboxError}>切换失败：{error}</div> : null}
     </section>
   );

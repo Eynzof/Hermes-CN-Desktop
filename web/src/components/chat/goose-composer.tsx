@@ -54,16 +54,14 @@ import {
 } from "@/lib/composer-submit-shortcut";
 import { canPersistQueuedAttachment } from "@/stores/composer-queue";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
-import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   isVoiceSetupErrorMessage,
   sttEnabledFromConfig,
-  transcribeAudioBlob,
-  voiceErrorMessage,
   voiceMaxRecordingSecondsFromConfig,
 } from "@/lib/voice";
+import { useComposerVoice } from "./use-composer-voice";
 import {
   normalizeWorkspacePath,
   readWorkspacePath,
@@ -195,6 +193,8 @@ interface GooseComposerProps {
   /** 对话的工作目录在磁盘上已经不存在（被移走或删掉）。 */
   sessionWorkspaceMissing?: boolean;
   voiceConfig?: Record<string, unknown> | null;
+  /** Target profile owning this session so voice transcription uses its STT config/keys. */
+  voiceProfile?: string | null;
   /** Session id for consuming a pending home->detail composer FLIP snapshot on mount. */
   transitionSessionId?: string;
   /**
@@ -295,6 +295,7 @@ export function GooseComposer({
   onChangeSessionWorkspace,
   sessionWorkspaceMissing = false,
   voiceConfig = null,
+  voiceProfile = null,
   transitionSessionId,
   draftScopeKey,
 }: GooseComposerProps) {
@@ -343,28 +344,86 @@ export function GooseComposer({
   const [urlDialog, setUrlDialog] = useState<{ url: string; start: number; end: number } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const mentionReqIdRef = useRef(0);
-  const [voiceStatus, setVoiceStatus] = useState<"idle" | "recording" | "transcribing">("idle");
-  const [voiceElapsedSeconds, setVoiceElapsedSeconds] = useState(0);
-  const { handle: micRecorder, level: voiceLevel } = useMicRecorder();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const slashListRef = useRef<HTMLDivElement>(null);
   const mentionListRef = useRef<HTMLDivElement>(null);
   const imeComposingRef = useRef(false);
   const imeEndTimerRef = useRef<number | undefined>(undefined);
   const valueRef = useRef(initial);
-  const voiceStatusRef = useRef(voiceStatus);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const selectedModelRef = useRef<ComposerModelSelection | null>(modelPicker?.selected ?? null);
   const dragDepthRef = useRef(0);
-  const voiceStartedAtRef = useRef(0);
-  const voiceIntervalRef = useRef<number | null>(null);
-  const voiceTimeoutRef = useRef<number | null>(null);
+  const draftScopeKeyRef = useRef(draftScopeKey);
+  const draftScopeEpochRef = useRef(0);
   const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
   const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
-  // 切换会话时原地同步草稿状态，避免卸载重挂整棵 2,000 行 Composer 组件树。
+  const sttEnabled = sttEnabledFromConfig(voiceConfig);
+  const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
+  const controlsDisabled = disabled || loading;
+
+  const focusTextareaAt = useCallback((cursor: number) => {
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(cursor, cursor);
+      setSelectionStart(cursor);
+      setSelectionEnd(cursor);
+    });
+  }, []);
+
+  const insertTranscript = useCallback((transcript: string) => {
+    const text = transcript.trim();
+    if (!text) return;
+
+    const current = valueRef.current;
+    const textarea = textareaRef.current;
+    const rawStart = textarea?.selectionStart ?? selectionStart;
+    const rawEnd = textarea?.selectionEnd ?? selectionEnd;
+    const start = Math.max(0, Math.min(rawStart, current.length));
+    const end = Math.max(start, Math.min(rawEnd, current.length));
+    const before = current.slice(0, start);
+    const after = current.slice(end);
+    const prefix = before && !/\s$/.test(before) ? " " : "";
+    const suffix = after && !/^\s/.test(after) ? " " : "";
+    const next = `${before}${prefix}${text}${suffix}${after}`;
+    const cursor = before.length + prefix.length + text.length;
+
+    valueRef.current = next;
+    setValue(next);
+    setDismissedSlashToken("");
+    focusTextareaAt(cursor);
+  }, [focusTextareaAt, selectionEnd, selectionStart, setValue]);
+
+  const {
+    voiceStatus,
+    voiceElapsedSeconds,
+    voiceLevel,
+    toggleVoiceRecording,
+    resetForScopeChange: resetVoiceForScopeChange,
+  } = useComposerVoice({
+    controlsDisabled,
+    sttEnabled,
+    maxRecordingSeconds,
+    voiceProfile,
+    draftScopeKey,
+    draftScopeKeyRef,
+    draftScopeEpochRef,
+    insertTranscript,
+    setSubmitError,
+  });
+
+  // 切换会话时原地同步草稿状态，避免卸载重挂整棵 Composer 组件树。
+  // 同步递增 draftRevision / draftScopeEpoch / voiceSession，使切换前在途的
+  // 发送回调与语音转写结果在落回时全部失效，防止串草稿或误清新会话草稿。
   if (draftScopeKey !== undefined && draftScopeKey !== activeDraftScope) {
     setActiveDraftScope(draftScopeKey);
+    draftScopeKeyRef.current = draftScopeKey;
+    draftScopeEpochRef.current += 1;
+    draftRevision.current += 1;
+    mentionReqIdRef.current += 1;
+    valueRef.current = initial;
     setDraftValue(initial);
     setSelectionStart(initial.length);
     setSelectionEnd(initial.length);
@@ -378,6 +437,7 @@ export function GooseComposer({
     setDismissedMentionToken("");
     setUrlDialog(null);
     setMentionCandidates([]);
+    resetVoiceForScopeChange();
     if (pendingSubmissions.current.size > 0) {
       pendingSubmissions.current = new Map();
       setPendingDrafts(pendingSubmissions.current);
@@ -387,11 +447,8 @@ export function GooseComposer({
     ? attachments.filter((item) => !Array.from(pendingDrafts.values()).some((ids) => ids.has(item.id)))
     : attachments;
   const hasProcessingAttachment = availableAttachments.some(isAttachmentBusy);
-  const sttEnabled = sttEnabledFromConfig(voiceConfig);
-  const maxRecordingSeconds = voiceMaxRecordingSecondsFromConfig(voiceConfig);
   const contextRisk = contextUsageRisk(contextUsage);
   const contextWarning = contextRiskText(contextRisk, loading);
-  const controlsDisabled = disabled || loading;
   const modelPickerDisabled = controlsDisabled || Boolean(modelPicker?.disabled);
   const {
     modelOptions,
@@ -526,120 +583,6 @@ export function GooseComposer({
     ? `继续描述给 ${selectedSkill.displayName} 的任务…`
     : placeholder ?? `发送消息，${submitHint}…`;
 
-  const clearVoiceTimers = useCallback(() => {
-    if (voiceIntervalRef.current !== null) {
-      window.clearInterval(voiceIntervalRef.current);
-      voiceIntervalRef.current = null;
-    }
-    if (voiceTimeoutRef.current !== null) {
-      window.clearTimeout(voiceTimeoutRef.current);
-      voiceTimeoutRef.current = null;
-    }
-  }, []);
-
-  const focusTextareaAt = useCallback((cursor: number) => {
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(cursor, cursor);
-      setSelectionStart(cursor);
-      setSelectionEnd(cursor);
-    });
-  }, []);
-
-  const insertTranscript = useCallback((transcript: string) => {
-    const text = transcript.trim();
-    if (!text) return;
-
-    const current = valueRef.current;
-    const textarea = textareaRef.current;
-    const rawStart = textarea?.selectionStart ?? selectionStart;
-    const rawEnd = textarea?.selectionEnd ?? selectionEnd;
-    const start = Math.max(0, Math.min(rawStart, current.length));
-    const end = Math.max(start, Math.min(rawEnd, current.length));
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const prefix = before && !/\s$/.test(before) ? " " : "";
-    const suffix = after && !/^\s/.test(after) ? " " : "";
-    const next = `${before}${prefix}${text}${suffix}${after}`;
-    const cursor = before.length + prefix.length + text.length;
-
-    valueRef.current = next;
-    setValue(next);
-    setDismissedSlashToken("");
-    focusTextareaAt(cursor);
-  }, [focusTextareaAt, selectionEnd, selectionStart]);
-
-  const stopVoiceRecording = useCallback(async () => {
-    if (voiceStatusRef.current !== "recording") return;
-    clearVoiceTimers();
-    voiceStatusRef.current = "transcribing";
-    setVoiceStatus("transcribing");
-    try {
-      const result = await micRecorder.stop();
-      if (!result) {
-        voiceStatusRef.current = "idle";
-        setVoiceStatus("idle");
-        return;
-      }
-      const response = await transcribeAudioBlob(result.audio);
-      const transcript = response.transcript.trim();
-      if (!transcript) {
-        setSubmitError("没听清，请再说一次。");
-      } else {
-        setSubmitError("");
-        insertTranscript(transcript);
-      }
-    } catch (error) {
-      setSubmitError(voiceErrorMessage(error, "语音转写失败"));
-    } finally {
-      voiceStatusRef.current = "idle";
-      setVoiceStatus("idle");
-      setVoiceElapsedSeconds(0);
-    }
-  }, [clearVoiceTimers, insertTranscript, micRecorder]);
-
-  const startVoiceRecording = useCallback(async () => {
-    if (controlsDisabled || voiceStatus !== "idle") return;
-    if (!sttEnabled) {
-      setSubmitError("语音识别已关闭，请先在“语音”页开启。");
-      return;
-    }
-
-    setSubmitError("");
-    try {
-      await micRecorder.start({
-        onError: (error) => setSubmitError(voiceErrorMessage(error, "录音失败")),
-      });
-      voiceStartedAtRef.current = Date.now();
-      setVoiceElapsedSeconds(0);
-      voiceStatusRef.current = "recording";
-      setVoiceStatus("recording");
-      voiceIntervalRef.current = window.setInterval(() => {
-        setVoiceElapsedSeconds((Date.now() - voiceStartedAtRef.current) / 1000);
-      }, 250);
-      voiceTimeoutRef.current = window.setTimeout(() => {
-        void stopVoiceRecording();
-      }, maxRecordingSeconds * 1000);
-    } catch (error) {
-      clearVoiceTimers();
-      voiceStatusRef.current = "idle";
-      setVoiceStatus("idle");
-      setSubmitError(voiceErrorMessage(error, "录音失败"));
-    }
-  }, [clearVoiceTimers, controlsDisabled, maxRecordingSeconds, micRecorder, stopVoiceRecording, sttEnabled, voiceStatus]);
-
-  const toggleVoiceRecording = useCallback(() => {
-    if (voiceStatus === "recording") {
-      void stopVoiceRecording();
-      return;
-    }
-    if (voiceStatus === "idle") {
-      void startVoiceRecording();
-    }
-  }, [startVoiceRecording, stopVoiceRecording, voiceStatus]);
-
   // Make `initial` reactive so external prefill (e.g. quick-start recipes) takes
   // effect after mount. We focus the textarea on non-empty external pushes so
   // the user can keep typing without an extra click.
@@ -682,11 +625,6 @@ export function GooseComposer({
     textarea.style.height = `${Math.min(textarea.scrollHeight, 196)}px`;
   }, [onDraftChange, value]);
 
-  useEffect(() => {
-    voiceStatusRef.current = voiceStatus;
-  }, [voiceStatus]);
-
-  useEffect(() => () => clearVoiceTimers(), [clearVoiceTimers]);
   useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
 
   useEffect(() => {
@@ -1083,6 +1021,11 @@ export function GooseComposer({
 
   const send = async (deliveryMode?: ComposerSubmitPayload["deliveryMode"]) => {
     const submittedRevision = draftRevision.current;
+    const submittedScopeEpoch = draftScopeEpochRef.current;
+    const submittedScopeKey = draftScopeKeyRef.current;
+    const isStaleScope = () =>
+      draftScopeEpochRef.current !== submittedScopeEpoch ||
+      draftScopeKeyRef.current !== submittedScopeKey;
     if (!canSend) return;
     if (onBeforeSend && onBeforeSend() === false) return;
     const selection = selectedModelRef.current;
@@ -1092,6 +1035,7 @@ export function GooseComposer({
       Boolean(freeSelectionProblem(savedDefault.provider, savedDefault.model, null));
     if (modelPicker?.loadOptions && !modelOptions && !sessionModelStatus && !selection && defaultNeedsLookup) {
       const loaded = await loadModelOptions();
+      if (isStaleScope()) return;
       if (draftRevision.current !== submittedRevision || selectedModelRef.current !== selection) {
         setSubmitError("内容或模型有变化，请确认后再发送。");
         return;
@@ -1130,6 +1074,7 @@ export function GooseComposer({
     }
     try {
       await onSend?.(payload, { updateAttachment });
+      if (isStaleScope()) return;
       // Edits made during handoff belong to the next message, even if the text is identical.
       if (draftRevision.current === submittedRevision) {
         onDraftChange?.("");
@@ -1148,12 +1093,15 @@ export function GooseComposer({
         }));
       }
     } catch (error) {
+      if (isStaleScope()) return;
       restoreAttachmentState(error, submittedIds);
     } finally {
-      const remaining = new Map(pendingSubmissions.current);
-      remaining.delete(submittedRevision);
-      pendingSubmissions.current = remaining;
-      setPendingDrafts(remaining);
+      if (!isStaleScope()) {
+        const remaining = new Map(pendingSubmissions.current);
+        remaining.delete(submittedRevision);
+        pendingSubmissions.current = remaining;
+        setPendingDrafts(remaining);
+      }
     }
   };
 

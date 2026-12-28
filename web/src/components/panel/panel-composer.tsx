@@ -59,6 +59,7 @@ import {
 import { composerPrefillAtom } from "@/stores/panel";
 import { composerSubmitShortcutAtom } from "@/stores/ui";
 import { GooseComposer } from "@/components/chat/goose-composer";
+import { recordLastSubmittedPrompt } from "@/lib/retry-last-prompt";
 import { recordComposerSendSnapshot } from "@/components/chat/send-transition";
 import { preloadRoute } from "@/lib/route-preload";
 import type {
@@ -406,6 +407,7 @@ export function PanelComposer() {
         profile: profileOverride,
         onBeforeOpen(sessionId, meta) {
           opened = true;
+          recordLastSubmittedPrompt([sessionId], payload);
           const box =
             wrapperRef.current?.querySelector<HTMLElement>('[data-part="composer-box"]') ??
             wrapperRef.current;
@@ -532,6 +534,7 @@ export function PanelComposer() {
         showMeta={false}
         loading={slowSending}
         voiceConfig={config ?? null}
+        voiceProfile={chatProfile}
         modelPicker={{
           selected: selectedModel,
           defaultSelection: contextSelection,

@@ -97,7 +97,7 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
           </DropdownMenu.Item>
 
           <p className={s.menuFooter}>
-            也可按 {shortcuts.search} 搜“新手指南”或在「高级 → 关于」打开。
+            也可按 {shortcuts.search} 搜“新手指南”或在「高级 → 更新与关于 → 关于」打开。
           </p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

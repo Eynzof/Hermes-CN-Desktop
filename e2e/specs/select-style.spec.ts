@@ -63,8 +63,8 @@ test("模型 → 辅助模型：服务商下拉框和超时输入框一样高、
   await page.goto("/models");
   await page.getByRole("tab", { name: /辅助模型/ }).click();
 
-  const provider = page.getByRole("combobox", { name: "服务商", exact: true });
-  const timeout = page.getByRole("textbox", { name: "调用超时（秒）" });
+  const provider = page.getByRole("combobox", { name: /服务商$/ }).first();
+  const timeout = page.getByRole("textbox", { name: /超时$/ }).first();
   await expect(provider).toBeVisible();
   await expect(timeout).toBeVisible();
 
@@ -80,12 +80,13 @@ test("模型 → 辅助模型：服务商下拉框和超时输入框一样高、
 
 test("定时任务 → 新建：同一张表单里的下拉框和输入框一样高", async ({ page }) => {
   await page.goto("/cron");
-  await page.getByRole("button", { name: "新建任务" }).first().click();
+  await page.getByRole("button", { name: /新建(?:定时)?任务/ }).first().click();
 
-  const profile = page.getByRole("combobox", { name: "Profile" });
-  const deliver = page.getByRole("combobox", { name: "发送目标" });
-  const name = page.getByRole("textbox", { name: "名称（可选）" });
-  const schedule = page.getByRole("textbox", { name: "运行计划" });
+  const detail = page.getByRole("main", { name: "定时任务详情" });
+  const profile = detail.getByRole("combobox", { name: "档案" });
+  const deliver = detail.getByRole("combobox", { name: "发送目标" });
+  const name = detail.getByRole("textbox", { name: "名称（可选）" });
+  const schedule = detail.getByRole("textbox", { name: "运行计划" });
   await expect(profile).toBeVisible();
   await expect(name).toBeVisible();
 

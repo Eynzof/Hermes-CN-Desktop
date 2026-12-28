@@ -1,4 +1,5 @@
 import { AudioSpeakResponse, AudioTranscriptionResponse, ElevenLabsVoicesResponse } from "@hermes/protocol";
+import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON } from "@/lib/transport";
 
 const DEFAULT_MAX_RECORDING_SECONDS = 120;
@@ -99,10 +100,18 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export async function transcribeAudioBlob(blob: Blob): Promise<AudioTranscriptionResponse> {
+function audioProfilePath(path: string, profile?: string | null): string {
+  const safeProfile = typeof profile === "string" ? profile : undefined;
+  return withProfileQuery(path, safeProfile);
+}
+
+export async function transcribeAudioBlob(
+  blob: Blob,
+  profile?: string | null,
+): Promise<AudioTranscriptionResponse> {
   const dataUrl = await blobToDataUrl(blob);
   return postJSON(
-    "/api/audio/transcribe",
+    audioProfilePath("/api/audio/transcribe", profile),
     {
       data_url: dataUrl,
       mime_type: blob.type || undefined,
@@ -111,16 +120,20 @@ export async function transcribeAudioBlob(blob: Blob): Promise<AudioTranscriptio
   );
 }
 
-export function speakText(text: string): Promise<AudioSpeakResponse> {
+export function speakText(text: string, profile?: string | null): Promise<AudioSpeakResponse> {
   return postJSON(
-    "/api/audio/speak",
+    audioProfilePath("/api/audio/speak", profile),
     { text },
     AudioSpeakResponse,
   );
 }
 
-export function getElevenLabsVoices(): Promise<ElevenLabsVoicesResponse> {
-  return fetchJSON("/api/audio/elevenlabs/voices", undefined, ElevenLabsVoicesResponse);
+export function getElevenLabsVoices(profile?: string | null): Promise<ElevenLabsVoicesResponse> {
+  return fetchJSON(
+    audioProfilePath("/api/audio/elevenlabs/voices", profile),
+    undefined,
+    ElevenLabsVoicesResponse,
+  );
 }
 
 export function isVoiceSetupErrorMessage(message: string): boolean {
