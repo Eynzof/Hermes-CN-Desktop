@@ -151,13 +151,13 @@
   text-overflow: ellipsis;
 }
 
-.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled),
-.railBtn:focus-visible:not(:disabled) {
+.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled):not([aria-disabled="true"]),
+.railBtn:focus-visible:not(:disabled):not([aria-disabled="true"]) {
   color: var(--h-sidebar-fg-active);
 }
 
-.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled)::before,
-.railBtn:focus-visible:not(:disabled)::before {
+.rail:not([data-dragging="true"]) .railBtn:hover:not(:disabled):not([aria-disabled="true"])::before,
+.railBtn:focus-visible:not(:disabled):not([aria-disabled="true"])::before {
   opacity: 1;
   transform: scale(1);
 }
@@ -172,7 +172,7 @@
   transform: scale(1);
 }
 
-.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled) {
+.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled):not([aria-disabled="true"]) {
   color: var(--h-sidebar-fg-active);
   transform: scale(0.955);
   transition:
@@ -180,7 +180,7 @@
     transform var(--rail-press-in-duration) var(--rail-hover-ease);
 }
 
-.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled)::before {
+.rail:not([data-dragging="true"]) .railBtn:active:not(:disabled):not([aria-disabled="true"])::before {
   background-color: var(--rail-bg-pressed);
   opacity: 1;
   transform: scale(1);
@@ -190,13 +190,42 @@
     background-color var(--rail-press-in-duration) var(--rail-hover-ease);
 }
 
-.railBtn:disabled {
+.railBtn:disabled,
+.railBtn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.railBtn:disabled::before {
+.railBtn:disabled::before,
+.railBtn[aria-disabled="true"]::before {
   opacity: 0;
+}
+
+.railTooltip {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: railTooltipFade var(--h-duration-fast) ease-out;
+}
+
+@keyframes railTooltipFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* ── One-shot GPU-composited icon hover gestures (play once to completion) ── */
@@ -620,12 +649,16 @@
     transition: none;
   }
 
-  .rail:not([data-dragging="true"]) .railBtn:active:not(:disabled) {
+  .rail:not([data-dragging="true"]) .railBtn:active:not(:disabled):not([aria-disabled="true"]) {
     transform: none;
   }
 
   .railBtn::before {
     transform: none;
+  }
+
+  .railTooltip {
+    animation: none;
   }
 
   .railBtnIcon[data-icon-animating="true"],
