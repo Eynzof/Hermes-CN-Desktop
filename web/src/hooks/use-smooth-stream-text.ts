@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 const TARGET_LAG_SEC = 0.18;
 const FAST_CATCHUP_LAG_SEC = 0.08;
@@ -14,6 +17,17 @@ const MAX_LINK_TOTAL_LEN = 80;
 const MAX_MATH_LOOKAHEAD = 24;
 const MAX_FENCE_HEADER_LOOKAHEAD = 48;
 const MAX_TABLE_SEP_LOOKAHEAD = 120;
+
+// Initial mount burst thresholds (P1-3):
+// - Short first chunks (<= 24 chars) render immediately (0ms TTFT).
+// - Medium first bursts (25..600 chars, e.g. 150-char first delta when
+//   <MessageText> mounts on first text) show a grapheme-safe prefix immediately
+//   (0ms TTFT) and smoothly reveal the rest over rAF.
+// - Long existing streams (> 600 chars, e.g. switching into an in-progress
+//   session) snap immediately so we never replay already-written history.
+const INITIAL_BURST_MIN_LEN = 24;
+const INITIAL_BURST_MAX_LEN = 600;
+const INITIAL_BURST_PREFIX_LEN = 12;
 
 interface GraphemeSegmenterLike {
   segment(input: string): Iterable<{ index: number; segment: string }>;
@@ -60,17 +74,47 @@ function isAsciiWordChar(ch: string | undefined): boolean {
 }
 
 /**
- * Align `target` onto a safe grapheme cluster boundary >= `target` using a
- * bounded local window around `target` (O(1) per frame, never splits UTF-16
- * surrogate pairs or ZWJ emoji sequences).
+ * Characters guaranteed to have Grapheme_Cluster_Break=Other, Emoji=No,
+ * Extended_Pictographic=No, InCB=None (so two adjacent anchors ALWAYS break
+ * and reset all stateful UAX #29 rules: RI flag parity, ZWJ, keycaps, Indic,
+ * Hangul, CR/LF). Note ASCII digits, `#`, and `*` are intentionally excluded
+ * because they participate in keycap emoji sequences (`1️⃣`, `#️⃣`, `*️⃣`).
+ */
+function isSafeGraphemeAnchor(code: number): boolean {
+  return (
+    code === 0x20 || // space
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x4e00 && code <= 0x9fff) // BMP CJK Unified Ideographs
+  );
+}
+
+function isGuaranteedGraphemeBreakBefore(text: string, idx: number): boolean {
+  if (idx <= 0 || idx >= text.length) return true;
+  const prev = text.charCodeAt(idx - 1);
+  // UAX #29 GB4: Control (LF / TAB) ÷ Any.
+  if (prev === 0x0a || prev === 0x09) return true;
+  const cur = text.charCodeAt(idx);
+  return isSafeGraphemeAnchor(prev) && isSafeGraphemeAnchor(cur);
+}
+
+/**
+ * Align `target` onto an exact UAX #29 grapheme cluster boundary >= `target`.
+ *
+ * - O(1) fast path for ordinary ASCII letters / spaces / CJK ideographs.
+ * - For emoji, Regional Indicator flag runs (`🇨🇳...`), long ZWJ sequences
+ *   (`👩‍...💻`), keycaps, combining marks, etc., walks back to a guaranteed
+ *   UAX #29 state reset boundary and extends forward until the cluster
+ *   containing `target` closes cleanly, preserving exact RI parity and never
+ *   splitting surrogate pairs or long ZWJ clusters.
  */
 function alignToGraphemeBoundary(text: string, target: number): number {
   if (target <= 0) return 0;
   if (target >= text.length) return text.length;
+  if (isGuaranteedGraphemeBreakBefore(text, target)) return target;
 
   const segmenter = getGraphemeSegmenter();
   if (!segmenter) {
-    // Fallback without Intl.Segmenter: never split a surrogate pair.
     if (
       isHighSurrogate(text.charCodeAt(target - 1)) &&
       isLowSurrogate(text.charCodeAt(target))
@@ -80,22 +124,35 @@ function alignToGraphemeBoundary(text: string, target: number): number {
     return target;
   }
 
-  let winStart = Math.max(0, target - 16);
-  // Avoid starting the local window on a trailing low surrogate or ZWJ joiner.
-  while (winStart > 0 && isLowSurrogate(text.charCodeAt(winStart))) {
+  // Walk backwards to a guaranteed grapheme-break boundary so Regional
+  // Indicator pair parity and long ZWJ/combining prefixes are always exact.
+  let winStart = target - 1;
+  while (winStart > 0 && !isGuaranteedGraphemeBreakBefore(text, winStart)) {
     winStart -= 1;
   }
-  const winEnd = Math.min(text.length, target + 32);
-  const slice = text.slice(winStart, winEnd);
-  const relTarget = target - winStart;
 
-  for (const seg of segmenter.segment(slice)) {
-    const segEnd = seg.index + seg.segment.length;
-    if (segEnd >= relTarget) {
-      return Math.min(text.length, winStart + segEnd);
+  let lookahead = 32;
+  for (;;) {
+    const winEnd = Math.min(text.length, target + lookahead);
+    const slice = text.slice(winStart, winEnd);
+    const relTarget = target - winStart;
+
+    let resolved: number | null = null;
+    for (const seg of segmenter.segment(slice)) {
+      const segEnd = seg.index + seg.segment.length;
+      if (segEnd >= relTarget) {
+        const absEnd = winStart + segEnd;
+        if (absEnd < winEnd || winEnd === text.length) {
+          resolved = Math.min(text.length, absEnd);
+        }
+        break;
+      }
     }
+
+    if (resolved !== null) return resolved;
+    if (winEnd >= text.length) return text.length;
+    lookahead *= 2;
   }
-  return target;
 }
 
 function snapCodeFenceHeader(text: string, target: number): number {
@@ -178,6 +235,56 @@ function snapInlineDelimiterRun(text: string, currentLen: number, target: number
   return target;
 }
 
+/**
+ * Find the matching closing `)` for a Markdown link destination starting at
+ * `from` (immediately after `](`), balancing nested parentheses (e.g.
+ * `[t](a(b)c)`), respecting backslash escapes (e.g. `[t](a\)b)`), and handling
+ * angle-bracketed destinations (`[t](<a)b>)`).
+ */
+function findBalancedLinkCloseParen(text: string, from: number, maxEnd: number): number {
+  let i = from;
+  while (i < maxEnd && (text[i] === " " || text[i] === "\t")) i += 1;
+
+  if (i < maxEnd && text[i] === "<") {
+    i += 1;
+    let escaped = false;
+    while (i < maxEnd) {
+      const ch = text[i]!;
+      if (ch === "\n") return -1;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === ">") {
+        i += 1;
+        while (i < maxEnd && (text[i] === " " || text[i] === "\t")) i += 1;
+        return i < maxEnd && text[i] === ")" ? i : -1;
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  let depth = 0;
+  let escaped = false;
+  while (i < maxEnd) {
+    const ch = text[i]!;
+    if (ch === "\n") return -1;
+    if (escaped) {
+      escaped = false;
+    } else if (ch === "\\") {
+      escaped = true;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      if (depth === 0) return i;
+      depth -= 1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 function snapShortMarkdownLink(text: string, currentLen: number, target: number): number {
   if (target <= 0 || target >= text.length) return target;
   const lineStart = text.lastIndexOf("\n", target - 1) + 1;
@@ -186,19 +293,18 @@ function snapShortMarkdownLink(text: string, currentLen: number, target: number)
   if (openBracket < searchFrom) return target;
 
   // Include optional image `!` prefix.
-  const tokenStart = openBracket > 0 && text[openBracket - 1] === "!" ? openBracket - 1 : openBracket;
+  const tokenStart =
+    openBracket > 0 && text[openBracket - 1] === "!" ? openBracket - 1 : openBracket;
   const closeBracket = text.indexOf("](", openBracket + 1);
   if (closeBracket === -1 || closeBracket - openBracket > MAX_LINK_LOOKAHEAD) return target;
 
   const nlBeforeMid = text.indexOf("\n", openBracket);
   if (nlBeforeMid !== -1 && nlBeforeMid < closeBracket) return target;
 
-  const closeParen = text.indexOf(")", closeBracket + 2);
+  const maxEnd = Math.min(text.length, tokenStart + MAX_LINK_TOTAL_LEN);
+  const closeParen = findBalancedLinkCloseParen(text, closeBracket + 2, maxEnd);
   if (closeParen === -1) return target;
   if (closeParen < target) return target; // Already past the link.
-
-  const nlInside = text.indexOf("\n", closeBracket + 2);
-  if (nlInside !== -1 && nlInside < closeParen) return target;
 
   const linkEnd = closeParen + 1;
   if (linkEnd - tokenStart > MAX_LINK_TOTAL_LEN) return target;
@@ -310,12 +416,48 @@ function hasAnimationFrame(): boolean {
   );
 }
 
+function computeInitialRevealLen(targetText: string, streaming: boolean): number {
+  if (
+    !streaming ||
+    !hasAnimationFrame() ||
+    isDocumentHidden() ||
+    prefersReducedMotion() ||
+    targetText.length <= INITIAL_BURST_MIN_LEN ||
+    targetText.length > INITIAL_BURST_MAX_LEN
+  ) {
+    return targetText.length;
+  }
+  return snapRevealBoundary(targetText, 0, INITIAL_BURST_PREFIX_LEN);
+}
+
+interface CursorSnapshot {
+  len: number;
+  anchorText: string;
+  anchorKey: string | undefined;
+}
+
+interface CommittedStreamState {
+  initialized: boolean;
+  targetText: string;
+  displayedLen: number;
+  streaming: boolean;
+  resetKey: string | undefined;
+  emaCharsPerSec: number;
+  lastGrowthTs: number;
+  lastFrameTs: number;
+  carry: number;
+  rafId: number | null;
+}
+
 /**
  * Pure presentation-layer adaptive rAF reveal cursor for streaming assistant text.
  *
  * - Never mutates canonical store text (copy/search/stats/dedup always read full text).
- * - Preserves 0ms TTFT on initial mount (starts at `targetText.length`) and smoothly
- *   drains subsequent bursty chunks across 60Hz–120Hz frames.
+ * - Render phase is strictly pure (zero ref reads or writes) so React 19 concurrent
+ *   transitions that suspend or abort can never corrupt or stall the committed cursor.
+ * - Preserves 0ms TTFT on initial mount (short chunks reveal immediately; first-burst
+ *   mounts of 25..600 chars show a grapheme-safe prefix immediately and smoothly drain
+ *   the remainder; >600-char existing streams snap immediately without history replay).
  * - Snaps instantaneously (0ms added tail latency) on `streaming === false`,
  *   `document.hidden === true`, `prefers-reduced-motion: reduce`, `resetKey` change,
  *   or non-prefix text rewrites.
@@ -325,96 +467,138 @@ export function useSmoothStreamingText(
   streaming: boolean,
   resetKey?: string,
 ): string {
-  const [displayedLen, setDisplayedLen] = useState<number>(() => targetText.length);
+  const [cursor, setCursor] = useState<CursorSnapshot>(() => ({
+    len: computeInitialRevealLen(targetText, streaming),
+    anchorText: targetText,
+    anchorKey: resetKey,
+  }));
 
-  const stateRef = useRef({
-    targetText,
-    displayedLen: targetText.length,
-    streaming,
-    resetKey,
+  const stateRef = useRef<CommittedStreamState>({
+    initialized: false,
+    targetText: "",
+    displayedLen: 0,
+    streaming: false,
+    resetKey: undefined,
     emaCharsPerSec: INITIAL_EMA_CHARS_PER_SEC,
     lastGrowthTs: 0,
     lastFrameTs: 0,
     carry: 0,
-    rafId: null as number | null,
+    rafId: null,
   });
 
-  const prevTarget = stateRef.current.targetText;
-  const prevResetKey = stateRef.current.resetKey;
-  const resetKeyChanged = prevResetKey !== resetKey;
+  // Pure render derivation: only reads props and React state.
+  const resetKeyChanged = cursor.anchorKey !== resetKey;
   const isPrefixContinuation =
     !resetKeyChanged &&
-    targetText.length >= prevTarget.length &&
-    targetText.startsWith(prevTarget);
+    targetText.length >= cursor.anchorText.length &&
+    targetText.startsWith(cursor.anchorText);
 
-  const shouldSnapNow =
+  const shouldSnapInRender =
     !streaming ||
     !hasAnimationFrame() ||
     isDocumentHidden() ||
     prefersReducedMotion() ||
     resetKeyChanged ||
     !isPrefixContinuation ||
-    targetText.length <= stateRef.current.displayedLen;
+    targetText.length <= cursor.len;
 
-  // Synchronously track target growth rate and snap conditions before commit so
-  // non-streaming / hidden / reduced-motion / non-prefix updates have 0ms lag.
-  if (targetText !== prevTarget || resetKeyChanged || stateRef.current.streaming !== streaming) {
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    if (isPrefixContinuation && targetText.length > prevTarget.length && streaming) {
-      const added = targetText.length - prevTarget.length;
-      if (stateRef.current.lastGrowthTs > 0) {
-        const elapsedSec = (now - stateRef.current.lastGrowthTs) / 1000;
-        if (elapsedSec >= 0.015 && elapsedSec <= 1.5) {
-          const observed = Math.min(2500, Math.max(MIN_CHARS_PER_SEC, added / elapsedSec));
-          stateRef.current.emaCharsPerSec =
-            stateRef.current.emaCharsPerSec * 0.65 + observed * 0.35;
-        }
-      }
-      stateRef.current.lastGrowthTs = now;
-    } else if (resetKeyChanged || !isPrefixContinuation || !streaming) {
-      stateRef.current.emaCharsPerSec = INITIAL_EMA_CHARS_PER_SEC;
-      stateRef.current.lastGrowthTs = 0;
-      stateRef.current.carry = 0;
-    }
-
-    stateRef.current.targetText = targetText;
-    stateRef.current.resetKey = resetKey;
-    stateRef.current.streaming = streaming;
-  }
-
-  const effectiveDisplayedLen = shouldSnapNow
+  const visibleLen = shouldSnapInRender
     ? targetText.length
-    : Math.min(stateRef.current.displayedLen, targetText.length);
-  stateRef.current.displayedLen = effectiveDisplayedLen;
+    : Math.min(cursor.len, targetText.length);
 
-  useEffect(() => {
+  // Publish committed props into the rAF loop strictly after React commits,
+  // preventing aborted/suspended concurrent renders from mutating shared refs.
+  useIsomorphicLayoutEffect(() => {
     const st = stateRef.current;
 
     const cancelLoop = () => {
-      if (st.rafId !== null) {
+      if (st.rafId !== null && typeof window !== "undefined") {
         window.cancelAnimationFrame(st.rafId);
         st.rafId = null;
       }
       st.lastFrameTs = 0;
     };
 
-    if (shouldSnapNow || effectiveDisplayedLen >= targetText.length) {
+    const syncCursorToEnd = () => {
       cancelLoop();
-      if (displayedLen !== targetText.length) {
-        st.displayedLen = targetText.length;
+      st.displayedLen = targetText.length;
+      st.carry = 0;
+      setCursor((prev) =>
+        prev.len === targetText.length &&
+        prev.anchorText === targetText &&
+        prev.anchorKey === resetKey
+          ? prev
+          : { len: targetText.length, anchorText: targetText, anchorKey: resetKey },
+      );
+    };
+
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    if (!st.initialized) {
+      st.initialized = true;
+      st.targetText = targetText;
+      st.resetKey = resetKey;
+      st.streaming = streaming;
+      st.displayedLen = visibleLen;
+      st.lastGrowthTs = streaming && targetText.length > 0 ? now : 0;
+    } else {
+      const committedKeyChanged = st.resetKey !== resetKey;
+      const committedPrefix =
+        !committedKeyChanged &&
+        targetText.length >= st.targetText.length &&
+        targetText.startsWith(st.targetText);
+
+      if (committedPrefix && targetText.length > st.targetText.length && streaming) {
+        const added = targetText.length - st.targetText.length;
+        if (st.lastGrowthTs > 0) {
+          const elapsedSec = (now - st.lastGrowthTs) / 1000;
+          if (elapsedSec >= 0.015 && elapsedSec <= 1.5) {
+            const observed = Math.min(
+              2500,
+              Math.max(MIN_CHARS_PER_SEC, added / elapsedSec),
+            );
+            st.emaCharsPerSec = st.emaCharsPerSec * 0.65 + observed * 0.35;
+          }
+        }
+        st.lastGrowthTs = now;
+      } else if (committedKeyChanged || !committedPrefix || !streaming) {
+        st.emaCharsPerSec = INITIAL_EMA_CHARS_PER_SEC;
+        st.lastGrowthTs = 0;
         st.carry = 0;
-        setDisplayedLen(targetText.length);
       }
+
+      st.targetText = targetText;
+      st.resetKey = resetKey;
+      st.streaming = streaming;
+
+      if (committedKeyChanged || !committedPrefix) {
+        syncCursorToEnd();
+        return;
+      }
+    }
+
+    if (
+      !streaming ||
+      !hasAnimationFrame() ||
+      isDocumentHidden() ||
+      prefersReducedMotion() ||
+      st.displayedLen >= targetText.length
+    ) {
+      syncCursorToEnd();
       return;
     }
 
-    const tick = (now: number) => {
+    const tick = (frameNow: number) => {
       st.rafId = null;
       if (!st.streaming || isDocumentHidden() || prefersReducedMotion()) {
         st.displayedLen = st.targetText.length;
         st.carry = 0;
         st.lastFrameTs = 0;
-        setDisplayedLen(st.targetText.length);
+        setCursor({
+          len: st.targetText.length,
+          anchorText: st.targetText,
+          anchorKey: st.resetKey,
+        });
         return;
       }
 
@@ -427,8 +611,8 @@ export function useSmoothStreamingText(
         return;
       }
 
-      const dtMs = st.lastFrameTs > 0 ? now - st.lastFrameTs : 16.67;
-      st.lastFrameTs = now;
+      const dtMs = st.lastFrameTs > 0 ? frameNow - st.lastFrameTs : 16.67;
+      st.lastFrameTs = frameNow;
 
       const { step, nextCarry } = computeRevealStep(
         backlog,
@@ -444,7 +628,11 @@ export function useSmoothStreamingText(
             ? target.length
             : snapRevealBoundary(target, cur, cur + step);
         st.displayedLen = nextLen;
-        setDisplayedLen(nextLen);
+        setCursor({
+          len: nextLen,
+          anchorText: target,
+          anchorKey: st.resetKey,
+        });
         if (nextLen >= target.length) {
           st.carry = 0;
           st.lastFrameTs = 0;
@@ -458,34 +646,62 @@ export function useSmoothStreamingText(
     if (st.rafId === null) {
       st.rafId = window.requestAnimationFrame(tick);
     }
+  }, [targetText, streaming, resetKey]);
 
-    const handleVisibilityChange = () => {
-      if (isDocumentHidden()) {
-        cancelLoop();
-        st.displayedLen = st.targetText.length;
-        st.carry = 0;
-        setDisplayedLen(st.targetText.length);
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [displayedLen, effectiveDisplayedLen, shouldSnapNow, targetText]);
-
-  // Always cancel any pending animation frame on unmount.
+  // Snap immediately on document hide or reduced-motion toggle, and cancel rAF on unmount.
   useEffect(() => {
-    return () => {
+    const snapCommittedToEnd = () => {
       const st = stateRef.current;
       if (st.rafId !== null && typeof window !== "undefined") {
         window.cancelAnimationFrame(st.rafId);
         st.rafId = null;
       }
+      st.lastFrameTs = 0;
+      st.carry = 0;
+      if (st.displayedLen < st.targetText.length) {
+        st.displayedLen = st.targetText.length;
+        setCursor({
+          len: st.targetText.length,
+          anchorText: st.targetText,
+          anchorKey: st.resetKey,
+        });
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (isDocumentHidden()) snapCommittedToEnd();
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    let mediaQuery: MediaQueryList | null = null;
+    const handleMotionChange = () => {
+      if (prefersReducedMotion()) snapCommittedToEnd();
+    };
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      try {
+        mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+        mediaQuery.addEventListener?.("change", handleMotionChange);
+      } catch {
+        mediaQuery = null;
+      }
+    }
+
+    return () => {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+      mediaQuery?.removeEventListener?.("change", handleMotionChange);
+      const st = stateRef.current;
+      if (st.rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(st.rafId);
+        st.rafId = null;
+      }
+      st.lastFrameTs = 0;
     };
   }, []);
 
-  return effectiveDisplayedLen >= targetText.length
-    ? targetText
-    : targetText.slice(0, effectiveDisplayedLen);
+  return visibleLen >= targetText.length ? targetText : targetText.slice(0, visibleLen);
 }

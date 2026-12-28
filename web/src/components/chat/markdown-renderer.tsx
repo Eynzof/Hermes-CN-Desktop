@@ -2,11 +2,14 @@ import { cjk } from "@streamdown/cjk";
 import { createMathPlugin } from "@streamdown/math";
 import {
   createContext,
+  isValidElement,
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type ComponentProps,
   type MouseEvent,
@@ -26,6 +29,7 @@ import {
   scheduleCommonHighlightPrewarm,
 } from "./code-highlight";
 import {
+  hasReferenceOrFootnoteConstruct,
   normalizeMarkdownImageDestinations,
   normalizeTexMathDelimiters,
   repairStreamingTail,
@@ -33,7 +37,15 @@ import {
 } from "./markdown-stream-blocks";
 import s from "./markdown-renderer.module.css";
 
-export { normalizeTexMathDelimiters, splitStableMarkdownBlocks };
+export {
+  hasReferenceOrFootnoteConstruct,
+  normalizeTexMathDelimiters,
+  repairStreamingTail,
+  splitStableMarkdownBlocks,
+};
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface MarkdownTextProps {
   text: string;
@@ -513,6 +525,31 @@ function MarkdownStrong({
   );
 }
 
+function MarkdownParagraph({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"p"> & { node?: unknown }) {
+  // Mirror Streamdown's single-image / block-code paragraph unwrapping without
+  // its position-only React.memo comparator, which otherwise skips updating
+  // earlier paragraphs when a late-arriving reference-link or footnote
+  // definition resolves them at the same source line/column range.
+  const list = (Array.isArray(children) ? children : [children]).filter(
+    (child) => child != null && child !== "",
+  );
+  if (list.length === 1 && isValidElement(list[0])) {
+    const childProps = list[0].props as {
+      node?: { tagName?: string };
+      "data-block"?: unknown;
+    };
+    const tag = childProps.node?.tagName;
+    if (tag === "img" || (tag === "code" && "data-block" in childProps)) {
+      return <>{children}</>;
+    }
+  }
+  return <p {...props}>{children}</p>;
+}
+
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
@@ -522,6 +559,7 @@ const streamdownComponents = {
   a: MarkdownAnchor,
   img: MarkdownImage,
   mark: MarkdownMark,
+  p: MarkdownParagraph,
   small: MarkdownSmall,
   span: MarkdownSpan,
   strong: MarkdownStrong,
@@ -578,13 +616,17 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   streaming: boolean;
 }) {
   const blocks = useMemo(() => splitStableMarkdownBlocks(text), [text]);
-  const initialCountRef = useRef<number | null>(null);
-  if (initialCountRef.current === null) {
-    initialCountRef.current = blocks.length;
-  } else if (blocks.length < initialCountRef.current) {
-    initialCountRef.current = blocks.length;
-  }
-  const initialCount = initialCountRef.current;
+  const [enterBaseline, setEnterBaseline] = useState<number>(() => blocks.length);
+
+  // Sync baseline strictly after commit when non-streaming updates append blocks
+  // or when block count shrinks, so non-streaming additions never animate in.
+  useIsomorphicLayoutEffect(() => {
+    if (!streaming || blocks.length < enterBaseline) {
+      if (enterBaseline !== blocks.length) {
+        setEnterBaseline(blocks.length);
+      }
+    }
+  }, [blocks.length, enterBaseline, streaming]);
 
   return (
     <div className={s.markdownSegment}>
@@ -597,7 +639,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
             key={`block-${blockIndex}`}
             content={content}
             isAnimating={isTailStreaming}
-            animateEnter={blockIndex >= initialCount}
+            animateEnter={streaming && blockIndex >= enterBaseline}
           />
         );
       })}

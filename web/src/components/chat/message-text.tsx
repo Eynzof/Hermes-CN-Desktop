@@ -60,7 +60,7 @@ function PlainMessageText({ text }: Pick<MessageTextProps, "text">) {
 export function MessageText({ text, streaming = false, messageId }: MessageTextProps) {
   const displayedText = useSmoothStreamingText(text, streaming, messageId);
   return (
-    <div className={s.messageText}>
+    <div className={s.messageText} data-markdown-surface="message">
       <Suspense fallback={<PlainMessageText text={displayedText} />}>
         <MarkdownText text={displayedText} streaming={streaming} />
       </Suspense>

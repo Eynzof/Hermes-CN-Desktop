@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { MarkdownText, normalizeTexMathDelimiters } from "./markdown-renderer";
+import {
+  MarkdownText,
+  normalizeTexMathDelimiters,
+  repairStreamingTail,
+  splitStableMarkdownBlocks,
+} from "./markdown-renderer";
 
 afterEach(cleanup);
 
@@ -45,7 +50,6 @@ describe("H203 incremental streaming blocks & O(N) TeX math normalization", () =
     const firstParagraphNode = blocksBefore[0]!;
     const secondBlockWrapperBefore = blocksBefore[1]!.closest("[class*='markdownBlock']")!;
 
-    // Streaming appends to paragraph 2 and opens paragraph 3: paragraph 1 DOM node must stay identical.
     const grown = `${p1}\n\n${p2Start}并且补充完整。\n\n第三段开始流式吐字`;
     rerender(<MarkdownText text={grown} streaming />);
 
@@ -53,10 +57,11 @@ describe("H203 incremental streaming blocks & O(N) TeX math normalization", () =
     expect(paragraphsMid).toHaveLength(3);
     expect(paragraphsMid[0]).toBe(firstParagraphNode);
     expect(paragraphsMid[1]!.closest("[class*='markdownBlock']")).toBe(secondBlockWrapperBefore);
-    // Newly mounted third block receives stream-enter animation attribute.
+    // Newly mounted third block receives stream-enter animation attribute while streaming.
     expect(paragraphsMid[2]!.closest("[data-stream-enter='true']")).not.toBeNull();
 
-    // Flipping streaming -> false keeps all block wrappers mounted with 0 unmount/remount.
+    // Flipping streaming -> false keeps all block wrappers mounted with 0 unmount/remount
+    // and clears data-stream-enter.
     const wrappersBeforeComplete = Array.from(container.querySelectorAll("[class*='markdownBlock']"));
     rerender(<MarkdownText text={grown} streaming={false} />);
     const wrappersAfterComplete = Array.from(container.querySelectorAll("[class*='markdownBlock']"));
@@ -65,18 +70,62 @@ describe("H203 incremental streaming blocks & O(N) TeX math normalization", () =
     for (let i = 0; i < wrappersBeforeComplete.length; i += 1) {
       expect(wrappersAfterComplete[i]).toBe(wrappersBeforeComplete[i]);
     }
+    expect(container.querySelectorAll("[data-stream-enter='true']")).toHaveLength(0);
     expect(container.querySelectorAll("p")[0]).toBe(firstParagraphNode);
   });
 
-  it("keeps footnotes intact when splitting streaming blocks", () => {
-    const md = "正文引用[^1]\n\n中间段落\n\n[^1]: 这里是脚注正文";
-    const { container } = render(<MarkdownText text={md} streaming />);
-    expect(container.textContent).toContain("正文引用");
-    expect(container.textContent).toContain("这里是脚注正文");
-    expect(container.querySelector("section[data-footnotes]")).not.toBeNull();
+  it("never triggers data-stream-enter on non-streaming block appends (P2-1)", () => {
+    const { container, rerender } = render(<MarkdownText text="第一段静态正文。" streaming={false} />);
+    expect(container.querySelectorAll("[data-stream-enter='true']")).toHaveLength(0);
+
+    rerender(<MarkdownText text={"第一段静态正文。\n\n第二段非流式追加正文。"} streaming={false} />);
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-stream-enter='true']")).toHaveLength(0);
   });
 
-  it("normalizes LaTeX delimiters in linear O(N) time while preserving code spans and fences", () => {
+  it("keeps multiline reference links, non-ASCII Chinese footnotes, and late definitions in one scope without block collapse (P1-2)", () => {
+    // 1. Multiline reference link definition `[doc]:\n  https://example.org`.
+    const multilineRef = "[open][doc]\n\n[doc]:\n  https://example.org";
+    const refView = render(<MarkdownText text={multilineRef} streaming />);
+    const link = refView.container.querySelector("a");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toBe("open");
+    expect(link?.getAttribute("href")).toBe("https://example.org/");
+    refView.unmount();
+
+    // 2. Non-ASCII Chinese footnote with indented multiline body.
+    const cjkFootnote = "foo[^脚注]\n\nextra\n\n[^脚注]:\n    hello";
+    const fnView = render(<MarkdownText text={cjkFootnote} streaming />);
+    expect(fnView.container.textContent).toContain("foo");
+    expect(fnView.container.textContent).toContain("hello");
+    expect(fnView.container.querySelector("section[data-footnotes]")).not.toBeNull();
+    fnView.unmount();
+
+    // 3. Late-arriving single-line reference definition: block count stays 1 from the
+    //    initial reference usage so mounted DOM wrappers never collapse or drop selection.
+    const beforeDef = "[open][doc]\n\nmiddle paragraph";
+    const afterDef = `${beforeDef}\n\n[doc]: https://example.org`;
+    expect(splitStableMarkdownBlocks(beforeDef)).toHaveLength(1);
+    expect(splitStableMarkdownBlocks(afterDef)).toHaveLength(1);
+
+    const lateView = render(<MarkdownText text={beforeDef} streaming />);
+    const wrapperBefore = lateView.container.querySelector("[class*='markdownBlock']");
+    const middleBefore = lateView.container.querySelectorAll("p")[1];
+    expect(wrapperBefore).not.toBeNull();
+    expect(middleBefore?.textContent).toBe("middle paragraph");
+
+    lateView.rerender(<MarkdownText text={afterDef} streaming />);
+    const wrappersAfter = lateView.container.querySelectorAll("[class*='markdownBlock']");
+    expect(wrappersAfter).toHaveLength(1);
+    expect(wrappersAfter[0]).toBe(wrapperBefore);
+    // Middle paragraph DOM node stays mounted in place so text selection is preserved.
+    expect(lateView.container.querySelectorAll("p")[1]).toBe(middleBefore);
+    const resolvedLink = lateView.container.querySelector("a");
+    expect(resolvedLink?.textContent).toBe("open");
+    expect(resolvedLink?.getAttribute("href")).toBe("https://example.org/");
+  });
+
+  it("normalizes LaTeX delimiters in strict O(N) time including 16k backslash stress input (P1-4)", () => {
     const sample = [
       "行内公式 \\(a^2 + b^2 = c^2\\) 与块公式：",
       "\\[",
@@ -115,7 +164,37 @@ describe("H203 incremental streaming blocks & O(N) TeX math normalization", () =
     expect(bigOut).toContain("$x_0 + y_0 = z_0$");
     expect(bigOut).toContain("$x_199 + y_199 = z_199$");
     expect(bigOut).toContain("尾部未闭合 \\(pending_token");
-    // O(N) single-pass takes <5ms on modern CPUs; 250ms ceiling guards against quadratic regression even on slow CI.
     expect(elapsedMs).toBeLessThan(250);
+
+    // P1-4 adversarial stress: 16,000 consecutive backslashes followed by \(x\) must run in O(N).
+    const slashStress = `${"\\".repeat(16_000)}\\(x\\)`;
+    const slashStart = performance.now();
+    const slashOut = normalizeTexMathDelimiters(slashStress);
+    const slashMs = performance.now() - slashStart;
+    expect(slashOut).toBe(`${"\\".repeat(16_000)}$x$`);
+    expect(slashMs).toBeLessThan(50);
+  });
+
+  it("repairs streaming tail in strict O(N) time and preserves multiline bold and list-indented code fences (P1-4, P1-6)", () => {
+    // P1-6a: Closed multi-line bold must NOT have an extra `**` appended.
+    expect(repairStreamingTail("**strong\nok** next")).toBe("**strong\nok** next");
+    // Unclosed multi-line bold still closes cleanly.
+    expect(repairStreamingTail("**strong\nstill bold")).toBe("**strong\nstill bold**");
+
+    // P1-6b: List-indented unclosed fenced code block must NOT be altered.
+    const listFence = '- item\n\n  ```ts\n  const s = "**"';
+    expect(repairStreamingTail(listFence)).toBe(listFence);
+
+    // Closed list-indented fence followed by unclosed bold outside fence still repairs.
+    const afterClosedListFence = '- item\n\n  ```ts\n  const s = "**"\n  ```\n\n**open';
+    expect(repairStreamingTail(afterClosedListFence)).toBe(`${afterClosedListFence}**`);
+
+    // P1-4 adversarial stress: 8,000 alternating `x~` pairs must run in O(N).
+    const tildeStress = "x~".repeat(8_000);
+    const tildeStart = performance.now();
+    const tildeOut = repairStreamingTail(tildeStress);
+    const tildeMs = performance.now() - tildeStart;
+    expect(tildeOut).toContain("x\\~x\\~x");
+    expect(tildeMs).toBeLessThan(80);
   });
 });

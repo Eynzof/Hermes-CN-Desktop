@@ -67,13 +67,77 @@ function ScrollHarness({
   );
 }
 
+function setupViewportMetrics(
+  viewport: HTMLElement,
+  initial: { scrollHeight: number; clientHeight: number; scrollTop: number },
+) {
+  let scrollHeight = initial.scrollHeight;
+  const clientHeight = initial.clientHeight;
+  let scrollTop = initial.scrollTop;
+
+  Object.defineProperty(viewport, "scrollHeight", {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+  Object.defineProperty(viewport, "clientHeight", {
+    configurable: true,
+    get: () => clientHeight,
+  });
+  Object.defineProperty(viewport, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeight - clientHeight));
+    },
+  });
+
+  return {
+    getScrollTop: () => scrollTop,
+    setScrollTop: (value: number) => {
+      scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeight - clientHeight));
+    },
+    setScrollHeight: (value: number) => {
+      scrollHeight = value;
+    },
+  };
+}
+
+function installManualRaf() {
+  let now = 1000;
+  let nextId = 1;
+  const rafCallbacks = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    vi.fn((cb: FrameRequestCallback) => {
+      const id = nextId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }),
+  );
+  vi.stubGlobal(
+    "cancelAnimationFrame",
+    vi.fn((id: number) => {
+      rafCallbacks.delete(id);
+    }),
+  );
+
+  return {
+    step(dtMs = 16.67) {
+      now += dtMs;
+      const batch = Array.from(rafCallbacks.values());
+      rafCallbacks.clear();
+      batch.forEach((cb) => cb(now));
+    },
+    pendingCount() {
+      return rafCallbacks.size;
+    },
+  };
+}
+
 describe("useTimelineScroll bottom inset resilience", () => {
   it("observes timeline content border-box and re-pins only while following", () => {
     globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
     let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
-    let scrollHeight = 1200;
-    const clientHeight = 600;
-    let scrollTop = 0;
 
     const { getByTestId, container } = render(
       <ScrollHarness
@@ -84,78 +148,47 @@ describe("useTimelineScroll bottom inset resilience", () => {
 
     const viewport = getByTestId("viewport");
     const content = getByTestId("content");
-    Object.defineProperty(viewport, "scrollHeight", {
-      configurable: true,
-      get: () => scrollHeight,
-    });
-    Object.defineProperty(viewport, "clientHeight", {
-      configurable: true,
-      get: () => clientHeight,
-    });
-    Object.defineProperty(viewport, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeight - clientHeight));
-      },
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 0,
     });
 
-    // Verifies border-box observation on list content (catches padding-bottom inset changes).
     const observer = RecordingResizeObserver.instances[0]!;
     const contentObservation = observer.observed.find((item) => item.target === content);
     expect(contentObservation?.options).toEqual({ box: "border-box" });
 
-    // Composer grows (+96px padding-bottom) while following -> re-pins to new bottom.
-    scrollHeight = 1296;
+    metrics.setScrollHeight(1296);
     act(() => {
       handle!.pinToBottom();
     });
-    expect(scrollTop).toBe(696);
+    expect(metrics.getScrollTop()).toBe(696);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
 
-    // User scrolls upward into reading mode.
-    scrollTop = 260;
+    metrics.setScrollTop(260);
     act(() => {
       fireEvent.scroll(viewport);
     });
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
 
-    // Composer grows again while user is reading history -> must NOT yank scrollTop.
-    scrollHeight = 1420;
+    metrics.setScrollHeight(1420);
     act(() => {
       handle!.pinToBottom();
       observer.trigger();
     });
-    expect(scrollTop).toBe(260);
+    expect(metrics.getScrollTop()).toBe(260);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
 
-    // Clicking jump-to-latest re-enters following and pins to bottom.
     act(() => {
       handle!.jumpToLatest();
     });
-    expect(scrollTop).toBe(820);
+    expect(metrics.getScrollTop()).toBe(820);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
   });
 
   it("glides smoothly via damped rAF while streaming and cancels immediately on user upward scroll", () => {
     globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
-    let now = 1000;
-    let nextId = 1;
-    const rafCallbacks = new Map<number, FrameRequestCallback>();
-    vi.stubGlobal(
-      "requestAnimationFrame",
-      vi.fn((cb: FrameRequestCallback) => {
-        const id = nextId++;
-        rafCallbacks.set(id, cb);
-        return id;
-      }),
-    );
-    vi.stubGlobal(
-      "cancelAnimationFrame",
-      vi.fn((id: number) => {
-        rafCallbacks.delete(id);
-      }),
-    );
+    const raf = installManualRaf();
     vi.stubGlobal(
       "matchMedia",
       vi.fn().mockReturnValue({
@@ -166,17 +199,6 @@ describe("useTimelineScroll bottom inset resilience", () => {
       }),
     );
 
-    const stepRaf = (dtMs = 16.67) => {
-      now += dtMs;
-      const batch = Array.from(rafCallbacks.values());
-      rafCallbacks.clear();
-      batch.forEach((cb) => cb(now));
-    };
-
-    let scrollHeight = 1200;
-    const clientHeight = 600;
-    let scrollTop = 600;
-
     let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
     const { getByTestId, container, rerender } = render(
       <ScrollHarness
@@ -186,125 +208,262 @@ describe("useTimelineScroll bottom inset resilience", () => {
     );
 
     const viewport = getByTestId("viewport");
-    Object.defineProperty(viewport, "scrollHeight", {
-      configurable: true,
-      get: () => scrollHeight,
-    });
-    Object.defineProperty(viewport, "clientHeight", {
-      configurable: true,
-      get: () => clientHeight,
-    });
-    Object.defineProperty(viewport, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeight - clientHeight));
-      },
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 600,
     });
 
     const observer = RecordingResizeObserver.instances[0]!;
 
-    // Streaming adds +120px height -> damped rAF glide instead of 1-frame hard jump.
-    scrollHeight = 1320;
+    metrics.setScrollHeight(1320);
     act(() => {
       observer.trigger();
     });
-    expect(scrollTop).toBe(600);
-    expect(rafCallbacks.size).toBe(1);
+    expect(metrics.getScrollTop()).toBe(600);
+    expect(raf.pendingCount()).toBe(1);
 
     act(() => {
-      stepRaf(16.67);
+      raf.step(16.67);
     });
-    expect(scrollTop).toBeGreaterThan(600);
-    expect(scrollTop).toBeLessThan(720);
+    expect(metrics.getScrollTop()).toBeGreaterThan(600);
+    expect(metrics.getScrollTop()).toBeLessThan(720);
 
-    // Drain remaining damped frames to reach exact bottom.
     let guard = 0;
-    while (rafCallbacks.size > 0 && guard < 60) {
+    while (raf.pendingCount() > 0 && guard < 60) {
       guard += 1;
       act(() => {
-        stepRaf(16.67);
+        raf.step(16.67);
       });
     }
-    expect(scrollTop).toBe(720);
+    expect(metrics.getScrollTop()).toBe(720);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
 
-    // Next streaming burst +120px starts gliding, then user wheels upward mid-glide -> must cancel immediately.
-    scrollHeight = 1440;
+    // User wheels upward mid-glide -> cancels immediately.
+    metrics.setScrollHeight(1440);
     act(() => {
       observer.trigger();
     });
-    expect(rafCallbacks.size).toBe(1);
+    expect(raf.pendingCount()).toBe(1);
     act(() => {
-      stepRaf(16.67);
+      raf.step(16.67);
     });
-    const beforeUpwardWheel = scrollTop;
+    const beforeUpwardWheel = metrics.getScrollTop();
     expect(beforeUpwardWheel).toBeLessThan(840);
 
     act(() => {
       fireEvent.wheel(viewport, { deltaY: -80 });
     });
-    expect(rafCallbacks.size).toBe(0);
+    expect(raf.pendingCount()).toBe(0);
     expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
 
-    // Further streaming height growth must NOT fight or pull user back to bottom.
-    scrollHeight = 1600;
+    metrics.setScrollHeight(1600);
     act(() => {
       observer.trigger();
     });
-    expect(rafCallbacks.size).toBe(0);
-    expect(scrollTop).toBe(beforeUpwardWheel);
+    expect(raf.pendingCount()).toBe(0);
+    expect(metrics.getScrollTop()).toBe(beforeUpwardWheel);
 
-    // Re-enter following, then test: (1) upward scrollbar drag cancels mid-glide,
-    // (2) large jump > 400px snaps directly, (3) streaming completion snaps remaining gap.
+    // Re-enter following -> large jump > 400px snaps directly.
     act(() => {
       handle!.jumpToLatest();
     });
-    expect(scrollTop).toBe(1000);
-    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("following");
-
-    // Large jump (+500px > 400px) snaps directly without lagging.
-    scrollHeight = 2100;
+    expect(metrics.getScrollTop()).toBe(1000);
+    metrics.setScrollHeight(2100);
     act(() => {
       observer.trigger();
     });
-    expect(rafCallbacks.size).toBe(0);
-    expect(scrollTop).toBe(1500);
+    expect(raf.pendingCount()).toBe(0);
+    expect(metrics.getScrollTop()).toBe(1500);
 
-    // Moderate growth (+100px) starts gliding, then upward scrollbar drag cancels immediately.
-    scrollHeight = 2200;
+    // Streaming completion snaps cleanly to bottom.
+    metrics.setScrollHeight(2200);
     act(() => {
       observer.trigger();
     });
-    expect(rafCallbacks.size).toBe(1);
-    scrollTop = 1200;
-    act(() => {
-      fireEvent.scroll(viewport);
-    });
-    expect(rafCallbacks.size).toBe(0);
-    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
-
-    // Re-enter following, start a glide (+100px), then complete streaming -> snaps cleanly to bottom.
-    act(() => {
-      handle!.jumpToLatest();
-    });
-    expect(scrollTop).toBe(1600);
-    scrollHeight = 2300;
-    act(() => {
-      observer.trigger();
-    });
-    expect(rafCallbacks.size).toBe(1);
+    expect(raf.pendingCount()).toBe(1);
     rerender(
       <ScrollHarness
         latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "done" }}
         onHandle={(next) => { handle = next; }}
       />,
     );
-    expect(rafCallbacks.size).toBe(0);
-    expect(scrollTop).toBe(1700);
+    expect(raf.pendingCount()).toBe(0);
+    expect(metrics.getScrollTop()).toBe(1600);
   });
 
-  it("snaps directly during streaming when prefers-reduced-motion is enabled", () => {
+  it("cancels damped follow immediately on a 1px upward scrollbar drag without yanking back to bottom (P1-7)", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    const raf = installManualRaf();
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockReturnValue({
+        matches: false,
+        media: "",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    );
+
+    let handle: { pinToBottom: () => void; jumpToLatest: () => void } | null = null;
+    const { getByTestId, container } = render(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "hello" }}
+        onHandle={(next) => { handle = next; }}
+      />,
+    );
+
+    const viewport = getByTestId("viewport");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 600,
+    });
+    const observer = RecordingResizeObserver.instances[0]!;
+
+    // Start damped glide toward target=720; advance 1 frame partway (~637).
+    metrics.setScrollHeight(1320);
+    act(() => {
+      observer.trigger();
+    });
+    act(() => {
+      raf.step(16.67);
+    });
+    const midTop = metrics.getScrollTop();
+    expect(midTop).toBeGreaterThan(600);
+    expect(midTop).toBeLessThan(710);
+    expect(raf.pendingCount()).toBe(1);
+
+    // Case A: User drags scrollbar UP by exactly 1px and scroll event fires.
+    const draggedTop = midTop - 1;
+    metrics.setScrollTop(draggedTop);
+    act(() => {
+      fireEvent.scroll(viewport);
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+    expect(metrics.getScrollTop()).toBe(draggedTop);
+
+    // Further ResizeObserver updates must NOT pull back to 720.
+    metrics.setScrollHeight(1400);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(draggedTop);
+    expect(raf.pendingCount()).toBe(0);
+
+    // Case B: User drags scrollbar UP by 1px and rAF tick fires BEFORE onScroll.
+    act(() => {
+      handle!.jumpToLatest();
+    });
+    expect(metrics.getScrollTop()).toBe(800);
+    metrics.setScrollHeight(920 + 600); // target = 920
+    act(() => {
+      observer.trigger();
+    });
+    act(() => {
+      raf.step(16.67);
+    });
+    const midTop2 = metrics.getScrollTop();
+    expect(midTop2).toBeGreaterThan(800);
+    expect(midTop2).toBeLessThan(910);
+    expect(raf.pendingCount()).toBe(1);
+
+    // Move scrollTop up by 1px without firing scroll event, then run pending rAF.
+    const draggedTop2 = midTop2 - 1;
+    metrics.setScrollTop(draggedTop2);
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(container.firstElementChild?.getAttribute("data-mode")).toBe("reading");
+    expect(metrics.getScrollTop()).toBe(draggedTop2);
+    expect(raf.pendingCount()).toBe(0);
+  });
+
+  it("snaps cleanly to bottom with 0px gap when prefers-reduced-motion activates mid-glide or when streaming ends without pending rAF (P1-7)", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+    const raf = installManualRaf();
+    let reducedMotion = false;
+    const mediaListeners = new Set<() => void>();
+
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+        media: query,
+        addEventListener: (_event: string, cb: () => void) => {
+          if (query === "(prefers-reduced-motion: reduce)") mediaListeners.add(cb);
+        },
+        removeEventListener: (_event: string, cb: () => void) => {
+          mediaListeners.delete(cb);
+        },
+      })),
+    );
+
+    const { getByTestId, rerender } = render(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "hello" }}
+        onHandle={() => {}}
+      />,
+    );
+    const viewport = getByTestId("viewport");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 600,
+    });
+    const observer = RecordingResizeObserver.instances[0]!;
+
+    // Start damped glide (+120px) and advance 1 frame, leaving ~83px gap.
+    metrics.setScrollHeight(1320);
+    act(() => {
+      observer.trigger();
+    });
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(metrics.getScrollTop()).toBeLessThan(720);
+    expect(raf.pendingCount()).toBe(1);
+
+    // Mid-glide reduced-motion flips ON without firing change event -> next rAF must snap to exact bottom (720), NOT strand an 83px gap.
+    reducedMotion = true;
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(metrics.getScrollTop()).toBe(720);
+    expect(raf.pendingCount()).toBe(0);
+
+    // Turn reduced-motion back off, start another glide, then trigger media query `change` event -> snaps immediately.
+    reducedMotion = false;
+    metrics.setScrollHeight(1440);
+    act(() => {
+      observer.trigger();
+    });
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(metrics.getScrollTop()).toBeLessThan(840);
+    reducedMotion = true;
+    act(() => {
+      mediaListeners.forEach((cb) => cb());
+    });
+    expect(metrics.getScrollTop()).toBe(840);
+    expect(raf.pendingCount()).toBe(0);
+
+    // Even if streaming ends while following with NO pending rAF and a residual gap, completion unconditionally pins to bottom.
+    reducedMotion = false;
+    metrics.setScrollHeight(1540); // target = 940, no ResizeObserver fired -> no pending rAF
+    expect(raf.pendingCount()).toBe(0);
+    rerender(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "done" }}
+        onHandle={() => {}}
+      />,
+    );
+    expect(metrics.getScrollTop()).toBe(940);
+  });
+
+  it("snaps directly during streaming when prefers-reduced-motion is enabled from mount", () => {
     globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
     const rafSpy = vi.fn();
     vi.stubGlobal("requestAnimationFrame", rafSpy);
@@ -318,9 +477,6 @@ describe("useTimelineScroll bottom inset resilience", () => {
       })),
     );
 
-    let scrollHeight = 1200;
-    const clientHeight = 600;
-    let scrollTop = 600;
     const { getByTestId } = render(
       <ScrollHarness
         latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "hello" }}
@@ -328,21 +484,17 @@ describe("useTimelineScroll bottom inset resilience", () => {
       />,
     );
     const viewport = getByTestId("viewport");
-    Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => scrollHeight });
-    Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => clientHeight });
-    Object.defineProperty(viewport, "scrollTop", {
-      configurable: true,
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeight - clientHeight));
-      },
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 600,
     });
 
-    scrollHeight = 1320;
+    metrics.setScrollHeight(1320);
     act(() => {
       RecordingResizeObserver.instances[0]!.trigger();
     });
     expect(rafSpy).not.toHaveBeenCalled();
-    expect(scrollTop).toBe(720);
+    expect(metrics.getScrollTop()).toBe(720);
   });
 });

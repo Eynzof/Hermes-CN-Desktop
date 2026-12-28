@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement, startTransition, Suspense } from "react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeRevealStep,
@@ -131,11 +132,121 @@ describe("useSmoothStreamingText", () => {
     expect(frames).toBeGreaterThanOrEqual(4);
     expect(snapshots[0]!).toBeGreaterThan(0);
     expect(snapshots[0]!).toBeLessThan(burst.length);
-    // Strictly monotonic non-decreasing progression.
     for (let i = 1; i < snapshots.length; i += 1) {
       expect(snapshots[i]!).toBeGreaterThanOrEqual(snapshots[i - 1]!);
     }
     expect(result.current).toBe(burst);
+  });
+
+  it("reveals a grapheme-safe prefix immediately on initial mount with a 150-char first burst and drains smoothly, while snapping >600-char history switches (P1-3)", () => {
+    const raf = installManualRaf();
+    stubReducedMotion(false);
+
+    const firstBurst = "首块突发中文回复内容测试序列".repeat(12); // 168 chars
+    const { result, unmount } = renderHook(
+      ({ text, streaming }: { text: string; streaming: boolean }) =>
+        useSmoothStreamingText(text, streaming),
+      { initialProps: { text: firstBurst, streaming: true } },
+    );
+
+    // Frame 0 shows a non-empty grapheme-safe prefix (0ms TTFT) rather than dumping all 168 chars in 1 frame.
+    expect(result.current.length).toBeGreaterThan(0);
+    expect(result.current.length).toBeLessThan(firstBurst.length);
+    expect(raf.pendingCount()).toBe(1);
+
+    let frames = 0;
+    while (raf.pendingCount() > 0 && frames < 100) {
+      frames += 1;
+      act(() => {
+        raf.step(16.67);
+      });
+    }
+    expect(frames).toBeGreaterThanOrEqual(4);
+    expect(result.current).toBe(firstBurst);
+    unmount();
+
+    // Switching into an already-long (>600 chars) active stream snaps immediately without replaying history.
+    const longExisting = "已经输出很久的历史流式正文内容".repeat(45); // 675 chars
+    const longHook = renderHook(
+      ({ text, streaming }: { text: string; streaming: boolean }) =>
+        useSmoothStreamingText(text, streaming),
+      { initialProps: { text: longExisting, streaming: true } },
+    );
+    expect(longHook.result.current).toBe(longExisting);
+    expect(raf.pendingCount()).toBe(0);
+    longHook.unmount();
+
+    // Completed history message of 150 chars snaps immediately with 0ms delay.
+    const completedHook = renderHook(
+      ({ text, streaming }: { text: string; streaming: boolean }) =>
+        useSmoothStreamingText(text, streaming),
+      { initialProps: { text: firstBurst, streaming: false } },
+    );
+    expect(completedHook.result.current).toBe(firstBurst);
+    expect(raf.pendingCount()).toBe(0);
+  });
+
+  it("never stalls the committed rAF cursor when a concurrent startTransition render suspends and is discarded (P1-1)", () => {
+    const raf = installManualRaf();
+    stubReducedMotion(false);
+
+    const neverResolving = new Promise<void>(() => {});
+    const burst = "并发过渡渲染丢弃场景回归测试文本，确保已提交的流式吐字游标不会被未提交的短文本过渡渲染覆盖而永久卡住。".repeat(3);
+
+    function ConcurrentHarness({
+      text,
+      suspendAfterHook,
+    }: {
+      text: string;
+      suspendAfterHook: boolean;
+    }) {
+      const revealed = useSmoothStreamingText(text, true, "msg-concurrent");
+      if (suspendAfterHook) {
+        throw neverResolving;
+      }
+      return createElement("div", { "data-testid": "out" }, revealed);
+    }
+
+    const { getByTestId, rerender } = render(
+      createElement(
+        Suspense,
+        { fallback: createElement("div", null, "loading") },
+        createElement(ConcurrentHarness, { text: burst, suspendAfterHook: false }),
+      ),
+    );
+
+    // Step 1 frame so cursor advances partway into the 150-char burst.
+    act(() => {
+      raf.step(16.67);
+    });
+    const partialLen = getByTestId("out").textContent!.length;
+    expect(partialLen).toBeGreaterThan(0);
+    expect(partialLen).toBeLessThan(burst.length);
+    expect(raf.pendingCount()).toBe(1);
+
+    // Trigger a low-priority concurrent transition with shorter text that suspends
+    // right after useSmoothStreamingText executes (never commits).
+    act(() => {
+      startTransition(() => {
+        rerender(
+          createElement(
+            Suspense,
+            { fallback: createElement("div", null, "loading") },
+            createElement(ConcurrentHarness, { text: "short", suspendAfterHook: true }),
+          ),
+        );
+      });
+    });
+
+    // The committed tree must keep draining all the way to burst.length instead of stalling.
+    let frames = 0;
+    while (raf.pendingCount() > 0 && frames < 150) {
+      frames += 1;
+      act(() => {
+        raf.step(16.67);
+      });
+    }
+    expect(getByTestId("out").textContent).toBe(burst);
   });
 
   it("stays smooth and frame-rate consistent across both 60Hz and 120Hz", () => {
@@ -170,7 +281,6 @@ describe("useSmoothStreamingText", () => {
 
     expect(at60.finalLen).toBe(burst.length);
     expect(at120.finalLen).toBe(burst.length);
-    // 120Hz renders roughly 2x as many frames over a comparable wall-clock duration.
     expect(at120.frames).toBeGreaterThan(at60.frames);
     expect(Math.abs(at120.elapsedMs - at60.elapsedMs)).toBeLessThan(120);
   });
@@ -198,7 +308,6 @@ describe("useSmoothStreamingText", () => {
     });
     expect(result.current.length).toBeLessThan(full.length);
 
-    // Flip streaming to false -> must snap synchronously on the same render.
     rerender({ text: full, streaming: false });
     expect(result.current).toBe(full);
     expect(raf.pendingCount()).toBe(0);
@@ -261,60 +370,83 @@ describe("useSmoothStreamingText", () => {
     });
     expect(result.current).toBe("开头");
 
-    // Non-prefix reconcile (e.g. message.interim rewrite) snaps immediately.
     const replaced = "服务端校正后的全新正文内容";
     rerender({ text: replaced, streaming: true, resetKey: "msg-1" });
     expect(result.current).toBe(replaced);
     expect(raf.pendingCount()).toBe(0);
 
-    // Changing resetKey also snaps immediately to the new message's text.
     rerender({ text: `${replaced}继续追加很多字制造新的积压`, streaming: true, resetKey: "msg-1" });
     rerender({ text: "下一条消息的全新文本", streaming: true, resetKey: "msg-2" });
     expect(result.current).toBe("下一条消息的全新文本");
   });
 
-  it("never splits UTF-16 surrogate pairs or ZWJ emoji clusters across intermediate frames", () => {
-    const text = "你好👨‍👩‍👧‍👦世界👩‍💻测试🏳️‍🌈完成👍🏽结束";
+  it("never splits UTF-16 surrogate pairs, Regional Indicator flag runs, or long ZWJ clusters (P1-5)", () => {
+    const mixed = "你好👨‍👩‍👧‍👦世界👩‍💻测试🏳️‍🌈完成👍🏽结束";
     let cursor = 0;
-    const steps: string[] = [];
-    while (cursor < text.length) {
-      const next = snapRevealBoundary(text, cursor, cursor + 1);
+    while (cursor < mixed.length) {
+      const next = snapRevealBoundary(mixed, cursor, cursor + 1);
       expect(next).toBeGreaterThan(cursor);
-      const slice = text.slice(0, next);
+      const slice = mixed.slice(0, next);
       expect(hasLoneSurrogate(slice)).toBe(false);
-      // Never end on a bare ZWJ (U+200D) or variation selector (U+FE0F).
       expect(slice.endsWith("\u200d")).toBe(false);
       expect(slice.endsWith("\ufe0f")).toBe(false);
-      steps.push(slice);
       cursor = next;
     }
-    expect(steps.at(-1)).toBe(text);
+
+    // Repeated Regional Indicator flags: exact pair parity must hold at offsets 18, 38, etc.
+    const flags = "🇨🇳".repeat(50);
+    for (const rawTarget of [1, 2, 17, 18, 19, 37, 38, 39, 98, 198]) {
+      const snapped = snapRevealBoundary(flags, Math.max(0, rawTarget - 6), rawTarget);
+      expect(snapped % 4).toBe(0);
+      expect(flags.slice(0, snapped)).toBe("🇨🇳".repeat(snapped / 4));
+    }
+
+    // Long ZWJ grapheme chain (`"\u{1F469}\u200d".repeat(30) + "💻!"` = 93 UTF-16 code units).
+    const longZwj = `${"\u{1F469}\u200d".repeat(30)}💻!`;
+    const firstClusterEnd = snapRevealBoundary(longZwj, 0, 12);
+    expect(longZwj.slice(0, firstClusterEnd)).toBe(`${"\u{1F469}\u200d".repeat(30)}💻`);
+    expect(longZwj.slice(0, firstClusterEnd).endsWith("\u200d")).toBe(false);
+    const secondEnd = snapRevealBoundary(longZwj, firstClusterEnd, firstClusterEnd + 1);
+    expect(secondEnd).toBe(longZwj.length);
   });
 
-  it("keeps short Markdown constructs atomic to prevent half-delimiter flicker", () => {
+  it("keeps short Markdown constructs atomic including nested and escaped link parentheses (P2-2)", () => {
     // 1. Code fence header line snapped past newline.
     const fenceText = "说明：\n```typescript\nconst x = 1;\n```";
-    const fenceSnap = snapRevealBoundary(fenceText, 4, 9); // lands inside "```ty"
+    const fenceSnap = snapRevealBoundary(fenceText, 4, 9);
     expect(fenceText.slice(0, fenceSnap)).toBe("说明：\n```typescript\n");
 
     // 2. Table separator line snapped past newline.
     const tableText = "| A | B |\n| --- | --- |\n| 1 | 2 |";
-    const tableSnap = snapRevealBoundary(tableText, 10, 14); // lands inside "| ---"
+    const tableSnap = snapRevealBoundary(tableText, 10, 14);
     expect(tableText.slice(0, tableSnap)).toBe("| A | B |\n| --- | --- |\n");
 
     // 3. Short link revealed atomically.
     const linkText = "查看 [官方文档](https://example.com/docs) 获取详情";
-    const linkSnap = snapRevealBoundary(linkText, 3, 12); // lands inside "[官方文档](ht"
+    const linkSnap = snapRevealBoundary(linkText, 3, 12);
     expect(linkText.slice(0, linkSnap)).toBe("查看 [官方文档](https://example.com/docs)");
+
+    // 3b. Nested parentheses in link destination (`[t](a(b)c)`) must NOT stop at first `)`.
+    const nestedParenLink = "See [t](a(b)c) next";
+    const nestedSnap = snapRevealBoundary(nestedParenLink, 3, 10);
+    expect(nestedParenLink.slice(0, nestedSnap)).toBe("See [t](a(b)c)");
+
+    // 3c. Escaped parentheses (`[t](a\)b)`) and angle-bracketed destinations (`[t](<a)b>)`).
+    const escapedParenLink = "See [t](a\\)b) next";
+    expect(escapedParenLink.slice(0, snapRevealBoundary(escapedParenLink, 3, 10))).toBe(
+      "See [t](a\\)b)",
+    );
+    const angleLink = "See [t](<a)b>) next";
+    expect(angleLink.slice(0, snapRevealBoundary(angleLink, 3, 10))).toBe("See [t](<a)b>)");
 
     // 4. Bold delimiter run not split between the two `*`.
     const boldText = "这是**加粗**文本";
-    const boldSnap = snapRevealBoundary(boldText, 0, 3); // lands after first `*`
+    const boldSnap = snapRevealBoundary(boldText, 0, 3);
     expect(boldText.slice(0, boldSnap)).toBe("这是**");
 
     // 5. Inline math `\(...\)` revealed atomically when closed nearby.
     const mathText = "公式 \\(x_1 + x_2\\) 成立";
-    const mathSnap = snapRevealBoundary(mathText, 3, 7); // lands inside "\(x_"
+    const mathSnap = snapRevealBoundary(mathText, 3, 7);
     expect(mathText.slice(0, mathSnap)).toBe("公式 \\(x_1 + x_2\\)");
   });
 });

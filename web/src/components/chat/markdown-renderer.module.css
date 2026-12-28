@@ -14,16 +14,9 @@
   min-width: 0;
 }
 
-.markdownBlock + .markdownBlock {
-  margin-top: 8px;
-}
-
-.markdownBlock + .markdownBlock :where(h1, h2, h3, h4, h5, h6):first-child {
-  margin-top: 4px;
-}
-
 .blockRoot {
-  display: contents;
+  display: block;
+  min-width: 0;
 }
 
 .markdownBlock[data-stream-enter="true"] {
@@ -86,6 +79,34 @@
 
 .markdownRoot :where(ul:last-child, ol:last-child) {
   margin-bottom: 0;
+}
+
+/* Restore baseline contiguous block margins across per-block wrappers without
+   affecting li > p or blockquote > p:last-child, preserving 12px/16px inside
+   messageText and 8px/12px in standalone markdownRoot. */
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > p:last-child) {
+  margin-bottom: 8px;
+}
+
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > ul:last-child),
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > ol:last-child) {
+  margin-bottom: 8px;
+}
+
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h1:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h2:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h3:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h4:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h5:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h6:first-child) {
+  margin-top: 12px;
+}
+
+:global([data-markdown-surface="message"])
+  .markdownBlock:not(:last-child)
+  > .blockRoot
+  > p:last-child {
+  margin-bottom: 12px;
 }
 
 .markdownRoot :where(li) {
