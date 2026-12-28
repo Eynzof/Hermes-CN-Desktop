@@ -8,7 +8,6 @@ import {
   SessionCreateResult,
   SessionEditResult,
   SessionRegenerateResult,
-  SessionResumeResult,
   SessionUndoResult,
   SessionYoloConfigResult,
   type MessagesResponse,
@@ -66,6 +65,7 @@ import {
   acquireGatewayRuntime,
   activeSessionNeedsResync,
   ensureGatewayRuntime,
+  resumeMountedSession,
   reattachActiveSessionAfterReconnect,
   resyncActiveSessionAfterHidden,
   settleTurnEndedWhileDetached,
@@ -375,61 +375,53 @@ export function useGateway() {
     async (persistentSessionId: string, ownerProfile?: string | null): Promise<string> => {
       ensureSubscribed();
       const owner = ownerProfile?.trim() || sessionProfileOf(persistentSessionId);
-      const profile = wireProfile(owner);
-      const result = parseGatewayResult(
-        SessionResumeResult,
-        await getGatewayClient().request("session.resume", {
-          session_id: persistentSessionId,
-          ...(profile ? { profile } : {}),
-        }),
-        "session.resume",
-      );
-      const resumed = result.resumed ?? persistentSessionId;
-      rememberSessionProfiles([
-        [persistentSessionId, owner],
-        [resumed, owner],
-        [result.session_id, owner],
-      ]);
-      rememberSessionMapping(result.session_id, resumed);
-      mirrorSessionWorkspaceMapping(result.session_id, resumed);
-      setGwSessionId(result.session_id);
-      resetChatSession(result.session_id);
-      const turnStartedAt = runningTurnStartedAt(result);
-      const resumedYolo =
-        typeof result.info?.yolo === "boolean"
-          ? result.info.yolo
-          : typeof result.yolo === "boolean"
-            ? result.yolo
-            : undefined;
-      const resumedRoute = extractRouteFromSessionPayload(result);
-      if (resumedRoute) {
-        store.set(recordSessionRouteAtom, {
-          profile: owner ?? store.get(activeProfileAtom),
-          sessionIds: [result.session_id, resumed, persistentSessionId],
-          route: resumedRoute.route,
-          fromWireRouteView: resumedRoute.fromWireRouteView,
-          origin: "rpc_resume",
-        });
-      }
-      if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
-        applyGatewayEvent({
-          type: "session.info",
-          session_id: result.session_id,
-          payload: {
-            ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
-            ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
-            ...(resumedRoute ? {
-              model: resumedRoute.route.model,
-              provider: resumedRoute.route.provider,
-              ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
-            } : {}),
-          },
-        });
-      }
-      restorePendingPrompts(result.session_id, result.pending_clarify, result.pending_prompts);
-      setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
-      void invalidateSessionListQueries(queryClient);
-      return result.session_id;
+      return resumeMountedSession(store, persistentSessionId, owner, (result) => {
+        const resumed = result.resumed ?? persistentSessionId;
+        rememberSessionProfiles([
+          [persistentSessionId, owner],
+          [resumed, owner],
+          [result.session_id, owner],
+        ]);
+        rememberSessionMapping(result.session_id, resumed);
+        mirrorSessionWorkspaceMapping(result.session_id, resumed);
+        setGwSessionId(result.session_id);
+        resetChatSession(result.session_id);
+        const turnStartedAt = runningTurnStartedAt(result);
+        const resumedYolo =
+          typeof result.info?.yolo === "boolean"
+            ? result.info.yolo
+            : typeof result.yolo === "boolean"
+              ? result.yolo
+              : undefined;
+        const resumedRoute = extractRouteFromSessionPayload(result);
+        if (resumedRoute) {
+          store.set(recordSessionRouteAtom, {
+            profile: owner ?? store.get(activeProfileAtom),
+            sessionIds: [result.session_id, resumed, persistentSessionId],
+            route: resumedRoute.route,
+            fromWireRouteView: resumedRoute.fromWireRouteView,
+            origin: "rpc_resume",
+          });
+        }
+        if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
+          applyGatewayEvent({
+            type: "session.info",
+            session_id: result.session_id,
+            payload: {
+              ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
+              ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
+              ...(resumedRoute ? {
+                model: resumedRoute.route.model,
+                provider: resumedRoute.route.provider,
+                ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
+              } : {}),
+            },
+          });
+        }
+        restorePendingPrompts(result.session_id, result.pending_clarify, result.pending_prompts);
+        setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
+        void invalidateSessionListQueries(queryClient);
+      });
     },
     [
       applyGatewayEvent,
@@ -439,6 +431,7 @@ export function useGateway() {
       restorePendingPrompts,
       setGwSessionId,
       setSessionTipRedirect,
+      store,
     ],
   );
 

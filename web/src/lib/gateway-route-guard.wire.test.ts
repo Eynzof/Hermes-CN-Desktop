@@ -576,4 +576,50 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
     expect(nonNativeTokenlessWs.sent.some((f) => f.method === "prompt.submit")).toBe(false);
     nnTokenlessClient.close();
   });
+
+  it.each(["prompt.submit", "prompt.replace_queued", "session.mutate"])(
+    "renegotiates %s on the socket opened by the write after a legacy -32601",
+    async (method) => {
+      setFakeWindow(false);
+      const old = createFakeWsFactory((frame, reply) => {
+        if (frame.method === "runtime.describe") return reply({ error: { code: -32601 } });
+        reply({ result: {} });
+      });
+      let describe!: () => void;
+      const fresh = createFakeWsFactory((frame, reply) => {
+        if (frame.method === "runtime.describe") {
+          describe = () => reply({ result: {
+            instance_id: "new", authority_epoch: 2, capabilities: [ROUTE_GUARD_CAPABILITY],
+          } });
+        } else reply({ result: {} });
+      });
+      let first: WebSocket | undefined;
+      const client = new GatewayClient(() => first ? fresh.factory() : (first = old.factory()));
+      const token = "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      await client.request("prompt.submit", { session_id: "sid", text: "old", expected_route: token });
+      expect(client.describeState).toBe("not_canonical");
+      expect(old.sent.at(-1)?.params).not.toHaveProperty("expected_route");
+      first!.close();
+      first!.onclose?.({ code: 1006 } as CloseEvent);
+      const rewind = method === "session.mutate";
+      const unguarded = client.request(method, {
+        session_id: "sid", ...(rewind ? { operation: "rewind", payload: {} } : { text: "unprotected" }),
+      });
+      const write = client.request(method, {
+        session_id: "sid",
+        ...(rewind ? { operation: "rewind", payload: { expected_route: token } }
+          : { text: "new", expected_route: token }),
+      });
+      await vi.waitFor(() => expect(fresh.sent.map((f) => f.method)).toContain("runtime.describe"));
+      expect(fresh.sent.some((f) => f.method === method)).toBe(false);
+      describe();
+      await expect(unguarded).rejects.toBeInstanceOf(RouteUnconfirmedError);
+      await write;
+      expect(fresh.sent.filter((f) => f.method === method)).toHaveLength(1);
+      expect(fresh.sent.filter((f) => f.method === "runtime.describe")).toHaveLength(1);
+      const sent = fresh.sent.find((f) => f.method === method)?.params;
+      expect(rewind ? sent?.payload : sent).toMatchObject({ expected_route: token });
+      client.close();
+    },
+  );
 });

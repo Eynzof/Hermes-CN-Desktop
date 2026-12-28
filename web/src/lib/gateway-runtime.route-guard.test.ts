@@ -11,6 +11,7 @@ import { chatRuntimeBySessionAtom, gwSessionIdAtom } from "@/stores/chat";
 import { createEmptyChatRuntime } from "@/stores/chat-runtime/types";
 import {
   __resetSessionRouteStoreForTests,
+  mountedSessionOwnerAtom,
   readRouteMismatch,
   readSessionRouteFromStore,
   registerPendingRouteSubmission,
@@ -356,6 +357,8 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
     rememberSessionProfile("gw-shared", "chief");
     rememberSessionProfile("gw-shared", "cfo");
     store.set(gwSessionIdAtom, "gw-shared");
+    // Detail stays on chief even though a background open registered cfo most recently.
+    store.set(mountedSessionOwnerAtom, { profile: "chief", sessionIds: ["gw-shared"] });
     store.set(chatRuntimeBySessionAtom, {
       "gw-shared": {
         ...createEmptyChatRuntime(100),
@@ -496,6 +499,88 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
       },
     });
     expect(readSessionRouteFromStore(store, "chief", ["gw-shared"])?.route).toEqual(routeC);
+    release();
+  });
+
+  it.each([false, true])("delivers only the mounted chief stream while default is active (shared=%s)", (shared) => {
+    const store = createStore();
+    const sid = "bot-" + shared;
+    store.set(activeProfileAtom, "default");
+    store.set(gwSessionIdAtom, sid);
+    rememberSessionProfile(sid, "chief");
+    const { emitRawFrame, release, tracker } = setupFakeRuntime(store);
+    const bind = (name: string) => tracker.noteSessionResult("session.resume", sid, {
+      replay_epoch: "ep-" + name, subscription_id: "sub-" + name,
+    }, name);
+    bind("chief");
+    if (shared) {
+      bind("default");
+      rememberSessionProfile(sid, "default");
+      store.set(mountedSessionOwnerAtom, { profile: "chief", sessionIds: [sid] });
+    }
+    const frame = (owner: string, type: string, seq: number, payload: Record<string, unknown>) =>
+      emitRawFrame({ type, session_id: sid, turn_id: "same", replay_epoch: "ep-" + owner, session_seq: seq, payload });
+    frame("cfo", "session.info", 50, { route: {
+      model: "private", provider: "openai", source: "profile_default", revision: 9,
+      token: "rt1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    } });
+    expect(readSessionRouteFromStore(store, "chief", [sid])).toBeNull();
+    frame("chief", "message.start", 1, {});
+    frame("default", "message.delta", 2, { text: "foreign" });
+    frame("chief", "message.delta", 3, { text: "own" });
+    frame("default", "message.complete", 4, { text: "foreign", status: "complete" });
+    frame("chief", "message.complete", 4, { status: "complete" });
+    const current = store.get(chatRuntimeBySessionAtom)[sid];
+    expect(current?.messages).toHaveLength(1);
+    expect(current?.messages[0]).toMatchObject({ parts: [{ type: "text", text: "own" }], status: "complete" });
+    expect(current?.streamStatus).toBe("complete");
+    expect(current?.lastEventSeq).toBe(4);
+    release();
+  });
+
+  it("preserves unseen delta 5 and recovers claim 6 without replacing resume route 7", async () => {
+    const store = createStore();
+    const sid = "resume-omit";
+    rememberSessionProfile(sid, "chief");
+    store.set(activeProfileAtom, "default");
+    store.set(gwSessionIdAtom, sid);
+    store.set(chatRuntimeBySessionAtom, { [sid]: { ...createEmptyChatRuntime(), lastEventSeq: 3 } });
+    const route = (model: string) => ({
+      model, provider: "openai", source: "session_pick", revision: 3,
+      token: "rt1:" + model.repeat(32), pending: null, conflict: null,
+    });
+    const frame = (seq: number, type: string, payload: Record<string, unknown>) => ({
+      session_id: sid, session_seq: seq, replay_epoch: "ep", turn_id: "turn", type, payload,
+    });
+    registerPendingRouteSubmission({
+      profile: "chief", sessionIds: [sid], submissionId: "failed", actionKind: "send",
+      createdAt: 1, draft: { text: "preserve", attachments: [] },
+    });
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const { tracker, emitState, emitRawFrame, release } = setupFakeRuntime(store, {
+      requestImpl: async () => {
+        await gate;
+        return {
+          session_id: sid, resumed: sid, last_sequence: 7, replay_epoch: "ep",
+          info: { route: route("c") },
+          replay: { session_id: sid, last_sequence: 7, events: [frame(4, "message.start", {})] },
+        };
+      },
+    });
+    tracker.noteSessionResult("session.resume", sid, { replay_epoch: "ep" }, "chief");
+    emitState("open");
+    emitRawFrame(frame(5, "message.delta", { text: "only in live buffer" }));
+    emitRawFrame(frame(6, "turn.failed", {
+      code: 4009, reason: "route_mismatch", submission_id: "failed", route: route("b"),
+    }));
+    finish();
+    await vi.waitFor(() => expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", [sid]))
+      .toMatchObject({ draft: { text: "preserve" }, unmatchedClaim: false }));
+    expect(readSessionRouteFromStore(store, "chief", [sid])?.route).toEqual(route("c"));
+    expect(store.get(chatRuntimeBySessionAtom)[sid]?.route).toEqual(route("c"));
+    expect(store.get(chatRuntimeBySessionAtom)[sid]?.messages.flatMap((m) => m.parts))
+      .toContainEqual({ type: "text", text: "only in live buffer" });
     release();
   });
 });

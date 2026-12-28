@@ -1,8 +1,9 @@
-import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { useStore } from "jotai";
 import type { SessionDetail, SessionUsageResult } from "@hermes/protocol";
 import type { ComposerAttachment, ComposerDraftController } from "@/components/chat/composer-types";
 import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
+import { BOT_CHAT_TITLE } from "@/lib/bots/roster";
 import { writeComposerDraftByKey } from "@/lib/composer-drafts";
 import {
   effectiveRouteTargetOf,
@@ -12,6 +13,7 @@ import {
 } from "@/lib/session-route";
 import {
   currentRouteObservationSeq,
+  mountedSessionOwnerAtom,
   readSessionRouteFromStore,
 } from "@/stores/session-route";
 
@@ -89,6 +91,14 @@ export function useDetailRouteGuard({
   const store = useStore();
   const draftControllerRef = useRef<ComposerDraftController | null>(null);
 
+  useLayoutEffect(() => {
+    const binding = { profile: ownerProfile, sessionIds: [taskId, restSessionId, usageGatewaySessionId] };
+    store.set(mountedSessionOwnerAtom, binding);
+    return () => {
+      if (store.get(mountedSessionOwnerAtom) === binding) store.set(mountedSessionOwnerAtom, null);
+    };
+  }, [store, ownerProfile, taskId, restSessionId, usageGatewaySessionId]);
+
   // H192 P1-4: Bind detailRequestSeq to the committed sessionUpdatedAt rather than
   // bumping it when a background refetch starts (which would hand a fresh seq to stale cached data).
   const scopeKey = `${ownerProfile}\0${restSessionId ?? ""}`;
@@ -105,10 +115,6 @@ export function useDetailRouteGuard({
     lastDetailUpdatedAtRef.current = 0;
     prevDetailFetchingRef.current = false;
   }
-  if (sessionFetching && !prevDetailFetchingRef.current) {
-    inFlightDetailSeqRef.current = currentRouteObservationSeq();
-  }
-  prevDetailFetchingRef.current = sessionFetching;
   if (sessionUpdatedAt > 0 && sessionUpdatedAt !== lastDetailUpdatedAtRef.current) {
     const cacheKey = `${scopeKey}\0${sessionUpdatedAt}`;
     const cachedSeq = detailUpdatedAtSeqCache.get(cacheKey);
@@ -124,8 +130,12 @@ export function useDetailRouteGuard({
       rememberDetailUpdatedSeq(cacheKey, 0);
     }
     lastDetailUpdatedAtRef.current = sessionUpdatedAt;
-    if (!sessionFetching) inFlightDetailSeqRef.current = undefined;
   }
+  // On first mount React Query may expose a prefetched value and isFetching
+  // together. Only a subsequent dataUpdatedAt can belong to this request.
+  if (!sessionFetching) inFlightDetailSeqRef.current = undefined;
+  else if (!prevDetailFetchingRef.current) inFlightDetailSeqRef.current = currentRouteObservationSeq();
+  prevDetailFetchingRef.current = sessionFetching;
 
   const confirmation = useSessionModelConfirmation({
     profile: ownerProfile,
@@ -142,6 +152,22 @@ export function useDetailRouteGuard({
     refresh: refreshUsage,
   });
 
+  // Read-only REST flags an old Composer override but cannot reconcile it.
+  // On a cold Bot Chat, ask the owning authority once before the first send.
+  // Share that resume with any write initiated while it is in flight.
+  const legacy = useMemo<{ attempted: boolean; pending?: Promise<string> }>(
+    () => ({ attempted: false }), [scopeKey],
+  );
+  useEffect(() => {
+    if (legacy.attempted || !restSessionId || sessionData?.title !== BOT_CHAT_TITLE ||
+        confirmation.conflict?.reason !== "legacy_pick_unverified") return;
+    legacy.attempted = true;
+    legacy.pending = ensureGatewaySession();
+    const settled = () => { legacy.pending = undefined; };
+    void legacy.pending.then(settled, settled);
+  }, [confirmation.conflict, ensureGatewaySession, legacy, restSessionId, sessionData?.title]);
+  const connect = useCallback(() => legacy.pending ?? ensureGatewaySession(), [ensureGatewaySession, legacy]);
+
   const model = confirmation.model?.model;
   const unresolvedModelStatus: "failed" | "unrecorded" | "loading" = sessionError
     ? "failed"
@@ -151,8 +177,8 @@ export function useDetailRouteGuard({
   const effectiveModelStatus = confirmation.status ?? (model ? undefined : unresolvedModelStatus);
 
   const connectForPrompt = useCallback(
-    () => confirmation.confirm(ensureGatewaySession),
-    [confirmation, ensureGatewaySession],
+    () => confirmation.confirm(connect),
+    [confirmation, connect],
   );
 
   // H192 P0-2: Freeze what the user saw BEFORE ensureGatewaySession/resume runs.
@@ -168,7 +194,7 @@ export function useDetailRouteGuard({
     const displayedProvider = displayedTarget?.provider ?? confirmation.model?.provider;
     const displayedToken = confirmation.expectedRouteToken;
 
-    const sessionId = await confirmation.confirm(ensureGatewaySession);
+    const sessionId = await confirmation.confirm(connect);
     const live = readSessionRouteFromStore(store, ownerProfile, [
       sessionId,
       restSessionId,
@@ -214,7 +240,7 @@ export function useDetailRouteGuard({
     };
   }, [
     confirmation,
-    ensureGatewaySession,
+    connect,
     hasRouteGuard,
     ownerProfile,
     restSessionId,

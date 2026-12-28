@@ -180,6 +180,7 @@ export type ChatRuntimeBySession = Record<string, ChatSessionRuntime>;
 export type HermesToolPart = Extract<HermesMessagePart, { type: "tool" }>;
 
 export interface PromptReceipt {
+  admission_id?: unknown;
   status?: unknown;
   turn_id?: unknown;
   message_id?: unknown;

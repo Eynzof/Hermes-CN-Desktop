@@ -732,7 +732,7 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
   })().catch(() => {});
 }
 
-export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) => {
+export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false) => {
   if (!event.session_id) return;
   const stop = get(stoppingTurnsAtom)[event.session_id];
   if (stop && (event.type === "message.complete" || event.type === "error" || (!stop.waiting && event.type === "message.start"))) {
@@ -749,7 +749,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) 
     const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
       const next = reduceGatewayEvent(runtime, event);
       persistCompletedTurnStats(next, event);
-      return next;
+      return preserveRoute && next.route !== runtime.route ? { ...next, route: runtime.route } : next;
     });
     return updated === state
       ? state

@@ -80,6 +80,7 @@ const EVENT_IDENTITY_KEYS = [
   "subscription_id",
   "profile",
   "session_seq",
+  "seq",
 ] as const;
 
 /**

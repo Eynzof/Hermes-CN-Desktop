@@ -132,7 +132,7 @@ export function useRouteMismatchRecovery({
   const appendNotice = useSetAtom(appendNoticeAtom);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const restoredAtRef = useRef<number | null>(null);
+  const restoredSeqRef = useRef<number | null>(null);
 
   const sessionIds = useMemo(
     () => [restSessionId, taskId, runtimeSessionId],
@@ -147,7 +147,7 @@ export function useRouteMismatchRecovery({
   // (covers both admission-stage and claim-stage 4009 route_mismatch).
   useEffect(() => {
     if (!mismatch) {
-      restoredAtRef.current = null;
+      restoredSeqRef.current = null;
       setError(undefined);
       return;
     }
@@ -155,9 +155,9 @@ export function useRouteMismatchRecovery({
       mismatch.actionKind === "send" &&
       !mismatch.unmatchedClaim &&
       mismatch.draft &&
-      restoredAtRef.current !== mismatch.createdAt
+      restoredSeqRef.current !== (mismatch.seq ?? 0)
     ) {
-      restoredAtRef.current = mismatch.createdAt;
+      restoredSeqRef.current = mismatch.seq ?? 0;
       onRestoreDraft({
         text: mismatch.draft.text,
         attachments: mismatch.draft.attachments,
@@ -339,7 +339,7 @@ export function useRouteMismatchRecovery({
         // H192 P1-7: For interactive `send` recovery, prefer the user's live edited text &
         // attachments in the Composer if the draft was restored there, and only clear that exact version.
         const live =
-          active.actionKind === "send" && restoredAtRef.current === active.createdAt
+          active.actionKind === "send" && restoredSeqRef.current === (active.seq ?? 0)
             ? readLiveDraft?.() ?? null
             : null;
         const submitText = live ? live.text : active.draft.text;
@@ -348,9 +348,7 @@ export function useRouteMismatchRecovery({
           throw new Error("输入框内容为空，请补充内容后重新发送。");
         }
         const isQueuedAction = active.actionKind === "queue" || Boolean(active.queuedEntryId);
-        const recoveryGroupId =
-          active.recoveryGroupId ??
-          (active.seq !== undefined ? `rec-${active.seq}` : `rec-${active.createdAt}`);
+        const recoveryGroupId = active.recoveryGroupId ?? "rec-" + (active.seq ?? 0);
         const settleQueued =
           active.queuedEntryId && queueKey
             ? () => {
@@ -386,7 +384,10 @@ export function useRouteMismatchRecovery({
           [taskId, restSessionId, runtimeSessionId],
           { recoveryGroupId, queuedEntryId: active.queuedEntryId },
         );
-        if (active.actionKind === "send") {
+        // The admission handler can already have dismissed the old banner.
+        // A claim failure arriving before its receipt owns the new draft.
+        const current = readRouteMismatch(store.get(routeMismatchByKeyAtom), ownerProfile, sessionIds);
+        if (active.actionKind === "send" && (!current || current.seq === active.seq)) {
           onClearDraft(live?.version);
         }
       }
@@ -402,6 +403,7 @@ export function useRouteMismatchRecovery({
       regenerateSessionMessage,
       restSessionId,
       runtimeSessionId,
+      sessionIds,
       store,
       submitPayload,
       taskId,
@@ -467,7 +469,7 @@ export function useRouteMismatchRecovery({
         model: nextTarget?.model ?? mismatch.expectedModel,
         provider: nextTarget?.provider ?? mismatch.expectedProvider,
       });
-      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
+      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfSeq: mismatch.seq ?? 0 });
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled)) {
         if (!recordNestedEditOrRegenMismatch(mismatch, err, mismatch.expectedModel, mismatch.expectedProvider)) {
@@ -510,7 +512,7 @@ export function useRouteMismatchRecovery({
         model: target.model,
         provider: target.provider,
       });
-      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
+      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfSeq: mismatch.seq ?? 0 });
     } catch (err) {
       if (!recordNestedEditOrRegenMismatch(mismatch, err, target.model, target.provider)) {
         setError(humanizeGatewayError(err));

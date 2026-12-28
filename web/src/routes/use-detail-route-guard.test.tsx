@@ -10,6 +10,7 @@ import type { ChatMessage } from "@/components/chat/chat-types";
 import { useMessageActions } from "@/hooks/use-message-actions";
 import { RouteMismatchError, RouteUnconfirmedError } from "@/lib/session-route";
 import {
+  mountedSessionOwnerAtom,
   readRouteMismatch,
   recordSessionRouteAtom,
   routeMismatchByKeyAtom,
@@ -390,5 +391,57 @@ describe("useDetailRouteGuard real hook integration (Round 2 P0-2 & P1-4)", () =
     // MUST stay on live WS route B (NEVER regress to stale cached REST A)!
     expect(remount.result.current.model?.model).toBe("model-b");
     expect(remount.result.current.expectedRouteToken).toBe(liveWsRouteSameRev.token);
+  });
+
+  it("keeps WS B over prefetched A on first mount mid-refetch until the new response commits", () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const id = "prefetched";
+    store.set(recordSessionRouteAtom, {
+      profile: "chief", sessionIds: [id], route: { ...routeB, revision: routeA.revision },
+      fromWireRouteView: true, origin: "ws_event",
+    });
+    const cached = { id, model: routeA.model, provider: routeA.provider, route: routeA } as SessionDetail;
+    const { result, rerender } = renderHook(
+      ({ updatedAt, fetching }) => useDetailRouteGuard({
+        ownerProfile: "chief", taskId: id, restSessionId: id, sessionData: cached,
+        sessionFetching: fetching, sessionUpdatedAt: updatedAt, sessionError: false,
+        sessionUsage: null, switchingModel: false, supportsRouteGuard: true,
+        refreshUsage: async () => {}, ensureGatewaySession: async () => id,
+        composerDraftKey: null, setComposerPrefill: vi.fn(),
+      }),
+      { initialProps: { updatedAt: 100, fetching: true }, wrapper },
+    );
+    expect(result.current.expectedRouteToken).toBe(routeB.token);
+    rerender({ updatedAt: 100, fetching: true });
+    expect(result.current.modelName).toBe(routeB.model);
+    rerender({ updatedAt: 200, fetching: false });
+    expect(result.current.expectedRouteToken).toBe(routeA.token);
+  });
+
+  it("binds a cold legacy Bot Chat to its owner and shares one reconciliation resume with send", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    let finish!: (id: string) => void;
+    const resume = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const id = "cold-legacy";
+    const { result, unmount } = renderHook(() => useDetailRouteGuard({
+      ownerProfile: "chief", taskId: id, restSessionId: id, sessionData: {
+        id, title: "Bot Chat", route: { ...routeA, conflict: {
+          dropped_model: "old", reason: "legacy_pick_unverified",
+        } },
+      } as SessionDetail,
+      sessionFetching: false, sessionUpdatedAt: 100, sessionError: false, sessionUsage: null,
+      switchingModel: false, supportsRouteGuard: true, refreshUsage: async () => {},
+      ensureGatewaySession: resume, composerDraftKey: null, setComposerPrefill: vi.fn(),
+    }), { wrapper });
+    expect(store.get(mountedSessionOwnerAtom)?.profile).toBe("chief");
+    expect(resume).toHaveBeenCalledOnce();
+    const send = result.current.connectForPrompt();
+    expect(resume).toHaveBeenCalledOnce();
+    finish(id);
+    await expect(send).resolves.toBe(id);
+    unmount();
+    expect(store.get(mountedSessionOwnerAtom)).toBeNull();
   });
 });

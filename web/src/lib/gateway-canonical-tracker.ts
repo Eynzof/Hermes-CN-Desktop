@@ -93,6 +93,12 @@ export function pendingPrompts(raw: unknown) {
 }
 
 export class CanonicalSessionTracker {
+  // Core attaches before replying to resume. Keep unverified frames away
+  // from metadata and listeners until a receipt proves the binding.
+  private earlyFrames: Record<string, unknown>[] = [];
+
+  constructor(private readonly releaseFrame?: (frame: Record<string, unknown>) => void) {}
+
   private _isCanonical = false;
   private _capabilities: string[] = [];
   private _describeState: CanonicalDescribeState = "pending";
@@ -233,20 +239,10 @@ export class CanonicalSessionTracker {
   ): string | undefined {
     const cleanEpoch = asNonEmptyString(replayEpoch);
     const cleanSub = asNonEmptyString(subscriptionId);
-    const scoped = this.matchingEntries(sessionId).filter((entry) => Boolean(entry.profile));
-    if (!scoped.length) return undefined;
-    if (cleanEpoch || cleanSub) {
-      const narrowed = scoped.filter(
-        (entry) =>
-          (cleanEpoch && entry.replayEpoch === cleanEpoch) ||
-          (cleanSub && entry.subscriptionId === cleanSub),
-      );
-      const profiles = new Set(narrowed.map((entry) => entry.profile!));
-      if (profiles.size === 1) return [...profiles][0];
-      return undefined;
-    }
-    const profiles = new Set(scoped.map((entry) => entry.profile!));
-    return profiles.size === 1 ? [...profiles][0] : undefined;
+    const scoped = this.matchingEntries(sessionId).filter((entry) =>
+      entry.profile && (!cleanEpoch || entry.replayEpoch === cleanEpoch) &&
+      (!cleanSub || entry.subscriptionId === cleanSub));
+    return scoped.length === 1 ? scoped[0]!.profile : undefined;
   }
 
   /** Returns true when an incoming event frame conflicts with the active subscription for (profile, sessionId) (H192 P0-A). */
@@ -260,18 +256,8 @@ export class CanonicalSessionTracker {
     const cleanEpoch = asNonEmptyString(replayEpoch);
     const cleanSub = asNonEmptyString(subscriptionId);
     const resolvedOwner = this.resolveProfileForEvent(sessionId, cleanEpoch, cleanSub);
-    if (resolvedOwner && cleanProfile && resolvedOwner !== cleanProfile) return true;
-    if (!resolvedOwner && this.hasAmbiguousProfile(sessionId)) return true;
-    if (cleanProfile) {
-      const mountedMeta = this.getSession(sessionId, cleanProfile);
-      if (mountedMeta?.subscriptionId) {
-        if (cleanSub && mountedMeta.subscriptionId !== cleanSub) return true;
-        if (cleanEpoch && mountedMeta.replayEpoch && mountedMeta.replayEpoch !== cleanEpoch) {
-          return true;
-        }
-      }
-    }
-    return false;
+    if (resolvedOwner) return Boolean(cleanProfile && resolvedOwner !== cleanProfile);
+    return Boolean(cleanEpoch || cleanSub || this.hasAmbiguousProfile(sessionId));
   }
 
   /** Invalidate a cached confirmation challenge token on user cancel (H192 P0-6). */
@@ -358,9 +344,12 @@ export class CanonicalSessionTracker {
     const rev = asInt(rec.revision);
     if (rev !== undefined) meta.revision = rev;
     const sub = asNonEmptyString(rec.subscription_id);
-    if (sub) meta.subscriptionId = sub;
     const epoch = asNonEmptyString(rec.replay_epoch);
-    if (epoch) meta.replayEpoch = epoch;
+    const binding = method === "session.resume" || method === "session.create";
+    if (binding && (epoch || sub)) {
+      meta.subscriptionId = sub;
+      meta.replayEpoch = epoch;
+    }
     const seq = asInt(rec.last_sequence);
     if (seq !== undefined) meta.lastSequence = seq;
 
@@ -395,11 +384,33 @@ export class CanonicalSessionTracker {
     if (method === "session.detach" && rec.detached === true) {
       meta.subscriptionId = undefined;
     }
+    if (binding && this.earlyFrames.length && (epoch || sub)) {
+      const ready: Record<string, unknown>[] = [];
+      this.earlyFrames = this.earlyFrames.filter((frame) => {
+        if (frame.session_id !== sid || !this.matchesIdentity(meta, frame)) return true;
+        ready.push(frame);
+        return false;
+      });
+      for (const frame of ready) {
+        // reconcileResume already folded prompt settlements into the snapshot.
+        if (PROMPT_EVENTS.has(String(frame.type)) && (asInt(frame.session_seq) ?? asInt(frame.seq) ?? 0) <= (seq ?? -1)) continue;
+        this.recordFrame(meta, frame);
+        this.releaseFrame?.(frame);
+      }
+    }
   }
 
-  noteEvent(rawFrame: Record<string, unknown>): void {
+  private matchesIdentity(entry: CanonicalSessionMeta, frame: Record<string, unknown>): boolean {
+    const profile = asNonEmptyString(frame.profile) ?? asNonEmptyString(asRecord(frame.payload)?.profile);
+    const epoch = asNonEmptyString(frame.replay_epoch);
+    const sub = asNonEmptyString(frame.subscription_id);
+    return (!profile || entry.profile === profile) && (!epoch || entry.replayEpoch === epoch) &&
+      (!sub || entry.subscriptionId === sub);
+  }
+
+  noteEvent(rawFrame: Record<string, unknown>): boolean {
     const sid = asNonEmptyString(rawFrame.session_id);
-    if (!sid) return;
+    if (!sid) return true;
     const eventType = asNonEmptyString(rawFrame.type);
     // Always capture prompt events for any in-flight session.resume reconciliation
     // BEFORE epoch/binding guards: reconcileResumePrompts filters strictly by
@@ -411,38 +422,24 @@ export class CanonicalSessionTracker {
     const frameProfile = asNonEmptyString(rawFrame.profile) ?? asNonEmptyString(payload?.profile);
     const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
     const frameSub = asNonEmptyString(rawFrame.subscription_id);
-    let meta: CanonicalSessionMeta | undefined;
-    if (frameProfile) {
-      meta = this.ensureSession(sid, frameProfile);
-    } else {
-      const matches = this.matchingEntries(sid);
-      if (matches.length === 0) {
-        meta = this.ensureSession(sid, undefined);
-      } else if (matches.length === 1) {
-        const sole = matches[0]!;
-        // H192 P0-A: Never let an early frame carrying a different replay_epoch or
-        // subscription_id (e.g. another profile resuming the same session_id) overwrite
-        // the existing sole binding's replayEpoch or session metadata.
-        if (
-          (sole.replayEpoch && frameEpoch && sole.replayEpoch !== frameEpoch) ||
-          (sole.subscriptionId && frameSub && sole.subscriptionId !== frameSub)
-        ) {
-          return;
-        }
-        meta = sole;
-      } else {
-        const narrowed = matches.filter(
-          (entry) =>
-            (frameEpoch && entry.replayEpoch === frameEpoch) ||
-            (frameSub && entry.subscriptionId === frameSub),
-        );
-        if (narrowed.length === 1) meta = narrowed[0];
-      }
+    const matches = this.matchingEntries(sid).filter((meta) => this.matchesIdentity(meta, rawFrame));
+    let meta = matches.length === 1 ? matches[0] : undefined;
+    if (!meta && (frameEpoch || frameSub)) {
+      if (this.earlyFrames.length >= 2_000) this.earlyFrames.shift();
+      this.earlyFrames.push(rawFrame);
+      return false;
     }
-    if (!meta) return;
+    if (!meta && matches.length) return false;
+    meta ??= this.ensureSession(sid, frameProfile);
+    this.recordFrame(meta, rawFrame);
+    return true;
+  }
 
-    const seq = asInt(rawFrame.seq) ?? asInt(rawFrame.session_seq);
-    if (seq !== undefined) meta.lastSequence = seq;
+  private recordFrame(meta: CanonicalSessionMeta, rawFrame: Record<string, unknown>): void {
+    const eventType = asNonEmptyString(rawFrame.type);
+    const payload = asRecord(rawFrame.payload);
+    const seq = asInt(rawFrame.session_seq) ?? asInt(rawFrame.seq);
+    if (seq !== undefined && seq >= (meta.lastSequence ?? 0)) meta.lastSequence = seq;
     // Never invent or overwrite meta.replayEpoch from an incoming event frame:
     // only authoritative session.resume / session.create receipts bind replayEpoch.
 
@@ -482,6 +479,7 @@ export class CanonicalSessionTracker {
   }
 
   resetSubscriptions(): void {
+    this.earlyFrames = [];
     for (const meta of this.sessions.values()) {
       meta.subscriptionId = undefined;
     }
@@ -491,6 +489,7 @@ export class CanonicalSessionTracker {
     this._isCanonical = false;
     this._capabilities = [];
     this._describeState = "pending";
+    this.earlyFrames = [];
     this.sessions.clear();
   }
 }

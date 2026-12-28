@@ -1,7 +1,7 @@
 import { invalidateAttachedSessions } from "./session-map";
 import type { GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
-import { setExplicitProfileRouting } from "./session-profile";
+import { launchProfile, setExplicitProfileRouting } from "./session-profile";
 import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, normalizeCanonicalResult } from "./gateway-canonical";
 import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeState } from "./gateway-model-parse";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
@@ -60,7 +60,7 @@ export class GatewayClient {
   /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
   private openServerRequests = new Map<string, OpenServerRequest>();
   /** 规范 `hermes-gateway-v1` Session Authority 协议状态与代次跟踪。 */
-  private readonly canonical = new CanonicalSessionTracker();
+  private readonly canonical = new CanonicalSessionTracker((params) => this.dispatchEventFrame(params));
   /**
    * 当前连接的网关是否接受 `client.capabilities {server_requests: true}`。
    * null = 还没答复；false = 旧内核（cn.27 没有这个方法）。只用于诊断，
@@ -189,11 +189,9 @@ export class GatewayClient {
         // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
         this.advertiseCapabilities(ws);
         // 每条新 socket 建立时重置旧能力缓存；凡原生网关或已识别规范网关的连接立即协商 runtime.describe。
+        this.canonical.resetDescribeForNewSocket();
         if (runtime.isNativeGateway() || this.canonical.isCanonicalGateway) {
-          this.canonical.resetDescribeForNewSocket();
           this.probeCanonicalRuntime(ws);
-        } else {
-          this.canonical.resetDescribeForNewSocket();
         }
         this.setState("open");
         resolve();
@@ -383,16 +381,15 @@ export class GatewayClient {
     this.describePromise = promise;
   }
 
-  private async ensureCanonicalDescribe(connectTimeoutMs?: number): Promise<void> {
-    await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+  private async ensureCanonicalDescribe(socket: WebSocket): Promise<void> {
     if (this.describePromise) {
       await this.describePromise;
     }
     if (
       (this.canonical.describeState === "pending" || this.canonical.describeState === "failed") &&
-      this.ws?.readyState === WebSocket.OPEN
+      this.ws === socket && socket.readyState === WebSocket.OPEN
     ) {
-      this.probeCanonicalRuntime(this.ws);
+      this.probeCanonicalRuntime(socket);
       if (this.describePromise) {
         await this.describePromise;
       }
@@ -487,14 +484,15 @@ export class GatewayClient {
     }
 
     if (frame.method === "event" && frame.params) {
-      if (frame.params.type === "request.cancel") {
-        this.handleRequestCancel(frame.params.payload, frame.params.session_id);
-      }
-      this.canonical.noteEvent(frame.params as Record<string, unknown>);
-      const ev = parseGatewayFrameParams(frame.params);
-      if (ev.type === "gateway.ready") this.noteReady(ev.payload);
-      this.emit(ev);
+      if (this.canonical.noteEvent(frame.params)) this.dispatchEventFrame(frame.params);
     }
+  }
+
+  private dispatchEventFrame(params: Record<string, unknown>) {
+    if (params.type === "request.cancel") this.handleRequestCancel(params.payload, params.session_id);
+    const ev = parseGatewayFrameParams(params);
+    if (ev.type === "gateway.ready") this.noteReady(ev.payload);
+    this.emit(ev);
   }
 
   /** Core 的事件约定版本；0 表示旧内核，不认识 client_message_id 和 since_seq。 */
@@ -536,46 +534,49 @@ export class GatewayClient {
     const connectTimeoutMs = typeof options === "number" ? undefined : options?.connectTimeoutMs;
     const guardedWrite = isGuardedCanonicalWrite(method, rawParams);
 
+    // Even a confirmed -32601 belongs only to the socket that answered it.
+    // Never reconnect in send() after translating a guarded call for this peer.
+    let negotiatedSocket: WebSocket | undefined;
     if (guardedWrite) {
-      // H192 P1-8: Even on an unrecognized non-native socket whose describeState is still
-      // "pending" (and even when expected_route is omitted), negotiate runtime.describe
-      // before dispatching ANY guarded write until explicitly confirmed non-canonical (-32601).
-      if (this.canonical.describeState !== "not_canonical") {
-        await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
-        if (typeof options === "object") options.dispatch?.beforeSend();
-        await this.ensureCanonicalDescribe(connectTimeoutMs);
-        const stateAfterDescribe = this.canonical.describeState as string;
-        if (stateAfterDescribe === "not_canonical") {
-          const { expected_route: _dropped, ...legacyParams } = rawParams;
-          return this.send<T>(method, legacyParams, options);
-        }
-        if (stateAfterDescribe !== "resolved") {
-          throw new RouteUnconfirmedError(
-            "无法确认内核路由守卫能力，已阻止无保护写入，请重连后重试。",
-          );
-        }
+      await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+      if (typeof options === "object") options.dispatch?.beforeSend();
+      if (!this.ws) throw new Error("WebSocket not connected");
+      negotiatedSocket = this.ws;
+      await this.ensureCanonicalDescribe(negotiatedSocket);
+      const state = this.canonical.describeState;
+      if (this.ws !== negotiatedSocket || (state !== "resolved" && state !== "not_canonical")) {
+        throw new RouteUnconfirmedError("无法确认内核路由守卫能力，已阻止无保护写入，请重连后重试。");
       }
     } else if (!this.isCanonicalGateway && this.describePromise) {
       await this.describePromise;
     }
 
-    if (this.isCanonicalGateway) {
+    if (this.isCanonicalGateway && !(guardedWrite && this.canonical.describeState === "not_canonical")) {
       return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
-        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
+        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options, negotiatedSocket),
         replayOpenRequests: (res) => this.replayOpenRequests(res),
         isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
       });
     }
 
-    const legacyParams =
-      guardedWrite && "expected_route" in rawParams
-        ? (({ expected_route: _dropped, ...rest }) => rest)(rawParams)
-        : params;
-    const result = await this.send<T>(method, legacyParams, options);
+    let legacyParams = params;
+    if (guardedWrite) {
+      const { expected_route: _dropped, ...rest } = rawParams;
+      if (method === "session.mutate" && rest.payload && typeof rest.payload === "object") {
+        const { expected_route: _token, ...payload } = rest.payload as Record<string, unknown>;
+        rest.payload = payload;
+      }
+      legacyParams = rest;
+    }
+    const initialOwner = method === "session.create" || method === "session.resume" ? launchProfile() : undefined;
+    const result = await this.send<T>(method, legacyParams, options, negotiatedSocket);
     const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
     const profile = typeof rawParams.profile === "string" ? rawParams.profile : undefined;
     const wasCanonical = this.canonical.isCanonicalGateway;
-    this.canonical.noteSessionResult(method, sid, result, profile);
+    // A non-native socket may first identify the authority on this very
+    // receipt, before wireProfile() starts sending an explicit launch owner.
+    const unscoped = result && typeof result === "object" && "replay_epoch" in result ? initialOwner : undefined;
+    this.canonical.noteSessionResult(method, sid, result, profile ?? unscoped);
     if (this.canonical.isCanonicalGateway) {
       setExplicitProfileRouting(true);
       // Non-native connection just identified as canonical via session.resume/create:
@@ -600,6 +601,7 @@ export class GatewayClient {
     method: string,
     params?: Record<string, unknown>,
     options?: GatewayRequestOptions | number,
+    negotiatedSocket?: WebSocket,
   ): Promise<T> {
     const timeoutMs =
       typeof options === "number"
@@ -610,10 +612,13 @@ export class GatewayClient {
         ? undefined
         : options?.connectTimeoutMs;
 
-    await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+    if (!negotiatedSocket) {
+      await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+    }
 
     const reply = new Promise<T>((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      const socket = negotiatedSocket ?? this.ws;
+      if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) {
         reject(new Error("WebSocket not connected"));
         return;
       }
@@ -631,7 +636,7 @@ export class GatewayClient {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       try {
         dispatch?.beforeSend();
-        this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
         dispatch?.onDispatched();
       } catch (error) {
         clearTimeout(timer);

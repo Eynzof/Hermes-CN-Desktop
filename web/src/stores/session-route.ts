@@ -44,6 +44,13 @@ export function sessionRouteKey(
   return JSON.stringify([owner, id]);
 }
 
+// The foreground Detail may show a Bot Chat owned by a different profile
+// than the launch profile. Do not infer this binding from the most recent RPC.
+export const mountedSessionOwnerAtom = atom<{
+  profile: string;
+  sessionIds: readonly (string | undefined)[];
+} | null>(null);
+
 export const sessionRouteByKeyAtom = atom<Record<string, AuthoritativeRouteRecord>>({});
 
 export interface RecordSessionRouteInput {
@@ -294,7 +301,7 @@ export const setRouteMismatchAtom = atom(
   (_get, set, mismatch: ActiveRouteMismatch) => {
     const key = sessionRouteKey(mismatch.profile, mismatch.sessionId);
     if (!key) return;
-    const seq = mismatch.seq ?? nextRouteMismatchSeq();
+    const seq = nextRouteMismatchSeq();
     const stamped: ActiveRouteMismatch = {
       ...mismatch,
       seq,
@@ -312,9 +319,8 @@ export const clearRouteMismatchAtom = atom(
     params: {
       profile?: string | null;
       sessionIds: ReadonlyArray<string | null | undefined>;
-      onlyIfCreatedAt?: number;
-      /** Only clear mismatches created at or before this timestamp (legacy). */
-      onlyIfOlderThan?: number;
+      /** A banner action may only dismiss the exact failure the user saw. */
+      onlyIfSeq?: number;
       /** Only clear mismatches whose monotonic seq <= this value so same-ms delayed receipts never wipe newer failures (H192 P1-6). */
       onlyIfSeqAtMost?: number;
     },
@@ -334,18 +340,7 @@ export const clearRouteMismatchAtom = atom(
           ) {
             continue;
           }
-          if (
-            params.onlyIfCreatedAt !== undefined &&
-            next[key]!.createdAt !== params.onlyIfCreatedAt
-          ) {
-            continue;
-          }
-          if (
-            params.onlyIfOlderThan !== undefined &&
-            next[key]!.createdAt > params.onlyIfOlderThan
-          ) {
-            continue;
-          }
+          if (params.onlyIfSeq !== undefined && (next[key]!.seq ?? 0) !== params.onlyIfSeq) continue;
           delete next[key];
           changed = true;
         }

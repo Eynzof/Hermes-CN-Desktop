@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { resolveGatewayEventOwner } from "@/lib/gateway-runtime-route";
 import { extractRouteFromUsage } from "@/lib/session-route";
 import { currentRouteObservationSeq, recordSessionRouteAtom } from "@/stores/session-route";
 
@@ -46,6 +47,7 @@ export function useSessionUsagePolling({
   ownerProfile,
   getSessionUsage,
 }: UseSessionUsagePollingParams) {
+  const store = useStore();
   const queryClient = useQueryClient();
   const activeProfile = useActiveProfileName();
   const profile = ownerProfile?.trim() || activeProfile;
@@ -112,7 +114,7 @@ export function useSessionUsagePolling({
   useEffect(() => {
     if (!gatewaySessionId) return;
     return getGatewayClient().on("session.usage", (event) => {
-      if (event.session_id !== gatewaySessionId) return;
+      if (event.session_id !== gatewaySessionId || resolveGatewayEventOwner(event, store, profile) !== profile) return;
       const payload =
         event.payload && typeof event.payload === "object"
           ? (event.payload as Record<string, unknown>)
@@ -120,12 +122,12 @@ export function useSessionUsagePolling({
       const parsed = SessionUsageResult.safeParse(payload.usage);
       if (parsed.success) setSessionUsage(parsed.data);
     });
-  }, [gatewaySessionId, setSessionUsage]);
+  }, [gatewaySessionId, setSessionUsage, store, profile]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     return getGatewayClient().on("message.complete", (event) => {
-      if (event.session_id !== gatewaySessionId) return;
+      if (event.session_id !== gatewaySessionId || resolveGatewayEventOwner(event, store, profile) !== profile) return;
       const payload =
         event.payload && typeof event.payload === "object"
           ? (event.payload as Record<string, unknown>)
@@ -146,7 +148,7 @@ export function useSessionUsagePolling({
         void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       }, 500);
     });
-  }, [gatewaySessionId, queryClient, readUsage, restSessionId, setSessionUsage]);
+  }, [gatewaySessionId, queryClient, readUsage, restSessionId, setSessionUsage, store, profile]);
 
   const refreshUsage = useCallback(async (gatewayId: string) => {
     try { await readUsage(gatewayId); }

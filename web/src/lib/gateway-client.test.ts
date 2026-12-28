@@ -1207,6 +1207,33 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     client.close();
   });
 
+  it("同 ID 未绑定 epoch 暂存至对应 resume，混用其他订阅的帧不分发", async () => {
+    const { client, deliver, sent, events } = await connected();
+    const resume = async (profile: string) => {
+      const promise = client.request("session.resume", { session_id: "same", profile });
+      await Promise.resolve();
+      deliver({ id: sent().at(-1).id, result: {
+        session_id: "same", replay_epoch: "ep-" + profile, subscription_id: "sub-" + profile,
+        last_sequence: 2, execution_generation: 3,
+      } });
+      await promise;
+    };
+    await resume("chief");
+    const push = (epoch: string, subscription: string) => deliver({ method: "event", params: {
+      session_id: "same", type: "message.delta", replay_epoch: epoch, subscription_id: subscription,
+      session_seq: 3, payload: { text: subscription },
+    } });
+    push("ep-cfo", "sub-chief");
+    push("ep-cfo", "sub-cfo");
+    expect(events).toHaveLength(0);
+    expect(client.resolveEventProfile("same", "ep-cfo", "sub-chief")).toBeUndefined();
+    await resume("cfo");
+    expect(events.map((event) => event.payload.text)).toEqual(["sub-cfo"]);
+    expect(client.resolveEventProfile("same", "ep-cfo")).toBe("cfo");
+    expect(client.resolveEventProfile("same", "ep-chief")).toBe("chief");
+    client.close();
+  });
+
   it("resume 返回前已到达的同代新事件覆盖旧快照，不复活已结算卡片", async () => {
     const { client, deliver, sent } = await connected();
     const resumed = client.request<Record<string, unknown>>("session.resume", { session_id: "s1" });

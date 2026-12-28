@@ -183,7 +183,9 @@ function reduceGatewayEventInner(
   }
   const afterSettled = reduceAfterSettledTurn(runtime, event, payload, now, reduceGatewayEventInner);
   if (afterSettled !== undefined) return afterSettled;
-  runtime = routeToTurn(runtime, event, payload, sessionId, now);
+  const routed = routeToTurn(runtime, event, payload, sessionId, now);
+  if (!routed) return runtime;
+  runtime = routed;
 
   switch (event.type) {
     case "session.info":

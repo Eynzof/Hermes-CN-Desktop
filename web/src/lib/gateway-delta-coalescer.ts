@@ -114,6 +114,16 @@ export function createDeltaCoalescer(
     }
   }
 
+  // Detail can switch between equal IDs before the scheduled frame fires.
+  // The latest envelope must never inherit another subscription's text.
+  function sameIdentity(a: GatewayEvent, b: GatewayEvent): boolean {
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    return left.replay_epoch === right.replay_epoch && left.subscription_id === right.subscription_id &&
+      left.profile === right.profile && left.admission_id === right.admission_id &&
+      (a.payload as Record<string, unknown>).admission_id === (b.payload as Record<string, unknown>).admission_id;
+  }
+
   function dispatch(event: GatewayEvent): void {
     // Without a frame scheduler (SSR / tests) never buffer — apply immediately.
     if (requestFrame && isCoalescablePureTextDelta(event)) {
@@ -132,7 +142,7 @@ export function createDeltaCoalescer(
         const numberingMixed = (prev.lastSeq === undefined) !== (seq === undefined);
         const seqNonContiguous =
           prev.lastSeq !== undefined && seq !== undefined && seq !== prev.lastSeq + 1;
-        if (typeChanged || turnChanged || numberingMixed || seqNonContiguous) {
+        if (typeChanged || turnChanged || numberingMixed || seqNonContiguous || !sameIdentity(prev.template, event)) {
           // 跨类型、跨回合、或序号不连续（有缺口或重复）绝不能合并，先完整落盘。
           flush();
           prev = undefined;

@@ -8,10 +8,12 @@ import type { SessionUsageResult } from "@hermes/protocol";
 import { readSessionRouteFromStore } from "@/stores/session-route";
 import { useSessionUsagePolling, usageNeedsResume } from "./use-session-usage-polling";
 
-type Listener = (event: { type: string; session_id?: string; payload?: unknown }) => void;
+type Listener = (event: { type: string; session_id?: string; replay_epoch?: string; payload?: unknown }) => void;
 const listeners = vi.hoisted(() => new Map<string, Set<Listener>>());
 vi.mock("@/lib/gateway-client", () => ({
   getGatewayClient: () => ({
+    isCanonicalGateway: true,
+    resolveEventProfile: (_id: string, epoch?: string) => epoch === "ep-cfo" ? "cfo" : undefined,
     on: (type: string, cb: Listener) => {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(cb);
@@ -149,6 +151,17 @@ describe("useSessionUsagePolling", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(getSessionUsage).toHaveBeenLastCalledWith("gw-shared", "chief");
     expect(result.current[0]).toMatchObject({ context_used: 10 });
+
+    // These direct listeners run before gateway-runtime's onAny reducer.
+    for (const type of ["session.usage", "message.complete"]) {
+      for (const cb of listeners.get(type) ?? []) {
+        act(() => cb({ type, session_id: "gw-shared", replay_epoch: "ep-cfo", payload: {
+          usage: { context_used: 777, route: cfoRoute },
+        } }));
+      }
+    }
+    expect(result.current[0]).toMatchObject({ context_used: 10 });
+    expect(readSessionRouteFromStore(store, "chief", ["gw-shared"])?.route.model).not.toBe(cfoRoute.model);
 
     // message.complete invalidates ["session"] alongside ["session-messages"] and ["sessions"].
     act(() => emit("message.complete", "gw-shared", { usage: { context_used: 20 } }));

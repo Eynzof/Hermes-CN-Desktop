@@ -2,20 +2,20 @@ import type { GatewayEvent } from "@hermes/protocol";
 import type { getDefaultStore } from "jotai";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { resolvePersistentSessionId } from "@/lib/session-map";
-import { sessionProfileOf } from "@/lib/session-profile";
+import { attachedSessionOwner, launchProfile } from "@/lib/session-profile";
 import {
   extractRouteFromSessionPayload,
   extractRouteFromUpdatedEvent,
   extractRouteMismatch,
 } from "@/lib/session-route";
-import { chatRuntimeBySessionAtom, eventSeq } from "@/stores/chat";
+import { chatRuntimeBySessionAtom, eventSeq, gwSessionIdAtom } from "@/stores/chat";
 import {
   consumePendingRouteSubmission,
+  mountedSessionOwnerAtom,
   readSessionRouteFromStore,
   recordSessionRouteAtom,
   setRouteMismatchAtom,
 } from "@/stores/session-route";
-import { activeProfileAtom } from "@/stores/ui";
 
 export type RouteRuntimeStore = ReturnType<typeof getDefaultStore>;
 
@@ -84,25 +84,33 @@ export function eventEnvelopeIdentity(event: GatewayEvent): {
   };
 }
 
-/**
- * H192 P0-A: Check whether an event frame belongs to a DIFFERENT profile's
- * subscription for the same session_id than the currently mounted chat session.
- */
-export function isForeignEventForMountedSession(
+export function mountedOwner(store: RouteRuntimeStore, sid: string, persistentId?: string): string | undefined {
+  const mounted = store.get(mountedSessionOwnerAtom);
+  if (mounted?.sessionIds.some((id) => id && (id === sid || id === persistentId))) return mounted.profile;
+  return store.get(gwSessionIdAtom) === sid ? attachedSessionOwner(sid, persistentId) : undefined;
+}
+
+/** Validate before coalescing (keyed only by sid), then recheck on delivery
+ * in case the mounted session changed while the frame was buffered. */
+export function resolveGatewayEventOwner(
   event: GatewayEvent,
   store: RouteRuntimeStore,
-  explicitMountedOwner?: string,
-): boolean {
+  expectedOwner?: string,
+): string | undefined {
   const sid = event.session_id;
-  if (!sid) return false;
-  const { profile: eventProfile, replayEpoch, subscriptionId } = eventEnvelopeIdentity(event);
-  const mountedOwner = explicitMountedOwner?.trim() || store.get(activeProfileAtom);
-  if (eventProfile && mountedOwner && eventProfile !== mountedOwner) return true;
+  if (!sid) return undefined;
+  const { profile, replayEpoch, subscriptionId } = eventEnvelopeIdentity(event);
   const client = getGatewayClient();
-  if (client.isForeignEventForProfile?.(sid, mountedOwner, replayEpoch, subscriptionId)) {
-    return true;
-  }
-  return false;
+  const tracked = client.resolveEventProfile?.(sid, replayEpoch, subscriptionId);
+  if (tracked && profile && tracked !== profile) return undefined;
+  if (!tracked && (client.hasAmbiguousProfile?.(sid) ||
+      (client.isCanonicalGateway && (replayEpoch || subscriptionId)))) return undefined;
+  const persistentId = resolvePersistentSessionId(sid);
+  const bound = mountedOwner(store, sid, persistentId) ?? expectedOwner;
+  const owner = tracked || profile || bound || attachedSessionOwner(sid, persistentId) || launchProfile();
+  if (bound && bound !== owner) return undefined;
+  if (!tracked && client.isForeignEventForProfile?.(sid, owner, replayEpoch, subscriptionId)) return undefined;
+  return owner;
 }
 
 export function isRouteMismatchFailureEvent(event: GatewayEvent): boolean {
@@ -135,7 +143,9 @@ export function isRouteMismatchFailureEvent(event: GatewayEvent): boolean {
 export function syncRouteFromGatewayEvent(
   event: GatewayEvent,
   store: RouteRuntimeStore,
-): void {
+  owner: string,
+  staleRoute: boolean,
+): "duplicate" | void {
   const sid = event.session_id;
   if (!sid) return;
   const payload =
@@ -149,27 +159,8 @@ export function syncRouteFromGatewayEvent(
     admission_id?: unknown;
     client_message_id?: unknown;
   };
-  const {
-    profile: eventProfile,
-    replayEpoch: eventReplayEpoch,
-    subscriptionId: eventSubscriptionId,
-  } = eventEnvelopeIdentity(event);
-  const client = getGatewayClient();
-  // H192 P1-2: Real Core events carry replay_epoch/subscription_id (not profile).
-  // Map back via CanonicalSessionTracker; never fall back to global latest owner on ambiguous IDs.
-  const trackedOwner = client.resolveEventProfile?.(sid, eventReplayEpoch, eventSubscriptionId);
-  const ambiguous = Boolean(!eventProfile && !trackedOwner && client.hasAmbiguousProfile?.(sid));
-  if (ambiguous) return;
-  const owner =
-    eventProfile ||
-    trackedOwner ||
-    sessionProfileOf(sid) ||
-    sessionProfileOf(persistentId) ||
-    store.get(activeProfileAtom);
-  const seq = eventSeq(event);
-
   if (event.type === "session.info") {
-    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
+    if (staleRoute) return;
     const extracted = extractRouteFromSessionPayload(payload);
     if (extracted) {
       store.set(recordSessionRouteAtom, {
@@ -184,7 +175,7 @@ export function syncRouteFromGatewayEvent(
   }
 
   if (event.type === "session.updated") {
-    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
+    if (staleRoute) return;
     const existing = readSessionRouteFromStore(store, owner, sessionIds)?.route;
     const outcome = extractRouteFromUpdatedEvent(payload, existing);
     if (outcome?.route) {
@@ -221,15 +212,17 @@ export function syncRouteFromGatewayEvent(
         submissionId: mismatch.submissionId,
         admissionId: mismatch.admissionId,
       });
-      if (lookup === "duplicate") return;
+      if (lookup === "duplicate") return "duplicate";
       const matched = lookup;
-      store.set(recordSessionRouteAtom, {
-        profile: owner,
-        sessionIds,
-        route: mismatch.actualRoute,
-        fromWireRouteView: Boolean(mismatch.actualRoute.token),
-        origin: "route_mismatch",
-      });
+      if (!staleRoute) {
+        store.set(recordSessionRouteAtom, {
+          profile: owner,
+          sessionIds,
+          route: mismatch.actualRoute,
+          fromWireRouteView: Boolean(mismatch.actualRoute.token),
+          origin: "route_mismatch",
+        });
+      }
       if (matched && (matched.userMessageId || matched.assistantMessageId)) {
         store.set(chatRuntimeBySessionAtom, (state) => {
           const current = state[sid];
@@ -254,7 +247,9 @@ export function syncRouteFromGatewayEvent(
         expectedModel: matched?.expectedModel,
         expectedProvider: matched?.expectedProvider,
         expectedToken: matched?.expectedToken ?? mismatch.expectedToken,
-        actualRoute: mismatch.actualRoute,
+        actualRoute: staleRoute
+          ? readSessionRouteFromStore(store, owner, sessionIds)?.route ?? mismatch.actualRoute
+          : mismatch.actualRoute,
         draft: matched?.draft,
         editParams: matched?.editParams,
         regenerateParams: matched?.regenerateParams,

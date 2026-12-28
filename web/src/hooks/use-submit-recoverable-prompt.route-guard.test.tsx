@@ -1240,4 +1240,38 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it.each(["switchAndSend", "useActualAndSend"] as const)(
+    "%s preserves a new claim and restores its draft even within the same millisecond",
+    async (action) => {
+      const store = createStore();
+      const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+      const actualRoute = {
+        model: "actual", provider: "openai", source: "profile_default" as const, revision: 1,
+        token: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", pending: null, conflict: null,
+      };
+      const fail = (text: string) => store.set(setRouteMismatchAtom, {
+        profile: "chief", sessionId: "same-ms", expectedModel: "old", actualRoute,
+        draft: { text, attachments: [] }, actionKind: "send", createdAt: 123,
+      });
+      fail("first");
+      const onClearDraft = vi.fn();
+      const onRestoreDraft = vi.fn();
+      const submitPayload = vi.fn(async () => { fail("second"); });
+      const { result } = renderHook(() => useRouteMismatchRecovery({
+        ownerProfile: "chief", taskId: "same-ms", restSessionId: "same-ms", runtimeSessionId: "same-ms",
+        queueKey: null, enabledSkillNames: [], ensureGatewaySession: async () => "same-ms",
+        setSessionModel: vi.fn().mockResolvedValue({ route: actualRoute }), confirmModel: vi.fn(),
+        submitPayload, editSessionMessage: vi.fn(), regenerateSessionMessage: vi.fn(),
+        getSessionUsage: vi.fn(), setSessionUsage: vi.fn(), onRestoreDraft, onClearDraft,
+      }), { wrapper });
+      const before = result.current.mismatch?.seq;
+      await act(async () => { await result.current[action](); });
+      expect(submitPayload).toHaveBeenCalledOnce();
+      expect(result.current.mismatch?.seq).toBeGreaterThan(before!);
+      expect(result.current.mismatch?.draft?.text).toBe("second");
+      expect(onRestoreDraft).toHaveBeenLastCalledWith({ text: "second", attachments: [] });
+      expect(onClearDraft).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -285,13 +285,13 @@ describe("end-to-end streaming turn completion with independent admission_id and
     expect(assistants[0]?.parts).toEqual([{ type: "text", text: "queued fast reply" }]);
   });
 
-  it("P0-A: promptQueued optimistic bubble with admission_id X MUST NOT bind an incoming message.start carrying foreign admission_id Y", async () => {
+  it.each(["started", "queued"])("%s bubble X rejects a foreign Y, then receives its own turn", async (status) => {
     const { store, result } = setup();
     gatewayRequest.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === "prompt.submit") {
         return normalizeCanonicalResult(
           "prompt.submit",
-          { admission_id: "adm-X", status: "queued" },
+          { admission_id: "adm-X", status },
           params,
         );
       }
@@ -337,11 +337,23 @@ describe("end-to-end streaming turn completion with independent admission_id and
     });
 
     const afterY = store.get(chatRuntimeBySessionAtom)["gw-s1"]!;
-    const bubbleX = afterY.messages.find((m) => m.metadata?.admissionId === "adm-X");
+    const bubbleX = afterY.messages.find((m) => m.role === "assistant" && m.metadata?.admissionId === "adm-X");
     expect(bubbleX).toBeDefined();
     expect(bubbleX?.parts.some((p) => p.type === "text")).toBe(false);
-    expect(bubbleX?.metadata?.turnId).toBeUndefined();
+    expect(bubbleX?.metadata?.gatewayTurnId).toBeUndefined();
     const bubbleY = afterY.messages.find((m) => m.metadata?.admissionId === "adm-Y");
     expect(bubbleY?.parts).toEqual([{ type: "text", text: "reply for Y" }]);
+    act(() => {
+      for (const type of ["message.start", "message.complete"]) {
+        store.set(applyGatewayEventAtom, {
+          type, session_id: "gw-s1", turn_id: "turn-X", admission_id: "adm-X",
+          payload: type === "message.start" ? {} : { text: "reply for X", status: "complete" },
+        } as never);
+      }
+    });
+    const final = store.get(chatRuntimeBySessionAtom)["gw-s1"]!;
+    expect(final.messages.find((m) => m.id === bubbleX!.id)).toMatchObject({
+      metadata: { gatewayTurnId: "turn-X" }, status: "complete", parts: [{ type: "text", text: "reply for X" }],
+    });
   });
 });
