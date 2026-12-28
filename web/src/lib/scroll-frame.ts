@@ -10,26 +10,50 @@ export interface WheelMove {
 type WheelStep = (time: number) => WheelMove | undefined;
 type Measure = (move: WheelMove | undefined, requested: boolean) => (() => void) | undefined;
 
+interface Observer {
+  measure: Measure;
+}
+
 let frame: number | null = null;
 let wheel: WheelStep | undefined;
-const pending = new Set<Measure>();
-const wheelObservers = new Set<Measure>();
+const pending = new Set<Observer>();
+const wheelObservers = new Set<Observer>();
+
+// One failing overlay must not prevent the wheel or other overlays from
+// committing. Surface the original error to the host after the frame.
+function runIsolated<T>(run: () => T): T | undefined {
+  try {
+    return run();
+  } catch (error) {
+    queueMicrotask(() => {
+      if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+      else throw error;
+    });
+  }
+}
 
 function flush(timestamp: number) {
   frame = null;
   const step = wheel;
   wheel = undefined;
-  const move = step?.(timestamp);
 
-  const writes: Array<() => void> = [];
-  for (const read of wheelObservers) {
-    const requested = pending.delete(read);
-    if (!move && !requested) continue;
-    const write = read(move, requested);
-    if (write) writes.push(write);
+  // Snapshot requests as well as registrations. A read can request another
+  // observer (or itself) for the next frame without changing this batch.
+  const batch = Array.from(wheelObservers, (observer) => ({
+    observer,
+    requested: pending.delete(observer),
+  }));
+  const move = step && runIsolated(() => step(timestamp));
+  const writes: Array<{ observer: Observer; write: () => void }> = [];
+  for (const { observer, requested } of batch) {
+    if ((!move && !requested) || !wheelObservers.has(observer)) continue;
+    const write = runIsolated(() => observer.measure(move, requested));
+    if (write) writes.push({ observer, write });
   }
-  move?.apply();
-  for (const write of writes) write();
+  if (move) runIsolated(() => move.apply());
+  for (const { observer, write } of writes) {
+    if (wheelObservers.has(observer)) runIsolated(write);
+  }
 }
 
 function schedule() {
@@ -56,16 +80,17 @@ export function cancelWheelFrame(step: WheelStep) {
 /** Follow wheel writes automatically. Coalesce native scroll, pointer and
  * resize notifications into the same read/commit pair via request(). */
 export function observeScrollFrames(measure: Measure) {
-  wheelObservers.add(measure);
+  const observer = { measure };
+  wheelObservers.add(observer);
   return {
     request() {
-      if (!wheelObservers.has(measure)) return;
-      pending.add(measure);
+      if (!wheelObservers.has(observer)) return;
+      pending.add(observer);
       schedule();
     },
     disconnect() {
-      wheelObservers.delete(measure);
-      pending.delete(measure);
+      wheelObservers.delete(observer);
+      pending.delete(observer);
       cancelIfIdle();
     },
   };

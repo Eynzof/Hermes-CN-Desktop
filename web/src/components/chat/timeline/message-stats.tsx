@@ -146,9 +146,12 @@ export function MessageStatsFooter({
 
     const scrollHost = button.closest<HTMLElement>('[data-part="timeline-scroll"]');
     const rect = button.getBoundingClientRect();
-    const dy = move && move.el === scrollHost ? move.top - scrollHost.scrollTop : 0;
+    const dy = move && move.el.contains(button) ? move.top - move.el.scrollTop : 0;
     const anchor = { top: rect.top - dy, bottom: rect.bottom - dy, left: rect.left, right: rect.right };
-    const hostRect = scrollHost?.getBoundingClientRect();
+    // A wheel outside the timeline moves its clip and the button together.
+    const hostBox = scrollHost?.getBoundingClientRect();
+    const hostDy = move && move.el !== scrollHost && move.el.contains(scrollHost) ? dy : 0;
+    const hostRect = hostBox && { top: hostBox.top - hostDy, bottom: hostBox.bottom - hostDy };
     if (closeIfHidden) {
       if (hostRect && (anchor.bottom < hostRect.top || anchor.top > hostRect.bottom)) {
         return () => setOpen(false);

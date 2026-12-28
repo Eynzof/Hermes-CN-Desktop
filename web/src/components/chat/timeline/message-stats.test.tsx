@@ -199,6 +199,49 @@ describe("MessageStatsFooter Portal & footer layout order", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([true, false])("tracks the wheel target even when it is not the timeline (nested: %s)", (nested) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    render(
+      <div data-part={nested ? "timeline-scroll" : undefined} data-testid="wrapper">
+        <div data-testid="scroller">
+          <MessageStatsFooter stats={{ tokensTotal: 128 }} />
+        </div>
+      </div>,
+    );
+    const scroller = screen.getByTestId("scroller");
+    scroller.scrollTop = 25;
+    const toggle = screen.getByRole("button", { name: "查看详细统计" });
+    vi.spyOn(screen.getByTestId("wrapper"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 30, 600, 500));
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 360, 16, 16));
+    fireEvent.click(toggle);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.style.transform).toBe("translate3d(100px, 192px, 0px)");
+    requestWheelFrame(() => ({ el: scroller, top: 105, apply: () => { scroller.scrollTop = 105; } }));
+    act(() => frames.shift()!(16));
+    expect(dialog.style.transform).toBe("translate3d(100px, 112px, 0px)");
+  });
+
+  it("moves the clipping bounds with the anchor when an outer pane scrolls", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    render(
+      <div data-testid="outer">
+        <div data-part="timeline-scroll" data-testid="timeline">
+          <MessageStatsFooter stats={{ tokensTotal: 128 }} />
+        </div>
+      </div>,
+    );
+    const outer = screen.getByTestId("outer");
+    const toggle = screen.getByRole("button", { name: "查看详细统计" });
+    vi.spyOn(screen.getByTestId("timeline"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 200, 600, 400));
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 240, 16, 16));
+    fireEvent.click(toggle);
+    requestWheelFrame(() => ({ el: outer, top: 120, apply: () => { outer.scrollTop = 120; } }));
+    act(() => frames.shift()!(16));
+    expect(screen.getByRole("dialog").style.transform).toBe("translate3d(100px, 144px, 0px)");
+  });
+
   it("displays positive reasoningTokens separately in popover and inline risk row without adding to output", () => {
     render(
       <MessageStatsFooter

@@ -32,6 +32,8 @@ const SIZE = FLOATING_SCROLLBAR_SIZE_PX;
 const NEAR = FLOATING_SCROLLBAR_NEAR_PX;
 
 const SCROLLABLE_OVERFLOW_RE = /auto|scroll/;
+const GEOMETRY_TRANSITION_RE =
+  /^(?:width|height|flex-basis|transform|left|right|top|bottom|(?:margin|padding|inset|grid-template)(?:-[a-z-]+)?)$/;
 
 /** A corner's radius in px (one given in % is left as none). */
 function radius(value: string): number {
@@ -159,10 +161,14 @@ function paint(thumb: Thumb, axis: Axis, next: Position | null) {
   thumb.visible = true;
 }
 
-interface Bar {
-  el: Element | null;
+interface Overlay {
   anchor: HTMLDivElement;
   thumbs: Record<Axis, Thumb>;
+}
+
+interface Bar {
+  el: Element | null;
+  overlay?: Overlay;
   pane?: Pane | null;
   origin?: DOMRect;
   resize?: ResizeObserver;
@@ -178,78 +184,139 @@ export function startFloatingScrollbars(): () => void {
 
   document.documentElement.dataset.floatingScrollbars = "";
   let hover: Element | null = null;
-  let near = false;
+  let under: Bar | null = null;
   let pointer: { x: number; y: number } | null = null;
   let dragging: { bar: Bar; cleanup: () => void } | null = null;
   let over: Element | null = null;
   let pointerMoved = false;
-  let scrolled: Element | null = null;
-
-  // One pane stays under the pointer while another can scroll independently.
-  let under = bar();
-  let moving = bar();
+  // Swap the two sets at frame start so events during a read go to the next frame.
+  let queued = new Set<Element>();
+  let scrolled = new Set<Element>();
+  // Keep one pair for pointer entry and one for independent scrolling.
+  const bars: Bar[] = [{ el: null }, { el: null }];
+  for (const b of bars) b.overlay = makeOverlay(b);
 
   function invalidate(b: Bar) {
+    if (!b.el) return;
     b.pane = undefined;
     b.origin = undefined;
     requestBarFrame();
   }
 
-  function bar(): Bar {
+  function makeOverlay(b: Bar): Overlay {
     const anchor = document.createElement("div");
     anchor.className = "hermes-floating-scrollbar-origin";
     anchor.setAttribute("aria-hidden", "true");
-    const b: Bar = {
-      el: null,
-      anchor,
-      thumbs: { y: make(() => b, "y"), x: make(() => b, "x") },
+    const make = (axis: Axis): Thumb => {
+      const node = document.createElement("div");
+      node.className = FLOATING_SCROLLBAR_THUMB_CLASS;
+      node.dataset.axis = axis;
+      node.style.width = node.style.height = `${SIZE}px`;
+      node.addEventListener("pointerdown", (e) => drag(b, axis, e));
+      return { node, x: Infinity, y: Infinity, length: Infinity, visible: false };
     };
-    anchor.append(b.thumbs.y.node, b.thumbs.x.node);
-    if (typeof ResizeObserver === "function") b.resize = new ResizeObserver(() => invalidate(b));
-    if (typeof MutationObserver === "function") b.changes = new MutationObserver(() => invalidate(b));
-    return b;
+    const thumbs = { y: make("y"), x: make("x") };
+    anchor.append(thumbs.y.node, thumbs.x.node);
+    return { anchor, thumbs };
   }
 
-  function make(of: () => Bar, axis: Axis): Thumb {
-    const node = document.createElement("div");
-    node.className = FLOATING_SCROLLBAR_THUMB_CLASS;
-    node.dataset.axis = axis;
-    node.style.width = node.style.height = `${SIZE}px`;
-    node.addEventListener("pointerdown", (e) => drag(of(), axis, e));
-    return { node, x: Infinity, y: Infinity, length: Infinity, visible: false };
-  }
-
-  function bind(b: Bar, el: Element | null) {
-    if (el === b.el) return;
-    clearTimeout(b.timer);
+  function watch(b: Bar) {
     b.resize?.disconnect();
     b.changes?.disconnect();
-    b.el = el;
-    b.pane = undefined;
-    b.origin = undefined;
+    const el = b.el;
     if (!el) return;
-    b.resize?.observe(el);
-    // The floating composer sets its inset on an ancestor without necessarily
-    // resizing the pane. Watch only this chain, never the scrolling subtree.
-    for (let node: Element | null = el; node; node = node.parentElement) {
-      b.changes?.observe(node, {
-        attributes: true, attributeFilter: ["class", "style", "data-no-floating-scrollbar"],
+    const parent = el.parentElement;
+    if (typeof ResizeObserver === "function") {
+      b.resize ??= new ResizeObserver(() => invalidate(b));
+    }
+    if (typeof MutationObserver === "function") {
+      b.changes ??= new MutationObserver((records) => {
+        // Ignore unrelated sibling changes, including mounting another overlay.
+        if (records.some((r) => r.type === "attributes" || r.target !== b.el?.parentElement)) invalidate(b);
       });
+    }
+    // A fixed-width PreviewRail inner panel can move while only its outer
+    // shell resizes. Watch the ancestor chain, never the scrolling subtree.
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      if (node === el || (node !== document.body && node !== document.documentElement)) {
+        b.resize?.observe(node);
+      }
+      b.changes?.observe(node, { attributes: true, childList: node === parent });
     }
   }
 
+  function release(b: Bar) {
+    if (b === under) under = null;
+    clearTimeout(b.timer);
+    b.el = null;
+    b.pane = undefined;
+    b.origin = undefined;
+    watch(b);
+  }
+
+  function hostOf(el: Element) {
+    return el !== document.scrollingElement && el.parentElement instanceof HTMLElement
+      ? el.parentElement : document.body;
+  }
+
+  function bind(el: Element, pane: Pane): Bar {
+    const active = bars.find((b) => b.el === el);
+    if (active) return active;
+    // Never recycle the hover, drag or another pane that also scrolled this
+    // frame. Usually one or two pairs suffice, even across pane switches.
+    let b = bars.find((bar) => !bar.el) ?? bars.find(
+      (bar) => bar !== under && bar !== dragging?.bar && bar.el && !scrolled.has(bar.el),
+    );
+    if (!b) {
+      b = { el: null };
+      bars.push(b);
+    }
+    clearTimeout(b.timer);
+    b.el = el;
+    b.pane = pane;
+    b.origin = undefined;
+    // If the overlay needs to move, watch the new chain after mounting.
+    if (b.overlay?.anchor.parentElement === hostOf(el)) watch(b);
+    return b;
+  }
+
+  // A CSS-only opt-out has no bar of its own to hold its cached result.
+  // Keep the exclusion for this burst, including inherited custom properties.
+  const excluded = new Set<Element>();
+  let excludedChanges: MutationObserver | undefined;
+  let excludedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearExcluded() {
+    clearTimeout(excludedTimer);
+    excludedChanges?.disconnect();
+    excluded.clear();
+  }
+
   function paneOf(el: Element) {
-    const b = el === under.el ? under : el === moving.el ? moving : null;
-    if (!b) return measurePane(el);
-    if (b.pane === undefined) b.pane = measurePane(el);
-    return b.pane;
+    const b = bars.find((bar) => bar.el === el);
+    if (b) {
+      if (b.pane === undefined) b.pane = measurePane(el);
+      return b.pane;
+    }
+    if (!excluded.has(el)) {
+      const pane = measurePane(el);
+      if (pane || typeof MutationObserver !== "function") return pane;
+      excluded.add(el);
+      excludedChanges ??= new MutationObserver(clearExcluded);
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        excludedChanges.observe(node, { attributes: true, childList: node === el.parentElement });
+      }
+    }
+    clearTimeout(excludedTimer);
+    excludedTimer = setTimeout(clearExcluded, HIDE_AFTER);
+    return null;
   }
 
   function linger(b: Bar) {
     clearTimeout(b.timer);
     b.timer = setTimeout(() => {
-      if (dragging?.bar === b || (b === under && near)) return;
-      bind(b, null);
+      if (dragging?.bar === b || b === under) return;
+      release(b);
       requestBarFrame();
     }, HIDE_AFTER);
   }
@@ -268,76 +335,91 @@ export function startFloatingScrollbars(): () => void {
       && paneOf(page) ? page : null;
   }
 
-  function nearBar(el: Element) {
-    if (!pointer) return false;
+  function nearBar(el: Element): Pane | null {
+    if (!pointer) return null;
     const pane = paneOf(el);
-    if (!pane) return false;
+    if (!pane) return null;
     const { x, y } = pointer;
-    if (x < pane.left || x > pane.left + pane.x.size || y < pane.top || y > pane.bottom) return false;
-    return (
-      (pane.y.enabled && x >= pane.right - NEAR && el.scrollHeight > pane.y.size + 1) ||
-      (pane.x.enabled && y >= pane.bottom - NEAR && el.scrollWidth > pane.x.size + 1)
-    );
+    if (x < pane.left || x > pane.left + pane.x.size || y < pane.top || y > pane.bottom) return null;
+    const near = (pane.y.enabled && x >= pane.right - NEAR && el.scrollHeight > pane.y.size + 1) ||
+      (pane.x.enabled && y >= pane.bottom - NEAR && el.scrollWidth > pane.x.size + 1);
+    return near ? pane : null;
   }
 
   function follow() {
-    const was = near;
-    near = !!hover && nearBar(hover);
-    if (near) {
-      // Keep the already mounted pair and its measurements when the
-      // pointer moves to a bar during a scroll.
-      if (moving.el === hover) {
-        [under, moving] = [moving, under];
-        bind(moving, null);
-      }
-      bind(under, hover);
-      clearTimeout(under.timer);
-    } else if (was) {
-      linger(under);
-    }
+    const previous = under;
+    const pane = hover && nearBar(hover);
+    under = hover && pane ? bind(hover, pane) : null;
+    if (previous && previous !== under) linger(previous);
+    if (under) clearTimeout(under.timer);
   }
 
   function hide(b: Bar) {
-    paint(b.thumbs.y, "y", null);
-    paint(b.thumbs.x, "x", null);
+    if (!b.overlay) return;
+    paint(b.overlay.thumbs.y, "y", null);
+    paint(b.overlay.thumbs.x, "x", null);
   }
 
   function measureBar(b: Bar, move?: WheelMove): () => void {
     const el = b.el;
     if (!el || !el.isConnected) {
-      bind(b, null);
+      if (el) release(b);
       return () => hide(b);
+    }
+    const host = hostOf(el);
+    if (b.overlay?.anchor.parentElement !== host) {
+      // Reparenting can change both the fixed containing block and inherited
+      // styles. Reattach the observers before measuring in the new host.
+      return () => {
+        hide(b);
+        const overlay = b.overlay ??= makeOverlay(b);
+        host.append(overlay.anchor);
+        watch(b);
+        invalidate(b);
+      };
     }
     const pane = paneOf(el);
     if (!pane) return () => hide(b);
-    const host = el !== document.scrollingElement && el.parentElement instanceof HTMLElement
-      ? el.parentElement : document.body;
-    if (b.anchor.parentElement !== host) {
-      // A transformed ancestor can be the fixed containing block. Mount hidden
-      // and measure the untransformed origin on the next frame, never on append.
-      return () => {
-        hide(b);
-        host.append(b.anchor);
-        b.origin = undefined;
-        requestBarFrame();
-      };
-    }
-    const origin = b.origin ??= b.anchor.getBoundingClientRect();
+    const { anchor, thumbs } = b.overlay;
+    const origin = b.origin ??= anchor.getBoundingClientRect();
     const top = move?.el === el ? move.top : el.scrollTop;
     const y = position(pane, "y", origin, el.scrollHeight, top);
     const x = position(pane, "x", origin, el.scrollWidth, Math.abs(el.scrollLeft));
     return () => {
-      paint(b.thumbs.y, "y", y);
-      paint(b.thumbs.x, "x", x);
+      paint(thumbs.y, "y", y);
+      paint(thumbs.x, "x", x);
     };
   }
 
+  function trackScroll(el: Element) {
+    // Ancestors move every nested pane, including the pane under the pointer.
+    // A captured thumb stays attached until the drag ends.
+    if (hover && el !== hover && el.contains(hover)) {
+      hover = null;
+      under = null;
+    }
+    for (const b of bars) {
+      if (b !== dragging?.bar && b.el && el !== b.el && el.contains(b.el)) release(b);
+    }
+    if (dragging || !el.isConnected || optedOut(el)) return;
+    // Do not reattach a nested bar just released by an earlier ancestor event.
+    if (scrolled.size > 1) {
+      for (const other of scrolled) if (other !== el && other.contains(el)) return;
+    }
+    const pane = paneOf(el);
+    if (!pane) return;
+    const b = bind(el, pane);
+    if (b !== under) linger(b);
+  }
+
   const { request: requestBarFrame, disconnect } = observeScrollFrames((move) => {
-    const el = move?.el ?? scrolled;
-    scrolled = null;
+    [scrolled, queued] = [queued, scrolled];
+    queued.clear();
+    if (move) scrolled.add(move.el);
+    if (dragging?.bar.el) scrolled.add(dragging.bar.el);
     if (hover && !hover.isConnected) {
       hover = null;
-      near = false;
+      under = null;
       if (pointer) over = document.elementFromPoint?.(pointer.x, pointer.y) ?? null;
     }
     if (!dragging && (over || pointerMoved)) {
@@ -346,35 +428,20 @@ export function startFloatingScrollbars(): () => void {
     }
     over = null;
     pointerMoved = false;
-    if (!dragging && el && !optedOut(el)) {
-      if (el === under.el) {
-        if (!near || hover !== el) linger(under);
-      } else {
-        if (under.el && el.contains(under.el)) {
-          // A nested pane just moved away from its cached viewport position.
-          // Resolve it again on pointer entry instead of pinning a stale thumb.
-          bind(under, null);
-          hover = null;
-          near = false;
-        }
-        bind(moving, el);
-        linger(moving);
-      }
-    }
-    const paintUnder = measureBar(under, move);
-    const paintMoving = measureBar(moving, move);
+    for (const el of scrolled) trackScroll(el);
+    scrolled.clear();
+    const writes = bars.map((b) => measureBar(b, move));
     return () => {
-      paintUnder();
-      paintMoving();
+      for (const write of writes) write();
     };
   });
 
   function drag(b: Bar, axis: Axis, e: PointerEvent) {
     const el = b.el;
-    if (!el || e.button !== 0 || dragging) return;
+    if (!el || !b.overlay || e.button !== 0 || dragging) return;
     const t = paneOf(el)?.[axis];
     if (!t) return;
-    const thumb = b.thumbs[axis].node;
+    const thumb = b.overlay.thumbs[axis].node;
     const from = axis === "y" ? e.clientY : e.clientX;
     const start = axis === "y" ? el.scrollTop : el.scrollLeft;
     const content = axis === "y" ? el.scrollHeight : el.scrollWidth;
@@ -424,39 +491,50 @@ export function startFloatingScrollbars(): () => void {
   const onPointerLeave = () => {
     hover = over = null;
     pointer = null;
-    near = false;
-    linger(under);
+    if (under) linger(under);
+    under = null;
   };
 
   const onScroll = (e: Event) => {
-    scrolled = e.target === document ? document.scrollingElement : e.target instanceof Element ? e.target : null;
+    const el = e.target === document ? document.scrollingElement : e.target instanceof Element ? e.target : null;
+    if (!el || optedOut(el)) return;
+    queued.add(el);
     requestBarFrame();
   };
 
   const onResize = () => {
-    invalidate(under);
-    invalidate(moving);
+    clearExcluded();
+    for (const b of bars) invalidate(b);
+  };
+
+  const onTransitionEnd = (e: TransitionEvent) => {
+    if (!GEOMETRY_TRANSITION_RE.test(e.propertyName)) return;
+    if (e.target instanceof Element && e.target.classList.contains(FLOATING_SCROLLBAR_THUMB_CLASS)) return;
+    onResize();
   };
 
   document.addEventListener("pointerover", onPointerOver, { passive: true });
   document.addEventListener("pointermove", onPointerMove, { passive: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  document.addEventListener("transitionend", onTransitionEnd, { capture: true, passive: true });
   window.addEventListener("resize", onResize);
 
   return () => {
     disconnect();
+    clearExcluded();
     dragging?.cleanup();
-    for (const b of [under, moving]) {
+    for (const b of bars) {
       clearTimeout(b.timer);
       b.resize?.disconnect();
       b.changes?.disconnect();
-      b.anchor.remove();
+      b.overlay?.anchor.remove();
     }
     document.removeEventListener("pointerover", onPointerOver);
     document.removeEventListener("pointermove", onPointerMove);
     document.documentElement.removeEventListener("pointerleave", onPointerLeave);
     document.removeEventListener("scroll", onScroll, { capture: true });
+    document.removeEventListener("transitionend", onTransitionEnd, { capture: true });
     window.removeEventListener("resize", onResize);
     delete document.documentElement.dataset.floatingScrollbars;
   };
