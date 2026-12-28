@@ -130,12 +130,12 @@ export function TraceInspector({
     span.kind === "tool" && gatewaySessionId && (activeTab === "schema" || activeTab === "overview")
       ? resolveToolSchemaItemKey(span.toolName, contextInventory)
       : null;
-  const schemaQuery = useContextItemText(gatewaySessionId ?? "", schemaItemKey);
+  const schemaQuery = useContextItemText(gatewaySessionId ?? "", schemaItemKey, ownerProfile);
 
   // Lazy load context item redacted text for context_inject spans
   const ctxItemKey =
     span.kind === "context_inject" && gatewaySessionId && activeTab === "raw" ? selectedContextItemId : null;
-  const contextTextQuery = useContextItemText(gatewaySessionId ?? "", ctxItemKey);
+  const contextTextQuery = useContextItemText(gatewaySessionId ?? "", ctxItemKey, ownerProfile);
 
   // Lazy load full untruncated tool output via GET /api/sessions/{id}/messages/{msgId}
   const fullMessageQuery = useQuery({

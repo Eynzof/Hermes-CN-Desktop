@@ -226,6 +226,8 @@ export const markSessionInterruptedAtom = atom(null, (get, set, sessionId: strin
     updateSessionRuntime(state, sessionId, (runtime) => ({
       ...runtime,
       interrupted: true,
+      messages: runtime.messages.map(message => message.id === runtime.activeAssistantId
+        ? { ...message, parts: withoutProgressParts(message.parts) } : message),
       pendingClarifications: [],
       pendingSecrets: [],
       streamStatus: waiting ? runtime.streamStatus : "idle",
@@ -423,7 +425,12 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
 
 export const startPromptAtom = atom(
   null,
-  (_get, set, params: { sessionId: string; text: string; retry?: boolean; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null; clientMessageId?: string }) => {
+  (get, set, params: {
+    sessionId: string; text: string; ownerProfile?: string; retry?: boolean; images?: ImageEntry[];
+    now?: number; historyBoundaryId?: string | null; clientMessageId?: string;
+  }) => {
+    const owner = get(chatRuntimeBySessionAtom)[params.sessionId]?.ownerProfile;
+    if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
     const now = params.now ?? Date.now();
     const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
@@ -438,6 +445,9 @@ export const startPromptAtom = atom(
         ...resetStream(runtime, now),
         interrupted: undefined,
         settledTurn: undefined,
+        ownerProfile: params.ownerProfile ?? runtime.ownerProfile,
+        executionGeneration: undefined,
+        authorityEpoch: undefined,
         localPromptCount: (runtime.localPromptCount ?? 0) + (params.retry ? 0 : 1),
         messages: [
           ...(params.retry
@@ -732,7 +742,7 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
   })().catch(() => {});
 }
 
-export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false) => {
+export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false, owner?: string) => {
   if (!event.session_id) return;
   const stop = get(stoppingTurnsAtom)[event.session_id];
   if (stop && (event.type === "message.complete" || event.type === "error" || (!stop.waiting && event.type === "message.start"))) {
@@ -747,7 +757,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
   const activeGwId = get(gwSessionIdAtom);
   set(chatRuntimeBySessionAtom, (state) => {
     const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
-      const next = reduceGatewayEvent(runtime, event);
+      const next = reduceGatewayEvent(owner && !runtime.ownerProfile ? { ...runtime, ownerProfile: owner } : runtime, event);
       persistCompletedTurnStats(next, event);
       return preserveRoute && next.route !== runtime.route ? { ...next, route: runtime.route } : next;
     });

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -296,6 +298,38 @@ describe("H124/H160 Keep-Alive TimelinePool and server upward loading", () => {
     expect(container.querySelectorAll('[data-part="message-row"]').length).toBe(TIMELINE_WINDOW_INITIAL_SIZE);
     expect(container.textContent).toContain("cold body 119");
     expect(container.textContent).not.toContain("cold body 0");
+  });
+
+  it("uses the shared pill token, enabled hover and visible keyboard focus for earlier history", () => {
+    const timelineCss = readFileSync(join(__dirname, "message-timeline.module.css"), "utf8");
+    expect(timelineCss).toMatch(/\.loadEarlierButton\s*\{[^}]*border-radius:\s*var\(--h-radius-pill\)/);
+    expect(timelineCss).toMatch(/\.loadEarlierButton:disabled\s*\{[^}]*cursor:\s*default/);
+    expect(timelineCss).toContain(".loadEarlierButton:hover:not(:disabled)");
+    expect(timelineCss).toMatch(/\.loadEarlierButton:focus-visible\s*\{[^}]*box-shadow:/);
+  });
+
+  it("disables earlier history during loading and offers an explicit retry after failure", async () => {
+    const load = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(false).mockResolvedValue(true);
+    const messages = makeChatMessages("older", 5);
+    const timeline = (loading: boolean) => (
+      <MemoryRouter>
+        <MessageTimeline messages={messages} sessionKey="default:older" hasMoreOlderFromServer
+          isLoadingOlderFromServer={loading} onLoadOlderFromServer={load} />
+      </MemoryRouter>
+    );
+    const { getByRole, getByText, queryByText, rerender } = render(timeline(true));
+    const disabled = getByRole("button", { name: /正在加载更早历史/ }) as HTMLButtonElement;
+    expect(disabled.disabled).toBe(true);
+    fireEvent.click(disabled);
+    expect(load).not.toHaveBeenCalled();
+    rerender(timeline(false));
+    fireEvent.click(getByRole("button", { name: "加载更早历史" }));
+    await waitFor(() => expect(getByText("更早历史加载失败")).toBeTruthy());
+    fireEvent.click(getByRole("button", { name: "重试加载更早历史" }));
+    await waitFor(() => expect(getByText("更早历史加载失败")).toBeTruthy());
+    fireEvent.click(getByRole("button", { name: "重试加载更早历史" }));
+    await waitFor(() => expect(queryByText("更早历史加载失败")).toBeNull());
+    expect(load).toHaveBeenCalledTimes(3);
   });
 
   it("loads older server pages cleanly when local window reaches start without resetting window", async () => {

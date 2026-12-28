@@ -14,14 +14,31 @@ type SessionMap = Record<string, SessionEntry>;
 
 // Persisted aliases identify history, but do not prove a handle exists in the
 // current Core process. Revalidate after every transport disconnect.
-const attachedSessions = new Set<string>();
-export function isGatewaySessionAttached(id: string): boolean { return attachedSessions.has(sessionStorageKey(id)); }
-export function detachGatewaySession(id: string): void {
-  if (!id) return;
+interface SessionAttachment {
+  persistentId: string;
+  owner?: string;
+  subscriptionId?: string;
+  replayEpoch?: string;
+}
+
+// A runtime bucket has one current owner. Never infer a subscription from
+// history aliases, the last profile visited, or an ancillary title response.
+const attachedSessions = new Map<string, SessionAttachment>();
+let connectionGeneration = 0;
+
+export function attachmentGeneration(): number { return connectionGeneration; }
+export function sessionAttachment(id: string): SessionAttachment | undefined {
+  return attachedSessions.get(sessionStorageKey(id));
+}
+export function isGatewaySessionAttached(id: string): boolean { return Boolean(sessionAttachment(id)); }
+export function detachGatewaySession(id: string, owner?: string): void {
+  if (!id || (owner && sessionAttachment(id)?.owner && sessionAttachment(id)?.owner !== owner)) return;
   attachedSessions.delete(sessionStorageKey(id));
 }
-export function invalidateAttachedSessions(): void { attachedSessions.clear(); }
-
+export function invalidateAttachedSessions(): void {
+  attachedSessions.clear();
+  connectionGeneration++;
+}
 
 let parsedCache: { raw: unknown; map: Readonly<SessionMap> } | null = null;
 
@@ -84,10 +101,24 @@ function pruneExpired(map: Readonly<SessionMap>): SessionMap {
   return Object.fromEntries(entries.slice(0, MAX_ENTRIES));
 }
 
-export function rememberSessionMapping(gatewaySessionId: string, persistentSessionId: string) {
+export function rememberSessionMapping(
+  gatewaySessionId: string,
+  persistentSessionId: string,
+  owner?: string,
+  result?: Record<string, unknown>,
+) {
   if (!gatewaySessionId || !persistentSessionId) return;
-  attachedSessions.add(sessionStorageKey(gatewaySessionId));
-  if (gatewaySessionId === persistentSessionId) return;
+  attachedSessions.set(sessionStorageKey(gatewaySessionId), {
+    persistentId: persistentSessionId,
+    owner,
+    subscriptionId: typeof result?.subscription_id === "string" ? result.subscription_id : undefined,
+    replayEpoch: typeof result?.replay_epoch === "string" ? result.replay_epoch : undefined,
+  });
+  rememberSessionAlias(gatewaySessionId, persistentSessionId);
+}
+
+export function rememberSessionAlias(gatewaySessionId: string, persistentSessionId: string) {
+  if (!gatewaySessionId || !persistentSessionId || gatewaySessionId === persistentSessionId) return;
   const map = pruneExpired(readMap());
   map[gatewaySessionId] = { persistentId: persistentSessionId, ts: Date.now() };
   writeMap(map);
@@ -95,6 +126,7 @@ export function rememberSessionMapping(gatewaySessionId: string, persistentSessi
 
 export function resolvePersistentSessionId(sessionId: string | undefined): string | undefined {
   if (!sessionId) return undefined;
+  if (sessionAttachment(sessionId)?.persistentId === sessionId) return sessionId;
   const entry = readMap()[sessionId];
   if (!entry) return sessionId;
   if (Date.now() - entry.ts > MAX_AGE_MS) return sessionId;
@@ -111,6 +143,7 @@ export function resolveGatewaySessionId(
   accept?: (gatewayId: string) => boolean,
 ): string | undefined {
   if (!sessionId) return undefined;
+  if (sessionAttachment(sessionId)?.persistentId === sessionId && (!accept || accept(sessionId))) return sessionId;
   const map = readMap();
   const now = Date.now();
   // Several gateway ids can point at one persistent id (a map persisted across

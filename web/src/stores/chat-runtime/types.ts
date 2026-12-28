@@ -120,6 +120,10 @@ export interface RetryWaitState {
 }
 
 export interface ChatSessionRuntime {
+  /** Captured at attachment/send, independent of the most recently visited profile. */
+  ownerProfile?: string;
+  executionGeneration?: number;
+  authorityEpoch?: number;
   /** Counts distinct locally submitted turns even after their optimistic rows have drained. */
   localPromptCount?: number;
   messages: HermesUIMessage[];

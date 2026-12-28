@@ -64,7 +64,7 @@ export function ContextAnalyzer({ inspector, busy, fallback }: {
     return <div className={s.simple}>{fallback}<p className={s.note} role="status">{note}</p></div>;
   }
   if (viewing) {
-    return <ItemText sessionId={state.sessionId} item={viewing} onBack={() => setViewing(null)} />;
+    return <ItemText profile={inspector.profile} sessionId={state.sessionId} item={viewing} onBack={() => setViewing(null)} />;
   }
   return (
     <Overview
@@ -415,7 +415,8 @@ function Compaction({ data, inspector, busy, onDone }: {
   );
 }
 
-function ItemText({ sessionId, item, onBack }: {
+function ItemText({ sessionId, profile, item, onBack }: {
+  profile?: string;
   sessionId: string;
   item: ContextInventoryItem;
   onBack: () => void;
@@ -423,7 +424,7 @@ function ItemText({ sessionId, item, onBack }: {
   // 技能有两份文字：启动时的一行简介，和调用时才加载的 SKILL.md 全文。
   const [full, setFull] = useState(false);
   const hasFull = item.kind === "skill" && Boolean(item.on_demand_tokens);
-  const text = useContextItemText(sessionId, full ? `skill_file:${item.name}` : item.id);
+  const text = useContextItemText(sessionId, full ? `skill_file:${item.name}` : item.id, profile);
   const deferred = item.id.startsWith("deferred:");
   return (
     <div className={s.root}>

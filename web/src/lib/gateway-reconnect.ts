@@ -22,15 +22,53 @@ export interface ReconnectResumeResult {
   resumed?: string;
   pending_clarify?: unknown;
   running?: unknown;
+  pending?: unknown;
+  authority_epoch?: unknown;
+  execution_generation?: unknown;
   turn_started_at?: unknown;
 }
 
 /**
  * session.resume 报告回合仍在进行时，返回 Core 记录的回合开始时间（秒），
- * 否则 undefined。刷新 / 重连后靠它把运行时标回「进行中」。
+ * 否则 undefined。没有时间戳时仍可恢复进行中状态，只是不展示耗时。
  */
 export function runningTurnStartedAt(result: Pick<ReconnectResumeResult, "session_id" | "running" | "turn_started_at">): number | undefined {
-  return result.running === true && typeof result.turn_started_at === "number" ? result.turn_started_at : undefined;
+  const at = result.turn_started_at;
+  return result.running === true && typeof at === "number" && Number.isFinite(at) && at > 0 ? at : undefined;
+}
+
+function identifier(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+export function asGeneration(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** Admissions are not approval prompts. A queue can outlive running=false
+ * between dispatch and claim. Never display a foreign or automated input. */
+export function activeAdmissions(result: ReconnectResumeResult, owner?: string) {
+  if (!Array.isArray(result.pending)) return [];
+  return result.pending.flatMap(raw => {
+    if (!raw || typeof raw !== "object") return [];
+    const entry = raw as Record<string, unknown>;
+    const ref = entry.ref as Record<string, unknown> | undefined;
+    const status = entry.status;
+    const admissionId = identifier(entry.admission_id);
+    const inputId = identifier(entry.input_id) ?? identifier(entry.request_id);
+    const epoch = asGeneration(entry.authority_epoch);
+    const gen = asGeneration(entry.execution_generation);
+    if ((status !== "started" && status !== "queued") || (!admissionId && !inputId) ||
+        (entry.session_id && entry.session_id !== result.session_id) ||
+        (entry.profile && owner && entry.profile !== owner) ||
+        (ref?.session_id && ref.session_id !== result.session_id) ||
+        (ref?.profile_id && owner && ref.profile_id !== owner) ||
+        (epoch != null && result.authority_epoch != null && epoch !== result.authority_epoch) ||
+        (gen != null && result.execution_generation != null && gen !== result.execution_generation)) return [];
+    const text = inputId && !entry.automation && !entry.display_kind && typeof entry.text === "string"
+      ? entry.text : undefined;
+    return [{ admissionId, inputId, status, text, generation: gen }];
+  });
 }
 
 export interface ReattachAfterReconnectDeps {
@@ -91,7 +129,9 @@ export async function reattachAfterReconnect(deps: ReattachAfterReconnectDeps): 
       return;
     }
     deps.onResumed(result.session_id, result.resumed ?? persistentId, result.pending_clarify, runningTurnStartedAt(result), owner);
-    if (result.running === false) deps.onTurnNotRunning?.(activeSessionId, result.session_id);
+    if (result.running === false && !activeAdmissions(result, owner).length) {
+      deps.onTurnNotRunning?.(activeSessionId, result.session_id);
+    }
   } catch (error) {
     if (deps.getActiveSessionId() !== activeSessionId) return;
     deps.onResumeFailed(error);

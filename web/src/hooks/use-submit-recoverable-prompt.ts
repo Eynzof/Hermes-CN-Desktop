@@ -183,6 +183,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         optimisticDisplayImages,
         false,
         initialSubmissionId,
+        ownerProfile,
       );
       if (workspacePath) {
         rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
@@ -408,6 +409,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             optimisticDisplayImages,
             sameAttempt,
             attemptSubmissionId,
+            ownerProfile,
           );
           if (!sameAttempt) localCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount;
           optimisticSessionId = sessionId;

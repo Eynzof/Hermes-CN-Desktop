@@ -28,7 +28,7 @@ export function resolveDetailTimelineStatus(input: {
 }): string | undefined {
   const hideTimelineStatus =
     input.statusKind === "error" ||
-    (isProviderWaitStatusKind(input.statusKind) && input.hasStreamingAssistant);
+    isProviderWaitStatusKind(input.statusKind);
   return (
     (hideTimelineStatus ? undefined : input.statusMessage?.trim() || undefined) ||
     (input.runtimeIsBusy &&

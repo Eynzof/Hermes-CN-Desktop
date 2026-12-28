@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationOkResponse, ToolsetsResponse, type ToolsetInfo } from "@hermes/protocol";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { withProfileQuery } from "@/lib/session-profile";
+import { withProfileQuery, wireProfile } from "@/lib/session-profile";
 import {
   fetchContextInventory,
   fetchContextItemText,
@@ -38,7 +38,7 @@ export function useContextInventory(inspector: ContextInspector, open: boolean, 
     queryKey: [CONTEXT_INVENTORY_KEY, inspector.key, inspector.revision ?? 0],
     queryFn: async () => {
       const sessionId = await inspector.resolveSession();
-      return sessionId ? fetchContextInventory(sessionId) : { status: "empty" };
+      return sessionId ? fetchContextInventory(sessionId, inspector.profile) : { status: "empty" };
     },
     enabled: open,
     retry: false,
@@ -47,10 +47,12 @@ export function useContextInventory(inspector: ContextInspector, open: boolean, 
     refetchOnWindowFocus: false,
     refetchInterval: (current) => (current.state.data?.status === "building" ? 1_000 : false),
   });
-  const wasBusy = useRef(busy);
+  const previousLoad = useRef({ busy, key: inspector.key });
   useEffect(() => {
-    if (wasBusy.current && !busy && open) void qc.invalidateQueries({ queryKey: [CONTEXT_INVENTORY_KEY, inspector.key] });
-    wasBusy.current = busy;
+    if (previousLoad.current.key === inspector.key && previousLoad.current.busy && !busy && open) {
+      void qc.invalidateQueries({ queryKey: [CONTEXT_INVENTORY_KEY, inspector.key] }, { cancelRefetch: false });
+    }
+    previousLoad.current = { busy, key: inspector.key };
   }, [busy, inspector.key, open, qc]);
   const last = useRef<{ key: string; state: ContextInventoryState } | null>(null);
   if (query.data?.status === "ready") last.current = { key: inspector.key, state: query.data };
@@ -64,10 +66,10 @@ export function useContextInventory(inspector: ContextInspector, open: boolean, 
 }
 
 /** 一项的原文。可能有隐私，关掉就从内存里丢掉。 */
-export function useContextItemText(sessionId: string, item: string | null) {
+export function useContextItemText(sessionId: string, item: string | null, profile?: string | null) {
   return useQuery({
-    queryKey: ["context-item-text", sessionId, item],
-    queryFn: () => fetchContextItemText(sessionId, item!),
+    queryKey: ["context-item-text", profile, sessionId, item],
+    queryFn: () => fetchContextItemText(sessionId, item!, wireProfile(profile)),
     enabled: Boolean(item),
     retry: false,
     staleTime: 0,

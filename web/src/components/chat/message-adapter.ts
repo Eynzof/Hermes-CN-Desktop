@@ -190,6 +190,8 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   const identity = msg as { message_id?: unknown; client_message_id?: unknown; turn_open?: unknown; display_kind?: unknown };
   if (typeof identity.message_id === "string" && identity.message_id) metadata.messageId = identity.message_id;
   if (typeof identity.client_message_id === "string" && identity.client_message_id) metadata.clientMessageId = identity.client_message_id;
+  const submission = msg.display_metadata?.submission_id;
+  if (msg.role === "user" && typeof submission === "string" && submission) metadata.clientMessageId ??= submission;
   if (identity.turn_open === true) metadata.turnOpen = true;
   if (typeof identity.display_kind === "string" && identity.display_kind) metadata.displayKind = identity.display_kind;
   const checkpoint = msg.display_metadata?.checkpoint ?? msg.checkpoint ?? undefined;
