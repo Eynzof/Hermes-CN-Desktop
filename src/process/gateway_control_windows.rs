@@ -77,6 +77,17 @@ pub fn judge_pipe_server(facts: PipeServer<'_>) -> Result<(), RefusedOwner> {
     Ok(())
 }
 
+// Both opening and waiting for a busy pipe can race the server going away.
+#[cfg(any(windows, test))]
+fn pipe_open_error(error: std::io::Error) -> super::gateway_control::GatewayControlError {
+    use super::gateway_control::GatewayControlError;
+    if error.kind() == std::io::ErrorKind::NotFound {
+        GatewayControlError::StaleOwner("gateway pipe absent".into())
+    } else {
+        GatewayControlError::Io(error.to_string())
+    }
+}
+
 #[cfg(windows)]
 pub(super) use native::mint;
 
@@ -273,10 +284,7 @@ mod native {
             match options.open(name) {
                 Ok(pipe) => return Ok(pipe),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => (),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Err(Error::StaleOwner("gateway pipe absent".into()))
-                }
-                Err(e) => return Err(Error::Io(e.to_string())),
+                Err(e) => return Err(pipe_open_error(e)),
             }
             let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
             tokio::task::spawn_blocking(move || {
@@ -290,7 +298,7 @@ mod native {
                     if e.raw_os_error() == Some(ERROR_SEM_TIMEOUT as i32) {
                         return Err(timeout());
                     }
-                    return Err(Error::Io(e.to_string()));
+                    return Err(pipe_open_error(e));
                 }
                 Ok(())
             })
@@ -345,6 +353,20 @@ mod native {
 mod tests {
     use super::*;
     use RefusedOwner::*;
+
+    #[test]
+    fn absent_pipe_during_open_or_wait_is_stale_but_access_denied_is_not() {
+        use crate::process::gateway_control::GatewayControlError;
+        use std::io::ErrorKind;
+        assert!(matches!(
+            pipe_open_error(ErrorKind::NotFound.into()),
+            GatewayControlError::StaleOwner(_)
+        ));
+        assert!(matches!(
+            pipe_open_error(ErrorKind::PermissionDenied.into()),
+            GatewayControlError::Io(_)
+        ));
+    }
 
     #[cfg(windows)]
     #[tokio::test]

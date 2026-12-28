@@ -344,7 +344,7 @@ keypair 同时签的过渡期（这个我们的代码现在不支持，要的话
 | 桌面端窗口卡在 "正在下载 runtime" 不动 | 包内 runtime 缺失且 manifest URL 404 / 网络不通 | 先检查安装包内 `Contents/Resources/bundled-runtime/` 是否有当前平台 manifest，以及 Windows 的 zip 或 macOS 的展开目录，再看 GET stable-<platform>-<arch>.json |
 | 显示 "runtime 安装失败：SHA-256 mismatch" | artifact 被劫持 / CDN 缓存了旧版 | 强制刷新 GitHub Release 缓存，或重发布 |
 | 显示 "runtime 安装失败：Signature verification failed" | 公私钥不匹配 / fork 重签了 manifest | 对照桌面端二进制里的公钥 vs `RUNTIME_SIGN_PRIVATE_KEY_PEM` |
-| dashboard 起来但聊天报 "与运行时的连接已断开" | /api/ws 握手失败（token 失效 / 进程半死） | 看环境诊断的「网关 WebSocket」项；`?wspath=relay` 试中继路径；必要时状态栏重启内核 |
+| dashboard 起来但聊天报 "与运行时的连接已断开" | /api/ws 握手失败（token 失效 / 进程半死） | 桌面端通过 GatewayLink 连接。先查看环境诊断中的「网关 WebSocket」项，必要时从状态栏重启内核 |
 | 升级后启动闪退 | 新 runtime 跑不起来 | 删 `%APPDATA%\cn.hermes.agent.desktop\runtime\current.json` 让桌面端重新走 first-run |
 | 升级想回滚 | runtime 出 bug | UI 调 `runtime_rollback` 或手动改 current.json 指 versions/旧版本/ |
 

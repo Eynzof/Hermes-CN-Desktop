@@ -68,7 +68,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
     let state = app.state::<AppState>();
     let (mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
         Ok(mut inner) => {
-            inner.gateway_links.invalidate();
+            inner.invalidate_backend();
             (
                 inner.dashboard_handle.take(),
                 inner.session_token.clone(),

@@ -467,6 +467,8 @@ pub struct AppStateInner {
     pub session_token: Option<String>,
     pub current_profile: String,
     pub dashboard_handle: Option<DashboardHandle>,
+    /// Backend/profile/principal epoch. Replacing the main socket leaves it alone.
+    pub backend_generation: u64,
     pub gateway_links: crate::gateway_link::GatewayLinks,
     /// Lazily started when the user chooses “在浏览器中打开社区桌面版”.
     pub browser_companion: Option<BrowserCompanionHandle>,
@@ -521,6 +523,19 @@ pub enum DashboardAuth {
 }
 
 impl AppStateInner {
+    /// Invalidate outstanding work even when a switch returns to the same URL.
+    pub fn invalidate_backend(&mut self) {
+        self.backend_generation = self
+            .backend_generation
+            .checked_add(1)
+            .expect("exhausted backend generations");
+        self.gateway_links.invalidate();
+        self.last_auth_expired_emit = None;
+        if let Ok(mut watch) = crate::turn_notify::watch().lock() {
+            watch.clear_notification_history();
+        }
+    }
+
     /// Snapshot the current auth strategy for use outside the lock.
     pub fn dashboard_auth(&self) -> DashboardAuth {
         if let Some(native) = &self.native_gateway {
@@ -549,6 +564,7 @@ impl AppState {
                 session_token: None,
                 current_profile: "default".to_string(),
                 dashboard_handle: None,
+                backend_generation: 0,
                 gateway_links: Default::default(),
                 browser_companion: None,
                 preview_sandbox: None,

@@ -91,6 +91,7 @@ async fn finish_login(
         provider: None,
         expires_at: None,
     });
+    let _update = connection::config_update();
     let mut inner = state.inner.lock()?;
     if !oauth_session::replace_current(previous, Some(session.clone())) {
         return Err(AppError::InvalidRequest("登录会话已更换".into()));
@@ -100,12 +101,13 @@ async fn finish_login(
         .as_ref()
         .is_some_and(|active| Arc::ptr_eq(active, previous))
     {
-        inner.gateway_links.invalidate();
-        inner.last_auth_expired_emit = None;
+        inner.invalidate_backend();
         inner.oauth_session = Some(session.clone());
         crate::commands::kanban_events::shutdown();
     }
-    persist_login(base_url, session.export_cookies());
+    let cookies = session.export_cookies();
+    drop(inner);
+    persist_login(base_url, cookies);
     Ok(identity)
 }
 
@@ -332,25 +334,27 @@ pub async fn connection_oauth_logout(
         .send()
         .await;
     {
+        let _update = connection::config_update();
         let mut inner = state.inner.lock()?;
         // A logout request may finish after the user has signed in again.
         if !oauth_session::replace_current(&session, None) {
             return Ok(());
         }
         session.clear();
-        let mut config = connection::read_config();
-        if config.matches_remote(&base_url) {
-            config.remote_session = None;
-            let _ = connection::write_config(&config);
-        }
         if inner
             .oauth_session
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &session))
         {
-            inner.gateway_links.invalidate();
+            inner.invalidate_backend();
             inner.oauth_session = None;
             crate::commands::kanban_events::shutdown();
+        }
+        drop(inner);
+        let mut config = connection::read_config();
+        if config.matches_remote(&base_url) {
+            config.remote_session = None;
+            let _ = connection::write_config(&config);
         }
     }
 

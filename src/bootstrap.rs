@@ -58,7 +58,7 @@ pub fn finalize_offline_bootstrap(app: &tauri::AppHandle) {
 
     let state = app.state::<AppState>();
     if let Ok(mut inner) = state.inner.lock() {
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.connection_mode = ConnectionMode::Managed;
         inner.api_base_url.clear();
         inner.gateway_url.clear();
@@ -433,7 +433,7 @@ pub async fn finalize_bootstrap_with_native_gateway(
             }
             ConnectionMode::Managed | ConnectionMode::Local | ConnectionMode::Remote => false,
         };
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.connection_mode = mode;
         inner.oauth_session = oauth_session;
         inner.native_gateway = native_gateway;

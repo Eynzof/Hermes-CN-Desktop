@@ -121,7 +121,7 @@ pub(crate) async fn stop_current_dashboard(
 
     let (dashboard_handle, native_gateway, session_token, hermes_home) = {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         (
             inner.dashboard_handle.take(),
             inner.native_gateway.take(),
@@ -309,7 +309,7 @@ async fn spawn_and_adopt(
 
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();

@@ -332,7 +332,7 @@ async fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
         if inner.connection_mode != ConnectionMode::Managed {
             return Ok(());
         }
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         (
             inner.dashboard_handle.take(),
             inner.native_gateway.take(),
@@ -1153,7 +1153,7 @@ pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), Ap
 
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url;
         inner.session_token = token;

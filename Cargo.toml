@@ -131,6 +131,7 @@ objc2-foundation = { version = "0.3", features = [
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 pretty_assertions = "1"
 serial_test = "3"
 wiremock = "0.6"

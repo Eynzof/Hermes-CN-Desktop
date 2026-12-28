@@ -11,8 +11,8 @@ use std::time::Duration;
 use tauri::Emitter;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-/// Arc identity distinguishes two logins at the same origin. The generation
-/// also changes on A → B → A switches and before starting each new main dial.
+/// Arc identity distinguishes two logins at the same origin. The backend
+/// generation also catches A → B → A switches. Only the main dial owns a link.
 #[derive(Clone)]
 pub(crate) struct BackendSnapshot {
     pub base_url: String,
@@ -21,7 +21,8 @@ pub(crate) struct BackendSnapshot {
     pub home: String,
     pub home_base: String,
     profile: String,
-    generation: u64,
+    backend_generation: u64,
+    link_id: Option<u64>,
 }
 
 impl BackendSnapshot {
@@ -33,17 +34,30 @@ impl BackendSnapshot {
             home: inner.hermes_home.clone(),
             home_base: inner.hermes_home_base.clone(),
             profile: inner.current_profile.clone(),
-            generation: inner.gateway_links.generation(),
+            backend_generation: inner.backend_generation,
+            link_id: None,
         }
     }
 
-    pub fn matches(&self, inner: &AppStateInner) -> bool {
-        self.generation == inner.gateway_links.generation()
+    pub(crate) fn for_link(mut self, id: u64) -> Self {
+        self.link_id = Some(id);
+        self
+    }
+
+    pub(crate) fn same_context(&self, inner: &AppStateInner) -> bool {
+        self.backend_generation == inner.backend_generation
+            && self
+                .link_id
+                .is_none_or(|id| inner.gateway_links.is_current(id))
             && self.mode == inner.connection_mode
             && self.base_url == inner.api_base_url
             && self.profile == inner.current_profile
             && self.home == inner.hermes_home
             && self.home_base == inner.hermes_home_base
+    }
+
+    pub fn matches(&self, inner: &AppStateInner) -> bool {
+        self.same_context(inner)
             && match &self.auth {
                 DashboardAuth::NativeGateway(a) => inner
                     .native_gateway
@@ -69,26 +83,56 @@ impl BackendSnapshot {
         self.matches(&inner).then_some(()).ok_or_else(stale)
     }
 
+    fn local_token_context(&self, inner: &AppStateInner) -> bool {
+        self.same_context(inner)
+            && self.mode != ConnectionMode::Remote
+            && matches!(self.auth, DashboardAuth::Token(_))
+            && inner.native_gateway.is_none()
+            && inner.oauth_session.is_none()
+    }
+
+    fn can_publish(&self, inner: &AppStateInner, token: &str) -> bool {
+        self.local_token_context(inner)
+            && (inner.session_token.as_deref() == Some(token) || self.matches(inner))
+    }
+
     pub fn publish_token(&mut self, inner: &mut AppStateInner, token: String) -> AppResult<()> {
-        if !self.matches(inner)
-            || !matches!(self.auth, DashboardAuth::Token(_))
-            || self.mode == ConnectionMode::Remote
-        {
+        if !self.can_publish(inner, &token) {
             return Err(stale());
         }
-        inner.gateway_url = build_gateway_url(&self.base_url, Some(&token));
-        inner.session_token = Some(token);
+        // Concurrent 401s may have recovered the same credential. Adopt it in
+        // this snapshot too, so that a subsequent install stays valid.
+        if inner.session_token.as_deref() != Some(&token) {
+            inner.gateway_url = build_gateway_url(&self.base_url, Some(&token));
+            inner.session_token = Some(token);
+        }
         self.auth = inner.dashboard_auth();
         Ok(())
     }
 
-    pub fn auth_expired(&self, app: &tauri::AppHandle, inner: &AppStateInner) {
+    pub fn persist_rotated_cookies(&self, state: &AppState) -> AppResult<()> {
+        let DashboardAuth::Oauth(session) = &self.auth else {
+            return Ok(());
+        };
+        let _update = crate::connection::config_update();
+        let cookies = {
+            let inner = state.inner.lock()?;
+            if !self.matches(&inner) || !session.take_dirty() {
+                return Ok(());
+            }
+            session.export_cookies()
+        };
+        crate::oauth_session::persist_cookies(&self.base_url, session, cookies);
+        Ok(())
+    }
+
+    pub fn auth_expired(&self, app: &tauri::AppHandle<impl tauri::Runtime>, inner: &AppStateInner) {
         if matches!(self.auth, DashboardAuth::Oauth(_)) && self.matches(inner) {
             let _ = app.emit(
                 "connection-auth-expired",
                 serde_json::json!({
                     "baseUrl": self.base_url, "reason": "session_expired", "loginUrl": null,
-                    "linkId": self.generation
+                    "linkId": self.link_id
                 }),
             );
         }
@@ -256,7 +300,7 @@ pub async fn connect_native_gateway_socket(
 
 /// Retain the HTTP upgrade status for plugin sockets and Browser Companion.
 pub async fn connect_core_stream_checked(
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<impl tauri::Runtime>,
     state: &AppState,
     socket: Option<&CoreSocket>,
 ) -> Result<GatewayWebSocket, CoreConnectError> {
@@ -268,28 +312,21 @@ pub async fn connect_core_stream_checked(
 }
 
 pub(crate) async fn connect_captured(
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<impl tauri::Runtime>,
     state: &AppState,
     socket: Option<&CoreSocket>,
     owner: &mut BackendSnapshot,
 ) -> Result<GatewayWebSocket, CoreConnectError> {
     let result = dial(state, socket, owner).await;
+    owner.persist_rotated_cookies(state)?;
     let mut inner = state.inner.lock().map_err(AppError::from)?;
-    if !owner.matches(&inner) {
-        return Err(stale().into());
-    }
-    if let DashboardAuth::Oauth(session) = &owner.auth {
-        if session.take_dirty() {
-            crate::oauth_session::persist_if_dirty(&owner.base_url, session);
-        }
-    }
     match result {
-        Ok((stream, fresh)) => {
-            if let Some(token) = fresh {
-                owner.publish_token(&mut inner, token)?;
-            }
+        Ok((stream, Some(token))) => {
+            owner.publish_token(&mut inner, token)?;
             Ok(stream)
         }
+        _ if !owner.matches(&inner) => Err(stale().into()),
+        Ok((stream, None)) => Ok(stream),
         Err(failure) => {
             if matches!(failure.error, AppError::AuthSessionExpired(_)) {
                 owner.auth_expired(app, &inner);
@@ -343,11 +380,21 @@ async fn dial(
                 Err(err) if owner.mode == ConnectionMode::Remote => return Err(failure(err)),
                 Err(err) => err,
             };
-            owner.check(state)?;
+            {
+                let inner = state.inner.lock().map_err(AppError::from)?;
+                if !owner.local_token_context(&inner) {
+                    return Err(stale().into());
+                }
+            }
             let fresh = fetch_session_token(base)
                 .await
                 .ok_or_else(|| failure(err))?;
-            owner.check(state)?;
+            {
+                let inner = state.inner.lock().map_err(AppError::from)?;
+                if !owner.can_publish(&inner, &fresh) {
+                    return Err(stale().into());
+                }
+            }
             connect(aim(build_gateway_url(base, Some(&fresh))))
                 .await
                 .map(|(ws, _)| (ws, Some(fresh)))
@@ -387,6 +434,49 @@ fn map_ws_connect_error(err: tokio_tungstenite::tungstenite::Error) -> AppError 
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn checked_companion_and_kanban_upgrades_survive_a_main_link_cycle() {
+        let app = tauri::test::mock_app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = format!("http://{}", listener.local_addr().unwrap());
+            inner.session_token = Some("local".into());
+        }
+        let kanban = CoreSocket {
+            path: "/api/plugins/kanban/ws",
+            query: vec![],
+        };
+        for socket in [None, Some(&kanban)] {
+            let peer = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                crate::gateway_link::cycle_link(&state);
+                tokio_tungstenite::accept_async(tcp).await.unwrap()
+            };
+            let dial = connect_core_stream_checked(app.handle(), &state, socket);
+            let (stream, _peer) = tokio::join!(dial, peer);
+            stream.expect("main link churn must not cancel a sibling upgrade");
+        }
+    }
+
+    #[test]
+    fn concurrent_token_publication_accepts_only_the_same_result_and_context() {
+        let state = AppState::new();
+        let mut inner = state.inner.lock().unwrap();
+        inner.session_token = Some("old".into());
+        let mut first = BackendSnapshot::capture(&inner);
+        let mut second = first.clone();
+        let mut stale = first.clone();
+        first.publish_token(&mut inner, "rotated".into()).unwrap();
+        second.publish_token(&mut inner, "rotated".into()).unwrap();
+        assert!(second.matches(&inner));
+        assert!(stale.publish_token(&mut inner, "different".into()).is_err());
+        inner.invalidate_backend();
+        assert!(stale.publish_token(&mut inner, "rotated".into()).is_err());
+        assert_eq!(inner.session_token.as_deref(), Some("rotated"));
+    }
+
     #[test]
     fn late_token_is_never_published_into_a_new_generation_or_principal() {
         let state = AppState::new();
@@ -399,7 +489,7 @@ mod tests {
         inner.session_token = Some("other".into());
         assert!(owner.publish_token(&mut inner, "wrong".into()).is_err());
         inner.session_token = Some("old".into());
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         assert!(owner.publish_token(&mut inner, "wrong".into()).is_err());
         assert_eq!(inner.session_token.as_deref(), Some("old"));
         assert!(inner.gateway_url.is_empty());

@@ -961,7 +961,9 @@ async fn native_request(
                 }
                 Some(result)
             }
-            Err(GatewayControlError::StaleOwner(_)) if retry => None,
+            Err(
+                GatewayControlError::StaleOwner(_) | GatewayControlError::ControlSocketMissing(_),
+            ) if retry => None,
             Err(err) => {
                 return Err(AppError::Internal(format!(
                     "本地 Gateway 票据签发失败: {err}"
@@ -995,7 +997,7 @@ pub async fn api_request_from_state(
 /// loopback Browser Companion can never reach owner-only desktop routes or
 /// future native-only ticket issuance.
 pub async fn api_request_from_state_for_caller(
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<impl tauri::Runtime>,
     input: ApiRequestInput,
     state: &AppState,
     caller: ApiCaller,
@@ -1050,12 +1052,7 @@ pub async fn api_request_from_state_for_caller(
             &hermes_home_base,
         )
         .await?;
-        {
-            let inner = state.inner.lock()?;
-            if owner.matches(&inner) && session.take_dirty() {
-                crate::oauth_session::persist_if_dirty(&api_base_url, session);
-            }
-        }
+        owner.persist_rotated_cookies(state)?;
         if result.status == 401 && is_auth_expired_body(&result.body) {
             emit_auth_expired(app, state, &owner, &result.body);
         }
@@ -1191,7 +1188,7 @@ fn is_auth_expired_body(body: &str) -> bool {
 /// Emit `connection-auth-expired` to the frontend so it can surface the
 /// re-login banner. Debounced to 5s (a burst of 401s must not storm the UI).
 fn emit_auth_expired(
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<impl tauri::Runtime>,
     state: &AppState,
     owner: &BackendSnapshot,
     body: &str,
@@ -1815,6 +1812,137 @@ mod external_request_tests {
     }
 }
 
+#[cfg(test)]
+mod auth_retry_tests {
+    use super::*;
+    use crate::connection::{self, ConnectionConfig, ConnectionMode, RemoteAuthMode};
+    use std::sync::Arc;
+    use wiremock::{
+        matchers::{header, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    struct Env(&'static str, Option<std::ffi::OsString>);
+    impl Env {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let guard = Self(key, std::env::var_os(key));
+            std::env::set_var(key, value);
+            guard
+        }
+    }
+    impl Drop for Env {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(value) => std::env::set_var(self.0, value),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    fn version() -> ApiRequestInput {
+        ApiRequestInput {
+            path: "/api/version".into(),
+            method: None,
+            body: None,
+            headers: None,
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn concurrent_401s_both_retry_with_the_same_rotated_dashboard_token() {
+        let _token = Env::set("HERMES_DESKTOP_SESSION_TOKEN", "rotated");
+        let app = tauri::test::mock_app();
+        let server = MockServer::start().await;
+        for (token, code) in [("old", 401), ("rotated", 200)] {
+            Mock::given(path("/api/version"))
+                .and(header("Authorization", format!("Bearer {token}")))
+                .respond_with(ResponseTemplate::new(code))
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.session_token = Some("old".into());
+        }
+        let request = || {
+            api_request_from_state_for_caller(
+                app.handle(),
+                version(),
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+        };
+        let (a, b) = tokio::join!(request(), request());
+        assert_eq!((a.unwrap().status, b.unwrap().status), (200, 200));
+        assert_eq!(
+            state.inner.lock().unwrap().session_token.as_deref(),
+            Some("rotated")
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rotated_cookie_is_persisted_across_main_link_cycles_but_not_backend_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = Env::set("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let app = tauri::test::mock_app();
+        let server = MockServer::start().await;
+        let state = Arc::new(AppState::new());
+        let session = crate::oauth_session::session_for(&server.uri()).unwrap();
+        connection::write_config(&ConnectionConfig {
+            mode: ConnectionMode::Remote,
+            remote_url: Some(server.uri()),
+            remote_auth_mode: RemoteAuthMode::Oauth,
+            ..Default::default()
+        })
+        .unwrap();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.connection_mode = ConnectionMode::Remote;
+            inner.oauth_session = Some(session.clone());
+        }
+        for (value, switch) in [("rotated", false), ("stale", true)] {
+            let pending = state.clone();
+            Mock::given(path("/api/version"))
+                .respond_with(move |_: &wiremock::Request| {
+                    if switch {
+                        pending.inner.lock().unwrap().invalidate_backend();
+                    } else {
+                        crate::gateway_link::cycle_link(&pending);
+                    }
+                    ResponseTemplate::new(200).insert_header(
+                        "set-cookie",
+                        format!("hermes_session_rt={value}; Path=/; HttpOnly"),
+                    )
+                })
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let response = api_request_from_state_for_caller(
+                app.handle(),
+                version(),
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(session.export_cookies()[0].value, value);
+            assert_eq!(
+                connection::read_config().remote_session.unwrap()[0].value,
+                "rotated"
+            );
+        }
+        crate::oauth_session::drop_session(&server.uri());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod native_retry_tests {
     use super::*;
@@ -1828,30 +1956,53 @@ mod native_retry_tests {
     };
 
     use crate::process::gateway_control::GatewayEndpoint;
+    use tauri::Manager;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Scenario {
+        Unavailable,
+        StaleOwner,
+        MissingSocket,
+        Upload,
+    }
+    use Scenario::*;
 
     /// A real Unix control exchange and a read-only attach CLI fixture.
     /// A second HTTP listener makes reuse of either the first URL or ticket observable.
     async fn exercise(
         verb: &str,
-        stale: bool,
+        scenario: Scenario,
         switch: bool,
         retry_status: u16,
     ) -> Result<u16, AppError> {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let socket = home.join("gateway.sock");
+        // Delay publishing the control socket until the attach CLI runs.
+        let missing = scenario == MissingSocket;
+        let socket = home.join(if missing {
+            "pending.sock"
+        } else {
+            "gateway.sock"
+        });
         let listener = UnixListener::bind(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let state = Arc::new(AppState::new());
+        let app = tauri::test::mock_app();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
         let first = MockServer::start().await;
         let second = MockServer::start().await;
         let can_retry = !switch && verb != "POST";
+        let upload = scenario == Upload;
         Mock::given(method(verb))
-            .and(path("/api/version"))
+            .and(path(if upload {
+                "/api/upload"
+            } else {
+                "/api/version"
+            }))
             .and(header("X-Hermes-Gateway-Ticket", "ticket-0"))
-            .respond_with(ResponseTemplate::new(503))
-            .expect(u64::from(!stale))
+            .respond_with(ResponseTemplate::new(if upload { 201 } else { 503 }))
+            .expect(u64::from(!missing && scenario != StaleOwner))
             .mount(&first)
             .await;
         Mock::given(method(verb))
@@ -1887,6 +2038,10 @@ mod native_retry_tests {
                 "-c".into(),
                 r#"test "$1 $2 $3" = 'gateway attach --json' || exit 9
                 echo discovery >> "$MARKER"
+                dir="$(dirname "$MARKER")"
+                if test -S "$dir/pending.sock"; then
+                    mv "$dir/pending.sock" "$dir/gateway.sock" || exit 8
+                fi
                 echo "$VERDICT""#
                     .into(),
                 "hermes".into(),
@@ -1905,9 +2060,10 @@ mod native_retry_tests {
             inner.native_gateway = Some(native.clone());
             BackendSnapshot::capture(&inner)
         };
-        let control_state = state.clone();
+        let handle = app.handle().clone();
         let tickets = tokio::spawn(async move {
-            for i in 0..=usize::from(can_retry) {
+            let control_state = handle.state::<AppState>();
+            for i in usize::from(missing)..=usize::from(can_retry) {
                 let (pipe, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(pipe);
                 let mut line = String::new();
@@ -1919,16 +2075,13 @@ mod native_retry_tests {
                 );
                 assert_eq!(req["params"]["purpose"], "native-http");
                 if switch {
-                    control_state
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .gateway_links
-                        .invalidate();
+                    control_state.inner.lock().unwrap().invalidate_backend();
+                } else {
+                    crate::gateway_link::cycle_link(&control_state);
                 }
                 let reply = serde_json::json!({"id":1,"protocol":1,"ok":true,"result":{
                     "profile_id":req["params"]["profile_id"],
-                    "instance_id": if stale || i==1 {"new"} else {"old"}, "ticket":format!("ticket-{i}")}});
+                    "instance_id": if scenario == StaleOwner || i==1 {"new"} else {"old"}, "ticket":format!("ticket-{i}")}});
                 stream
                     .write_all(format!("{reply}\n").as_bytes())
                     .await
@@ -1941,15 +2094,31 @@ mod native_retry_tests {
             headers: None,
             body: None,
         };
-        let result = native_request(
-            &state,
-            &owner,
-            &native,
-            input,
-            GatewayTicketPurpose::NativeHttp,
-            None,
-        )
-        .await;
+        let result = if upload {
+            upload_file(
+                UploadFileInput {
+                    session_id: "session".into(),
+                    name: "file.txt".into(),
+                    data: "YQ==".into(),
+                    r#type: Some("text/plain".into()),
+                    profile: None,
+                    kanban_board: None,
+                    kanban_task: None,
+                },
+                state.clone(),
+            )
+            .await
+        } else {
+            native_request(
+                &state,
+                &owner,
+                &native,
+                input,
+                GatewayTicketPurpose::NativeHttp,
+                None,
+            )
+            .await
+        };
         tokio::time::timeout(Duration::from_secs(2), tickets)
             .await
             .unwrap()
@@ -1966,16 +2135,36 @@ mod native_retry_tests {
     }
 
     #[tokio::test]
-    async fn rediscovery_remints_at_the_new_origin_once_for_safe_reads_only() {
-        assert_eq!(exercise("GET", true, false, 200).await.unwrap(), 200);
-        assert_eq!(exercise("HEAD", false, false, 204).await.unwrap(), 204);
-        assert_eq!(exercise("GET", false, false, 503).await.unwrap(), 503);
-        assert_eq!(exercise("POST", false, false, 200).await.unwrap(), 503);
-        assert!(exercise("POST", true, false, 200).await.is_err());
+    async fn rediscovery_survives_main_link_cycles_and_remints_once_for_safe_reads_only() {
+        assert_eq!(exercise("GET", StaleOwner, false, 200).await.unwrap(), 200);
+        assert_eq!(
+            exercise("HEAD", Unavailable, false, 204).await.unwrap(),
+            204
+        );
+        assert_eq!(exercise("GET", Unavailable, false, 503).await.unwrap(), 503);
+        assert_eq!(
+            exercise("POST", Unavailable, false, 200).await.unwrap(),
+            503
+        );
+        assert!(exercise("POST", StaleOwner, false, 200).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_control_socket_is_rediscovered_only_for_safe_reads() {
+        assert_eq!(
+            exercise("GET", MissingSocket, false, 200).await.unwrap(),
+            200
+        );
+        assert!(exercise("POST", MissingSocket, false, 200).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn native_upload_survives_a_main_link_cycle_during_ticket_mint() {
+        assert_eq!(exercise("POST", Upload, false, 201).await.unwrap(), 201);
     }
 
     #[tokio::test]
     async fn stale_generation_cannot_rediscover_or_replay() {
-        assert!(exercise("GET", true, true, 200).await.is_err());
+        assert!(exercise("GET", StaleOwner, true, 200).await.is_err());
     }
 }

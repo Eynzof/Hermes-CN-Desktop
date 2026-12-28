@@ -192,18 +192,19 @@ struct GatewayLink {
 /// including writer-error grace. Replacement cancels even a dial in progress.
 #[derive(Default)]
 pub struct GatewayLinks {
-    generation: u64,
+    next_link_id: u64,
     current: Option<GatewayLink>,
     reader: Arc<Mutex<()>>,
 }
 
 impl GatewayLinks {
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
+    pub(crate) fn is_current(&self, id: u64) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|link| link.id == id && !link.cancel.is_cancelled())
     }
 
-    pub fn invalidate(&mut self) {
-        self.generation = self.generation.checked_add(1).expect("exhausted link IDs");
+    pub(crate) fn invalidate(&mut self) {
         if let Some(link) = self.current.take() {
             link.cancel.cancel();
             if let Ok(mut watch) = turn_notify::watch().lock() {
@@ -238,8 +239,13 @@ impl Opening {
 
 fn reserve(inner: &mut AppStateInner) -> Opening {
     inner.gateway_links.invalidate();
-    let id = inner.gateway_links.generation;
-    let owner = BackendSnapshot::capture(inner);
+    let id = inner
+        .gateway_links
+        .next_link_id
+        .checked_add(1)
+        .expect("exhausted link IDs");
+    inner.gateway_links.next_link_id = id;
+    let owner = BackendSnapshot::capture(inner).for_link(id);
     let cancel = CancellationToken::new();
     inner.gateway_links.current = Some(GatewayLink {
         id,
@@ -587,22 +593,38 @@ pub async fn gateway_link_close(
 ) -> AppResult<LinkClose> {
     let close = {
         let mut inner = state.inner.lock()?;
-        let link = inner
-            .gateway_links
-            .current
-            .as_ref()
-            .filter(|l| l.id == link_id)
-            .ok_or_else(stale)?;
-        let close = link
-            .spool
-            .closed
-            .clone()
-            .unwrap_or_else(|| LinkClose::new(link_id, "client", Some(1000), "closed"));
-        inner.gateway_links.invalidate();
-        close
+        close_link(&mut inner, link_id)?
     };
     sync_activity(&app);
     Ok(close)
+}
+
+fn close_link(inner: &mut AppStateInner, id: u64) -> AppResult<LinkClose> {
+    // A concurrent local token refresh may have made the old credential
+    // unusable. The renderer must still be able to release its own reader.
+    let close = inner
+        .gateway_links
+        .current
+        .as_ref()
+        .filter(|link| link.id == id && link.owner.same_context(inner))
+        .ok_or_else(stale)?
+        .spool
+        .closed
+        .clone()
+        .unwrap_or_else(|| LinkClose::new(id, "client", Some(1000), "closed"));
+    inner.gateway_links.invalidate();
+    Ok(close)
+}
+
+/// Exercise the same state changes as a successful open followed by a client close.
+#[cfg(test)]
+pub(crate) fn cycle_link(state: &AppState) {
+    let mut inner = state.inner.lock().unwrap();
+    let opening = reserve(&mut inner);
+    let (tx, _rx) = mpsc::channel(256);
+    install(&mut inner, &opening, tx).unwrap();
+    close_link(&mut inner, opening.id).unwrap();
+    assert!(opening.cancel.is_cancelled());
 }
 
 #[cfg(test)]
@@ -698,6 +720,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_backend_invalidation_cancels_sibling_work_even_when_the_url_is_reused() {
+        let state = AppState::new();
+        let mut inner = state.inner.lock().unwrap();
+        inner.session_token = Some("same".into());
+        let sibling = BackendSnapshot::capture(&inner);
+        let mut first = reserve(&mut inner);
+        close_link(&mut inner, first.id).unwrap();
+        let next = reserve(&mut inner);
+        assert_eq!(next.id, first.id + 1);
+        assert!(sibling.matches(&inner));
+        assert!(first
+            .owner
+            .publish_token(&mut inner, "same".into())
+            .is_err());
+        assert!(close_link(&mut inner, first.id).is_err());
+        assert!(next.owner.matches(&inner));
+        inner.invalidate_backend();
+        assert!(!sibling.matches(&inner));
+        assert!(next.cancel.is_cancelled());
+        assert!(current(&mut inner, next.id).is_err());
+    }
+
+    #[test]
+    fn token_refresh_does_not_prevent_releasing_the_previous_reader() {
+        let state = AppState::new();
+        let mut inner = state.inner.lock().unwrap();
+        let opening = reserve(&mut inner);
+        let (tx, _rx) = mpsc::channel(256);
+        install(&mut inner, &opening, tx).unwrap();
+        let mut http = BackendSnapshot::capture(&inner);
+        http.publish_token(&mut inner, "new".into()).unwrap();
+        assert!(current(&mut inner, opening.id).is_err());
+        close_link(&mut inner, opening.id).unwrap();
+        assert!(opening.cancel.is_cancelled());
+        assert!(http.matches(&inner));
+    }
+
+    #[test]
+    fn superseded_oauth_link_cannot_report_a_4401_for_its_successor() {
+        use tauri::Listener;
+        let app = tauri::test::mock_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.listen("connection-auth-expired", move |event| {
+            tx.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+        let state = AppState::new();
+        let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = crate::connection::ConnectionMode::Remote;
+        inner.oauth_session = Some(Arc::new(
+            crate::oauth_session::OauthSession::new("https://link.invalid").unwrap(),
+        ));
+        let old = reserve(&mut inner);
+        let next = reserve(&mut inner);
+        old.owner.auth_expired(app.handle(), &inner);
+        assert!(rx.try_recv().is_err());
+        next.owner.auth_expired(app.handle(), &inner);
+        assert_eq!(rx.try_recv().unwrap()["linkId"], next.id);
+        close_link(&mut inner, next.id).unwrap();
+        next.owner.auth_expired(app.handle(), &inner);
+        assert!(rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn newer_open_cancels_pending_dial_and_serializes_reader_lifetimes() {
         let state = AppState::new();
@@ -756,7 +842,7 @@ mod tests {
         }
         assert_eq!(installed.len(), 1);
         let mut inner = state.inner.lock().unwrap();
-        assert_eq!(installed[0].0, inner.gateway_links.generation());
+        assert_eq!(installed[0].0, inner.gateway_links.next_link_id);
         assert_eq!(inner.session_token, Some(installed[0].0.to_string()));
         inner.gateway_links.invalidate();
     }

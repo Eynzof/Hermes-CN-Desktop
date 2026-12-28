@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
+import { openGatewaySocket } from "./gateway-transport";
+import { deferBackendVersionCheckForOfflineRuntime, resetVersionCheck } from "./version-check";
 import { TauriLinkSocket } from "./tauri-link-socket";
 
 type Handler = (event: { payload: Record<string, unknown> }) => void;
@@ -33,10 +35,16 @@ function deferred<T>() {
 
 beforeEach(() => {
   ipc.invoke.mockReset();
-  vi.stubGlobal("window", { location: { href: "http://localhost/", protocol: "http:" } });
-  vi.stubGlobal("WebSocket", TauriLinkSocket);
+  vi.stubGlobal("window", {
+    location: { href: "http://localhost/", protocol: "http:" },
+    __HERMES_RUNTIME__: { platform: "tauri", gatewayUrl: url },
+  });
+  // Provide the browser constants only. A fallback to new WebSocket must fail.
+  vi.stubGlobal("WebSocket", { CONNECTING: 0, OPEN: 1, CLOSED: 3 });
+  deferBackendVersionCheckForOfflineRuntime();
 });
 afterEach(() => {
+  resetVersionCheck();
   ipc.handlers.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -137,6 +145,26 @@ describe("TauriLinkSocket", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(calls("gateway_link_send")).toEqual([{ linkId: 1, data: "one" }]);
     expect(socket.onclose).toHaveBeenCalledWith(expect.objectContaining({ origin: "ipc_timeout" }));
+  });
+
+  it("selects TauriLinkSocket and closes without ACK when GatewayClient rejects malformed JSON", async () => {
+    ipc.invoke.mockImplementation((command, args) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(args.ackIdx, args.ackIdx ? [] : ["{"]);
+    });
+    const factory = vi.fn(openGatewaySocket);
+    const client = new GatewayClient(factory);
+    const protocolError = vi.fn();
+    client.on("gateway.protocol_error", protocolError);
+    await client.connect();
+    expect(factory.mock.results[0]?.value).toBeInstanceOf(TauriLinkSocket);
+    await vi.waitFor(() => expect(client.state).toBe("closed"));
+    expect(protocolError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      payload: { message: "Malformed gateway frame" },
+    }));
+    expect(calls("gateway_link_poll").map((a) => a.ackIdx)).toEqual([0]);
+    expect(calls("gateway_link_close")).toEqual([{ linkId: 1 }]);
+    client.close();
   });
 
   it("does not ACK a failed reduction", async () => {

@@ -293,14 +293,23 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 impl TurnWatch {
     pub(crate) fn begin(&mut self, link_id: u64) {
-        *self = Self::default();
-        self.tap.link_id = link_id;
+        self.tap = TurnActivityTap {
+            link_id,
+            ..Default::default()
+        };
+        self.turns.clear();
     }
 
     pub(crate) fn retire(&mut self, link_id: u64) {
         if self.tap.link_id == link_id {
-            *self = Self::default();
+            self.begin(0);
         }
+    }
+
+    // Page acknowledgements and delayed native notifications can cross a redial.
+    pub(crate) fn clear_notification_history(&mut self) {
+        self.page_notified_at.clear();
+        self.native_marks.clear();
     }
 
     pub(crate) fn sent(&mut self, link_id: u64, frame: Outbound) {
@@ -715,6 +724,35 @@ mod tests {
         // 页面在宽限期内自己发了。
         assert!(!watch.page_notified("s1", t0 + Duration::from_millis(30)));
         assert!(!watch.claim_fallback(&finished, t0 + PAGE_GRACE));
+    }
+
+    #[test]
+    fn notification_dedup_survives_retire_and_begin_until_expiry() {
+        let mut watch = TurnWatch::default();
+        watch.begin(1);
+        let now = Instant::now();
+        let finish = |session_id: &str| FinishedTurn {
+            session_id: session_id.into(),
+            kind: FinishedKind::Complete,
+            title: String::new(),
+            body: String::new(),
+            completed_at: now,
+        };
+        assert!(!watch.page_notified("page", now));
+        assert!(watch.claim_fallback(&finish("native"), now));
+        watch.retire(1);
+        assert!(watch.page_notified_at.contains_key("page"));
+        assert!(watch.native_marks.contains_key("native"));
+        watch.begin(2);
+        assert!(!watch.claim_fallback(&finish("page"), now + PAGE_GRACE));
+        assert!(watch.page_notified("native", now + PAGE_GRACE));
+
+        assert!(watch.claim_fallback(&finish("native"), now + PAGE_GRACE));
+        let later = now + PAGE_GRACE + NATIVE_MARK_TTL;
+        assert!(!watch.page_notified("native", later));
+        assert!(watch.claim_fallback(&finish("page"), later));
+        watch.clear_notification_history();
+        assert!(watch.page_notified_at.is_empty() && watch.native_marks.is_empty());
     }
 
     #[test]

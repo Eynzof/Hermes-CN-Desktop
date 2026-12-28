@@ -317,14 +317,20 @@ pub fn get_connection_config(state: State<'_, AppState>) -> Result<ConnectionCon
     })
 }
 
+fn save_config(input: &ConnectionConfigInput) -> Result<ConnectionConfig, AppError> {
+    let _update = connection::config_update();
+    let config = coerce_config(&connection::read_config(), input)?;
+    connection::write_config(&config)?;
+    Ok(config)
+}
+
 #[tauri::command]
 pub fn save_connection_config(
     input: ConnectionConfigInput,
     state: State<'_, AppState>,
 ) -> Result<ConnectionConfigView, AppError> {
     reject_env_override()?;
-    let config = coerce_config(&connection::read_config(), &input)?;
-    connection::write_config(&config)?;
+    let config = save_config(&input)?;
 
     let effective_mode = {
         let inner = state.inner.lock()?;
@@ -648,8 +654,7 @@ pub async fn apply_connection_config(
 
     // Persist first: the chosen config survives any failure below, so a boot
     // after a crashed switch still lands on what the user asked for.
-    let config = coerce_config(&connection::read_config(), &input)?;
-    connection::write_config(&config)?;
+    let config = save_config(&input)?;
 
     if !restart::try_begin_restart(&state)? {
         return Ok(ApplyConnectionResult {
@@ -716,7 +721,7 @@ async fn apply_remote(
     let gateway_url = dashboard::build_gateway_url(&base_url, Some(&token));
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
@@ -782,13 +787,14 @@ async fn apply_remote_oauth(
 
     detach_current_backend(state).await?;
 
-    // Gateway URL carries no token in oauth mode; the relay mints a ticket per
+    // Gateway URL carries no token in oauth mode. GatewayLink mints a ticket per
     // connect. Persist any cookies the verify captured.
     let gateway_url = dashboard::build_gateway_url(base_url, None);
+    let _update = connection::config_update();
     let cookies = session.export_cookies();
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = base_url.to_string();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = None;
@@ -895,7 +901,7 @@ async fn apply_local_connection(
 
             {
                 let mut inner = state.inner.lock()?;
-                inner.gateway_links.invalidate();
+                inner.invalidate_backend();
                 inner.api_base_url = origin.clone();
                 inner.gateway_url = gateway_url.clone();
                 inner.session_token = None;
@@ -986,7 +992,7 @@ async fn apply_local_connection(
 
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
@@ -1121,7 +1127,7 @@ pub(crate) async fn apply_managed(
 
     {
         let mut inner = state.inner.lock()?;
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         inner.api_base_url = api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();

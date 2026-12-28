@@ -1463,7 +1463,7 @@ async fn stop_owned_runtime_with(
             return Ok(());
         }
         let handle = inner.dashboard_handle.take().expect("checked owns_process");
-        inner.gateway_links.invalidate();
+        inner.invalidate_backend();
         (
             handle,
             inner.native_gateway.take(),
