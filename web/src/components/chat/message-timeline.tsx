@@ -84,6 +84,7 @@ export interface MessageTimelineProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   autoTts?: boolean;
+  voiceProfile?: string | null;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
   /** 会话内查找栏（⌘F / Ctrl+F）状态（独立浮条模式）。 */
@@ -141,11 +142,7 @@ export function MessageTimeline({
   retryWait,
   onRetryNow,
   pendingApproval,
-  turnStartedAt,
-  sessionUsage,
-  progressModel,
-  autoTts = false,
-  onRetryError,
+  turnStartedAt, sessionUsage, progressModel, autoTts = false, voiceProfile, onRetryError,
   findOpen = false,
   findFocusNonce = 0,
   onCloseFind,
@@ -188,7 +185,7 @@ export function MessageTimeline({
   const effectiveFindOpen = findExternal ? findExternal.active : findOpen;
   const effectiveFindQuery = findExternal ? findExternal.query : findQuery;
   const effectiveFindActiveIndex = findExternal ? findExternal.activeIndex : findActiveIndex;
-  const { controls: speechControls, play: playSpeech } = useSpeechPlayback();
+  const { controls: speechControls, play: playSpeech } = useSpeechPlayback(voiceProfile);
   const visibleMessages = useMemo(
     () =>
       messages.filter(

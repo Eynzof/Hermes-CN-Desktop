@@ -71,4 +71,44 @@ describe("ArtifactSandboxOfflineSetting", () => {
     expect((screen.getByRole("radio", { name: "开启" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("shows read-failure unknown state with retry action instead of silently displaying off", async () => {
+    const infoMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("sandbox ipc timeout"))
+      .mockResolvedValueOnce({
+        baseUrl: "http://127.0.0.1:45678",
+        nonce: "0123456789abcdef0123456789abcdef",
+        pureOffline: true,
+      });
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: infoMock,
+      setArtifactSandboxOffline: vi.fn(),
+    };
+
+    renderSetting();
+
+    await waitFor(() => {
+      expect(screen.getByText("状态读取失败")).toBeTruthy();
+    });
+    expect(screen.queryByText(/已关闭/)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("sandbox ipc timeout");
+    const offRadio = screen.getByRole("radio", { name: "关闭" }) as HTMLButtonElement;
+    const onRadio = screen.getByRole("radio", { name: "开启" }) as HTMLButtonElement;
+    expect(offRadio.disabled).toBe(true);
+    expect(onRadio.disabled).toBe(true);
+    expect(offRadio.getAttribute("aria-checked")).toBe("false");
+    expect(onRadio.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+
+    await waitFor(() => {
+      expect(infoMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+      expect(onRadio.getAttribute("aria-checked")).toBe("true");
+    });
+  });
 });

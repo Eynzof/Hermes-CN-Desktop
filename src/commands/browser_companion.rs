@@ -84,6 +84,9 @@ struct BrowserRuntimeConfig {
     browser_companion: bool,
 }
 
+const NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE: &str =
+    "当前已连接统一本地网关，浏览器伴生已停用；请前往「高级 → 引擎与连接 → 连接与访问」启用内置网页版。";
+
 #[tauri::command]
 pub async fn open_browser_companion(
     app: tauri::AppHandle,
@@ -93,8 +96,7 @@ pub async fn open_browser_companion(
         let inner = state.inner.lock()?;
         if !companion_allows_auth(&inner.dashboard_auth()) {
             return Err(AppError::InvalidRequest(
-                "当前已连接统一本地网关，浏览器伴生已停用；请前往「设置 → 远程网页访问」启用内置网页版。"
-                    .to_string(),
+                NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE.to_string(),
             ));
         }
         inner.browser_companion.clone()
@@ -1072,5 +1074,8 @@ mod tests {
         assert!(!companion_allows_auth(&DashboardAuth::NativeGateway(
             native
         )));
+        assert!(NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE
+            .contains("「高级 → 引擎与连接 → 连接与访问」"));
+        assert!(!NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE.contains("「设置 → 远程网页访问」"));
     }
 }

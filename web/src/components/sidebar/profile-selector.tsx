@@ -74,7 +74,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
         data-variant={variant}
         data-no-drag={variant === "topbar" || variant === "compact" ? true : undefined}
         disabled
-        title={`已连接${isRemote ? "远程 Hermes Agent" : "本机 Hermes Agent CLI"}，此时无法在桌面端切换档案。如需切换，请在“设置 → 连接”中改回内置内核。`}
+        title={`已连接${isRemote ? "远程 Hermes Agent" : "本机 Hermes Agent CLI"}，此时无法在桌面端切换档案。如需切换，请在「高级 → 引擎与连接 → 连接与访问」中改回内置内核。`}
       >
         {variant === "compact" ? (
           <Icon size={12} aria-hidden="true" />

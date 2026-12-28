@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import type { SessionUsageResult } from "@hermes/protocol";
@@ -145,6 +145,8 @@ export function ProgressBlock({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [retryingNow, setRetryingNow] = useState(false);
   const [retryUnsupported, setRetryUnsupported] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
+  const retryAttemptSeqRef = useRef(0);
 
   useEffect(() => {
     if (!turnStartedAt && !retryWait) return;
@@ -159,11 +161,17 @@ export function ProgressBlock({
   }, [turnStartedAt, retryWait]);
 
   useEffect(() => {
+    retryAttemptSeqRef.current += 1;
     setRetryingNow(false);
+    setRetryFeedback(null);
     if (!retryWait) {
       setRetryUnsupported(false);
     }
   }, [retryWait?.retryAtMs, retryWait?.attempt, Boolean(retryWait)]);
+
+  useEffect(() => () => {
+    retryAttemptSeqRef.current += 1;
+  }, []);
 
   const trimmedStatus = statusText?.replace(/\s+/g, " ").trim();
   const elapsedSeconds = Math.floor(elapsed / 1000);
@@ -208,16 +216,37 @@ export function ProgressBlock({
 
   const handleRetryNow = () => {
     if (!onRetryNow || retryingNow) return;
+    const seq = (retryAttemptSeqRef.current += 1);
     setRetryingNow(true);
-    void Promise.resolve(onRetryNow())
+    setRetryFeedback(null);
+    let outcome: Promise<RetryNowResult | void> | RetryNowResult | void;
+    try {
+      outcome = onRetryNow();
+    } catch {
+      if (retryAttemptSeqRef.current === seq) {
+        setRetryingNow(false);
+        setRetryFeedback("立即重试失败，可稍后再试");
+      }
+      return;
+    }
+    void Promise.resolve(outcome)
       .then((result) => {
-        if (result && typeof result === "object" && result.unsupported) {
-          setRetryUnsupported(true);
-          setRetryingNow(false);
+        if (retryAttemptSeqRef.current !== seq) return;
+        if (result && typeof result === "object") {
+          if (result.unsupported) {
+            setRetryUnsupported(true);
+            setRetryingNow(false);
+            setRetryFeedback(null);
+          } else if (!result.woke) {
+            setRetryingNow(false);
+            setRetryFeedback("未能立即触发重试，将继续按倒计时等待");
+          }
         }
       })
       .catch(() => {
+        if (retryAttemptSeqRef.current !== seq) return;
         setRetryingNow(false);
+        setRetryFeedback("立即重试失败，可稍后再试");
       });
   };
 
@@ -243,6 +272,9 @@ export function ProgressBlock({
         >
           {retryingNow ? "正在重试…" : "立即重试"}
         </button>
+      ) : null}
+      {retryWait && retryFeedback && !retryingNow ? (
+        <span className={b.retryNowFeedback}>{retryFeedback}</span>
       ) : null}
       {tokenValue ? (
         <span className={s.thinkingMeta}>

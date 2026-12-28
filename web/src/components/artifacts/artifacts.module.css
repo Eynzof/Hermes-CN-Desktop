@@ -1029,6 +1029,30 @@
   color: var(--h-warn);
 }
 
+.sandboxStatusBadge[data-error="true"] {
+  border: 0;
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.sandboxErrorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sandboxRetryBtn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .sandboxError {
   font-size: 12px;
   color: var(--h-err);

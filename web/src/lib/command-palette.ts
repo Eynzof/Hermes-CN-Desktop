@@ -21,10 +21,12 @@ export type CommandPaletteGroupId =
 
 export type CommandPaletteIconKey =
   | "about"
+  | "agents"
   | "analytics"
   | "artifact"
   | "background"
   | "backup"
+  | "codingAgents"
   | "config"
   | "connection"
   | "console"
@@ -43,6 +45,7 @@ export type CommandPaletteIconKey =
   | "logs"
   | "mcp"
   | "memory"
+  | "migration"
   | "models"
   | "new"
   | "notifications"
@@ -55,6 +58,7 @@ export type CommandPaletteIconKey =
   | "soul"
   | "subscriptions"
   | "updates"
+  | "voice"
   | "wanderMemory";
 
 export type CommandPaletteAction =
@@ -198,6 +202,17 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     keywords: ["kanban", "task", "new", "create", "triage", "看板", "新建任务"],
     icon: "kanban",
     action: { type: "navigate", to: "/kanban?new=triage" },
+    priority: 3,
+  },
+  {
+    id: "command-agents",
+    group: "commands",
+    label: "智能体",
+    subtitle: "/agents · 管理智能体名册、人设与常驻对话",
+    keywords: ["agents", "agent", "bot", "bots", "roster", "智能体", "机器人", "名册", "常驻对话"],
+    icon: "agents",
+    action: { type: "navigate", to: "/agents" },
+    defaultVisible: true,
     priority: 3,
   },
   {

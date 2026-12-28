@@ -105,7 +105,7 @@ export function GroupsRoute() {
 
         {unsupported ? (
           <div className={s.banner} data-tone="error">
-            当前内核不支持群聊。请在「设置 → 更新」里把 Hermes 内核升级到 1.0 或更新版本。
+            当前内核不支持群聊。请在「高级 → 更新与关于 → 软件更新」里把 Hermes 内核升级到 1.0 或更新版本。
           </div>
         ) : unreachable ? (
           <div className={s.banner} data-tone="warn">

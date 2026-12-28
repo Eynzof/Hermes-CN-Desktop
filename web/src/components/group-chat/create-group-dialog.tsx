@@ -307,7 +307,7 @@ export function CreateGroupDialog({ open, onOpenChange, onCreated }: CreateGroup
                   </div>
                 ) : rows.length < GROUP_MIN_MEMBERS ? (
                   <div className={shared.fieldHint}>
-                    群聊至少需要 {GROUP_MIN_MEMBERS} 个身份。先到「配置 → 身份」里多建几个身份（可以给它们配不同的模型和人设），再回来建群。
+                    群聊至少需要 {GROUP_MIN_MEMBERS} 个身份。先到「配置 → 档案与人格 → 档案管理」里多建几个档案（可以给它们配不同的模型和人设），再回来建群。
                   </div>
                 ) : (
                   <div className={s.memberList} role="group" aria-label="选择成员">

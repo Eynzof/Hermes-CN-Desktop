@@ -57,18 +57,26 @@ export function parseRetryWaitPayload(
   const reason = typeof payload.reason === "string" ? payload.reason : "";
   const structuredAttempt = finitePositiveInt(payload.attempt);
   const structuredMax = finitePositiveInt(payload.max_attempts);
-  const structuredInS = finitePositiveNumber(payload.retry_in_s);
+  // Prefer relative duration fields (`retry_in_s` / `delay_seconds` / `retry_after`)
+  // anchored to local receive time `now` over server absolute `retry_at_ms` so
+  // client/server clock skew cannot jump the countdown to 0 or negative.
+  const structuredInS =
+    finitePositiveNumber(payload.retry_in_s) ??
+    finitePositiveNumber(payload.delay_seconds) ??
+    finitePositiveNumber(payload.retry_after);
   const structuredAtMs = finitePositiveNumber(payload.retry_at_ms);
   const hasStructured =
-    structuredAtMs !== undefined ||
     structuredInS !== undefined ||
+    structuredAtMs !== undefined ||
     payload.can_retry_now === true;
 
   if (hasStructured) {
     const retryAtMs =
-      structuredAtMs !== undefined
-        ? Math.round(structuredAtMs)
-        : now + Math.round((structuredInS ?? 0) * 1000);
+      structuredInS !== undefined
+        ? now + Math.round(structuredInS * 1000)
+        : structuredAtMs !== undefined
+          ? Math.round(structuredAtMs)
+          : now;
     return {
       action: "set",
       state: {
@@ -172,11 +180,16 @@ export function reduceStatusUpdateEvent(
   const isReadyClear = kind === "ready" || text === "ready";
   const isProviderKind =
     kind === "provider_wait" || kind === "provider_retry" || kind === "provider_stalled";
-  const parsedRetry =
-    !isReadyClear && isProviderKind
-      ? parseRetryWaitPayload(payload, kind, text, now)
-      : ({ action: "clear" } as const);
-  const nextRetryWait = parsedRetry.action === "set" ? parsedRetry.state : undefined;
+  // Only explicit `ready` or provider retry/wait/stalled status updates may update or
+  // clear `retryWait`. Unrelated non-provider `status.update` events (lifecycle, warn,
+  // compressing, generic status) must preserve an active retry countdown.
+  let nextRetryWait = runtime.retryWait;
+  if (isReadyClear) {
+    nextRetryWait = undefined;
+  } else if (isProviderKind) {
+    const parsedRetry = parseRetryWaitPayload(payload, kind, text, now);
+    nextRetryWait = parsedRetry.action === "set" ? parsedRetry.state : undefined;
+  }
   const localized = localizeStatusUpdate(kind, text);
   const nextStatusMessage = localized !== undefined ? localized : runtime.statusMessage;
   const nextRuntime: ChatSessionRuntime = {

@@ -538,8 +538,8 @@ export function VoiceRoute() {
   const activeDraft = draft ?? (config ? voiceSettingsDraftFromConfig(config) : null);
 
   const elevenLabsVoices = useQuery({
-    queryKey: ["audio-elevenlabs-voices", activeDraft?.ttsProvider],
-    queryFn: getElevenLabsVoices,
+    queryKey: ["audio-elevenlabs-voices", profile, activeDraft?.ttsProvider],
+    queryFn: () => getElevenLabsVoices(profile),
     enabled: activeDraft?.ttsProvider === "elevenlabs",
     retry: false,
   });
@@ -579,7 +579,7 @@ export function VoiceRoute() {
       await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, activeDraft.maxRecordingSeconds)) * 1000));
       const recording = await micRecorder.stop();
       if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
-      const result = await transcribeAudioBlob(recording.audio);
+      const result = await transcribeAudioBlob(recording.audio, profile);
       setFeedback({
         tone: "ok",
         message: result.transcript
@@ -604,7 +604,7 @@ export function VoiceRoute() {
     setFeedback(null);
     try {
       audioRef.current?.pause();
-      const result = await speakText(text);
+      const result = await speakText(text, profile);
       const audio = new Audio(result.data_url);
       audioRef.current = audio;
       await audio.play();

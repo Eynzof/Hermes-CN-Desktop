@@ -17,31 +17,43 @@ import type { AuxiliaryTaskId } from "./settings-models-constants";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
 
-function ownedTaskFromHash(hash: string): AuxiliaryTaskId | null {
-  const match = hash.match(/^#auxiliary-(.+)$/);
-  if (!match) return null;
-  const candidate = match[1] as AuxiliaryTaskId;
+function ownedTaskFromLocation(search: string, hash: string): AuxiliaryTaskId | null {
+  const params = new URLSearchParams(search);
+  const rawFocus = params.get("focus")?.trim() || params.get("task")?.trim() || "";
+  const rawSection = params.get("section")?.trim() || "";
+  const fromQuery = rawFocus
+    || (rawSection.startsWith("auxiliary-") ? rawSection.slice("auxiliary-".length).trim() : "");
+  const fromHashMatch = hash.match(/^#auxiliary-(.+)$/);
+  const candidate = (fromQuery || fromHashMatch?.[1]?.trim() || "") as AuxiliaryTaskId;
+  if (!candidate) return null;
   return AUXILIARY_OWNED_TASKS.some((task) => task.id === candidate) ? candidate : null;
 }
 
 export function ModelsAuxiliaryRoute() {
   const navigate = useNavigate();
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
   const { data: config, isLoading } = useConfig();
   const patchConfig = usePatchConfig();
 
   const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
-    () => ownedTaskFromHash(hash) ?? AUXILIARY_OWNED_TASKS[0].id,
+    () => ownedTaskFromLocation(search, hash) ?? AUXILIARY_OWNED_TASKS[0].id,
   );
   const [resetMessage, setResetMessage] = useState("");
 
   useEffect(() => {
-    const fromHash = ownedTaskFromHash(hash);
-    if (fromHash) {
-      setSelectedTask(fromHash);
-    }
-  }, [hash]);
+    const target = ownedTaskFromLocation(search, hash);
+    if (!target) return;
+    setSelectedTask(target);
+    if (isLoading || !config || typeof window === "undefined") return;
+    const rafHandle = window.requestAnimationFrame(() => {
+      const el = document.getElementById(`auxiliary-${target}`);
+      if (!el) return;
+      el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(rafHandle);
+  }, [config, hash, isLoading, search]);
 
   const currentDef = AUXILIARY_TASK_BY_ID[selectedTask] ?? AUXILIARY_OWNED_TASKS[0];
   const commonTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "common");

@@ -6,16 +6,19 @@ import { Command } from "cmdk";
 import { Dialog } from "@hermes/shared-ui";
 import {
   AiBackupIcon,
+  AiCodingAgentIcon,
   AiCronIcon,
   AiDatabaseIcon,
   AiMcpIcon,
   AiMemoryExtIcon,
   AiMemoryIcon,
+  AiMigrationIcon,
   AiModelIcon,
   AiProfilesIcon,
   AiSkillsIcon,
   AiSoulIcon,
   AiTerminalIcon,
+  AiVoiceIcon,
   ChatSearchIcon,
   DocFileConfigIcon,
   DocFolderIcon,
@@ -23,6 +26,7 @@ import {
   ImConnectIcon,
   ImDriveIcon,
   ImGatewayIcon,
+  NavAgentIcon,
   NavArtifactsIcon,
   NavGroupsIcon,
   NavGuideIcon,
@@ -78,10 +82,12 @@ const GROUP_ITEM_LIMIT = 8;
 
 const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   about: SysInfoIcon,
+  agents: NavAgentIcon,
   analytics: SysAnalyticsIcon,
   artifact: NavArtifactsIcon,
   background: ImGatewayIcon,
   backup: AiBackupIcon,
+  codingAgents: AiCodingAgentIcon,
   config: DocFileConfigIcon,
   connection: ImConnectIcon,
   console: AiTerminalIcon,
@@ -100,6 +106,7 @@ const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   logs: SysLogsIcon,
   mcp: AiMcpIcon,
   memory: AiMemoryIcon,
+  migration: AiMigrationIcon,
   models: AiModelIcon,
   new: NavNewChatIcon,
   notifications: UiBellIcon,
@@ -112,6 +119,7 @@ const ICONS: Record<CommandPaletteIconKey, HermesIconComponent> = {
   soul: AiSoulIcon,
   subscriptions: NavUserIcon,
   updates: UiUpdateIcon,
+  voice: AiVoiceIcon,
   wanderMemory: AiDatabaseIcon,
 };
 

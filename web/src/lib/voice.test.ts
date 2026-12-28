@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getDefaultStore } from "jotai";
+import * as transport from "@/lib/transport";
+import { activeProfileAtom } from "@/stores/ui";
+import { __resetSessionProfilesForTests, setExplicitProfileRouting } from "@/lib/session-profile";
 
 import {
+  getElevenLabsVoices,
   sanitizeTextForSpeech,
   isVoiceSetupErrorMessage,
+  speakText,
   sttEnabledFromConfig,
+  transcribeAudioBlob,
   voiceAutoTtsFromConfig,
   voiceErrorMessage,
   voiceMaxRecordingSecondsFromConfig,
@@ -68,5 +75,48 @@ describe("voiceErrorMessage", () => {
 
     expect(message).toContain("语音识别还没有可用的服务商");
     expect(isVoiceSetupErrorMessage(message)).toBe(true);
+  });
+});
+
+describe("voice API profile forwarding (P0-13)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    __resetSessionProfilesForTests();
+    getDefaultStore().set(activeProfileAtom, "default");
+  });
+
+  it("passes explicit session profile query on transcribeAudioBlob, speakText, and getElevenLabsVoices", async () => {
+    getDefaultStore().set(activeProfileAtom, "default");
+    setExplicitProfileRouting(false);
+
+    class MockFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:audio/webm;base64,AAAA";
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("FileReader", MockFileReader);
+
+    const postSpy = vi
+      .spyOn(transport, "postJSON")
+      .mockResolvedValueOnce({ ok: true, transcript: "hello" })
+      .mockResolvedValueOnce({ ok: true, data_url: "data:audio/mpeg;base64,BBBB", mime_type: "audio/mpeg" });
+    const fetchSpy = vi
+      .spyOn(transport, "fetchJSON")
+      .mockResolvedValueOnce({ available: true, voices: [] });
+
+    await transcribeAudioBlob(new Blob(["a"], { type: "audio/webm" }), "profile-work");
+    expect(postSpy.mock.calls[0]?.[0]).toBe("/api/audio/transcribe?profile=profile-work");
+
+    await speakText("你好", "profile-work");
+    expect(postSpy.mock.calls[1]?.[0]).toBe("/api/audio/speak?profile=profile-work");
+
+    await getElevenLabsVoices("profile-work");
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/audio/elevenlabs/voices?profile=profile-work");
+
+    vi.unstubAllGlobals();
   });
 });
