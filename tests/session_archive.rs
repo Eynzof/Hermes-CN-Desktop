@@ -15,6 +15,17 @@ async fn request(
     verb: &str,
     route: &str,
 ) -> ApiRequestResult {
+    let active = root.join(if mode == ConnectionMode::Local {
+        "profiles/work"
+    } else {
+        "profiles/A"
+    });
+    // Local CLI attachment reports the profile's home for both fields.
+    let base = if mode == ConnectionMode::Local {
+        active.as_path()
+    } else {
+        root
+    };
     api_request_impl_with_mode(
         ApiRequestInput {
             path: route.into(),
@@ -24,12 +35,78 @@ async fn request(
         },
         &server.uri(),
         None,
-        root.join("profiles/A").to_str().unwrap(),
-        root.to_str().unwrap(),
+        active.to_str().unwrap(),
+        base.to_str().unwrap(),
         mode,
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn attached_named_cli_uses_its_own_home_and_the_real_profile_root() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("profiles/work");
+    let sibling = root.path().join("profiles/team");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sessions": [{"id": "S", "profile": "work"}], "total": 1
+        })))
+        .mount(&server)
+        .await;
+    let call = |verb, route| request(&server, root.path(), ConnectionMode::Local, verb, route);
+    let archived =
+        |home: &Path| ui_store::read_archived_session_ids(home.to_str().unwrap()).contains("S");
+    let route = "/api/sessions/S/archive?profile=work";
+    assert_eq!(call("POST", route).await.status, 200);
+    assert!(archived(&work));
+    let list: Value = serde_json::from_str(&call("GET", "/api/sessions").await.body).unwrap();
+    assert_eq!(list["total"], 0);
+    let list: Value = serde_json::from_str(
+        &call("GET", "/api/sessions?profile=work&include_archived=true")
+            .await
+            .body,
+    )
+    .unwrap();
+    assert_eq!(list["sessions"][0]["archived"], true);
+    assert_eq!(
+        call("POST", "/api/sessions/S/archive?profile=team")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        call("POST", "/api/sessions/S/archive?profile=default")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(call("DELETE", route).await.status, 200);
+    assert!(!archived(&work));
+    assert!(archived(root.path()) && archived(&sibling));
+    assert!(!work.join("profiles").exists());
+}
+
+#[tokio::test]
+async fn backslashes_cannot_bypass_local_archive_filtering() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("profiles/A")).unwrap();
+    let route = format!(r"{}\api\sessions", server.uri());
+    let res = request(&server, root.path(), ConnectionMode::Managed, "GET", &route).await;
+    assert_eq!(res.status, 400);
+    assert!(server.received_requests().await.unwrap().is_empty());
+    Mock::given(path("/api/sessions/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+        .mount(&server)
+        .await;
+    let query = format!(r"{}/api/sessions/search?q=C:\work", server.uri());
+    let res = request(&server, root.path(), ConnectionMode::Managed, "GET", &query).await;
+    assert_eq!(res.status, 200);
 }
 
 #[tokio::test]
@@ -100,6 +177,8 @@ async fn archive_and_filter_only_the_selected_profiles_copy_of_the_same_id() {
 async fn invalid_archive_profiles_fail_before_forwarding_or_opening_a_local_store() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
+    let active = root.path().join("profiles/A");
+    std::fs::create_dir_all(&active).unwrap();
     let absolute = format!("{}/api/profiles/%2e%2e/sessions/S/archive", server.uri());
     for (verb, route) in [
         ("POST", "/api/sessions/S/archive?profile=../escape"),
@@ -113,7 +192,8 @@ async fn invalid_archive_profiles_fail_before_forwarding_or_opening_a_local_stor
         let res = request(&server, root.path(), ConnectionMode::Managed, verb, route).await;
         assert_eq!(res.status, 400, "{route}");
     }
-    assert!(root.path().read_dir().unwrap().next().is_none());
+    assert!(active.read_dir().unwrap().next().is_none());
+    assert!(!root.path().join("escape").exists());
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 

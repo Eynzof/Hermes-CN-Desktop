@@ -44,7 +44,7 @@ export {
 };
 import { runtime } from "@/lib/runtime";
 import {
-  isSharedSessionId,
+  canUseBareSessionKey,
   launchProfile,
   noteListedSessions,
   sessionProfileOf,
@@ -53,11 +53,7 @@ import {
   withProfileQuery,
 } from "@/lib/session-profile";
 import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
-import {
-  getSessionFolderId,
-  pruneDeletedSessionsFromFolders,
-  removeSessionFromGrouping,
-} from "@/lib/session-folders";
+import { pruneDeletedSessionsFromFolders, removeSessionFromGrouping } from "@/lib/session-folders";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
@@ -608,6 +604,8 @@ export interface UseArchiveSessionOptions {
 interface ArchiveTarget {
   id: string;
   profile: string;
+  /** A single attached CLI can return work rows under the default list key. */
+  cacheProfile?: string;
 }
 
 function useArchiveMutation(archived: boolean, recordUndoToast = false) {
@@ -619,31 +617,28 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         ? postJSON(path, {}, MutationOkResponse)
         : deleteJSON(path, undefined, MutationOkResponse);
     },
-    onMutate: async ({ id, profile }) => {
-      const lists = { queryKey: ["sessions", profile] };
-      const searches = { queryKey: ["sessions-search", profile] };
+    onMutate: async ({ id, profile, cacheProfile }) => {
+      const scope = runtime.isManaged() ? profile : cacheProfile?.trim() || launchProfile();
+      const lists = { queryKey: ["sessions", scope] };
+      const searches = { queryKey: ["sessions-search", scope] };
+      const preserveBareKey = !canUseBareSessionKey(id, profile);
       await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
       const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
       const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
       qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
       qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
 
-      const snapshots = { sessionSnapshots, searchSnapshots };
-      if (!recordUndoToast) return { ...snapshots, undo: undefined };
+      const snapshots = { sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
+      if (!recordUndoToast) return { ...snapshots, title: undefined };
       const row = sessionSnapshots
         .map(([, data]) => data?.sessions.find((session) => session.id === id))
         .find(Boolean);
-      const shared = isSharedSessionId(id);
-      const override = shared ? undefined : readSessionTitleOverrides()[id];
+      const override = preserveBareKey ? undefined : readSessionTitleOverrides()[id];
       return {
         ...snapshots,
-        undo: {
-          title: row
-            ? sessionDisplayTitle({ id, title: override ?? row.title, preview: row.preview })
-            : override ?? `对话 ${id.slice(0, 8)}`,
-          wasPinned: !shared && isSessionPinned(id),
-          previousFolderId: getSessionFolderId(id, profile),
-        },
+        title: row
+          ? sessionDisplayTitle({ id, title: override ?? row.title, preview: row.preview })
+          : override ?? `对话 ${id.slice(0, 8)}`,
       };
     },
     onSuccess: (_result, { id, profile }, context) => {
@@ -652,11 +647,13 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         return;
       }
       forgetRememberedChatSessions([{ id, profile }]);
-      // Legacy pins have no owner. Keep a shared pin for the remaining copy.
-      if (!isSharedSessionId(id)) unpinSessions([id]);
-      removeSessionFromGrouping(id, profile);
-      if (context?.undo) {
-        rememberArchivedSession({ sessionId: id, profile, ...context.undo });
+      // An owner switch or a newly discovered duplicate can also happen in flight.
+      const preserveBareKey = context?.preserveBareKey || !canUseBareSessionKey(id, profile);
+      const wasPinned = !preserveBareKey && isSessionPinned(id);
+      if (wasPinned) unpinSessions([id]);
+      const { previousFolderId } = removeSessionFromGrouping(id, profile, { preserveBareKey });
+      if (context?.title !== undefined) {
+        rememberArchivedSession({ sessionId: id, profile, title: context.title, wasPinned, previousFolderId });
       }
     },
     onError: (_error, _target, context) => {
@@ -667,9 +664,10 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
         qc.setQueryData(queryKey, data);
       }
     },
-    onSettled: (_result, _error, { profile }) => {
-      void qc.invalidateQueries({ queryKey: ["sessions", profile] });
-      void qc.invalidateQueries({ queryKey: ["sessions-search", profile] });
+    onSettled: (_result, _error, _target, context) => {
+      if (!context) return;
+      void qc.invalidateQueries(context.lists);
+      void qc.invalidateQueries(context.searches);
     },
   });
 }

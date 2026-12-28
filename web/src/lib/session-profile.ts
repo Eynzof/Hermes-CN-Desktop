@@ -195,6 +195,11 @@ export function launchProfile(): string {
   return getDefaultStore().get(activeProfileAtom) || "default";
 }
 
+/** The registry may still be loading other profiles. Legacy UI keys belong only to the active one. */
+export function canUseBareSessionKey(id: string, profile: string): boolean {
+  return profile === launchProfile() && !isSharedSessionId(id);
+}
+
 let profileSwitchGeneration = 0;
 const profileSwitchGenerationAtom = atom(0);
 

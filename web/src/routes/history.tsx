@@ -461,7 +461,7 @@ export function HistoryRoute() {
   const handleArchive = useCallback(
     (session: SessionSummary) => {
       setOpenMenuId(null);
-      archiveSession.mutate({ id: session.id, profile: session.profile ?? listProfile });
+      archiveSession.mutate({ id: session.id, profile: session.profile?.trim() || listProfile, cacheProfile: listProfile });
     },
     [archiveSession, listProfile],
   );
@@ -482,7 +482,7 @@ export function HistoryRoute() {
   const handleUnarchive = useCallback(
     (session: SessionSummary) => {
       setOpenMenuId(null);
-      unarchiveSession.mutate({ id: session.id, profile: session.profile ?? listProfile });
+      unarchiveSession.mutate({ id: session.id, profile: session.profile?.trim() || listProfile, cacheProfile: listProfile });
     },
     [unarchiveSession, listProfile],
   );

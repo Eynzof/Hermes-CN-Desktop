@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runtime } from "@/lib/runtime";
 import { __resetSessionProfilesForTests, noteListedSessions, rememberSessionProfile } from "@/lib/session-profile";
 import { isSessionPinned, pinSession } from "@/lib/session-ui-state";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { __resetUiStoreForTests, writeUiValue } from "@/lib/ui-store";
+import { createSessionFolder, getSessionFolderId, readSessionGroupingState, SESSION_FOLDERS_STORAGE_KEY } from "@/lib/session-folders";
+import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { activeProfileAtom } from "@/stores/ui";
 import {
   archiveUndoEntriesAtom,
@@ -19,7 +21,7 @@ import { HistoryRoute } from "./history";
 const transport = vi.hoisted(() => ({ fetchJSON: vi.fn(), postJSON: vi.fn(), deleteJSON: vi.fn() }));
 vi.mock("@/lib/transport", () => transport);
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "A",
+  useActiveProfileName: () => getDefaultStore().get(activeProfileAtom),
   useProfiles: () => ({ data: [{ name: "A" }, { name: "B" }] }),
 }));
 vi.mock("@/hooks/use-gateway", () => ({
@@ -43,6 +45,77 @@ describe("history archive ownership", () => {
     store.set(activeProfileAtom, "default");
     __resetUiStoreForTests();
     __resetSessionProfilesForTests();
+  });
+
+  it.each([false, true])("updates the attached CLI list under default for a work row (archived=%s)", async (archived) => {
+    vi.spyOn(runtime, "getConnectionMode").mockReturnValue("local");
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    const row = { id: "S", profile: "work", title: "CLI 对话", archived, started_at: 1, message_count: 1 };
+    qc.setQueryData(all("default"), { sessions: [row], total: 1 });
+    qc.setQueryData(active("default"), { sessions: [row], total: 1 });
+    qc.setQueryData(search("default"), { results: [{ session_id: "S" }] });
+    const send = archived ? transport.deleteJSON : transport.postJSON;
+    send.mockResolvedValueOnce({ ok: true });
+    transport.fetchJSON.mockResolvedValue({ sessions: [], total: 0 });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/history"]}><HistoryRoute /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    if (archived) fireEvent.click(screen.getByRole("tab", { name: /^已归档/ }));
+    fireEvent.click(screen.getByRole("button", { name: "对话操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: archived ? "取消归档" : "归档" }));
+    await waitFor(() => expect(qc.isMutating()).toBe(0));
+    expect(send.mock.calls[0]?.[0]).toBe("/api/sessions/S/archive?profile=work");
+    expect(qc.getQueryData(active("default"))).toMatchObject({ sessions: [], total: 0 });
+    expect(qc.getQueryData(search("default"))).toEqual({ results: [] });
+    expect(qc.getQueryState(active("default"))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(search("default"))?.isInvalidated).toBe(true);
+    expect(transport.fetchJSON).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("preserves legacy A keys on archive and toast undo of B/S (known duplicate=%s)", async (known) => {
+    store.set(activeProfileAtom, "A");
+    vi.spyOn(runtime, "isManaged").mockReturnValue(true);
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    const row = { id: "S", profile: "B", title: "B 对话", started_at: 1, message_count: 1 };
+    qc.setQueryData(all("A"), { sessions: [], total: 0 });
+    qc.setQueryData(all("B"), { sessions: [row], total: 1 });
+    noteListedSessions("B", ["S"]);
+    if (known) rememberSessionProfile("S", "A");
+    const a = createSessionFolder({ name: "A" })!;
+    const b = createSessionFolder({ name: "B" })!;
+    const assignments = { S: a.id, ...(known ? { "B::S": b.id } : {}) };
+    writeUiValue(SESSION_FOLDERS_STORAGE_KEY, {
+      ...readSessionGroupingState(), assignments,
+      pinnedTopOrder: ["pin:S", "pin:B::S", "pin:other"],
+      groupSessionOrder: { recent: ["S", "other", "B::S"] },
+    });
+    pinSession("S");
+    transport.fetchJSON.mockResolvedValue({ sessions: [], total: 0 });
+    transport.postJSON.mockResolvedValueOnce({ ok: true });
+    transport.deleteJSON.mockResolvedValueOnce({ ok: true });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/history"]}><HistoryRoute /><ArchiveUndoToast /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "B" }));
+    fireEvent.click(screen.getByRole("button", { name: "对话操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "归档" }));
+    const undo = await screen.findByRole("button", { name: /^撤销 \(/ });
+    const legacyOrder = { pinnedTopOrder: ["pin:S", "pin:other"], groupSessionOrder: { recent: ["S", "other"] } };
+    expect.soft(isSessionPinned("S")).toBe(true);
+    expect.soft(readSessionGroupingState()).toMatchObject(legacyOrder);
+    expect.soft(readSessionGroupingState().assignments).toEqual({ S: a.id });
+    expect.soft(getSessionFolderId("S", "B", { includeBareFallback: false })).toBeNull();
+    expect.soft(store.get(archiveUndoEntriesAtom)[0]?.previousFolderId).toBe(known ? b.id : null);
+    fireEvent.click(undo);
+    await waitFor(() => expect(screen.queryByTestId("archive-undo-toast")).toBeNull());
+    expect(transport.deleteJSON.mock.calls[0]?.[0]).toBe("/api/sessions/S/archive?profile=B");
+    expect(readSessionGroupingState().assignments).toEqual(assignments);
+    expect(readSessionGroupingState()).toMatchObject(legacyOrder);
+    expect(isSessionPinned("S")).toBe(true);
   });
 
   it.each([false, true])("keeps A/S untouched when toggling B/S (archived=%s)", async (archived) => {

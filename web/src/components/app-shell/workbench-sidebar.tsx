@@ -18,7 +18,7 @@ import {
   useDeleteSessions,
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
-import { sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
+import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
 import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
@@ -443,7 +443,7 @@ export function WorkbenchSidebar({
   const archiveTargets = useMemo(() => {
     const targets = new Map<string, { id: string; profile: string }>();
     for (const row of sessions) {
-      if (!row.archived) targets.set(sessionRowKey(row), { id: row.id, profile: row.profile ?? profile });
+      if (!row.archived) targets.set(sessionRowKey(row), { id: row.id, profile: explicitProfile(row.profile) });
     }
     return targets;
   }, [sessions, profile]);
@@ -612,7 +612,7 @@ export function WorkbenchSidebar({
 
   const handleUnarchiveSession = useCallback(
     (sess: SessionSummary) => {
-      unarchiveSession.mutate({ id: sess.id, profile: sess.profile ?? profile });
+      unarchiveSession.mutate({ id: sess.id, profile: explicitProfile(sess.profile) });
     },
     [profile, unarchiveSession.mutate],
   );

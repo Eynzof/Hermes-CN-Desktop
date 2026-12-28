@@ -679,7 +679,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       state.sessions = [
         row("s-active", "当前正在阅读的对话", "default", { last_active: nowSec - 60 }),
         row("s-active", "待归档会话甲", "B", { last_active: nowSec - 120 }),
-        row("s-peer-2", "待归档会话乙", "default", { last_active: nowSec - 180 }),
+        row("s-peer-2", "待归档会话乙", "   ", { last_active: nowSec - 180 }),
       ];
 
       const { container, unmount } = renderSidebar({

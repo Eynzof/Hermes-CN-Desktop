@@ -67,21 +67,39 @@ fn archive_home(
     home_base: &str,
     profile: Option<&str>,
 ) -> Result<String, &'static str> {
+    // A local `hermes -p work` attachment reports .../profiles/work for
+    // both homes. Use its actual parent for siblings and the default store.
+    let active = Path::new(active_home);
+    let (own_name, root) =
+        if let Some(dir) = active.parent().filter(|dir| dir.ends_with("profiles")) {
+            let name = active
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("无效的会话档案名")?;
+            if !is_valid_profile_name(name)
+                || dir.is_symlink()
+                || active.is_symlink()
+                || !active.is_dir()
+            {
+                return Err("无效的当前会话档案目录");
+            }
+            let root = dir
+                .parent()
+                .and_then(Path::to_str)
+                .ok_or("无效的会话档案根目录")?;
+            (name, root)
+        } else {
+            ("default", home_base)
+        };
     let home = match profile {
         None => active_home.to_owned(),
-        // For a default/standalone home keep the configured path. After a
-        // soft switch to a named profile, default is its parent store root.
-        Some("default")
-            if crate::gateway_watchdog::is_named_profile_home(active_home, home_base) =>
-        {
-            home_base.to_owned()
-        }
-        Some("default") => active_home.to_owned(),
+        Some(name) if name == own_name => active_home.to_owned(),
+        Some("default") => root.to_owned(),
         Some(name) => {
-            if !is_valid_profile_name(name) || home_base.trim().is_empty() {
+            if !is_valid_profile_name(name) || root.trim().is_empty() {
                 return Err("无效的会话档案名或根目录");
             }
-            let profiles = Path::new(home_base).join("profiles");
+            let profiles = Path::new(root).join("profiles");
             let target = profiles.join(name);
             if profiles.is_symlink() || target.is_symlink() || !target.is_dir() {
                 return Err("会话档案目录不存在或是符号链接");
@@ -438,6 +456,10 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::os::unix::fs::symlink(&a, profiles.join("B")).unwrap();
         assert!(archive_home(base, base, Some("B")).is_err());
+        let link = profiles.join("B");
+        let linked_home = link.to_str().unwrap();
+        assert!(archive_home(linked_home, linked_home, Some("B")).is_err());
+        assert!(archive_home(linked_home, linked_home, None).is_err());
         std::os::unix::fs::symlink(
             ui_store::db_path(base),
             ui_store::db_path(a.to_str().unwrap()),

@@ -445,17 +445,22 @@ export function resolveSessionFolderId(
   state: SessionGroupingStateV1,
   sessionId: string,
   profile?: string | null,
+  { includeBareFallback = true } = {},
 ): string | null {
   const cleanId = sessionId.trim();
   if (!cleanId) return null;
   const composite = sessionFolderKey(cleanId, profile);
-  const rawFolderId = state.assignments[composite] ?? state.assignments[cleanId];
+  const rawFolderId = state.assignments[composite] ?? (includeBareFallback ? state.assignments[cleanId] : undefined);
   if (!rawFolderId) return null;
   return state.folders.some((folder) => folder.id === rawFolderId) ? rawFolderId : null;
 }
 
-export function getSessionFolderId(sessionId: string, profile?: string | null): string | null {
-  return resolveSessionFolderId(readSessionGroupingState(), sessionId, profile);
+export function getSessionFolderId(
+  sessionId: string,
+  profile?: string | null,
+  options?: { includeBareFallback?: boolean },
+): string | null {
+  return resolveSessionFolderId(readSessionGroupingState(), sessionId, profile, options);
 }
 
 export interface CreateSessionFolderInput {
@@ -563,6 +568,7 @@ export function assignSessionToFolder(
   sessionId: string,
   folderId: string | null,
   profile?: string | null,
+  { preserveBareKey = false } = {},
 ): SessionGroupingStateV1 {
   const cleanId = sessionId.trim();
   const current = readSessionGroupingState();
@@ -570,8 +576,8 @@ export function assignSessionToFolder(
 
   const composite = sessionFolderKey(cleanId, profile);
   const nextAssignments = { ...current.assignments };
-  // Clear legacy bare entry so composite key stays authoritative.
-  delete nextAssignments[cleanId];
+  // Undo can restore a sibling's composite key alongside a legacy assignment.
+  if (!preserveBareKey) delete nextAssignments[cleanId];
 
   if (folderId === null) {
     delete nextAssignments[composite];
@@ -597,13 +603,15 @@ export function unassignSessionFromFolder(
 export function removeSessionFromGrouping(
   sessionId: string,
   profile?: string | null,
+  { preserveBareKey = false } = {},
 ): { state: SessionGroupingStateV1; previousFolderId: string | null } {
   const cleanId = sessionId.trim();
   const current = readSessionGroupingState();
   if (!cleanId) return { state: current, previousFolderId: null };
 
-  const previousFolderId = resolveSessionFolderId(current, cleanId, profile);
+  const previousFolderId = resolveSessionFolderId(current, cleanId, profile, { includeBareFallback: !preserveBareKey });
   const composite = sessionFolderKey(cleanId, profile);
+  const keep = (key: string) => key !== composite && (preserveBareKey || key !== cleanId);
 
   const nextAssignments = { ...current.assignments };
   let changed = false;
@@ -611,21 +619,20 @@ export function removeSessionFromGrouping(
     delete nextAssignments[composite];
     changed = true;
   }
-  if (cleanId in nextAssignments) {
+  if (!preserveBareKey && cleanId in nextAssignments) {
     delete nextAssignments[cleanId];
     changed = true;
   }
 
   const nextPinnedTopOrder = current.pinnedTopOrder.filter((entry) => {
     if (!entry.startsWith(PIN_TOP_PREFIX)) return true;
-    const raw = entry.slice(PIN_TOP_PREFIX.length);
-    return raw !== cleanId && raw !== composite;
+    return keep(entry.slice(PIN_TOP_PREFIX.length));
   });
   if (nextPinnedTopOrder.length !== current.pinnedTopOrder.length) changed = true;
 
   const nextGroupOrder: Record<string, string[]> = {};
   for (const [groupKey, ids] of Object.entries(current.groupSessionOrder)) {
-    const kept = ids.filter((entry) => entry !== cleanId && entry !== composite);
+    const kept = ids.filter(keep);
     if (kept.length !== ids.length) changed = true;
     if (kept.length > 0) nextGroupOrder[groupKey] = kept;
   }

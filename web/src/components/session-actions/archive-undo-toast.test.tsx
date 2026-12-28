@@ -68,7 +68,7 @@ describe("ArchiveUndoToast", () => {
     fireEvent.keyDown(textarea, { key: "z", metaKey: true });
     expect(unarchiveMutateAsync).not.toHaveBeenCalled();
 
-    // Blur input: Cmd+Z immediately unarchives and restores pin & virtual folder assignment.
+    // A different profile is active. Restore B's folder without touching its sibling's bare pin.
     textarea.blur();
     await act(async () => {
       fireEvent.keyDown(window, { key: "z", metaKey: true });
@@ -76,9 +76,16 @@ describe("ArchiveUndoToast", () => {
     });
 
     expect(unarchiveMutateAsync).toHaveBeenCalledWith({ id: "sess-1", profile: "B" });
-    expect(pinSessionMock).toHaveBeenCalledWith("sess-1");
-    expect(assignSessionToFolderMock).toHaveBeenCalledWith("sess-1", "fld_research01", "B");
+    expect(pinSessionMock).not.toHaveBeenCalled();
+    expect(assignSessionToFolderMock).toHaveBeenCalledWith("sess-1", "fld_research01", "B", { preserveBareKey: true });
     expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
+  });
+
+  it("restores an unshared pin in the active profile", async () => {
+    rememberArchivedSession({ sessionId: "own", title: "本档案会话", profile: "default", wasPinned: true });
+    render(<ArchiveUndoToast />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^撤销 \(/ })); });
+    expect(pinSessionMock).toHaveBeenCalledWith("own");
   });
 
   it("auto-dismisses after 8 seconds unless hovered", () => {

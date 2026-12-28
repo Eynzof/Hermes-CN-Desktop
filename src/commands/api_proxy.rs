@@ -769,8 +769,21 @@ async fn api_request_impl_inner(
         // Url::parse collapses encoded dot segments. Keep the raw path for
         // profile validation so an invalid selector cannot become unscoped.
         let route = absolute.map_or(path.as_str(), |rest| {
-            &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
+            &rest[rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())..]
         });
+        // HTTP URL parsing treats backslashes as slashes. Reject ambiguous
+        // paths before forwarding, without restricting search query text.
+        if route
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.contains('\\'))
+        {
+            return Ok(json_result(
+                400,
+                "Bad Request",
+                serde_json::json!({"error": "无效的请求路径"}),
+            ));
+        }
         match session_archive::archive_route(route, method, hermes_home, hermes_home_base) {
             session_archive::ArchiveRoute::Pass => None,
             session_archive::ArchiveRoute::Filter(filter) => Some(filter),
