@@ -6,7 +6,7 @@
 //! - On POSIX, mints single-use tickets directly over `<control_home>/gateway.sock`
 //!   (or validated `<control_home>/gateway.sock.path` fallback) with strict lstat,
 //!   UID, mode, and 64 KiB NDJSON bounds.
-//! - Cross-platform (Windows Named Pipe / POSIX group-writable home fallback),
+//! - Windows uses a verified local Named Pipe. Only the POSIX group-writable fallback
 //!   maintains a persistent `hermes gateway tickets --serve` child bridge with
 //!   bounded line I/O and clean teardown on drop.
 //! - Provides strictly read-only discovery via `hermes gateway attach --json`
@@ -162,6 +162,8 @@ impl GatewayTicketPurpose {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayControlError {
+    #[error("gateway control peer refused: {0}")]
+    RefusedOwner(#[from] super::gateway_control_windows::RefusedOwner),
     #[error("invalid local gateway endpoint: {0}")]
     InvalidEndpoint(String),
     #[error("invalid profile route: {0}")]
@@ -1357,28 +1359,7 @@ mod unix_socket {
 
         let socket_path = resolve_control_socket(&control_home).await?;
 
-        let mut params = serde_json::Map::new();
-        params.insert(
-            "profile_id".to_string(),
-            serde_json::json!(endpoint.profile_id),
-        );
-        params.insert(
-            "instance_id".to_string(),
-            serde_json::json!(endpoint.instance_id),
-        );
-        params.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
-        if let Some(scope) = purpose.scope() {
-            params.insert("scope".to_string(), serde_json::json!(scope));
-        }
-        let mut request = serde_json::to_string(&serde_json::json!({
-            "protocol": GATEWAY_RUNTIME_PROTOCOL,
-            "id": 1,
-            "verb": "session-ticket",
-            "params": params,
-        }))
-        .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
-        request.push('\n');
-
+        let request = control_ticket_request(endpoint, purpose)?;
         let exchange = async {
             let stream = UnixStream::connect(&socket_path).await.map_err(|error| {
                 GatewayControlError::StaleOwner(format!(
@@ -1409,51 +1390,83 @@ mod unix_socket {
             .await
             .map_err(|_| GatewayControlError::Timeout("gateway ticket deadline".to_string()))?
     }
+}
 
-    fn parse_control_socket_reply(
-        line: &str,
-        endpoint: &GatewayEndpoint,
-    ) -> Result<String, GatewayControlError> {
-        let reply: serde_json::Value = serde_json::from_str(line).map_err(|error| {
-            GatewayControlError::StaleOwner(format!("invalid gateway ticket JSON: {error}"))
-        })?;
-        let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
-        let protocol = reply.get("protocol").and_then(|v| v.as_u64());
-        let id = reply.get("id").and_then(|v| v.as_u64());
-        if !ok || protocol != Some(u64::from(GATEWAY_RUNTIME_PROTOCOL)) || id != Some(1) {
-            return Err(GatewayControlError::StaleOwner(
-                "invalid gateway ticket response".to_string(),
-            ));
-        }
-        let result = reply
-            .get("result")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| {
-                GatewayControlError::StaleOwner(
-                    "gateway ticket response missing result".to_string(),
-                )
-            })?;
-        let instance_id = result.get("instance_id").and_then(|v| v.as_str());
-        let profile_id = result.get("profile_id").and_then(|v| v.as_str());
-        let ticket = result
-            .get("ticket")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-
-        if instance_id != Some(endpoint.instance_id.as_str())
-            || profile_id != Some(endpoint.profile_id.as_str())
-        {
-            return Err(GatewayControlError::StaleOwner(
-                "gateway ticket identity mismatch".to_string(),
-            ));
-        }
-        let Some(ticket) = ticket else {
-            return Err(GatewayControlError::StaleOwner(
-                "gateway ticket response missing ticket".to_string(),
-            ));
-        };
-        Ok(ticket.to_string())
+pub(super) fn control_ticket_request(
+    endpoint: &GatewayEndpoint,
+    purpose: GatewayTicketPurpose,
+) -> Result<String, GatewayControlError> {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "profile_id".to_string(),
+        serde_json::json!(endpoint.profile_id),
+    );
+    params.insert(
+        "instance_id".to_string(),
+        serde_json::json!(endpoint.instance_id),
+    );
+    params.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
+    if let Some(scope) = purpose.scope() {
+        params.insert("scope".to_string(), serde_json::json!(scope));
     }
+    let mut request = serde_json::to_string(&serde_json::json!({
+        "protocol": GATEWAY_RUNTIME_PROTOCOL,
+        "id": 1,
+        "verb": "session-ticket",
+        "params": params,
+    }))
+    .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
+    request.push('\n');
+
+    if request.len() > MAX_CONTROL_LINE_BYTES {
+        return Err(GatewayControlError::Protocol(
+            "gateway request exceeds 64 KiB".into(),
+        ));
+    }
+    Ok(request)
+}
+
+pub(super) fn parse_control_socket_reply(
+    line: &str,
+    endpoint: &GatewayEndpoint,
+) -> Result<String, GatewayControlError> {
+    let reply: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+        GatewayControlError::StaleOwner(format!("invalid gateway ticket JSON: {error}"))
+    })?;
+    let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
+    let protocol = reply.get("protocol").and_then(|v| v.as_u64());
+    let id = reply.get("id").and_then(|v| v.as_u64());
+    if !ok || protocol != Some(u64::from(GATEWAY_RUNTIME_PROTOCOL)) || id != Some(1) {
+        return Err(GatewayControlError::StaleOwner(
+            "invalid gateway ticket response".to_string(),
+        ));
+    }
+    let result = reply
+        .get("result")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            GatewayControlError::StaleOwner("gateway ticket response missing result".to_string())
+        })?;
+    let instance_id = result.get("instance_id").and_then(|v| v.as_str());
+    let profile_id = result.get("profile_id").and_then(|v| v.as_str());
+    let ticket = result
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    if instance_id != Some(endpoint.instance_id.as_str())
+        || profile_id != Some(endpoint.profile_id.as_str())
+    {
+        return Err(GatewayControlError::StaleOwner(
+            "gateway ticket identity mismatch".to_string(),
+        ));
+    }
+    let Some(ticket) = ticket else {
+        return Err(GatewayControlError::StaleOwner(
+            "gateway ticket response missing ticket".to_string(),
+        ));
+    };
+    Ok(ticket.to_string())
 }
 
 /// Mint a single-use ticket directly over the local POSIX control socket.
@@ -1512,8 +1525,8 @@ pub fn build_native_gateway_ws_url(
 ///
 /// On POSIX, mints tickets directly over the control Unix domain socket and
 /// transparently falls back to a warm `hermes gateway tickets --serve` bridge
-/// when a profile home is group-writable. On Windows, uses the persistent
-/// `hermes gateway tickets --serve` bridge.
+/// when a profile home is group-writable. Windows uses a verified Named Pipe
+/// and never bypasses peer refusal by retrying via a CLI child.
 pub struct NativeGatewayClient {
     endpoint: GatewayEndpoint,
     cli_program: Option<PathBuf>,
@@ -1551,6 +1564,43 @@ impl NativeGatewayClient {
 
     pub fn endpoint(&self) -> &GatewayEndpoint {
         &self.endpoint
+    }
+
+    /// One read-only rediscovery for an idempotent HTTP request. The caller
+    /// keeps the result request-local: this never adopts or replaces a daemon.
+    pub(crate) async fn rediscover(&self, budget: Duration) -> Result<Self, GatewayControlError> {
+        let program = self
+            .cli_program
+            .as_deref()
+            .ok_or_else(|| GatewayControlError::StaleOwner("no discovery CLI configured".into()))?;
+        let verdict = tokio::time::timeout(
+            budget,
+            discover_local_gateway_readonly(program, &self.cli_base_args, &self.cli_env, budget),
+        )
+        .await
+        .map_err(|_| GatewayControlError::Timeout("gateway rediscovery".into()))??;
+        if !verdict.is_attachable() {
+            return Err(GatewayControlError::StaleOwner(
+                "gateway is not ready".into(),
+            ));
+        }
+        let endpoint = verdict
+            .endpoint
+            .ok_or_else(|| GatewayControlError::StaleOwner("missing gateway endpoint".into()))?;
+        endpoint.validate_local()?;
+        if endpoint.profile_id != self.endpoint.profile_id
+            || endpoint.effective_control_home() != self.endpoint.effective_control_home()
+        {
+            return Err(GatewayControlError::InvalidEndpoint(
+                "gateway home changed during rediscovery".into(),
+            ));
+        }
+        Ok(Self::new(
+            endpoint,
+            self.cli_program.clone(),
+            self.cli_base_args.clone(),
+            self.cli_env.clone(),
+        ))
     }
 
     /// Mint one single-use ticket for `(purpose, profile)`.
@@ -1598,6 +1648,12 @@ impl NativeGatewayClient {
             }
         }
 
+        #[cfg(windows)]
+        {
+            let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
+            super::gateway_control_windows::mint(&routed, purpose, deadline).await
+        }
+        #[cfg(not(windows))]
         self.mint_via_bridge_until(purpose, effective_profile, deadline)
             .await
     }
@@ -1672,6 +1728,7 @@ impl NativeGatewayClient {
         session.mint(purpose, profile, timeout)
     }
 
+    #[cfg(not(windows))]
     async fn mint_via_bridge_until(
         &self,
         purpose: GatewayTicketPurpose,

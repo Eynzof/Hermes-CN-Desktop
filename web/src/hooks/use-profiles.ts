@@ -257,7 +257,7 @@ export function useSetActiveProfile() {
       await flushUiStore().catch(() => {});
       // Prefer the desktop IPC path when available. On a unified Managed Gateway
       // (v1.1 M2), switch_profile persists the sticky profile in place with
-      // `softSwitched: true` — zero backend restart and zero `/api/ws` teardown.
+      // `softSwitched: true` — same backend process, new profile-scoped renderer link.
       if (window.hermesDesktop?.switchProfile) {
         const expectSoft = isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway;
         // Legacy dashboard restarts subprocess; cover UI with transition guard +
@@ -280,6 +280,9 @@ export function useSetActiveProfile() {
           if (result.ok && result.softSwitched) {
             const switchGeneration = advanceProfileSwitchGeneration();
             runtime.applySwitchProfileResult(result);
+            // Rust retired the previous profile's cursor. Replace it before
+            // profile-scoped reads can send on the obsolete socket.
+            if (runtime.platform === "tauri") forceExistingGatewayReconnect("profile-switch");
             for (const key of PROFILE_AWARE_QUERY_KEYS) {
               void qc.cancelQueries({ queryKey: [key] });
             }

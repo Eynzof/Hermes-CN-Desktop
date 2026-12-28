@@ -1035,6 +1035,7 @@ fn commit_migrated_profile_state(
 ) -> AppResult<()> {
     let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
     let mut inner = state.inner.lock()?;
+    inner.gateway_links.invalidate();
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
     restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);

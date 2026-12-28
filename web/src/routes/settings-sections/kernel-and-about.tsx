@@ -198,12 +198,12 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
             <RuntimeField label="档案" value={process?.currentProfile ?? rendererRuntime?.currentProfile ?? "—"} />
             <RuntimeField label="Session Token" value={process?.sessionTokenPresent ? "已注入" : "未注入 / dev proxy"} />
             <RuntimeField
-              label="WS 中继"
-              value={process?.gatewayWsRelayActive ? "已启用（经中继连接）" : "未启用（直连）"}
+              label="桌面网关"
+              value={process?.gatewayWsRelayActive ? "已连接" : "未连接"}
               title={
                 process?.gatewayWsRelayActive
-                  ? "系统 WebView（如 macOS 的 WKWebView）拦截了 ws://127.0.0.1，已自动改走 Rust 中继。这是正常情况，不影响使用"
-                  : "WebView 直接连接内核的 /api/ws，与官方桌面端相同"
+                  ? "桌面端通过 Rust 连接内核的 /api/ws"
+                  : "当前没有活动的桌面网关连接"
               }
             />
             <RuntimeField label="Ownership" value={process?.ownershipState ?? "—"} mono />

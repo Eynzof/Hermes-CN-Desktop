@@ -12,6 +12,7 @@ Hermes-CN-Desktop/
 ├── src/                    Rust Tauri 后端（~24,000 行，crate lib 名 hermes_agent_cn）
 │   ├── main.rs               入口：解析 HERMES_HOME、启动 dashboard、注册 61 个命令（generate_handler!）、系统托盘
 │   ├── lib.rs / state.rs     库入口（声明 18 个 module）+ AppState（Mutex<AppStateInner>）
+│   ├── gateway_link.rs        桌面端 /api/ws 连接、有界队列与轮询确认
 │   ├── tray.rs               系统托盘菜单
 │   ├── error.rs              AppError 统一错误类型
 │   ├── environment.rs / bootstrap.rs / connection.rs / path_resolver.rs / env_file.rs
@@ -19,7 +20,6 @@ Hermes-CN-Desktop/
 │   ├── session_archive.rs / session_log.rs   会话归档与日志读取
 │   ├── commands/             61 个 #[tauri::command]（22 个模块，列表见 main.rs 的 generate_handler!）
 │   │   ├── api_proxy.rs         HTTP 代理（api_request / external_request / upload_file）
-│   │   ├── ws_proxy.rs          /api/ws WebSocket 中继（webview 原生 WS 被拦时的兜底）
 │   │   ├── gateway.rs           runtime config + gateway URL 刷新
 │   │   ├── runtime_manager.rs   managed runtime 下载/更新/回滚
 │   │   ├── desktop_update.rs    桌面端自更新
@@ -38,7 +38,7 @@ Hermes-CN-Desktop/
 │   │   ├── lib/runtime.ts         平台检测（web / electron / tauri）
 │   │   ├── lib/transport.ts       HTTP 路由（native IPC vs fetch）+ auth header 注入
 │   │   ├── lib/gateway-client.ts  网关 WS 客户端（JSON-RPC over /api/ws，退避/唤醒重连/session.resume）
-│   │   └── lib/gateway-socket-path.ts  原生 WS vs Rust 中继的 socket 路径选择与自动回退
+│   │   └── lib/gateway-transport.ts    桌面端 GatewayLink 与浏览器 WebSocket 的入口
 │   └── vite.config.ts
 ├── packages/
 │   ├── protocol/              Zod schemas（hermes-api.ts）、IPC 类型、会话日志解析
@@ -142,7 +142,7 @@ pnpm portable:package-macos-intel
 |--|---------|---------|
 | WebView 加载 | `http://localhost:9545`（Vite） | 打包的 `web/dist/` |
 | REST API | Vite proxy → dashboard（同源） | Rust IPC 代理（`api_request` command） |
-| 网关 WebSocket | `ws://localhost:9545/api/ws` → Vite proxy（`ws: true`） | webview 直连 `ws://127.0.0.1:<port>/api/ws`；被拦则 Rust 中继（`ws_proxy.rs`） |
+| 网关 WebSocket | `ws://localhost:9545/api/ws` → Vite proxy（`ws: true`） | Tauri 通过 Rust GatewayLink 连接官方 `/api/ws` |
 | Session token | Vite `/__hermes_token` 端点 | Rust `get_runtime_config` command |
 | `apiBaseUrl` | 不设置（走相对路径） | 设置为 dashboard URL |
 
@@ -167,10 +167,7 @@ pnpm portable:package-macos-intel
 唯一传输是 **JSON-RPC over WebSocket（官方 `/api/ws`）**，与官方桌面端（Core `apps/desktop`）
 架构一致；SSE+POST 旧路径（P-009）已删除。`gateway-client.ts` 是协议层 + 重连编排
 （1→15s 指数退避、唤醒/online/visibility 触发、重连后 `session.resume`；**对齐官方桌面端不主动发 synthetic ping**，半开连接靠 close/error + RPC 超时 + OS 唤醒兜底）。
-socket 载体由 `gateway-socket-path.ts` 选择：默认 webview 原生 WebSocket 直连；打包态
-webview 拦 `ws://` 时自动回退到 Rust 中继（`ws_proxy.rs`，线协议不变），结果粘性记忆在
-`HERMES_WS_PATH_LEARNED`，QA 可用 `?wspath=native|relay` 强制覆盖。
-详见 `docs/gateway-connection-overhaul.md`。
+桌面端使用 `TauriLinkSocket`。Rust 通过 `gateway-link-wake` 提示可读，前端调用 `gateway_link_poll` 按序拉取并确认处理进度。浏览器、LAN Webapp 和 Vite 浏览器开发环境使用 `BrowserWsTransport`。详见 `docs/gateway-connection-overhaul.md`。
 
 ## 不要做的事
 

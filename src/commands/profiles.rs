@@ -161,7 +161,7 @@ pub async fn switch_profile(
 
     // Unified Managed Gateway serves every profile multiplexed from one process:
     // persist the sticky active profile locally in Rust and update AppState in
-    // place with ZERO backend restart and ZERO `/api/ws` teardown.
+    // place. Only the profile-scoped renderer link is retired.
     if is_unified_gateway {
         return soft_switch_unified_gateway(&state, &name, &base, &new_home);
     }
@@ -217,6 +217,7 @@ fn soft_switch_unified_gateway(
             });
         }
         write_active_profile_sticky(base, name);
+        inner.gateway_links.invalidate();
         inner.current_profile = name.to_string();
         inner.hermes_home = new_home_str.clone();
         // Unified multiplexed Gateway never uses process-global HERMES_YOLO_MODE.
@@ -242,6 +243,7 @@ fn soft_switch_unified_gateway(
 fn commit_switched_profile_state(state: &AppState, name: &str, new_home: &str, base: &str) {
     let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(new_home);
     if let Ok(mut inner) = state.inner.lock() {
+        inner.gateway_links.invalidate();
         inner.current_profile = name.to_string();
         inner.hermes_home = new_home.to_string();
         restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);

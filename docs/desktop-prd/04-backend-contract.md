@@ -154,7 +154,7 @@ Hermes Dashboard 给桌面端提供**两条并行通道**，职责互补：
 
 | 状态 | 路由 | 用途 |
 |------|------|------|
-| √ | `WS /api/ws` | 官方 JSON-RPC 通道；打包态必要时通过 Rust `ws_proxy.rs` 中继 |
+| √ | `WS /api/ws` | 官方 JSON-RPC 通道，桌面端使用 Rust GatewayLink，浏览器使用 WebSocket |
 
 ---
 

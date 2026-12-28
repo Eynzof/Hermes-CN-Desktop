@@ -156,9 +156,8 @@ Runtime 版本采用 schema v2：`runtime-v<kernelVersion>-cn.<runtimeRevision>`
 16. main.tsx createRoot.render(<App />) → React mount
   ↓
 17. App 内部 gateway-client.ts::connect() →
-    socketFactory(ws://127.0.0.1:<port>/api/ws?token=...)
-    （gateway-socket-path.ts 选择：webview 原生 WebSocket 直连，
-    被拦则自动切 Rust 中继 ws_proxy.rs——线协议完全相同）
+    TauriLinkSocket → gateway_link_open → Rust ws_dialer
+    桌面端通过 gateway_link_poll 按序拉取 /api/ws 帧并确认处理进度
   ↓
 18. 服务端 hermes_cli/web_server.py @app.websocket("/api/ws") →
     tui_gateway/ws.py::handle_ws:

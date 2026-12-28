@@ -182,12 +182,16 @@ pub async fn refresh_gateway_url(
 }
 
 async fn refresh_gateway_url_for_state(state: &AppState) -> Result<RefreshGatewayResult, AppError> {
-    let (api_base_url, current_token) = {
+    let (api_base_url, current_token, owner) = {
         let inner = state.inner.lock()?;
         if let Some(current) = fixed_gateway_url(&inner) {
             return Ok(current);
         }
-        (inner.api_base_url.clone(), inner.session_token.clone())
+        (
+            inner.api_base_url.clone(),
+            inner.session_token.clone(),
+            crate::process::ws_dialer::BackendSnapshot::capture(&inner),
+        )
     };
 
     let env_token = std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
@@ -205,6 +209,14 @@ async fn refresh_gateway_url_for_state(state: &AppState) -> Result<RefreshGatewa
     };
 
     let mut inner = state.inner.lock()?;
+    if !owner.matches(&inner) {
+        return Ok(
+            fixed_gateway_url(&inner).unwrap_or_else(|| RefreshGatewayResult {
+                gateway_url: inner.gateway_url.clone(),
+                session_token: inner.session_token.clone(),
+            }),
+        );
+    }
     Ok(finish_gateway_refresh(
         &mut inner,
         &api_base_url,

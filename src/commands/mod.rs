@@ -39,5 +39,4 @@ pub mod soul_store;
 pub mod terminal;
 pub mod ui_store;
 pub mod ui_update;
-pub mod ws_proxy;
 pub mod yolo;

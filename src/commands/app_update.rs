@@ -11,7 +11,6 @@ use std::fs;
 #[cfg(target_os = "windows")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -1451,7 +1450,7 @@ async fn stop_owned_runtime_with(
 ) -> Result<(), String> {
     // Only take `dashboard_handle` / `native_gateway` when Desktop owns the
     // process; externally attached gateways must never be stripped (#9).
-    let (relay, mut handle, native_gateway, session_token, hermes_home) = {
+    let (mut handle, native_gateway, session_token, hermes_home) = {
         let mut inner = state
             .inner
             .lock()
@@ -1464,18 +1463,14 @@ async fn stop_owned_runtime_with(
             return Ok(());
         }
         let handle = inner.dashboard_handle.take().expect("checked owns_process");
+        inner.gateway_links.invalidate();
         (
-            inner.gateway_ws.take(),
             handle,
             inner.native_gateway.take(),
             inner.session_token.clone(),
             inner.hermes_home.clone(),
         )
     };
-    if let Some(relay) = relay {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
     crate::commands::kanban_events::shutdown();
     let outcome = tokio::task::spawn_blocking(move || {
         let stopped = stop(&mut handle, session_token.as_deref(), &hermes_home);

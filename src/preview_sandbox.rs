@@ -40,7 +40,7 @@ use tokio::sync::oneshot;
 
 use crate::connection::ConnectionMode;
 use crate::error::{AppError, AppResult};
-use crate::process::dashboard::{build_gateway_url, fetch_session_token};
+use crate::process::dashboard::fetch_session_token;
 use crate::state::{AppState, DashboardAuth};
 
 /// Exact CSP header for normal mode (`pure_offline == false`), allowing whitelisted
@@ -220,6 +220,14 @@ impl SandboxUpstream for AppStateUpstream {
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> {
         let app = self.app.clone();
         Box::pin(async move {
+            let state = app.state::<AppState>();
+            let mut owner = {
+                let inner = state.inner.lock().ok()?;
+                if inner.api_base_url != api_base_url || inner.session_token != stale_token {
+                    return None;
+                }
+                crate::process::ws_dialer::BackendSnapshot::capture(&inner)
+            };
             let fresh_token = match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
                 .ok()
                 .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
@@ -230,12 +238,9 @@ impl SandboxUpstream for AppStateUpstream {
             if fresh_token.is_none() || fresh_token == stale_token {
                 return None;
             }
-            let fresh_gateway_url = build_gateway_url(&api_base_url, fresh_token.as_deref());
-            let state = app.state::<AppState>();
-            if let Ok(mut inner) = state.inner.lock() {
-                inner.session_token = fresh_token.clone();
-                inner.gateway_url = fresh_gateway_url;
-            }
+            owner
+                .publish_token(&mut *state.inner.lock().ok()?, fresh_token.clone()?)
+                .ok()?;
             fresh_token
         })
     }

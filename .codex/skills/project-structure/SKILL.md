@@ -63,6 +63,7 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 | `state.rs` | `AppState` (`Mutex<AppStateInner>`) — shared state injected into every Tauri command |
 | `error.rs` | `AppError` unified domain error type (thiserror + Serialize) |
 | `tray.rs` | System tray menu |
+| `gateway_link.rs` | Desktop /api/ws connection, bounded spool and IPC poll/ACK |
 
 ### Bootstrap & Environment
 
@@ -111,7 +112,6 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 | Module | Purpose |
 |--------|---------|
 | `api_proxy.rs` | HTTP proxy: `api_request`, `external_request`, `upload_file` |
-| `ws_proxy.rs` | /api/ws WebSocket relay (fallback when webview native WS blocked) |
 | `gateway.rs` | Runtime config + gateway URL refresh |
 | `runtime_manager.rs` | Managed runtime download/update/rollback |
 | `desktop_update.rs` | Desktop self-update |
@@ -154,7 +154,7 @@ web/src/
 │   ├── runtime.ts              Platform detection (web / electron / tauri)
 │   ├── transport.ts            HTTP routing (native IPC vs fetch) + auth header injection
 │   ├── gateway-client.ts       Gateway WS client (JSON-RPC over /api/ws, backoff/reconnect)
-│   ├── gateway-socket-path.ts  Native WS vs Rust relay socket path selection
+│   ├── gateway-transport.ts    TauriLinkSocket and BrowserWsTransport selection
 │   └── ...                     ~150 other lib modules (models, skills, sessions, etc.)
 ├── hooks/                      React hooks (~42 files)
 │   ├── use-gateway.ts          Gateway WebSocket connection hook
@@ -331,7 +331,7 @@ Shared UI primitives:
 |--------|-----|------------|
 | WebView loads | `http://localhost:9545` (Vite) | Bundled `web/dist/` |
 | REST API | Vite proxy → dashboard (same-origin) | Rust IPC proxy (`api_request` command) |
-| Gateway events | WebSocket → Vite proxy `/api/ws` | Official `/api/ws`, fallback to Rust WS relay (`ws_proxy.rs`) |
+| Gateway events | WebSocket → Vite proxy `/api/ws` | Rust GatewayLink to `/api/ws` |
 | Session token | Vite `/__hermes_token` endpoint | Rust `get_runtime_config` command |
 | `apiBaseUrl` | Not set (relative path) | Set to dashboard URL |
 

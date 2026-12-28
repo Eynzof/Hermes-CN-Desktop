@@ -256,7 +256,7 @@ pub struct OauthSession {
 }
 
 impl OauthSession {
-    fn new(base_url: &str) -> Result<Self, AppError> {
+    pub(crate) fn new(base_url: &str) -> Result<Self, AppError> {
         let url = Url::parse(base_url).map_err(|e| {
             AppError::InvalidRequest(format!("invalid dashboard url {base_url}: {e}"))
         })?;
@@ -388,6 +388,28 @@ pub fn session_for(base_url: &str) -> Result<Arc<OauthSession>, AppError> {
     let session = Arc::new(OauthSession::new(base_url)?);
     guard.insert(key, session.clone());
     Ok(session)
+}
+
+/// A login uses a private jar until verified. Publishing it must also replace
+/// the Arc, otherwise a late Set-Cookie from the old principal can mutate it.
+pub(crate) fn replace_current(
+    expected: &Arc<OauthSession>,
+    next: Option<Arc<OauthSession>>,
+) -> bool {
+    let mut sessions = registry().lock().unwrap();
+    let key = normalize_key(expected.base_url());
+    if !sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, expected)) {
+        return false;
+    }
+    match next {
+        Some(session) => {
+            sessions.insert(key, session);
+        }
+        None => {
+            sessions.remove(&key);
+        }
+    }
+    true
 }
 
 /// Drop the cached session for a URL (logout / URL change).

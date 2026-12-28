@@ -8,7 +8,6 @@
 // build-gateway -> adopt-into-AppState dance — including recovery when the
 // target fails to boot — lives here once.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::error::AppError;
@@ -120,20 +119,16 @@ pub(crate) async fn stop_current_dashboard(
         }
     }
 
-    let (relay, dashboard_handle, native_gateway, session_token, hermes_home) = {
+    let (dashboard_handle, native_gateway, session_token, hermes_home) = {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         (
-            inner.gateway_ws.take(),
             inner.dashboard_handle.take(),
             inner.native_gateway.take(),
             inner.session_token.clone(),
             inner.hermes_home.clone(),
         )
     };
-    if let Some(relay) = relay {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
     crate::commands::kanban_events::shutdown();
     let Some(mut handle) = dashboard_handle else {
         return Ok(());
@@ -314,6 +309,7 @@ async fn spawn_and_adopt(
 
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();

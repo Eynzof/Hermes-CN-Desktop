@@ -66,13 +66,15 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
     hermes_agent_cn::process::dashboard::mark_app_exiting();
 
     let state = app.state::<AppState>();
-    let (gateway_ws, mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
-        Ok(mut inner) => (
-            inner.gateway_ws.take(),
-            inner.dashboard_handle.take(),
-            inner.session_token.clone(),
-            inner.hermes_home.clone(),
-        ),
+    let (mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
+        Ok(mut inner) => {
+            inner.gateway_links.invalidate();
+            (
+                inner.dashboard_handle.take(),
+                inner.session_token.clone(),
+                inner.hermes_home.clone(),
+            )
+        }
         Err(err) => {
             log::warn!(
                 "Failed to lock app state during {} shutdown: {}",
@@ -85,10 +87,6 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
         }
     };
 
-    if let Some(relay) = gateway_ws {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
     commands::kanban_events::shutdown();
 
     // Found before the handle stops: that stop removes the shared marker.
@@ -1385,9 +1383,11 @@ fn main() {
             commands::memory::remove_memory_entry,
             commands::memory::write_user_profile,
             commands::notify::desktop_notify,
-            commands::ws_proxy::gateway_ws_open,
-            commands::ws_proxy::gateway_ws_send,
-            commands::ws_proxy::gateway_ws_close,
+            hermes_agent_cn::gateway_link::gateway_link_open,
+            hermes_agent_cn::gateway_link::gateway_link_send,
+            hermes_agent_cn::gateway_link::gateway_link_poll,
+            hermes_agent_cn::gateway_link::gateway_link_status,
+            hermes_agent_cn::gateway_link::gateway_link_close,
             commands::kanban_events::kanban_events_open,
             commands::kanban_events::kanban_events_close,
             commands::kanban_attachments::kanban_reveal_attachment,

@@ -368,7 +368,7 @@ mod tests {
         let err = AppError::AuthSessionExpired("登录已过期".to_string());
         assert!(
             err.to_string().starts_with("AUTH_SESSION_EXPIRED: "),
-            "AUTH_SESSION_EXPIRED: prefix is matched by gateway-relay-socket.ts and must never be translated"
+            "AUTH_SESSION_EXPIRED: prefix is matched by tauri-link-socket.ts and must never be translated"
         );
         let json: serde_json::Value = serde_json::to_value(&err).unwrap();
         assert_eq!(json["code"], "auth_session_expired");

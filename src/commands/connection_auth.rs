@@ -12,7 +12,7 @@
 //! we report success, and persisted into connection.json so a saved login
 //! survives restarts.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,9 @@ fn persist_login(base_url: &str, cookies: Vec<PersistedCookie>) {
 /// Verify a freshly-populated session (mint ticket + identity) and persist it.
 async fn finish_login(
     base_url: &str,
-    session: &oauth_session::OauthSession,
+    state: &AppState,
+    previous: &Arc<oauth_session::OauthSession>,
+    session: &Arc<oauth_session::OauthSession>,
 ) -> Result<AuthIdentity, AppError> {
     // A live ticket already proves the session; identity is best-effort.
     session.mint_ws_ticket().await?; // 401 → AuthSessionExpired
@@ -89,6 +91,20 @@ async fn finish_login(
         provider: None,
         expires_at: None,
     });
+    let mut inner = state.inner.lock()?;
+    if !oauth_session::replace_current(previous, Some(session.clone())) {
+        return Err(AppError::InvalidRequest("登录会话已更换".into()));
+    }
+    if inner
+        .oauth_session
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, previous))
+    {
+        inner.gateway_links.invalidate();
+        inner.last_auth_expired_emit = None;
+        inner.oauth_session = Some(session.clone());
+        crate::commands::kanban_events::shutdown();
+    }
     persist_login(base_url, session.export_cookies());
     Ok(identity)
 }
@@ -97,6 +113,7 @@ async fn finish_login(
 #[tauri::command]
 pub async fn connection_oauth_login(
     input: OauthLoginInput,
+    state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<OauthLoginResult, AppError> {
     let base_url = connection::normalize_remote_base_url(&input.remote_url)?;
@@ -134,7 +151,8 @@ pub async fn connection_oauth_login(
         .build()
         .map_err(|e| AppError::Internal(format!("打开登录窗口失败：{e}")))?;
 
-    let session = oauth_session::session_for(&base_url)?;
+    let previous = oauth_session::session_for(&base_url)?;
+    let session = Arc::new(oauth_session::OauthSession::new(&base_url)?);
     let probe_url = url::Url::parse(&base_url)
         .map_err(|e| AppError::InvalidRequest(format!("远程服务地址无效：{e}")))?;
 
@@ -176,7 +194,7 @@ pub async fn connection_oauth_login(
         }
         if extracted.iter().any(|c| is_at_variant(&c.name)) {
             session.import_cookies(&extracted);
-            match finish_login(&base_url, &session).await {
+            match finish_login(&base_url, &state, &previous, &session).await {
                 Ok(identity) => {
                     let _ = window.destroy();
                     return Ok(OauthLoginResult {
@@ -201,9 +219,11 @@ pub async fn connection_oauth_login(
 #[tauri::command]
 pub async fn connection_password_login(
     input: PasswordLoginInput,
+    state: tauri::State<'_, AppState>,
 ) -> Result<OauthLoginResult, AppError> {
     let base_url = connection::normalize_remote_base_url(&input.remote_url)?;
-    let session = oauth_session::session_for(&base_url)?;
+    let previous = oauth_session::session_for(&base_url)?;
+    let session = Arc::new(oauth_session::OauthSession::new(&base_url)?);
     let url = format!("{}/auth/password-login", base_url);
 
     let resp = session
@@ -258,7 +278,7 @@ pub async fn connection_password_login(
         }
     }
 
-    match finish_login(&base_url, &session).await {
+    match finish_login(&base_url, &state, &previous, &session).await {
         Ok(identity) => Ok(OauthLoginResult {
             ok: true,
             identity: Some(identity),
@@ -311,20 +331,24 @@ pub async fn connection_oauth_logout(
         .post(format!("{}/auth/logout", base_url))
         .send()
         .await;
-    session.clear();
-    oauth_session::drop_session(&base_url);
-
-    // Clear persisted session cookies.
-    let mut config = connection::read_config();
-    if config.matches_remote(&base_url) {
-        config.remote_session = None;
-        let _ = connection::write_config(&config);
-    }
-
-    // If the live connection uses this session, drop it so REST/WS stop.
     {
         let mut inner = state.inner.lock()?;
-        if connection::same_remote_origin(&inner.api_base_url, &base_url) {
+        // A logout request may finish after the user has signed in again.
+        if !oauth_session::replace_current(&session, None) {
+            return Ok(());
+        }
+        session.clear();
+        let mut config = connection::read_config();
+        if config.matches_remote(&base_url) {
+            config.remote_session = None;
+            let _ = connection::write_config(&config);
+        }
+        if inner
+            .oauth_session
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &session))
+        {
+            inner.gateway_links.invalidate();
             inner.oauth_session = None;
             crate::commands::kanban_events::shutdown();
         }

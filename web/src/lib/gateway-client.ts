@@ -7,7 +7,7 @@ import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeS
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
-import { createGatewaySocket } from "./gateway-socket-path";
+import { openGatewaySocket } from "./gateway-transport";
 import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState } from "./version-check";
 import {
@@ -16,7 +16,7 @@ import {
 } from "./gateway-server-requests";
 import {
   GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
-  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
+  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocket, type GatewaySocketFactory,
 } from "./gateway-client-types";
 
 export {
@@ -45,10 +45,10 @@ export class GatewayClient {
   private readonly socketFactory: GatewaySocketFactory;
 
   constructor(socketFactory?: GatewaySocketFactory) {
-    this.socketFactory = socketFactory ?? ((url, protocols) => (protocols ? new WebSocket(url, protocols) : new WebSocket(url)));
+    this.socketFactory = socketFactory ?? openGatewaySocket;
   }
 
-  private ws: WebSocket | null = null;
+  private ws: GatewaySocket | null = null;
   private connectPromise: Promise<void> | null = null;
   private _state: ConnectionState = "idle";
   private stateListeners = new Set<(s: ConnectionState) => void>();
@@ -189,7 +189,7 @@ export class GatewayClient {
     promise = new Promise<void>((resolve, reject) => {
       let settled = false;
       let connectTimer: ReturnType<typeof setTimeout> | null = null;
-      let ws: WebSocket;
+      let ws: GatewaySocket;
       const isCurrentSocket = () => this.ws === ws;
       const clearConnectTimer = () => {
         if (!connectTimer) return;
@@ -264,7 +264,7 @@ export class GatewayClient {
 
       ws.onopen = settleOpen;
 
-      ws.onclose = (ev?: { code?: number; reason?: string }) => {
+      ws.onclose = (ev?: { code?: number; reason?: string; origin?: string }) => {
         if (!isCurrentSocket()) return;
 
         this.ws = null;
@@ -275,7 +275,7 @@ export class GatewayClient {
           this.setState("closed");
         }
 
-        this.rejectPending("WebSocket closed");
+        this.rejectPending(ev?.origin === "spool_overflow" || ev?.origin === "ipc_timeout" ? "unknown_delivery" : "WebSocket closed");
 
         // 4401 = credentials rejected, 4403 = host/origin rejected. Neither is
         // fixed by reconnecting — suppress the loop and surface an auth event
@@ -302,7 +302,7 @@ export class GatewayClient {
       };
 
       ws.onerror = () => {
-        // A terminal relay error is followed synchronously by onclose with
+        // A terminal link error is followed synchronously by onclose with
         // the peer code/reason. Leave the socket current for that dispatch.
         if (!isCurrentSocket() || ws.readyState === WebSocket.CLOSED) return;
         this.ws = null;
@@ -319,15 +319,16 @@ export class GatewayClient {
         }
       };
 
-      ws.onmessage = (ev) => {
+      ws.onmessage = (ev: { data: string }) => {
         if (!isCurrentSocket()) return;
         try {
           this.handleFrame(JSON.parse(ev.data));
-        } catch {
+        } catch (error) {
           this.emit({
             type: "gateway.protocol_error",
             payload: { message: "Malformed gateway frame" },
           });
+          if (runtime.platform === "tauri") throw error; // do not ACK a failed reduction
         }
       };
     });
@@ -389,7 +390,7 @@ export class GatewayClient {
     }
   }
 
-  private handshakeHost(ws: WebSocket) {
+  private handshakeHost(ws: GatewaySocket) {
     return {
       ws,
       isCurrentSocket: () => this.ws === ws,
@@ -403,18 +404,18 @@ export class GatewayClient {
     };
   }
 
-  private advertiseCapabilities(ws: WebSocket) {
+  private advertiseCapabilities(ws: GatewaySocket) {
     sendCapabilityAdvertisement(this.handshakeHost(ws));
   }
 
-  private probeCanonicalRuntime(ws: WebSocket) {
+  private probeCanonicalRuntime(ws: GatewaySocket) {
     const promise = sendCanonicalDescribeProbe(this.handshakeHost(ws), (settled) => {
       if (this.describePromise === settled) this.describePromise = null;
     });
     this.describePromise = promise;
   }
 
-  private async ensureCanonicalDescribe(socket: WebSocket): Promise<void> {
+  private async ensureCanonicalDescribe(socket: GatewaySocket): Promise<void> {
     if (this.describePromise) {
       await this.describePromise;
     }
@@ -635,7 +636,7 @@ export class GatewayClient {
     method: string,
     params?: Record<string, unknown>,
     options?: GatewayRequestOptions | number,
-    negotiatedSocket?: WebSocket,
+    negotiatedSocket?: GatewaySocket,
   ): Promise<T> {
     const timeoutMs =
       typeof options === "number"
@@ -784,7 +785,7 @@ let instance: GatewayClient | null = null;
 
 export function getGatewayClient(): GatewayClientLike {
   if (instance) return instance;
-  instance = new GatewayClient(createGatewaySocket);
+  instance = new GatewayClient();
   return instance;
 }
 

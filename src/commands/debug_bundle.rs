@@ -173,11 +173,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
             ownership_marker_path: handle.ownership_marker_path.clone(),
             ownership_state: handle.ownership_state.clone(),
             session_token_present: inner.session_token.is_some(),
-            gateway_ws_relay_active: inner
-                .gateway_ws
-                .as_ref()
-                .map(|relay| !relay.abort.load(std::sync::atomic::Ordering::Relaxed))
-                .unwrap_or(false),
+            gateway_ws_relay_active: inner.gateway_links.is_live(),
         });
 
         let desktop_state = json!({

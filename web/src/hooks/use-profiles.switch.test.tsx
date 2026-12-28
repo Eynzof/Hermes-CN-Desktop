@@ -17,6 +17,7 @@ import {
   retryRuntimeTransition,
 } from "@/lib/runtime-transition";
 import { PROFILE_AWARE_QUERY_KEYS, useSetActiveProfile } from "./use-profiles";
+import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
 
 vi.mock("@/lib/gateway-client", () => ({
   forceExistingGatewayReconnect: vi.fn(),
@@ -71,6 +72,18 @@ describe("useSetActiveProfile", () => {
       </JotaiProvider>
     );
   }
+
+  it("replaces the retired renderer link after a native soft switch", async () => {
+    vi.mocked(forceExistingGatewayReconnect).mockClear();
+    window.hermesDesktop = {
+      windowType: "tauri", request: vi.fn(),
+      switchProfile: vi.fn(async () => ({ ok: true, softSwitched: true, profileName: "work" })),
+    };
+    const { result } = renderHook(() => useSetActiveProfile(), { wrapper });
+    await act(async () => { await result.current.mutateAsync("work"); });
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("work");
+    expect(forceExistingGatewayReconnect).toHaveBeenCalledExactlyOnceWith("profile-switch");
+  });
 
   it("holds transition state across switch and exits cleanly on success", async () => {
     let finish!: (res: SwitchProfileResult) => void;

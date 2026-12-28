@@ -6,28 +6,9 @@
 // All mutable fields live behind a Mutex. Contention is low because IPC calls
 // come from a single renderer and are mostly sequential.
 
-use std::process::Child;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-use std::sync::Mutex;
-use tokio::sync::mpsc;
-use tokio::sync::Notify;
-
 use crate::process::port_lock::PortLock;
-
-/// Handle to the live Rust→runtime `/api/ws` relay (see commands/ws_proxy.rs).
-/// Holds only std/tokio types so this module stays decoupled from the WS crate.
-pub struct GatewayWsHandle {
-    /// Per-connection id; relay events are tagged with it so a stale relay from
-    /// a prior connection can't deliver into a freshly-opened socket's shim.
-    pub connection_id: String,
-    /// Outbound text frames pushed by `gateway_ws_send` → the writer task.
-    pub tx: mpsc::UnboundedSender<String>,
-    /// Set to stop the reader/writer tasks (checked at each loop iteration).
-    pub abort: Arc<AtomicBool>,
-    /// Wakes the reader/writer tasks so they observe `abort` promptly.
-    pub notify: Arc<Notify>,
-}
+use std::process::Child;
+use std::sync::Mutex;
 
 /// Process-lifetime browser companion endpoint. The bearer token is distinct
 /// from the dashboard credential and is accepted only by the loopback server.
@@ -486,10 +467,7 @@ pub struct AppStateInner {
     pub session_token: Option<String>,
     pub current_profile: String,
     pub dashboard_handle: Option<DashboardHandle>,
-    /// The live Rust→runtime `/api/ws` relay connection, when the webview is
-    /// on the relay socket path. `None` on webview-direct WS or before the
-    /// first relay connect.
-    pub gateway_ws: Option<GatewayWsHandle>,
+    pub gateway_links: crate::gateway_link::GatewayLinks,
     /// Lazily started when the user chooses “在浏览器中打开社区桌面版”.
     pub browser_companion: Option<BrowserCompanionHandle>,
     /// Process-lifetime loopback sandbox server for isolated Artifact previews.
@@ -571,7 +549,7 @@ impl AppState {
                 session_token: None,
                 current_profile: "default".to_string(),
                 dashboard_handle: None,
-                gateway_ws: None,
+                gateway_links: Default::default(),
                 browser_companion: None,
                 preview_sandbox: None,
                 dashboard_restart_in_flight: false,

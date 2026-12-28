@@ -414,7 +414,7 @@ mod tests {
             current_profile: "default".to_string(),
             dashboard_handle: None,
             native_gateway: None,
-            gateway_ws: None,
+            gateway_links: Default::default(),
             browser_companion: None,
             preview_sandbox: None,
             dashboard_restart_in_flight: false,

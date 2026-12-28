@@ -25,31 +25,10 @@ import {
   registerGlobalShortcut,
 } from "@/lib/shortcut-registry";
 import { __resetRoutePreloadForTests, routeKeyForPath } from "@/lib/route-preload";
-import { GatewayRelaySocket } from "@/lib/gateway-relay-socket";
-
-const mockRelayListeners = new Map<string, (event: { payload: any }) => void>();
-const mockRelayInvoke = vi.fn(async (..._args: unknown[]) => undefined);
-
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (...args: unknown[]) => mockRelayInvoke(...args),
-}));
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (eventName: string, handler: (event: { payload: any }) => void) => {
-    mockRelayListeners.set(eventName, handler);
-    return () => {
-      if (mockRelayListeners.get(eventName) === handler) {
-        mockRelayListeners.delete(eventName);
-      }
-    };
-  }),
-}));
 
 afterEach(() => {
   __resetGatewayRuntimeForTests();
   __resetRoutePreloadForTests();
-  mockRelayListeners.clear();
-  mockRelayInvoke.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -169,36 +148,6 @@ describe("Phase 2.1 — Per-session derived atoms & idle LRU eviction", () => {
       "pinned-old",
       "streaming-old",
     ]);
-  });
-});
-
-describe("Phase 2.1 — GatewayRelaySocket micro-batch ingress", () => {
-  it("delivers gateway-ws-batch frames in strict FIFO order and ignores wrong connectionId", async () => {
-    const received: string[] = [];
-    const sock = new GatewayRelaySocket("ws://127.0.0.1:9120/api/ws");
-    sock.onmessage = (ev) => received.push(ev.data);
-
-    // Wait for async open() to attach listeners and resolve gateway_ws_open.
-    await vi.waitFor(() => expect(sock.readyState).toBe(GatewayRelaySocket.OPEN));
-
-    const openCall = mockRelayInvoke.mock.calls.find((args) => args[0] === "gateway_ws_open") as
-      | [string, { input: { connectionId: string } }]
-      | undefined;
-    expect(openCall).toBeTruthy();
-    const connectionId = openCall![1].input.connectionId;
-
-    const batchListener = mockRelayListeners.get("gateway-ws-batch");
-    expect(batchListener).toBeTypeOf("function");
-
-    // Wrong connectionId is ignored.
-    batchListener!({ payload: { connectionId: "stale-id", frames: ["stale-1"] } });
-    // Matching connectionId delivers all frames in exact order.
-    batchListener!({ payload: { connectionId, frames: ["f1", "f2", "f3"] } });
-
-    expect(received).toEqual(["f1", "f2", "f3"]);
-
-    sock.close();
-    expect(mockRelayListeners.has("gateway-ws-batch")).toBe(false);
   });
 });
 

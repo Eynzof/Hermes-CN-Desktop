@@ -31,7 +31,8 @@ export interface GatewayConnectOptions {
   timeoutMs?: number;
 }
 
-export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => WebSocket;
+export type GatewaySocket = WebSocket | import("./tauri-link-socket").TauriLinkSocket;
+export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => GatewaySocket;
 
 export interface GatewayClientLike {
   state: ConnectionState;

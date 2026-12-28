@@ -4,7 +4,7 @@
 //! `apps/desktop/src/plugins/kanban/api.ts` 同一条流）。打包后的 webview 直连
 //! `ws://127.0.0.1` 会被内核的 Origin 校验拒掉（Windows 的 `http://hermesui.localhost`），
 //! 远程连接还要 OAuth 票据，所以和 `/api/ws` 一样由 Rust 用桌面端自己的凭据去连，
-//! 把文本帧转给页面。只读：内核不收客户端消息，这里只发保活 ping。
+//! 把文本帧转给页面。只读：内核不收客户端消息，只在收到 ping 时冲出自动回复的 pong。
 //!
 //! 与页面（`web/src/lib/kanban/socket.ts`）的约定：
 //!   - `kanban_events_open { connectionId, board?, since? }` → 握手成功后返回
@@ -17,7 +17,7 @@
 //! 同一时间只有一条（官方同样每个看板一条）。打开时先记一个代次：握手期间又来了新的
 //! 打开请求，或者切换后端、重启、退出登录调了 [`shutdown`]，握手完成的这条就作废关掉，
 //! 不会出现“后握手完成的反而赢”。读端 [`READ_TIMEOUT`] 内什么都没收到（内核每 20 秒
-//! ping 一次，我们每 10 秒 ping 一次也会收到 pong）就当死连接断开，页面重连。
+//! ping 一次）就当死连接断开，页面重连。
 //!
 //! 窗口收进托盘时，读端顺带对终态事件做系统通知兜底（见 `crate::kanban_notify`）。
 
@@ -31,17 +31,14 @@ use tauri::{Emitter, State};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::commands::ws_proxy::{connect_core_stream_checked, CoreSocket, GatewayWebSocket};
 use crate::error::AppError;
+use crate::process::ws_dialer::{connect_core_stream_checked, CoreSocket, GatewayWebSocket};
 use crate::state::AppState;
 
 pub const KANBAN_EVENTS_PATH: &str = "/api/plugins/kanban/events";
 
 /// 读端多久收不到任何帧（含 ping / pong）就判定死连接。
 pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// 写端保活 ping 间隔：uvicorn 20 秒收不到 pong 就断开（见 ws_proxy.rs 同一段说明）。
-const KEEPALIVE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,34 +160,9 @@ impl Relays {
             }
         }
 
-        let (mut sink, mut read) = stream.split();
-
-        // 写端只发保活 ping，顺带把 tungstenite 排队的 pong 冲出去。
-        {
-            let abort = abort.clone();
-            let notify = notify.clone();
-            tokio::spawn(async move {
-                let mut keepalive = tokio::time::interval(KEEPALIVE);
-                keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    // 先建好等待再看标志：stop() 在两者之间调用也能收到唤醒。
-                    let stopped = notify.notified();
-                    if abort.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = stopped => break,
-                        _ = keepalive.tick() => {
-                            if sink.send(Message::Ping(Default::default())).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let _ = sink.close().await;
-            });
-        }
-
+        // No application data goes upstream. A single task can flush
+        // tungstenite's queued Pong directly on the same socket.
+        let mut stream = stream;
         tokio::spawn(async move {
             let mut reason = String::from("closed");
             let mut code: Option<u16> = None;
@@ -201,13 +173,19 @@ impl Relays {
                 }
                 tokio::select! {
                     _ = stopped => break,
-                    item = tokio::time::timeout(read_timeout, read.next()) => match item {
+                    item = tokio::time::timeout(read_timeout, stream.next()) => match item {
                         Err(_) => {
                             reason = "timed out waiting for the kanban event stream".to_string();
                             break;
                         }
                         Ok(Some(Ok(Message::Text(text)))) => {
                             events.message(&connection_id, text.as_str());
+                        }
+                        Ok(Some(Ok(Message::Ping(_)))) => {
+                            if !matches!(tokio::time::timeout(read_timeout, stream.flush()).await, Ok(Ok(()))) {
+                                reason = "kanban pong flush failed".into();
+                                break;
+                            }
                         }
                         Ok(Some(Ok(Message::Close(frame)))) => {
                             code = frame.as_ref().map(|f| u16::from(f.code));
@@ -240,6 +218,7 @@ impl Relays {
                 }
             }
             events.closed(&connection_id, &reason, code);
+            let _ = tokio::time::timeout(Duration::from_millis(200), stream.close(None)).await;
         });
         true
     }
@@ -536,7 +515,7 @@ mod tests {
         let err = tokio_tungstenite::connect_async(format!("ws://{addr}{KANBAN_EVENTS_PATH}"))
             .await
             .expect_err("upgrade must be rejected");
-        assert_eq!(crate::commands::ws_proxy::ws_http_status(&err), Some(403));
+        assert_eq!(crate::process::ws_dialer::ws_http_status(&err), Some(403));
     }
 
     // ── 中继生命周期：本机起一个 WebSocket 服务当内核 ─────────────────────────

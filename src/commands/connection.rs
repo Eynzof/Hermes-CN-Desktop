@@ -462,7 +462,7 @@ async fn test_native_local_gateway_connection(
         }
     }
 
-    match crate::commands::ws_proxy::connect_native_gateway_socket(native, None).await {
+    match crate::process::ws_dialer::connect_native_gateway_socket(native, None).await {
         Ok(mut ws) => {
             let _ = ws.close(None).await;
             result.ws_ok = true;
@@ -716,6 +716,7 @@ async fn apply_remote(
     let gateway_url = dashboard::build_gateway_url(&base_url, Some(&token));
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
@@ -787,6 +788,7 @@ async fn apply_remote_oauth(
     let cookies = session.export_cookies();
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = base_url.to_string();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = None;
@@ -864,7 +866,7 @@ async fn apply_local_connection(
                     });
                 }
             }
-            match crate::commands::ws_proxy::connect_native_gateway_socket(&native, None).await {
+            match crate::process::ws_dialer::connect_native_gateway_socket(&native, None).await {
                 Ok(mut ws) => {
                     let _ = ws.close(None).await;
                 }
@@ -893,6 +895,7 @@ async fn apply_local_connection(
 
             {
                 let mut inner = state.inner.lock()?;
+                inner.gateway_links.invalidate();
                 inner.api_base_url = origin.clone();
                 inner.gateway_url = gateway_url.clone();
                 inner.session_token = None;
@@ -983,6 +986,7 @@ async fn apply_local_connection(
 
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = Some(token.clone());
@@ -1117,6 +1121,7 @@ pub(crate) async fn apply_managed(
 
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
         inner.session_token = token.clone();

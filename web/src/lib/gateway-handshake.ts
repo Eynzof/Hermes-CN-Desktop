@@ -1,5 +1,5 @@
 import type { CanonicalSessionTracker } from "./gateway-canonical-tracker";
-import { GatewayRpcError } from "./gateway-client-types";
+import { GatewayRpcError, type GatewaySocket } from "./gateway-client-types";
 import { METHOD_NOT_FOUND } from "./gateway-server-requests";
 import { setExplicitProfileRouting } from "./session-profile";
 
@@ -10,7 +10,7 @@ export interface HandshakePendingEntry {
 }
 
 export interface HandshakeHost {
-  ws: WebSocket;
+  ws: GatewaySocket;
   isCurrentSocket: () => boolean;
   nextFrameId: () => string;
   timeoutMs: number;

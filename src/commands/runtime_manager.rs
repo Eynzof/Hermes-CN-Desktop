@@ -15,7 +15,6 @@ use crate::process::dashboard;
 use crate::process::runtime;
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task;
 
@@ -72,11 +71,7 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
                 ownership_marker_path: handle.ownership_marker_path.clone(),
                 ownership_state: handle.ownership_state.clone(),
                 session_token_present: inner.session_token.is_some(),
-                gateway_ws_relay_active: inner
-                    .gateway_ws
-                    .as_ref()
-                    .map(|relay| !relay.abort.load(Ordering::Relaxed))
-                    .unwrap_or(false),
+                gateway_ws_relay_active: inner.gateway_links.is_live(),
             }
         });
         let managed_running = inner.connection_mode == ConnectionMode::Managed
@@ -332,23 +327,19 @@ fn uninstall_runtime_payload_with(
 }
 
 async fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
-    let (relay, dashboard_handle, native_gateway, token, hermes_home) = {
+    let (dashboard_handle, native_gateway, token, hermes_home) = {
         let mut inner = state.inner.lock()?;
         if inner.connection_mode != ConnectionMode::Managed {
             return Ok(());
         }
+        inner.gateway_links.invalidate();
         (
-            inner.gateway_ws.take(),
             inner.dashboard_handle.take(),
             inner.native_gateway.take(),
             inner.session_token.clone(),
             inner.hermes_home.clone(),
         )
     };
-    if let Some(relay) = relay {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
     crate::commands::kanban_events::shutdown();
     if let Some(mut handle) = dashboard_handle {
         if handle.owns_process {
@@ -1162,6 +1153,7 @@ pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), Ap
 
     {
         let mut inner = state.inner.lock()?;
+        inner.gateway_links.invalidate();
         inner.api_base_url = handle.api_base_url.clone();
         inner.gateway_url = gateway_url;
         inner.session_token = token;
