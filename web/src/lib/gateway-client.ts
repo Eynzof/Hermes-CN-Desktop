@@ -8,7 +8,7 @@ import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
 import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
-import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
+import { assertCompatible, ensureBackendCompatible, getVersionCheckState } from "./version-check";
 import {
   METHOD_NOT_FOUND, clarifyPayloadFromRequest, expireEventForCancel, isServerRequestFrame,
   translateLegacyAnswer, translateServerRequest, type OpenServerRequest, type ServerRequestFrame,
@@ -116,44 +116,66 @@ export class GatewayClient {
     this.removeWakeListeners();
   }
 
-  private compatibilityConnectPromise: Promise<void> | null = null;
-  private webappConnectPromise: Promise<void> | null = null;
-
   connect(options?: GatewayConnectOptions | number): Promise<void> {
-    if (runtime.isGatewayWebapp()) {
-      if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
-      if (this.connectPromise) return this.connectPromise;
-      if (this.webappConnectPromise) return this.webappConnectPromise;
-      this.intentionalClose = false;
-      const p = connectWebappWithTicket(runtime.getCurrentProfile(), {
-        isClosed: () => this.intentionalClose,
-        dial: (protocols) => this.connectVerified(options, protocols),
-        onAuthDenied: () => { this.authSuspended = true; this.cancelReconnect(); },
-        onRetryableError: () => { this.setState("error"); this.scheduleReconnect(); },
-      }).finally(() => { if (this.webappConnectPromise === p) this.webappConnectPromise = null; });
-      return (this.webappConnectPromise = p);
-    }
+    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.connectPromise) return this.connectPromise;
+    this.intentionalClose = false;
+    this.cancelReconnect();
+    const webapp = runtime.isGatewayWebapp();
     const version = getVersionCheckState();
-    if (runtime.platform === "web" || version.kind === "ok" || version.kind === "deferred") {
+    if (!webapp && (runtime.platform === "web" || version.kind === "ok" || version.kind === "deferred")) {
       return this.connectVerified(options);
     }
-    if (!this.compatibilityConnectPromise) {
-      this.compatibilityConnectPromise = ensureBackendCompatible().then(() => {
-        this.compatibilityConnectPromise = null;
-        return this.connectVerified(options);
-      }, error => {
-        this.compatibilityConnectPromise = null;
-        throw error;
+
+    // A ticket/version request is part of the same cancellable connection.
+    // Once replaced, its late reply must neither dial nor suspend its successor.
+    const preparing = new Promise<void>((resolve, reject) => {
+      let active = true;
+      const release = () => {
+        if (!active) return;
+        active = false;
+        this.connectPromise = null;
+        this.abortConnect = null;
+      };
+      this.abortConnect = (reason = "WebSocket closed") => {
+        release();
+        reject(new Error(reason));
+      };
+      const dial = (protocols?: string[]) => {
+        if (!active) return Promise.resolve();
+        release();
+        return this.connectVerified(options, protocols);
+      };
+      const ready = webapp ? connectWebappWithTicket(runtime.getCurrentProfile(), {
+        isClosed: () => !active,
+        dial,
+        onAuthDenied: () => {
+          if (!active) return;
+          this.authSuspended = true;
+          this.cancelReconnect();
+        },
+        onRetryableError: () => {
+          if (!active) return;
+          this.setState("error");
+          this.scheduleReconnect();
+        },
+      }) : ensureBackendCompatible().then(() => dial());
+      ready.then(resolve, (error) => {
+        if (active && !webapp && getVersionCheckState().kind === "unavailable") {
+          this.setState("error");
+          this.scheduleReconnect();
+        }
+        release();
+        reject(error);
       });
-    }
-    return this.compatibilityConnectPromise;
+    });
+    this.connectPromise = preparing;
+    return preparing;
   }
 
   private connectVerified(options?: GatewayConnectOptions | number, protocols?: string[]): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
-
-    this.intentionalClose = false;
 
     const connectTimeoutMs =
       typeof options === "number"
@@ -184,7 +206,9 @@ export class GatewayClient {
         if (settled) return;
         settled = true;
         clearConnectState();
+        this.cancelReconnect();
         this.reconnectAttempts = 0;
+        this.authSuspended = false;
         // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
         // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
         this.advertiseCapabilities(ws);
@@ -206,15 +230,6 @@ export class GatewayClient {
       const abortConnect = (reason = "WebSocket closed", state: ConnectionState = "idle") => {
         settleConnectError(new Error(reason), state);
       };
-      const rejectPending = (message: string) => {
-        this.pending.forEach(({ reject: rej, timer }) => {
-          clearTimeout(timer);
-          rej(new Error(message));
-        });
-        this.pending.clear();
-      };
-
-      this.setState("connecting");
 
       // Hard version-compatibility gate: refuse to open a WebSocket against an
       // unchecked or incompatible backend. The cached state is invalidated by
@@ -226,6 +241,7 @@ export class GatewayClient {
         syncConnectFailed = true;
         this.connectPromise = null;
         this.setState("error");
+        if (getVersionCheckState().kind !== "mismatch") this.scheduleReconnect();
         reject(e instanceof Error ? e : new Error(String(e)));
         return;
       }
@@ -254,7 +270,7 @@ export class GatewayClient {
           this.setState("closed");
         }
 
-        rejectPending("WebSocket closed");
+        this.rejectPending("WebSocket closed");
 
         // 4401 = credentials rejected, 4403 = host/origin rejected. Neither is
         // fixed by reconnecting — suppress the loop and surface an auth event
@@ -281,14 +297,16 @@ export class GatewayClient {
       };
 
       ws.onerror = () => {
-        if (!isCurrentSocket()) return;
+        // A terminal relay error is followed synchronously by onclose with
+        // the peer code/reason. Leave the socket current for that dispatch.
+        if (!isCurrentSocket() || ws.readyState === WebSocket.CLOSED) return;
         this.ws = null;
         if (!settled) {
           settleConnectError(new Error("WebSocket connection failed"), "error");
         } else {
           this.setState("error");
         }
-        rejectPending("WebSocket connection failed");
+        this.rejectPending("WebSocket connection failed");
         try { ws.close(); } catch {}
         if (!this.intentionalClose) {
           this.emitDisconnect();
@@ -310,9 +328,19 @@ export class GatewayClient {
     });
 
     if (!syncConnectFailed) {
+      // A state listener may immediately request another connection or close.
       this.connectPromise = promise;
+      this.setState("connecting");
     }
     return promise;
+  }
+
+  private rejectPending(message: string) {
+    this.pending.forEach(({ reject, timer }) => {
+      clearTimeout(timer);
+      reject(new Error(message));
+    });
+    this.pending.clear();
   }
 
   private emitDisconnect() {
@@ -339,14 +367,14 @@ export class GatewayClient {
     const jitter = delay * 0.2 * Math.random();
 
     this.reconnectAttempts += 1;
-    this.reconnectTimer = setTimeout(async () => {
+    const timer = setTimeout(async () => {
+      try { await runtime.refreshGatewayUrl(); } catch {}
+      // A close, auth rejection or explicit reconnect can race the refresh.
+      if (this.reconnectTimer !== timer) return;
       this.reconnectTimer = null;
-      if (this.intentionalClose || this._state === "open") return;
-      try {
-        await runtime.refreshGatewayUrl();
-      } catch {}
       this.connect().catch(() => {});
     }, delay + jitter);
+    this.reconnectTimer = timer;
   }
 
   private cancelReconnect() {
@@ -670,7 +698,9 @@ export class GatewayClient {
   forceReconnect(reason = "manual"): void {
     // An explicit reconnect (e.g. after re-login) clears the auth-suspend gate.
     this.authSuspended = false;
-    this.handleWake(reason, true);
+    this.intentionalClose = false;
+    if (this.autoReconnect) this.installWakeListeners();
+    this.handleWake(reason, true, true);
   }
 
   private installWakeListeners(): void {
@@ -685,8 +715,8 @@ export class GatewayClient {
     this.cleanupWakeListeners = null;
   }
 
-  private handleWake(_reason: string, forceful: boolean): void {
-    if (!this.autoReconnect || this.intentionalClose) return;
+  private handleWake(_reason: string, forceful: boolean, manual = false): void {
+    if (!manual && (!this.autoReconnect || this.intentionalClose || this.authSuspended)) return;
 
     // forceful=false 是 "提示" 路径（visibility/online）——已经 OPEN 的连接
     // 没必要 tear down。对齐官方桌面端，不主动发 synthetic ping；
@@ -700,28 +730,8 @@ export class GatewayClient {
     this.cancelReconnect();
     this.reconnectAttempts = 0;
 
-    const ws = this.ws;
-    const hadSocket = ws !== null;
-    const hadInflight = this.connectPromise !== null;
-
-    if (hadSocket || hadInflight) {
-      const abort = this.abortConnect;
-      this.abortConnect = null;
-      this.ws = null;
-      this.connectPromise = null;
-      // Settle any in-flight connect() / pre-dispatch request() waiters so
-      // wake/forceReconnect during CONNECTING never strands callers forever.
-      abort?.("WebSocket connection lost", "closed");
-      // 拒绝挂在旧 socket 上的 RPC——不然要等 120s RPC timeout，UI 卡住。
-      this.pending.forEach(({ reject, timer }) => {
-        clearTimeout(timer);
-        reject(new Error("WebSocket connection lost"));
-      });
-      this.pending.clear();
-      if (ws) {
-        try { ws.close(); } catch {}
-      }
-      this.setState("closed");
+    if (this.ws || this.connectPromise) {
+      this.detachSocket("WebSocket connection lost", "closed");
       this.emitDisconnect();
     }
 
@@ -740,24 +750,24 @@ export class GatewayClient {
   clearModelConfirmToken(sessionId: string, profile?: string) {
     this.canonical.clearConfirmToken(sessionId, "model", profile);
   }
+  private detachSocket(reason: string, state: ConnectionState) {
+    const ws = this.ws;
+    const abort = this.abortConnect;
+    this.ws = null;
+    this.connectPromise = null;
+    this.abortConnect = null;
+    this.rejectPending(reason);
+    abort?.(reason, state);
+    try { ws?.close(); } catch {}
+    this.setState(state);
+  }
+
   close() {
     this.intentionalClose = true;
     this.canonical.resetAll();
     this.cancelReconnect();
     this.removeWakeListeners();
-    this.abortConnect?.();
-    this.pending.forEach(({ reject, timer }) => {
-      clearTimeout(timer);
-      reject(new Error("WebSocket closed"));
-    });
-    this.pending.clear();
-    const ws = this.ws;
-    this.ws = null;
-    this.connectPromise = null;
-    if (ws) {
-      try { ws.close(); } catch {}
-    }
-    this.setState("idle");
+    this.detachSocket("WebSocket closed", "idle");
   }
 }
 
