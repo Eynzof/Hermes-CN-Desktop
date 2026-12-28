@@ -268,11 +268,6 @@
   background: var(--h-fill-subtle);
 }
 
-.sessionItem:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-}
-
 .checkbox {
   width: 20px;
   height: 20px;

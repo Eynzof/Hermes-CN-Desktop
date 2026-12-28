@@ -299,7 +299,7 @@
   outline: none;
 }
 .card:hover { background: color-mix(in srgb, var(--h-accent) 4%, var(--h-bg-pane)); }
-.card:focus-visible { border-color: var(--h-accent); }
+.card:focus-visible { border-color: var(--h-line-strong); }
 .card:active { cursor: grabbing; }
 .card[data-selected="true"] {
   border-color: var(--h-accent);

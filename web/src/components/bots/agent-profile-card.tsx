@@ -237,6 +237,9 @@ export function AgentProfileCard({
             collisionPadding={12}
             role="dialog"
             aria-label={`${name} 资料卡`}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+            }}
           >
             <div className={card.head}>
               {avatar}

@@ -15,6 +15,7 @@
     border-radius: 9999px;
     background: var(--h-bg-soft);
     cursor: pointer;
+    outline: none;
     transition:
       background var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),
       border-color var(--h-duration-fast, 120ms) var(--h-ease-standard, ease);

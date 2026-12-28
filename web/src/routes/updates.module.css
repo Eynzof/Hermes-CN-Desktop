@@ -337,11 +337,6 @@
   color: var(--h-text);
 }
 
-.trackTab:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 0;
-}
-
 .trackTab[data-active="true"] {
   background: var(--h-bg-thumb);
   border-color: var(--h-line-soft);

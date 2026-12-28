@@ -10,7 +10,6 @@
 .who code { font-family: var(--h-font-mono); font-size: 11px; }
 .allow { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 8px; height: var(--h-button-height-md); border: 1px solid var(--h-accent); border-radius: var(--h-radius-sm); color: var(--h-accent-contrast); background: var(--h-accent); padding: 0 16px; font-size: 13px; cursor: pointer; }
 .allow:hover:not(:disabled) { background: color-mix(in srgb, var(--h-accent) 88%, var(--h-text)); }
-.allow:focus-visible { outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent); outline-offset: 2px; }
 .allow:disabled { opacity: .45; cursor: not-allowed; }
 .empty, .done, .error, .approved { margin: 0; font-size: 12px; line-height: 1.6; }
 .empty, .approved { color: var(--h-text-3); }

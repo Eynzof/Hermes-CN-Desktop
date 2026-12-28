@@ -74,11 +74,6 @@
   background: var(--h-fill-subtle);
 }
 
-.item:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
-  outline-offset: -2px;
-}
-
 .item[data-active="true"] {
   color: var(--h-sidebar-fg-active);
   background: var(--h-fill-selected);

@@ -29,12 +29,6 @@
   color: var(--h-text-2);
 }
 
-.reasoningSummary:focus-visible {
-  border-radius: var(--h-radius-xs);
-  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
-  outline-offset: 2px;
-}
-
 .reasoningIcon {
   flex: 0 0 auto;
   color: var(--h-text-4);
@@ -196,12 +190,6 @@
   color: var(--h-text-2);
 }
 
-.activitySummary:focus-visible {
-  border-radius: var(--h-radius-xs);
-  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
-  outline-offset: 2px;
-}
-
 .activityLabel {
   min-width: 0;
   overflow: hidden;
@@ -315,12 +303,6 @@
 .toolRow:not(:disabled):hover,
 .toolRow[data-open="true"] {
   color: var(--h-text-2);
-}
-
-.toolRow:focus-visible {
-  border-radius: var(--h-radius-xs);
-  outline: 2px solid color-mix(in srgb, var(--h-accent), transparent 55%);
-  outline-offset: 2px;
 }
 
 .toolIconWrap {

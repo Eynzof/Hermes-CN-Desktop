@@ -39,6 +39,7 @@
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
+    outline: none;
     user-select: none;
     white-space: nowrap;
     transition: color var(--h-duration-fast, 120ms), background var(--h-duration-fast, 120ms);

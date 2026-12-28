@@ -48,11 +48,6 @@
   color: var(--h-text);
 }
 
-.control .option:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--h-accent) 65%, transparent);
-  outline-offset: 1px;
-}
-
 .control .option[data-active="true"] {
   background: var(--h-bg-thumb);
   color: var(--h-text);

@@ -68,11 +68,6 @@
   color: var(--h-text);
 }
 
-.closeBtn:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
-}
-
 .closeBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -185,11 +180,6 @@
 .selectedChip:hover {
   background: var(--h-bg-chip);
   border-color: var(--h-line-strong);
-}
-
-.selectedChip:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
 }
 
 .selectedChipName {
@@ -334,11 +324,6 @@
   border-left: 2px solid var(--h-accent-contrast);
   border-bottom: 2px solid var(--h-accent-contrast);
   transform: rotate(-45deg);
-}
-
-.memberCheck:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
 }
 
 .memberAvatar {

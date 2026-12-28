@@ -42,6 +42,9 @@ export function AssistantProfileCard({ trigger, model }: AssistantProfileCardPro
           collisionPadding={12}
           role="dialog"
           aria-label={`${displayName} 资料卡`}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+          }}
           onEscapeKeyDown={(event) => {
             if (avatarZoomOpen) {
               event.preventDefault();

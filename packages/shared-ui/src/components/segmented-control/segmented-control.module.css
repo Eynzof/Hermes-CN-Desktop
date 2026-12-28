@@ -35,6 +35,7 @@
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
+    outline: none;
     user-select: none;
     transition:
       background var(--h-duration-fast, 120ms) var(--h-ease-standard, ease),

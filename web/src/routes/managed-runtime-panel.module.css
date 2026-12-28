@@ -151,6 +151,7 @@
   background: var(--h-bg-soft);
   color: var(--h-text);
   font: 12px/1.4 var(--h-font-mono);
+  outline: none;
 }
 
 /* 下拉框用共享 Select：上下内边距跟同面板的输入框一致，两者等高。 */
@@ -160,7 +161,7 @@ select.fieldInput[data-size] {
 }
 
 .fieldInput:focus {
-  outline: 1px solid var(--h-accent);
+  border-color: var(--h-accent-border);
 }
 
 .updatePageLink { display: inline-flex; color: var(--h-accent); font-size: 12px; padding: 8px 0; }

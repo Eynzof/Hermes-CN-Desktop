@@ -53,12 +53,6 @@
   cursor: pointer;
 }
 
-.toggleArea:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-  border-radius: var(--h-radius-xs);
-}
-
 .hairline {
   flex: 1 1 auto;
   height: 1px;
@@ -170,11 +164,6 @@
 .iconBtn:focus-visible:not(:disabled) {
   background: var(--h-bg-chip);
   color: var(--h-sidebar-fg-active);
-}
-
-.iconBtn:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
 }
 
 .iconBtn:disabled {

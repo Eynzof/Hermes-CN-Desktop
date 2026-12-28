@@ -224,11 +224,6 @@
   border-color: var(--h-text-3);
 }
 
-.undoBtn:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-}
-
 .undoBtn:disabled {
   cursor: default;
   opacity: 0.5;
@@ -303,11 +298,6 @@
 
 .row[data-active="true"] {
   background: var(--h-fill-selected);
-}
-
-.row:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
 }
 
 /* ── Compact Single-Row Display Mode (简洁模式: ~28–32px) ─────────── */

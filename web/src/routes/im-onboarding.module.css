@@ -17,7 +17,6 @@
 .btn { height: var(--h-button-height-md); display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--h-line); color: var(--h-text); background: var(--h-bg-pane); border-radius: var(--h-radius-sm); padding: 0 var(--h-button-padding-x-md); font-family: var(--h-font-ui); font-size: var(--h-button-font-size-md); white-space: nowrap; transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .14s ease; cursor: pointer; }
 .btn:hover:not(:disabled) { border-color: var(--h-line-strong); background: var(--h-fill-subtle); }
 .btn:active:not(:disabled) { transform: scale(0.98); }
-.btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent); outline-offset: 2px; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .primary { color: var(--h-accent-contrast); background: var(--h-accent); border-color: var(--h-accent); font-weight: 700; }
 .primary:hover:not(:disabled) { color: var(--h-accent-contrast); background: color-mix(in srgb, var(--h-accent) 86%, var(--h-bg-pane)); border-color: color-mix(in srgb, var(--h-accent) 92%, var(--h-bg-pane)); }

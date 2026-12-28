@@ -41,11 +41,6 @@
   background: var(--h-bg-soft);
 }
 
-.card:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
-}
-
 .card:disabled {
   cursor: default;
 }
