@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ const ACTIONS = new Set(["promote", "set-percent", "pause", "revoke"]);
 const SAFE_ID = /^[0-9A-Za-z._-]{1,128}$/;
 const SAFE_ASSET_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,254}$/;
 const MAX_ASSET_BYTES = 480 * 1024 * 1024;
+const PUBLIC_VERSION = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|canary|nightly|prototype(?:\.nightly)?)[.-]?\d+(?:\.\d+)*)?$/;
 
 function parseArgs(argv) {
   const positional = [];
@@ -53,18 +54,10 @@ export function sqlValue(value) {
   return `'${String(value).replaceAll("'", "''")}'`;
 }
 
-function shell(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: options.cwd,
-    encoding: "utf8",
-    env: { ...process.env, ...options.env },
-    stdio: options.capture === false ? "inherit" : ["ignore", "pipe", "pipe"],
-  });
-  if (result.status !== 0) {
-    throw new Error(
-      `${command} ${args.join(" ")} 失败：${result.stderr?.trim() || result.stdout?.trim() || result.status}`,
-    );
-  }
+function shell(command, args) {
+  // Neither argv (SQL) nor child output (Wrangler, gh) is safe to log.
+  const result = spawnSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  if (result.status !== 0) throw new Error("控制面子进程失败");
   return result.stdout?.trim() ?? "";
 }
 
@@ -99,10 +92,7 @@ function context(options) {
 
 function executeD1(sql, options, json = false) {
   const ctx = context(options);
-  if (ctx.dryRun) {
-    process.stdout.write(`${sql}\n`);
-    return "";
-  }
+  if (ctx.dryRun) return "";
   const database = resolvedDatabase(ctx.database);
   const args = [
     "exec",
@@ -169,22 +159,43 @@ ${update}`;
 function createDevice(options) {
   const id = required(options, "id");
   const ring = required(options, "ring");
-  const endpoint = required(options, "endpoint");
   if (!SAFE_ID.test(id)) throw new Error("device id 无效");
   if (!RESTRICTED_RINGS.has(ring)) throw new Error("device ring 必须是 prototype / canary / beta");
-  const endpointUrl = new URL(endpoint);
-  if (endpointUrl.protocol !== "https:" || !endpointUrl.pathname.includes("/v1/check/")) {
-    throw new Error("endpoint 必须是 Cloudflare /v1/check/ HTTPS 地址");
+  const { dryRun } = context(options);
+  let tokenHash = options["token-sha256"];
+  let invitationFile;
+  if (tokenHash !== undefined) {
+    // Public Actions only registers a digest of an independently provisioned device token.
+    if (typeof tokenHash !== "string" || !/^[a-f0-9]{64}$/i.test(tokenHash)) throw new Error("设备摘要无效");
+    tokenHash = tokenHash.toLowerCase();
+  } else {
+    const endpoint = required(options, "endpoint");
+    const url = new URL(endpoint);
+    if (url.protocol !== "https:" || !url.pathname.includes("/v1/check/") || url.username || url.password) {
+      throw new Error("endpoint 必须是 Cloudflare /v1/check/ HTTPS 地址");
+    }
+    const token = randomBytes(32).toString("base64url");
+    tokenHash = createHash("sha256").update(token).digest("hex");
+    if (!dryRun) {
+      if (process.env.GITHUB_ACTIONS === "true") throw new Error("Actions 仅接受设备摘要");
+      invitationFile = required(options, "invitation-file");
+      // Fail before registering a device if the private destination already exists.
+      writeFileSync(invitationFile, JSON.stringify({
+        schemaVersion: 1, endpoint, channel: ring, deviceId: id, token,
+      }), { flag: "wx", mode: 0o600 });
+    }
   }
-  const token = randomBytes(32).toString("base64url");
-  const tokenHash = createHash("sha256").update(token).digest("hex");
-  executeD1(
-    `INSERT INTO devices (id, token_sha256, ring, status) VALUES (${sqlValue(id)}, ${sqlValue(tokenHash)}, ${sqlValue(ring)}, 'active');`,
-    options,
-  );
-  process.stdout.write(
-    `${JSON.stringify({ schemaVersion: 1, endpoint, channel: ring, deviceId: id, token }, null, 2)}\n`,
-  );
+  try {
+    executeD1(
+      "INSERT INTO devices (id, token_sha256, ring, status) VALUES (" +
+      [id, tokenHash, ring, "active"].map(sqlValue).join(", ") + ");",
+      options,
+    );
+  } catch (error) {
+    if (invitationFile) rmSync(invitationFile, { force: true });
+    throw error;
+  }
+  return { channel: ring };
 }
 
 function disableDevice(options) {
@@ -324,19 +335,32 @@ function registerDraft(options) {
       statements.push(insertReleaseSql(release, audit));
     }
     executeD1(statements.join("\n"), options);
+    return { channel, version: record.desktopVersion };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
+export function releaseSummary(row) {
+  const { version, channel, status, rollout_percent: percent } = row;
+  return {
+    version: typeof version === "string" && PUBLIC_VERSION.test(version) ? version : undefined,
+    channel: ALL_CHANNELS.has(channel) ? channel : undefined,
+    status: ["draft", "published", "paused", "revoked"].includes(status) ? status : undefined,
+    rolloutPercent: Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : undefined,
+  };
+}
+
 function releaseStatus(options) {
   const id = required(options, "id");
+  if (!SAFE_ID.test(id)) throw new Error("release ID 无效");
   const rows = queryD1(
-    `SELECT id, channel, version, target, arch, status, rollout_percent, github_release_tag, github_asset_url, mirror_url, sha256, size, bundled_core_version, bundled_runtime_version, runtime_revision, desktop_sha, core_sha, bundled_runtime_tag FROM releases WHERE id = ${sqlValue(id)};`,
+    "SELECT channel, version, status, rollout_percent FROM releases WHERE id = " + sqlValue(id) + ";",
     options,
   );
-  if (options["dry-run"] !== true && rows.length !== 1) throw new Error(`release 不存在：${id}`);
-  if (rows.length) process.stdout.write(`${JSON.stringify(rows[0], null, 2)}\n`);
+  if (options["dry-run"] === true) return;
+  if (rows.length !== 1) throw new Error("release 不存在");
+  return rows[0];
 }
 
 function verifyReleaseMutation(action, id, percent, options) {
@@ -352,35 +376,50 @@ function verifyReleaseMutation(action, id, percent, options) {
       ? { status: "paused", rollout_percent: 0 }
       : { status: "published", rollout_percent: percent };
   if (rows[0].status !== expected.status || rows[0].rollout_percent !== expected.rollout_percent) {
-    throw new Error(`release 操作未达到期望状态：${JSON.stringify(rows[0])}`);
+    throw new Error("release 操作未达到期望状态");
   }
+  return expected;
 }
 
-export function main(argv = process.argv.slice(2)) {
-  const { positional, options } = parseArgs(argv);
-  const [subject, action] = positional;
+function execute(subject, action, options) {
   if (subject === "device" && action === "create") return createDevice(options);
   if (subject === "device" && action === "disable") return disableDevice(options);
   if (subject === "release" && action === "register-draft") return registerDraft(options);
   if (subject === "release" && action === "status") return releaseStatus(options);
   if (subject === "release" && ACTIONS.has(action)) {
     const id = required(options, "id");
-    const percent = options.percent === undefined ? undefined : Number(options.percent);
+    const percent = action === "promote" || action === "set-percent" ? Number(required(options, "percent")) : 0;
     executeD1(releaseMutationSql(action, id, percent), options);
-    verifyReleaseMutation(action, id, percent, options);
-    return;
+    return verifyReleaseMutation(action, id, percent, options);
   }
   throw new Error(
     "用法：device create|disable；release register-draft|promote|set-percent|pause|revoke|status",
   );
 }
 
+export function main(argv = process.argv.slice(2)) {
+  const { positional: [subject, action], options } = parseArgs(argv);
+  const result = execute(subject, action, options);
+  // execute only accepts known subject/action pairs. No free-form input, child
+  // response, SQL, error message, or credential may reach the output streams.
+  process.stdout.write(JSON.stringify({
+    action: subject + "-" + action,
+    timestamp: new Date().toISOString(),
+    exitCode: 0,
+    dryRun: options["dry-run"] === true,
+    verified: subject === "release" && ACTIONS.has(action) && result ? true : undefined,
+    ...releaseSummary(result ?? {}),
+  }) + "\n");
+}
+
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
   try {
     main();
-  } catch (error) {
-    process.stderr.write(`hot-update-control: ${error.message}\n`);
+  } catch {
+    process.stderr.write(JSON.stringify({
+      timestamp: new Date().toISOString(), exitCode: 1, status: "failed",
+    }) + "\n");
     process.exitCode = 1;
   }
 }

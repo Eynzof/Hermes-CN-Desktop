@@ -39,8 +39,8 @@
 
 ## 4. 指定用户如何收到测试版
 
-1. 管理工作流执行 `device-create`，生成随机 token，只把 SHA-256 写入 D1。
-2. 工作流产生保存 1 天的一次性邀请 JSON。
+1. 已在设备端生成独立随机 token 时，在管理工作流执行 `device-create`。只把 token 的 SHA-256 十六进制摘要填入 `device_token_sha256`，原文和邀请 JSON 不进入 Actions。
+2. 需要生成邀请时，改在受控本机执行 `node scripts/hot-update-control.mjs device create --database <D1> --remote --id <设备> --ring <渠道> --endpoint <检查地址> --invitation-file <新文件路径>`。CLI 会同时登记 D1 并独占创建文件。通过受控渠道交付，导入后删除文件。
 3. 测试用户在高级设置导入；token 进入系统凭据库，配置文件只留下 endpoint/channel/device ID。
 4. 客户端访问 `/v1/check/prototype/...` 或对应 ring。
 5. D1 中 device 必须 active、ring 一致；release 必须 published 且设备落入灰度 bucket。

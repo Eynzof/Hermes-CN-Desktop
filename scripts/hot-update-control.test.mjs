@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   releaseMutationSql,
+  releaseSummary,
   sqlValue,
   validateReleaseChannel,
 } from "./hot-update-control.mjs";
@@ -60,4 +61,19 @@ test("D1 registration requires a published release with the matching channel kin
     () => validateReleaseChannel({ isDraft: false, isPrerelease: false }, "beta"),
     /prerelease/,
   );
+});
+
+test("release summary accepts only typed, public status fields", () => {
+  const row = {
+    status: "published", channel: "stable", version: "1.0.8", rollout_percent: 5,
+    authorization: "Bearer hidden", token: "hidden", mirror_url: "https://example.com/?token=hidden",
+  };
+  assert.deepEqual(releaseSummary(row), {
+    status: "published", channel: "stable", version: "1.0.8", rolloutPercent: 5,
+  });
+  const nightly = "1.0.8-prototype.nightly.20261228.1";
+  assert.equal(releaseSummary({ version: nightly }).version, nightly);
+  assert.equal(JSON.stringify(releaseSummary({
+    status: "Bearer hidden", version: "1.0.8-secret", channel: "private", rollout_percent: ["hidden"],
+  })), "{}");
 });

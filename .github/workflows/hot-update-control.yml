@@ -24,6 +24,9 @@ on:
       device_id:
         description: "device-create/device-disable 使用"
         required: false
+      device_token_sha256:
+        description: "device-create 只填设备端随机 token 的 SHA-256（64 位十六进制），严禁填写 token 原文"
+        required: false
       ring:
         description: "prototype/canary/beta"
         required: false
@@ -58,7 +61,6 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       D1_DATABASE: ${{ inputs.control_environment == 'hot-update-production' && vars.HOT_UPDATE_PRODUCTION_D1 || vars.HOT_UPDATE_STAGING_D1 }}
-      CONTROL_ENDPOINT: ${{ inputs.control_environment == 'hot-update-production' && vars.HOT_UPDATE_PRODUCTION_ENDPOINT || vars.HOT_UPDATE_STAGING_ENDPOINT }}
       MIRROR_ORIGIN: ${{ inputs.control_environment == 'hot-update-production' && vars.HOT_UPDATE_PRODUCTION_MIRROR_ORIGIN || vars.HOT_UPDATE_STAGING_MIRROR_ORIGIN }}
       HERMES_ALLOW_PRODUCTION_HOT_UPDATE: ${{ inputs.control_environment == 'hot-update-production' && secrets.HERMES_ALLOW_PRODUCTION_HOT_UPDATE || '' }}
     steps:
@@ -72,68 +74,48 @@ jobs:
         with:
           version: "9"
       - run: pnpm install --frozen-lockfile
-      - name: Validate protected inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$D1_DATABASE"
-          if [ "${{ inputs.control_environment }}" = hot-update-production ]; then
-            test "$HERMES_ALLOW_PRODUCTION_HOT_UPDATE" = 1
-          fi
-          case "${{ inputs.action }}" in
-            device-create|device-disable) test -n "${{ inputs.device_id }}" ;;
-            release-register-draft)
-              test -n "${{ inputs.release_tag }}"
-              test -n "${{ inputs.release_channel }}"
-              test -n "$MIRROR_ORIGIN"
-              ;;
-            release-*) test -n "${{ inputs.release_id }}" ;;
-          esac
       - name: Execute one audited control operation
         shell: bash
         run: |
           set -euo pipefail
+          test -n "$D1_DATABASE"
+          # Keep dispatch data out of generated shell source and runner step logs.
+          input() { jq -r --arg key "$1" '.inputs[$key] // ""' "$GITHUB_EVENT_PATH"; }
           common=(--database "$D1_DATABASE" --remote)
-          if [ "${{ inputs.control_environment }}" = hot-update-production ]; then
+          if [ "$(input control_environment)" = hot-update-production ]; then
+            test "$HERMES_ALLOW_PRODUCTION_HOT_UPDATE" = 1
             common+=(--production)
           fi
-          case "${{ inputs.action }}" in
+          case "$(input action)" in
             device-create)
               node scripts/hot-update-control.mjs device create "${common[@]}" \
-                --id "${{ inputs.device_id }}" --ring "${{ inputs.ring }}" \
-                --endpoint "$CONTROL_ENDPOINT" | tee invitation.json
+                --id="$(input device_id)" --ring="$(input ring)" \
+                --token-sha256="$(input device_token_sha256)"
               ;;
             device-disable)
-              node scripts/hot-update-control.mjs device disable "${common[@]}" --id "${{ inputs.device_id }}"
+              node scripts/hot-update-control.mjs device disable "${common[@]}" --id="$(input device_id)"
               ;;
             release-register-draft)
               node scripts/hot-update-control.mjs release register-draft "${common[@]}" \
-                --tag "${{ inputs.release_tag }}" --channel "${{ inputs.release_channel }}" \
+                --tag="$(input release_tag)" --channel="$(input release_channel)" \
                 --mirror-origin "$MIRROR_ORIGIN"
               ;;
             release-promote)
               node scripts/hot-update-control.mjs release promote "${common[@]}" \
-                --id "${{ inputs.release_id }}" --percent "${{ inputs.percent }}"
+                --id="$(input release_id)" --percent="$(input percent)"
               ;;
             release-set-percent)
               node scripts/hot-update-control.mjs release set-percent "${common[@]}" \
-                --id "${{ inputs.release_id }}" --percent "${{ inputs.percent }}"
+                --id="$(input release_id)" --percent="$(input percent)"
               ;;
             release-pause)
-              node scripts/hot-update-control.mjs release pause "${common[@]}" --id "${{ inputs.release_id }}"
+              node scripts/hot-update-control.mjs release pause "${common[@]}" --id="$(input release_id)"
               ;;
             release-revoke)
-              node scripts/hot-update-control.mjs release revoke "${common[@]}" --id "${{ inputs.release_id }}"
+              node scripts/hot-update-control.mjs release revoke "${common[@]}" --id="$(input release_id)"
               ;;
             release-status)
-              node scripts/hot-update-control.mjs release status "${common[@]}" --id "${{ inputs.release_id }}"
+              node scripts/hot-update-control.mjs release status "${common[@]}" --id="$(input release_id)"
               ;;
+            *) exit 1 ;;
           esac
-      - name: Upload one-time invitation
-        if: inputs.action == 'device-create'
-        uses: actions/upload-artifact@v4
-        with:
-          name: hot-update-invitation-${{ inputs.device_id }}
-          path: invitation.json
-          retention-days: 1
-          if-no-files-found: error
