@@ -1,13 +1,18 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type AnimationEvent,
   type FocusEvent,
   type MouseEvent,
   type PointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { useAtomValue } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -33,6 +38,7 @@ import {
   ImResetIcon,
   NavAgentIcon,
   NavArtifactsIcon,
+  NavDocsIcon,
   NavGroupsIcon,
   NavKanbanIcon,
   UiSettingsIcon,
@@ -101,6 +107,13 @@ const RAIL_PRIMARY_DEFS: Record<RailNavItemId, RailPrimaryDef> = {
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;
 const ADVANCED_TAB_DEF = TOP_TABS.find((t) => t.id === "advanced")!;
 const RAIL_ICON_MOTION_FALLBACK_MS = 520;
+const KNOWLEDGE_PLACEHOLDER_LABEL = "知识库";
+const KNOWLEDGE_PLACEHOLDER_HINT = "研发中";
+const KNOWLEDGE_PLACEHOLDER_ARIA_LABEL = "知识库（研发中）";
+const KNOWLEDGE_PLACEHOLDER_TITLE = "知识库 · 研发中";
+const RAIL_TOOLTIP_OFFSET_PX = 8;
+const RAIL_TOOLTIP_VIEWPORT_MARGIN_PX = 8;
+const RAIL_TOOLTIP_FALLBACK_HEIGHT_PX = 24;
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -275,6 +288,162 @@ function SortableRailButton({
           </span>
         ) : null}
       </button>
+    </div>
+  );
+}
+
+interface ComingSoonRailButtonProps {
+  railDragging: boolean;
+}
+
+function ComingSoonRailButton({ railDragging }: ComingSoonRailButtonProps) {
+  const tooltipId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const tooltipRef = useRef<HTMLSpanElement>(null);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
+
+  const handleHide = useCallback(() => {
+    setTooltipOpen(false);
+    setTooltipPos(null);
+  }, []);
+
+  const handleShow = useCallback(() => {
+    if (railDragging) return;
+    setTooltipOpen(true);
+  }, [railDragging]);
+
+  useEffect(() => {
+    if (railDragging) {
+      handleHide();
+    }
+  }, [railDragging, handleHide]);
+
+  useLayoutEffect(() => {
+    if (!tooltipOpen) {
+      setTooltipPos(null);
+      return;
+    }
+    const triggerEl = triggerRef.current;
+    const tooltipEl = tooltipRef.current;
+    if (!triggerEl || !tooltipEl) return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const tooltipRect = tooltipEl.getBoundingClientRect();
+    const tooltipWidth = tooltipRect.width || tooltipEl.offsetWidth || 0;
+    const tooltipHeight =
+      tooltipRect.height || tooltipEl.offsetHeight || RAIL_TOOLTIP_FALLBACK_HEIGHT_PX;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+
+    const maxLeft = Math.max(
+      RAIL_TOOLTIP_VIEWPORT_MARGIN_PX,
+      viewportW - tooltipWidth - RAIL_TOOLTIP_VIEWPORT_MARGIN_PX,
+    );
+    const left = Math.min(
+      Math.max(RAIL_TOOLTIP_VIEWPORT_MARGIN_PX, triggerRect.right + RAIL_TOOLTIP_OFFSET_PX),
+      maxLeft,
+    );
+
+    const centeredTop = triggerRect.top + (triggerRect.height - tooltipHeight) / 2;
+    const maxTop = Math.max(
+      RAIL_TOOLTIP_VIEWPORT_MARGIN_PX,
+      viewportH - tooltipHeight - RAIL_TOOLTIP_VIEWPORT_MARGIN_PX,
+    );
+    const top = Math.min(Math.max(RAIL_TOOLTIP_VIEWPORT_MARGIN_PX, centeredTop), maxTop);
+
+    setTooltipPos({ left: Math.round(left), top: Math.round(top) });
+  }, [tooltipOpen]);
+
+  useEffect(() => {
+    if (!tooltipOpen) return;
+    const onScroll = () => handleHide();
+    const onResize = () => handleHide();
+    const onBlur = () => handleHide();
+    const onPointerDown = (event: Event) => {
+      if (
+        triggerRef.current &&
+        event.target instanceof Node &&
+        triggerRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      handleHide();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleHide();
+      }
+    };
+
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [tooltipOpen, handleHide]);
+
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    handleShow();
+  };
+
+  const portalTooltip =
+    tooltipOpen && typeof document !== "undefined"
+      ? createPortal(
+          <span
+            ref={tooltipRef}
+            id={tooltipId}
+            className={s.railTooltip}
+            role="tooltip"
+            data-testid="rail-knowledge-tooltip"
+            style={
+              tooltipPos
+                ? { left: `${tooltipPos.left}px`, top: `${tooltipPos.top}px` }
+                : { left: 0, top: 0, visibility: "hidden" }
+            }
+          >
+            {KNOWLEDGE_PLACEHOLDER_HINT}
+          </span>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <div className={s.railSlot} data-rail-placeholder-slot="knowledge">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={s.railBtn}
+        data-rail-placeholder="knowledge"
+        data-coming-soon="true"
+        aria-disabled="true"
+        aria-label={KNOWLEDGE_PLACEHOLDER_ARIA_LABEL}
+        aria-describedby={tooltipOpen ? tooltipId : undefined}
+        title={KNOWLEDGE_PLACEHOLDER_TITLE}
+        onClick={handleClick}
+        onMouseEnter={handleShow}
+        onMouseLeave={handleHide}
+        onFocus={handleShow}
+        onBlur={handleHide}
+        data-no-drag
+      >
+        <span className={s.railBtnIcon} aria-hidden="true">
+          <NavDocsIcon size={20} aria-hidden="true" />
+        </span>
+        <span className={s.railBtnLabel} aria-hidden="true">
+          {KNOWLEDGE_PLACEHOLDER_LABEL}
+        </span>
+      </button>
+      {portalTooltip}
     </div>
   );
 }
@@ -481,6 +650,10 @@ export function WorkbenchRailNav({
     setContextMenu(null);
   };
 
+  const dividerIndex = order.findIndex((_, index) =>
+    shouldShowRailGroupDividerBefore(order, index),
+  );
+
   return (
     <div
       className={s.rail}
@@ -499,26 +672,32 @@ export function WorkbenchRailNav({
             {order.map((itemId, index) => {
               const item = RAIL_PRIMARY_DEFS[itemId];
               const active = isPrimaryActive(item);
-              const showGroupDivider = shouldShowRailGroupDividerBefore(order, index);
+              const showGroupDivider = index === dividerIndex;
               return (
-                <div key={item.id} className={s.railSlot}>
+                <Fragment key={item.id}>
                   {showGroupDivider ? (
-                    <div className={s.railGroupDivider} aria-hidden="true" />
+                    <ComingSoonRailButton railDragging={isRailDragging} />
                   ) : null}
-                  <SortableRailButton
-                    item={item}
-                    active={active}
-                    railDragging={isRailDragging}
-                    liveCount={derivedLiveCount}
-                    groupDotTone={groupDotTone}
-                    pendingMemoryCount={pendingMemoryCount}
-                    onClick={() => handlePrimaryClick(item)}
-                    onContextMenu={handleOpenContextMenu}
-                    onPreload={() => preloadRoute(destinationFor(item))}
-                  />
-                </div>
+                  <div className={s.railSlot}>
+                    {showGroupDivider ? (
+                      <div className={s.railGroupDivider} aria-hidden="true" />
+                    ) : null}
+                    <SortableRailButton
+                      item={item}
+                      active={active}
+                      railDragging={isRailDragging}
+                      liveCount={derivedLiveCount}
+                      groupDotTone={groupDotTone}
+                      pendingMemoryCount={pendingMemoryCount}
+                      onClick={() => handlePrimaryClick(item)}
+                      onContextMenu={handleOpenContextMenu}
+                      onPreload={() => preloadRoute(destinationFor(item))}
+                    />
+                  </div>
+                </Fragment>
               );
             })}
+            {dividerIndex < 0 ? <ComingSoonRailButton railDragging={isRailDragging} /> : null}
           </nav>
         </SortableContext>
       </DndContext>

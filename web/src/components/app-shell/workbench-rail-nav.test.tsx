@@ -356,6 +356,9 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     expect(css).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 13%, transparent)");
     expect(css).toContain(".railBtn:active:not(:disabled)");
     expect(css).toContain("transform: scale(0.955);");
+    expect(css).toContain(".railBtn[aria-disabled=\"true\"]");
+    expect(css).toContain(".railTooltip");
+    expect(css).toContain("position: fixed;");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
 
     for (const key of [
@@ -525,5 +528,96 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "群聊" }));
     expect(screen.getByTestId("location-full").textContent).toBe("/groups/room-pricing");
+  });
+
+  it("renders disabled 知识库 placeholder before the group divider with portaled 研发中 tooltip and blocks navigation", () => {
+    const { container, onSelectRailView } = renderRail("/artifacts");
+
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    const knowledgeBtn = screen.getByRole("button", { name: "知识库（研发中）" });
+    expect(nav.contains(knowledgeBtn)).toBe(true);
+    expect(knowledgeBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(knowledgeBtn.hasAttribute("disabled")).toBe(false);
+    expect(knowledgeBtn.getAttribute("data-coming-soon")).toBe("true");
+    expect(knowledgeBtn.getAttribute("data-rail-item")).toBeNull();
+    expect(knowledgeBtn.getAttribute("title")).toBe("知识库 · 研发中");
+    expect(knowledgeBtn.textContent).toBe("知识库");
+    expect(knowledgeBtn.querySelector('[data-hermes-icon="nav-docs"]')).not.toBeNull();
+    expect(knowledgeBtn.querySelector("[data-icon-anim]")).toBeNull();
+
+    // Positioned directly after 产物库 and before the group divider / 配置
+    const artifactsBtn = screen.getByRole("button", { name: "产物库" });
+    const configBtn = screen.getByRole("button", { name: "配置" });
+    const divider = nav.querySelector('[class*="railGroupDivider"]');
+    expect(divider).not.toBeNull();
+    expect(
+      Boolean(
+        artifactsBtn.compareDocumentPosition(knowledgeBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(knowledgeBtn.compareDocumentPosition(divider!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(divider!.compareDocumentPosition(configBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Hover opens a portaled tooltip in document.body (never clipped by railPrimary overflow)
+    fireEvent.mouseEnter(knowledgeBtn);
+    const hoveredTooltip = screen.getByRole("tooltip");
+    expect(hoveredTooltip.textContent).toBe("研发中");
+    expect(hoveredTooltip.parentElement).toBe(document.body);
+    expect(container.contains(hoveredTooltip)).toBe(false);
+    expect(knowledgeBtn.getAttribute("aria-describedby")).toBe(hoveredTooltip.id);
+
+    // Escape dismisses tooltip cleanly
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(knowledgeBtn.getAttribute("aria-describedby")).toBeNull();
+
+    // Clicking does not navigate or call onSelectRailView, and reveals the 研发中 tooltip
+    fireEvent.click(knowledgeBtn);
+    expect(screen.getByTestId("location").textContent).toBe("/artifacts");
+    expect(onSelectRailView).not.toHaveBeenCalled();
+    expect(screen.getByRole("tooltip").textContent).toBe("研发中");
+
+    // Mouse leave closes the tooltip
+    fireEvent.mouseLeave(knowledgeBtn);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Focus opens tooltip; active rail drag suppresses and closes it
+    fireEvent.focus(knowledgeBtn);
+    expect(screen.getByRole("tooltip").textContent).toBe("研发中");
+    act(() => {
+      railState.lastDndOnDragStart?.({ active: { id: "agents" } } as unknown as DragStartEvent);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      railState.lastDndOnDragCancel?.({ active: { id: "agents" } } as unknown as DragCancelEvent);
+    });
+  });
+
+  it("places 知识库 placeholder at the end of railPrimary when custom mixed order hides the group divider", () => {
+    const { container } = renderRail("/");
+
+    act(() => {
+      railState.lastDndOnDragEnd?.({
+        active: { id: "config" },
+        over: { id: "agents" },
+      } as unknown as DragEndEvent);
+    });
+
+    const nav = screen.getByRole("navigation", { name: "主导航" });
+    expect(nav.querySelector('[class*="railGroupDivider"]')).toBeNull();
+
+    const knowledgeSlot = nav.querySelector('[data-rail-placeholder-slot="knowledge"]');
+    expect(knowledgeSlot).not.toBeNull();
+    expect(nav.lastElementChild).toBe(knowledgeSlot);
+
+    // Sortable rail item list remains strictly the 7 sortable entries
+    const ordered = Array.from(container.querySelectorAll("[data-rail-item]")).map((el) =>
+      el.getAttribute("data-rail-item"),
+    );
+    expect(ordered).toHaveLength(7);
   });
 });
