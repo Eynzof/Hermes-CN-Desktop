@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
+import { sessionRowKey } from "@/lib/session-profile";
 import {
   DndContext,
   DragOverlay,
@@ -465,11 +466,11 @@ export function WorkbenchChatsPane({
                 >
                   {active.map((sess) => (
                     <SortableSessionItem
-                      key={`sort-active:${sess.id}`}
+                      key={`sort-active:${sessionRowKey(sess)}`}
                       session={sess}
                       groupKey={ACTIVE_GROUP_KEY}
                       currentFolderId={folderIdOf(sess)}
-                      disabled={Boolean(pendingArchiveIds?.has(sess.id))}
+                      disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                     >
                       {renderRow(sess, { allowQuickArchive: false })}
                     </SortableSessionItem>
@@ -511,12 +512,12 @@ export function WorkbenchChatsPane({
                       const isActive = isSessionActiveStatus(vs.status);
                       return (
                         <SortableSessionItem
-                          key={`sort-pin:${sess.id}`}
+                          key={`sort-pin:${sessionRowKey(sess)}`}
                           session={sess}
                           groupKey={PINNED_TOP_GROUP_KEY}
                           currentFolderId={null}
                           topItemId={item.topId}
-                          disabled={Boolean(pendingArchiveIds?.has(sess.id))}
+                          disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                           dropIndicator={pinnedTopDropIndicatorFor(item.topId, index)}
                         >
                           {renderRow(sess, {
@@ -591,7 +592,7 @@ export function WorkbenchChatsPane({
                       {recent.map((sess, index) => {
                         const dayBreak = recentDayBreaks.get(index);
                         return (
-                          <Fragment key={`sort-rec:${sess.id}`}>
+                          <Fragment key={`sort-rec:${sessionRowKey(sess)}`}>
                             {dayBreak ? (
                               <div
                                 className={r.recentDayHeading}
@@ -606,7 +607,7 @@ export function WorkbenchChatsPane({
                               session={sess}
                               groupKey={RECENT_GROUP_KEY}
                               currentFolderId={null}
-                              disabled={Boolean(pendingArchiveIds?.has(sess.id))}
+                              disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                               dropIndicator={sessionDropIndicatorFor(
                                 RECENT_GROUP_KEY,
                                 sess.id,

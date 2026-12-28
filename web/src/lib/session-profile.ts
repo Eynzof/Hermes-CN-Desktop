@@ -17,7 +17,7 @@ import { activeProfileAtom } from "@/stores/ui";
  * 一组档案，最近用过的（打开、新建、续聊）排在最后：
  * - 列表只补上没见过的档案，不改顺序；
  * - 只认 id 的地方（续聊、重连）取最近用过的那个；
- * - 删除、重命名、链接用列表行自带的档案；有重名的 id，链接总是带上 `?profile=`，当前档案也带。
+ * - 归档、删除、重命名、链接用列表行自带的档案；有重名的 id，链接总是带上 `?profile=`，当前档案也带。
  *
  * 记录放在内存里，同时写进 UI 存储（刷新页面后重连时还要知道该按哪个档案恢复对话）。
  * UI 存储按当前档案分开放，切换档案后会换成新档案的那份：内存里的记录不丢，新档案那份并进来。
@@ -195,6 +195,11 @@ export function launchProfile(): string {
   return getDefaultStore().get(activeProfileAtom) || "default";
 }
 
+/** The registry may still be loading other profiles. Legacy UI keys belong only to the active one. */
+export function canUseBareSessionKey(id: string, profile: string): boolean {
+  return profile === launchProfile() && !isSharedSessionId(id);
+}
+
 let profileSwitchGeneration = 0;
 const profileSwitchGenerationAtom = atom(0);
 
@@ -242,6 +247,11 @@ export function setExplicitProfileRouting(enabled: boolean | null): void {
 /** 始终返回非空的显式档案名（用于上传、Cron、规范网关请求）。 */
 export function explicitProfile(profile?: string | null): string {
   return cleanName(profile) || launchProfile();
+}
+
+/** 侧栏合并多档案列表时，行和延迟归档队列都按所属档案区分同名对话。 */
+export function sessionRowKey(row: { id: string; profile?: string | null }): string {
+  return `${explicitProfile(row.profile)}:${row.id}`;
 }
 
 /** 发请求时要不要带 `profile`：规范多档案网关下始终显式携带；旧单档案模式仅在异于当前档案时携带。 */
