@@ -48,12 +48,6 @@
   color: var(--h-accent);
 }
 
-.gatewayButton:focus-visible {
-  outline: 1px solid var(--h-accent-border);
-  outline-offset: 3px;
-  border-radius: var(--h-radius-xs);
-}
-
 .restartButton {
   appearance: none;
   border: 1px solid transparent;
@@ -77,11 +71,6 @@
   color: var(--h-text);
   border-color: transparent;
   background: var(--h-fill-subtle);
-}
-
-.restartButton:focus-visible {
-  outline: 1px solid var(--h-accent-border);
-  outline-offset: 2px;
 }
 
 .restartButton:disabled {
@@ -197,7 +186,6 @@
 .gatewayRetry:hover,
 .gatewayRetry:focus-visible {
   background: var(--h-bg-soft);
-  outline: 1px solid var(--h-accent-border);
 }
 
 .updateLink {
@@ -211,8 +199,8 @@
   white-space: nowrap;
 }
 .updateLink[data-attention="true"] { color: var(--h-accent); }
-.updateLink:hover { color: var(--h-text); }
-.updateLink:focus-visible { outline: 1px solid var(--h-accent); outline-offset: 4px; }
+.updateLink:hover,
+.updateLink:focus-visible { color: var(--h-text); }
 /* 右侧「内核 · 界面 · 软件更新」一组：整组是去软件更新页的入口。 */
 .versionGroup {
   display: inline-flex;
@@ -242,8 +230,10 @@
 .updateBadge[data-attention="true"] { color: var(--h-accent); }
 .versionLink:hover .lbl,
 .versionLink:hover .val,
-.versionLink:hover .updateBadge { color: var(--h-accent); }
-.versionLink:focus-visible { outline: 1px solid var(--h-accent); outline-offset: 4px; overflow: visible; }
+.versionLink:hover .updateBadge,
+.versionLink:focus-visible .lbl,
+.versionLink:focus-visible .val,
+.versionLink:focus-visible .updateBadge { color: var(--h-accent); }
 @media (max-width: 1100px) {
   .statusbar > .stat, .statusbar > .sep, .right > .stat, .right > .sep { display: none; }
   .right { margin-left: auto; }

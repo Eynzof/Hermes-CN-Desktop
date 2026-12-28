@@ -66,8 +66,8 @@
   /* Depth is expressed by restrained surface layers and tokenized subtle shadows. */
   --h-shadow-sm: var(--h-shadow-rest);
   --h-shadow-lg: var(--h-shadow-float);
-  --h-focus-outline: 2px solid var(--h-accent);
-  --h-focus-outline-danger: 2px solid var(--h-err);
+  --h-focus-outline: none;
+  --h-focus-outline-danger: none;
   --h-focus-ring: none;
   --h-focus-ring-danger: none;
 

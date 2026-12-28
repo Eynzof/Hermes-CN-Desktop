@@ -95,11 +95,6 @@
   box-shadow: var(--h-session-status-action-shadow);
 }
 
-.archiveAction:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--h-accent) 45%, transparent);
-  outline-offset: 0;
-}
-
 .archiveAction:disabled {
   cursor: default;
   opacity: 0.52;

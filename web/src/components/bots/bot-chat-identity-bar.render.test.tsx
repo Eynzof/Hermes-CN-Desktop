@@ -113,6 +113,18 @@ describe("BotChatIdentityBar", () => {
     expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
   });
 
+  it("dismisses AgentProfileCard on Escape without bouncing focus back onto the avatar trigger button", () => {
+    renderBar();
+
+    const trigger = screen.getByTestId("bot-chat-identity-trigger");
+    fireEvent.click(trigger);
+    const card = screen.getByRole("dialog", { name: "备忘官 资料卡" });
+
+    fireEvent.keyDown(card, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "备忘官 资料卡" })).toBeNull();
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
   it("navigates cleanly to /agents when clicking the 管理智能体 shortcut", () => {
     renderBar();
 

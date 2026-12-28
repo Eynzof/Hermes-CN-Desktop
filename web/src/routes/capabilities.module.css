@@ -194,11 +194,6 @@
   border-color: var(--h-accent);
 }
 
-.node:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: var(--h-space-1);
-}
-
 .nodeHead, .nodeHead strong, .detail, .destination, .destination span { min-width: 0; }
 .nodeHead strong, .detail, .destination span {
   white-space: nowrap;

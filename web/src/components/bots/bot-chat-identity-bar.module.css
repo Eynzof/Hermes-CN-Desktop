@@ -33,11 +33,6 @@
   border-color: var(--h-line-strong);
 }
 
-.identityBtn:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-}
-
 .avatarWrap {
   flex: 0 0 auto;
   width: 24px;
@@ -141,11 +136,6 @@
   color: var(--h-text);
 }
 
-.actionBtn:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-}
-
 .manageLink {
   flex: 0 0 auto;
   height: 28px;
@@ -169,11 +159,6 @@
 .manageLink:hover {
   background: var(--h-fill-subtle);
   color: var(--h-text);
-}
-
-.manageLink:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
 }
 
 .actionIcon {

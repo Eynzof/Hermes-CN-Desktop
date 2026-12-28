@@ -103,11 +103,6 @@
   opacity: 0.9;
 }
 
-.avatarButton:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
-}
-
 /* 消息下面的一排操作：复制、回复、朗读。对齐主对话克制风格。 */
 .actions {
   display: flex;
@@ -140,11 +135,6 @@
 
 .actions button:hover {
   color: var(--h-text);
-}
-
-.actions button:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
 }
 
 .actions button svg {

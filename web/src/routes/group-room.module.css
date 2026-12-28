@@ -272,11 +272,6 @@
   color: var(--h-text);
 }
 
-.memberChip:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
-}
-
 .memberAvatarWrap {
   flex: 0 0 auto;
   width: 24px;

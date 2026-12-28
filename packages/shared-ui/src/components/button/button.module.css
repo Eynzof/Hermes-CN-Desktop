@@ -25,6 +25,7 @@
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  outline: none;
   user-select: none;
   -webkit-app-region: no-drag;
   transition:
@@ -170,15 +171,6 @@
 
 .button[data-icon-only="true"][data-size="lg"] {
   width: var(--h-button-height-lg);
-}
-
-.button:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 2px;
-}
-
-.button[data-tone="danger"]:focus-visible {
-  outline-color: var(--h-err);
 }
 
 .button:active:not(:disabled):not([data-variant="plain"]) {

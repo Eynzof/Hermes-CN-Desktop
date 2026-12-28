@@ -151,11 +151,6 @@
   color: var(--h-text);
 }
 
-.capsuleButton:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: -1px;
-}
-
 .capsuleButton[data-open="true"] {
   background: var(--h-fill-selected);
   color: var(--h-text);

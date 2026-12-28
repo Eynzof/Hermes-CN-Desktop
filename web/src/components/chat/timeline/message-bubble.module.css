@@ -129,11 +129,6 @@
   border-color: var(--h-color-border-strong);
 }
 
-.retryNowButton:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: 1px;
-}
-
 .retryNowButton:disabled {
   cursor: default;
   opacity: 0.65;

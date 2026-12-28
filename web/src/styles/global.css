@@ -81,6 +81,36 @@
     user-select: text;
   }
 
+  /* Clear browser / WKWebView default focus rings on buttons, links, ARIA
+     controls, non-text inputs, and focusable containers (including body-
+     portaled Radix dialogs and popovers) so clicks or Escape focus fallback
+     never paint a stray black/blue outline. Text inputs retain their own soft
+     border-color / focus-within highlight. */
+  *:not(input):not(textarea):not(select):not([contenteditable="true"]):not([contenteditable=""]):not([contenteditable="plaintext-only"]):focus,
+  *:not(input):not(textarea):not(select):not([contenteditable="true"]):not([contenteditable=""]):not([contenteditable="plaintext-only"]):focus-visible,
+  :where(
+    input[type="checkbox"],
+    input[type="radio"],
+    input[type="range"],
+    input[type="button"],
+    input[type="submit"],
+    input[type="reset"],
+    input[type="file"],
+    input[type="color"]
+  ):focus,
+  :where(
+    input[type="checkbox"],
+    input[type="radio"],
+    input[type="range"],
+    input[type="button"],
+    input[type="submit"],
+    input[type="reset"],
+    input[type="file"],
+    input[type="color"]
+  ):focus-visible {
+    outline: none;
+  }
+
   /* Fallback for non-fine-pointer (touch) or pre-hydration environments.
      Never pair `scrollbar-width: thin` with `::-webkit-scrollbar` on Safari 18+ /
      macOS WKWebView, because `scrollbar-width: thin` disables `::-webkit-scrollbar`
@@ -121,35 +151,8 @@
   display: none;
 }
 
-/* High-priority accessibility and host-platform overrides stay unlayered so they
-   apply consistently across both #root and body-portaled Radix dialogs/popovers.
-   Scope :focus-visible strictly to interactive controls so scrollable layout
-   containers (e.g. .scroll with tabIndex=-1 on macOS WKWebView after pressing
-   Esc) never draw a stray full-width outline border. */
-body :is(
-  a[href],
-  button,
-  summary,
-  [role="button"],
-  [role="link"],
-  [role="tab"],
-  [role="menuitem"],
-  [role="menuitemcheckbox"],
-  [role="menuitemradio"],
-  [role="option"],
-  [role="switch"],
-  [role="checkbox"],
-  [role="radio"],
-  [role="slider"],
-  [role="combobox"],
-  [role="listbox"],
-  [role="treeitem"],
-  [tabindex="0"]
-):focus-visible:not(input):not(textarea):not(select):not([contenteditable="true"]) {
-  outline: var(--h-focus-outline) !important;
-  outline-offset: 2px;
-}
-
+/* High-priority host-platform overrides stay unlayered so they apply
+   consistently across both #root and body-portaled Radix dialogs/popovers. */
 body[data-hermes-host-os="linux"][data-hermes-window-type="tauri"] * {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

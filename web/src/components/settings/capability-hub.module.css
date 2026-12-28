@@ -146,11 +146,6 @@
   background: var(--h-bg-pane);
 }
 
-.choiceCard:focus-visible {
-  outline: var(--h-focus-outline);
-  outline-offset: var(--h-space-1);
-}
-
 .choiceHead {
   display: flex;
   align-items: center;

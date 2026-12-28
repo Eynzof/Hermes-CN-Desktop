@@ -698,10 +698,6 @@
   color: var(--h-text-2);
 }
 
-.cliDetailRow:focus-visible {
-  border-radius: var(--h-radius-xs);
-}
-
 .cliDetailRow:disabled {
   cursor: default;
   opacity: 1;

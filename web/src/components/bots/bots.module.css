@@ -274,11 +274,6 @@
   outline-offset: 2px;
 }
 
-.blobOption:focus-visible {
-  outline: 2px solid var(--h-accent);
-  outline-offset: 2px;
-}
-
 .blobOption:disabled {
   cursor: default;
   opacity: 0.6;
@@ -426,11 +421,6 @@
   border-color: var(--h-line-strong);
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-rest);
-}
-
-.cosIcebreakerBtn:focus-visible {
-  outline: 2px solid var(--h-accent);
-  outline-offset: 2px;
 }
 
 .cosIcebreakerTop {
