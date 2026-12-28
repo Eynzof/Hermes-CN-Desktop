@@ -131,10 +131,12 @@ export function ConnectionSection({
   const [tokenInput, setTokenInput] = useState("");
   const [probeStatus, setProbeStatus] = useState<ProbeStatus>("idle");
   const probeSeq = useRef(0);
+  const authGenRef = useRef(0);
   // OAuth gate state (populated when a remote probe reports auth_required).
   const [authProviders, setAuthProviders] = useState<AuthProviderInfo[]>([]);
   const [identity, setIdentity] = useState<AuthIdentity | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [pwUser, setPwUser] = useState("");
   const [pwPass, setPwPass] = useState("");
   const [testing, setTesting] = useState(false);
@@ -202,6 +204,13 @@ export function ConnectionSection({
   // A remote that enforces a login gate uses OAuth/cookie auth, not a token.
   const gated = mode === "remote" && probeStatus === "authRequired";
 
+  useEffect(() => {
+    authGenRef.current += 1;
+    setLoggingIn(false);
+    setLoggingOut(false);
+    setMessage((prev) => (prev?.remoteLoginUrl ? prev : null));
+  }, [mode, trimmedRemoteUrl]);
+
   // When the URL changes, drop any shown identity (it belonged to the old
   // gateway); if the new gateway is gated and we have a saved session, restore.
   useEffect(() => {
@@ -220,59 +229,63 @@ export function ConnectionSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gated, trimmedRemoteUrl]);
 
-  const handleOauthLogin = async (): Promise<void> => {
-    if (!desktop?.connectionOauthLogin) return;
+  const runFencedLogin = async (
+    login: () => Promise<{ ok: boolean; identity?: AuthIdentity | null; error?: string }>,
+    onOk?: () => void,
+  ): Promise<void> => {
+    const gen = ++authGenRef.current;
     setLoggingIn(true);
     setMessage(null);
     try {
-      const r = await desktop.connectionOauthLogin(trimmedRemoteUrl);
+      const r = await login();
+      if (authGenRef.current !== gen) return;
       if (r.ok) {
         setIdentity(r.identity ?? null);
+        onOk?.();
         setMessage({ tone: "ok", text: "登录成功" });
         notifyConnectionAuthRestored();
       } else {
         setMessage({ tone: "error", text: r.error ?? "登录失败" });
       }
     } catch (error) {
+      if (authGenRef.current !== gen) return;
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
-      setLoggingIn(false);
+      if (authGenRef.current === gen) setLoggingIn(false);
     }
   };
 
-  const handlePasswordLogin = async (provider: string): Promise<void> => {
-    if (!desktop?.connectionPasswordLogin) return;
-    setLoggingIn(true);
-    setMessage(null);
-    try {
-      const r = await desktop.connectionPasswordLogin({
-        remoteUrl: trimmedRemoteUrl,
-        provider,
-        username: pwUser,
-        password: pwPass,
-      });
-      if (r.ok) {
-        setIdentity(r.identity ?? null);
-        setPwPass("");
-        setMessage({ tone: "ok", text: "登录成功" });
-        notifyConnectionAuthRestored();
-      } else {
-        setMessage({ tone: "error", text: r.error ?? "登录失败" });
-      }
-    } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setLoggingIn(false);
-    }
-  };
+  const handleOauthLogin = () =>
+    desktop?.connectionOauthLogin ? runFencedLogin(() => desktop.connectionOauthLogin!(trimmedRemoteUrl)) : Promise.resolve();
+
+  const handlePasswordLogin = (provider: string) =>
+    desktop?.connectionPasswordLogin
+      ? runFencedLogin(
+          () => desktop.connectionPasswordLogin!({ remoteUrl: trimmedRemoteUrl, provider, username: pwUser, password: pwPass }),
+          () => setPwPass(""),
+        )
+      : Promise.resolve();
 
   const handleLogout = async (): Promise<void> => {
-    if (!desktop?.connectionOauthLogout) return;
+    if (!desktop?.connectionOauthLogout || loggingOut) return;
+    const gen = ++authGenRef.current;
+    const targetUrl = trimmedRemoteUrl;
+    setLoggingOut(true);
+    setMessage(null);
     try {
-      await desktop.connectionOauthLogout(trimmedRemoteUrl);
-    } catch {}
-    setIdentity(null);
-    setMessage({ tone: "ok", text: "已退出登录" });
+      await desktop.connectionOauthLogout(targetUrl);
+      if (authGenRef.current !== gen) return;
+      setIdentity(null);
+      setMessage({ tone: "ok", text: "已退出登录" });
+    } catch (error) {
+      if (authGenRef.current !== gen) return;
+      setMessage({
+        tone: "error",
+        text: `退出登录失败：${error instanceof Error ? error.message : String(error || "未知错误")}`,
+      });
+    } finally {
+      if (authGenRef.current === gen) setLoggingOut(false);
+    }
   };
 
   const remoteReady = gated
@@ -588,7 +601,13 @@ export function ConnectionSection({
               </div>
               <div className={s.rowRight} style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
                 {identityLabel ? (
-                  <Button type="button" variant="outline" onClick={() => void handleLogout()} disabled={disabled}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleLogout()}
+                    disabled={disabled || loggingOut}
+                    loading={loggingOut}
+                  >
                     退出登录
                   </Button>
                 ) : (

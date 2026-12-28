@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getDefaultStore } from "jotai";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetSessionProfilesForTests,
+  rememberSessionProfile,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import {
   classifyArtifactFence,
   splitMarkdownWithArtifacts,
@@ -24,6 +32,8 @@ import { postJSON } from "@/lib/transport";
 afterEach(() => {
   cleanup();
   resetArtifactCardPersistenceCacheForTests();
+  getDefaultStore().set(activeProfileAtom, "default");
+  __resetSessionProfilesForTests();
   vi.clearAllMocks();
 });
 
@@ -171,5 +181,152 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
         view: "preview",
       }),
     );
+  });
+
+  it("persists and deduplicates cross-profile session artifacts under the session owner profile", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    rememberSessionProfile("sess-work-only", "work");
+
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockImplementation(async (path: string) => ({
+      slug: path.includes("profile=work") ? "work-slug" : "default-slug",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-work-only",
+      session_title: "工作会话",
+      profile: path.includes("profile=work") ? "work" : "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-28T10:00:00Z",
+      updated_at: "2026-12-28T10:00:00Z",
+      versions: [],
+      current_files: [],
+    }));
+
+    const { rerender } = render(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-work-only", sessionTitle: "工作会话", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?profile=work");
+    expect(vi.mocked(postJSON).mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        session_id: "sess-work-only",
+        profile: "work",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /打开产物预览：可视化报表/ }));
+    expect(openArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slug: "work-slug",
+        profile: "work",
+        inlineDraft: expect.objectContaining({ profile: "work" }),
+      }),
+    );
+
+    // Same sessionId + contentHash under a different explicit owner profile must NOT collide in dedup cache.
+    rerender(
+      <ArtifactChatContext.Provider
+        value={{ sessionId: "sess-work-only", sessionTitle: "默认会话", profile: "default", openArtifact }}
+      >
+        <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+      </ArtifactChatContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledTimes(2);
+    });
+    expect(vi.mocked(postJSON).mock.calls[1]?.[0]).toBe("/api/artifacts?profile=default");
+  });
+
+  it("defers auto-POST during cached/shared session switch until router aligns, never posting to work when switching to default/B", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    // Session B exists in BOTH default and work caches, with "work" most recently used!
+    rememberSessionProfile("sess-shared-b", "default");
+    rememberSessionProfile("sess-shared-b", "work");
+
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "default-cached-slug",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-shared-b",
+      session_title: "默认共享会话 B",
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-28T10:00:00Z",
+      updated_at: "2026-12-28T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    function RouteHarness({ sessionId }: { sessionId: string }) {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="align-route-default-b"
+            onClick={() => navigate("/tasks/sess-shared-b?profile=default")}
+          >
+            align
+          </button>
+          <ArtifactChatContext.Provider
+            value={{ sessionId, sessionTitle: "默认共享会话 B", openArtifact }}
+          >
+            <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+          </ArtifactChatContext.Provider>
+        </>
+      );
+    }
+
+    // URL still points to /tasks/sess-a?profile=work while component renders shared session B.
+    render(
+      <MemoryRouter initialEntries={["/tasks/sess-a?profile=work"]}>
+        <RouteHarness sessionId="sess-shared-b" />
+      </MemoryRouter>,
+    );
+
+    await new Promise((r) => window.setTimeout(r, 25));
+    // Must NOT prematurely POST into "work" (even though sessionProfileOf("sess-shared-b") === "work")!
+    expect(postJSON).not.toHaveBeenCalled();
+
+    // Once router commits /tasks/sess-shared-b?profile=default, auto-POST runs ONLY against "default".
+    fireEvent.click(screen.getByTestId("align-route-default-b"));
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?profile=default");
+    expect(vi.mocked(postJSON).mock.calls.some((call) => String(call[0]).includes("profile=work"))).toBe(false);
   });
 });

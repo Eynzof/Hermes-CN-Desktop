@@ -9,8 +9,14 @@ import {
   useArtifactDetail,
   useArtifactsList,
   useSessionArtifacts,
+  type ActiveArtifactSelection,
 } from "@/hooks/use-artifacts";
 import { resolvePersistentSessionId } from "@/lib/session-map";
+import { wireProfile } from "@/lib/session-profile";
+import {
+  sessionMatchesRouteId,
+  useSessionOwnership,
+} from "@/components/artifacts/artifact-card";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { ArtifactRenderer } from "@/components/artifacts/artifact-renderer";
 import s from "@/components/artifacts/artifacts.module.css";
@@ -20,6 +26,8 @@ export type RailArtifactScope = "session" | "all";
 export interface ArtifactsTabProps {
   /** Active conversation session id (runtime or persistent). */
   sessionId: string;
+  /** Optional explicit owner profile of this session; falls back to URL/session registry. */
+  profile?: string | null;
 }
 
 /**
@@ -31,40 +39,75 @@ export interface ArtifactsTabProps {
  * current-session artifacts and all artifacts in the library, and links out
  * to `/artifacts`.
  */
-export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
+export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
   const navigate = useNavigate();
   const [selection, setSelection] = useAtom(activeArtifactSelectionAtom);
   const [scope, setScope] = useState<RailArtifactScope>("session");
   const persistentSessionId = resolvePersistentSessionId(sessionId) ?? sessionId;
-  const capabilities = useArtifactCapabilities();
+  const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
+    persistentSessionId,
+    profile,
+  );
+  const capabilities = useArtifactCapabilities(ownerProfile, ownershipResolved);
 
-  const prevSessionIdRef = useRef(persistentSessionId);
+  // Synchronously drop stale cross-session/cross-profile selections during render
+  // (before detailQuery or ArtifactRenderer runs) so switching sessions never fires
+  // a stale `B v2` request while waiting for an effect to clear the atom.
+  const sessionKey = `${ownerProfile}:${persistentSessionId}`;
+  const [sessionGuard, setSessionGuard] = useState<{
+    key: string;
+    ignoredSelection: ActiveArtifactSelection | null;
+  }>({ key: sessionKey, ignoredSelection: null });
+
+  const sessionChanged = sessionGuard.key !== sessionKey;
+  if (sessionChanged) {
+    setSessionGuard({ key: sessionKey, ignoredSelection: selection });
+    setScope("session");
+  }
+
+  const effectiveScope: RailArtifactScope = sessionChanged ? "session" : scope;
+  const ignoredSelection = sessionChanged ? selection : sessionGuard.ignoredSelection;
+  const selectionIgnoredBySwitch = Boolean(selection && selection === ignoredSelection);
+  const selectionSessionId =
+    selection?.sessionId?.trim() || selection?.inlineDraft?.sessionId?.trim() || null;
+  const selectionProfile =
+    selection?.profile?.trim() || selection?.inlineDraft?.profile?.trim() || null;
+  const selectionSessionMatches =
+    !selectionSessionId || sessionMatchesRouteId(selectionSessionId, persistentSessionId);
+  const selectionProfileMatches = !selectionProfile || selectionProfile === ownerProfile;
+  const selectionBelongsToSession =
+    ownershipResolved &&
+    !sessionChanged &&
+    !selectionIgnoredBySwitch &&
+    selectionSessionMatches &&
+    selectionProfileMatches;
+  const scopedSelection = selectionBelongsToSession ? selection : null;
+
   useEffect(() => {
-    if (prevSessionIdRef.current !== persistentSessionId) {
-      prevSessionIdRef.current = persistentSessionId;
-      setScope("session");
+    if (ownershipResolved && selection && !selectionBelongsToSession) {
       setSelection(null);
     }
-  }, [persistentSessionId, setSelection]);
+  }, [ownershipResolved, selection, selectionBelongsToSession, setSelection]);
 
   // If the user clicks an inline ArtifactCard in chat while browsing "all",
   // bring focus back to "session" so the clicked card previews immediately.
-  const lastInlineDraftIdRef = useRef<string | null>(selection?.inlineDraft?.id ?? null);
+  const lastInlineDraftIdRef = useRef<string | null>(scopedSelection?.inlineDraft?.id ?? null);
   useEffect(() => {
-    const nextDraftId = selection?.inlineDraft?.id ?? null;
+    const nextDraftId = scopedSelection?.inlineDraft?.id ?? null;
     if (nextDraftId && nextDraftId !== lastInlineDraftIdRef.current) {
       setScope("session");
     }
     lastInlineDraftIdRef.current = nextDraftId;
-  }, [selection?.inlineDraft?.id]);
+  }, [scopedSelection?.inlineDraft?.id]);
 
   const sessionListQuery = useSessionArtifacts(persistentSessionId, {
-    enabled: capabilities.artifactsSupported,
+    enabled: ownershipResolved && capabilities.artifactsSupported,
+    profile: ownerProfile,
   });
 
   const allListQuery = useArtifactsList(
-    { limit: 100 },
-    { enabled: capabilities.artifactsSupported && scope === "all" },
+    { limit: 100, profile: ownerProfile },
+    { enabled: ownershipResolved && capabilities.artifactsSupported && effectiveScope === "all" },
   );
 
   const sessionItems = useMemo(
@@ -76,32 +119,32 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
     [allListQuery.data?.items],
   );
 
-  const activeListQuery = scope === "all" ? allListQuery : sessionListQuery;
-  const visibleItems = scope === "all" ? allItems : sessionItems;
+  const activeListQuery = effectiveScope === "all" ? allListQuery : sessionListQuery;
+  const visibleItems = effectiveScope === "all" ? allItems : sessionItems;
 
   // Always honor an explicit `selection.slug` (e.g. clicking an inline
   // `PublishedArtifactCard` or `ArtifactCard`) even before the list query
   // finishes refetching the newly published item. Session switches clear stale
-  // selections above, and switching scope back to "session" drops foreign slugs
-  // in `handleScopeChange`.
+  // selections synchronously above, and switching scope back to "session" drops
+  // foreign slugs in `handleScopeChange`.
   const matchedPersistedSlug = useMemo(() => {
-    if (selection?.slug) {
-      return selection.slug;
+    if (scopedSelection?.slug) {
+      return scopedSelection.slug;
     }
 
-    if (scope === "all") return null;
+    if (effectiveScope === "all") return null;
 
-    const draft = selection?.inlineDraft;
+    const draft = scopedSelection?.inlineDraft;
     if (!draft) return null;
     const match = sessionItems.find(
       (item) => item.title === draft.title && item.kind === draft.kind,
     );
     return match?.slug ?? null;
-  }, [scope, selection, sessionItems]);
+  }, [effectiveScope, scopedSelection, sessionItems]);
 
   const activeInlineDraft =
-    scope === "session" && !matchedPersistedSlug && selection?.inlineDraft
-      ? selection.inlineDraft
+    effectiveScope === "session" && !matchedPersistedSlug && scopedSelection?.inlineDraft
+      ? scopedSelection.inlineDraft
       : null;
 
   const activeSlug = useMemo(() => {
@@ -110,61 +153,100 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
     return visibleItems[0]?.slug ?? null;
   }, [activeInlineDraft, matchedPersistedSlug, visibleItems]);
 
+  const detailProfile =
+    scopedSelection?.profile?.trim() ||
+    activeInlineDraft?.profile?.trim() ||
+    ownerProfile;
+
   const detailQuery = useArtifactDetail(activeSlug, {
-    enabled: capabilities.artifactsSupported && Boolean(activeSlug),
+    enabled: ownershipResolved && capabilities.artifactsSupported && Boolean(activeSlug),
+    profile: detailProfile,
   });
 
   // When a newly published artifact is clicked before the list query has
   // refetched, trigger a one-shot background refresh so the picker catches up.
   const refetchedSlugKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    const slug = selection?.slug;
-    if (!slug || !capabilities.artifactsSupported) return;
+    const slug = scopedSelection?.slug;
+    if (!slug || !ownershipResolved || !capabilities.artifactsSupported) return;
     if (visibleItems.some((item) => item.slug === slug)) return;
-    const key = `${scope}:${persistentSessionId}:${slug}`;
+    const key = `${ownerProfile}:${effectiveScope}:${persistentSessionId}:${slug}`;
     if (refetchedSlugKeyRef.current === key) return;
     refetchedSlugKeyRef.current = key;
     void activeListQuery.refetch();
   }, [
     activeListQuery,
     capabilities.artifactsSupported,
+    effectiveScope,
+    ownerProfile,
+    ownershipResolved,
     persistentSessionId,
-    scope,
-    selection?.slug,
+    scopedSelection?.slug,
     visibleItems,
   ]);
 
   // Keep atom in sync when auto-selecting the first artifact in the active scope.
   useEffect(() => {
-    if (!selection && activeSlug) {
-      setSelection({ slug: activeSlug, view: "preview" });
+    if (ownershipResolved && !scopedSelection && activeSlug) {
+      setSelection({
+        slug: activeSlug,
+        profile: ownerProfile,
+        sessionId: persistentSessionId,
+        version: null,
+        view: "preview",
+      });
     }
-  }, [activeSlug, selection, setSelection]);
+  }, [activeSlug, ownerProfile, ownershipResolved, persistentSessionId, scopedSelection, setSelection]);
 
   const handleScopeChange = (nextScope: RailArtifactScope) => {
-    if (nextScope === scope) return;
+    if (nextScope === effectiveScope) return;
     setScope(nextScope);
     if (nextScope === "all") {
-      if (selection?.inlineDraft) {
+      if (scopedSelection?.inlineDraft) {
         setSelection(
-          selection.slug ? { slug: selection.slug, version: null, view: "preview", inlineDraft: null } : null,
+          scopedSelection.slug
+            ? {
+                slug: scopedSelection.slug,
+                profile: ownerProfile,
+                sessionId: persistentSessionId,
+                version: null,
+                view: "preview",
+                inlineDraft: null,
+              }
+            : null,
         );
       }
       return;
     }
     // Switching back to current session: drop selections that belong to other sessions.
-    if (selection?.slug && !selection.inlineDraft && !sessionItems.some((item) => item.slug === selection.slug)) {
+    if (
+      scopedSelection?.slug &&
+      !scopedSelection.inlineDraft &&
+      !sessionItems.some((item) => item.slug === scopedSelection.slug)
+    ) {
       setSelection(
         sessionItems[0]
-          ? { slug: sessionItems[0].slug, version: null, view: "preview", inlineDraft: null }
+          ? {
+              slug: sessionItems[0].slug,
+              profile: ownerProfile,
+              sessionId: persistentSessionId,
+              version: null,
+              view: "preview",
+              inlineDraft: null,
+            }
           : null,
       );
     }
   };
 
-  const openLibraryUrl = activeSlug
-    ? `/artifacts?slug=${encodeURIComponent(activeSlug)}`
-    : "/artifacts";
+  const openLibraryUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    const targetProfile = wireProfile(detailProfile);
+    if (targetProfile) params.set("profile", targetProfile);
+    if (activeSlug) params.set("slug", activeSlug);
+    const qs = params.toString();
+    return qs ? `/artifacts?${qs}` : "/artifacts";
+  }, [activeSlug, detailProfile]);
 
   const focusedFallbackOption =
     activeSlug &&
@@ -178,16 +260,16 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
     visibleItems.length > 0 || Boolean(activeInlineDraft) || Boolean(focusedFallbackOption);
 
   return (
-    <div className={s.root} data-testid="preview-rail-artifacts-tab" data-scope={scope}>
+    <div className={s.root} data-testid="preview-rail-artifacts-tab" data-scope={effectiveScope}>
       <div className={s.railHeader}>
         <div className={s.railHeaderTop}>
           <div className={s.segmented} role="tablist" aria-label="产物范围切换">
             <button
               type="button"
               role="tab"
-              aria-selected={scope === "session"}
+              aria-selected={effectiveScope === "session"}
               className={s.segBtn}
-              data-active={scope === "session" ? "true" : undefined}
+              data-active={effectiveScope === "session" ? "true" : undefined}
               disabled={capabilities.needsKernelUpgrade}
               onClick={() => handleScopeChange("session")}
             >
@@ -196,9 +278,9 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
             <button
               type="button"
               role="tab"
-              aria-selected={scope === "all"}
+              aria-selected={effectiveScope === "all"}
               className={s.segBtn}
-              data-active={scope === "all" ? "true" : undefined}
+              data-active={effectiveScope === "all" ? "true" : undefined}
               disabled={capabilities.needsKernelUpgrade}
               onClick={() => handleScopeChange("all")}
             >
@@ -220,12 +302,19 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
           <div className={s.railHeaderPicker}>
             <select
               className={s.railSelect}
-              aria-label={scope === "all" ? "切换全部产物" : "切换当前会话产物"}
+              aria-label={effectiveScope === "all" ? "切换全部产物" : "切换当前会话产物"}
               value={activeSlug ?? "__inline__"}
               onChange={(event) => {
                 const val = event.target.value;
                 if (val === "__inline__") return;
-                setSelection({ slug: val, version: null, view: "preview", inlineDraft: null });
+                setSelection({
+                  slug: val,
+                  profile: ownerProfile,
+                  sessionId: persistentSessionId,
+                  version: null,
+                  view: "preview",
+                  inlineDraft: null,
+                });
               }}
             >
               {activeInlineDraft ? (
@@ -246,18 +335,30 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
         ) : null}
       </div>
 
-      {capabilities.needsKernelUpgrade && !activeInlineDraft ? (
+      {!ownershipResolved ? (
+        <LoadingState variant="block" label="正在加载会话产物…" />
+      ) : capabilities.needsKernelUpgrade && !activeInlineDraft ? (
         <div className={s.emptyState} data-testid="rail-artifacts-upgrade-notice">
           <NavArtifactsIcon size={24} aria-hidden="true" />
           <div>当前内核版本暂不支持产物资料库，请升级至最新 Hermes CN 内核。</div>
         </div>
       ) : activeInlineDraft ? (
         <ArtifactRenderer
+          key={`inline:${detailProfile}:${activeInlineDraft.id}`}
           inlineDraft={activeInlineDraft}
-          view={selection?.view ?? "preview"}
+          profile={detailProfile}
+          view={scopedSelection?.view ?? "preview"}
           onViewChange={(view) =>
             setSelection((prev) =>
-              prev ? { ...prev, view } : { slug: null, view, inlineDraft: activeInlineDraft },
+              prev
+                ? { ...prev, profile: detailProfile, sessionId: persistentSessionId, view }
+                : {
+                    slug: null,
+                    profile: detailProfile,
+                    sessionId: persistentSessionId,
+                    view,
+                    inlineDraft: activeInlineDraft,
+                  },
             )
           }
           showBackToSession={false}
@@ -265,7 +366,7 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
       ) : activeListQuery.isLoading && !activeSlug ? (
         <LoadingState
           variant="block"
-          label={scope === "all" ? "正在加载全部产物…" : "正在加载会话产物…"}
+          label={effectiveScope === "all" ? "正在加载全部产物…" : "正在加载会话产物…"}
         />
       ) : activeListQuery.isError && !activeSlug ? (
         <div className={s.emptyState}>
@@ -275,7 +376,7 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
           </div>
         </div>
       ) : !activeSlug ? (
-        scope === "all" ? (
+        effectiveScope === "all" ? (
           <div className={s.emptyState} data-testid="rail-artifacts-empty-all">
             <NavArtifactsIcon size={24} aria-hidden="true" />
             <div>产物库里还没有已收纳或已发布的产物。</div>
@@ -304,21 +405,27 @@ export function ArtifactsTab({ sessionId }: ArtifactsTabProps) {
             {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
           </div>
         </div>
-      ) : detailQuery.data ? (
+      ) : detailQuery.data && detailQuery.data.slug === activeSlug ? (
         <ArtifactRenderer
+          key={`${detailProfile}:${detailQuery.data.slug}`}
           artifact={detailQuery.data}
-          version={selection?.slug === detailQuery.data.slug ? selection.version : null}
+          profile={detailProfile}
+          version={scopedSelection?.slug === detailQuery.data.slug ? scopedSelection.version : null}
           onVersionChange={(version) =>
             setSelection((prev) => ({
               slug: detailQuery.data.slug,
+              profile: detailProfile,
+              sessionId: persistentSessionId,
               version,
               view: prev?.view ?? "preview",
             }))
           }
-          view={selection?.slug === detailQuery.data.slug ? selection.view : "preview"}
+          view={scopedSelection?.slug === detailQuery.data.slug ? scopedSelection.view : "preview"}
           onViewChange={(view) =>
             setSelection((prev) => ({
               slug: detailQuery.data.slug,
+              profile: detailProfile,
+              sessionId: persistentSessionId,
               version: prev?.version ?? null,
               view,
             }))

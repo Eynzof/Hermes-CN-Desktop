@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   DocBundleIcon,
@@ -15,6 +15,7 @@ import {
   type ArtifactSummary,
 } from "@hermes/protocol";
 import {
+  ArtifactOwnerProfileContext,
   artifactKeys,
   getArtifactContent,
   getArtifactDetail,
@@ -104,8 +105,8 @@ function useLazyThumbnailContent(
   version: number,
   path: string | null | undefined,
   enabled: boolean,
+  profile: string,
 ) {
-  const profile = useActiveProfileName();
   const targetPath = path ?? "";
   return useQuery<ArtifactContentResponse>({
     queryKey: artifactKeys.content(profile, slug, version, targetPath),
@@ -114,21 +115,20 @@ function useLazyThumbnailContent(
     retry: false,
     queryFn: ({ signal }) =>
       runWithThumbnailConcurrency(
-        () => getArtifactContent(slug, version, targetPath, undefined, signal),
+        () => getArtifactContent(slug, version, targetPath, profile, signal),
         signal,
       ),
   });
 }
 
-function useLazyThumbnailDetail(slug: string, enabled: boolean) {
-  const profile = useActiveProfileName();
+function useLazyThumbnailDetail(slug: string, enabled: boolean, profile: string) {
   return useQuery<ArtifactDetail>({
     queryKey: artifactKeys.detail(profile, slug),
     enabled: enabled && Boolean(slug) && runtime.isBackendReady(),
     staleTime: 60_000,
     retry: false,
     queryFn: ({ signal }) =>
-      runWithThumbnailConcurrency(() => getArtifactDetail(slug, undefined, signal), signal),
+      runWithThumbnailConcurrency(() => getArtifactDetail(slug, profile, signal), signal),
   });
 }
 
@@ -136,11 +136,13 @@ function useLazyThumbnailDetail(slug: string, enabled: boolean) {
 
 function PageThumbnail({
   item,
+  profile,
   sandboxInfo,
   inView,
   stageWidth,
 }: {
   item: ArtifactSummary;
+  profile: string;
   sandboxInfo?: ArtifactSandboxInfo | null;
   inView: boolean;
   stageWidth: number;
@@ -150,7 +152,7 @@ function PageThumbnail({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const initialThemeRef = useRef({ key: "", theme: activeTheme });
-  const identityKey = `${item.slug}:${item.current_version}:${item.entry_file}:${sandboxInfo?.baseUrl ?? ""}:${sandboxInfo?.nonce ?? ""}`;
+  const identityKey = `${profile}:${item.slug}:${item.current_version}:${item.entry_file}:${sandboxInfo?.baseUrl ?? ""}:${sandboxInfo?.nonce ?? ""}`;
   if (initialThemeRef.current.key !== identityKey) {
     initialThemeRef.current = { key: identityKey, theme: activeTheme };
   }
@@ -176,6 +178,7 @@ function PageThumbnail({
     item.current_version,
     item.entry_file,
     inView && !sandboxUrl,
+    profile,
   );
 
   const fallbackSrcDoc = useMemo(() => {
@@ -242,12 +245,13 @@ function PageThumbnail({
   );
 }
 
-function SlidesThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolean }) {
+function SlidesThumbnail({ item, profile, inView }: { item: ArtifactSummary; profile: string; inView: boolean }) {
   const contentQuery = useLazyThumbnailContent(
     item.slug,
     item.current_version,
     item.entry_file,
     inView,
+    profile,
   );
 
   const markdown = contentQuery.data?.encoding === "utf-8" ? contentQuery.data.content : "";
@@ -288,12 +292,13 @@ function SlidesThumbnail({ item, inView }: { item: ArtifactSummary; inView: bool
   );
 }
 
-function MarkdownThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolean }) {
+function MarkdownThumbnail({ item, profile, inView }: { item: ArtifactSummary; profile: string; inView: boolean }) {
   const contentQuery = useLazyThumbnailContent(
     item.slug,
     item.current_version,
     item.entry_file,
     inView,
+    profile,
   );
 
   const markdown = contentQuery.data?.encoding === "utf-8" ? contentQuery.data.content : "";
@@ -365,12 +370,13 @@ function MarkdownThumbnail({ item, inView }: { item: ArtifactSummary; inView: bo
   );
 }
 
-function SvgThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolean }) {
+function SvgThumbnail({ item, profile, inView }: { item: ArtifactSummary; profile: string; inView: boolean }) {
   const contentQuery = useLazyThumbnailContent(
     item.slug,
     item.current_version,
     item.entry_file,
     inView,
+    profile,
   );
 
   const sanitized = useMemo(() => {
@@ -406,14 +412,18 @@ function SvgThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolean
 
 function ImageThumbnail({
   item,
+  profile,
   sandboxInfo,
   inView,
 }: {
   item: ArtifactSummary;
+  profile: string;
   sandboxInfo?: ArtifactSandboxInfo | null;
   inView: boolean;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const imgKey = `${profile}:${item.slug}:${item.current_version}:${item.entry_file}`;
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const imgFailed = failedKey === imgKey;
 
   const directUrl = useMemo(() => {
     try {
@@ -421,17 +431,19 @@ function ImageThumbnail({
         slug: item.slug,
         version: item.current_version,
         path: item.entry_file,
+        profile,
       });
     } catch {
       return "";
     }
-  }, [item.current_version, item.entry_file, item.slug, sandboxInfo]);
+  }, [item.current_version, item.entry_file, item.slug, profile, sandboxInfo]);
 
   const fallbackQuery = useLazyThumbnailContent(
     item.slug,
     item.current_version,
     item.entry_file,
     inView && (imgFailed || !directUrl),
+    profile,
   );
 
   const src = useMemo(() => {
@@ -459,19 +471,20 @@ function ImageThumbnail({
         alt={item.title}
         loading="lazy"
         onError={() => {
-          if (!imgFailed) setImgFailed(true);
+          if (!imgFailed) setFailedKey(imgKey);
         }}
       />
     </div>
   );
 }
 
-function CodeThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolean }) {
+function CodeThumbnail({ item, profile, inView }: { item: ArtifactSummary; profile: string; inView: boolean }) {
   const contentQuery = useLazyThumbnailContent(
     item.slug,
     item.current_version,
     item.entry_file,
     inView,
+    profile,
   );
 
   const langLabel = useMemo(
@@ -520,14 +533,16 @@ function CodeThumbnail({ item, inView }: { item: ArtifactSummary; inView: boolea
 
 function FilesThumbnail({
   item,
+  profile,
   sandboxInfo,
   inView,
 }: {
   item: ArtifactSummary;
+  profile: string;
   sandboxInfo?: ArtifactSandboxInfo | null;
   inView: boolean;
 }) {
-  const detailQuery = useLazyThumbnailDetail(item.slug, inView);
+  const detailQuery = useLazyThumbnailDetail(item.slug, inView, profile);
   const files = detailQuery.data?.current_files ?? [];
   const visualCandidate = useMemo(() => findBundleVisualFile(files), [files]);
 
@@ -536,6 +551,7 @@ function FilesThumbnail({
     item.current_version,
     visualCandidate?.kind === "svg" ? visualCandidate.file.path : null,
     inView && visualCandidate?.kind === "svg",
+    profile,
   );
 
   const sanitizedSvg = useMemo(() => {
@@ -550,11 +566,12 @@ function FilesThumbnail({
         slug: item.slug,
         version: item.current_version,
         path: visualCandidate.file.path,
+        profile,
       });
     } catch {
       return null;
     }
-  }, [item.current_version, item.slug, sandboxInfo, visualCandidate]);
+  }, [item.current_version, item.slug, profile, sandboxInfo, visualCandidate]);
 
   const totalFiles = Math.max(item.file_count, files.length);
 
@@ -672,10 +689,17 @@ function LinkThumbnail({ item }: { item: ArtifactSummary }) {
 
 export interface ArtifactThumbnailProps {
   item: ArtifactSummary;
+  /** Immutable queried owner profile (never infer from cloned manifest `item.profile`). */
+  profile?: string | null;
   sandboxInfo?: ArtifactSandboxInfo | null;
 }
 
-export function ArtifactThumbnail({ item, sandboxInfo }: ArtifactThumbnailProps) {
+export function ArtifactThumbnail({ item, profile, sandboxInfo }: ArtifactThumbnailProps) {
+  const activeProfile = useActiveProfileName();
+  const ctxProfile = useContext(ArtifactOwnerProfileContext);
+  const ownerProfile = profile?.trim() || ctxProfile?.trim() || activeProfile;
+  // Desktop loopback sandbox proxies only `activeProfile`; mask it whenever previewing another profile.
+  const effectiveSandboxInfo = ownerProfile === activeProfile ? sandboxInfo : null;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const inView = useInViewOnce(stageRef);
   const stageWidth = useContainerWidth(stageRef, item.kind === "page");
@@ -691,22 +715,33 @@ export function ArtifactThumbnail({ item, sandboxInfo }: ArtifactThumbnailProps)
       {item.kind === "page" ? (
         <PageThumbnail
           item={item}
-          sandboxInfo={sandboxInfo}
+          profile={ownerProfile}
+          sandboxInfo={effectiveSandboxInfo}
           inView={inView}
           stageWidth={stageWidth}
         />
       ) : item.kind === "slides" ? (
-        <SlidesThumbnail item={item} inView={inView} />
+        <SlidesThumbnail item={item} profile={ownerProfile} inView={inView} />
       ) : item.kind === "markdown" ? (
-        <MarkdownThumbnail item={item} inView={inView} />
+        <MarkdownThumbnail item={item} profile={ownerProfile} inView={inView} />
       ) : item.kind === "svg" ? (
-        <SvgThumbnail item={item} inView={inView} />
+        <SvgThumbnail item={item} profile={ownerProfile} inView={inView} />
       ) : item.kind === "image" ? (
-        <ImageThumbnail item={item} sandboxInfo={sandboxInfo} inView={inView} />
+        <ImageThumbnail
+          item={item}
+          profile={ownerProfile}
+          sandboxInfo={effectiveSandboxInfo}
+          inView={inView}
+        />
       ) : item.kind === "code" ? (
-        <CodeThumbnail item={item} inView={inView} />
+        <CodeThumbnail item={item} profile={ownerProfile} inView={inView} />
       ) : item.kind === "files" ? (
-        <FilesThumbnail item={item} sandboxInfo={sandboxInfo} inView={inView} />
+        <FilesThumbnail
+          item={item}
+          profile={ownerProfile}
+          sandboxInfo={effectiveSandboxInfo}
+          inView={inView}
+        />
       ) : item.kind === "pdf" ? (
         <PdfThumbnail item={item} />
       ) : (

@@ -27,6 +27,20 @@ function isProfileScopeMismatchError(error: unknown): boolean {
   return /403|profile_scope_mismatch/i.test(message);
 }
 
+function isAbortError(error: unknown): boolean {
+  if (error && typeof error === "object" && "name" in error) {
+    return (error as { name?: unknown }).name === "AbortError";
+  }
+  return false;
+}
+
+function makeAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && isAbortError(signal.reason)) {
+    return signal.reason;
+  }
+  return new DOMException("Aborted", "AbortError");
+}
+
 /**
  * Fan out `GET /api/cron/jobs?profile=<name>` per profile.
  * Canonical Gateway's `native_http.py` rejects `?profile=all` with 403 because
@@ -54,7 +68,9 @@ export async function fetchCronJobsAcrossProfiles(
   let names: string[];
   try {
     names = [...new Set(await loadProfiles(signal))];
-  } catch {
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    if (signal?.aborted) throw makeAbortError(signal);
     names = ["default"];
   }
   if (names.length === 0) names = ["default"];
@@ -66,16 +82,40 @@ export async function fetchCronJobsAcrossProfiles(
     }),
   );
 
+  // Scan ALL settled outcomes for AbortError first so an earlier HTTP failure (e.g. 503)
+  // never masks a concurrent cancellation.
+  for (const outcome of settled) {
+    if (outcome.status === "rejected" && isAbortError(outcome.reason)) {
+      throw outcome.reason;
+    }
+  }
+  if (signal?.aborted) {
+    throw makeAbortError(signal);
+  }
+
   const seen = new Set<string>();
   const merged: CronJob[] = [];
+  let fulfilledCount = 0;
+  let hasError = false;
+  let firstError: unknown;
   for (const outcome of settled) {
-    if (outcome.status !== "fulfilled") continue;
+    if (outcome.status !== "fulfilled") {
+      if (!hasError) {
+        hasError = true;
+        firstError = outcome.reason;
+      }
+      continue;
+    }
+    fulfilledCount += 1;
     for (const job of outcome.value) {
       const key = `${cronJobProfile(job)}:${job.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(job);
     }
+  }
+  if (fulfilledCount === 0 && hasError) {
+    throw firstError instanceof Error ? firstError : new Error(String(firstError || "加载定时任务失败"));
   }
   return merged;
 }

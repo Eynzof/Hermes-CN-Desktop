@@ -14,6 +14,11 @@ vi.mock("@/lib/transport", async (importOriginal) => {
   };
 });
 
+import { activeProfileAtom } from "@/stores/ui";
+import {
+  __resetSessionProfilesForTests,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import { ArtifactThumbnail } from "./artifact-thumbnail";
 import {
@@ -63,17 +68,20 @@ function makeSummary(overrides: Partial<ArtifactSummary>): ArtifactSummary {
 
 function renderThumb(
   item: ArtifactSummary,
-  options?: { sandboxInfo?: ArtifactSandboxInfo | null; theme?: ThemeVariant },
+  options?: { sandboxInfo?: ArtifactSandboxInfo | null; theme?: ThemeVariant; profile?: string | null; activeProfile?: string },
 ) {
   const store = createStore();
   if (options?.theme) {
     store.set(themeAtom, { ...DEFAULT_THEME_CONFIG, theme: options.theme });
   }
+  if (options?.activeProfile) {
+    store.set(activeProfileAtom, options.activeProfile);
+  }
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <JotaiProvider store={store}>
       <QueryClientProvider client={qc}>
-        <ArtifactThumbnail item={item} sandboxInfo={options?.sandboxInfo} />
+        <ArtifactThumbnail item={item} profile={options?.profile} sandboxInfo={options?.sandboxInfo} />
       </QueryClientProvider>
     </JotaiProvider>,
   );
@@ -85,6 +93,7 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   resetThumbnailConcurrencyForTests();
+  __resetSessionProfilesForTests();
   globalThis.IntersectionObserver = OriginalIntersectionObserver;
 });
 
@@ -474,5 +483,109 @@ describe("ArtifactThumbnail multi-format visual renderers", () => {
       expect(fetchJSON).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId("artifact-thumb-markdown").textContent).toContain("懒加载文档标题");
     });
+  });
+
+  it("routes cross-profile thumbnails to the queried profile and masks active-profile desktop sandbox", async () => {
+    setExplicitProfileRouting(true);
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.includes("/versions/2/content") && path.includes("index.html")) {
+        return {
+          slug: "same",
+          version: 2,
+          path: "index.html",
+          mime_type: "text/html",
+          size_bytes: 40,
+          encoding: "utf-8",
+          content: "<!DOCTYPE html><html><body><h1>COPY PAGE</h1></body></html>",
+          sha256: "copy-html",
+        };
+      }
+      if (path.includes("/versions/2/content") && path.includes("app.ts")) {
+        return {
+          slug: "same-code",
+          version: 2,
+          path: "app.ts",
+          mime_type: "text/typescript",
+          size_bytes: 32,
+          encoding: "utf-8",
+          content: "export const source = 'copy-profile';",
+          sha256: "copy-code",
+        };
+      }
+      if (path.startsWith("/api/artifacts/same-bundle")) {
+        return {
+          slug: "same-bundle",
+          title: "克隆资产包",
+          kind: "files",
+          source: "published",
+          icon: "files",
+          summary: null,
+          project: null,
+          session_id: "sess-copy",
+          session_title: "克隆会话",
+          profile: "origin", // cloned manifest still points to origin!
+          entry_file: "asset.json",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 2,
+          version_count: 2,
+          size_bytes: 128,
+          file_count: 2,
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+          versions: [],
+          current_files: [
+            { path: "cover.png", mime_type: "image/png", size_bytes: 64, sha256: "img" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    // 1) Page thumbnail: activeProfile is "origin", viewing cloned "copy" (manifest says "origin").
+    // Must NOT use origin's SAMPLE_SANDBOX iframe src; must fetch content with ?profile=copy.
+    const pageView = renderThumb(
+      makeSummary({ slug: "same", kind: "page", entry_file: "index.html", profile: "origin" }),
+      { activeProfile: "origin", profile: "copy", sandboxInfo: SAMPLE_SANDBOX },
+    );
+    const iframe = (await screen.findByTestId("artifact-thumb-page-iframe")) as HTMLIFrameElement;
+    expect(iframe.getAttribute("src")).toBeNull();
+    expect(iframe.getAttribute("srcdoc")).toContain("COPY PAGE");
+    expect(requestedPaths.some((p) => p === "/api/artifacts/same/versions/2/content?path=index.html&profile=copy")).toBe(true);
+    pageView.unmount();
+
+    // 2) Code thumbnail: fetches ?profile=copy.
+    const codeView = renderThumb(
+      makeSummary({ slug: "same-code", kind: "code", entry_file: "app.ts", language: "ts", profile: "origin" }),
+      { activeProfile: "origin", profile: "copy" },
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("artifact-thumb-code").textContent).toContain("copy-profile");
+    });
+    expect(requestedPaths.some((p) => p === "/api/artifacts/same-code/versions/2/content?path=app.ts&profile=copy")).toBe(true);
+    codeView.unmount();
+
+    // 3) Image thumbnail: builds REST file URL with ?profile=copy and ignores origin's SAMPLE_SANDBOX.
+    const imgView = renderThumb(
+      makeSummary({ slug: "same-img", kind: "image", entry_file: "photo.png", profile: "origin" }),
+      { activeProfile: "origin", profile: "copy", sandboxInfo: SAMPLE_SANDBOX },
+    );
+    const img = screen.getByTestId("artifact-thumb-image").querySelector("img") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/artifacts/same-img/versions/2/files/photo.png?profile=copy");
+    imgView.unmount();
+
+    // 4) Files bundle thumbnail: fetches detail & image URL with ?profile=copy.
+    renderThumb(
+      makeSummary({ slug: "same-bundle", kind: "files", entry_file: "asset.json", profile: "origin" }),
+      { activeProfile: "origin", profile: "copy", sandboxInfo: SAMPLE_SANDBOX },
+    );
+    const bundleImgWrap = await screen.findByTestId("artifact-thumb-files-image");
+    const bundleImg = bundleImgWrap.querySelector("img") as HTMLImageElement;
+    expect(bundleImg.getAttribute("src")).toBe("/api/artifacts/same-bundle/versions/2/files/cover.png?profile=copy");
+    expect(requestedPaths.some((p) => p === "/api/artifacts/same-bundle?profile=copy")).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("profile=origin"))).toBe(false);
   });
 });

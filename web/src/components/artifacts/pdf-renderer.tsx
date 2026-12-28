@@ -1,6 +1,8 @@
 import { DocDownloadIcon, DocFolderOpenIcon, NavExternalIcon } from "@hermes/icons";
+import type { ArtifactSandboxInfo } from "@hermes/protocol";
 import {
   hasRevealInFileManagerBridge,
+  isSafeBrowserArtifactUrl,
   openArtifactUrlInBrowser,
   revealArtifactInFileManager,
 } from "@/hooks/use-artifacts";
@@ -10,6 +12,8 @@ export interface PdfRendererProps {
   title: string;
   streamUrl: string | null;
   filePath?: string | null;
+  sandboxInfo?: ArtifactSandboxInfo | null;
+  unavailableMessage?: string;
   onSaveAs?: () => void;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
 }
@@ -18,10 +22,13 @@ export function PdfRenderer({
   title,
   streamUrl,
   filePath,
+  sandboxInfo,
+  unavailableMessage,
   onSaveAs,
   onNotice,
 }: PdfRendererProps) {
   const canReveal = Boolean(filePath && hasRevealInFileManagerBridge());
+  const canOpenSystem = Boolean(streamUrl && sandboxInfo && isSafeBrowserArtifactUrl(streamUrl));
 
   const handleOpenSystem = async () => {
     if (!streamUrl) return;
@@ -54,7 +61,7 @@ export function PdfRenderer({
               另存为
             </button>
           ) : null}
-          {streamUrl ? (
+          {canOpenSystem ? (
             <button
               type="button"
               className={s.actionBtn}
@@ -87,7 +94,7 @@ export function PdfRenderer({
         />
       ) : (
         <div className={s.emptyState}>
-          <div>当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。</div>
+          <div>{unavailableMessage || "当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。"}</div>
         </div>
       )}
     </>

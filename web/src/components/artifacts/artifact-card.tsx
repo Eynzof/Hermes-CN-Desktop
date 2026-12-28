@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 import {
   CtrlChevronDownIcon,
   CtrlChevronUpIcon,
@@ -17,6 +18,9 @@ import {
   isHttpNotFoundError,
   type ActiveArtifactSelection,
 } from "@/hooks/use-artifacts";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
+import { sessionProfileOf, useSessionProfilesVersion } from "@/lib/session-profile";
 import { ARTIFACT_KIND_LABELS } from "./artifact-meta";
 import type { DetectedArtifactBlock } from "./artifact-detection";
 import s from "./artifacts.module.css";
@@ -25,8 +29,76 @@ export interface ArtifactChatContextValue {
   /** Persistent session ID for idempotent `source: "auto"` persistence. */
   sessionId?: string;
   sessionTitle?: string;
+  /** Immutable owner profile of the session; falls back to URL/session-profile registry. */
+  profile?: string | null;
   /** Opens right-rail `PreviewRail` on the `artifacts` tab with the selected artifact. */
   openArtifact: (selection: ActiveArtifactSelection) => void;
+}
+
+export function extractTaskRouteSessionId(pathname: string): string | null {
+  const match = pathname.match(/^\/tasks\/([^/?#]+)/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+export function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
+  if (routeId === sessionId) return true;
+  const sessionAliases = new Set<string>(
+    resolveSessionIdAliases(sessionId, { includeExpired: true }),
+  );
+  return resolveSessionIdAliases(routeId, { includeExpired: true }).some((alias) =>
+    sessionAliases.has(alias),
+  );
+}
+
+function readWindowRouteLocation(): { pathname: string; search: string } {
+  if (typeof window === "undefined") return { pathname: "", search: "" };
+  const hash = window.location.hash;
+  if (hash.startsWith("#/")) {
+    const raw = hash.slice(1);
+    const q = raw.indexOf("?");
+    return q >= 0
+      ? { pathname: raw.slice(0, q), search: raw.slice(q) }
+      : { pathname: raw, search: "" };
+  }
+  return { pathname: window.location.pathname, search: window.location.search };
+}
+
+export function useSessionOwnership(
+  sessionId: string | undefined,
+  explicitProfile?: string | null,
+): { ownerProfile: string; resolved: boolean } {
+  const profilesVersion = useSessionProfilesVersion();
+  const activeProfile = useActiveProfileName();
+  const inRouter = useInRouterContext();
+  const loc = inRouter ? useLocation() : null;
+  return useMemo(() => {
+    void profilesVersion;
+    const explicit = explicitProfile?.trim();
+    if (explicit) return { ownerProfile: explicit, resolved: true };
+
+    const recorded = sessionId ? sessionProfileOf(sessionId) : undefined;
+    const routeLoc = loc ?? readWindowRouteLocation();
+    const routeSessionId = extractTaskRouteSessionId(routeLoc.pathname);
+    const routeProfile = routeLoc.search
+      ? new URLSearchParams(routeLoc.search).get("profile")?.trim() || null
+      : null;
+
+    if (routeSessionId && sessionId) {
+      if (!sessionMatchesRouteId(routeSessionId, sessionId)) {
+        // Router URL still points to another session during a one-click session switch:
+        // defer queries and auto-POST even if `sessionId` is already cached in the registry
+        // (e.g. a shared ID present in both `work` and `default`), until route aligns.
+        return { ownerProfile: activeProfile, resolved: false };
+      }
+      return { ownerProfile: routeProfile || recorded || activeProfile, resolved: true };
+    }
+    return { ownerProfile: recorded || activeProfile, resolved: true };
+  }, [activeProfile, explicitProfile, loc, profilesVersion, sessionId]);
 }
 
 export const ArtifactChatContext = createContext<ArtifactChatContextValue | null>(null);
@@ -79,20 +151,33 @@ export interface ArtifactCardProps {
  */
 export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps) {
   const chatCtx = useContext(ArtifactChatContext);
-  const [expanded, setExpanded] = useState(false);
-  const persistKey = chatCtx?.sessionId ? `${chatCtx.sessionId}:${artifact.contentHash}` : null;
-  const [persistedSlug, setPersistedSlug] = useState<string | null>(() =>
-    persistKey ? (persistedSlugByKey.get(persistKey) ?? null) : null,
+  const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
+    chatCtx?.sessionId,
+    chatCtx?.profile,
   );
+  const [expanded, setExpanded] = useState(false);
+  const persistKey =
+    chatCtx?.sessionId && ownershipResolved
+      ? `${ownerProfile}:${chatCtx.sessionId}:${artifact.contentHash}`
+      : null;
+  const [persistedState, setPersistedState] = useState<{ key: string; slug: string } | null>(null);
+  const persistedSlug =
+    persistedState && persistedState.key === persistKey
+      ? persistedState.slug
+      : persistKey
+        ? (persistedSlugByKey.get(persistKey) ?? null)
+        : null;
 
   // Silent idempotent auto-persistence after the message finishes streaming.
   useEffect(() => {
-    if (streaming || artifact.incomplete || !chatCtx?.sessionId || !persistKey) return;
+    if (streaming || artifact.incomplete || !chatCtx?.sessionId || !ownershipResolved || !persistKey) {
+      return;
+    }
     if (artifactsEndpointUnavailable) return;
 
     const existing = persistedSlugByKey.get(persistKey);
     if (existing) {
-      if (persistedSlug !== existing) setPersistedSlug(existing);
+      if (persistedSlug !== existing) setPersistedState({ key: persistKey, slug: existing });
       return;
     }
     if (inFlightPersistKeys.has(persistKey)) return;
@@ -100,20 +185,24 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
     let cancelled = false;
     inFlightPersistKeys.add(persistKey);
 
-    void createArtifact({
-      title: artifact.title,
-      kind: artifact.kind,
-      source: "auto",
-      session_id: chatCtx.sessionId,
-      session_title: chatCtx.sessionTitle ?? null,
-      entry_file: artifact.entryFile,
-      content: artifact.content,
-      language: artifact.kind === "code" ? artifact.language || null : null,
-      content_hash: artifact.contentHash,
-    })
+    void createArtifact(
+      {
+        title: artifact.title,
+        kind: artifact.kind,
+        source: "auto",
+        session_id: chatCtx.sessionId,
+        session_title: chatCtx.sessionTitle ?? null,
+        profile: ownerProfile,
+        entry_file: artifact.entryFile,
+        content: artifact.content,
+        language: artifact.kind === "code" ? artifact.language || null : null,
+        content_hash: artifact.contentHash,
+      },
+      ownerProfile,
+    )
       .then((detail) => {
         persistedSlugByKey.set(persistKey, detail.slug);
-        if (!cancelled) setPersistedSlug(detail.slug);
+        if (!cancelled) setPersistedState({ key: persistKey, slug: detail.slug });
       })
       .catch((error) => {
         // Older kernels (e.g. cn.13 returning 404) stop issuing redundant POSTs
@@ -139,6 +228,8 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
     artifact.title,
     chatCtx?.sessionId,
     chatCtx?.sessionTitle,
+    ownerProfile,
+    ownershipResolved,
     persistKey,
     persistedSlug,
     streaming,
@@ -153,8 +244,12 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
       return;
     }
     const slug = persistedSlug ?? (persistKey ? persistedSlugByKey.get(persistKey) ?? null : null);
+    const persistentSessionId =
+      resolvePersistentSessionId(chatCtx.sessionId) ?? chatCtx.sessionId ?? null;
     chatCtx.openArtifact({
       slug,
+      profile: ownerProfile,
+      sessionId: persistentSessionId,
       view: artifact.kind === "code" ? "source" : "preview",
       inlineDraft: {
         id: artifact.contentHash,
@@ -164,6 +259,7 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
         language: artifact.language || null,
         entryFile: artifact.entryFile,
         sessionId: chatCtx.sessionId ?? null,
+        profile: ownerProfile,
         contentHash: artifact.contentHash,
       },
     });

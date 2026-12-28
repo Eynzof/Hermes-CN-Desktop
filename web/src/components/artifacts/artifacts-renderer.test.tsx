@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_THEME_CONFIG, themeAtom, type ThemeVariant } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactSandboxInfo } from "@hermes/protocol";
 import {
+  __resetSessionProfilesForTests,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import {
   ALL_ARTIFACT_THEMES,
   buildArtifactThemeMessage,
 } from "./artifact-theme";
@@ -16,6 +20,7 @@ import { sanitizeSvgMarkup, SvgRenderer } from "./svg-renderer";
 import { FilesRenderer } from "./files-renderer";
 import { LinkRenderer } from "./link-renderer";
 import { MarkdownRendererView } from "./markdown-renderer-view";
+import { PdfRenderer } from "./pdf-renderer";
 import { ArtifactRenderer } from "./artifact-renderer";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -29,7 +34,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
   };
 });
 
-import { fetchJSON } from "@/lib/transport";
+import { fetchJSON, postJSON } from "@/lib/transport";
 
 const SAMPLE_SANDBOX: ArtifactSandboxInfo = {
   baseUrl: "http://127.0.0.1:45678",
@@ -60,6 +65,10 @@ function renderWithProviders(
 
 afterEach(() => {
   cleanup();
+  delete window.__HERMES_RUNTIME__;
+  delete window.hermesDesktop;
+  __resetSessionProfilesForTests();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -210,6 +219,197 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
     expect(screen.getByTestId("slides-page-counter").textContent).toBe("2 / 2");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root.getAttribute("data-fullscreen")).toBeNull();
+  });
+
+  it("prints slides via a non-null window without noopener/noreferrer, clears popup.opener, and closes on afterprint", () => {
+    vi.useFakeTimers();
+    try {
+      const writeLog: string[] = [];
+      let openerAtWrite: unknown = "unset";
+      const listeners = new Map<string, () => void>();
+      const fakePopup = {
+        opener: window as unknown,
+        document: {
+          open: vi.fn(),
+          write: vi.fn((html: string) => {
+            openerAtWrite = fakePopup.opener;
+            writeLog.push(html);
+          }),
+          close: vi.fn(),
+        },
+        addEventListener: vi.fn((ev: string, cb: () => void) => {
+          listeners.set(ev, cb);
+        }),
+        focus: vi.fn(),
+        print: vi.fn(),
+        close: vi.fn(),
+      };
+      const openSpy = vi
+        .spyOn(window, "open")
+        .mockReturnValue(fakePopup as unknown as Window);
+      const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+      renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} />);
+      fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+      expect(openSpy).toHaveBeenCalledWith("", "_blank");
+      expect(fakePopup.opener).toBeNull();
+      expect(openerAtWrite).toBeNull();
+      expect(fakePopup.document.open).toHaveBeenCalledTimes(1);
+      expect(fakePopup.document.write).toHaveBeenCalledTimes(1);
+      expect(writeLog[0]).toContain("产品演示封面");
+      expect(fakePopup.document.close).toHaveBeenCalledTimes(1);
+      expect(fakePopup.focus).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(250);
+      expect(fakePopup.print).toHaveBeenCalledTimes(1);
+      expect(hostPrintSpy).not.toHaveBeenCalled();
+
+      listeners.get("afterprint")?.();
+      expect(fakePopup.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fail-closes popup and notifies error when popup.opener cannot be cleared (never writes or prints shell)", () => {
+    const closeSpy = vi.fn();
+    const writeSpy = vi.fn();
+    const fakePopup: Record<string, unknown> = {
+      document: { open: vi.fn(), write: writeSpy, close: vi.fn() },
+      close: closeSpy,
+      print: vi.fn(),
+    };
+    Object.defineProperty(fakePopup, "opener", {
+      get: () => window,
+      set: () => {
+        throw new Error("readonly opener");
+      },
+    });
+    vi.spyOn(window, "open").mockReturnValue(fakePopup as unknown as Window);
+    const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith("error", expect.stringContaining("导出 HTML"));
+  });
+
+  it("exports print-ready standalone HTML with browser guidance on Tauri desktop instead of silent print()", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "local",
+      backendReady: true,
+    };
+    const saveMock = vi.fn().mockResolvedValue("/Users/demo/Desktop/deck.html");
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      saveArtifactExport: saveMock,
+    };
+    const openSpy = vi.spyOn(window, "open");
+    const hostPrintSpy = vi.spyOn(window, "print");
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveMock.mock.calls[0]?.[0]).toMatch(/\.html$/);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith(
+      "ok",
+      expect.stringContaining("在系统浏览器中打开该文件后打印或另存为 PDF"),
+    );
+  });
+
+  it("handles window.open throwing gracefully without uncaught error or host window.print", () => {
+    vi.spyOn(window, "open").mockImplementation(() => {
+      throw new Error("popup API blocked by policy");
+    });
+    const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    expect(() => fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }))).not.toThrow();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a hidden print iframe instead of host window.print when popup is blocked", () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+      const framePrintSpy = vi.fn();
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === "iframe") {
+          const fakeFrameDoc = {
+            open: vi.fn(),
+            write: vi.fn(),
+            close: vi.fn(),
+          };
+          Object.defineProperty(el, "contentWindow", {
+            value: {
+              document: fakeFrameDoc,
+              focus: vi.fn(),
+              print: framePrintSpy,
+              addEventListener: vi.fn(),
+            },
+            configurable: true,
+          });
+          Object.defineProperty(el, "contentDocument", {
+            value: fakeFrameDoc,
+            configurable: true,
+          });
+        }
+        return el;
+      }) as typeof document.createElement);
+
+      renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} />);
+      fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+      vi.advanceTimersByTime(250);
+      expect(framePrintSpy).toHaveBeenCalledTimes(1);
+      expect(hostPrintSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("PdfRenderer system open gating", () => {
+  it("hides 系统打开 when sandboxInfo is unavailable (Webapp mode)", () => {
+    renderWithProviders(
+      <PdfRenderer
+        title="研究报告"
+        streamUrl="/api/artifacts/report/versions/1/files/report.pdf"
+        sandboxInfo={null}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
+    expect(screen.getByTestId("artifact-pdf-iframe")).toBeTruthy();
+  });
+
+  it("shows 系统打开 when desktop sandboxInfo and sandbox URL are available", () => {
+    renderWithProviders(
+      <PdfRenderer
+        title="研究报告"
+        streamUrl="http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/report/v/1/report.pdf"
+        sandboxInfo={SAMPLE_SANDBOX}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /系统打开/ })).toBeTruthy();
   });
 });
 
@@ -446,5 +646,448 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: /预览/ }).getAttribute("aria-selected")).toBe("true");
     });
+  });
+
+  it("uses the selected version's files list on older multi-file versions instead of current_files", async () => {
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      return {
+        slug: "multi-page",
+        version: path.includes("/versions/1/") ? 1 : 2,
+        path: "index.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Demo</h1>",
+        sha256: "sha",
+      };
+    });
+
+    const multiFileArtifact: ArtifactDetail = {
+      slug: "multi-page",
+      title: "多文件页面",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 2,
+      version_count: 2,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-27T10:00:00Z",
+      versions: [
+        {
+          version: 1,
+          label: "v1",
+          entry_file: "legacy.html",
+          file_count: 2,
+          size_bytes: 32,
+          sha256: "sha1",
+          created_at: "2026-12-26T10:00:00Z",
+          files: [
+            { path: "legacy.html", mime_type: "text/html", size_bytes: 16, sha256: "s1" },
+            { path: "legacy.css", mime_type: "text/css", size_bytes: 16, sha256: "s2" },
+          ],
+        },
+        {
+          version: 2,
+          label: "v2",
+          entry_file: "index.html",
+          file_count: 2,
+          size_bytes: 64,
+          sha256: "sha2",
+          created_at: "2026-12-27T10:00:00Z",
+        },
+      ],
+      current_files: [
+        { path: "index.html", mime_type: "text/html", size_bytes: 32, sha256: "s3" },
+        { path: "v2-only.js", mime_type: "application/javascript", size_bytes: 32, sha256: "s4" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiFileArtifact} />);
+
+    // Current version v2 shows current_files
+    expect(screen.getByRole("button", { name: "v2-only.js" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "v2-only.js" }));
+
+    // Switch to v1: should show v1's files, hide v2-only.js, and request legacy.html (not v2-only.js)
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "1" } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "legacy.html" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "legacy.css" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: "v2-only.js" })).toBeNull();
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=v2-only.js"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=legacy.html"))).toBe(true);
+  });
+
+  it("synchronously resets version when switching slug or owner profile (never fetches stale v2) and shows hint when older multi-file version lacks files list", async () => {
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      return {
+        slug: "demo",
+        version: 1,
+        path: "index.html",
+        mime_type: "text/html",
+        size_bytes: 16,
+        encoding: "utf-8",
+        content: "<h1>Demo</h1>",
+        sha256: "sha",
+      };
+    });
+
+    const artifactV2: ArtifactDetail = {
+      slug: "slug-a",
+      title: "多文件版本产物",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 2,
+      version_count: 2,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-27T10:00:00Z",
+      versions: [
+        // Core cn.16 omits `files` on historical version while reporting file_count > 1.
+        { version: 1, label: "初版", entry_file: "v1.html", file_count: 3, size_bytes: 32, sha256: "s1", created_at: "2026-12-26T10:00:00Z" },
+        { version: 2, label: "新版", entry_file: "index.html", file_count: 2, size_bytes: 64, sha256: "s2", created_at: "2026-12-27T10:00:00Z" },
+      ],
+      current_files: [
+        { path: "index.html", mime_type: "text/html", size_bytes: 32, sha256: "s2a" },
+        { path: "app.js", mime_type: "application/javascript", size_bytes: 32, sha256: "s2b" },
+      ],
+    };
+
+    const artifactV1Only: ArtifactDetail = {
+      ...artifactV2,
+      slug: "slug-b",
+      title: "仅单版本产物",
+      current_version: 1,
+      version_count: 1,
+      versions: [
+        { version: 1, label: null, entry_file: "only.html", file_count: 1, size_bytes: 16, sha256: "sb", created_at: "2026-12-27T10:00:00Z" },
+      ],
+      current_files: [
+        { path: "only.html", mime_type: "text/html", size_bytes: 16, sha256: "sb" },
+      ],
+    };
+
+    const workSameSlugV1: ArtifactDetail = {
+      ...artifactV1Only,
+      slug: "slug-a",
+      profile: "work",
+    };
+
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={artifactV2} profile="default" />,
+    );
+
+    // Switch to historical v1 (file_count=3, no `files` array) -> shows honest Chinese hint.
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "1" } });
+    const hint = await screen.findByTestId("artifact-historical-files-hint");
+    expect(hint.textContent).toContain("历史版本 v1 包含 3 个文件");
+    expect(hint.textContent).toContain("v1.html");
+
+    // Click "切回当前版本" returns to v2 and restores current_files chips.
+    fireEvent.click(screen.getByRole("button", { name: "切回当前版本" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifact-historical-files-hint")).toBeNull();
+      expect(screen.getByRole("button", { name: "app.js" })).toBeTruthy();
+    });
+
+    // Switch to slug-b (v1 only) while internalVersion was 2 -> MUST NEVER request /slug-b/versions/2/.
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={artifactV1Only} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-b/versions/1/content"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-b/versions/2/"))).toBe(false);
+
+    // Switch back to slug-a (v2) then switch ownerProfile only ("default" -> "work" v1-only).
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={artifactV2} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "2" } });
+
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={workSameSlugV1} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/1/content") && p.includes("profile=work"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/2/") && p.includes("profile=work"))).toBe(false);
+  });
+
+  it("resets version on standalone A v2 -> B(v3) -> A without key and routes Markdown export to ownerProfile", async () => {
+    setExplicitProfileRouting(true);
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: true },
+        };
+      }
+      if (path.startsWith("/api/fs/export-report/preflight")) {
+        return { formats: { md: { available: true }, docx: { available: true }, pdf: { available: true } } };
+      }
+      return {
+        slug: path.includes("doc-b") ? "doc-b" : "doc-a",
+        version: path.includes("/versions/2/") ? 2 : 3,
+        path: "doc.md",
+        mime_type: "text/markdown",
+        size_bytes: 16,
+        encoding: "utf-8",
+        content: "# Doc",
+        sha256: "sha",
+      };
+    });
+    vi.mocked(postJSON).mockResolvedValue({ ok: true, out_dir: "/tmp/out" } as never);
+
+    const makeMd = (slug: string): ArtifactDetail => ({
+      slug,
+      title: slug,
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "work",
+      entry_file: "doc.md",
+      file_path: "/tmp/work/doc.md",
+      url: null,
+      language: null,
+      current_version: 3,
+      version_count: 3,
+      size_bytes: 16,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+      versions: [
+        { version: 1, label: "v1", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s1", created_at: "2026-12-28T00:00:00Z" },
+        { version: 2, label: "v2", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s2", created_at: "2026-12-28T00:00:00Z" },
+        { version: 3, label: "v3", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s3", created_at: "2026-12-28T00:00:00Z" },
+      ],
+      current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s3" }],
+    });
+
+    const docA = makeMd("doc-a");
+    const docB = makeMd("doc-b");
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={docA} profile="work" />,
+    );
+
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "2" } });
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("2");
+
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={docB} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/2/"))).toBe(false);
+
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={docA} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+
+    // Trigger Markdown report export -> both preflight & POST must carry ?profile=work
+    const exportBtn = await screen.findByTestId("markdown-report-export-trigger");
+    fireEvent.click(exportBtn);
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.startsWith("/api/fs/export-report/preflight") && p.includes("profile=work"))).toBe(true);
+    });
+    const docxBtn = await screen.findByRole("button", { name: /导出 Word/ });
+    await waitFor(() => {
+      expect((docxBtn as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(docxBtn);
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledWith(
+        "/api/fs/export-report?profile=work",
+        expect.objectContaining({ path: "/tmp/work/doc.md", formats: ["docx"] }),
+        expect.anything(),
+      );
+    });
+  });
+
+  it("downloads bundle files using ownerProfile when activeProfile differs (P1-2)", async () => {
+    setExplicitProfileRouting(true);
+    const saveExportMock = vi.fn().mockResolvedValue("/tmp/report.txt");
+    window.hermesDesktop = {
+      saveArtifactExport: saveExportMock,
+    } as unknown as typeof window.hermesDesktop;
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.includes("path=asset.json")) {
+        return {
+          slug: "work-bundle",
+          version: 1,
+          path: "asset.json",
+          mime_type: "application/json",
+          size_bytes: 20,
+          encoding: "utf-8",
+          content: JSON.stringify({ category: "document", description: "工作档案资产" }),
+          sha256: "asset-sha",
+        };
+      }
+      if (path.includes("path=report.txt") && path.includes("profile=work")) {
+        return {
+          slug: "work-bundle",
+          version: 1,
+          path: "report.txt",
+          mime_type: "text/plain",
+          size_bytes: 12,
+          encoding: "utf-8",
+          content: "WORK CONTENT",
+          sha256: "work-txt",
+        };
+      }
+      return {
+        slug: "work-bundle",
+        version: 1,
+        path: "report.txt",
+        mime_type: "text/plain",
+        size_bytes: 15,
+        encoding: "utf-8",
+        content: "DEFAULT CONTENT",
+        sha256: "def-txt",
+      };
+    });
+
+    const bundleDetail: ArtifactDetail = {
+      slug: "work-bundle",
+      title: "工作档多文件包",
+      kind: "files",
+      source: "published",
+      icon: "document",
+      summary: null,
+      project: null,
+      session_id: "sess-work",
+      session_title: "工作会话",
+      profile: "default", // simulate stale/cloned manifest profile
+      entry_file: "asset.json",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+      versions: [
+        { version: 1, label: "v1", entry_file: "asset.json", file_count: 2, size_bytes: 64, sha256: "v1", created_at: "2026-12-28T00:00:00Z" },
+      ],
+      current_files: [
+        { path: "asset.json", mime_type: "application/json", size_bytes: 20, sha256: "a1" },
+        { path: "report.txt", mime_type: "text/plain", size_bytes: 12, sha256: "r1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={bundleDetail} profile="work" />);
+
+    await screen.findByTestId("artifact-files-renderer");
+    const downloadBtns = screen.getAllByRole("button", { name: "下载" });
+    fireEvent.click(downloadBtns[1]!);
+
+    await waitFor(() => {
+      expect(saveExportMock).toHaveBeenCalledTimes(1);
+    });
+    expect(requestedPaths.some((p) => p === "/api/artifacts/work-bundle/versions/1/content?path=report.txt&profile=work")).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("path=report.txt") && p.includes("profile=default"))).toBe(false);
+    expect(saveExportMock.mock.calls[0]?.[0]).toBe("report.txt");
+    expect(atob(String(saveExportMock.mock.calls[0]?.[1] ?? ""))).toBe("WORK CONTENT");
+  });
+
+  it("closes popup and degrades cleanly without unhandled rejection when popup.document getter throws (P2)", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "local", backendReady: true };
+    const closeSpy = vi.fn();
+    const throwingPopup = {
+      close: closeSpy,
+      get document() {
+        throw new DOMException("Blocked a frame with origin", "SecurityError");
+      },
+    };
+    vi.spyOn(window, "open").mockReturnValue(throwingPopup as unknown as Window);
+    const onNotice = vi.fn();
+
+    renderWithProviders(
+      <SlidesRenderer title="隔离测试" markdown={"# 封面\n\n---\n\n## 第二页"} onNotice={onNotice} />,
+    );
+
+    const printBtn = screen.getByRole("button", { name: "打印 PDF" });
+    expect(() => fireEvent.click(printBtn)).not.toThrow();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });

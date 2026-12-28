@@ -13,8 +13,12 @@ import {
   DocSvgIcon,
 } from "@hermes/icons";
 import type { ArtifactKind } from "@hermes/protocol";
-import { ArtifactChatContext } from "@/components/artifacts/artifact-card";
+import {
+  ArtifactChatContext,
+  useSessionOwnership,
+} from "@/components/artifacts/artifact-card";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
+import { resolvePersistentSessionId } from "@/lib/session-map";
 import type {
   PendingPublishedArtifact,
   PublishedArtifactItem,
@@ -50,6 +54,7 @@ export interface PublishedArtifactCardProps {
 
 export function PublishedArtifactCard({ artifact }: PublishedArtifactCardProps) {
   const chatCtx = useContext(ArtifactChatContext);
+  const { ownerProfile } = useSessionOwnership(chatCtx?.sessionId, chatCtx?.profile);
   const kindLabel = ARTIFACT_KIND_LABELS[artifact.kind];
 
   const metaItems: { key: "entry" | "files" | "slug"; text: string; mono?: boolean }[] = [];
@@ -74,8 +79,13 @@ export function PublishedArtifactCard({ artifact }: PublishedArtifactCardProps) 
   };
 
   const handleOpen = () => {
-    chatCtx?.openArtifact({
+    if (!chatCtx) return;
+    const persistentSessionId =
+      resolvePersistentSessionId(chatCtx.sessionId) ?? chatCtx.sessionId ?? null;
+    chatCtx.openArtifact({
       slug: artifact.slug,
+      profile: ownerProfile,
+      sessionId: persistentSessionId,
       version: artifact.version ?? null,
       view: "preview",
       selectedFile: artifact.entryFile ?? null,
