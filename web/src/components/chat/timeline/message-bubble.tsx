@@ -8,7 +8,6 @@ import {
   ChatSpeakerIcon,
   ChatUndoIcon,
   ImRefreshIcon,
-  ImResetIcon,
   SysInfoIcon,
   SysWarnIcon,
 } from "@hermes/icons";
@@ -30,7 +29,6 @@ import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-m
 import { CopyButton } from "@/components/ui/copy-button";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
-import { presentError } from "@/lib/error-presentation";
 import type { ChatMessage } from "../chat-types";
 import { AssistantProfileCard } from "../assistant-profile-card";
 import profileCard from "../assistant-profile-card.module.css";
@@ -40,7 +38,7 @@ import { MessageText } from "../message-text";
 import { PublishedArtifactList } from "../published-artifact-card";
 import { extractPublishedArtifacts } from "../published-artifacts";
 import { SkillInvocationMessage } from "../skill-invocation-message";
-import { ReasoningBlock, SmoothCollapse, ToolChain } from "../tool-trace";
+import { ReasoningBlock, ToolChain } from "../tool-trace";
 import { useCompanionAssistantSendEnter, useUserBubbleSendEnter } from "../send-transition";
 import sendTransitionStyles from "../send-transition.module.css";
 import s from "../message-timeline.module.css";
@@ -56,6 +54,7 @@ import {
   type RetryNowResult,
 } from "./message-blocks";
 import { MessageStatsFooter, sessionUsageFallbackStats } from "./message-stats";
+import { CompressedSummaryNotice, ErrorNotice } from "./message-system-notices";
 
 export interface TimelineMessageActionsProps {
   capabilities: MessageActionCapabilities;
@@ -101,54 +100,6 @@ export interface MessageBubbleProps {
   editing?: boolean;
   onStartEdit?: (messageId: string) => void;
   onCancelEdit?: (messageId: string) => void;
-}
-
-function CompressedSummaryNotice({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <div className={s.systemNoticeTitle}>历史上下文已压缩摘要</div>
-      {text ? (
-        <>
-          <SmoothCollapse open={open}>
-            <div className={`${s.systemNoticeText} ${b.noticeExtraText}`}>{text}</div>
-          </SmoothCollapse>
-          <button
-            type="button"
-            className={s.systemNoticeToggle}
-            aria-expanded={open}
-            onClick={() => setOpen((value) => !value)}
-          >
-            {open ? "收起摘要" : "查看压缩摘要"}
-          </button>
-        </>
-      ) : null}
-    </>
-  );
-}
-
-function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
-  const shown = presentError(text);
-  return (
-    <>
-      <div className={s.systemNoticeTitle}>{shown.title}</div>
-      <div className={s.systemNoticeText}>{shown.hint}</div>
-      {shown.detail && shown.detail !== shown.title ? (
-        <details className={s.errorDetail}>
-          <summary>详情</summary>
-          <pre>{shown.detail}</pre>
-        </details>
-      ) : null}
-      {onRetry && shown.retryable ? (
-        <div className={s.errorActions}>
-          <button type="button" onClick={onRetry}>
-            <ImResetIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-            重试
-          </button>
-        </div>
-      ) : null}
-    </>
-  );
 }
 
 function InlineUserEditBox({

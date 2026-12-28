@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalDiscoveryResult } from "@hermes/protocol";
 import type { HostOS } from "@/lib/runtime";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
-import { __resetUiStoreForTests } from "@/lib/ui-store";
+import { TELEMETRY_ENABLED_KEY } from "@/lib/telemetry";
+import { __resetUiStoreForTests, readUiValue } from "@/lib/ui-store";
 import { __resetOnboardingStateCacheForTests, readOnboardingState } from "@/lib/onboarding-state";
 import { LocalDiscoveryCard } from "./local-discovery-card";
 import { StepWelcome } from "./step-welcome";
@@ -193,6 +194,14 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     expect(screen.getByText("核心亮点")).toBeTruthy();
     expect(screen.getByText("正在准备本地引擎，你可以先浏览功能…")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Gateway|Daemon|SQLite|9120/);
+    expect(document.body.textContent).not.toContain("工作区安全可控");
+    const telemetryToggle = screen.getByTestId("onboarding-telemetry-toggle") as HTMLInputElement;
+    expect(telemetryToggle.checked).toBe(true);
+    expect(readUiValue(TELEMETRY_ENABLED_KEY, undefined)).toBe(true);
+
+    fireEvent.click(telemetryToggle);
+    expect(telemetryToggle.checked).toBe(false);
+    expect(readUiValue(TELEMETRY_ENABLED_KEY, undefined)).toBe(false);
 
     rerender(
       <StepWelcome
@@ -280,6 +289,9 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
 
     expect(screen.getByText(/截完图直接按 Ctrl\+V 粘贴/)).toBeTruthy();
     expect(screen.getByText(/任何页面按 Ctrl\+K（macOS 按 ⌘K）/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("完全隔离");
+    expect(document.body.textContent).not.toContain("已授权");
+    expect(document.body.textContent).toContain("审批模式");
     expect(screen.getByTestId("onboarding-chief-of-staff-card")).toBeTruthy();
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
 

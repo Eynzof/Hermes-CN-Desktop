@@ -15,6 +15,13 @@ describe("external-links", () => {
     expect(normalizeExternalUrl("obsidian://open?vault=Hermes&file=Twitter%20%E6%97%B6%E9%97%B4%E7%BA%BF")).toBe(
       "obsidian://open?vault=Hermes&file=Twitter%20%E6%97%B6%E9%97%B4%E7%BA%BF",
     );
+    expect(
+      normalizeExternalUrl(
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+      ),
+    ).toBe(
+      "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+    );
   });
 
   it("rejects non-browser schemes", () => {
@@ -22,6 +29,11 @@ describe("external-links", () => {
     expect(normalizeExternalUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeExternalUrl("tauri://localhost")).toBeNull();
     expect(normalizeExternalUrl("obsidian:open")).toBeNull();
+    expect(
+      normalizeExternalUrl(
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+      ),
+    ).toBeNull();
     expect(normalizeExternalUrl("/about")).toBeNull();
   });
 

@@ -63,6 +63,14 @@
   flex-wrap: nowrap;
 }
 
+.feedbackBanner {
+  margin-bottom: 12px;
+}
+
+.feedbackText {
+  margin: 0;
+}
+
 /* ── Modal ──────────────────────────────────────────────────────────── */
 
 .modalBackdrop {

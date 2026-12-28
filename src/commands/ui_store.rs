@@ -69,10 +69,20 @@ fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResu
     Ok(target.to_string_lossy().into_owned())
 }
 
+fn ui_store_homes(state: &State<'_, AppState>) -> AppResult<(String, Option<String>)> {
+    let inner = state.inner.lock()?;
+    let base = (!inner.hermes_home_base.trim().is_empty()).then(|| inner.hermes_home_base.clone());
+    Ok((inner.hermes_home.clone(), base))
+}
+
 #[tauri::command]
 pub async fn ui_store_snapshot(state: State<'_, AppState>) -> AppResult<UiStoreSnapshot> {
-    let home = hermes_home(&state)?;
-    run_blocking(move || ui_store::snapshot(&home)).await
+    let (home, home_base) = ui_store_homes(&state)?;
+    let prefs_path = ui_store::global_telemetry_prefs_path();
+    run_blocking(move || {
+        ui_store::snapshot_with_global_prefs(&home, home_base.as_deref(), &prefs_path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -80,9 +90,14 @@ pub async fn ui_store_set_kv(
     state: State<'_, AppState>,
     input: UiStoreSetKvInput,
 ) -> AppResult<bool> {
-    let target_home = resolve_kv_home(&state, input.profile.as_deref())?;
+    let target_home = if ui_store::is_global_telemetry_key(&input.key) {
+        hermes_home(&state)?
+    } else {
+        resolve_kv_home(&state, input.profile.as_deref())?
+    };
+    let prefs_path = ui_store::global_telemetry_prefs_path();
     run_blocking(move || {
-        ui_store::set_kv(&target_home, input)?;
+        ui_store::set_kv_with_global_prefs(&target_home, &prefs_path, input)?;
         Ok(true)
     })
     .await
@@ -93,9 +108,14 @@ pub async fn ui_store_remove_kv(
     state: State<'_, AppState>,
     input: UiStoreRemoveKvInput,
 ) -> AppResult<bool> {
-    let target_home = resolve_kv_home(&state, input.profile.as_deref())?;
+    let target_home = if ui_store::is_global_telemetry_key(&input.key) {
+        hermes_home(&state)?
+    } else {
+        resolve_kv_home(&state, input.profile.as_deref())?
+    };
+    let prefs_path = ui_store::global_telemetry_prefs_path();
     run_blocking(move || {
-        ui_store::remove_kv(&target_home, input)?;
+        ui_store::remove_kv_with_global_prefs(&target_home, &prefs_path, input)?;
         Ok(true)
     })
     .await

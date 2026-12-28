@@ -478,19 +478,6 @@
   color: var(--h-text-3);
 }
 
-.previewAuthorized {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--h-radius-xs);
-  background: var(--h-ok-soft);
-  color: var(--h-ok);
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .tourCardTitle {
   display: flex;
   align-items: center;

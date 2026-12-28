@@ -413,6 +413,43 @@
   background: var(--h-ok);
 }
 
+.telemetryBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 720px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--h-text-2);
+}
+
+.telemetryToggleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.telemetryCheckbox {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--h-accent);
+  cursor: pointer;
+}
+
+.telemetryText {
+  text-align: left;
+}
+
 .welcomeFooter {
   width: 100%;
   display: flex;

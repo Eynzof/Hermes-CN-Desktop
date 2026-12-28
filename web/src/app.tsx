@@ -255,13 +255,18 @@ export function App() {
   }, [platform, store]);
 
   const location = useLocation();
+  const isGuide = location.pathname === "/guide";
+  const isFirstRunGuide =
+    guideState === "pending" ||
+    (isGuide && new URLSearchParams(location.search).get("replay") !== "1");
   useEffect(() => {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   }, [hydrateTheme]);
   useEffect(() => {
+    if (isFirstRunGuide) return;
     void sendTelemetryPingIfDue();
-    if (runtime.isBackendReady()) void sendTokenUsageTelemetryIfDue();
-  }, []);
+    if (backendReady) void sendTokenUsageTelemetryIfDue();
+  }, [isFirstRunGuide, backendReady]);
 
   useEffect(() => {
     const savedRoute = readUiValue<string | null>(UPDATE_ROUTE_KEY, null);
@@ -271,7 +276,6 @@ export function App() {
     }
   }, []);
 
-  const isGuide = location.pathname === "/guide";
   let content: ReactNode;
   if (isGuide) {
     content = withSuspense(withBoundary(<GuideRoute />, location.pathname));

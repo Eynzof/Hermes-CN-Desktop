@@ -1,6 +1,9 @@
 type NativeWindowOpen = typeof window.open;
 
 const SAFE_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:", "obsidian:"]);
+const ALLOWED_MACOS_SYSTEM_PREFERENCES_URLS = new Set([
+  "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+]);
 let nativeWindowOpen: NativeWindowOpen | null = null;
 let installed = false;
 
@@ -13,6 +16,10 @@ function getNativeWindowOpen(): NativeWindowOpen | null {
 export function normalizeExternalUrl(raw: string | URL | null | undefined): string | null {
   const value = String(raw ?? "").trim();
   if (!value) return null;
+
+  if (ALLOWED_MACOS_SYSTEM_PREFERENCES_URLS.has(value)) {
+    return value;
+  }
 
   try {
     const url = new URL(value);
@@ -42,6 +49,10 @@ export async function openExternalUrl(
     } catch (error) {
       console.warn("openExternalUrl failed", error);
     }
+  }
+
+  if (url.startsWith("x-apple.systempreferences:")) {
+    return false;
   }
 
   const fallbackOpen = options.nativeOpen ?? getNativeWindowOpen();

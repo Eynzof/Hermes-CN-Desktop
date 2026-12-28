@@ -57,6 +57,7 @@ let generation = 0;
 let storeProfile: string | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
+let storeReadable = false;
 let initPromise: Promise<void> | null = null;
 
 interface DebouncedEntry {
@@ -97,7 +98,7 @@ function clone<T>(value: T): T {
 }
 
 function persistLocalStorageBackup(): void {
-  if (bridge()) return;
+  if (typeof bridge()?.uiStoreSetKv === "function") return;
   try {
     localStorage.setItem(UI_STORE_BACKUP_KEY, JSON.stringify(kvCache));
   } catch {
@@ -123,14 +124,14 @@ function commitPersistedKey(
   isCurrentGeneration = true,
 ): void {
   const native = bridge();
-  if (native) {
-    if (op === "set") {
-      const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
-      trackWrite(native.uiStoreSetKv?.(payload));
-    } else {
-      const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
-      trackWrite(native.uiStoreRemoveKv?.(payload));
-    }
+  if (op === "set" && typeof native?.uiStoreSetKv === "function") {
+    const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
+    trackWrite(native.uiStoreSetKv(payload));
+    return;
+  }
+  if (op === "remove" && typeof native?.uiStoreRemoveKv === "function") {
+    const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
+    trackWrite(native.uiStoreRemoveKv(payload));
     return;
   }
   if (isCurrentGeneration) {
@@ -175,27 +176,50 @@ export async function initUiStore(): Promise<void> {
   if (initialized) return;
   if (initPromise) return initPromise;
   initPromise = (async () => {
+    let readable = false;
     try {
-      const snapshot = await bridge()?.uiStoreSnapshot?.();
-      kvCache = snapshot?.kv ?? {};
-
-      // Web mode: native bridge unavailable, load from localStorage backup
-      if (!bridge() && Object.keys(kvCache).length === 0) {
+      const native = bridge();
+      if (typeof native?.uiStoreSnapshot === "function") {
+        const snapshot = await native.uiStoreSnapshot();
+        if (
+          snapshot &&
+          typeof snapshot.kv === "object" &&
+          snapshot.kv !== null &&
+          !Array.isArray(snapshot.kv)
+        ) {
+          kvCache = snapshot.kv;
+          readable = true;
+        } else {
+          kvCache = {};
+          readable = false;
+        }
+      } else {
+        // Web mode (or partial test stub without uiStoreSnapshot): load from localStorage backup.
+        kvCache = {};
         try {
           const backup = localStorage.getItem(UI_STORE_BACKUP_KEY);
-          if (backup) {
+          if (backup === null || backup === "") {
+            readable = true;
+          } else {
             const parsed = JSON.parse(backup);
-            if (typeof parsed === "object" && parsed !== null) {
+            if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
               kvCache = parsed as Record<string, unknown>;
+              readable = true;
+            } else {
+              readable = false;
             }
           }
         } catch {
-          // Corrupted or missing backup — ignore
+          // Corrupted or unreadable backup — keep fail-closed readable=false.
+          kvCache = {};
+          readable = false;
         }
       }
     } catch {
       kvCache = {};
+      readable = false;
     } finally {
+      storeReadable = readable;
       initialized = true;
       storeProfile = currentRuntimeProfile();
       generation += 1;
@@ -212,7 +236,13 @@ export async function reloadUiStore(): Promise<void> {
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
+  storeReadable = false;
   await initUiStore();
+}
+
+/** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
+export function isUiStoreReady(): boolean {
+  return initialized && storeReadable;
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -315,13 +345,17 @@ export function subscribeUiKey(key: string, listener: Listener): () => void {
   };
 }
 
-export function __resetUiStoreForTests(seed: Record<string, unknown> = {}): void {
+export function __resetUiStoreForTests(
+  seed: Record<string, unknown> = {},
+  options: { initialized?: boolean; readable?: boolean } = {},
+): void {
   debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
   debouncedWrites.clear();
   pendingWrites.clear();
   lastWriteError = undefined;
   kvCache = clone(seed);
-  initialized = true;
+  initialized = options.initialized ?? true;
+  storeReadable = options.readable ?? initialized;
   storeProfile = currentRuntimeProfile();
   generation += 1;
   initPromise = null;
