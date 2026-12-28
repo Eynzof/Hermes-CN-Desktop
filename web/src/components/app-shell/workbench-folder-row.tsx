@@ -7,6 +7,7 @@ import {
   ChatMoreIcon,
   CtrlPlusIcon,
 } from "@hermes/icons";
+import { Collapsible } from "@/components/ui/collapsible";
 import type { SessionSummary } from "@hermes/protocol";
 import {
   folderGroupOrderKey,
@@ -178,45 +179,38 @@ export function WorkbenchFolderRow({
                   )}
                 </div>
 
-                <div
-                  className={s.folderRowsCollapse}
-                  data-expanded={!collapsed ? "true" : "false"}
-                  aria-hidden={collapsed || undefined}
-                  inert={collapsed ? true : undefined}
-                >
-                  <div className={s.folderRowsInner}>
-                    <div className={s.projectGroupRows}>
-                      {sessions.length === 0 ? (
-                        <div className={s.folderEmptyHint} data-testid={`folder-empty-${folder.id}`}>
-                          拖入对话，或点 + 新建
-                        </div>
-                      ) : (
-                        <SortableContext
-                          items={sessions.map((sess) => sessionDragId(sess.id))}
-                          strategy={verticalListSortingStrategy}
-                        >
-                          {sessions.map((sess, index) => (
-                            <SortableSessionItem
-                              key={`sort-fld:${folder.id}:${sess.id}`}
-                              session={sess}
-                              groupKey={orderKey}
-                              currentFolderId={folder.id}
-                              disabled={collapsed || Boolean(pendingArchiveIds?.has(sess.id))}
-                              dropIndicator={sessionDropIndicatorFor(
-                                orderKey,
-                                sess.id,
-                                index,
-                                sessions,
-                              )}
-                            >
-                              {renderSessionRow(sess)}
-                            </SortableSessionItem>
-                          ))}
-                        </SortableContext>
-                      )}
-                    </div>
+                <Collapsible open={!collapsed} speed="fast">
+                  <div className={s.projectGroupRows}>
+                    {sessions.length === 0 ? (
+                      <div className={s.folderEmptyHint} data-testid={`folder-empty-${folder.id}`}>
+                        拖入对话，或点 + 新建
+                      </div>
+                    ) : (
+                      <SortableContext
+                        items={sessions.map((sess) => sessionDragId(sess.id))}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        {sessions.map((sess, index) => (
+                          <SortableSessionItem
+                            key={`sort-fld:${folder.id}:${sess.id}`}
+                            session={sess}
+                            groupKey={orderKey}
+                            currentFolderId={folder.id}
+                            disabled={collapsed || Boolean(pendingArchiveIds?.has(sess.id))}
+                            dropIndicator={sessionDropIndicatorFor(
+                              orderKey,
+                              sess.id,
+                              index,
+                              sessions,
+                            )}
+                          >
+                            {renderSessionRow(sess)}
+                          </SortableSessionItem>
+                        ))}
+                      </SortableContext>
+                    )}
                   </div>
-                </div>
+                </Collapsible>
               </>
             )}
           </DroppableSessionFolder>

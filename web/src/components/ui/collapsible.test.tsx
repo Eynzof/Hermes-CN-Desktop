@@ -7,6 +7,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("Collapsible & CollapsibleChevron", () => {
@@ -45,7 +46,7 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(screen.queryByTestId("secret-body")).toBeNull();
   });
 
-  it("uses double requestAnimationFrame on open so WebKit commits the 0fr initial frame first", () => {
+  it("uses double requestAnimationFrame on open so WebKit commits the 0px initial frame first", () => {
     mockActiveTransition("0.2s, 0.2s");
     const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
     let nextId = 1;
@@ -75,7 +76,7 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(wrapper.getAttribute("data-open")).toBe("false");
     expect(rafQueue).toHaveLength(1);
 
-    // First frame schedules the second frame; element must remain at 0fr.
+    // First frame schedules the second frame; element must remain at 0px.
     act(() => {
       const first = rafQueue.shift()!;
       first.cb(16);
@@ -117,7 +118,7 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(wrapper.getAttribute("data-open")).toBe("false");
   });
 
-  it("defers unmount until normal speed fallback (260ms) completes when CSS transitionDuration is active", () => {
+  it("defers unmount until normal speed fallback completes when CSS transitionDuration is active", () => {
     vi.useFakeTimers();
     mockActiveTransition("0.2s, 0.2s");
 
@@ -151,9 +152,9 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(screen.queryByTestId("animated-body")).toBeNull();
   });
 
-  it("defers unmount until fast speed fallback (140ms) completes and ignores child transform transitionend", () => {
+  it("defers unmount until fast speed fallback completes and ignores child transform transitionend", () => {
     vi.useFakeTimers();
-    mockActiveTransition("0.1s, 0.1s");
+    mockActiveTransition("0.16s, 0.16s");
 
     const { rerender } = render(
       <Collapsible open speed="fast">
@@ -179,7 +180,7 @@ describe("Collapsible & CollapsibleChevron", () => {
     expect(screen.getByTestId("fast-body")).toBeTruthy();
 
     act(() => {
-      vi.advanceTimersByTime(120);
+      vi.advanceTimersByTime(200);
     });
     expect(screen.getByTestId("fast-body")).toBeTruthy();
 
@@ -187,6 +188,80 @@ describe("Collapsible & CollapsibleChevron", () => {
       vi.advanceTimersByTime(20);
     });
     expect(screen.queryByTestId("fast-body")).toBeNull();
+  });
+
+  function transitionEnd(el: Element, propertyName: string) {
+    const event = new Event("transitionend", { bubbles: true });
+    Object.defineProperty(event, "propertyName", { value: propertyName });
+    act(() => { el.dispatchEvent(event); });
+  }
+
+  it.each(["normal", "fast"] as const)("animates %s in pixels, unlocks for growth and closes only on height end", (speed) => {
+    vi.useFakeTimers();
+    mockActiveTransition(speed === "normal" ? "0.2s" : "0.16s");
+    let contentHeight = 120;
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => contentHeight);
+    const view = (open: boolean) => <Collapsible open={open} speed={speed}>详情</Collapsible>;
+    const { container, rerender } = render(view(false));
+    rerender(view(true));
+    const el = container.querySelector<HTMLElement>("[data-collapsible]")!;
+    expect(el.style.height).toBe("0px");
+    expect(el.dataset.visible).toBe("false");
+    act(() => vi.advanceTimersByTime(32));
+    expect(el.style.height).toBe("120px");
+    expect(el.dataset.open).toBe("true");
+    transitionEnd(el, "opacity");
+    expect(el.style.height).toBe("120px");
+    transitionEnd(el, "height");
+    expect(el.style.height).toBe("auto");
+
+    contentHeight = 244;
+    rerender(view(false));
+    expect(el.style.height).toBe("244px");
+    expect(el.dataset.visible).toBe("true");
+    expect(el.getAttribute("aria-hidden")).toBe("true");
+    expect(el.hasAttribute("inert")).toBe(true);
+    act(() => vi.advanceTimersByTime(16));
+    expect(el.style.height).toBe("0px");
+    expect(el.dataset.visible).toBe("false");
+    transitionEnd(el.firstElementChild!, "height");
+    transitionEnd(el, "opacity");
+    expect(el.isConnected).toBe(true);
+    transitionEnd(el, "height");
+    expect(el.isConnected).toBe(false);
+  });
+
+  it("reverses from the interpolated height and cancels stale unmounts", () => {
+    vi.useFakeTimers();
+    mockActiveTransition();
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(180);
+    const view = (open: boolean) => <Collapsible open={open}>动态高度</Collapsible>;
+    const { container, rerender } = render(view(true));
+    const el = container.querySelector<HTMLElement>("[data-collapsible]")!;
+    rerender(view(false));
+    act(() => vi.advanceTimersByTime(96));
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ height: 54.5 } as DOMRect);
+    rerender(view(true));
+    expect(el.style.height).toBe("54.5px");
+    transitionEnd(el, "height"); // late event during the lock
+    act(() => vi.advanceTimersByTime(32));
+    expect(el.style.height).toBe("180px");
+    act(() => vi.advanceTimersByTime(300));
+    expect(el.isConnected).toBe(true);
+    expect(el.style.height).toBe("auto");
+    expect(el.hasAttribute("inert")).toBe(false);
+  });
+
+  it("skips frames and unmounts synchronously with reduced motion", () => {
+    mockActiveTransition();
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
+    const raf = vi.spyOn(window, "requestAnimationFrame");
+    const { container, rerender } = render(<Collapsible open={false}>详情</Collapsible>);
+    rerender(<Collapsible open>详情</Collapsible>);
+    expect(container.querySelector<HTMLElement>("[data-collapsible]")?.style.height).toBe("auto");
+    rerender(<Collapsible open={false}>详情</Collapsible>);
+    expect(container.firstChild).toBeNull();
+    expect(raf).not.toHaveBeenCalled();
   });
 
   it("rotates a single chevron via data-open state and reflects speed", () => {

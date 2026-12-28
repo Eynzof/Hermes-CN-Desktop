@@ -6,10 +6,10 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 
 export type CollapsibleSpeed = "normal" | "fast";
 
-const CLOSE_FALLBACK_MS: Record<CollapsibleSpeed, number> = {
-  normal: 260,
-  fast: 140,
-};
+const DURATION_MS: Record<CollapsibleSpeed, number> = { normal: 200, fast: 160 };
+type Panel = { visible: boolean; height: string; locked?: boolean };
+const expanded: Panel = { visible: true, height: "auto" };
+const collapsed: Panel = { visible: false, height: "0px" };
 
 export function prefersReducedMotion(): boolean {
   return (
@@ -40,12 +40,8 @@ export interface CollapsibleProps {
   children: ReactNode;
 }
 
-/**
- * Smooth grid-template-rows (0fr -> 1fr) + opacity + vertical slide disclosure container.
- * Keeps closed content unmounted at rest, animates cleanly on open and close
- * when CSS transitions are active, and collapses synchronously under
- * prefers-reduced-motion or non-transitioning test environments.
- */
+/** Animate a measured height both ways. WebKit can snap a shrinking grid
+ * track to zero before its contents finish sliding out. */
 export function Collapsible({
   open,
   speed = "normal",
@@ -53,72 +49,64 @@ export function Collapsible({
   innerClassName,
   children,
 }: CollapsibleProps) {
-  const [mounted, setMounted] = useState(open);
-  const [visible, setVisible] = useState(open);
-  const visibleRef = useRef(open);
+  const [panel, setPanel] = useState<Panel | null>(open ? expanded : null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const commitVisible = (next: boolean) => {
-    visibleRef.current = next;
-    setVisible(next);
-  };
-
   useIsomorphicLayoutEffect(() => {
-    if (open) {
-      if (!mounted) {
-        setMounted(true);
-        return;
-      }
-      if (visibleRef.current) return;
-      const el = containerRef.current;
-      if (!hasCssTransition(el)) {
-        commitVisible(true);
-        return;
-      }
-      // Force layout commit of the initial 0fr frame, then wait two animation frames
-      // so macOS WKWebView never coalesces 0fr -> 1fr into a single paint.
-      void el?.getBoundingClientRect();
-      let raf2 = 0;
-      const raf1 = window.requestAnimationFrame(() => {
-        raf2 = window.requestAnimationFrame(() => commitVisible(true));
-      });
-      return () => {
-        window.cancelAnimationFrame(raf1);
-        if (raf2) window.cancelAnimationFrame(raf2);
-      };
-    }
-
-    if (!mounted) return;
-    commitVisible(false);
     const el = containerRef.current;
+    if (!el || (open && el.style.height === "auto")) return;
     if (!hasCssTransition(el)) {
-      setMounted(false);
+      setPanel(open ? expanded : null);
       return;
     }
 
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
+    // Lock auto before closing. On reversal start at the *rendered* height,
+    // not the previous target or the full scroll height of clipped content.
+    const from = el.style.height === "auto" ? el.scrollHeight : el.getBoundingClientRect().height;
+    setPanel({ visible: el.dataset.visible === "true", height: String(from) + "px", locked: true });
+
+    let frame = 0;
+    let timer = 0;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const cancel = () => {
+      window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
-      el?.removeEventListener("transitionend", onEnd);
-      setMounted(false);
+      el.removeEventListener("transitionend", onEnd);
+      motion?.removeEventListener?.("change", finish);
+    };
+    const finish = () => {
+      cancel();
+      // Release the height constraint for streaming output and nested disclosures.
+      setPanel(open ? expanded : null);
     };
     const onEnd = (event: TransitionEvent) => {
-      if (event.target === el && event.propertyName === "grid-template-rows") {
-        finish();
-      }
+      if (event.target === el && event.propertyName === "height") finish();
     };
-    el?.addEventListener("transitionend", onEnd);
-    const timer = window.setTimeout(finish, CLOSE_FALLBACK_MS[speed]);
-    return () => {
-      finished = true;
-      window.clearTimeout(timer);
-      el?.removeEventListener("transitionend", onEnd);
+    const animate = () => {
+      const height = open ? Math.max(el.scrollHeight, el.firstElementChild?.scrollHeight ?? 0) : 0;
+      el.addEventListener("transitionend", onEnd);
+      setPanel({ visible: open, height: String(height) + "px" });
+      timer = window.setTimeout(finish, DURATION_MS[speed] + 60);
     };
-  }, [open, mounted, speed]);
+    motion?.addEventListener?.("change", finish);
+    // A panel reversed before first paint already has its final height.
+    // It needs no layout frame and may never emit a height transitionend.
+    if (!open && from === 0) {
+      animate();
+      return cancel;
+    }
+    frame = window.requestAnimationFrame(() => {
+      // Commit the pixel lock before changing height, opacity and transform
+      // together. A newly mounted WebKit panel also needs a first paint.
+      void el.offsetHeight;
+      if (open) frame = window.requestAnimationFrame(animate);
+      else animate();
+    });
+    return cancel;
+  }, [open, speed]);
 
-  if (!mounted) return null;
+  if (!open && !panel) return null;
+  const { visible, height, locked } = panel ?? collapsed;
 
   return (
     <div
@@ -126,8 +114,11 @@ export function Collapsible({
       className={className ? `${s.collapsible} ${className}` : s.collapsible}
       data-collapsible="true"
       data-speed={speed}
-      data-open={visible ? "true" : "false"}
-      aria-hidden={!visible || undefined}
+      data-open={open && visible ? "true" : "false"}
+      data-visible={visible}
+      style={{ height, transitionProperty: locked ? "opacity" : undefined }}
+      aria-hidden={!open || !visible || undefined}
+      inert={!open || !visible || undefined}
     >
       <div className={innerClassName ? `${s.collapsibleInner} ${innerClassName}` : s.collapsibleInner}>
         {children}
@@ -143,7 +134,7 @@ export interface CollapsibleChevronProps {
   className?: string;
 }
 
-/** Single right-pointing chevron rotating 0deg -> 90deg (180ms normal, 90ms fast). */
+/** Single right-pointing chevron rotating 0deg -> 90deg. */
 export function CollapsibleChevron({
   open,
   speed = "normal",
