@@ -292,19 +292,28 @@ fn source_fingerprint() -> String {
     )
 }
 
-fn managed_running(state: &State<'_, AppState>) -> Result<bool, String> {
+fn managed_running(state: &AppState) -> Result<bool, String> {
     let inner = state.inner.lock().map_err(|e| e.to_string())?;
     Ok(inner.connection_mode == ConnectionMode::Managed
         && inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|h| h.owns_process))
+            .is_some_and(|h| h.is_managed()))
 }
 
-pub(crate) fn maintenance(
-    state: &State<'_, AppState>,
-) -> Result<Option<MaintenanceGuard>, AppError> {
-    if managed_running(state).map_err(AppError::RuntimeUnavailable)? {
+pub(crate) fn maintenance(state: &AppState) -> Result<Option<MaintenanceGuard>, AppError> {
+    // A detached Core owns admission during pause-for-update. Taking the
+    // legacy maintenance lease would reject busy drains before the user can
+    // wait or answer a pending prompt.
+    let legacy = {
+        let inner = state.inner.lock()?;
+        inner.connection_mode == ConnectionMode::Managed
+            && inner
+                .dashboard_handle
+                .as_ref()
+                .is_some_and(|h| h.ownership == crate::state::BackendOwnership::LegacyOwnedChild)
+    };
+    if legacy {
         return MaintenanceGuard::begin()
             .map(Some)
             .map_err(AppError::RuntimeUnavailable);
@@ -595,35 +604,58 @@ async fn apply_runtime(
     candidate: runtime::RuntimeUpdateManifest,
 ) -> Result<(), String> {
     let expected_kernel = candidate.kernel_version.clone();
-    let result = runtime::apply_prepared_runtime(candidate).await;
-    if !result.ok {
+    let _guard = super::restart::RestartGuard::try_begin(state)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "内核正在切换".to_owned())?;
+    let lock = crate::process::lifecycle::LifecycleLock::acquire()
+        .await
+        .map_err(|e| e.to_string())?;
+    let running = managed_running(state)?;
+    let staged = runtime::stage_update(Some(candidate), false).await?;
+    staged.stage_resources(app.path().resource_dir().ok().as_deref())?;
+    let result = runtime_manager::replace_runtime(
+        state,
+        &lock,
+        runtime_manager::Replacement::Install(staged),
+        running,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if result.installed.is_none() {
         return Err(result.error.unwrap_or_default());
     }
-    let running = managed_running(state)?;
-    let sync =
-        runtime::sync_runtime_resources_if_available(app.path().resource_dir().ok().as_deref());
-    let result = match sync {
-        Ok(_) if running => match runtime_manager::restart_dashboard(state).await {
-            Ok(()) => verify_running_kernel(state, &expected_kernel).await,
-            Err(error) => Err(error.to_string()),
-        },
-        Ok(_) => Ok(()),
-        Err(error) => Err(error),
+    let verified = if let Some(error) = result.error {
+        Err(error)
+    } else if running {
+        verify_running_kernel(state, &expected_kernel).await
+    } else {
+        Ok(())
     };
-    if let Err(error) = result {
-        let rollback = runtime::rollback_runtime();
-        if rollback.ok {
-            if running {
-                runtime_manager::restart_dashboard(state)
-                    .await
-                    .map_err(|e| format!("更新失败：{error}；旧内核恢复失败：{e}"))?;
-            }
-            return Err(format!("更新失败，已恢复原内核：{error}"));
-        }
-        return Err(format!(
-            "更新失败：{error}；恢复失败：{}",
-            rollback.error.unwrap_or_default()
-        ));
+    if let Err(error) = verified {
+        rollback_locked(state, &lock, running)
+            .await
+            .map_err(|e| format!("更新失败：{error}；原内核恢复失败：{e}"))?;
+        return Err(format!("更新失败，已恢复原内核：{error}"));
+    }
+    Ok(())
+}
+
+async fn rollback_locked(
+    state: &AppState,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    running: bool,
+) -> Result<(), String> {
+    let target = runtime::stage_rollback().await?;
+    let result = runtime_manager::replace_runtime(
+        state,
+        lock,
+        runtime_manager::Replacement::Record(target),
+        running,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !result.ok {
+        return Err(result.error.unwrap_or_default());
     }
     Ok(())
 }
@@ -800,15 +832,14 @@ pub async fn software_update_rollback(
         {
             return Ok(fail("外部内核由目标设备管理".into()));
         }
-        let running = managed_running(&state)?;
-        let result = runtime::rollback_runtime();
-        if !result.ok {
-            return Ok(fail(result.error.unwrap_or_default()));
-        }
-        if running {
-            if let Err(error) = runtime_manager::restart_dashboard(&state).await {
-                return Ok(fail(error.to_string()));
-            }
+        let _guard = super::restart::RestartGuard::try_begin(&state)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "内核正在切换".to_owned())?;
+        let lock = crate::process::lifecycle::LifecycleLock::acquire()
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Err(error) = rollback_locked(&state, &lock, managed_running(&state)?).await {
+            return Ok(fail(error));
         }
     } else {
         let result = ui_update::rollback_ui_update();

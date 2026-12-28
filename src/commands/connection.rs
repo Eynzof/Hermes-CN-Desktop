@@ -5,7 +5,7 @@
 // testConnectionConfig / probeConnectionConfig), token-auth only.
 //
 // `apply_connection_config` switches modes live, without an app restart:
-//   - managed → local/remote: probe the target FIRST, then stop the owned
+//   - managed → local/remote: probe the target FIRST, then detach the managed
 //     dashboard and adopt the attachment into AppState.
 //   - local/remote → managed: run the full bootstrap acquire path (which can
 //     download a managed runtime on a machine that has never run it).
@@ -676,7 +676,15 @@ pub async fn apply_connection_config(
 }
 
 pub(crate) async fn detach_current_backend(state: &AppState) -> Result<(), AppError> {
-    restart::stop_current_dashboard(state, "未能确认当前内置内核已经停止，连接模式未切换").await
+    let home = state
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .hermes_home
+        .clone();
+    restart::detach_dashboard(state, "未能确认旧版内核已经停止，连接模式未切换").await?;
+    crate::state::release_desktop_resources(&home);
+    Ok(())
 }
 
 /// Switch the running desktop onto a remote Hermes Agent. The remote is probed
@@ -1146,6 +1154,8 @@ pub(crate) async fn apply_managed(
         inner.dashboard_handle = Some(handle);
     }
 
+    let settings = crate::background::read_settings(&hermes_home);
+    crate::prevent_sleep::apply_policy(settings.sleep_policy());
     log::info!("Connection switched back to desktop managed runtime");
     crate::desktop_control::set_managed_runtime_desired_state(
         crate::desktop_control::ManagedRuntimeDesiredState::Running,

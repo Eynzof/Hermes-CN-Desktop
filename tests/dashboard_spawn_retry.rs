@@ -157,7 +157,7 @@ async fn ready_file_completes_spawn_without_http() {
 
     assert_eq!(handle.api_base_url, format!("http://127.0.0.1:{port}"));
     assert_eq!(handle.ownership_state.as_deref(), Some("owned"));
-    assert!(handle.owns_process);
+    assert!(handle.is_managed());
     assert!(
         handle.session_token.is_some(),
         "spawn must mint a session token"

@@ -2182,7 +2182,7 @@ async fn restart_gateway(state: &State<'_, AppState>, requested: bool) -> ImRest
                 inner
                     .dashboard_handle
                     .as_ref()
-                    .map(|handle| handle.owns_process)
+                    .map(|handle| handle.is_managed())
                     .unwrap_or(false),
                 inner
                     .dashboard_handle

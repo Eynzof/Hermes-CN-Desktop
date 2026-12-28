@@ -100,7 +100,7 @@ pub async fn switch_profile(
     }
 
     // Check preconditions
-    let (base, current_profile, _owns_process, previous_home, is_unified_gateway) = {
+    let (base, current_profile, previous_home, is_unified_gateway) = {
         let inner = state.inner.lock()?;
 
         // Profile switching requires a desktop-owned managed backend. Attached
@@ -116,7 +116,7 @@ pub async fn switch_profile(
         if !inner
             .dashboard_handle
             .as_ref()
-            .map(|h| h.owns_process)
+            .map(|h| h.is_managed())
             .unwrap_or(false)
         {
             return Ok(SwitchProfileResult {
@@ -144,7 +144,6 @@ pub async fn switch_profile(
         (
             inner.hermes_home_base.clone(),
             inner.current_profile.clone(),
-            true,
             inner.hermes_home.clone(),
             unified_gateway,
         )

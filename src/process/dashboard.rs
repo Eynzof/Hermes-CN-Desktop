@@ -2200,7 +2200,7 @@ pub async fn ensure_hermes_dashboard(
                     return Ok(DashboardHandle {
                         api_base_url,
                         session_token: Some(session_token),
-                        owns_process: true,
+                        ownership: crate::state::BackendOwnership::LegacyOwnedChild,
                         command_program: None,
                         command_args: vec![],
                         gateway_runtime_dir: Some(gateway_runtime_dir),
@@ -2280,7 +2280,7 @@ pub async fn ensure_hermes_dashboard(
         return Ok(DashboardHandle {
             api_base_url,
             session_token: Some(session_token),
-            owns_process: false,
+            ownership: crate::state::BackendOwnership::ExternalAttached,
             command_program: None,
             command_args: vec![],
             gateway_runtime_dir: None,
@@ -2414,7 +2414,7 @@ pub async fn ensure_hermes_dashboard(
                 return Ok(DashboardHandle {
                     api_base_url: final_url,
                     session_token,
-                    owns_process: true,
+                    ownership: crate::state::BackendOwnership::LegacyOwnedChild,
                     command_program: Some(command_program),
                     command_args,
                     gateway_runtime_dir: Some(gateway_runtime_dir),
@@ -3333,7 +3333,7 @@ mod tests {
 
         assert_eq!(handle.api_base_url, api_base_url);
         assert_eq!(handle.session_token.as_deref(), Some("test-session-token"));
-        assert!(handle.owns_process);
+        assert!(handle.is_managed());
         assert_eq!(handle.attached_pid, Some(0));
         assert_eq!(
             handle.ownership_state.as_deref(),

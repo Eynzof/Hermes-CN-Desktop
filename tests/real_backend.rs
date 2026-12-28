@@ -800,7 +800,7 @@ async fn real_managed_runtime_spawns_the_real_dashboard() {
     .expect("managed spawn of the real Core dashboard should become ready");
 
     assert_eq!(handle.api_base_url, format!("http://127.0.0.1:{port}"));
-    assert!(handle.owns_process, "desktop must own the spawned kernel");
+    assert!(handle.is_managed(), "desktop must own the spawned kernel");
     assert!(
         handle.session_token.is_some(),
         "spawn must mint a session token"

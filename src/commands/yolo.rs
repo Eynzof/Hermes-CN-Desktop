@@ -124,7 +124,7 @@ pub async fn set_yolo_mode(
         let owns = inner
             .dashboard_handle
             .as_ref()
-            .map(|h| h.owns_process)
+            .map(|h| h.is_managed())
             .unwrap_or(false);
         (inner.hermes_home.clone(), owns)
     };

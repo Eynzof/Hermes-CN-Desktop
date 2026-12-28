@@ -125,6 +125,11 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro HermesProcessAction DrainManagedGateway "$INSTDIR"
+  ${If} $R0 != 0
+    SetErrorLevel 2
+    Abort "无法确认后台内核已经退出。请停止后台内核后重试。"
+  ${EndIf}
   ; Check every file first so a locked one cannot leave a half-removed copy.
   !insertmacro HermesProcessAction CheckResources "$INSTDIR"
   ${If} $R0 != 0
@@ -160,6 +165,11 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro HermesProcessAction DrainManagedGateway "$INSTDIR"
+  ${If} $R0 != 0
+    SetErrorLevel 2
+    Abort "无法确认后台内核已经退出。请停止后台内核后重试。"
+  ${EndIf}
   ; Only remove "$INSTDIR\data" when the user explicitly checked the wipe
   ; checkbox on the confirm page AND confirmed the secondary MB_DEFBUTTON2
   ; warning dialog. Default uninstall, upgrades, passive, and silent runs

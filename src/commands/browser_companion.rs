@@ -545,7 +545,7 @@ fn runtime_config_response(
         && inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|handle| handle.owns_process);
+            .is_some_and(|handle| handle.is_managed());
     let lifecycle =
         crate::desktop_control::managed_runtime_lifecycle_state(installed, managed_running);
     let origin = format!("http://127.0.0.1:{port}");

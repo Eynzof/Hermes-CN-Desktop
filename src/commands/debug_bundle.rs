@@ -153,7 +153,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
             hermes_home: inner.hermes_home.clone(),
             hermes_home_base: inner.hermes_home_base.clone(),
             current_profile: inner.current_profile.clone(),
-            owns_process: handle.owns_process,
+            owns_process: handle.is_managed(),
             pid: handle
                 .child
                 .as_ref()

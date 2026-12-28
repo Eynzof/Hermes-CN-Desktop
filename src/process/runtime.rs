@@ -1994,7 +1994,7 @@ fn prepare_runtime_cache_target(target: &Path) -> Result<(), String> {
     }
 }
 
-fn remove_existing_runtime_target(target: &Path) -> Result<(), String> {
+fn validate_runtime_target(target: &Path) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2034,13 +2034,7 @@ fn remove_existing_runtime_target(target: &Path) -> Result<(), String> {
         ));
     }
 
-    fs::remove_dir_all(target).map_err(|error| {
-        format!(
-            "Failed to remove existing runtime target {}: {}",
-            target.display(),
-            error
-        )
-    })
+    Ok(())
 }
 
 async fn wait_for_smoke_child(
@@ -2167,313 +2161,206 @@ fn install_record_from_manifest(
     }
 }
 
-async fn install_runtime_zip(
-    resolved: RuntimeUpdateManifest,
-    zip_path: &Path,
-    source: &str,
-) -> RuntimeInstallUpdateResult {
-    let version_segment = match validate_manifest_for_current_platform(&resolved) {
-        Ok(version_segment) => version_segment,
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(e),
-            };
-        }
-    };
+/// Fully extracted, smoke-tested candidate. Until publish(), current.json
+/// and the active version (including same-version reinstalls) are untouched.
+pub(crate) struct StagedRuntime {
+    staging: tempfile::TempDir,
+    target: PathBuf,
+    executable: PathBuf,
+    manifest: RuntimeUpdateManifest,
+    source: &'static str,
+}
 
-    let digest = match file_sha256(zip_path) {
-        Some(digest) => digest,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!(
-                    "Runtime artifact not readable: {}",
-                    zip_path.display()
-                )),
-            };
-        }
-    };
-    if digest != resolved.sha256.to_lowercase() {
-        return RuntimeInstallUpdateResult {
+impl RuntimeInstallUpdateResult {
+    pub(crate) fn failed(error: String) -> Self {
+        Self {
             ok: false,
             installed: None,
-            previous: None,
-            error: Some(format!(
-                "SHA-256 mismatch: expected {}, got {}",
-                resolved.sha256, digest
-            )),
-        };
-    }
-
-    let cached_zip_path = downloads_root().join(format!("{version_segment}.zip"));
-    if let Err(e) = prepare_runtime_cache_target(&cached_zip_path) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(e),
-        };
-    }
-    if zip_path != cached_zip_path {
-        if let Err(e) = fs::copy(zip_path, &cached_zip_path) {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Failed to cache zip: {}", e)),
-            };
-        }
-    }
-
-    // Extract to a staging directory inside the managed runtime tree, not the
-    // system temp directory. Windows endpoint protection commonly applies
-    // stricter rules to executables created under %TEMP%; running the smoke
-    // check from the same tree that will hold the installed runtime avoids a
-    // false first-launch failure while keeping current.json untouched until the
-    // smoke check succeeds.
-    let staging = match create_runtime_staging_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(e),
-            };
-        }
-    };
-
-    if let Err(e) = extract_zip_with_limit(
-        &cached_zip_path,
-        staging.path(),
-        MAX_RUNTIME_ZIP_TOTAL_BYTES,
-    ) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!("Failed to extract: {}", e)),
-        };
-    }
-
-    let executable = match find_executable_in(staging.path(), 2) {
-        Some(e) => e,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some("No runtime executable found in artifact".to_string()),
-            };
-        }
-    };
-
-    if let Err(e) = smoke_check_runtime(&executable).await {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!("Smoke check failed: {}", e)),
-        };
-    }
-
-    let target = versions_root().join(&version_segment);
-    if let Err(e) = remove_existing_runtime_target(&target) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(e),
-        };
-    }
-    if let Err(e) = fs::rename(staging.path(), &target) {
-        if let Err(e2) = copy_dir_all(staging.path(), &target) {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Failed to install: rename={}, copy={}", e, e2)),
-            };
-        }
-    }
-
-    let target_executable = match find_executable_in(&target, 2) {
-        Some(e) => e,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some("Executable disappeared after install".to_string()),
-            };
-        }
-    };
-
-    let previous = read_current_record();
-    let installed = install_record_from_manifest(
-        &resolved,
-        &target,
-        &target_executable,
-        source,
-        previous.as_ref(),
-    );
-
-    let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    if let Err(error) = publish_current_record(&installed) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous,
+            previous: read_current_record(),
             error: Some(error),
-        };
-    }
-
-    RuntimeInstallUpdateResult {
-        ok: true,
-        installed: Some(installed),
-        previous,
-        error: None,
+        }
     }
 }
 
-async fn install_runtime_tree(
-    resolved: RuntimeUpdateManifest,
-    runtime_tree_path: &Path,
-    source: &str,
-) -> RuntimeInstallUpdateResult {
-    let version_segment = match validate_manifest_for_current_platform(&resolved) {
-        Ok(version_segment) => version_segment,
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(e),
-            };
+impl StagedRuntime {
+    pub fn executable(&self) -> PathBuf {
+        self.staging.path().join(&self.executable)
+    }
+
+    pub fn stage_resources(&self, resources: Option<&Path>) -> Result<(), String> {
+        if let Some(bundled) = bundled_manifest(resources) {
+            if bundled_runtime_would_downgrade(
+                &install_record_from_manifest(
+                    &self.manifest,
+                    &self.target,
+                    &self.executable,
+                    self.source,
+                    None,
+                ),
+                &bundled,
+            ) {
+                return Ok(());
+            }
         }
-    };
-
-    if !runtime_tree_path.is_dir() {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!(
-                "Runtime tree is not a directory: {}",
-                runtime_tree_path.display()
-            )),
-        };
+        sync_available_runtime_resources_from_resource(resources, self.staging.path()).map(|_| ())
     }
 
-    let staging = match create_runtime_staging_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(e),
-            };
-        }
-    };
-
-    let runtime_tree_name = runtime_tree_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(RUNTIME_BASENAME);
-    let staged_runtime_tree = staging.path().join(runtime_tree_name);
-    if let Err(e) = copy_dir_all(runtime_tree_path, &staged_runtime_tree) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!("Failed to stage runtime tree: {}", e)),
-        };
-    }
-
-    let executable = match find_executable_in(staging.path(), 2) {
-        Some(e) => e,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some("No runtime executable found in bundled runtime tree".to_string()),
-            };
-        }
-    };
-
-    if let Err(e) = smoke_check_runtime(&executable).await {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(format!("Smoke check failed: {}", e)),
-        };
-    }
-
-    let target = versions_root().join(&version_segment);
-    if let Err(e) = remove_existing_runtime_target(&target) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: None,
-            error: Some(e),
-        };
-    }
-    if let Err(e) = fs::rename(staging.path(), &target) {
-        if let Err(e2) = copy_dir_all(staging.path(), &target) {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!("Failed to install: rename={}, copy={}", e, e2)),
-            };
+    pub fn publish(self) -> RuntimeInstallUpdateResult {
+        match self.swap() {
+            Ok(result) => result,
+            Err(e) => RuntimeInstallUpdateResult::failed(e),
         }
     }
 
-    let target_executable = match find_executable_in(&target, 2) {
-        Some(e) => e,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some("Executable disappeared after install".to_string()),
-            };
+    fn swap(self) -> Result<RuntimeInstallUpdateResult, String> {
+        validate_runtime_target(&self.target)?;
+        let previous = read_current_record();
+        let mut installed = install_record_from_manifest(
+            &self.manifest,
+            &self.target,
+            &self.target.join(self.executable),
+            self.source,
+            previous.as_ref(),
+        );
+        if let Some(old) = previous
+            .as_ref()
+            .filter(|r| r.runtime_version == installed.runtime_version)
+        {
+            installed
+                .previous_runtime_version
+                .clone_from(&old.previous_runtime_version);
         }
-    };
-
-    let previous = read_current_record();
-    let installed = install_record_from_manifest(
-        &resolved,
-        &target,
-        &target_executable,
-        source,
-        previous.as_ref(),
-    );
-
-    let _ = write_json_file(&target.join(MANIFEST_FILE), &resolved);
-    if let Err(error) = publish_current_record(&installed) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
+        // All directories live on the versions volume. Keep the old tree
+        // intact until the new pointer is committed.
+        let quarantine = create_runtime_staging_dir()?;
+        let backup = quarantine.path().join("previous");
+        let replaced = self.target.exists();
+        if replaced {
+            fs::rename(&self.target, &backup).map_err(|e| e.to_string())?;
+        }
+        let publish = fs::rename(self.staging.path(), &self.target)
+            .map_err(|e| e.to_string())
+            .and_then(|_| publish_current_record(&installed));
+        if let Err(error) = publish {
+            if self.target.exists() {
+                let _ = fs::rename(&self.target, self.staging.path());
+            }
+            if replaced && fs::rename(&backup, &self.target).is_err() {
+                let saved = quarantine.keep();
+                return Err(format!("{error}；原版本保留于 {}", saved.display()));
+            }
+            return Err(error);
+        }
+        Ok(RuntimeInstallUpdateResult {
+            ok: true,
+            installed: Some(installed),
             previous,
-            error: Some(error),
-        };
+            error: None,
+        })
     }
+}
 
-    RuntimeInstallUpdateResult {
-        ok: true,
-        installed: Some(installed),
-        previous,
-        error: None,
+async fn stage_payload(
+    manifest: RuntimeUpdateManifest,
+    payload: &Path,
+    source: &'static str,
+) -> Result<StagedRuntime, String> {
+    let segment = validate_manifest_for_current_platform(&manifest)?;
+    validate_manifest_for_desktop_compatibility(&manifest)?;
+    verify_signature(&manifest)?;
+    let target = versions_root().join(&segment);
+    let staging = create_runtime_staging_dir()?;
+    validate_runtime_target(&target)?;
+    if source == "bundled" && payload.is_dir() {
+        let name = payload.file_name().ok_or("Invalid bundled tree")?;
+        copy_dir_all(payload, &staging.path().join(name))?;
+    } else {
+        let cache = downloads_root().join(format!("{segment}.zip"));
+        prepare_runtime_cache_target(&cache)?;
+        if payload != cache {
+            fs::copy(payload, &cache).map_err(|e| e.to_string())?;
+        }
+        if file_sha256(&cache).as_deref() != Some(&manifest.sha256.to_lowercase()) {
+            return Err("Runtime artifact SHA-256 mismatch".into());
+        }
+        extract_zip_with_limit(&cache, staging.path(), MAX_RUNTIME_ZIP_TOTAL_BYTES)?;
     }
+    let executable = find_executable_in(staging.path(), 2).ok_or("No runtime executable found")?;
+    smoke_check_runtime(&executable)
+        .await
+        .map_err(|e| format!("Smoke check failed: {e}"))?;
+    let executable = executable
+        .strip_prefix(staging.path())
+        .map_err(|e| e.to_string())?
+        .to_owned();
+    write_json_file(&staging.path().join(MANIFEST_FILE), &manifest)?;
+    Ok(StagedRuntime {
+        staging,
+        target,
+        executable,
+        manifest,
+        source,
+    })
+}
+
+fn bundled_manifest(resources: Option<&Path>) -> Option<RuntimeUpdateManifest> {
+    read_json_file(&bundled_manifest_path(&bundled_runtime_dir(resources)?))
+}
+
+pub(crate) fn bundled_replacement_needed(resources: Option<&Path>) -> bool {
+    let (Some(current), Some(bundle)) = (read_current_record(), bundled_manifest(resources)) else {
+        return false;
+    };
+    if current.source == "local-source" && preserve_local_source_runtime() {
+        return false;
+    }
+    !bundled_runtime_would_downgrade(&current, &bundle)
+        && (current.runtime_version != bundle.runtime_version
+            || current
+                .artifact_sha256
+                .as_ref()
+                .is_some_and(|hash| !hash.eq_ignore_ascii_case(&bundle.sha256)))
+}
+
+pub(crate) async fn stage_bundled(resources: Option<&Path>) -> Result<StagedRuntime, String> {
+    let dir = bundled_runtime_dir(resources).ok_or("找不到内置内核目录")?;
+    let manifest = bundled_manifest(resources).ok_or("无法读取内置内核清单")?;
+    let tree = bundled_expanded_runtime_dir(&dir);
+    let payload = if tree.is_dir() {
+        tree
+    } else {
+        bundled_artifact_path(&dir)
+    };
+    let staged = stage_payload(manifest, &payload, "bundled").await?;
+    sync_runtime_resources_from_resource(resources, staged.staging.path())?;
+    Ok(staged)
+}
+
+pub(crate) async fn stage_update(
+    candidate: Option<RuntimeUpdateManifest>,
+    reinstall: bool,
+) -> Result<StagedRuntime, String> {
+    let manifest = if let Some(pinned) = candidate {
+        pinned
+    } else {
+        let check = check_runtime_update().await;
+        let next = check
+            .manifest
+            .filter(|_| check.ok && (reinstall || check.update_available))
+            .ok_or_else(|| check.error.unwrap_or_else(|| "没有可用的内核更新".into()))?;
+        prepare_update(&next, reinstall).await?;
+        next
+    };
+    let segment = validate_manifest_for_current_platform(&manifest)?;
+    if !reinstall && !runtime_candidate_is_newer(&manifest) {
+        return Err("当前内核已经是此版本或更新版本".into());
+    }
+    stage_payload(
+        manifest,
+        &downloads_root().join(format!("{segment}.zip")),
+        "update",
+    )
+    .await
 }
 
 /// Install the runtime bundled inside the desktop installer, if present.
@@ -2580,14 +2467,7 @@ pub async fn install_bundled_runtime_if_needed(
                     error: Some(e),
                 };
             }
-            if let Err(e) = fs::remove_file(current_record_path()) {
-                return RuntimeInstallUpdateResult {
-                    ok: false,
-                    installed: None,
-                    previous: Some(current),
-                    error: Some(format!("failed to clear local-source current.json: {}", e)),
-                };
-            }
+            // Publish the new pointer only after staging and smoke checks succeed.
         } else {
             if let Some(error) = compatibility_error.as_ref() {
                 return RuntimeInstallUpdateResult {
@@ -2657,30 +2537,22 @@ pub async fn install_bundled_runtime_if_needed(
         };
     }
 
-    let mut result = if has_expanded_runtime {
-        install_runtime_tree(manifest, &expanded_runtime_dir, "bundled").await
-    } else {
-        install_runtime_zip(manifest, &artifact_path, "bundled").await
-    };
-    if result.ok {
-        if let Some(installed) = &result.installed {
-            if let Err(e) =
-                sync_runtime_resources_from_resource(resource_dir, Path::new(&installed.path))
-            {
-                result.ok = false;
-                result.error = Some(format!("Bundled runtime resource sync failed: {}", e));
-            }
-        }
+    match stage_bundled(resource_dir).await {
+        Ok(staged) => staged.publish(),
+        Err(e) => RuntimeInstallUpdateResult::failed(e),
     }
-    result
 }
 
 /// Cache and verify a pinned candidate without changing the active runtime.
 pub async fn prepare_runtime_update(resolved: &RuntimeUpdateManifest) -> Result<(), String> {
+    prepare_update(resolved, false).await
+}
+
+async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Result<(), String> {
     verify_signature(resolved)?;
     let version = validate_manifest_for_current_platform(resolved)?;
     validate_manifest_for_desktop_compatibility(resolved)?;
-    if !runtime_candidate_is_newer(resolved) {
+    if !reinstall && !runtime_candidate_is_newer(resolved) {
         return Err("当前内核已经是此版本或更新版本".into());
     }
     let url = url::Url::parse(&resolved.artifact_url).map_err(|e| e.to_string())?;
@@ -2749,7 +2621,10 @@ pub async fn apply_prepared_runtime(resolved: RuntimeUpdateManifest) -> RuntimeI
         }
     };
     let path = downloads_root().join(format!("{version}.zip"));
-    install_runtime_zip(resolved, &path, "update").await
+    match stage_payload(resolved, &path, "update").await {
+        Ok(staged) => staged.publish(),
+        Err(e) => RuntimeInstallUpdateResult::failed(e),
+    }
 }
 
 /// Compatibility entrypoint for existing callers.
@@ -2788,7 +2663,7 @@ pub async fn install_runtime_update(
 }
 
 /// Rollback to the previous runtime version.
-pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
+fn rollback_candidate() -> RuntimeInstallUpdateResult {
     let current = match read_current_record() {
         Some(c) => c,
         None => {
@@ -2878,20 +2753,48 @@ pub fn rollback_runtime() -> RuntimeInstallUpdateResult {
         previous_runtime_version: Some(current.runtime_version.clone()),
     };
 
-    if let Err(error) = publish_current_record(&installed) {
-        return RuntimeInstallUpdateResult {
-            ok: false,
-            installed: None,
-            previous: Some(current),
-            error: Some(error),
-        };
-    }
-
     RuntimeInstallUpdateResult {
         ok: true,
         installed: Some(installed),
         previous: Some(current),
         error: None,
+    }
+}
+
+pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
+    let result = rollback_candidate();
+    let record = result
+        .installed
+        .ok_or_else(|| result.error.unwrap_or_default())?;
+    let executable = Path::new(&record.executable_path);
+    if !executable
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .starts_with(ensure_managed_subdir(&versions_root(), "versions")?)
+    {
+        return Err("回滚目标不在受管目录内".into());
+    }
+    if let Some(manifest) =
+        read_json_file::<RuntimeUpdateManifest>(&Path::new(&record.path).join(MANIFEST_FILE))
+    {
+        validate_manifest_for_current_platform(&manifest)?;
+        validate_manifest_for_desktop_compatibility(&manifest)?;
+        verify_signature(&manifest)?;
+    }
+    smoke_check_runtime(executable).await?;
+    Ok(record)
+}
+
+pub(crate) fn publish_record(record: RuntimeInstallRecord) -> RuntimeInstallUpdateResult {
+    let previous = read_current_record();
+    match publish_current_record(&record) {
+        Ok(()) => RuntimeInstallUpdateResult {
+            ok: true,
+            installed: Some(record),
+            previous,
+            error: None,
+        },
+        Err(e) => RuntimeInstallUpdateResult::failed(e),
     }
 }
 
@@ -4096,7 +3999,7 @@ mod tests {
         };
         write_json_file(&current_record_path(), &current).unwrap();
 
-        let result = rollback_runtime();
+        let result = rollback_candidate();
         let after = read_current_record();
 
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
@@ -4120,7 +4023,7 @@ mod tests {
         std::fs::create_dir_all(&versions).unwrap();
         std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
 
-        let error = remove_existing_runtime_target(&versions).unwrap_err();
+        let error = validate_runtime_target(&versions).unwrap_err();
 
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
         assert!(error.contains("outside versions root"));

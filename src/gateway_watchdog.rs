@@ -1637,7 +1637,7 @@ fn snapshot(state: &AppState) -> Option<Snapshot> {
     let hermes_home = inner.hermes_home.clone();
     let native_gateway = inner.native_gateway.clone();
     let handle = inner.dashboard_handle.as_mut()?;
-    if !handle.owns_process {
+    if !handle.is_managed() {
         return None;
     }
     let pid = handle
@@ -1689,7 +1689,7 @@ pub async fn watch_managed_gateway(app: tauri::AppHandle) {
             watchdog.new_instance();
             startup_checked = false;
         }
-        // Unified Managed Gateway (v1.1 M2): the Desktop-supervised child IS the
+        // Unified Managed Gateway (v1.1 M2): the managed process IS the
         // gateway (`supervisor.rs` owns its restart lifecycle). Poll `/api/status`
         // via originless `X-Hermes-Gateway-Ticket` for tray/background telemetry
         // and never spawn a second detached gateway process.

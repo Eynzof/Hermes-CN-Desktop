@@ -1119,19 +1119,26 @@ pub(crate) async fn run_install(
             return install_failure(format!("获取内核生命周期锁失败：{error}"));
         }
     };
+    let lock = match crate::process::lifecycle::LifecycleLock::acquire().await {
+        Ok(lock) => lock,
+        Err(e) => {
+            clear_in_flight(state);
+            return install_failure(e.to_string());
+        }
+    };
     let was_running = state
         .inner
         .lock()
-        .map(|s| s.dashboard_handle.as_ref().is_some_and(|h| h.owns_process))
+        .map(|s| s.dashboard_handle.as_ref().is_some_and(|h| h.is_managed()))
         .unwrap_or(false);
-    let mut result = perform_install(app, state, expected).await;
+    let mut result = perform_install(app, state, expected, &lock).await;
     let stopped = state
         .inner
         .lock()
         .map(|s| s.dashboard_handle.is_none())
         .unwrap_or(false);
     if !result.ok && was_running && stopped {
-        let recovery = super::runtime_manager::restart_dashboard_guarded(state).await;
+        let recovery = super::runtime_manager::resume_current(state, &lock).await;
         let detail = result.error.take().unwrap_or_default();
         result.error = Some(match recovery {
             Ok(()) => format!("{detail}；原内核已重新启动"),
@@ -1147,6 +1154,7 @@ async fn perform_install(
     app: &AppHandle,
     state: &State<'_, AppState>,
     expected: Option<&ShellCandidate>,
+    lock: &crate::process::lifecycle::LifecycleLock,
 ) -> AppUpdateInstallResult {
     emit_progress(app, "check", 2, "安装前重新确认灰度授权…", None, false);
     let (updater, config) = match build_updater(app) {
@@ -1210,6 +1218,11 @@ async fn perform_install(
         Some(&source),
         fallback_used,
     );
+    // The verified package is already staged. Keep the filesystem lock
+    // through installer handoff, including when the UI is in remote mode.
+    if let Err(error) = super::restart::drain_detached(state, lock).await {
+        return install_failure(error.to_string());
+    }
     if let Err(error) = stop_owned_runtime(state).await {
         return install_failure(error);
     }
@@ -1458,7 +1471,7 @@ async fn stop_owned_runtime_with(
         let owns = inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|handle| handle.owns_process);
+            .is_some_and(|handle| handle.is_managed());
         if !owns {
             return Ok(());
         }
@@ -1596,7 +1609,7 @@ mod tests {
 
     fn owned_handle(api_base_url: String) -> DashboardHandle {
         let mut handle = DashboardHandle::local(api_base_url, None);
-        handle.owns_process = true;
+        handle.ownership = crate::state::BackendOwnership::LegacyOwnedChild;
         handle
     }
 
@@ -1687,8 +1700,8 @@ mod tests {
         assert!(error.contains("已取消安装"), "{error}");
         let handle = state.inner.lock().unwrap().dashboard_handle.take();
         let mut handle = handle.expect("the handle is put back");
-        assert!(handle.owns_process);
-        handle.owns_process = false; // nothing to stop when it is dropped
+        assert!(handle.is_managed());
+        handle.ownership = crate::state::BackendOwnership::ExternalAttached; // nothing to stop when it is dropped
     }
 
     #[tokio::test]
@@ -1751,7 +1764,7 @@ mod tests {
             .dashboard_handle
             .take()
             .expect("dashboard_handle restored");
-        h.owns_process = false;
+        h.ownership = crate::state::BackendOwnership::ExternalAttached;
     }
 
     #[test]

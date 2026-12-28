@@ -1136,10 +1136,16 @@ async fn do_config_migration_import(
         });
     };
 
+    let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
+    if let Err(err) = restart::stop_current_dashboard(state, &lock).await {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
     let install_report = match install_staging(&staging, &target_home, &mut warnings) {
         Ok(report) => report,
         Err(err) => {
             let _ = fs::remove_dir_all(&staging);
+            super::runtime_manager::resume_current(state, &lock).await?;
             return Ok(ConfigMigrationImportResult {
                 ok: false,
                 error: Some(format!("安装迁移配置失败（已回滚）：{}", err)),
@@ -1157,6 +1163,7 @@ async fn do_config_migration_import(
 
     if imported_entries.is_empty() {
         rollback.commit();
+        super::runtime_manager::resume_current(state, &lock).await?;
         return Ok(ConfigMigrationImportResult {
             ok: false,
             target_profile_name: Some(target_profile),
@@ -1178,8 +1185,9 @@ async fn do_config_migration_import(
     let previous_home_string = current_home.to_string_lossy().to_string();
     let in_place_target = same_path(&target_home, &current_home);
 
-    match restart::respawn_managed_dashboard(
+    match restart::resume_locked(
         state,
+        &lock,
         &host,
         port,
         &target_home_string,

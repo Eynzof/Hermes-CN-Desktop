@@ -193,7 +193,7 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
         let owns = inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|handle| handle.owns_process);
+            .is_some_and(|handle| handle.is_managed());
         let running = inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty();
         let pid = inner.dashboard_handle.as_ref().and_then(|handle| {
             handle

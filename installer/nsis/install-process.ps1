@@ -1,5 +1,5 @@
 # Called by the installer and uninstaller under the current user's identity.
-param([ValidateSet('Inspect', 'Close', 'CheckResources', 'CheckTarget', 'UninstallerDigest', 'CheckLegacy')][string]$Action)
+param([ValidateSet('Inspect', 'Close', 'DrainManagedGateway', 'CheckResources', 'CheckTarget', 'UninstallerDigest', 'CheckLegacy')][string]$Action)
 $ErrorActionPreference = 'Stop'
 
 $path = $env:HERMES_NSIS_TARGET
@@ -9,7 +9,17 @@ if ($Action -eq 'UninstallerDigest') {
     Write-Host -NoNewline $digest.Hash
     exit 0
 }
-if ($Action -eq 'CheckResources') {
+if ($Action -eq 'DrainManagedGateway') {
+    # The UI may have exited, or its executable may already be gone.
+    $roots = @((Join-Path $root 'data'))
+    if (-not $env:APPDATA) { exit 1 }
+    $roots += Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\runtime'
+    $roots = @($roots | Select-Object -Unique | Where-Object {
+        (Test-Path -LiteralPath (Join-Path $_ 'hermes-home')) -or
+        (Test-Path -LiteralPath (Join-Path $_ 'gateway-runtime'))
+    })
+    if (-not $roots.Count) { exit 0 }
+} elseif ($Action -eq 'CheckResources') {
     $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'webapp-dist', 'bundled-skills', 'bundled-plugins') {
         $dir = Join-Path $root $name
         if (Test-Path -LiteralPath $dir -PathType Container) { $dir }
@@ -43,6 +53,31 @@ public static class HermesInstallFile {
         if (length == 0 || length >= buffer.Capacity)
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return buffer.ToString();
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref int length);
+
+    public static string FinalPath(string path) {
+        using (var file = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var buffer = new StringBuilder(32768);
+            uint n = GetFinalPathNameByHandle(file, buffer, (uint)buffer.Capacity, 0);
+            if (n == 0 || n >= buffer.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return buffer.ToString().TrimEnd('\\');
+        }
+    }
+
+    // Query the same pinned process handle used for the creation time and wait.
+    public static bool ImageUnder(IntPtr process, string root) {
+        var buffer = new StringBuilder(32768);
+        int n = buffer.Capacity;
+        if (!QueryFullProcessImageName(process, 0, buffer, ref n))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return FinalPath(buffer.ToString()).StartsWith(FinalPath(root) + "\\", StringComparison.OrdinalIgnoreCase);
     }
 
     public static void CheckDeleteAccess(string path) {
@@ -112,7 +147,75 @@ function Send-GracefulQuitSignal($installRoot) {
     return $written
 }
 
+function Test-GatewayLocked($runtime) {
+    $file = Join-Path $runtime 'gateway.lock'
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    $stream = [IO.File]::Open($file, 'Open', 'ReadWrite', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        # Core's msvcrt lock is beyond its JSON record.
+        try { $stream.Lock(1048576, 1) } catch [IO.IOException] { return $true }
+        $stream.Unlock(1048576, 1)
+        return $false
+    } finally { $stream.Dispose() }
+}
+
+function Stop-ManagedGateway($dir) {
+    $gatewayHome = Join-Path $dir 'hermes-home'
+    $runtime = Join-Path $dir 'gateway-runtime'
+    $hostState = Join-Path $runtime 'host-state'
+    $null = [IO.Directory]::CreateDirectory($hostState)
+    $lock = [IO.File]::Open((Join-Path $hostState 'lifecycle.lock'), 'OpenOrCreate', 'ReadWrite', [IO.FileShare]::ReadWrite)
+    try {
+        # Overlaps Rust's whole-file LockFileEx. A competing lifecycle
+        # operation causes installation to abort before any cleanup.
+        $lock.Lock(0, 1)
+        $pidFile = Join-Path $runtime 'gateway.pid'
+        $locked = Test-GatewayLocked $runtime
+        if (-not (Test-Path -LiteralPath $pidFile)) {
+            if (-not $locked) { return }
+            $pidFile = Join-Path $runtime 'gateway.lock'
+        }
+        $record = [IO.File]::ReadAllText($pidFile) | ConvertFrom-Json
+        if ($record.kind -ne 'hermes-gateway' -or [long]$record.pid -le 1 -or [long]$record.start_time -le 0) {
+            throw 'Missing or invalid gateway identity'
+        }
+        try { $gateway = [Diagnostics.Process]::GetProcessById([int]$record.pid) }
+        catch [ArgumentException] {
+            if (Test-GatewayLocked $runtime) { throw 'Unknown gateway lock owner' }
+            return
+        }
+        try {
+            $handle = $gateway.Handle
+            $birth = [Math]::Round(($gateway.StartTime.ToUniversalTime().ToFileTimeUtc() - 116444736000000000L) / 100000.0)
+            if ($birth -ne [long]$record.start_time -or -not [HermesInstallFile]::ImageUnder($handle, $dir) -or
+                [HermesInstallFile]::FinalPath($record.hermes_home) -ne [HermesInstallFile]::FinalPath($gatewayHome) -or
+                [HermesInstallFile]::FinalPath($gatewayHome) -ne ([HermesInstallFile]::FinalPath($dir) + '\hermes-home')) {
+                throw 'Gateway PID, birth, home or image mismatch'
+            }
+            $marker = Join-Path $gatewayHome '.gateway-planned-stop.json'
+            $payload = @{
+                target_pid = $gateway.Id
+                target_start_time = [long]$record.start_time
+                stopper_pid = $PID
+                written_at = [DateTime]::UtcNow.ToString('o')
+            } | ConvertTo-Json -Compress
+            $tmp = Join-Path $gatewayHome ([IO.Path]::GetRandomFileName())
+            try {
+                [IO.File]::WriteAllText($tmp, $payload, [Text.UTF8Encoding]::new($false))
+                if ([IO.File]::Exists($marker)) { [IO.File]::Replace($tmp, $marker, $null) }
+                else { [IO.File]::Move($tmp, $marker) }
+            } finally { [IO.File]::Delete($tmp) }
+            if (-not $gateway.WaitForExit(35000)) { throw 'Managed gateway drain timed out' }
+        } finally { $gateway.Dispose() }
+        if (Test-GatewayLocked $runtime) { throw 'Another gateway is active' }
+    } finally { $lock.Dispose() }
+}
+
 try {
+    if ($Action -eq 'DrainManagedGateway') {
+        foreach ($dir in $roots) { Stop-ManagedGateway $dir }
+        exit 0
+    }
     if ($Action -eq 'CheckLegacy') {
         $uninstaller = Join-Path $root 'uninstall.exe'
         if ($env:HERMES_NSIS_SCOPED_DIGEST -and [IO.File]::Exists($uninstaller) -and

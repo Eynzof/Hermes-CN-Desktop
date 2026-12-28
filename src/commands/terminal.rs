@@ -26,6 +26,19 @@ const MAX_ROWS: u16 = 120;
 static TERMINAL_SESSIONS: LazyLock<Mutex<HashMap<String, TerminalSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Remove the sessions before killing their children. Reader threads also
+/// remove entries on EOF and must never wait behind a child teardown.
+pub(crate) fn shutdown() {
+    let sessions =
+        std::mem::take(&mut *TERMINAL_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
+    for mut session in sessions.into_values() {
+        let _ = session.child.kill();
+        std::thread::spawn(move || {
+            let _ = session.child.wait();
+        });
+    }
+}
+
 struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -954,6 +967,51 @@ fn new_terminal_id() -> String {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn poisoned_shutdown_still_checkpoints_wal_and_closes_terminal_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let db = crate::ui_store::db_path(home);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sample(k INTEGER); INSERT INTO sample VALUES(1);").unwrap();
+        let wal = format!("{}-wal", db.display());
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let child = pair
+            .slave
+            .spawn_command(CommandBuilder::new("/bin/sh"))
+            .unwrap();
+        let pid = child.process_id().unwrap();
+        drop(pair.slave);
+        let session = TerminalSession {
+            child,
+            writer: pair.master.take_writer().unwrap(),
+            master: pair.master,
+        };
+        TERMINAL_SESSIONS
+            .lock()
+            .unwrap()
+            .insert("shutdown-test".into(), session);
+        let state = AppState::new();
+        state.inner.lock().unwrap().hermes_home = home.to_string();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.inner.lock().unwrap();
+            panic!("simulated command panic");
+        }));
+        assert!(state.inner.is_poisoned());
+        let (_, _, saved_home) = state.detach_for_exit();
+        assert_eq!(saved_home, home);
+        assert!(TERMINAL_SESSIONS.lock().unwrap().is_empty());
+        assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+        assert!(crate::process::dashboard::wait_for_pid_exit(
+            pid,
+            std::time::Duration::from_secs(2)
+        ));
+    }
 
     #[test]
     fn drain_utf8_passes_through_ascii() {

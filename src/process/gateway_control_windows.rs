@@ -89,7 +89,7 @@ fn pipe_open_error(error: std::io::Error) -> super::gateway_control::GatewayCont
 }
 
 #[cfg(windows)]
-pub(super) use native::mint;
+pub(super) use native::{exchange, mint};
 
 #[cfg(windows)]
 mod native {
@@ -241,7 +241,7 @@ mod native {
         }
     }
 
-    fn verify(pipe: &NamedPipeClient) -> Result<(), RefusedOwner> {
+    fn verify(pipe: &NamedPipeClient) -> Result<u32, RefusedOwner> {
         let handle = pipe.as_raw_handle();
         let own_pid = std::process::id();
         let (mut pid, mut own_session, mut server_session) = (0, 0, 0);
@@ -267,7 +267,8 @@ mod native {
             pipe: security.as_ref(),
             own_session: Some(own_session),
             server_session: Some(server_session),
-        })
+        })?;
+        Ok(pid)
     }
 
     fn timeout() -> Error {
@@ -314,8 +315,24 @@ mod native {
     ) -> Result<String, Error> {
         endpoint.validate_local()?;
         let request = control_ticket_request(endpoint, purpose)?;
+        let (line, _) = exchange(
+            std::path::Path::new(endpoint.effective_control_home()),
+            &request,
+            None,
+            deadline,
+        )
+        .await?;
+        parse_control_socket_reply(&line, endpoint)
+    }
+
+    pub(crate) async fn exchange(
+        home: &std::path::Path,
+        request: &str,
+        expected: Option<&crate::process::process_util::Peer>,
+        deadline: Instant,
+    ) -> Result<(String, u32), Error> {
         let exchange = async {
-            let home = tokio::fs::canonicalize(endpoint.effective_control_home())
+            let home = tokio::fs::canonicalize(home)
                 .await
                 .map_err(|err| Error::Io(err.to_string()))?;
             let name = windows_pipe_name(
@@ -323,7 +340,10 @@ mod native {
                     .ok_or_else(|| Error::InvalidEndpoint("non-UTF8 control home".into()))?,
             );
             let mut pipe = open(&name, deadline).await?;
-            verify(&pipe)?;
+            let pid = verify(&pipe)?;
+            if expected.is_some_and(|peer| peer.pid != pid || !peer.verify()) {
+                return Err(Error::RefusedOwner(RefusedOwner::Unverified));
+            }
             pipe.write_all(request.as_bytes())
                 .await
                 .map_err(|e| Error::Io(e.to_string()))?;
@@ -335,13 +355,16 @@ mod native {
                 .read_until(b'\n', &mut buf)
                 .await
                 .map_err(|e| Error::Io(e.to_string()))?;
+            if buf.is_empty() && expected.is_some() {
+                return Err(Error::Io("gateway closed the control pipe".into()));
+            }
             if buf.pop() != Some(b'\n') || buf.len() as u64 > MAX_RESPONSE {
                 return Err(Error::Protocol(
                     "invalid gateway pipe response length or terminator".into(),
                 ));
             }
             let line = std::str::from_utf8(&buf).map_err(|e| Error::Protocol(e.to_string()))?;
-            parse_control_socket_reply(line, endpoint)
+            Ok((line.to_owned(), pid))
         };
         tokio::time::timeout_at(deadline.into(), exchange)
             .await

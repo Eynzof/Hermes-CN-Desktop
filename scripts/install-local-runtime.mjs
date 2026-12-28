@@ -166,7 +166,11 @@ const dirtyHash = dirty
       .slice(0, 12)
   : null;
 const dirtySuffix = dirtyHash ? `-dirty-${dirtyHash}` : "";
-const runtimeVersion = `dev-local-${kernelVersion}-${shortCommit}${dirtySuffix}`;
+// Virtualenv entry points contain absolute paths. Stage in a fresh final
+// directory and let Desktop publish the pointer only after a verified drain.
+const stageRecord = process.env.HERMES_DESKTOP_STAGE_RECORD;
+const stageSuffix = stageRecord ? "-stage-" + process.pid + "-" + Date.now() : "";
+const runtimeVersion = `dev-local-${kernelVersion}-${shortCommit}${dirtySuffix}${stageSuffix}`;
 const target = join(versionsRoot, runtimeVersion);
 const executable = hermesExecutable(join(target, "venv"));
 const current = readCurrent(currentPath);
@@ -212,7 +216,7 @@ function writeCurrentRecord(installedExecutable, installedAt = new Date().toISOS
         : currentPreviousRuntimeVersion,
   };
   mkdirSync(dirname(currentPath), { recursive: true });
-  writeFileSync(currentPath, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(stageRecord || currentPath, `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
 

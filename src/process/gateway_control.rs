@@ -1327,6 +1327,57 @@ mod unix_socket {
         Ok(target)
     }
 
+    pub(super) async fn lifecycle_exchange(
+        home: &Path,
+        request: &str,
+        expected: Option<&super::super::process_util::Peer>,
+    ) -> Result<(String, u32), GatewayControlError> {
+        use super::super::gateway_control_windows::RefusedOwner;
+        let io = |e: std::io::Error| GatewayControlError::Io(e.to_string());
+        let home = posix_realpath(home).await?;
+        private_node(&home, NodeKind::Home).await?;
+        let path = resolve_control_socket(&home).await?;
+        let mut stream = UnixStream::connect(path)
+            .await
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+                    GatewayControlError::ControlSocketMissing(err.to_string())
+                }
+                _ => io(err),
+            })?;
+        let credentials = stream.peer_cred().map_err(io)?;
+        let pid = credentials
+            .pid()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(RefusedOwner::Unverified)?;
+        if credentials.uid() != unsafe { libc::geteuid() }
+            || expected.is_some_and(|peer| peer.pid != pid || !peer.verify())
+        {
+            return Err(RefusedOwner::Unverified.into());
+        }
+        stream.write_all(request.as_bytes()).await.map_err(io)?;
+        let mut reply = Vec::new();
+        const LIMIT: usize = 512 * 1024;
+        BufReader::new(stream.take((LIMIT + 2) as u64))
+            .read_until(b'\n', &mut reply)
+            .await
+            .map_err(io)?;
+        if reply.is_empty() {
+            return Err(GatewayControlError::Io(
+                "gateway closed the control socket".into(),
+            ));
+        }
+        if reply.pop() != Some(b'\n') || reply.len() > LIMIT {
+            return Err(GatewayControlError::Protocol(
+                "invalid gateway reply framing".into(),
+            ));
+        }
+        Ok((
+            String::from_utf8(reply).map_err(|e| GatewayControlError::Protocol(e.to_string()))?,
+            pid,
+        ))
+    }
+
     pub(super) async fn mint_local_gateway_ticket(
         endpoint: &GatewayEndpoint,
         purpose: GatewayTicketPurpose,
@@ -1390,6 +1441,52 @@ mod unix_socket {
             .await
             .map_err(|_| GatewayControlError::Timeout("gateway ticket deadline".to_string()))?
     }
+}
+
+/// One request per verified socket. The peer identity is checked *on the
+/// connection used for the write*, including after an identify round-trip.
+pub(crate) async fn lifecycle_request(
+    home: &Path,
+    verb: &str,
+    params: serde_json::Value,
+    expected: Option<&super::process_util::Peer>,
+    budget: Duration,
+) -> Result<(serde_json::Value, u32), GatewayControlError> {
+    let request = format!(
+        "{}\n",
+        serde_json::json!({"protocol":1,"verb":verb,"params":params,"id":1})
+    );
+    if request.len() > MAX_CONTROL_LINE_BYTES {
+        return Err(GatewayControlError::Protocol("oversize request".into()));
+    }
+    #[cfg(unix)]
+    let (line, pid) = tokio::time::timeout(
+        budget,
+        unix_socket::lifecycle_exchange(home, &request, expected),
+    )
+    .await
+    .map_err(|_| GatewayControlError::Timeout(verb.into()))??;
+    #[cfg(windows)]
+    let (line, pid) = super::gateway_control_windows::exchange(
+        home,
+        &request,
+        expected,
+        std::time::Instant::now() + budget,
+    )
+    .await?;
+    let reply: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| GatewayControlError::Protocol(e.to_string()))?;
+    if reply["protocol"] != 1
+        || reply["id"] != 1
+        || reply["ok"] != true
+        || !reply["result"].is_object()
+        || reply["result"]["pid"] != pid
+    {
+        return Err(GatewayControlError::Protocol(format!(
+            "invalid {verb} reply or peer pid"
+        )));
+    }
+    Ok((reply["result"].clone(), pid))
 }
 
 pub(super) fn control_ticket_request(

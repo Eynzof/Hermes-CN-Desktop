@@ -16,8 +16,7 @@ use tauri::Manager;
 use hermes_agent_cn::background::{self, CloseWindowBehavior};
 use hermes_agent_cn::bootstrap::{
     acquire_managed_backend, connect_local_backend, connect_remote_backend, finalize_bootstrap,
-    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap,
-    install_bundled_runtime_for_bootstrap, record_bootstrap_error,
+    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap, record_bootstrap_error,
 };
 use hermes_agent_cn::commands;
 use hermes_agent_cn::commands::profiles::read_active_profile_sticky;
@@ -34,7 +33,7 @@ fn external_dev_handle(api_base_url: String) -> DashboardHandle {
     DashboardHandle {
         api_base_url,
         session_token: None,
-        owns_process: false,
+        ownership: hermes_agent_cn::state::BackendOwnership::ExternalAttached,
         command_program: None,
         command_args: vec![],
         gateway_runtime_dir: None,
@@ -66,28 +65,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
     hermes_agent_cn::process::dashboard::mark_app_exiting();
 
     let state = app.state::<AppState>();
-    let (mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
-        Ok(mut inner) => {
-            inner.invalidate_backend();
-            (
-                inner.dashboard_handle.take(),
-                inner.session_token.clone(),
-                inner.hermes_home.clone(),
-            )
-        }
-        Err(err) => {
-            log::warn!(
-                "Failed to lock app state during {} shutdown: {}",
-                reason,
-                err
-            );
-            hermes_agent_cn::prevent_sleep::release_all();
-            background::release_gateway_jobs();
-            return;
-        }
-    };
-
-    commands::kanban_events::shutdown();
+    let (mut dashboard_handle, session_token, hermes_home) = state.detach_for_exit();
 
     // Found before the handle stops: that stop removes the shared marker.
     let registered_pid = dashboard_handle.as_ref().and_then(|handle| {
@@ -102,11 +80,11 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
 
     if let Some(ref mut handle) = dashboard_handle {
         log::info!(
-            "Stopping desktop-owned dashboard during {} (budget={:?}, api={}, owns_process={}, marker={:?})",
+            "Releasing desktop backend during {} (budget={:?}, api={}, owns_process={}, marker={:?})",
             reason,
             budget,
             handle.api_base_url,
-            handle.owns_process,
+            handle.is_managed(),
             handle.ownership_marker_path
         );
         if !handle.stop_for_process_exit(session_token.as_deref(), &hermes_home, budget) {
@@ -133,7 +111,7 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
             log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
         }
     }
-    if !unregistered.is_empty() {
+    if !unregistered.is_empty() && !dashboard_handle.as_ref().is_some_and(|h| h.is_detached()) {
         // Also the root's gateway when the app runs on a named profile, as
         // `DashboardHandle::stop_for_app_exit` does.
         match budget {
@@ -149,8 +127,6 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
     // Drop any Windows gateway Job Objects only AFTER graceful gateway stop so
     // clean exits never race JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
     background::release_gateway_jobs();
-    hermes_agent_cn::prevent_sleep::release_all();
-    hermes_agent_cn::ui_store::checkpoint_wal(&hermes_home);
 }
 
 #[cfg(target_os = "macos")]
@@ -852,6 +828,7 @@ fn main() {
             });
         })
         .setup(move |app| {
+            let _ = app.state::<AppState>().desktop.set(app.handle().clone());
             use tauri::Manager;
             let state = app.state::<AppState>();
             commands::software_update::initialize(app.handle().clone());
@@ -1205,15 +1182,6 @@ fn main() {
                 return Ok(());
             }
 
-            // In sync mode the bundled-runtime install runs up front (blocking)
-            // so acquire_managed_dashboard below is told not to repeat it.
-            if !tauri::async_runtime::block_on(install_bundled_runtime_for_bootstrap(
-                app.handle(),
-                bundled_resource_dir.as_deref(),
-            )) {
-                return Ok(());
-            }
-
             let info = runtime::get_runtime_info(None);
             if info.current.is_none() && info.updates_configured {
                 // First run with the update channel configured but no managed
@@ -1227,7 +1195,7 @@ fn main() {
 
                 tauri::async_runtime::spawn(async move {
                     let backend =
-                        match acquire_managed_backend(&app_handle, options, resource_dir, false)
+                        match acquire_managed_backend(&app_handle, options, resource_dir, true)
                             .await
                         {
                             Ok(b) => b,
@@ -1259,7 +1227,7 @@ fn main() {
                 app.handle(),
                 options,
                 bundled_resource_dir.clone(),
-                false,
+                true,
             )) {
                 Ok(b) => b,
                 Err(e) => {

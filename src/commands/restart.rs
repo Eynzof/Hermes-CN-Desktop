@@ -1,17 +1,14 @@
-// Shared "restart the managed dashboard" primitive.
-//
-// Both profile switching (`profiles::switch_profile`) and the YOLO toggle
-// (`yolo::set_yolo_mode`) stop the desktop-owned dashboard and respawn it
-// against a HERMES_HOME so a new runtime config takes effect. They differ only
-// in the command-specific state they write afterwards (current_profile + sticky
-// file vs. yolo_mode), so the stop -> settle -> spawn -> fetch-token ->
-// build-gateway -> adopt-into-AppState dance — including recovery when the
-// target fails to boot — lives here once.
+//! Restart guard and shared backend adoption. Explicit changes drain under
+//! the lifecycle lock. Mode changes and supervisor recovery only detach.
 
 use std::time::Duration;
 
 use crate::error::AppError;
-use crate::process::dashboard;
+use crate::process::{
+    dashboard,
+    lifecycle::{self, LifecycleLock},
+    managed_gateway,
+};
 use crate::state::AppState;
 
 /// Read profile-scoped runtime flags (`yolo_mode_effective`, `artifact_sandbox_offline`)
@@ -90,21 +87,51 @@ impl Drop for RestartGuard<'_> {
     }
 }
 
+/// Drain before invalidating GatewayLink: outstanding work and approval
+/// prompts remain reachable during the cancellable idle wait. A mode switch
+/// may have dropped the UI handle while the managed gateway stayed alive.
+pub(crate) async fn drain_detached(state: &AppState, lock: &LifecycleLock) -> Result<(), AppError> {
+    let meta = {
+        let inner = state.inner.lock()?;
+        let handle = inner.dashboard_handle.as_ref();
+        if handle.is_some_and(|h| h.ownership == crate::state::BackendOwnership::LegacyOwnedChild) {
+            return Ok(());
+        }
+        handle.and_then(|h| h.managed_gateway.clone())
+    };
+    let meta = match meta {
+        Some(meta) => Some(meta),
+        None => managed_gateway::attach_existing(lock)
+            .await?
+            .and_then(|b| b.handle.managed_gateway.clone()),
+    };
+    if let Some(meta) = meta {
+        lifecycle::drain(lock, &meta, state.desktop.get()).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn stop_current_dashboard(
+    state: &AppState,
+    lock: &LifecycleLock,
+) -> Result<(), AppError> {
+    drain_detached(state, lock).await?;
+    detach_dashboard(state, "未能确认旧内核进程已退出，已取消重启").await
+}
+
 /// Stop the dashboard the app is about to replace or leave, and forget it; one
 /// it does not own is only forgotten. Fails with `not_stopped` when an owned one
 /// keeps running. On Windows its gateways shut down first, within
 /// `gateway_watchdog::GATEWAY_EXIT_WAIT`.
-pub(crate) async fn stop_current_dashboard(
-    state: &AppState,
-    not_stopped: &str,
-) -> Result<(), AppError> {
+pub(crate) async fn detach_dashboard(state: &AppState, not_stopped: &str) -> Result<(), AppError> {
     let gateways_of = {
-        let inner = state.inner.lock()?;
+        let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner
             .dashboard_handle
             .as_ref()
             .filter(|handle| {
-                cfg!(windows) && handle.owns_process && handle.managed_gateway.is_none()
+                cfg!(windows)
+                    && handle.ownership == crate::state::BackendOwnership::LegacyOwnedChild
             })
             .map(|_| inner.hermes_home.clone())
     };
@@ -119,29 +146,24 @@ pub(crate) async fn stop_current_dashboard(
         }
     }
 
-    let (dashboard_handle, native_gateway, session_token, hermes_home) = {
-        let mut inner = state.inner.lock()?;
+    let (dashboard_handle, native_gateway, session_token) = {
+        let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.invalidate_backend();
         (
             inner.dashboard_handle.take(),
             inner.native_gateway.take(),
             inner.session_token.clone(),
-            inner.hermes_home.clone(),
         )
     };
     crate::commands::kanban_events::shutdown();
     let Some(mut handle) = dashboard_handle else {
         return Ok(());
     };
-    if !handle.owns_process {
+    if handle.ownership != crate::state::BackendOwnership::LegacyOwnedChild {
         return Ok(());
     }
     let (stopped, handle) = tauri::async_runtime::spawn_blocking(move || {
-        let stopped = if handle.managed_gateway.is_some() {
-            handle.stop_for_app_exit(None, &hermes_home)
-        } else {
-            handle.stop_with_token(session_token.as_deref())
-        };
+        let stopped = handle.stop_with_token(session_token.as_deref());
         (stopped, handle)
     })
     .await
@@ -206,17 +228,25 @@ pub async fn respawn_managed_dashboard(
     target_home: &str,
     recovery_home: &str,
 ) -> Result<RespawnResult, AppError> {
-    // 1. Stop the running dashboard.
-    stop_current_dashboard(
-        state,
-        "未能确认旧内核进程已退出，已取消重启以避免两个内核并存",
-    )
-    .await?;
+    let lock = LifecycleLock::acquire().await?;
+    stop_current_dashboard(state, &lock).await?;
+    resume_locked(state, &lock, host, port, target_home, recovery_home).await
+}
 
+/// Used after a staged update/restore and for supervisor recovery. Never
+/// drain a new owner which won a concurrent Core-initiated restart.
+pub(crate) async fn resume_locked(
+    state: &AppState,
+    lock: &LifecycleLock,
+    host: &str,
+    port: u16,
+    target_home: &str,
+    recovery_home: &str,
+) -> Result<RespawnResult, AppError> {
     tokio::time::sleep(Duration::from_millis(800)).await;
 
     // 2. Spawn the target; on failure fall back to recovery.
-    let target_error = match spawn_and_adopt(state, host, port, target_home).await {
+    let target_error = match spawn_and_adopt(state, lock, host, port, target_home).await {
         Ok((api_base_url, gateway_url, session_token)) => {
             return Ok(RespawnResult {
                 outcome: RespawnOutcome::Spawned,
@@ -225,6 +255,7 @@ pub async fn respawn_managed_dashboard(
                 session_token,
             });
         }
+        Err(e @ AppError::GatewayOwnerRefused(_)) => return Err(e),
         Err(e) => e.to_string(),
     };
 
@@ -235,7 +266,7 @@ pub async fn respawn_managed_dashboard(
         recovery_home
     );
 
-    match spawn_and_adopt(state, host, port, recovery_home).await {
+    match spawn_and_adopt(state, lock, host, port, recovery_home).await {
         Ok((api_base_url, gateway_url, session_token)) => Ok(RespawnResult {
             outcome: RespawnOutcome::Recovered {
                 error: target_error,
@@ -268,13 +299,15 @@ pub async fn respawn_managed_dashboard(
 /// Spawn a dashboard for `hermes_home`, fetch a fresh session token, and adopt
 /// the resulting connection into AppState. Returns the connection tuple on
 /// success. The session token is process-local and rotates on every restart.
-async fn spawn_and_adopt(
+pub(crate) async fn spawn_and_adopt(
     state: &AppState,
+    lock: &LifecycleLock,
     host: &str,
     port: u16,
     hermes_home: &str,
 ) -> Result<(String, String, Option<String>), AppError> {
-    let backend = crate::process::managed_gateway::ensure_managed_backend(
+    let backend = managed_gateway::ensure_locked(
+        lock,
         dashboard::EnsureDashboardOptions {
             host: host.to_string(),
             port,
@@ -372,7 +405,7 @@ mod tests {
                 (200, "{}".to_string())
             });
             let mut handle = DashboardHandle::local(base, None);
-            handle.owns_process = true;
+            handle.ownership = crate::state::BackendOwnership::LegacyOwnedChild;
             #[cfg(windows)]
             {
                 handle.job_handle = Some(job);

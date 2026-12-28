@@ -54,15 +54,22 @@ impl Drop for DashboardJobHandle {
     }
 }
 
-/// Handle to a running hermes dashboard subprocess.
+/// Only a legacy child belongs to Desktop's process lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendOwnership {
+    ManagedDetached,
+    LegacyOwnedChild,
+    ExternalAttached,
+}
+
+/// Connection and disposition of a backend.
 pub struct DashboardHandle {
     /// Base URL of the dashboard API (e.g. "http://127.0.0.1:9120").
     pub api_base_url: String,
     /// Session token known by this desktop process for the dashboard.
     pub session_token: Option<String>,
-    /// Whether we spawned this process (true) or attached to an existing one (false).
-    pub owns_process: bool,
-    /// Program used to spawn the dashboard when `owns_process` is true.
+    pub ownership: BackendOwnership,
+    /// Program used to spawn the dashboard for managed backends.
     pub command_program: Option<String>,
     /// Arguments passed to `command_program`.
     pub command_args: Vec<String>,
@@ -76,9 +83,7 @@ pub struct DashboardHandle {
     pub ownership_state: Option<String>,
     /// Windows Job Object keeping the owned runtime process tree tied to this handle.
     pub job_handle: Option<DashboardJobHandle>,
-    /// PID for an already-running desktop-owned dashboard that this process
-    /// adopted from a stale ownership marker. `child` is unavailable in that
-    /// case, but the PID still lets normal desktop shutdown clean the orphan.
+    /// Diagnostic PID for a detached gateway or a legacy adopted dashboard.
     pub attached_pid: Option<u32>,
     /// The child process, if we own it.
     pub child: Option<Child>,
@@ -86,18 +91,26 @@ pub struct DashboardHandle {
     /// its associated satellite ports. Released when the handle is dropped.
     pub port_locks: Option<Vec<PortLock>>,
     /// Present when this handle supervises a unified managed canonical Gateway
-    /// child process (`--profile default gateway run`) instead of the legacy
+    /// process (`--profile default gateway run`) instead of the legacy
     /// standalone `hermes dashboard`.
     pub managed_gateway: Option<crate::process::managed_gateway::ManagedGatewayMeta>,
-    /// Set after a bounded Fast OS-shutdown attempt completes so dropping the
-    /// handle never falls back into a 12s Normal shutdown (#15).
+    /// Always set for detached gateways. Also suppresses a second teardown
+    /// after a bounded legacy shutdown.
     pub drop_stop_suppressed: bool,
 }
 
 impl DashboardHandle {
+    pub fn is_managed(&self) -> bool {
+        self.ownership != BackendOwnership::ExternalAttached
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.ownership == BackendOwnership::ManagedDetached
+    }
+
     /// Build a handle describing a remote Hermes Agent the desktop merely
-    /// attaches to. `owns_process` is false, so app shutdown and restart paths
-    /// never try to terminate or `/api/shutdown` the remote agent.
+    /// attaches to. External attachments are excluded from shutdown and restart paths
+    /// that could terminate the remote agent.
     pub fn remote(api_base_url: String, session_token: String) -> Self {
         Self::attached(api_base_url, Some(session_token), "remote")
     }
@@ -115,7 +128,7 @@ impl DashboardHandle {
     }
 
     /// Build a strictly read-only external handle for a loopback canonical
-    /// `hermes gateway` (`owns_process = false`, never stopped or replaced by Desktop).
+    /// `hermes gateway` (never stopped or replaced by Desktop).
     pub fn local_gateway(api_base_url: String) -> Self {
         Self::attached(api_base_url, None, "local-gateway")
     }
@@ -128,7 +141,7 @@ impl DashboardHandle {
         Self {
             api_base_url,
             session_token,
-            owns_process: false,
+            ownership: BackendOwnership::ExternalAttached,
             command_program: None,
             command_args: vec![],
             gateway_runtime_dir: None,
@@ -163,17 +176,8 @@ impl DashboardHandle {
         session_token: Option<&str>,
         budget: crate::process::dashboard::ShutdownBudget,
     ) -> bool {
-        self.stop_with_token_deadline(session_token, budget, None)
-    }
-
-    fn stop_with_token_deadline(
-        &mut self,
-        session_token: Option<&str>,
-        budget: crate::process::dashboard::ShutdownBudget,
-        overall_deadline: Option<std::time::Instant>,
-    ) -> bool {
-        if !self.owns_process {
-            self.child = None;
+        // Detached Core can only be stopped by an explicit controlled drain.
+        if self.ownership != BackendOwnership::LegacyOwnedChild {
             return true;
         }
         let fallback_pid = self
@@ -181,33 +185,13 @@ impl DashboardHandle {
             .as_ref()
             .map(|child| child.id())
             .or(self.attached_pid);
-        let stopped = if let Some(ref meta) = self.managed_gateway {
-            match overall_deadline {
-                Some(deadline) => {
-                    crate::process::managed_gateway::stop_managed_gateway_process_until(
-                        meta,
-                        self.child.as_mut(),
-                        fallback_pid,
-                        budget,
-                        deadline,
-                    )
-                }
-                None => crate::process::managed_gateway::stop_managed_gateway_process(
-                    meta,
-                    self.child.as_mut(),
-                    fallback_pid,
-                    budget,
-                ),
-            }
-        } else {
-            crate::process::dashboard::terminate_owned_dashboard_tree_with_budget(
-                &self.api_base_url,
-                self.child.as_mut(),
-                fallback_pid,
-                session_token,
-                budget,
-            )
-        };
+        let stopped = crate::process::dashboard::terminate_owned_dashboard_tree_with_budget(
+            &self.api_base_url,
+            self.child.as_mut(),
+            fallback_pid,
+            session_token,
+            budget,
+        );
         if !stopped {
             self.ownership_state = Some("stop-failed".to_string());
             return false;
@@ -215,7 +199,7 @@ impl DashboardHandle {
         self.child = None;
         self.job_handle = None;
         self.attached_pid = None;
-        self.owns_process = false;
+        self.ownership = BackendOwnership::ExternalAttached;
         self.managed_gateway = None;
         crate::process::dashboard::remove_ownership_marker_path(
             self.ownership_marker_path.as_deref(),
@@ -259,12 +243,7 @@ impl DashboardHandle {
         self.stop_for_exit_impl(session_token, hermes_home, budget, false)
     }
 
-    /// Irreversible process-exit teardown called by `main.rs::shutdown_owned_runtime`.
-    ///
-    /// Always suppresses `Drop::drop` so a failed/aborted exit never falls
-    /// through into unguarded `self.stop()`, and on Normal Quit performs a
-    /// bounded drain retry + best-effort Kanban task reclaim before stopping
-    /// the managed Gateway so running tasks are not abandoned as crashed.
+    /// Legacy child cleanup only. Detached Core survives even a fast OS exit.
     pub fn stop_for_process_exit(
         &mut self,
         session_token: Option<&str>,
@@ -285,118 +264,7 @@ impl DashboardHandle {
         if process_exiting || matches!(budget, ShutdownBudget::Fast) {
             self.drop_stop_suppressed = true;
         }
-        if self.owns_process {
-            if let Some(meta) = self.managed_gateway.clone() {
-                // Propagate ONE shared absolute deadline across freeze/reclaim,
-                // graceful stop, worker sweep, and abort-unfreeze so Fast
-                // shutdown stays well within the Windows 5s WM_ENDSESSION cap (#15).
-                let now = std::time::Instant::now();
-                let (overall_deadline, kanban_cap) = match budget {
-                    ShutdownBudget::Normal => (
-                        now + std::time::Duration::from_secs(12),
-                        crate::kanban_exit::FIRST_PASS_BUDGET,
-                    ),
-                    ShutdownBudget::Fast => (
-                        now + std::time::Duration::from_millis(3200),
-                        std::time::Duration::from_millis(800),
-                    ),
-                };
-                let api_base = self.api_base_url.clone();
-                let gateway_already_exited = self
-                    .child
-                    .as_mut()
-                    .and_then(|c| c.try_wait().ok().flatten())
-                    .is_some()
-                    || self
-                        .attached_pid
-                        .is_some_and(crate::process::dashboard::pid_has_exited);
-                // 1. Freeze Kanban dispatch & reclaim running cards while the
-                //    Gateway is STILL serving (originless X-Hermes-Gateway-Ticket).
-                if !gateway_already_exited {
-                    let freeze = crate::process::managed_gateway::freeze_and_reclaim_kanban_before_stop_until(
-                        &api_base,
-                        &meta,
-                        overall_deadline.min(now + kanban_cap),
-                    );
-                    if matches!(budget, ShutdownBudget::Normal)
-                        && freeze.freeze_supported
-                        && !freeze.freeze_confirmed_drained
-                    {
-                        let exited_mid_freeze = self
-                            .child
-                            .as_mut()
-                            .and_then(|c| c.try_wait().ok().flatten())
-                            .is_some()
-                            || self
-                                .attached_pid
-                                .is_some_and(crate::process::dashboard::pid_has_exited);
-                        if !exited_mid_freeze {
-                            if !process_exiting {
-                                log::warn!(
-                                    "Managed gateway normal stop aborted: Kanban freeze did not confirm drain (in_flight={:?})",
-                                    freeze.in_flight
-                                );
-                                let unfreeze_deadline =
-                                    std::time::Instant::now() + std::time::Duration::from_secs(3);
-                                crate::process::managed_gateway::unfreeze_kanban_after_aborted_stop_until(
-                                    &api_base,
-                                    &meta,
-                                    unfreeze_deadline,
-                                );
-                                return false;
-                            }
-                            log::warn!(
-                                "Managed gateway process exit: Kanban freeze did not confirm drain on first pass (in_flight={:?}); retrying bounded drain + best-effort reclaim before stopping",
-                                freeze.in_flight
-                            );
-                            let retry_deadline = overall_deadline
-                                .min(std::time::Instant::now() + std::time::Duration::from_secs(3));
-                            let retry = crate::process::managed_gateway::freeze_and_reclaim_kanban_before_stop_until(
-                                &api_base,
-                                &meta,
-                                retry_deadline,
-                            );
-                            if !retry.freeze_confirmed_drained {
-                                let reclaim_deadline = overall_deadline.min(
-                                    std::time::Instant::now() + std::time::Duration::from_secs(2),
-                                );
-                                let _ = crate::process::managed_gateway::reclaim_kanban_best_effort_until(
-                                    &api_base,
-                                    &meta,
-                                    reclaim_deadline,
-                                );
-                            }
-                        }
-                    }
-                }
-                // 2. Write `.gateway-planned-stop.json` + SIGTERM + bounded wait.
-                let stopped = self.stop_with_token_deadline(None, budget, Some(overall_deadline));
-                if stopped {
-                    // 3. Safety sweep for any leftover kanban worker processes under
-                    //    our isolated managed gateway home ONLY once the gateway has
-                    //    actually stopped, bounded by overall_deadline (#10, #15).
-                    crate::gateway_watchdog::stop_kanban_workers_until(
-                        &meta.gateway_home.to_string_lossy(),
-                        overall_deadline,
-                    );
-                } else {
-                    // Stop failed while the Gateway is still alive: unfreeze Kanban
-                    // dispatch within remaining budget so we do not leave the
-                    // surviving Gateway wedged, and do NOT kill active Kanban workers.
-                    let unfreeze_deadline = match budget {
-                        ShutdownBudget::Normal => {
-                            std::time::Instant::now() + std::time::Duration::from_secs(3)
-                        }
-                        ShutdownBudget::Fast => overall_deadline,
-                    };
-                    crate::process::managed_gateway::unfreeze_kanban_after_aborted_stop_until(
-                        &api_base,
-                        &meta,
-                        unfreeze_deadline,
-                    );
-                }
-                return stopped;
-            }
+        if self.ownership == BackendOwnership::LegacyOwnedChild {
             let api_base = self.api_base_url.clone();
             match budget {
                 ShutdownBudget::Normal => {
@@ -450,7 +318,7 @@ impl DashboardHandle {
 
 impl Drop for DashboardHandle {
     fn drop(&mut self) {
-        if self.drop_stop_suppressed {
+        if self.drop_stop_suppressed || self.ownership != BackendOwnership::LegacyOwnedChild {
             return;
         }
         let _ = self.stop();
@@ -550,12 +418,49 @@ impl AppStateInner {
 
 /// Thread-safe wrapper. Tauri manages this via `app.manage(AppState::new())`.
 pub struct AppState {
+    pub desktop: std::sync::OnceLock<tauri::AppHandle>,
     pub inner: Mutex<AppStateInner>,
 }
 
+pub(crate) fn release_desktop_resources(home: &str) {
+    crate::commands::kanban_events::shutdown();
+    crate::commands::terminal::shutdown();
+    crate::prevent_sleep::release_all();
+    let home = home.to_owned();
+    let (done, wait) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .name("desktop-wal".into())
+        .spawn(move || {
+            crate::ui_store::checkpoint_wal(&home);
+            let _ = done.send(());
+        })
+        .is_ok()
+    {
+        let _ = wait.recv_timeout(std::time::Duration::from_millis(140));
+    }
+}
+
 impl AppState {
+    /// Detach the UI even if a command panicked while holding the state lock.
+    /// Legacy child teardown is left to the caller, outside the mutex.
+    pub fn detach_for_exit(&self) -> (Option<DashboardHandle>, Option<String>, String) {
+        let snapshot = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.invalidate_backend();
+            inner.native_gateway = None;
+            (
+                inner.dashboard_handle.take(),
+                inner.session_token.take(),
+                inner.hermes_home.clone(),
+            )
+        };
+        release_desktop_resources(&snapshot.2);
+        snapshot
+    }
+
     pub fn new() -> Self {
         Self {
+            desktop: Default::default(),
             inner: Mutex::new(AppStateInner {
                 api_base_url: String::new(),
                 gateway_url: String::new(),
@@ -602,7 +507,7 @@ mod tests {
         DashboardHandle {
             api_base_url: "http://127.0.0.1:1".to_string(),
             session_token: None,
-            owns_process: true,
+            ownership: BackendOwnership::LegacyOwnedChild,
             command_program: None,
             command_args: vec![],
             gateway_runtime_dir: None,
@@ -663,7 +568,7 @@ mod tests {
             exited,
             "the sessions-only gateway should be stopped on app exit"
         );
-        assert!(!handle.owns_process);
+        assert!(!handle.is_managed());
     }
 
     /// Regression (1.0.4-qa.1): app exit stops the kernel's kanban workers

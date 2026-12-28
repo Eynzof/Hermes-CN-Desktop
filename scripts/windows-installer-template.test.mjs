@@ -408,23 +408,90 @@ test("every install replaces the bundled resource directories as a whole", () =>
   assert.match(uninstall, /{{#each resources_ancestors}}\s+RMDir \/REBOOTOK "\$INSTDIR\\\\{{this}}"/);
 });
 
-test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
+test("install and uninstall always drain both managed roots before resources or wipe", () => {
+  const hooks = read("../installer/nsis/hooks.nsh");
+  for (const action of ["PREINSTALL", "PREUNINSTALL"]) {
+    const body = hooks.split("!macro NSIS_HOOK_" + action + "\n")[1].split("!macroend")[0].trim();
+    assert.match(body, /^!insertmacro HermesProcessAction DrainManagedGateway "\$INSTDIR"\n\s+\$\{If\} \$R0 != 0\n\s+SetErrorLevel 2\n\s+Abort "[^"]+"\n\s+\$\{EndIf\}/);
+    assert.equal(body.match(/DrainManagedGateway/g).length, 1);
+    if (action === "PREINSTALL") {
+      assert.ok(body.indexOf("CheckResources") > body.indexOf("DrainManagedGateway"));
+      assert.ok(body.indexOf("WipeHermesUserDataIfConfirmed") > body.indexOf("DrainManagedGateway"));
+    } else {
+      assert.ok(body.indexOf("RMDir /r") > body.indexOf("DrainManagedGateway"));
+    }
+  }
+  const helper = read("../installer/nsis/install-process.ps1");
+  const probe = helper.split("if ($Action -eq 'DrainManagedGateway') {")[1].split("} elseif")[0];
+  assert.ok(probe.includes("Join-Path $root 'data'"));
+  assert.ok(probe.includes("Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\\runtime'"));
+  assert.match(helper, /foreach \(\$dir in \$roots\) \{ Stop-ManagedGateway \$dir \}/);
+  assert.ok(helper.indexOf("if ($Action -eq 'DrainManagedGateway')") < helper.indexOf("Test-Path -LiteralPath $path"));
+  const drain = helper.split("function Stop-ManagedGateway")[1].split("\n}\n")[0];
+  for (const literal of ["'gateway-runtime'", "'host-state'", "'lifecycle.lock'", "$lock.Lock(0, 1)",
+    "'gateway.pid'", "'hermes-home'", "'.gateway-planned-stop.json'", "$record.start_time",
+    "target_start_time", "ImageUnder($handle, $dir)", "WaitForExit(35000)", "$lock.Dispose()"]) {
+    assert.ok(drain.includes(literal), literal);
+  }
+  assert.doesNotMatch(drain, /Start-Process|\.Kill\(|\.exe|&\s*\$/i);
+});
+
+test("a missing desktop exe still checks inactive roots and refuses invalid gateway records", { skip: process.platform !== "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "hermes-nsis-drain-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = join(root, "install-process.ps1");
+  writeFileSync(script, read("../installer/nsis/install-process.ps1"));
+  const data = join(root, "data");
+  const roaming = join(root, "roaming", "cn.org.hermesagent.desktop", "runtime");
+  for (const runtime of [data, roaming]) mkdirSync(join(runtime, "hermes-home"), { recursive: true });
+  const run = () => {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+      "-File", script, "-Action", "DrainManagedGateway"], {
+      env: { ...process.env, APPDATA: join(root, "roaming"), HERMES_NSIS_TARGET: join(root, "hermes-agent-cn-desktop.exe") },
+      encoding: "utf8", timeout: 20000,
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  for (const runtime of [data, roaming]) {
+    const state = join(runtime, "gateway-runtime");
+    assert.equal(readFileSync(join(state, "host-state", "lifecycle.lock")).length, 0);
+    writeFileSync(join(state, "gateway.pid"), JSON.stringify({ kind: "hermes-gateway", pid: process.pid, start_time: 1 }));
+    assert.equal(run().status, 1);
+    assert.throws(() => readFileSync(join(runtime, "hermes-home", ".gateway-planned-stop.json")), { code: "ENOENT" });
+    rmSync(join(state, "gateway.pid"));
+  }
+});
+
+test("constrained PowerShell permits a fresh install and protects an existing copy", (t) => {
+  const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+  if (process.platform !== "win32" && spawnSync(shell, ["-Version"]).error?.code === "ENOENT") {
+    t.skip("PowerShell is unavailable");
+    return;
+  }
   const root = mkdtempSync(join(tmpdir(), "hermes-installer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const target = join(root, "hermes-agent-cn-desktop.exe");
   // Keep the helper in the runspace whose language mode this test sets.
   const helper = read("../installer/nsis/install-process.ps1");
+  const script = join(root, "install-process.ps1");
+  writeFileSync(script, helper);
   const command = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n"
-    + "& {\n" + helper + "\n} -Action $env:HERMES_TEST_ACTION";
+    + "& $env:HERMES_TEST_SCRIPT -Action $env:HERMES_TEST_ACTION\nexit $LASTEXITCODE";
   const encoded = Buffer.from(command, "utf16le").toString("base64");
   function run(action) {
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
-      env: { ...process.env, HERMES_TEST_ACTION: action, HERMES_NSIS_TARGET: target }, encoding: "utf8",
+    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-EncodedCommand", encoded], {
+      env: { ...process.env, APPDATA: root, HERMES_TEST_SCRIPT: script, HERMES_TEST_ACTION: action, HERMES_NSIS_TARGET: target }, encoding: "utf8",
     });
     if (result.error) throw result.error;
     return result.status;
   }
   assert.equal(run("Inspect"), 0);
+  assert.equal(run("DrainManagedGateway"), 0);
+  mkdirSync(join(root, "data", "hermes-home"), { recursive: true });
+  assert.equal(run("DrainManagedGateway"), 13);
   assert.equal(run("CheckResources"), 0);
   mkdirSync(join(root, "webapp-dist"));
   assert.equal(run("CheckResources"), 13);

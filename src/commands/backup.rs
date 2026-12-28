@@ -1076,8 +1076,18 @@ pub async fn backup_import_profile(
     };
 
     let imported_entries = stats.top_level_entries.clone();
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(AppError::ProfileSwitchInFlight);
+    };
+    let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
+    if let Err(err) = restart::stop_current_dashboard(&state, &lock).await {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
     if let Err(err) = install_staging_profile(&staging, &target_home) {
         let _ = fs::remove_dir_all(&staging);
+        super::runtime_manager::resume_current(&state, &lock).await?;
         return Ok(BackupImportResult {
             ok: false,
             canceled: false,
@@ -1094,27 +1104,12 @@ pub async fn backup_import_profile(
     }
     harden_secret_permissions(&target_home);
 
-    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
-        return Ok(BackupImportResult {
-            ok: false,
-            canceled: false,
-            target_profile_name: Some(target_profile),
-            hermes_home: Some(target_home.to_string_lossy().to_string()),
-            backup_path: Some(zip_path.to_string_lossy().to_string()),
-            imported_entries,
-            file_count: stats.file_count,
-            total_bytes: stats.total_bytes,
-            warnings: stats.warnings,
-            error: Some("备份已恢复为新 profile，但运行时正在切换中，请稍后手动切换。".to_string()),
-            ..Default::default()
-        });
-    };
-
     let (host, port) = restart::host_and_port();
     let target_home_string = target_home.to_string_lossy().to_string();
     let previous_home_string = previous_home.to_string_lossy().to_string();
-    let respawn = restart::respawn_managed_dashboard(
+    let respawn = restart::resume_locked(
         &state,
+        &lock,
         &host,
         port,
         &target_home_string,

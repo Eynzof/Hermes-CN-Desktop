@@ -797,15 +797,8 @@ async fn api_request_impl_inner(
                 }),
             ));
         }
-        let result = crate::process::runtime::install_runtime_update(None).await;
-        let status = if result.ok { 200 } else { 503 };
-        let status_text = if result.ok {
-            "OK"
-        } else {
-            "Runtime Update Failed"
-        };
-        let body = serde_json::to_value(&result).unwrap_or_default();
-        return Ok(json_result(status, status_text, body));
+        // A stateless proxy has no ownership or restart guard.
+        return Err(AppError::NotReady);
     }
 
     // 5. Proxy to dashboard
@@ -1037,6 +1030,28 @@ pub async fn api_request_from_state_for_caller(
                 "ok": false,
                 "error": "当前连接的不是本机内核，无法更新桌面端 managed runtime"
             }),
+        ));
+    }
+
+    if url_path(&input.path) == "/api/hermes/update"
+        && input
+            .method
+            .as_deref()
+            .unwrap_or("GET")
+            .eq_ignore_ascii_case("POST")
+    {
+        use tauri::Manager;
+        let resources = app.path().resource_dir().ok();
+        let result = super::runtime_manager::install_update(state, resources.as_deref()).await?;
+        let (code, status) = if result.ok {
+            (200, "OK")
+        } else {
+            (503, "Runtime Update Failed")
+        };
+        return Ok(json_result(
+            code,
+            status,
+            serde_json::to_value(result).unwrap_or_default(),
         ));
     }
 

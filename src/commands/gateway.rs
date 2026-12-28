@@ -95,16 +95,33 @@ pub struct StartManagedGatewayResult {
 pub async fn start_managed_gateway(
     state: State<'_, AppState>,
 ) -> Result<StartManagedGatewayResult, AppError> {
-    let (managed, hermes_home) = {
+    let (managed, hermes_home, detached) = {
         let inner = state.inner.lock()?;
         (
             inner.connection_mode == crate::connection::ConnectionMode::Managed,
             inner.hermes_home.clone(),
+            inner
+                .dashboard_handle
+                .as_ref()
+                .is_some_and(|h| h.is_detached()),
         )
     };
     let root = crate::gateway_watchdog::gateway_home();
     if !managed || !crate::gateway_watchdog::is_named_profile_home(&hermes_home, &root) {
         return Ok(StartManagedGatewayResult { handled: false });
+    }
+    if detached {
+        // Never call the legacy --replace launcher for a multiplexed owner.
+        if crate::gateway_watchdog::profile_is_parked(&hermes_home) {
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::process::gateway::unpark_profile(&hermes_home)
+            })
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .map_err(AppError::Internal)?;
+        }
+        crate::supervisor::trigger_wake();
+        return Ok(StartManagedGatewayResult { handled: true });
     }
     tauri::async_runtime::spawn_blocking(move || {
         crate::gateway_watchdog::start_for_named_profile(&hermes_home)
@@ -142,7 +159,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         && inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|handle| handle.owns_process);
+            .is_some_and(|handle| handle.is_managed());
     let lifecycle =
         crate::desktop_control::managed_runtime_lifecycle_state(installed, managed_running);
     let backend_restarting = is_backend_restarting(

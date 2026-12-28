@@ -72,10 +72,10 @@ pub fn finalize_offline_bootstrap(app: &tauri::AppHandle) {
     log::info!("Hermes Agent 中文社区桌面版 ready (managed runtime offline)");
 }
 
-pub async fn install_bundled_runtime_for_bootstrap(
+async fn install_bundled_runtime_for_bootstrap(
     app: &tauri::AppHandle,
     resource_dir: Option<&Path>,
-) -> bool {
+) -> Result<(), String> {
     // Allow skipping bundled runtime install via env var (e.g. when the user
     // only uses local/remote connection mode and never needs a local runtime).
     if std::env::var("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME")
@@ -83,11 +83,11 @@ pub async fn install_bundled_runtime_for_bootstrap(
         .unwrap_or(false)
     {
         log::info!("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME=1; skipping bundled runtime install");
-        return true;
+        return Ok(());
     }
 
     if !runtime::bundled_runtime_available(resource_dir) {
-        return true;
+        return Ok(());
     }
 
     emit_runtime_status(app, "installing", "正在安装内置 hermes-agent-cn runtime...");
@@ -98,8 +98,7 @@ pub async fn install_bundled_runtime_for_bootstrap(
             .error
             .clone()
             .unwrap_or_else(|| "未知的内置内核安装错误".into());
-        record_bootstrap_error(app, format!("内置内核安装失败：{}", msg));
-        return false;
+        return Err(format!("内置内核安装失败：{}", msg));
     }
 
     if let Some(installed) = &install.installed {
@@ -108,7 +107,7 @@ pub async fn install_bundled_runtime_for_bootstrap(
             installed.runtime_version
         );
     }
-    true
+    Ok(())
 }
 
 /// Install the managed runtime if needed, sync bundled resources, and bring up
@@ -138,46 +137,77 @@ pub async fn acquire_managed_backend(
     }
     log::info!("Bootstrap: runtime directories are writable");
 
-    if install_bundled && !install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await
-    {
-        // install_bundled_runtime_for_bootstrap already recorded the error.
-        return Err("内置内核安装失败".to_string());
-    }
+    acquire_or_attach(
+        options,
+        resource_dir.as_deref(),
+        install_bundled,
+        || async {
+            if install_bundled {
+                install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await?;
+            }
 
-    let info = runtime::get_runtime_info(None);
-    if info.current.is_none() && info.updates_configured {
-        emit_runtime_status(app, "installing", "正在下载 hermes-agent-cn runtime...");
-        log::info!("Bootstrap: install_runtime_update");
-        let install = runtime::install_runtime_update(None).await;
-        if !install.ok {
-            let msg = install.error.unwrap_or_else(|| "未知安装错误".into());
-            return Err(record_bootstrap_error(
-                app,
-                format!("内置内核安装失败：{}", msg),
-            ));
-        }
-        if let Some(installed) = &install.installed {
-            log::info!("Installed managed runtime v{}", installed.runtime_version);
-        }
-    } else if info.current.is_none() {
-        log::warn!(
-            "No managed runtime installed and update channel is not configured. \
+            let info = runtime::get_runtime_info(None);
+            if info.current.is_none() && info.updates_configured {
+                emit_runtime_status(app, "installing", "正在下载 hermes-agent-cn runtime...");
+                log::info!("Bootstrap: install_runtime_update");
+                let install = runtime::install_runtime_update(None).await;
+                if !install.ok {
+                    let msg = install.error.unwrap_or_else(|| "未知安装错误".into());
+                    return Err(format!("内置内核安装失败：{msg}"));
+                }
+                if let Some(installed) = &install.installed {
+                    log::info!("Installed managed runtime v{}", installed.runtime_version);
+                }
+            } else if info.current.is_none() {
+                log::warn!(
+                    "No managed runtime installed and update channel is not configured. \
              PATH `hermes` fallback is disabled; backend startup will fail \
              until a managed runtime is installed."
-        );
-    }
+                );
+            }
 
-    if let Err(err) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
-        log::warn!("Failed to sync bundled runtime resources: {}", err);
-    }
-    if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
-        log::warn!("Failed to sync CN Webapp dist: {}", err);
-    }
+            if let Err(err) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref())
+            {
+                log::warn!("Failed to sync bundled runtime resources: {}", err);
+            }
+            if let Err(err) = crate::process::webapp_dist::sync_webapp_dist(resource_dir.as_deref())
+            {
+                log::warn!("Failed to sync CN Webapp dist: {}", err);
+            }
 
-    emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
-    crate::process::managed_gateway::ensure_managed_backend(options)
+            emit_runtime_status(app, "starting-dashboard", "正在启动内核服务...");
+            Ok(())
+        },
+    )
+    .await
+    .map_err(|err| record_bootstrap_error(app, err))
+}
+
+/// Keep the entire cold-boot preparation (including bundled install) behind
+/// the probe. A relaunch attaching to Core must never enter the mutation path.
+pub(crate) async fn acquire_or_attach<F, Fut>(
+    options: dashboard::EnsureDashboardOptions,
+    resources: Option<&Path>,
+    install: bool,
+    prepare: F,
+) -> Result<crate::process::managed_gateway::ManagedBackend, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let lock = crate::process::lifecycle::LifecycleLock::acquire()
         .await
-        .map_err(|e| record_bootstrap_error(app, format!("内核启动失败：{}", e)))
+        .map_err(|e| e.to_string())?;
+    if let Some(live) = crate::process::managed_gateway::attach_for_boot(&lock, resources, install)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(live);
+    }
+    prepare().await?;
+    crate::process::managed_gateway::ensure_locked(&lock, options)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Legacy wrapper kept for callers that only need a [`DashboardHandle`].
