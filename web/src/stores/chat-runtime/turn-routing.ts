@@ -306,11 +306,6 @@ export function reduceAfterSettledTurn(
   return reduceInner(opened, event, now);
 }
 
-/** 需要用户回应的请求的编号；缺失或为空时返回空字符串。 */
-export function promptRequestId({ request_id: id }: Record<string, unknown>): string {
-  return typeof id === "string" ? id : "";
-}
-
 function clarificationOptions(raw: Record<string, unknown>): Pick<ClarificationQuestion, "choices" | "multiSelect"> {
   const choices = Array.isArray(raw.choices) ? raw.choices : [];
   return {
@@ -367,19 +362,21 @@ export function receiveClarification(
 ): ChatSessionRuntime {
   const cards = runtime.pendingClarifications ?? [];
   const position = cards.findIndex((card) => card.requestId === payload.request_id);
-  const known = cards[position];
+  const generation = payload.execution_generation;
+  const known = cards[position]?.executionGeneration === generation ? cards[position] : undefined;
   // 重发的请求不带已答的题，用它覆盖会让用户从头再答。
   if (known && !answersIn(payload)) return runtime;
 
   const card = clarificationCard(payload, { requestId: payload.request_id, sessionId }, known?.answers);
   if (!card) return runtime;
+  if (typeof generation === "number" && Number.isInteger(generation)) card.executionGeneration = generation;
   const finished = card.questions !== undefined && nextClarificationIndex(card) < 0;
   if (finished && !known) return runtime;
 
   const replacement = finished ? [] : [card];
   return {
     ...runtime,
-    pendingClarifications: known
+    pendingClarifications: position >= 0
       ? cards.flatMap((item, index) => index === position ? replacement : [item])
       : [...cards, ...replacement],
     updatedAt: now,

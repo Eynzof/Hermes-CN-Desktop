@@ -28,6 +28,7 @@ vi.mock("@/lib/gateway-client", async (original) => ({
 }));
 
 import { parseGatewayFrameParams } from "@/lib/gateway-client";
+import { normalizeCanonicalResult } from "@/lib/gateway-canonical";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Provider } from "jotai";
@@ -44,6 +45,20 @@ const texts = () => store.get(chatRuntimeBySessionAtom).gw!.messages.flatMap((me
   message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])));
 
 describe("断线重连补事件", () => {
+  const approval = {
+    kind: "approval", prompt_id: "a", execution_generation: 7, command: "echo ok",
+    choices: ["once", "deny", "session"], why: "检查命令", runs_on: "local",
+  };
+  const clarify = {
+    kind: "clarify", prompt_id: "c", execution_generation: 7, question: "选择目标",
+    choices: ["甲", "乙"], multi_select: true,
+  };
+  const resumeSnapshot = (prompts: unknown[], extra = {}) => normalizeCanonicalResult("session.resume", {
+    session_id: "gw", stored_session_id: persistent, running: true, execution_generation: 7,
+    prompts, pending: [], open_requests: [], ...extra,
+  }, {});
+  let resumeSession: ReturnType<typeof useGateway>["resumeSession"];
+
   beforeEach(() => {
     client.request.mockReset();
     store.set(chatRuntimeBySessionAtom, {});
@@ -51,7 +66,53 @@ describe("断线重连补事件", () => {
     rememberSessionMapping("gw", persistent);
     const wrapper = ({ children }: { children: ReactNode }) => createElement(Provider, { store },
       createElement(QueryClientProvider, { client: queryClient }, children));
-    renderHook(() => useGateway(), { wrapper });
+    resumeSession = renderHook(() => useGateway(), { wrapper }).result.current.resumeSession;
+  });
+
+  it("普通打开会话从 Core prompts 恢复所有审批和澄清，保留顺序和作用域", async () => {
+    client.request.mockResolvedValue(resumeSnapshot([
+      approval, clarify, { ...approval, prompt_id: "a2" }, { ...clarify, prompt_id: "c2" },
+    ]));
+    await act(async () => { await resumeSession(persistent); });
+    const runtime = store.get(chatRuntimeBySessionAtom).gw!;
+    expect(runtime.pendingApprovals).toMatchObject([
+      { requestId: "a", command: "echo ok", why: "检查命令", runsOn: "local", choices: approval.choices },
+      { requestId: "a2" },
+    ]);
+    expect(runtime.pendingClarifications).toMatchObject([
+      { requestId: "c", question: "选择目标", multiSelect: true }, { requestId: "c2" },
+    ]);
+  });
+
+  it("重连时 prompts 快照取代旧卡，快照之后的结算优先，空列表清掉剩余卡片", async () => {
+    emit(frame(1, "approval.request", { ...approval, request_id: "old", prompt_id: "old" }));
+    client.request.mockImplementation(async () => {
+      client.any?.(parseGatewayFrameParams(frame(4, "clarify.settled", { prompt_id: "c", execution_generation: 7 })));
+      return resumeSnapshot([approval, clarify], {
+        last_sequence: 3, replay: { session_id: "gw", reset: true, last_sequence: 3, events: [] },
+      });
+    });
+    await act(async () => { await reattachActiveSessionAfterReconnect(); });
+    const current = () => store.get(chatRuntimeBySessionAtom).gw!;
+    expect(current().pendingApprovals.map(card => card.requestId)).toEqual(["a"]);
+    expect(current().pendingClarifications).toEqual([]);
+    client.request.mockResolvedValue(resumeSnapshot([], { replay: { session_id: "gw", events: [] } }));
+    await act(async () => { await reattachActiveSessionAfterReconnect(); });
+    expect(current().pendingApprovals).toEqual([]);
+  });
+
+  it("同时恢复 Core prompts 和 open_requests 中已部分作答的批量提问", async () => {
+    const pending = {
+      request_id: "srq-batch", answers: { city: "杭州" },
+      questions: [{ qid: "city", question: "去哪？" }, { qid: "days", question: "几天？" }],
+    };
+    client.request.mockResolvedValue(resumeSnapshot([approval, clarify], { pending_clarify: pending }));
+    await act(async () => { await resumeSession(persistent); });
+    const runtime = store.get(chatRuntimeBySessionAtom).gw!;
+    expect(runtime.pendingApprovals).toHaveLength(1);
+    expect(runtime.pendingClarifications).toMatchObject([
+      { requestId: "c" }, { requestId: pending.request_id, answers: pending.answers },
+    ]);
   });
 
   it("带上最后的序号，漏掉的事件排在重连后新到的事件前面，且只算一次", async () => {

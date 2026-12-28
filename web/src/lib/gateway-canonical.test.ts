@@ -46,7 +46,7 @@ describe("gateway-canonical protocol adapter", () => {
         replay_epoch: "ep-1",
         last_sequence: 12,
         prompts: [
-          { kind: "approval", prompt_id: "apr-1", execution_generation: 2, choices: ["allow"] },
+          { kind: "approval", prompt_id: "apr-1", execution_generation: 2, choices: ["once", "deny"] },
           { kind: "clarify", prompt_id: "clr-1", execution_generation: 2, question: "Pick?", choices: ["A"] },
         ],
         info: { desktop_protocol: "hermes-gateway-v1" },
@@ -106,7 +106,7 @@ describe("gateway-canonical protocol adapter", () => {
     expect(
       translateCanonicalRequest(
         "approval.respond",
-        { session_id: "s1", request_id: "apr-1", choice: "allow" },
+        { session_id: "s1", request_id: "apr-1", choice: "approve" },
         tracker,
       ),
     ).toEqual({
@@ -116,7 +116,7 @@ describe("gateway-canonical protocol adapter", () => {
         session_id: "s1",
         execution_generation: 2,
         prompt_id: "apr-1",
-        choice: "allow",
+        choice: "once",
         profile: "work",
       },
     });
@@ -234,6 +234,64 @@ describe("gateway-canonical protocol adapter", () => {
       lastSequence: 12,
       replayEpoch: "ep-1",
     });
+  });
+
+  it.each([
+    ["approve", "once"], ["allow", "once"], ["once", "once"],
+    ["deny", "deny"], ["session", "session"], ["always", "always"],
+  ])("maps %s to %s using the approval's own generation", (choice, expected) => {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteEvent({
+      type: "approval.request", session_id: "s",
+      payload: { prompt_id: "a", execution_generation: 7, choices: ["once", "deny", "session", "always"] },
+    });
+    tracker.noteEvent({ type: "message.start", session_id: "s", execution_generation: 8 });
+    expect(translateCanonicalRequest("approval.respond", {
+      session_id: "s", request_id: "a", choice, all: true,
+    }, tracker)).toEqual({
+      kind: "send", method: "approval.respond",
+      params: { session_id: "s", prompt_id: "a", execution_generation: 7, choice: expected },
+    });
+  });
+
+  it("refuses unknown decisions and scopes the prompt did not offer", () => {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteEvent({
+      type: "approval.request", session_id: "s",
+      payload: { prompt_id: "limited", execution_generation: 7, choices: ["once", "deny"] },
+    });
+    for (const choice of ["session", "always", "unexpected"]) {
+      expect(() => translateCanonicalRequest("approval.respond", {
+        session_id: "s", request_id: "limited", choice,
+      }, tracker)).toThrow();
+    }
+  });
+
+  it("drops settled prompt metadata by kind and generation and replaces it on resume", () => {
+    const tracker = new CanonicalSessionTracker();
+    const approval = { kind: "approval", prompt_id: "a", execution_generation: 7, choices: ["once", "deny"] };
+    const clarify = { kind: "clarify", prompt_id: "c", execution_generation: 7, question: "Q?", choices: [] };
+    tracker.noteSessionResult("session.resume", "s", { execution_generation: 7, prompts: [approval, clarify] });
+    const prompts = tracker.getSession("s")!.prompts;
+    const settle = (type: string, prompt_id: string, execution_generation: number) =>
+      tracker.noteEvent({ session_id: "s", type, payload: { prompt_id, execution_generation } });
+    settle("approval.settled", "a", 6);
+    settle("clarify.settled", "a", 7);
+    expect(prompts.has("a")).toBe(true);
+    expect(tracker.getSession("s")!.executionGeneration).toBe(7);
+    settle("approval.settled", "a", 7);
+    expect([...prompts.keys()]).toEqual(["c"]);
+    expect(translateCanonicalRequest("clarify.respond", {
+      session_id: "s", request_id: "c", answer: "", question_id: "ignore",
+    }, tracker)).toEqual({
+      kind: "send", method: "clarify.respond",
+      params: { session_id: "s", prompt_id: "c", execution_generation: 7, answer: "" },
+    });
+    settle("clarify.settled", "c", 7);
+    expect(prompts.size).toBe(0);
+    tracker.noteEvent({ type: "approval.request", session_id: "s", payload: approval });
+    tracker.noteSessionResult("session.resume", "s", { prompts: [] });
+    expect(tracker.getSession("s")!.prompts.size).toBe(0);
   });
 
   it("normalizes canonical prompt.submit & session.resume receipts and AttachmentUploadResult without filename", () => {

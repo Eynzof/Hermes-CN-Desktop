@@ -6,7 +6,7 @@ import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GatewayRpcError } from "@/lib/gateway-client";
+import { GatewayRpcError, getGatewayClient } from "@/lib/gateway-client";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
@@ -44,6 +44,37 @@ function Wrapper({ children }: { children: ReactNode }) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("ApprovalCard — Canonical choices", () => {
+  function renderRequest(payload: Record<string, unknown>) {
+    const runtime = reduceGatewayEvent(createEmptyChatRuntime(1), parseGatewayEvent({
+      type: "approval.request", session_id: "s", payload: { command: "echo ok", ...payload },
+    }));
+    render(<Wrapper><ApprovalCard approval={runtime.pendingApprovals[0]} /></Wrapper>);
+  }
+
+  it.each([
+    ["允许执行", "once"], ["拒绝", "deny"],
+    ["本会话允许同类操作", "session"], ["始终允许同类操作", "always"],
+  ])("sends only the explicit scope of %s for the offered prompt", async (name, choice) => {
+    vi.spyOn(getGatewayClient(), "isCanonicalGateway", "get").mockReturnValue(true);
+    const request = vi.spyOn(getGatewayClient(), "request").mockResolvedValue({ status: "resolved" });
+    renderRequest({ prompt_id: "a", execution_generation: 7, choices: ["once", "deny", "session", "always"] });
+    fireEvent.click(screen.getByRole("button", { name }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith(
+      "approval.respond", { session_id: "s", request_id: "a", choice, execution_generation: 7 },
+    ));
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { request_id: "legacy", choices: ["once", "deny", "session", "always"] },
+    { prompt_id: "limited", execution_generation: 7, choices: ["once", "deny"] },
+  ])("does not add unoffered scopes to $request_id $prompt_id", (payload) => {
+    renderRequest(payload);
+    expect(screen.queryByRole("button", { name: /同类操作/ })).toBeNull();
+  });
 });
 
 describe("ApprovalCard — file_diff, runs_on + boundary, why, and graceful degradation", () => {

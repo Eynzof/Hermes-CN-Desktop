@@ -14,6 +14,55 @@ import {
 const ev = (type: string, payload: Record<string, unknown>) =>
   ({ type, session_id: "s1", payload }) as unknown as GatewayEvent;
 
+describe("Canonical prompt routing", () => {
+  it("uses prompt_id for approval and clarify and leaves legacy request_id usable", () => {
+    let runtime = createEmptyChatRuntime(1);
+    for (const identity of [{ prompt_id: "a" }, { request_id: "b" }, { prompt_id: "c", request_id: "other" }]) {
+      runtime = reduceGatewayEvent(runtime, ev("approval.request", { ...identity, command: "echo test" }), 2);
+      runtime = reduceGatewayEvent(runtime, ev("clarify.request", { ...identity, question: "Q?" }), 3);
+    }
+    expect(runtime.pendingApprovals.map(card => card.requestId)).toEqual(["a", "b", "c"]);
+    expect(runtime.pendingClarifications?.map(card => card.requestId)).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not invent a response address for missing or blank prompt IDs", () => {
+    const empty = createEmptyChatRuntime(1);
+    for (const type of ["approval.request", "clarify.request"]) {
+      const next = reduceGatewayEvent(empty, ev(type, { prompt_id: " ", question: "Q?", command: "echo" }));
+      expect(next).toBe(empty);
+    }
+  });
+
+  it("processes approval.settled while interrupted without unblocking late stream content", () => {
+    const payload = { prompt_id: "a", execution_generation: 7 };
+    const waiting = reduceGatewayEvent(createEmptyChatRuntime(1), ev("approval.request", { ...payload, command: "echo" }));
+    const next = reduceGatewayEvent({ ...waiting, interrupted: true }, ev("approval.settled", payload));
+    expect(next.pendingApprovals).toEqual([]);
+    expect(next.interrupted).toBe(true);
+  });
+
+  it.each(["approval", "clarify"])("settles only the matching %s card, even across generations", (kind) => {
+    let runtime = createEmptyChatRuntime(1);
+    for (const id of ["one", "two"]) {
+      runtime = reduceGatewayEvent(runtime, ev(kind + ".request", {
+        request_id: id, execution_generation: 7, question: "Q?", command: "echo",
+      }));
+    }
+    const ids = () => (kind === "approval" ? runtime.pendingApprovals : runtime.pendingClarifications!)
+      .map(card => card.requestId);
+    const settle = (execution_generation: number) => {
+      runtime = reduceGatewayEvent(runtime, ev(kind + ".settled", { prompt_id: "one", execution_generation }));
+    };
+    settle(6);
+    expect(ids()).toEqual(["one", "two"]);
+    settle(7);
+    settle(7);
+    expect(ids()).toEqual(["two"]);
+    runtime = reduceGatewayEvent(runtime, ev(kind + ".settled", { request_id: "two" }));
+    expect(ids()).toEqual([]);
+  });
+});
+
 describe("sudo / 密钥卡片与审批撤回", () => {
   it("sudo.request 与 secret.request 各显示一张卡片，过期时收起", () => {
     let runtime = createEmptyChatRuntime(1);

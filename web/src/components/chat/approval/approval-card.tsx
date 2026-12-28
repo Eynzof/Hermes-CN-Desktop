@@ -14,6 +14,7 @@ import {
   type ApprovalSaveRuleStatus,
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import type { CanonicalApprovalChoice } from "@/lib/gateway-canonical";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { useGateway } from "@/hooks/use-gateway";
 import { removeApprovalAtom, type PendingApproval } from "@/stores/chat";
@@ -103,11 +104,18 @@ function WhyExplanationLine({ why }: { why: string }) {
   );
 }
 
+const APPROVAL_LABELS = {
+  once: "允许执行",
+  deny: "拒绝",
+  session: "本会话允许同类操作",
+  always: "始终允许同类操作",
+} satisfies Record<CanonicalApprovalChoice, string>;
+
 export interface ApprovalCardProps {
   approval: PendingApproval;
   profile?: string | null;
   /** Optional override for unit tests or custom containers. */
-  onRespond?: (choice: "approve" | "deny") => Promise<void>;
+  onRespond?: (choice: "approve" | "deny" | "session" | "always") => Promise<void>;
   /** Optional override for unit tests or custom containers. */
   onSaveRule?: (sessionId: string, requestId: string) => Promise<ApprovalSaveRuleResult>;
   onDismiss?: () => void;
@@ -125,7 +133,7 @@ export function ApprovalCard({
   const navigate = useNavigate();
   const gateway = useGateway();
   const removeApproval = useSetAtom(removeApprovalAtom);
-  const [responding, setResponding] = useState<"approve" | "deny" | null>(null);
+  const [responding, setResponding] = useState<CanonicalApprovalChoice | null>(null);
   const [savingRule, setSavingRule] = useState(false);
   const [ruleFeedback, setRuleFeedback] = useState<SaveRuleFeedback | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,20 +154,22 @@ export function ApprovalCard({
     navigate("/common#approval-mode");
   };
 
-  const handleRespond = async (choice: "approve" | "deny") => {
+  const choices = approval.choices ?? (["once", "deny"] as const);
+  const handleRespond = async (choice: CanonicalApprovalChoice) => {
     if (responding || approval.expired) return;
     setResponding(choice);
     setError(null);
     try {
       if (onRespond) {
-        await onRespond(choice);
+        await onRespond(choice === "once" ? "approve" : choice);
       } else {
-        const params = ApprovalRespondParams.parse({
-          session_id: approval.sessionId,
-          request_id: approval.requestId,
-          choice,
-        });
-        await getGatewayClient().request("approval.respond", params);
+        const params = { session_id: approval.sessionId, request_id: approval.requestId, choice };
+        // Keep the legacy schema single-use. Broader scopes are explicit
+        // buttons on authority prompts and validated against their choices.
+        const client = getGatewayClient();
+        await client.request("approval.respond", approval.choices && client.isCanonicalGateway
+          ? { ...params, execution_generation: approval.executionGeneration }
+          : ApprovalRespondParams.parse(params));
       }
       dismiss();
     } catch (err) {
@@ -307,22 +317,17 @@ export function ApprovalCard({
         <>
           {error ? <div className={s.errorText} role="alert">发送失败：{error}</div> : null}
           <div className={s.actions}>
-            <button
-              type="button"
-              className={s.btnPrimary}
-              onClick={() => void handleRespond("approve")}
-              disabled={responding !== null}
-            >
-              {responding === "approve" ? "发送中…" : "允许执行"}
-            </button>
-            <button
-              type="button"
-              className={s.btnSecondary}
-              onClick={() => void handleRespond("deny")}
-              disabled={responding !== null}
-            >
-              {responding === "deny" ? "发送中…" : "拒绝"}
-            </button>
+            {choices.map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                className={choice === "once" ? s.btnPrimary : s.btnSecondary}
+                onClick={() => void handleRespond(choice)}
+                disabled={responding !== null}
+              >
+                {responding === choice ? "发送中…" : APPROVAL_LABELS[choice]}
+              </button>
+            ))}
             <button
               type="button"
               className={s.btnGhost}

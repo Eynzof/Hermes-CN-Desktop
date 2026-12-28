@@ -98,7 +98,7 @@ import {
   gwSessionIdAtom,
   markSessionInterruptedAtom,
   resetChatSessionAtom,
-  restorePendingClarificationAtom,
+  restorePendingPromptsAtom,
   setSessionErrorAtom,
   setSessionYoloAtom,
   startPromptAtom,
@@ -186,7 +186,7 @@ export function useGateway() {
   const applyGatewayEvent = useSetAtom(applyGatewayEventAtom);
   const ensureChatSession = useSetAtom(ensureChatSessionAtom);
   const resetChatSession = useSetAtom(resetChatSessionAtom);
-  const restorePendingClarification = useSetAtom(restorePendingClarificationAtom);
+  const restorePendingPrompts = useSetAtom(restorePendingPromptsAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
   const startPromptInStore = useSetAtom(startPromptAtom);
   const bindPromptReceipt = useSetAtom(bindPromptReceiptAtom);
@@ -388,7 +388,7 @@ export function useGateway() {
           },
         });
       }
-      restorePendingClarification(result.session_id, result.pending_clarify);
+      restorePendingPrompts(result.session_id, result.pending_clarify, result.pending_prompts);
       setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
       void invalidateSessionListQueries(queryClient);
       return result.session_id;
@@ -398,7 +398,7 @@ export function useGateway() {
       ensureSubscribed,
       queryClient,
       resetChatSession,
-      restorePendingClarification,
+      restorePendingPrompts,
       setGwSessionId,
       setSessionTipRedirect,
     ],

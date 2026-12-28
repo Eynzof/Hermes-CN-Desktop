@@ -2,7 +2,7 @@ import { invalidateAttachedSessions } from "./session-map";
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
 import { setExplicitProfileRouting } from "./session-profile";
-import { CanonicalSessionTracker } from "./gateway-canonical";
+import { CanonicalSessionTracker, normalizeCanonicalResult, normalizePromptPayload } from "./gateway-canonical";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { installGatewayWakeListeners } from "./gateway-wake";
 import {
@@ -82,7 +82,7 @@ export function parseGatewayFrameParams(params: Record<string, unknown>): Gatewa
   const event = parseGatewayEvent({
     type: params.type,
     session_id: params.session_id,
-    payload: params.payload,
+    payload: normalizePromptPayload(params.type, params.payload),
   });
   const identity = Object.fromEntries(
     EVENT_IDENTITY_KEYS.flatMap((key) => (params[key] == null ? [] : [[key, params[key]]])),
@@ -595,7 +595,11 @@ export class GatewayClient {
     if (this.canonical.isCanonicalGateway) {
       setExplicitProfileRouting(true);
     }
-    if (method === "session.resume") this.replayOpenRequests(result);
+    if (method === "session.resume") {
+      this.replayOpenRequests(result);
+      // This first resume may itself have identified the authority.
+      if (this.canonical.isCanonicalGateway) return normalizeCanonicalResult(method, result, rawParams) as T;
+    }
     return result;
   }
 
@@ -615,7 +619,7 @@ export class GatewayClient {
 
     await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
 
-    return new Promise((resolve, reject) => {
+    const reply = new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error("WebSocket not connected"));
         return;
@@ -642,6 +646,7 @@ export class GatewayClient {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+    return method === "session.resume" ? this.canonical.reconcileResume(reply) : reply;
   }
 
   on(type: string, cb: (ev: GatewayEvent) => void): () => void {
