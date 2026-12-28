@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider } from "jotai";
+import { createStore, Provider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import type { ImOnboardingBeginResult, ImOnboardingPollResult } from "@hermes/protocol";
+import { activeProfileAtom } from "@/stores/ui";
 import { FeishuRoute } from "./feishu";
 import { WeixinRoute } from "./weixin";
 
@@ -228,5 +230,91 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
       expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
     });
     expect(imOnboardingApply).not.toHaveBeenCalled();
+  });
+
+  it("Weixin & Feishu: clears manual credentials and draft inputs on first commit (before passive useEffect) when activeProfile switches", async () => {
+    window.hermesDesktop = {
+      imOnboardingState: vi.fn(async () => ({
+        platform: "weixin",
+        currentProfile: "default",
+        hermesHome: "/fake/profile-a",
+        envPath: "/fake/profile-a/.env",
+        configured: {},
+      })),
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply: vi.fn(),
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["im-onboarding", "weixin", "default"], {
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/profile-a",
+      envPath: "/fake/profile-a/.env",
+      configured: {},
+    });
+    qc.setQueryData(["im-onboarding", "weixin", "work"], {
+      platform: "weixin",
+      currentProfile: "work",
+      hermesHome: "/fake/profile-b",
+      envPath: "/fake/profile-b/.env",
+      configured: {},
+    });
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+
+    const layoutSnapshotsOnWork: string[] = [];
+    let rootEl!: HTMLElement;
+    function LayoutCommitObserver() {
+      const active = useAtomValue(activeProfileAtom);
+      useLayoutEffect(() => {
+        if (active === "work") {
+          const inputValues = Array.from(rootEl.querySelectorAll("input"))
+            .map((el) => (el as HTMLInputElement).value)
+            .join("|");
+          layoutSnapshotsOnWork.push(`${rootEl.textContent ?? ""}::${inputValues}`);
+        }
+      }, [active]);
+      return null;
+    }
+
+    const { container } = render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <WeixinRoute />
+            <LayoutCommitObserver />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    rootEl = container;
+
+    // Open Weixin advanced manual fields and enter Profile A credentials.
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    const advancedPanel = container.querySelector('[data-open="true"]')!;
+    const [accountInput, tokenInput] = Array.from(advancedPanel.querySelectorAll("input")) as HTMLInputElement[];
+    fireEvent.change(accountInput!, { target: { value: "wx-account-a" } });
+    fireEvent.change(tokenInput!, { target: { value: "wx-token-a" } });
+    expect(accountInput!.value).toBe("wx-account-a");
+    expect(tokenInput!.value).toBe("wx-token-a");
+
+    await act(async () => {
+      store.set(activeProfileAtom, "work");
+    });
+
+    // First committed frame of work profile must contain ZERO Profile A credentials/drafts.
+    expect(layoutSnapshotsOnWork.length).toBeGreaterThan(0);
+    expect(layoutSnapshotsOnWork[0]).not.toContain("wx-account-a");
+    expect(layoutSnapshotsOnWork[0]).not.toContain("wx-token-a");
+
+    // Re-open advanced panel on Profile B: manual credentials must be cleared.
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    const nextAdvancedPanel = container.querySelector('[data-open="true"]')!;
+    const [nextAccountInput, nextTokenInput] = Array.from(nextAdvancedPanel.querySelectorAll("input")) as HTMLInputElement[];
+    expect(nextAccountInput!.value).toBe("");
+    expect(nextTokenInput!.value).toBe("");
   });
 });

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
@@ -6,13 +7,18 @@ import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   AUXILIARY_MIGRATED_TASK_LINKS,
   AUXILIARY_OWNED_TASKS,
   AUXILIARY_TASK_BY_ID,
   buildOwnedAuxiliaryResetPatch,
   describeAuxiliarySlot,
+  getAuxiliarySlot,
+  hasNonEmptyExtraBody,
 } from "@/lib/auxiliary-config";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import type { AuxiliaryTaskId } from "./settings-models-constants";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
@@ -30,16 +36,40 @@ function ownedTaskFromLocation(search: string, hash: string): AuxiliaryTaskId | 
 }
 
 export function ModelsAuxiliaryRoute() {
+  const profile = useActiveProfileName();
+  return <ModelsAuxiliaryRouteInner key={profile} profile={profile} />;
+}
+
+function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   const navigate = useNavigate();
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isSameProfileScope = useCallback(
+    (startGen: number) =>
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+  const isScopeActive = useCallback(
+    (startGen: number) => mountedRef.current && isSameProfileScope(startGen),
+    [isSameProfileScope],
+  );
   const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
-  const { data: config, isLoading } = useConfig();
-  const patchConfig = usePatchConfig();
+  const { data: config, isLoading } = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
 
   const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
     () => ownedTaskFromLocation(search, hash) ?? AUXILIARY_OWNED_TASKS[0].id,
   );
-  const [resetMessage, setResetMessage] = useState("");
+  const [resetFeedback, setResetFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
     const target = ownedTaskFromLocation(search, hash);
@@ -55,18 +85,48 @@ export function ModelsAuxiliaryRoute() {
     return () => window.cancelAnimationFrame(rafHandle);
   }, [config, hash, isLoading, search]);
 
+  const visibleMigratedLinks = AUXILIARY_MIGRATED_TASK_LINKS.filter((item) => item.id !== "web_extract");
   const currentDef = AUXILIARY_TASK_BY_ID[selectedTask] ?? AUXILIARY_OWNED_TASKS[0];
   const commonTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "common");
   const advancedTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "advanced");
 
   const handleResetOwned = async () => {
-    setResetMessage("");
+    setResetFeedback(null);
+    const startGen = getProfileSwitchGeneration();
+    const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter((task) =>
+      hasNonEmptyExtraBody(getAuxiliarySlot(config, task.id).extra_body),
+    );
+    const extraBodyTaskIds = new Set<string>(tasksWithExtraBody.map((task) => task.id));
     try {
-      // T5 guardrail: reset ONLY the 8 background tasks owned by this page.
-      await patchConfig.mutateAsync(buildOwnedAuxiliaryResetPatch());
-      setResetMessage("已将本页 8 项后台辅助任务全部重置为自动（不影响视觉、网页摘要与上下文压缩）。");
+      // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body.
+      const basePatch = buildOwnedAuxiliaryResetPatch();
+      const auxiliary = Object.fromEntries(
+        Object.entries(basePatch.auxiliary as Record<string, Record<string, unknown>>).map(
+          ([taskId, slot]) => [
+            taskId,
+            { ...slot, api_key: "", extra_body: extraBodyTaskIds.has(taskId) ? "" : {} },
+          ],
+        ),
+      );
+      await patchConfig.mutateAsync({ auxiliary });
+      if (!isSameProfileScope(startGen)) return;
+      if (tasksWithExtraBody.length > 0) {
+        const restoreEmptyExtraBody = Object.fromEntries(
+          tasksWithExtraBody.map((task) => [task.id, { extra_body: {} }]),
+        );
+        await patchConfig.mutateAsync({ auxiliary: restoreEmptyExtraBody });
+      }
+      if (!isScopeActive(startGen)) return;
+      setResetFeedback({
+        tone: "ok",
+        text: `已将本页 ${AUXILIARY_OWNED_TASKS.length} 项后台辅助任务全部重置为自动（不影响视觉与上下文压缩）。`,
+      });
     } catch (err) {
-      setResetMessage(err instanceof Error ? err.message : "重置失败");
+      if (!isScopeActive(startGen)) return;
+      setResetFeedback({
+        tone: "err",
+        text: err instanceof Error ? err.message : "重置失败",
+      });
     }
   };
 
@@ -81,12 +141,12 @@ export function ModelsAuxiliaryRoute() {
               <div className={s.cardHeadMeta}>
                 <h3 className={s.cardTitle}>由专用页面管理的辅助任务</h3>
                 <p className={s.cardSub}>
-                  以下 3 项已合并至各自对应的能力页中统一配置，这里仅展示当前生效状态。
+                  以下 {visibleMigratedLinks.length} 项已合并至各自对应的能力页中统一配置，这里仅展示当前生效状态。
                 </p>
               </div>
             </div>
             <div>
-              {AUXILIARY_MIGRATED_TASK_LINKS.map((item) => (
+              {visibleMigratedLinks.map((item) => (
                 <div key={item.id} className={s.row}>
                   <div className={s.rowText}>
                     <div className={s.rowLabel}>
@@ -126,11 +186,18 @@ export function ModelsAuxiliaryRoute() {
                 loading={patchConfig.isPending}
                 onClick={() => void handleResetOwned()}
               >
-                全部改回自动（仅本页 8 项）
+                全部改回自动（仅本页 {AUXILIARY_OWNED_TASKS.length} 项）
               </Button>
             </div>
 
-            {resetMessage ? <div className={s.feedbackOk}>{resetMessage}</div> : null}
+            {resetFeedback ? (
+              <div
+                className={resetFeedback.tone === "ok" ? s.feedbackOk : s.feedbackErr}
+                role={resetFeedback.tone === "err" ? "alert" : "status"}
+              >
+                {resetFeedback.text}
+              </div>
+            ) : null}
 
             <div className={s.auxSplit}>
               <div className={s.auxList} role="listbox" aria-label="后台辅助任务列表">

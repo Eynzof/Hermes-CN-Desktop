@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { Alert, Button, Field, Select } from "@hermes/shared-ui";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { useSaveConfig } from "@/hooks/use-config";
@@ -35,6 +36,7 @@ export function ImageGenPanel({
   customProviders: ProviderPreset[];
   envVars: Record<string, EnvVarInfo>;
 }) {
+  const inRouter = useInRouterContext();
   const saveConfig = useSaveConfig();
   const revealEnv = useRevealEnv();
   const { listProviderModels } = useGateway();
@@ -202,7 +204,15 @@ export function ImageGenPanel({
         )}
         {form.backend === IMAGE_GEN_OPENAI && !openaiKeySet && (
           <Alert tone="warning" layout="inline">
-            <p>还没有设置 OPENAI_API_KEY，可以在“主模型 → 高级环境变量”中添加。</p>
+            <p>
+              还没有设置 OPENAI_API_KEY，可以在
+              {inRouter ? (
+                <Link to="/env-vars" className={s.link}>「密钥与环境变量」（/env-vars）</Link>
+              ) : (
+                "「密钥与环境变量」（/env-vars）"
+              )}
+              中添加。
+            </p>
           </Alert>
         )}
         {isOther && (

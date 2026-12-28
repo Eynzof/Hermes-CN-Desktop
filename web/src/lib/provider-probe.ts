@@ -38,6 +38,26 @@ export function probeErrorKind(statusCode: number | null, message: string): Prob
   return "unknown";
 }
 
+export function redactProbeSecret(text: string, secret?: string | null): string {
+  const trimmed = (secret ?? "").trim();
+  if (!text || !trimmed) return text;
+  let redacted = text.split(trimmed).join("[REDACTED]");
+  const encoded = encodeURIComponent(trimmed);
+  if (encoded !== trimmed) {
+    redacted = redacted.split(encoded).join("[REDACTED]");
+  }
+  return redacted;
+}
+
+export function sanitizeProbeResult(
+  result: ProviderProbeResult,
+  secret?: string | null,
+): ProviderProbeResult {
+  if (!result.error) return result;
+  const sanitized = redactProbeSecret(result.error, secret);
+  return sanitized === result.error ? result : { ...result, error: sanitized };
+}
+
 interface DirectProbeInput {
   apiKey: string;
   baseUrl: string;
@@ -75,6 +95,7 @@ async function probeWithMinimalRequest(
         ...buildHeaders(apiKey),
       },
       body: JSON.stringify(buildBody(model)),
+      redactSecrets: apiKey ? [apiKey] : undefined,
     });
     return {
       ok: true,
@@ -86,7 +107,8 @@ async function probeWithMinimalRequest(
       error_kind: null,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redactProbeSecret(rawMessage, apiKey);
     const statusCode = statusCodeFromErrorMessage(message);
     return {
       ok: false,

@@ -57,6 +57,35 @@ export function getAuxiliarySlot(
   return asRecord(asRecord(config?.auxiliary)[task]);
 }
 
+export function hasNonEmptyExtraBody(value: unknown): boolean {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value as Record<string, unknown>).length > 0,
+  );
+}
+
+/**
+ * Core's `PUT /api/config` recursively `_deep_merge`s dicts and rejects `unset` outside
+ * `personalities` / `agent.personalities`. Detect when any previously persisted nested key in
+ * `extra_body` is being cleared or dropped so callers can replace the dict before writing the
+ * clean replacement value.
+ */
+export function hasRemovedExtraBodyKeys(existing: unknown, next: unknown): boolean {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) return false;
+  const nextObj = next && typeof next === "object" && !Array.isArray(next)
+    ? (next as Record<string, unknown>)
+    : {};
+  for (const [key, value] of Object.entries(existing as Record<string, unknown>)) {
+    if (!(key in nextObj)) return true;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      if (hasRemovedExtraBodyKeys(value, nextObj[key])) return true;
+    }
+  }
+  return false;
+}
+
 export function auxiliaryFormFromConfig(
   config: Record<string, any> | undefined,
   task: AuxiliaryTaskId,

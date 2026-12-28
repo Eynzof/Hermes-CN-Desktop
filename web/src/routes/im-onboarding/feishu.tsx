@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChatSaveIcon,
   ImQrScanIcon,
@@ -28,6 +28,7 @@ import {
   feishuCredentialsConfigured,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
@@ -152,6 +153,25 @@ export function FeishuScanSaveAction({ ready, busy, onSave }: {
 }
 
 export function FeishuRoute() {
+  const activeProfile = useActiveProfileName();
+  const [homeEpoch, setHomeEpoch] = useState(0);
+  const trackedRef = useRef<{ profile: string; home?: string }>({ profile: activeProfile });
+  if (trackedRef.current.profile !== activeProfile) {
+    trackedRef.current = { profile: activeProfile, home: undefined };
+  }
+  const onObservedHome = useCallback((home: string | undefined) => {
+    if (!home) return;
+    if (trackedRef.current.home && trackedRef.current.home !== home) {
+      trackedRef.current.home = home;
+      setHomeEpoch((n) => n + 1);
+    } else if (!trackedRef.current.home) {
+      trackedRef.current.home = home;
+    }
+  }, []);
+  return <FeishuRouteInner key={`${activeProfile}:${homeEpoch}`} onObservedHome={onObservedHome} />;
+}
+
+function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("feishu");
   const statusQuery = useStatus();
@@ -176,6 +196,17 @@ export function FeishuRoute() {
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
   const flowHomeRef = useRef<string | undefined>(undefined);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const observedHome = stateQuery.data?.hermesHome;
+  useLayoutEffect(() => {
+    onObservedHome(observedHome);
+  }, [observedHome, onObservedHome]);
 
   const configured = stateQuery.data?.configured ?? {};
   const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
@@ -203,6 +234,7 @@ export function FeishuRoute() {
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "feishu", domain }, {
       onSuccess: (next) => {
+        if (!mountedRef.current) return;
         flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
@@ -213,7 +245,11 @@ export function FeishuRoute() {
   const pollOnce = () => {
     const flowId = flow?.flowId;
     if (!flowId) return;
-    poll.mutate({ platform: "feishu", flowId }, { onSuccess: setPollResult });
+    poll.mutate({ platform: "feishu", flowId }, {
+      onSuccess: (next) => {
+        if (mountedRef.current) setPollResult(next);
+      },
+    });
   };
   const qrPollActive = Boolean(flow?.flowId)
     && pollResult?.status !== "confirmed" && pollResult?.status !== "expired" && pollResult?.status !== "denied";
@@ -258,7 +294,11 @@ export function FeishuRoute() {
       settings: settings(),
       restartGateway: true,
       expectedHermesHome: flowHomeRef.current || stateQuery.data?.hermesHome,
-    }, { onSuccess: setResult });
+    }, {
+      onSuccess: (next) => {
+        if (mountedRef.current) setResult(next);
+      },
+    });
   };
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));

@@ -124,7 +124,11 @@ export function GuideRoute() {
 
   const persistGuideState = useCallback(
     async (target: "completed" | "deferred") => {
-      if (replay) return;
+      const shouldPersistFirstCompletion =
+        target === "completed" &&
+        modelSavedInGuideRef.current &&
+        readOnboardingState().completedAt === null;
+      if (replay && !shouldPersistFirstCompletion) return;
       const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
       if (desktop?.setGuideState) {
         const result = await desktop.setGuideState(target);
@@ -147,10 +151,14 @@ export function GuideRoute() {
       try {
         await persistGuideState(outcome);
         let destination = targetPath;
-        if (!replay) {
+        const shouldMarkFirstCompletion =
+          outcome === "completed" &&
+          modelSavedInGuideRef.current &&
+          readOnboardingState().completedAt === null;
+        if (!replay || shouldMarkFirstCompletion) {
           if (outcome === "completed") {
             markOnboardingCompleted();
-            if (showChiefOfStaffCard) {
+            if (!replay && showChiefOfStaffCard) {
               if (!createChiefOfStaff) {
                 setDefaultAgentSeed("skipped");
               } else {

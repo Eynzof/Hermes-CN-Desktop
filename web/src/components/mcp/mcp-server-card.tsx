@@ -29,6 +29,10 @@ export function McpServerCard({
 }) {
   const oauth = useMcpOAuth(server.name);
   const { confirm } = useConfirm();
+  const isPluginManaged = server.source === "plugin" || Boolean(server.plugin);
+  const pluginHint = server.plugin
+    ? `由插件「${server.plugin}」提供，请在插件配置中管理`
+    : "由插件提供，请在插件配置中管理";
   const envCount = Object.keys(server.env ?? {}).length;
   const target =
     server.transport === "http"
@@ -43,6 +47,11 @@ export function McpServerCard({
           <Badge tone={transportTone(server.transport)} variant="soft" size="sm">
             {server.transport}
           </Badge>
+          {isPluginManaged && (
+            <Badge tone="neutral" variant="outline" size="sm">
+              {server.plugin ? `插件 · ${server.plugin}` : "插件提供"}
+            </Badge>
+          )}
           {server.auth && (
             <Badge tone="info" variant="outline" size="sm">
               {server.auth}
@@ -58,6 +67,7 @@ export function McpServerCard({
         <div className={s.cardMetaRow}>
           <span className={s.cardMono}>{target}</span>
           {envCount > 0 && <span>{envCount} 个环境变量</span>}
+          {isPluginManaged && <span>{pluginHint}</span>}
         </div>
 
         {oauth.message && <p role="status">{oauth.message}</p>}
@@ -89,7 +99,7 @@ export function McpServerCard({
             </Button>
           )
         )}
-        {server.auth === "oauth" && !oauth.busy && (
+        {!isPluginManaged && server.auth === "oauth" && !oauth.busy && (
           <Button size="sm" variant="outline" onClick={() => void confirm({
             title: "退出 MCP 登录", body: "会清除本机保存的登录信息，并停用这个服务。", confirmLabel: "退出登录", danger: true,
           }).then(ok => { if (ok) void oauth.logout(); })}>退出登录</Button>
@@ -121,9 +131,10 @@ export function McpServerCard({
           variant="ghost"
           tone="danger"
           size="sm"
-          aria-label="删除"
-          title="删除"
-          onClick={onDelete}
+          aria-label={isPluginManaged ? `${pluginHint}，无法删除` : "删除"}
+          title={isPluginManaged ? `${pluginHint}，无法删除` : "删除"}
+          disabled={isPluginManaged}
+          onClick={isPluginManaged ? undefined : onDelete}
         >
           <ChatDeleteIcon size={16} />
         </Button>

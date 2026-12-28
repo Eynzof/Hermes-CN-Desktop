@@ -1,9 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
-import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { AgentKeyPartnerCard, InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -11,7 +10,6 @@ import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
 import { useEnvVars } from "@/hooks/use-env";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSelectToolsetProvider, useToolsetConfig } from "@/hooks/use-toolset-config";
-import { describeAuxiliarySlot } from "@/lib/auxiliary-config";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
@@ -53,16 +51,30 @@ function matchesWebBackend(rowBackend: string | null | undefined, activeBackend:
   return false;
 }
 
-function pickActiveRowForStep(
+export function pickActiveRowForStep(
   rows: ToolsetProviderRow[],
   activeBackend?: string | null,
   viaNous?: boolean,
 ): ToolsetProviderRow | undefined {
-  if (!activeBackend) return undefined;
-  const matches = rows.filter((row) =>
-    viaNous
-      ? row.managed_nous_feature === "web"
-      : !row.managed_nous_feature && matchesWebBackend(row.web_backend, activeBackend),
+  if (viaNous) {
+    const nousRows = rows.filter((row) => row.managed_nous_feature === "web");
+    if (nousRows.length === 0) return undefined;
+    return (
+      nousRows.find((row) => row.is_active) ??
+      nousRows.find((row) => row.status === "ready") ??
+      nousRows[0]
+    );
+  }
+  if (!activeBackend || activeBackend === "auto") {
+    const nonNous = rows.filter((row) => !row.managed_nous_feature);
+    return (
+      nonNous.find((row) => row.is_active && row.status === "ready") ??
+      nonNous.find((row) => row.status === "ready") ??
+      nonNous.find((row) => row.is_active)
+    );
+  }
+  const matches = rows.filter(
+    (row) => !row.managed_nous_feature && matchesWebBackend(row.web_backend, activeBackend),
   );
   if (matches.length === 0) return undefined;
   return (
@@ -103,6 +115,16 @@ export function WebSearchRoute() {
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
   const [charLimitDraft, setCharLimitDraft] = useState<string | null>(null);
+  const prevProfileRef = useRef(profile);
+
+  useEffect(() => {
+    if (prevProfileRef.current === profile) return;
+    prevProfileRef.current = profile;
+    setNeedsNousNotice(false);
+    setActionError("");
+    setActionSaved("");
+    setCharLimitDraft(null);
+  }, [profile]);
 
   const webEnabled = toolsets?.find((item) => item.name === "web")?.enabled ?? true;
   const matrix = webToolset.data;
@@ -116,6 +138,9 @@ export function WebSearchRoute() {
     () => providers.filter((row) => row.capabilities?.includes("extract")),
     [providers],
   );
+
+  const isSearchAuto = !matrix?.search_via_nous && (!matrix?.active_search_backend || matrix.active_search_backend === "auto");
+  const isExtractAuto = !matrix?.extract_via_nous && (!matrix?.active_extract_backend || matrix.active_extract_backend === "auto");
 
   const activeSearchRow = pickActiveRowForStep(
     searchProviders,
@@ -272,7 +297,9 @@ export function WebSearchRoute() {
                   </Button>
                 ) : null}
                 <span className={s.badge} data-tone={searchReady ? "ok" : "warn"}>
-                  {activeSearchRow?.name ?? "未选择"}
+                  {activeSearchRow
+                    ? (isSearchAuto ? `${activeSearchRow.name}（自动）` : activeSearchRow.name)
+                    : "未选择"}
                 </span>
               </div>
             </div>
@@ -314,7 +341,9 @@ export function WebSearchRoute() {
                 </p>
               </div>
               <span className={s.badge} data-tone={extractReady ? "ok" : "warn"}>
-                {activeExtractRow?.name ?? (keylessFallback ? "免密钥兜底" : "未配置")}
+                {activeExtractRow
+                  ? (isExtractAuto ? `${activeExtractRow.name}（自动）` : activeExtractRow.name)
+                  : (keylessFallback ? "免密钥兜底" : "未配置")}
               </span>
             </div>
             <div className={s.choiceGrid}>
@@ -367,16 +396,6 @@ export function WebSearchRoute() {
               ))}
             </section>
           ) : null}
-
-          <details className={s.collapse} id="web-extract-model">
-            <summary className={s.collapseSummary}>
-              <span>正文摘要模型（<code className={s.mono}>auxiliary.web_extract</code>）</span>
-              <span className={s.badge}>{describeAuxiliarySlot(config, "web_extract")}</span>
-            </summary>
-            <div className={s.collapseBody}>
-              <AuxiliarySlotEditor taskId="web_extract" saveLabel="保存网页摘要模型" />
-            </div>
-          </details>
 
           <details className={s.collapse}>
             <summary className={s.collapseSummary}>
@@ -443,11 +462,13 @@ export function WebSearchRoute() {
                     disabled={patchConfig.isPending || effectiveCharLimit === savedCharLimit}
                     onClick={() => {
                       const num = Number(effectiveCharLimit);
-                      if (Number.isFinite(num) && num >= 2000) {
-                        void patchWebFlag("extract_char_limit", Math.trunc(num)).then(() =>
-                          setCharLimitDraft(null),
-                        );
+                      if (!Number.isFinite(num) || num < 2000) {
+                        setActionError("正文提取字符上限不能小于 2000。");
+                        return;
                       }
+                      void patchWebFlag("extract_char_limit", Math.trunc(num)).then(() =>
+                        setCharLimitDraft(null),
+                      );
                     }}
                   >
                     保存

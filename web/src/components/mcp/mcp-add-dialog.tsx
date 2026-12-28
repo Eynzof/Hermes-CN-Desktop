@@ -57,9 +57,9 @@ export function McpAddDialog({
         const argList = parseArgs(args);
         if (argList.length) body.args = argList;
       } catch (error) { setError(errText(error)); return; }
+      const envMap = parseEnv(env);
+      if (Object.keys(envMap).length) body.env = envMap;
     }
-    const envMap = parseEnv(env);
-    if (Object.keys(envMap).length) body.env = envMap;
 
     add.mutate(body, {
       onSuccess: () => {
@@ -154,18 +154,17 @@ export function McpAddDialog({
               disabled={add.isPending}
             />
           </Field>
+          <Field label="环境变量（可选）" hint="每行一个 KEY=VALUE，比如 API Key。">
+            <Textarea
+              className={s.envArea}
+              value={env}
+              onChange={(e) => setEnv(e.target.value)}
+              placeholder={"API_KEY=secret\nDEBUG=1"}
+              disabled={add.isPending}
+            />
+          </Field>
         </>
       )}
-
-      <Field label="环境变量（可选）" hint="每行一个 KEY=VALUE，比如 API Key。">
-        <Textarea
-          className={s.envArea}
-          value={env}
-          onChange={(e) => setEnv(e.target.value)}
-          placeholder={"API_KEY=secret\nDEBUG=1"}
-          disabled={add.isPending}
-        />
-      </Field>
 
       {error && <div className={s.formError}>{error}</div>}
     </McpDialogShell>

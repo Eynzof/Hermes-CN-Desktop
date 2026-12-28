@@ -11,13 +11,43 @@ import { postJSON } from "@/lib/transport";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import s from "./settings.module.css";
 
-export function NousPortalPanel({ account, currentModel }: { account: OAuthProvider; currentModel?: string }) {
+export function NousPortalPanel({
+  account,
+  currentModel,
+  hideOAuthHeader = false,
+  onReauthenticate,
+}: {
+  account: OAuthProvider;
+  currentModel?: string;
+  hideOAuthHeader?: boolean;
+  onReauthenticate?: () => void;
+}) {
   const profile = useActiveProfileName();
-  if (!account.status.logged_in) return <OAuthProvidersSection onlyProvider={account.id} />;
-  return <AccountModels key={profile} profile={profile} currentModel={currentModel} />;
+  if (!account.status.logged_in) {
+    return hideOAuthHeader ? null : <OAuthProvidersSection onlyProvider={account.id} />;
+  }
+  return (
+    <AccountModels
+      key={profile}
+      profile={profile}
+      currentModel={currentModel}
+      hideOAuthHeader={hideOAuthHeader}
+      onReauthenticate={onReauthenticate}
+    />
+  );
 }
 
-function AccountModels({ profile, currentModel }: { profile: string; currentModel?: string }) {
+function AccountModels({
+  profile,
+  currentModel,
+  hideOAuthHeader,
+  onReauthenticate,
+}: {
+  profile: string;
+  currentModel?: string;
+  hideOAuthHeader: boolean;
+  onReauthenticate?: () => void;
+}) {
   const { getModelOptions, listProviderModels } = useGateway();
   const client = useQueryClient();
   const [selected, setSelected] = useState("");
@@ -67,11 +97,16 @@ function AccountModels({ profile, currentModel }: { profile: string; currentMode
     ? row.warning || "无法获取 Nous Portal 模型列表" : null;
   return (
     <>
-      <OAuthProvidersSection onlyProvider="nous" reauthenticate={needsLogin} />
+      {!hideOAuthHeader && <OAuthProvidersSection onlyProvider="nous" reauthenticate={needsLogin} />}
       <div className={s.providerDetail}>
         <div className={s.providerDetailHeader}>
           <strong>账号模型</strong>
-          <Button variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}>刷新模型</Button>
+          <div style={{ display: "flex", gap: 8 }}>
+            {hideOAuthHeader && needsLogin && onReauthenticate && (
+              <Button variant="solid" tone="accent" size="sm" onClick={onReauthenticate}>重新登录</Button>
+            )}
+            <Button variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate()}>刷新模型</Button>
+          </div>
         </div>
         {message && <p role="status">{message}</p>}
         {catalog.isLoading || row?.catalog_state === "loading" ? <p role="status">正在获取账号模型…</p>

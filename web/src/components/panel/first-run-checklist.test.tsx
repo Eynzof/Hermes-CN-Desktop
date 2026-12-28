@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { getDefaultStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import {
   __resetOnboardingStateCacheForTests,
+  markOnboardingCompleted,
   readOnboardingState,
   restoreOnboardingChecklist,
 } from "@/lib/onboarding-state";
@@ -60,6 +61,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+function GuideLocationProbe() {
+  const loc = useLocation();
+  return <div data-testid="guide-page">{`${loc.pathname}${loc.search}`}</div>;
+}
+
 function renderChecklist(sessionsCount = 0) {
   const store = getDefaultStore();
   return render(
@@ -67,7 +73,7 @@ function renderChecklist(sessionsCount = 0) {
       <MemoryRouter initialEntries={["/"]}>
         <Routes>
           <Route path="/" element={<FirstRunChecklist sessionsCount={sessionsCount} />} />
-          <Route path="/guide" element={<div data-testid="guide-page">引导页</div>} />
+          <Route path="/guide" element={<GuideLocationProbe />} />
           <Route path="/models" element={<div data-testid="models-page">模型页</div>} />
           <Route path="/im/feishu" element={<div data-testid="im-page">飞书页</div>} />
         </Routes>
@@ -123,5 +129,18 @@ describe("FirstRunChecklist", () => {
     mocks.profiles = [{ name: "default" }, { name: "chief-of-staff" }];
     renderChecklist(0);
     expect(screen.queryByTestId("checklist-chief-of-staff-promo")).toBeNull();
+  });
+
+  it("navigates to /guide?step=2 (without replay=1) before first-run completion, and uses replay=1 after completion", () => {
+    mocks.modelInfo = { model: "", provider: "" };
+    renderChecklist(0);
+    fireEvent.click(screen.getByRole("button", { name: /去接通/ }));
+    expect(screen.getByTestId("guide-page").textContent).toBe("/guide?step=2");
+
+    cleanup();
+    markOnboardingCompleted();
+    renderChecklist(0);
+    fireEvent.click(screen.getByRole("button", { name: /去接通/ }));
+    expect(screen.getByTestId("guide-page").textContent).toBe("/guide?replay=1&step=2");
   });
 });

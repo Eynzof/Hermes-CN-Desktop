@@ -2,7 +2,9 @@
 import type { ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { describe, expect, it, vi } from "vitest";
+import { activeProfileAtom } from "@/stores/ui";
 const { deleteJSON, postJSON } = vi.hoisted(() => ({ deleteJSON: vi.fn(), postJSON: vi.fn() }));
 vi.mock("@/lib/transport", () => ({ deleteJSON, postJSON, fetchJSON: vi.fn() }));
 vi.mock("@/lib/external-links", () => ({ openExternalUrl: vi.fn() }));
@@ -57,6 +59,37 @@ describe("MCP cancellation", () => {
     expect(result.current.busy).toBe(false);
     expect(result.current.message).toBe("授权已取消");
     await authorizing;
+    unmount();
+  });
+
+  it("cancels in-flight OAuth flow and resets phase/message when activeProfile switches", async () => {
+    postJSON.mockReset();
+    deleteJSON.mockReset();
+    postJSON.mockResolvedValue({ flow_id: "flow-prof-a", status: "authorization_required" });
+    deleteJSON.mockResolvedValue({ ok: true });
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </JotaiProvider>
+    );
+
+    const { result, unmount } = renderHook(() => useMcpOAuth("reports"), { wrapper });
+    await act(async () => {
+      void result.current.authorize();
+      await Promise.resolve();
+    });
+    expect(result.current.busy).toBe(true);
+
+    await act(async () => {
+      store.set(activeProfileAtom, "profile-b");
+    });
+
+    expect(deleteJSON).toHaveBeenCalledWith("/api/mcp/oauth/flows/flow-prof-a?profile=profile-a");
+    expect(result.current.busy).toBe(false);
+    expect(result.current.message).toBe("");
     unmount();
   });
 });

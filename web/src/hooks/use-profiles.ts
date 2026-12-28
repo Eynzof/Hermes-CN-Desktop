@@ -200,6 +200,7 @@ export const PROFILE_AWARE_QUERY_KEYS = [
   "memory-pending",
   "memory-pending-summary",
   "memory-providers",
+  "artifacts",
 ] as const;
 
 // Mutation result distinguishes the two switching strategies for callers
@@ -393,6 +394,7 @@ export function useDeleteProfile() {
     onSuccess: (_response, deletedProfile) => {
       setManagement((current) => managementProfileAfterDelete(current, deletedProfile));
       qc.invalidateQueries({ queryKey: ["profiles"] });
+      qc.invalidateQueries({ queryKey: agentRosterKey });
     },
   });
 }
@@ -415,6 +417,7 @@ export function useRenameProfile() {
       patchJSON(profilePath(name), { new_name: newName }, MutationOkResponse),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["profiles"] });
+      qc.invalidateQueries({ queryKey: agentRosterKey });
       // 重命名当前 sticky 档案时后端会同步改 active_profile。
       qc.invalidateQueries({ queryKey: ["profile-active"] });
     },

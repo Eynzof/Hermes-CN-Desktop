@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
+import { useStore } from "jotai";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   closestCenter,
@@ -18,6 +19,8 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuery } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { fetchJSON } from "@/lib/transport";
 import { backendScopeKey } from "@/lib/model-options-cache";
 import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
@@ -62,6 +65,8 @@ import {
   probeAnthropicMessagesProvider,
   probeChatCompletionsProvider,
   probeGeminiProvider,
+  redactProbeSecret,
+  sanitizeProbeResult,
 } from "@/lib/provider-probe";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import { providerIconBrand } from "@/components/brand/brand-icons";
@@ -419,30 +424,52 @@ function isWritableProviderEnvKey(key: string): boolean {
 
 
 export function ModelsSection() {
+  const profile = useActiveProfileName();
+  return <ModelsSectionInner key={profile} profile={profile} />;
+}
+
+function ModelsSectionInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
   const {
     data: envVars,
     isLoading: envLoading,
     isError: envIsError,
     error: envError,
     refetch: refetchEnvVars,
-  } = useEnvVars();
+  } = useEnvVars(profile);
   const {
     data: config,
     isLoading: configLoading,
     isError: configIsError,
     error: configError,
     refetch: refetchConfig,
-  } = useConfig();
-  const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo();
+  } = useConfig(true, profile);
+  const { data: modelInfo, isLoading: modelInfoLoading } = useModelInfo(profile);
   const { data: oauthProviders, isLoading: oauthProvidersLoading } = useOAuthProviders();
   // MoA tab 徽标用。老后端没有 /api/model/moa 时保持 undefined，徽标隐藏。
   const { data: moaConfig } = useMoaConfig();
   const moaPresetCount = Object.keys(moaConfig?.presets ?? {}).length;
-  const saveConfig = useSaveConfig();
+  const saveConfig = useSaveConfig(profile);
   const { confirm } = useConfirm();
-  const setEnv = useSetEnv();
-  const deleteEnv = useDeleteEnv();
-  const revealEnv = useRevealEnv();
+  const setEnv = useSetEnv(profile);
+  const deleteEnv = useDeleteEnv(profile);
+  const revealEnv = useRevealEnv(profile);
   const { probeProvider, listProviderModels, setRuntimeModel } = useGateway();
   const navigate = useNavigate();
   const location = useLocation();
@@ -478,6 +505,7 @@ export function ModelsSection() {
     model: string;
     contextWindow: string;
     providerId: string;
+    profile: string;
   } | null>(null);
   const providerFormRef = useRef(providerForm);
   providerFormRef.current = providerForm;
@@ -488,9 +516,11 @@ export function ModelsSection() {
   const [providerSetCurrentPending, setProviderSetCurrentPending] = useState(false);
   const [providerDeletePending, setProviderDeletePending] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState("");
+  const [customSaveError, setCustomSaveError] = useState("");
   const [providerOrderOverride, setProviderOrderOverride] = useState<string[] | null>(null);
   const providerOrderSaveTimerRef = useRef<number | null>(null);
   const providerOrderSaveSeqRef = useRef(0);
+  const probeGenerationRef = useRef(0);
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVal, setEditVal] = useState("");
   const [revealedValues, setRevealedValues] = useState<Record<string, string>>({});
@@ -524,11 +554,13 @@ export function ModelsSection() {
     setShowCustomForm(false);
     setCustomProviderMode("custom");
     setCustomForm(initialCustomProviderForm("custom"));
+    setCustomSaveError("");
   }, []);
 
   const openCustomProviderForm = useCallback((mode: CustomProviderMode) => {
     setCustomProviderMode(mode);
     setCustomForm(initialCustomProviderForm(mode));
+    setCustomSaveError("");
     setShowCustomForm(true);
   }, []);
 
@@ -551,12 +583,15 @@ export function ModelsSection() {
   }, [showCustomForm, closeCustomForm]);
 
   const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
-  const profile = useActiveProfileName();
   // /api/config flattens model to its name. This endpoint preserves the actual
   // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
   const legacyEndpoint = useQuery({
     queryKey: ["model-info", profile, "stepfun-endpoint"],
-    queryFn: ({ signal }) => fetchJSON<{ current: CurrentEndpoint }>("/api/providers/custom-endpoints", { signal }),
+    queryFn: ({ signal }) =>
+      fetchJSON<{ current: CurrentEndpoint }>(
+        withProfileQuery("/api/providers/custom-endpoints", profile),
+        { signal },
+      ),
     enabled: runtimeProviderId === "stepfun" && Boolean(getProviderEntry(config, "stepfun").base_url),
   });
   const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
@@ -829,17 +864,19 @@ export function ModelsSection() {
     const prevForm = providerFormRef.current;
     const sameProviderDirty = Boolean(
       prevSnapshot &&
+      prevSnapshot.profile === profile &&
       prevSnapshot.providerId === selectedProvider.id &&
       (prevForm.apiKey.trim() !== "" ||
         prevForm.baseUrl !== prevSnapshot.baseUrl ||
         prevForm.model !== prevSnapshot.model ||
         prevForm.contextWindow !== prevSnapshot.contextWindow),
     );
-    setSavedSnapshot({ baseUrl, model, contextWindow, providerId: selectedProvider.id });
+    setSavedSnapshot({ baseUrl, model, contextWindow, providerId: selectedProvider.id, profile });
     if (!sameProviderDirty) {
       setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
     }
   }, [
+    profile,
     selectedProvider,
     selectedProviderEntry.base_url,
     selectedProviderEntry.api,
@@ -857,28 +894,72 @@ export function ModelsSection() {
 
   // Switching to a different provider hides any stale "已保存" indicator.
   useEffect(() => {
+    probeGenerationRef.current += 1;
     setSavedFlashFor(null);
     setProbeState(null);
     setProviderSaveError("");
   }, [selectedProvider?.id]);
 
+  const resolveProbeApiKey = useCallback(async (provider: ProviderPreset): Promise<string> => {
+    const typedKey = providerForm.apiKey.trim();
+    if (typedKey) return typedKey;
+    if (!usingSavedEndpoint) return "";
+
+    const entry = getProviderEntry(config, provider.id);
+    const canReveal = typeof revealSavedKey === "function";
+
+    const savedKeyEnv = typeof entry.key_env === "string" && entry.key_env.trim()
+      ? entry.key_env.trim()
+      : typeof entry.api_key_env === "string" && entry.api_key_env.trim()
+        ? entry.api_key_env.trim()
+        : "";
+    if (savedKeyEnv && canReveal) {
+      const revealed = await revealSavedKey(savedKeyEnv);
+      if (revealed?.value?.trim()) return revealed.value.trim();
+    }
+
+    if (canReveal) {
+      for (const envKey of providerApiKeyLabels(provider)) {
+        if (!isWritableProviderEnvKey(envKey) || !resolvedEnvVars?.[envKey]?.is_set) continue;
+        const revealed = await revealSavedKey(envKey);
+        if (revealed?.value?.trim()) return revealed.value.trim();
+      }
+    }
+
+    if (desktopRuntimeProvider(provider.id) === "custom:stepfun" && hasPaygEnv && canReveal) {
+      const revealed = await revealSavedKey("STEP_API_KEY");
+      if (revealed?.value?.trim()) return revealed.value.trim();
+    }
+
+    if (typeof entry.api_key === "string" && entry.api_key.trim()) {
+      return entry.api_key.trim();
+    }
+    return config ? getStoredProviderApiKey(config, provider.id) : "";
+  }, [config, hasPaygEnv, providerForm.apiKey, resolvedEnvVars, revealSavedKey, usingSavedEndpoint]);
+
+  const canProbeSelected = codingPlan
+    ? canListCodingModels
+    : Boolean(providerForm.apiKey.trim() || (usingSavedEndpoint && selectedHasCredentials) || selectedProviderCanOmitApiKey);
+
   const handleProbe = useCallback(async () => {
     if (!selectedProvider) return;
-    const apiKey = liveApiKey;
+    const startGen = getProfileSwitchGeneration();
+    const probeGen = ++probeGenerationRef.current;
     const baseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    if (!providerForm.apiKey.trim() && !usingSavedEndpoint && !selectedProviderCanOmitApiKey) {
+      setProbeState({
+        providerId: selectedProvider.id,
+        status: "error",
+        message: "修改 Base URL 后请先输入新的 API Key，不会向新地址发送旧端点密钥。",
+      });
+      return;
+    }
     setProbeState({ providerId: selectedProvider.id, status: "pending" });
+    let submittedApiKey = "";
     try {
-      // Map catalog id → backend canonical slug for env-var fallback. When
-      // the catalog id has no canonical equivalent (e.g. baidu-qianfan,
-      // tencent-hunyuan — not in CANONICAL_PROVIDERS), we pass the catalog
-      // id; the backend handler tolerates unknown slugs as long as api_key
-      // + base_url are supplied explicitly.
-      //
-      // 不提供 /models 端点的供应商改发一次极小的真实请求，按协议分流：
-      // Gemini 走原生 generateContent + x-goog-api-key；
-      // Anthropic 格式（Claude Code 中转基本不带 /models，且严格网关拒绝
-      // Bearer-only）POST /v1/messages；OpenAI 格式 POST /chat/completions。
-      // 其余走后端 probe，并带上 api_mode 让后端用对应协议探测。
+      const apiKey = await resolveProbeApiKey(selectedProvider);
+      submittedApiKey = apiKey;
+      if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
       const probeModel = providerForm.model.trim() || selectedProvider.defaultModel;
       const shouldProbeAnthropicMessages =
         selectedProvider.apiMode === "anthropic_messages" &&
@@ -886,7 +967,7 @@ export function ModelsSection() {
       const shouldProbeChatCompletions =
         selectedProvider.apiMode === "chat_completions" &&
         selectedProvider.supportsModelListing === false;
-      const result = selectedProvider.id === "gemini"
+      const rawResult = selectedProvider.id === "gemini"
         ? await probeGeminiProvider({ apiKey, baseUrl, model: probeModel })
         : shouldProbeAnthropicMessages
           ? await probeAnthropicMessagesProvider({ apiKey, baseUrl, model: probeModel })
@@ -894,24 +975,38 @@ export function ModelsSection() {
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
               provider: desktopRuntimeProvider(selectedProvider.id),
-              api_key: await keyForProviderRequest(desktopRuntimeProvider(selectedProvider.id), apiKey || undefined),
+              api_key: apiKey || undefined,
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
               timeout_ms: 8000,
             });
+      if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
+      const result = sanitizeProbeResult(rawResult, submittedApiKey);
       setProbeState({
         providerId: selectedProvider.id,
         status: result.ok ? "ok" : "error",
         result,
       });
     } catch (error) {
+      if (!isScopeActive(startGen) || probeGenerationRef.current !== probeGen) return;
+      const rawMessage = error instanceof Error ? error.message : String(error);
       setProbeState({
         providerId: selectedProvider.id,
         status: "error",
-        message: error instanceof Error ? error.message : String(error),
+        message: redactProbeSecret(rawMessage, submittedApiKey),
       });
     }
-  }, [keyForProviderRequest, probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
+  }, [
+    isScopeActive,
+    probeProvider,
+    providerForm.apiKey,
+    providerForm.baseUrl,
+    providerForm.model,
+    resolveProbeApiKey,
+    selectedProvider,
+    selectedProviderCanOmitApiKey,
+    usingSavedEndpoint,
+  ]);
 
   const probeForSelected = probeState && selectedProvider && probeState.providerId === selectedProvider.id
     ? probeState
@@ -1037,17 +1132,21 @@ export function ModelsSection() {
       });
       return;
     }
+    const startGen = getProfileSwitchGeneration();
     const result = await revealEnv.mutateAsync(key);
+    if (!isScopeActive(startGen)) return;
     setRevealedValues((prev) => ({ ...prev, [key]: result.value }));
   };
 
   const handleSave = (key: string) => {
+    const startGen = getProfileSwitchGeneration();
     const nextValue = editVal;
     const isProviderKey = resolvedEnvVars[key]?.category === "provider";
     setEnv.mutate(
       { key, value: nextValue },
       {
         onSuccess: () => {
+          if (!isScopeActive(startGen)) return;
           if (profile === "default" && isProviderKey && isSyncableProviderEnvKey(key)) {
             void syncDefaultModelToFollowingAgents({
               envUpdates: [{ key, value: nextValue }],
@@ -1072,6 +1171,7 @@ export function ModelsSection() {
 
   const saveProviderOrder = useCallback((providerIds: string[]) => {
     if (!config) return;
+    const startGen = getProfileSwitchGeneration();
     const saveSeq = providerOrderSaveSeqRef.current + 1;
     providerOrderSaveSeqRef.current = saveSeq;
     setProviderOrderOverride(providerIds);
@@ -1083,14 +1183,15 @@ export function ModelsSection() {
 
     providerOrderSaveTimerRef.current = window.setTimeout(() => {
       providerOrderSaveTimerRef.current = null;
+      if (!isScopeActive(startGen)) return;
       void saveConfig.mutateAsync(buildProviderOrderUpdate(config, providerIds))
         .catch((error) => {
-          if (providerOrderSaveSeqRef.current !== saveSeq) return;
+          if (!isScopeActive(startGen) || providerOrderSaveSeqRef.current !== saveSeq) return;
           setProviderOrderOverride(null);
           setProviderSaveError(error instanceof Error ? error.message : String(error || "排序没能保存，请重试"));
         });
     }, PROVIDER_ORDER_SAVE_DEBOUNCE_MS);
-  }, [config, saveConfig]);
+  }, [config, isScopeActive, saveConfig]);
 
   // 卡片整体即拖拽把手（网格布局没有独立把手的空间），指针位移超过阈值才
   // 进入拖拽，普通点击仍走 onClick 选中。不注册 KeyboardSensor：Enter/空格
@@ -1123,8 +1224,9 @@ export function ModelsSection() {
   const syncProviderApiKeyToCanonicalEnv = async (
     provider: ProviderPreset,
     explicitApiKey: string,
+    startGen: number,
   ): Promise<{ key: string; value: string } | null> => {
-    if (provider.id.startsWith("custom:")) return null;
+    if (!isScopeActive(startGen) || provider.id.startsWith("custom:")) return null;
 
     const canonicalKey = provider.apiKeyLabel.trim();
     if (!isWritableProviderEnvKey(canonicalKey)) return null;
@@ -1132,7 +1234,7 @@ export function ModelsSection() {
     const newApiKey = explicitApiKey.trim();
     if (newApiKey) {
       await setEnv.mutateAsync({ key: canonicalKey, value: newApiKey });
-      return { key: canonicalKey, value: newApiKey };
+      return isScopeActive(startGen) ? { key: canonicalKey, value: newApiKey } : null;
     }
 
     if (resolvedEnvVars?.[canonicalKey]?.is_set) return null;
@@ -1140,42 +1242,31 @@ export function ModelsSection() {
     const storedApiKey = config ? getStoredProviderApiKey(config, provider.id) : "";
     if (storedApiKey) {
       await setEnv.mutateAsync({ key: canonicalKey, value: storedApiKey });
-      return { key: canonicalKey, value: storedApiKey };
+      return isScopeActive(startGen) ? { key: canonicalKey, value: storedApiKey } : null;
     }
 
     for (const aliasKey of providerApiKeyLabels(provider).slice(1)) {
+      if (!isScopeActive(startGen)) return null;
       if (!isWritableProviderEnvKey(aliasKey) || !resolvedEnvVars?.[aliasKey]?.is_set) continue;
       const revealed = await revealEnv.mutateAsync(aliasKey);
+      if (!isScopeActive(startGen)) return null;
       const aliasValue = revealed.value.trim();
       if (!aliasValue) continue;
       await setEnv.mutateAsync({ key: canonicalKey, value: aliasValue });
-      return { key: canonicalKey, value: aliasValue };
+      return isScopeActive(startGen) ? { key: canonicalKey, value: aliasValue } : null;
     }
     return null;
   };
 
   const handleProviderSave = async () => {
     if (!config || !selectedProvider) return;
+    const startGen = getProfileSwitchGeneration();
     const pendingStartedAt = performance.now();
     const newApiKey = providerForm.apiKey.trim();
-    // Built-in providers (alibaba, deepseek, zai, kimi, ...): hermes-agent
-    // only reads their API key from environment variables / ~/.hermes/.env,
-    // never from config.yaml's providers.<id>.api_key. Mirror the key into the
-    // canonical env var so chat requests actually find credentials. Xiaomi used
-    // to be saved as MIMO_API_KEY in the desktop catalog; keep that alias
-    // readable and migrate it to XIAOMI_API_KEY when the user saves again.
-    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
-  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
-    // 「保存配置」需要一并更新顶层默认主模型（model.*）的两种情况：
-    // 1. 选中的服务商就是当前默认主模型（provider id 相同，无论是否改了模
-    //    型 / Base URL）：编辑当前默认服务商后保存，默认主模型必须跟着更新，
-    //    否则 config.model 与 providers.<id> 脱节——UI 上「已是当前模型」会
-    //    翻回「设为当前模型」，工作台默认模型仍是旧的（甚至已失效的）。
-    // 2. 首次运行还没有默认模型：保存即把该服务商提升为默认主模型。
-    // 其余情况保持原语义：保存配置只写 providers.<id>，不切换主模型。
     const shouldUpdateDefaultModel = shouldUpdateDefaultModelOnSave({
       currentProviderId,
       selectedProviderId: selectedProvider.id,
@@ -1184,18 +1275,13 @@ export function ModelsSection() {
     setProviderSavePending(true);
     setProviderSaveError("");
     try {
-      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
-      let settingsUpdate;
-      if (shouldUpdateDefaultModel) {
-        // buildProviderConfigUpdate = providers.<id> + model.*（provider +
-        // default + base_url + api_key + 上下文覆盖）。
-        settingsUpdate = buildProviderConfigUpdate(config, selectedProvider, providerForm);
-      } else {
-        // 只写 providers.<id>。上下文窗口覆盖是绑定「当前模型」的单槽字段，
-        // 非默认服务商在此保存时不得写入，避免踩掉真正当前模型的覆盖值。
-        settingsUpdate = buildProviderSettingsUpdate(config, selectedProvider, providerForm);
-      }
+      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey, startGen);
+      if (!isScopeActive(startGen)) return;
+      const settingsUpdate = shouldUpdateDefaultModel
+        ? buildProviderConfigUpdate(config, selectedProvider, providerForm)
+        : buildProviderSettingsUpdate(config, selectedProvider, providerForm);
       await saveConfig.mutateAsync(settingsUpdate);
+      if (!isScopeActive(startGen)) return;
       if (profile === "default") {
         void syncDefaultModelToFollowingAgents({
           envUpdates: syncedEnv ? [syncedEnv] : undefined,
@@ -1205,20 +1291,17 @@ export function ModelsSection() {
         });
       }
       if (shouldUpdateDefaultModel) {
-        // 工作台 composer 从 UI store 读默认模型；配置已落盘就立刻播种，
-        // 让「切换模型」/ 新任务的模型设置显示新模型。
         rememberLastUsedModel({
           model: savedModel,
           provider: desktopRuntimeProvider(providerId),
           providerName,
         });
-        // Live hot-switch 是尽力而为（全局 config.set，不碰运行中的会话）：
-        // config.yaml 已持久化，失败也不影响下一次会话用新模型。
         try {
           await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
         } catch (error) {
           console.warn("保存默认主模型后热切换运行模型失败（默认配置已保存）", error);
         }
+        if (!isScopeActive(startGen)) return;
       }
       setProviderForm((prev) => ({ ...prev, apiKey: "" }));
       setSavedSnapshot({
@@ -1226,38 +1309,39 @@ export function ModelsSection() {
         model: savedModel,
         contextWindow: providerForm.contextWindow,
         providerId,
+        profile,
       });
       setSavedFlashFor(providerId);
     } catch (error) {
-      setProviderSaveError(error instanceof Error ? error.message : String(error || "保存失败"));
+      if (isScopeActive(startGen)) {
+        setProviderSaveError(error instanceof Error ? error.message : String(error || "保存失败"));
+      }
     } finally {
       const elapsed = performance.now() - pendingStartedAt;
-      if (elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
+      if (isScopeActive(startGen) && elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
         await wait(PROVIDER_ACTION_LOADING_MIN_MS - elapsed);
       }
-      setProviderSavePending(false);
+      if (isScopeActive(startGen)) setProviderSavePending(false);
     }
   };
 
   const handleSetCurrentModel = async () => {
     if (!config || !selectedProvider) return;
+    const startGen = getProfileSwitchGeneration();
     const pendingStartedAt = performance.now();
     const newApiKey = providerForm.apiKey.trim();
-    const savedProviderModel = selectedProviderEntry.model || selectedProviderEntry.default_model;
-  const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
+    const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
     const providerName = selectedProvider.name;
     setProviderSetCurrentPending(true);
     setProviderSaveError("");
     try {
-      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey);
-      // Persist both providers.<id> and model.* before asking the live gateway
-      // to hot-switch. First-run setups otherwise have no current provider for
-      // gateway _apply_model_switch() to resolve, so it can fail before it ever
-      // considers the explicit `--provider <id>` argument.
+      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey, startGen);
+      if (!isScopeActive(startGen)) return;
       const nextConfig = buildProviderConfigUpdate(config, selectedProvider, providerForm);
       await saveConfig.mutateAsync(nextConfig);
+      if (!isScopeActive(startGen)) return;
       if (profile === "default") {
         void syncDefaultModelToFollowingAgents({
           envUpdates: syncedEnv ? [syncedEnv] : undefined,
@@ -1272,72 +1356,72 @@ export function ModelsSection() {
         model: savedModel,
         contextWindow: providerForm.contextWindow,
         providerId,
+        profile,
       });
       setSavedFlashFor(providerId);
-      // PanelComposer seeds its model picker from the UI store.
-      // This mirrors picking a model from the workbench composer, so the next
-      // new session carries this explicit choice even before /api/model/info
-      // finishes refetching. Seed it right after the config lands on disk so a
-      // failed live-switch below can never leave the workbench showing a stale
-      // last-used model while config.model already points at the new one.
       rememberLastUsedModel({
         model: savedModel,
         provider: desktopRuntimeProvider(providerId),
         providerName,
       });
-      // Same hot-switch path as the composer model picker: update the live
-      // gateway runtime explicitly after disk config is already usable.
-      // Best-effort: config.yaml is already persisted, so a refusal (e.g. the
-      // backend rejecting an unresolvable provider, or a busy session) must
-      // not fail the whole action — the default model is already updated and
-      // the workbench will pick it up.
       try {
         await setRuntimeModel(savedModel, desktopRuntimeProvider(providerId));
       } catch (error) {
         console.warn("设为当前模型后热切换运行模型失败（默认配置已保存）", error);
       }
     } catch (error) {
-      setProviderSaveError(error instanceof Error ? error.message : String(error || "设置失败"));
+      if (isScopeActive(startGen)) {
+        setProviderSaveError(error instanceof Error ? error.message : String(error || "设置失败"));
+      }
     } finally {
       const elapsed = performance.now() - pendingStartedAt;
-      if (elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
+      if (isScopeActive(startGen) && elapsed < PROVIDER_ACTION_LOADING_MIN_MS) {
         await wait(PROVIDER_ACTION_LOADING_MIN_MS - elapsed);
       }
-      setProviderSetCurrentPending(false);
+      if (isScopeActive(startGen)) setProviderSetCurrentPending(false);
     }
   };
 
   const handleRepairStepfun = async () => {
     if (!config || !selectedProvider || !repairPayg) return;
+    const startGen = getProfileSwitchGeneration();
     setProviderSetCurrentPending(true);
     setProviderSaveError("");
     try {
       const [endpoint, latest] = await Promise.all([legacyEndpoint.refetch(), refetchConfig()]);
+      if (!isScopeActive(startGen)) return;
       const current = endpoint.data?.current;
       if (endpoint.isError || latest.isError || !latest.data || !current ||
           !needsStepfunPaygRepair(latest.data, current)) {
         throw new Error("服务商配置刚刚有变化，请重新测试一次。");
       }
       await saveConfig.mutateAsync(stepfunPaygRepairUpdate(latest.data));
+      if (!isScopeActive(startGen)) return;
       rememberLastUsedModel({ model: current.model, provider: desktopRuntimeProvider("stepfun"), providerName: selectedProvider.name });
       setSavedFlashFor("stepfun");
     } catch (error) {
-      setProviderSaveError(error instanceof Error ? error.message : String(error));
+      if (isScopeActive(startGen)) {
+        setProviderSaveError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setProviderSetCurrentPending(false);
+      if (isScopeActive(startGen)) setProviderSetCurrentPending(false);
     }
   };
 
   const handleAddCustom = () => {
     if (!config) return;
+    setCustomSaveError("");
     const name = customForm.name.trim();
     const baseUrl = customForm.baseUrl.trim();
     const model = customForm.model.trim();
     const apiKey = customForm.apiKey.trim();
     const contextWindow = customProviderMode === "local" ? customForm.contextWindow.trim() : "";
-    if (!name || !baseUrl || !model) return;
+    if (!name || !baseUrl || !model) {
+      setCustomSaveError("请完整填写名称、Base URL 和默认模型。");
+      return;
+    }
     if (!isValidProviderBaseUrl(baseUrl)) {
-      setProviderSaveError("Base URL 需要以 http:// 或 https:// 开头");
+      setCustomSaveError("Base URL 需要以 http:// 或 https:// 开头");
       return;
     }
     const host = new URL(baseUrl).host || "endpoint";
@@ -1369,10 +1453,12 @@ export function ModelsSection() {
       buildProviderConfigUpdate(config, preset, { apiKey, baseUrl, model, contextWindow }),
       [candidate, ...orderedProviders.map((provider) => provider.id)],
     );
+    const startGen = getProfileSwitchGeneration();
     saveConfig.mutate(
       nextConfig,
       {
         onSuccess: async () => {
+          if (!isScopeActive(startGen)) return;
           if (profile === "default") {
             void syncDefaultModelToFollowingAgents({
               config: nextConfig,
@@ -1384,9 +1470,14 @@ export function ModelsSection() {
           try { await setRuntimeModel(model, candidate); } catch (error) {
             console.warn("保存自定义主模型后热切换失败", error);
           }
+          if (!isScopeActive(startGen)) return;
           selectProvider(candidate);
           closeCustomForm();
           setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+        },
+        onError: (error) => {
+          if (!isScopeActive(startGen)) return;
+          setCustomSaveError(error instanceof Error ? error.message : String(error || "添加服务商失败，请重试"));
         },
       },
     );
@@ -1394,6 +1485,7 @@ export function ModelsSection() {
 
   const handleDeleteSelectedProvider = async () => {
     if (!config || !selectedProvider?.isCustom) return;
+    const startGen = getProfileSwitchGeneration();
     const providerId = selectedProvider.id;
     if (currentProviderId === providerId) {
       setProviderSaveError("主模型正在使用这个服务商，请先换成其他模型再删除。");
@@ -1411,18 +1503,21 @@ export function ModelsSection() {
       confirmLabel: "删除",
       danger: true,
     });
-    if (!confirmed) return;
+    if (!confirmed || !isScopeActive(startGen)) return;
 
     const nextSelectedProviderId = orderedProviders.find((provider) => provider.id !== providerId)?.id ?? "";
     setProviderDeletePending(true);
     setProviderSaveError("");
     try {
       await saveConfig.mutateAsync(buildCustomProviderDeleteUpdate(config, providerId));
+      if (!isScopeActive(startGen)) return;
       if (nextSelectedProviderId) selectProvider(nextSelectedProviderId);
     } catch (error) {
-      setProviderSaveError(error instanceof Error ? error.message : String(error || "删除失败"));
+      if (isScopeActive(startGen)) {
+        setProviderSaveError(error instanceof Error ? error.message : String(error || "删除失败"));
+      }
     } finally {
-      setProviderDeletePending(false);
+      if (isScopeActive(startGen)) setProviderDeletePending(false);
     }
   };
 
@@ -1998,17 +2093,16 @@ export function ModelsSection() {
                       <Button
                         variant="outline"
                         loading={probeForSelected?.status === "pending"}
-                        disabled={
-                          providerDeletePending ||
-                          (codingPlan ? !canListCodingModels : !selectedHasCredentials && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey)
-                        }
+                        disabled={providerDeletePending || !canProbeSelected}
                         onClick={() => void handleProbe()}
                         title={
-                          selectedProvider?.apiMode === "anthropic_messages" && selectedProvider.supportsModelListing !== true
-                            ? "向 /v1/messages 发送一个很小的请求（Anthropic 格式），检查 API Key、Base URL 和模型是否可用"
-                            : selectedProvider?.apiMode === "chat_completions" && selectedProvider.supportsModelListing === false
-                              ? "向 /chat/completions 发送一个很小的请求，检查 API Key、Base URL 和模型是否可用"
-                              : "请求一次 /models，检查 API Key 和网络是否正常"
+                          !usingSavedEndpoint && !providerForm.apiKey.trim() && !selectedProviderCanOmitApiKey
+                            ? "修改 Base URL 后请先输入新的 API Key 再测试连接"
+                            : selectedProvider?.apiMode === "anthropic_messages" && selectedProvider.supportsModelListing !== true
+                              ? "向 /v1/messages 发送一个很小的请求（Anthropic 格式），检查 API Key、Base URL 和模型是否可用"
+                              : selectedProvider?.apiMode === "chat_completions" && selectedProvider.supportsModelListing === false
+                                ? "向 /chat/completions 发送一个很小的请求，检查 API Key、Base URL 和模型是否可用"
+                                : "请求一次 /models，检查 API Key 和网络是否正常"
                         }
                       >
                         测试连接
@@ -2229,6 +2323,11 @@ export function ModelsSection() {
                     </div>
                   )}
                 </>
+              )}
+              {customSaveError && (
+                <div className={s.modelPickerError} role="alert">
+                  出错了：{customSaveError}
+                </div>
               )}
             </div>
             <div className={s.customProviderActions}>

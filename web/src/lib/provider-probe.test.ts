@@ -105,6 +105,7 @@ describe("probeGeminiProvider", () => {
     const headers = init?.headers as Record<string, string>;
     expect(headers["x-goog-api-key"]).toBe("google-key");
     expect(headers["Authorization"]).toBeUndefined();
+    expect(init?.redactSecrets).toEqual(["google-key"]);
     expect(JSON.parse(String(init?.body))).toMatchObject({
       contents: [{ role: "user", parts: [{ text: "ping" }] }],
       generationConfig: { maxOutputTokens: 1 },

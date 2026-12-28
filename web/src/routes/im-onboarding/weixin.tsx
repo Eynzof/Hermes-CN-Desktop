@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChatSaveIcon,
   ImQrScanIcon,
@@ -24,6 +24,7 @@ import {
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
@@ -55,7 +56,29 @@ import {
 
 const WEIXIN_SCANNED_USER_ID_TOKEN = "__HERMES_SCANNED_WEIXIN_USER_ID__";
 
+const DEFAULT_WEIXIN_BASE_URL = "https://ilinkai.weixin.qq.com";
+const DEFAULT_WEIXIN_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
+
 export function WeixinRoute() {
+  const activeProfile = useActiveProfileName();
+  const [homeEpoch, setHomeEpoch] = useState(0);
+  const trackedRef = useRef<{ profile: string; home?: string }>({ profile: activeProfile });
+  if (trackedRef.current.profile !== activeProfile) {
+    trackedRef.current = { profile: activeProfile, home: undefined };
+  }
+  const onObservedHome = useCallback((home: string | undefined) => {
+    if (!home) return;
+    if (trackedRef.current.home && trackedRef.current.home !== home) {
+      trackedRef.current.home = home;
+      setHomeEpoch((n) => n + 1);
+    } else if (!trackedRef.current.home) {
+      trackedRef.current.home = home;
+    }
+  }, []);
+  return <WeixinRouteInner key={`${activeProfile}:${homeEpoch}`} onObservedHome={onObservedHome} />;
+}
+
+function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("weixin");
   const statusQuery = useStatus();
@@ -71,9 +94,9 @@ export function WeixinRoute() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [accountId, setAccountId] = useState("");
   const [token, setToken] = useState("");
-  const [baseUrl, setBaseUrl] = useState("https://ilinkai.weixin.qq.com");
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_WEIXIN_BASE_URL);
   const [baseUrlEdited, setBaseUrlEdited] = useState(false);
-  const [cdnBaseUrl, setCdnBaseUrl] = useState("https://novac2c.cdn.weixin.qq.com/c2c");
+  const [cdnBaseUrl, setCdnBaseUrl] = useState(DEFAULT_WEIXIN_CDN_BASE_URL);
   const [cdnBaseUrlEdited, setCdnBaseUrlEdited] = useState(false);
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
@@ -83,6 +106,17 @@ export function WeixinRoute() {
   const qrAnchorRef = useRef<HTMLDivElement>(null);
   const flowHomeRef = useRef<string | undefined>(undefined);
   const pollInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const observedHome = stateQuery.data?.hermesHome;
+  useLayoutEffect(() => {
+    onObservedHome(observedHome);
+  }, [observedHome, onObservedHome]);
   const configured = stateQuery.data?.configured ?? {};
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
@@ -107,6 +141,7 @@ export function WeixinRoute() {
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "weixin" }, {
       onSuccess: (next) => {
+        if (!mountedRef.current) return;
         flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
@@ -122,7 +157,9 @@ export function WeixinRoute() {
     poll.mutate(
       { platform: "weixin", flowId },
       {
-        onSuccess: setPollResult,
+        onSuccess: (next) => {
+          if (mountedRef.current) setPollResult(next);
+        },
         onSettled: () => {
           pollInFlightRef.current = false;
         },
@@ -139,7 +176,7 @@ export function WeixinRoute() {
       pollInFlightRef.current = true;
       try {
         const next = await poll.mutateAsync({ platform: "weixin", flowId });
-        if (active) setPollResult(next);
+        if (active && mountedRef.current) setPollResult(next);
       } finally {
         pollInFlightRef.current = false;
       }
@@ -198,7 +235,11 @@ export function WeixinRoute() {
       settings: settings({ useSavedCredentials }),
       restartGateway: true,
       expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
-    }, { onSuccess: setResult });
+    }, {
+      onSuccess: (next) => {
+        if (mountedRef.current) setResult(next);
+      },
+    });
   };
   const allowedUsersReview = dmPolicy === "open"
     ? "未限制"

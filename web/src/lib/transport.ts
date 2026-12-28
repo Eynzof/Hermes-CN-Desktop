@@ -212,51 +212,82 @@ function timeoutSignal(parent?: AbortSignal): AbortSignal {
   return own;
 }
 
+export interface ExternalRequestInit extends RequestInit {
+  redactSecrets?: readonly string[];
+  omitErrorBody?: boolean;
+}
+
+function sanitizeTransportText(text: string, redactSecrets?: readonly string[]): string {
+  if (!text || !redactSecrets?.length) return text;
+  let sanitized = text;
+  for (const raw of redactSecrets) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    sanitized = sanitized.split(trimmed).join("[REDACTED]");
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) {
+      sanitized = sanitized.split(encoded).join("[REDACTED]");
+    }
+  }
+  return sanitized;
+}
+
+function sanitizeErrorBody(body: string, init?: ExternalRequestInit): string {
+  if (init?.omitErrorBody) return "[omitted]";
+  return sanitizeTransportText(body, init?.redactSecrets);
+}
+
 export async function fetchExternalJSON<T>(
   url: string,
-  init?: RequestInit,
+  init?: ExternalRequestInit,
   parser?: Parser<T>,
 ): Promise<T> {
-  const headers = (init?.headers as Record<string, string>) ?? {};
+  const { redactSecrets, omitErrorBody, ...fetchInit } = init ?? {};
+  const headers = (fetchInit.headers as Record<string, string>) ?? {};
+  const safeUrl = sanitizeTransportText(url, redactSecrets);
   const externalRequest = window.hermesDesktop?.externalRequest;
   if (externalRequest) {
-    const signal = init?.signal ?? null;
+    const signal = fetchInit.signal ?? null;
     throwIfAborted(signal);
     const result = await raceAbort(
       externalRequest({
         path: url,
-        method: init?.method,
+        method: fetchInit.method,
         headers,
-        body: typeof init?.body === "string" ? init.body : null,
+        body: typeof fetchInit.body === "string" ? fetchInit.body : null,
       }),
       signal,
     );
     throwIfAborted(signal);
     if (!result.ok) {
-      reportRestFailure(init?.method ?? "GET", url, result.status, result.body);
-      throw new Error(`HTTP ${result.status}: ${result.body}`);
+      const safeBody = sanitizeErrorBody(result.body, { redactSecrets, omitErrorBody });
+      reportRestFailure(fetchInit.method ?? "GET", safeUrl, result.status, safeBody);
+      throw new Error(`HTTP ${result.status}: ${safeBody}`);
     }
     const data = result.body ? JSON.parse(result.body) : null;
     return parser ? parser.parse(data) : data as T;
   }
   let res: Response;
   try {
-    res = await fetch(url, { ...init, headers, signal: timeoutSignal(init?.signal ?? undefined) });
+    res = await fetch(url, { ...fetchInit, headers, signal: timeoutSignal(fetchInit.signal ?? undefined) });
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
-      reportRestFailure(init?.method ?? "GET", url, 0, "request timed out");
-      throw new Error(`请求 ${url} 超时（超过 ${EXTERNAL_FETCH_TIMEOUT_MS / 1000} 秒）`);
+      reportRestFailure(fetchInit.method ?? "GET", safeUrl, 0, "request timed out");
+      throw new Error(`请求 ${safeUrl} 超时（超过 ${EXTERNAL_FETCH_TIMEOUT_MS / 1000} 秒）`);
     }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
     }
-    reportRestFailure(init?.method ?? "GET", url, 0, error instanceof Error ? error.message : String(error));
-    throw error;
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const safeMessage = sanitizeErrorBody(rawMessage, { redactSecrets, omitErrorBody });
+    reportRestFailure(fetchInit.method ?? "GET", safeUrl, 0, safeMessage);
+    throw safeMessage === rawMessage ? error : new Error(safeMessage);
   }
   if (!res.ok) {
     const body = await res.text();
-    reportRestFailure(init?.method ?? "GET", url, res.status, body);
-    throw new Error(`HTTP ${res.status}: ${body}`);
+    const safeBody = sanitizeErrorBody(body, { redactSecrets, omitErrorBody });
+    reportRestFailure(fetchInit.method ?? "GET", safeUrl, res.status, safeBody);
+    throw new Error(`HTTP ${res.status}: ${safeBody}`);
   }
   const data = await res.json();
   return parser ? parser.parse(data) : data as T;

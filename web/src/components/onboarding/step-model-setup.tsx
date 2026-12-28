@@ -1,64 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  AiTurboIcon,
-  CtrlArrowLeftIcon,
-  CtrlArrowRightIcon,
-  ImDriveIcon,
-  NavExternalIcon,
-  NavUserIcon,
-  SysKeyIcon,
-  SysLockIcon,
-  UiEyeIcon,
-  UiEyeOffIcon,
-} from "@hermes/icons";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
+import { AiTurboIcon, CtrlArrowLeftIcon, CtrlArrowRightIcon, ImDriveIcon, NavExternalIcon, NavUserIcon, SysKeyIcon, SysLockIcon, UiEyeIcon, UiEyeOffIcon } from "@hermes/icons";
 import type { ProviderProbeResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
-import { useEnvVars, useSetEnv } from "@/hooks/use-env";
+import { useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useGateway } from "@/hooks/use-gateway";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { openExternalUrl } from "@/lib/external-links";
 import { syncDefaultModelToFollowingAgents } from "@/lib/bots/default-chief-of-staff";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { RECOMMENDED_LOCAL_CONTEXT_LENGTH } from "@/lib/local-provider-context";
+import { hasConfiguredModel, translateOnboardingProbeError } from "@/lib/onboarding-state";
 import {
-  hasConfiguredModel,
-  translateOnboardingProbeError,
-} from "@/lib/onboarding-state";
-import {
-  buildProviderConfigUpdate,
-  buildProviderOrderUpdate,
-  customProviderPresetsFromConfig,
-  desktopRuntimeProvider,
-  detectCustomApiModeFromUrl,
-  getProviderCredentialPreview,
-  providerHasSavedCredentials,
-  sortProvidersForModelsPage,
-  type ProviderPreset,
+  buildProviderConfigUpdate, buildProviderOrderUpdate, customProviderPresetsFromConfig,
+  desktopRuntimeProvider, detectCustomApiModeFromUrl, getProviderCredentialPreview,
+  getProviderEntry, getStoredProviderApiKey, providerApiKeyLabels,
+  providerHasSavedCredentials, sortProvidersForModelsPage, type ProviderPreset,
 } from "@/lib/provider-catalog";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import {
   probeAnthropicMessagesProvider,
   probeChatCompletionsProvider,
+  probeGeminiProvider,
+  redactProbeSecret,
+  sanitizeProbeResult,
 } from "@/lib/provider-probe";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuery } from "@/lib/session-profile";
+import { fetchJSON } from "@/lib/transport";
+import { activeProfileAtom } from "@/stores/ui";
 import { OAuthProvidersSection } from "@/routes/settings-oauth-section";
-import {
-  findCatalogProvider,
-  formatFriendlyModelLabel,
-  isWritableEnvKey,
-  ONBOARDING_CODING_PLANS,
-  ONBOARDING_DIRECT_PROVIDERS,
-  ONBOARDING_LOCAL_PRESETS,
-} from "./onboarding-presets";
-import {
-  CustomEndpointForm,
-  LocalModelForm,
-  ModelProbeRow,
-  type ProbeFeedback,
-} from "./step-model-extra-paths";
+import { findCatalogProvider, formatFriendlyModelLabel, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS } from "./onboarding-presets";
+import { CustomEndpointForm, LocalModelForm, ModelProbeRow, type ProbeFeedback } from "./step-model-extra-paths";
 import { LocalDiscoveryCard } from "./local-discovery-card";
 import s from "./onboarding-steps.module.css";
+
+const OAUTH_FALLBACK_MODELS: Record<string, string> = {
+  "openai-codex": "gpt-6.3-astra",
+  "google-ai-ultra": "gemini-4-neon",
+  xai: "grok-4.6",
+  nous: "hermes-4-70b",
+};
 
 export type ModelSetupPath = "direct" | "subscription" | "custom" | "local";
 
@@ -79,26 +63,54 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
-export function StepModelSetup({
+export function StepModelSetup(props: StepModelSetupProps) {
+  const profile = useActiveProfileName();
+  return <StepModelSetupInner key={profile} profile={profile} {...props} />;
+}
+
+function StepModelSetupInner({
+  profile,
   backendReady,
   replay,
   onBack,
   onSkip,
   onSaved,
-}: StepModelSetupProps) {
+}: StepModelSetupProps & { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
   const { catalog } = useProviderCatalog();
-  const { data: config } = useConfig(backendReady);
-  const { data: modelInfo } = useModelInfo();
-  const { data: envVars } = useEnvVars();
+  const { data: config } = useConfig(backendReady, profile);
+  const { data: modelInfo } = useModelInfo(profile);
+  const { data: envVars } = useEnvVars(profile);
   const [path, setPath] = useState<ModelSetupPath>("direct");
   const { data: oauthProviders } = useOAuthProviders(backendReady && path === "subscription");
-  const saveConfig = useSaveConfig();
-  const setEnv = useSetEnv();
+  const saveConfig = useSaveConfig(profile);
+  const setEnv = useSetEnv(profile);
+  const revealEnv = useRevealEnv(profile);
   const { probeProvider, setRuntimeModel } = useGateway();
 
   const [directProviderId, setDirectProviderId] = useState<string>("deepseek");
   const [codingPlanId, setCodingPlanId] = useState<string>("alibaba-coding-cn");
   const [localPresetId, setLocalPresetId] = useState<string>("ollama");
+  const [directTouched, setDirectTouched] = useState(false);
+  const [codingPlanTouched, setCodingPlanTouched] = useState(false);
+  const [subscriptionChoice, setSubscriptionChoice] = useState<"coding_plan" | "oauth" | null>(null);
+  const [latestOauthId, setLatestOauthId] = useState<string | null>(null);
+  const seenOauthIdsRef = useRef<Set<string> | null>(null);
 
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
@@ -171,12 +183,55 @@ export function StepModelSetup({
     return getProviderCredentialPreview(config, envVars, activeCatalogPreset);
   }, [activeCatalogPreset, config, envVars]);
 
-  const hasLoggedInOauth = useMemo(
-    () => Boolean(oauthProviders?.some((provider) => provider.status.logged_in)),
+  const loggedInOauthProviders = useMemo(
+    () => (oauthProviders ?? []).filter((provider) => provider.status.logged_in),
     [oauthProviders],
   );
+  useEffect(() => {
+    if (!oauthProviders) return;
+    const currentIds = new Set(loggedInOauthProviders.map((provider) => provider.id));
+    if (seenOauthIdsRef.current === null) {
+      seenOauthIdsRef.current = currentIds;
+      return;
+    }
+    const newlyLoggedIn = loggedInOauthProviders.find((p) => !seenOauthIdsRef.current!.has(p.id));
+    seenOauthIdsRef.current = currentIds;
+    if (newlyLoggedIn) {
+      setLatestOauthId(newlyLoggedIn.id);
+      setSubscriptionChoice("oauth");
+      setSaveError("");
+    } else if (latestOauthId && !currentIds.has(latestOauthId)) {
+      setLatestOauthId(null);
+      setSubscriptionChoice((prev) => (prev === "oauth" ? null : prev));
+    }
+  }, [latestOauthId, loggedInOauthProviders, oauthProviders]);
 
   const alreadyConfigured = hasConfiguredModel(modelInfo);
+  const oauthToActivate = useMemo(() => {
+    if (latestOauthId) {
+      const matched = loggedInOauthProviders.find((p) => p.id === latestOauthId);
+      if (matched) return matched;
+    }
+    return !alreadyConfigured ? loggedInOauthProviders[0] : undefined;
+  }, [alreadyConfigured, latestOauthId, loggedInOauthProviders]);
+
+  const resolveSavedPresetKey = async (preset: ProviderPreset): Promise<string> => {
+    const canReveal = typeof revealEnv?.mutateAsync === "function";
+    const entry = getProviderEntry(config, preset.id);
+    const savedKeyEnv = String(entry.key_env || entry.api_key_env || "").trim();
+    if (savedKeyEnv && canReveal) {
+      const revealed = await revealEnv.mutateAsync(savedKeyEnv);
+      if (revealed?.value?.trim()) return revealed.value.trim();
+    }
+    if (canReveal) {
+      for (const envKey of providerApiKeyLabels(preset)) {
+        if (!isWritableEnvKey(envKey) || !envVars?.[envKey]?.is_set) continue;
+        const revealed = await revealEnv.mutateAsync(envKey);
+        if (revealed?.value?.trim()) return revealed.value.trim();
+      }
+    }
+    return config ? getStoredProviderApiKey(config, preset.id) : "";
+  };
 
   const handleSelectLocalPreset = (presetId: string) => {
     const preset = ONBOARDING_LOCAL_PRESETS.find((item) => item.id === presetId);
@@ -190,6 +245,7 @@ export function StepModelSetup({
 
   const runProbe = async () => {
     setSaveError("");
+    const startGen = getProfileSwitchGeneration();
 
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
@@ -201,30 +257,29 @@ export function StepModelSetup({
       }
 
       setProbe({ status: "pending" });
+      let submittedKey = trimmedKey;
       try {
-        let result: ProviderProbeResult;
-        if (activeCatalogPreset.apiMode === "anthropic_messages" && activeCatalogPreset.supportsModelListing !== true) {
-          result = await probeAnthropicMessagesProvider({
-            apiKey: trimmedKey,
-            baseUrl: activeCatalogPreset.baseUrl,
-            model: targetModel,
-          });
+        const resolvedKey = trimmedKey || (activeHasSavedCredential ? await resolveSavedPresetKey(activeCatalogPreset) : "");
+        submittedKey = resolvedKey;
+        if (!isScopeActive(startGen)) return;
+        let rawResult: ProviderProbeResult;
+        if (activeCatalogPreset.id === "gemini") {
+          rawResult = await probeGeminiProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
+        } else if (activeCatalogPreset.apiMode === "anthropic_messages" && activeCatalogPreset.supportsModelListing !== true) {
+          rawResult = await probeAnthropicMessagesProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
         } else if (activeCatalogPreset.supportsModelListing === false || !backendReady) {
-          result = await probeChatCompletionsProvider({
-            apiKey: trimmedKey,
-            baseUrl: activeCatalogPreset.baseUrl,
-            model: targetModel,
-          });
+          rawResult = await probeChatCompletionsProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
         } else {
-          result = await probeProvider({
+          rawResult = await probeProvider({
             provider: desktopRuntimeProvider(activeCatalogPreset.id),
-            api_key: trimmedKey || undefined,
+            api_key: resolvedKey || undefined,
             base_url: activeCatalogPreset.baseUrl,
             api_mode: activeCatalogPreset.apiMode,
             timeout_ms: 8000,
           });
         }
-
+        if (!isScopeActive(startGen)) return;
+        const result = sanitizeProbeResult(rawResult, submittedKey);
         if (result.ok) {
           const catalogModel = activeCatalogPreset.models.find((m) => m.id === targetModel);
           setProbe({
@@ -236,7 +291,9 @@ export function StepModelSetup({
           setProbe({ status: "error", message: translateOnboardingProbeError(result) });
         }
       } catch (error) {
-        setProbe({ status: "error", message: translateOnboardingProbeError(null, error) });
+        if (!isScopeActive(startGen)) return;
+        const rawErr = error instanceof Error ? error.message : String(error);
+        setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedKey))) });
       }
       return;
     }
@@ -261,43 +318,95 @@ export function StepModelSetup({
 
     setProbe({ status: "pending" });
     try {
-      const result = !isLocal && detectedCustomApiMode === "anthropic_messages"
+      const rawResult = !isLocal && detectedCustomApiMode === "anthropic_messages"
         ? await probeAnthropicMessagesProvider({ apiKey: key, baseUrl, model })
         : await probeChatCompletionsProvider({ apiKey: key, baseUrl, model });
+      if (!isScopeActive(startGen)) return;
+      const result = sanitizeProbeResult(rawResult, key);
       if (result.ok) {
         setProbe({ status: "ok", modelLabel: model, latencyMs: result.latency_ms });
       } else {
         setProbe({ status: "error", message: translateOnboardingProbeError(result) });
       }
     } catch (error) {
-      setProbe({ status: "error", message: translateOnboardingProbeError(null, error) });
+      if (!isScopeActive(startGen)) return;
+      const rawErr = error instanceof Error ? error.message : String(error);
+      setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, key))) });
     }
   };
 
   const handleSaveAndNext = async () => {
     setSaveError("");
-
+    const startGen = getProfileSwitchGeneration();
+    const trimmedKey = apiKey.trim();
+    const shouldActivateOauth =
+      path === "subscription" &&
+      Boolean(oauthToActivate) &&
+      (subscriptionChoice === "oauth" || (subscriptionChoice === null && !trimmedKey && !codingPlanTouched));
     if (
-      (path === "direct" && !apiKey.trim() && alreadyConfigured && !activeHasSavedCredential) ||
-      (path === "subscription" && !apiKey.trim() && (hasLoggedInOauth || alreadyConfigured))
+      (path === "direct" && !trimmedKey && !directTouched && alreadyConfigured) ||
+      (path === "subscription" && subscriptionChoice === null && !trimmedKey && !codingPlanTouched && !oauthToActivate && alreadyConfigured)
     ) {
       onSaved();
       return;
     }
 
     if (!backendReady || !config) {
-      if (replay) {
-        onSaved();
-        return;
-      }
       setSaveError("本地引擎正在完成最后准备，请稍候 2 秒再保存，或先点「先跳过逛逛」。");
+      return;
+    }
+
+    if (shouldActivateOauth && oauthToActivate) {
+      setSaving(true);
+      try {
+        let targetModel = "";
+        let recReturnedEmpty = false;
+        try {
+          const rec = await fetchJSON<{ model?: string }>(
+            withProfileQuery(`/api/model/recommended-default?provider=${encodeURIComponent(oauthToActivate.id)}`, profile),
+          );
+          targetModel = rec?.model?.trim() || "";
+          if (!targetModel) recReturnedEmpty = true;
+        } catch { /* fallback below */ }
+        if (!isScopeActive(startGen)) return;
+        if (!targetModel && !recReturnedEmpty) {
+          targetModel = OAUTH_FALLBACK_MODELS[oauthToActivate.id] || "";
+        }
+        const targetProvider = oauthToActivate.id.trim();
+        if (!targetProvider || !targetModel) {
+          setSaveError(`未能获取「${oauthToActivate.name}」的可用默认模型，请重试或在「配置 → 模型」中手动选择。`);
+          return;
+        }
+        const prevModel = config.model && typeof config.model === "object" && !Array.isArray(config.model)
+          ? (config.model as Record<string, unknown>) : {};
+        const nextConfig = {
+          ...config,
+          model: { ...prevModel, provider: targetProvider, default: targetModel, base_url: null, api_key: null },
+        };
+        await saveConfig.mutateAsync(nextConfig);
+        if (!isScopeActive(startGen)) return;
+        void syncDefaultModelToFollowingAgents({ config: nextConfig, providerId: targetProvider, modelChanged: true });
+        rememberLastUsedModel({ model: targetModel, provider: targetProvider, providerName: oauthToActivate.name });
+        try { await setRuntimeModel(targetModel, targetProvider); } catch { /* best-effort */ }
+        if (isScopeActive(startGen)) onSaved();
+      } catch (error) {
+        if (isScopeActive(startGen)) {
+          setSaveError(error instanceof Error ? error.message : "保存订阅模型失败，请重试。");
+        }
+      } finally {
+        if (isScopeActive(startGen)) setSaving(false);
+      }
       return;
     }
 
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
-      const trimmedKey = apiKey.trim();
-      const targetModel = selectedModel.trim() || activeCatalogPreset.defaultModel;
+      const targetProvider = activeCatalogPreset.id.trim();
+      const targetModel = selectedModel.trim() || activeCatalogPreset.defaultModel.trim();
+      if (!targetProvider || !targetModel) {
+        setSaveError("请先选择有效的服务商与模型名称。");
+        return;
+      }
       if (!trimmedKey && !activeHasSavedCredential) {
         setSaveError("请先粘贴 API Key，或点击左侧「先跳过逛逛」稍后再配。");
         return;
@@ -308,6 +417,7 @@ export function StepModelSetup({
         const envUpdates: Array<{ key: string; value: string }> = [];
         if (trimmedKey && isWritableEnvKey(activeCatalogPreset.apiKeyLabel)) {
           await setEnv.mutateAsync({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
+          if (!isScopeActive(startGen)) return;
           envUpdates.push({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
         }
         const nextConfig = buildProviderConfigUpdate(config, activeCatalogPreset, {
@@ -316,6 +426,7 @@ export function StepModelSetup({
           model: targetModel,
         });
         await saveConfig.mutateAsync(nextConfig);
+        if (!isScopeActive(startGen)) return;
         void syncDefaultModelToFollowingAgents({ envUpdates, config: nextConfig, providerId: activeCatalogPreset.id, modelChanged: true });
         rememberLastUsedModel({
           model: targetModel,
@@ -327,11 +438,13 @@ export function StepModelSetup({
         } catch {
           // Best-effort hot switch; config.yaml already persisted.
         }
-        onSaved();
+        if (isScopeActive(startGen)) onSaved();
       } catch (error) {
-        setSaveError(error instanceof Error ? error.message : "保存失败，请重试。");
+        if (isScopeActive(startGen)) {
+          setSaveError(error instanceof Error ? error.message : "保存失败，请重试。");
+        }
       } finally {
-        setSaving(false);
+        if (isScopeActive(startGen)) setSaving(false);
       }
       return;
     }
@@ -354,60 +467,37 @@ export function StepModelSetup({
     setSaving(true);
     try {
       const host = new URL(baseUrl).host || "endpoint";
-      const slug = host
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/(^-|-$)/g, "");
+      const slug = host.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/(^-|-$)/g, "");
       const existingCustom = customProviderPresetsFromConfig(config, catalog.providers);
-      const allProviders = sortProvidersForModelsPage(
-        [...catalog.providers, ...existingCustom],
-        config,
-      );
+      const allProviders = sortProvidersForModelsPage([...catalog.providers, ...existingCustom], config);
       const existingIds = new Set(allProviders.map((item) => item.id));
       let candidate = `custom:${slug || "endpoint"}`;
       let suffix = 2;
-      while (existingIds.has(candidate)) {
-        candidate = `custom:${slug || "endpoint"}-${suffix++}`;
-      }
+      while (existingIds.has(candidate)) candidate = `custom:${slug || "endpoint"}-${suffix++}`;
 
       const apiMode = isLocal ? "chat_completions" : detectedCustomApiMode;
       const presetName = isLocal ? `${activeLocalPreset.name} 本机模型` : `自定义接口 (${host})`;
       const customPreset: ProviderPreset = {
-        id: candidate,
-        name: presetName,
-        vendor: isLocal ? "本地部署" : "自定义",
-        region: "cn",
-        baseUrl,
-        apiMode,
-        transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
-        apiKeyLabel: "API Key",
-        defaultModel: model,
-        models: [{ id: model, supportsTools: true }],
-        isCustom: true,
+        id: candidate, name: presetName, vendor: isLocal ? "本地部署" : "自定义", region: "cn",
+        baseUrl, apiMode, transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
+        apiKeyLabel: "API Key", defaultModel: model, models: [{ id: model, supportsTools: true }], isCustom: true,
       };
       const nextConfig = buildProviderOrderUpdate(
-        buildProviderConfigUpdate(config, customPreset, {
-          apiKey: key,
-          baseUrl,
-          model,
-          contextWindow,
-        }),
+        buildProviderConfigUpdate(config, customPreset, { apiKey: key, baseUrl, model, contextWindow }),
         [candidate, ...allProviders.map((item) => item.id)],
       );
       await saveConfig.mutateAsync(nextConfig);
+      if (!isScopeActive(startGen)) return;
       void syncDefaultModelToFollowingAgents({ config: nextConfig, providerId: candidate, modelChanged: true });
       rememberLastUsedModel({ model, provider: candidate, providerName: presetName });
-      try {
-        await setRuntimeModel(model, candidate);
-      } catch {
-        // Best-effort live switch.
-      }
-      onSaved();
+      try { await setRuntimeModel(model, candidate); } catch { /* best-effort live switch */ }
+      if (isScopeActive(startGen)) onSaved();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "保存模型配置失败，请重试。");
+      if (isScopeActive(startGen)) {
+        setSaveError(error instanceof Error ? error.message : "保存模型配置失败，请重试。");
+      }
     } finally {
-      setSaving(false);
+      if (isScopeActive(startGen)) setSaving(false);
     }
   };
 
@@ -437,70 +527,34 @@ export function StepModelSetup({
       />
 
       <div className={s.pathGrid} role="tablist" aria-label="模型接入方式">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={path === "direct"}
-          className={s.pathCard}
-          data-active={path === "direct" ? "true" : undefined}
-          onClick={() => switchPath("direct")}
-        >
+        <button type="button" role="tab" aria-selected={path === "direct"} className={s.pathCard} data-active={path === "direct" ? "true" : undefined} onClick={() => switchPath("direct")}>
           <div className={s.pathCardTop}>
-            <span className={s.pathIcon} data-active={path === "direct" ? "true" : undefined}>
-              <AiTurboIcon size={16} />
-            </span>
+            <span className={s.pathIcon} data-active={path === "direct" ? "true" : undefined}><AiTurboIcon size={16} /></span>
             <span className={s.recommendPill}>推荐</span>
           </div>
           <strong>国内主流直连</strong>
           <span>DeepSeek、通义、智谱、Kimi、豆包</span>
         </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={path === "subscription"}
-          className={s.pathCard}
-          data-active={path === "subscription" ? "true" : undefined}
-          onClick={() => switchPath("subscription")}
-        >
+        <button type="button" role="tab" aria-selected={path === "subscription"} className={s.pathCard} data-active={path === "subscription" ? "true" : undefined} onClick={() => switchPath("subscription")}>
           <div className={s.pathCardTop}>
-            <span className={s.pathIcon} data-active={path === "subscription" ? "true" : undefined}>
-              <NavUserIcon size={16} />
-            </span>
+            <span className={s.pathIcon} data-active={path === "subscription" ? "true" : undefined}><NavUserIcon size={16} /></span>
           </div>
           <strong>订阅账号登录</strong>
           <span>Coding Plan 或浏览器一键授权</span>
         </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={path === "custom"}
-          className={s.pathCard}
-          data-active={path === "custom" ? "true" : undefined}
-          onClick={() => switchPath("custom")}
-        >
+        <button type="button" role="tab" aria-selected={path === "custom"} className={s.pathCard} data-active={path === "custom" ? "true" : undefined} onClick={() => switchPath("custom")}>
           <div className={s.pathCardTop}>
-            <span className={s.pathIcon} data-active={path === "custom" ? "true" : undefined}>
-              <SysKeyIcon size={16} />
-            </span>
+            <span className={s.pathIcon} data-active={path === "custom" ? "true" : undefined}><SysKeyIcon size={16} /></span>
           </div>
           <strong>已有 Key / 中转</strong>
           <span>填兼容地址与 Key 自动识别</span>
         </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={path === "local"}
-          className={s.pathCard}
-          data-active={path === "local" ? "true" : undefined}
-          onClick={() => switchPath("local")}
-        >
+        <button type="button" role="tab" aria-selected={path === "local"} className={s.pathCard} data-active={path === "local" ? "true" : undefined} onClick={() => switchPath("local")}>
           <div className={s.pathCardTop}>
-            <span className={s.pathIcon} data-active={path === "local" ? "true" : undefined}>
-              <ImDriveIcon size={16} />
-            </span>
+            <span className={s.pathIcon} data-active={path === "local" ? "true" : undefined}><ImDriveIcon size={16} /></span>
           </div>
           <strong>本机私有模型</strong>
           <span>Ollama / LM Studio / vLLM</span>
@@ -521,20 +575,8 @@ export function StepModelSetup({
                   const iconUrl = getProviderIconUrl(preset?.icon);
                   const selected = directProviderId === item.id;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={s.providerPill}
-                      data-active={selected ? "true" : undefined}
-                      onClick={() => setDirectProviderId(item.id)}
-                    >
-                      {iconUrl ? (
-                        <img className={s.providerPillIcon} src={iconUrl} alt="" aria-hidden="true" />
-                      ) : (
-                        <span className={s.providerPillDot} aria-hidden="true" />
-                      )}
+                    <button key={item.id} type="button" role="radio" aria-checked={selected} className={s.providerPill} data-active={selected ? "true" : undefined} onClick={() => { setDirectProviderId(item.id); setDirectTouched(true); }}>
+                      {iconUrl ? <img className={s.providerPillIcon} src={iconUrl} alt="" aria-hidden="true" /> : <span className={s.providerPillDot} aria-hidden="true" />}
                       <span>{item.shortName}</span>
                     </button>
                   );
@@ -545,11 +587,7 @@ export function StepModelSetup({
             <div className={s.fieldBlock}>
               <div className={s.fieldHeader}>
                 <label className={s.fieldLabel} htmlFor="onboarding-direct-key">2. 粘贴 API Key</label>
-                <button
-                  type="button"
-                  className={s.fieldLink}
-                  onClick={() => void openExternalUrl(activeDirectMeta.signupUrl)}
-                >
+                <button type="button" className={s.fieldLink} onClick={() => void openExternalUrl(activeDirectMeta.signupUrl)}>
                   <span>还没有？去 {activeDirectMeta.platformName} 获取</span>
                   <NavExternalIcon size={12} aria-hidden="true" />
                 </button>
@@ -562,19 +600,10 @@ export function StepModelSetup({
                   value={apiKey}
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={
-                    savedCredentialPreview
-                      ? `已保存密钥（${savedCredentialPreview}），留空沿用或粘贴新密钥`
-                      : `粘贴你的 ${activeDirectMeta.shortName} API Key（例如 sk-...）`
-                  }
+                  placeholder={savedCredentialPreview ? `已保存密钥（${savedCredentialPreview}），留空沿用或粘贴新密钥` : `粘贴你的 ${activeDirectMeta.shortName} API Key（例如 sk-...）`}
                   onChange={(event) => setApiKey(event.target.value)}
                 />
-                <button
-                  type="button"
-                  className={s.eyeBtn}
-                  aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
-                  onClick={() => setShowKey((prev) => !prev)}
-                >
+                <button type="button" className={s.eyeBtn} aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} onClick={() => setShowKey((prev) => !prev)}>
                   {showKey ? <UiEyeOffIcon size={16} /> : <UiEyeIcon size={16} />}
                 </button>
               </div>
@@ -582,21 +611,12 @@ export function StepModelSetup({
 
             <div className={s.fieldBlock}>
               <div className={s.fieldHeader}>
-                <label className={s.fieldLabel} htmlFor="onboarding-direct-model">
-                  3. 默认模型（已自动推荐）
-                </label>
+                <label className={s.fieldLabel} htmlFor="onboarding-direct-model">3. 默认模型（已自动推荐）</label>
                 <span className={s.modelTag}>{activeDirectMeta.recommendedModelTag}</span>
               </div>
-              <select
-                id="onboarding-direct-model"
-                className={s.select}
-                value={selectedModel}
-                onChange={(event) => setSelectedModel(event.target.value)}
-              >
+              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setDirectTouched(true); }}>
                 {activeCatalogPreset.models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {formatFriendlyModelLabel(item.id, item.label)}
-                  </option>
+                  <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
                 ))}
               </select>
             </div>
@@ -610,11 +630,7 @@ export function StepModelSetup({
             <div className={s.fieldBlock}>
               <div className={s.fieldHeader}>
                 <label className={s.fieldLabel}>国内 Coding Plan 快捷配置</label>
-                <button
-                  type="button"
-                  className={s.fieldLink}
-                  onClick={() => void openExternalUrl(activeCodingMeta.signupUrl)}
-                >
+                <button type="button" className={s.fieldLink} onClick={() => void openExternalUrl(activeCodingMeta.signupUrl)}>
                   <span>前往 {activeCodingMeta.platformName}</span>
                   <NavExternalIcon size={12} aria-hidden="true" />
                 </button>
@@ -625,13 +641,7 @@ export function StepModelSetup({
                   const iconUrl = getProviderIconUrl(preset?.icon);
                   const selected = codingPlanId === plan.id;
                   return (
-                    <button
-                      key={plan.id}
-                      type="button"
-                      className={s.codingPlanBtn}
-                      data-active={selected ? "true" : undefined}
-                      onClick={() => setCodingPlanId(plan.id)}
-                    >
+                    <button key={plan.id} type="button" className={s.codingPlanBtn} data-active={selected ? "true" : undefined} onClick={() => { setCodingPlanId(plan.id); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
                       {iconUrl && <img className={s.providerPillIcon} src={iconUrl} alt="" aria-hidden="true" />}
                       <span>{plan.label}</span>
                     </button>
@@ -641,9 +651,7 @@ export function StepModelSetup({
             </div>
 
             <div className={s.fieldBlock}>
-              <label className={s.fieldLabel} htmlFor="onboarding-coding-key">
-                套餐专属 API Key
-              </label>
+              <label className={s.fieldLabel} htmlFor="onboarding-coding-key">套餐专属 API Key</label>
               <div className={s.secretField}>
                 <input
                   id="onboarding-coding-key"
@@ -652,52 +660,31 @@ export function StepModelSetup({
                   value={apiKey}
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={
-                    savedCredentialPreview
-                      ? `已保存套餐密钥（${savedCredentialPreview}），留空可沿用`
-                      : `粘贴 ${activeCodingMeta.label} API Key`
-                  }
-                  onChange={(event) => setApiKey(event.target.value)}
+                  placeholder={savedCredentialPreview ? `已保存套餐密钥（${savedCredentialPreview}），留空可沿用` : `粘贴 ${activeCodingMeta.label} API Key`}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    if (event.target.value.trim()) setSubscriptionChoice("coding_plan");
+                  }}
                 />
-                <button
-                  type="button"
-                  className={s.eyeBtn}
-                  aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
-                  onClick={() => setShowKey((prev) => !prev)}
-                >
+                <button type="button" className={s.eyeBtn} aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} onClick={() => setShowKey((prev) => !prev)}>
                   {showKey ? <UiEyeOffIcon size={16} /> : <UiEyeIcon size={16} />}
                 </button>
               </div>
             </div>
 
             <div className={s.fieldBlock}>
-              <label className={s.fieldLabel} htmlFor="onboarding-coding-model">
-                推荐默认模型
-              </label>
-              <select
-                id="onboarding-coding-model"
-                className={s.select}
-                value={selectedModel}
-                onChange={(event) => setSelectedModel(event.target.value)}
-              >
+              <label className={s.fieldLabel} htmlFor="onboarding-coding-model">推荐默认模型</label>
+              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
                 {activeCatalogPreset.models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {formatFriendlyModelLabel(item.id, item.label)}
-                  </option>
+                  <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
                 ))}
               </select>
             </div>
 
             <ModelProbeRow probe={probe} disabled={saving} onProbe={() => void runProbe()} />
-
-            <div className={s.oauthDivider}>
-              <span>或通过浏览器一键授权登录账号</span>
-            </div>
-
+            <div className={s.oauthDivider}><span>或通过浏览器一键授权登录账号</span></div>
             {backendReady ? (
-              <div className={s.oauthWrap}>
-                <OAuthProvidersSection excludeProviders={["claude-code", "anthropic"]} />
-              </div>
+              <div className={s.oauthWrap}><OAuthProvidersSection excludeProviders={["claude-code", "anthropic"]} /></div>
             ) : (
               <p className={s.fieldHint}>本地引擎就绪后即可显示浏览器一键授权登录入口。</p>
             )}
@@ -749,28 +736,12 @@ export function StepModelSetup({
       {saveError && <Alert tone="danger" size="sm">{saveError}</Alert>}
 
       <footer className={s.stepFooter}>
-        <Button
-          variant="ghost"
-          size="md"
-          disabled={saving}
-          leadingIcon={<CtrlArrowLeftIcon size={16} />}
-          onClick={onBack}
-        >
-          上一步
-        </Button>
-
+        <Button variant="ghost" size="md" disabled={saving} leadingIcon={<CtrlArrowLeftIcon size={16} />} onClick={onBack}>上一步</Button>
         <div className={s.stepFooterRight}>
           <Button variant="ghost" size="md" disabled={saving} onClick={onSkip}>
             {replay ? "直接看下一步" : "先跳过逛逛"}
           </Button>
-          <Button
-            variant="solid"
-            tone="accent"
-            size="lg"
-            loading={saving}
-            trailingIcon={<CtrlArrowRightIcon size={16} />}
-            onClick={() => void handleSaveAndNext()}
-          >
+          <Button variant="solid" tone="accent" size="lg" loading={saving} trailingIcon={<CtrlArrowRightIcon size={16} />} onClick={() => void handleSaveAndNext()}>
             保存并下一步
           </Button>
         </div>
