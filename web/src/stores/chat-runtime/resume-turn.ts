@@ -15,7 +15,8 @@ export function joinRunningTurn(
   const generation = asGeneration(payload.execution_generation);
   const newer = (value?: number) => value != null &&
     (runtime.executionGeneration == null || value > runtime.executionGeneration);
-  const entries = activeAdmissions(snapshot, runtime.ownerProfile).filter(entry => {
+  const rawEntries = activeAdmissions(snapshot, runtime.ownerProfile);
+  const entries = rawEntries.filter(entry => {
     if (!ended) return true;
     // Queued admissions have no execution generation until Core claims them.
     if (entry.status !== "queued" && !newer(entry.generation ?? generation)) return false;
@@ -24,7 +25,12 @@ export function joinRunningTurn(
     return !seen(runtime.settledTurn?.admissionId, runtime.settledTurn?.inputId) &&
       !runtime.messages.some(m => seen(m.metadata?.admissionId, m.metadata?.clientMessageId));
   });
-  if (!entries.length && (payload.running !== true || (ended && !newer(generation)))) return runtime;
+  // Stop can precede message.start, so a known admission may have no local
+  // generation yet. Only a genuinely empty queue permits generation-only recovery.
+  if (!entries.length) {
+    if (payload.running !== true) return runtime;
+    if (ended && (rawEntries.length || !newer(generation))) return runtime;
+  }
   const previous = runtime.messages.find(message => message.id === runtime.activeAssistantId);
   const active = ended ? undefined : previous;
   const meta = active?.metadata;

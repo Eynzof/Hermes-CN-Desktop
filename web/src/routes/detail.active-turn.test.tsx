@@ -163,7 +163,7 @@ function setup(receipt = "queued", early = false, short = false) {
   const resume = (profile = owner) => hook.result.current.gw.resumeSession(sid, profile);
   const attached = (profile = owner) => hook.result.current.gw.attachedSession(sid, profile);
   const ensure = async () => attached() ?? resume();
-  const submit = async () => {
+  const submit = async ({ deferStart = false } = {}) => {
     await act(async () => {
       await hook.result.current.send({
         kind: "existing", sessionId: sid, persistentId: sid, ownerProfile: owner, expectedRoute: route.token,
@@ -171,7 +171,7 @@ function setup(receipt = "queued", early = false, short = false) {
       }, { text: ask, attachments: [] }, { updateAttachment: vi.fn() });
     });
     expect(requests).toContain("prompt.submit");
-    if (!early) act(start);
+    if (!early && !deferStart) act(start);
   };
   const resolution = (profile = owner) =>
     resolveSessionRuntime(sid, store.get(gwSessionIdAtom), store.get(chatRuntimeBySessionAtom), profile);
@@ -617,13 +617,14 @@ it("resumes a previously unseen queued admission after completion even before ge
   await p.submit();
   act(() => p.frame("message.complete", { turn_id: tid, status: "complete", text: "first" }));
   const queued = { ...second, status: "queued", execution_generation: null };
-  Object.assign(p.overrides, { running: false, execution_generation: 5, pending: [{ ...queued, admission_id: aid }] });
+  Object.assign(p.overrides, { running: false, execution_generation: 5, turn_started_at: 101, pending: [{ ...queued, admission_id: aid }] });
   await act(async () => { await p.resume(); });
   expect(p.resolution().runtimeIsBusy).toBe(false);
   p.overrides.pending = [queued];
   await act(async () => { await p.resume(); await p.resume(); });
   expect(p.resolution().runtimeIsBusy).toBe(true);
   expect(p.runtime().settledTurn).toBeUndefined();
+  expect(p.runtime().turnStartedAt).toBeUndefined();
   expect(p.runtime().messages.filter(m => m.role === "user" && m.metadata?.clientMessageId === second.input_id)).toHaveLength(1);
   const id = p.runtime().activeAssistantId;
   act(() => p.frame("message.start", { turn_id: "turn-2" }, second.admission_id, 6));
@@ -725,4 +726,35 @@ it("retains the terminal admission fence after dropping detached rows", async ()
   await act(async () => { await p.resume(); });
   expect(p.resolution().runtimeIsBusy).toBe(true);
   expect(p.runtime().messages.at(-2)?.parts).toEqual([{ type: "text", text: second.text }]);
+});
+
+it.each([
+  ["session.info", "started"],
+  ["session.resume", "started"],
+  ["session.resume", "queued"],
+] as const)("does not revive an admission stopped before message.start via %s (%s)", async (source, status) => {
+  const p = setup();
+  await p.submit({ deferStart: true });
+  await p.stop();
+  const stopped = p.runtime();
+  expect(stopped.interrupted).toBe(true);
+  expect(stopped.executionGeneration).toBeUndefined();
+  expect(stopped.messages.at(-1)?.metadata?.admissionId).toBe(aid);
+  const snapshot = {
+    running: status === "started", execution_generation: 5,
+    pending: [{ admission_id: aid, status, execution_generation: status === "started" ? 5 : null }],
+  };
+  if (source === "session.info") {
+    act(() => p.frame("session.info", snapshot));
+  } else {
+    Object.assign(p.overrides, snapshot);
+    await act(async () => { await p.resume(); });
+  }
+  p.wait();
+  expect(p.runtime().interrupted).toBe(true);
+  expect(p.runtime().activeAssistantId).toBe(stopped.activeAssistantId);
+  expect(p.runtime().messages).toEqual(stopped.messages);
+  expect(p.runtime().statusMessage).toBe("");
+  expect(p.store.get(stoppingTurnsAtom)[sid]?.waiting).toBe(true);
+  act(() => p.frame("message.complete", { status: "interrupted" }));
 });

@@ -386,12 +386,13 @@ async function performResume(
         if (replay || (reconnectFrom && lastSeq !== undefined)) {
           applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
-        const running = result.running === true || activeAdmissions(result, owner).length > 0;
+        const running = result.running === true;
+        const hasActiveTurn = running || activeAdmissions(result, owner).length > 0;
         store.set(applyGatewayEventAtom, {
           type: "session.info", session_id: gatewayId,
           payload: {
-            ...(running ? {
-              running: true, turn_started_at: result.turn_started_at, pending: result.pending,
+            ...(hasActiveTurn ? {
+              running, turn_started_at: result.turn_started_at, pending: result.pending,
               execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
             } : {}),
             ...(typeof yolo === "boolean" ? { yolo } : {}),
@@ -402,7 +403,7 @@ async function performResume(
         // Admit the new generation first. Otherwise the previous Stop gate
         // rejects its approval and clarification requests as late frames.
         store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts);
-        if (running && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
+        if (hasActiveTurn && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
           historyKey = ["session-messages", owner, persistentId];
           refreshHistory = true;
         }
