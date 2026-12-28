@@ -36,6 +36,8 @@ import {
   type VoiceProviderMeta,
   type VoiceSettingsDraft,
 } from "@/lib/voice-config";
+import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { SectionShell } from "./section-shell";
 import s from "./voice.module.css";
 
@@ -97,11 +99,20 @@ function selectedProvider(providers: VoiceProviderMeta[], id: string): VoiceProv
   return providers.find((provider) => provider.id === id);
 }
 
-function EnvBadge({ envVars, envKey }: { envVars?: Record<string, EnvVarInfo>; envKey?: string }) {
-  if (!envKey) return <span className={s.badge} data-tone="ok">无需密钥</span>;
+function EnvBadge({
+  envVars,
+  envKey,
+  compact = false,
+}: {
+  envVars?: Record<string, EnvVarInfo>;
+  envKey?: string;
+  compact?: boolean;
+}) {
+  if (!envKey) return <span className={s.badge} data-tone="ok">{compact ? "免Key" : "无需密钥"}</span>;
   const configured = envConfigured(envVars, envKey);
-  const label = configured ? `${envKey} 已配置` : `需要 ${envKey}`;
-  return <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={label}>{label}</span>;
+  const fullLabel = configured ? `${envKey} 已配置` : `需要 ${envKey}`;
+  const label = compact ? (configured ? "已配置" : "需Key") : fullLabel;
+  return <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={fullLabel}>{label}</span>;
 }
 
 function ProviderPicker({
@@ -129,8 +140,15 @@ function ProviderPicker({
           onClick={() => onChange?.(provider.id)}
         >
           <span className={s.providerName}>
-            <span>{provider.label}</span>
-            <EnvBadge envVars={envVars} envKey={provider.envKey} />
+            <span className={s.providerBrand}>
+              <CapabilityBrandIcon
+                brand={resolveCapabilityBrand(provider.id, false, "voice")}
+                fallback="voice"
+                size={20}
+              />
+              <span>{provider.label}</span>
+            </span>
+            <EnvBadge envVars={envVars} envKey={provider.envKey} compact />
           </span>
           <p>{provider.description}</p>
         </button>
@@ -604,7 +622,7 @@ export function VoiceRoute() {
       (schemaError instanceof Error ? schemaError.message : null) ??
       "语音配置加载失败";
     return (
-      <SectionShell title="语音" sub="设置语音输入和回复朗读。">
+      <SectionShell title="图像与语音" sub="图片理解、图片生成与语音识别 / 朗读配置" tabs={<MediaHubTabs active="voice" />}>
         <Alert
           tone="danger"
           title="语音配置加载失败"
@@ -628,7 +646,7 @@ export function VoiceRoute() {
 
   if (configLoading || schemaLoading || !config || !schema || !activeDraft) {
     return (
-      <SectionShell title="语音" sub="设置语音输入和回复朗读。">
+      <SectionShell title="图像与语音" sub="图片理解、图片生成与语音识别 / 朗读配置" tabs={<MediaHubTabs active="voice" />}>
         <LoadingState variant="page" label="正在加载语音配置…" />
       </SectionShell>
     );
@@ -639,7 +657,7 @@ export function VoiceRoute() {
   const sub = `语音识别：${typeof existingStt === "string" ? existingStt : "local"} · 回复朗读：${typeof existingTts === "string" ? existingTts : "edge"}`;
 
   return (
-    <SectionShell title="语音" sub={sub}>
+    <SectionShell title="图像与语音" sub={sub} tabs={<MediaHubTabs active="voice" />}>
       <VoiceSettingsView
         draft={activeDraft}
         schema={schema}

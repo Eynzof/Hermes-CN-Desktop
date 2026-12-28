@@ -103,6 +103,7 @@ import {
   type ModelSettingsTab,
 } from "./settings-models-constants";
 import s from "./settings.module.css";
+import split from "./settings-models-split.module.css";
 
 // Minimum on-screen time for the save / set-current spinner. Purely
 // anti-flicker — keep it small. It used to be 450ms to mask a slow backend,
@@ -498,6 +499,7 @@ export function ModelsSection() {
   // 变量」一致，避免模型页过长）。key 为分区 category。
   const [expandedEnvGroups, setExpandedEnvGroups] = useState<Record<string, boolean>>({});
   const [providerSearch, setProviderSearch] = useState("");
+  const [providerGroupFilter, setProviderGroupFilter] = useState<"all" | "configured" | "official" | "plan" | "relay">("all");
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customProviderMode, setCustomProviderMode] = useState<CustomProviderMode>("custom");
   const [customForm, setCustomForm] = useState(() => initialCustomProviderForm("custom"));
@@ -621,11 +623,30 @@ export function ModelsSection() {
     () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig),
     [primaryProviders, providerOrderConfig],
   );
-  const canReorderProviders = providerSearch.trim().length === 0;
+  const canReorderProviders = providerSearch.trim().length === 0 && providerGroupFilter === "all";
+  const providerGroupCounts = useMemo(() => {
+    let official = 0;
+    let plan = 0;
+    let relay = 0;
+    let configured = 0;
+    for (const provider of orderedProviders) {
+      const g = classifyProviderGroup(provider);
+      if (g === "plan") plan += 1;
+      else if (g === "relay") relay += 1;
+      else official += 1;
+      if (providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)) configured += 1;
+    }
+    return { all: orderedProviders.length, configured, official, plan, relay };
+  }, [config, orderedProviders, resolvedEnvVars]);
   const filteredProviders = useMemo(() => {
     const query = providerSearch.trim().toLowerCase();
-    if (!query) return orderedProviders;
     return orderedProviders.filter((provider) => {
+      if (providerGroupFilter === "configured") {
+        if (!providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider)) return false;
+      } else if (providerGroupFilter !== "all") {
+        if (classifyProviderGroup(provider) !== providerGroupFilter) return false;
+      }
+      if (!query) return true;
       const searchable = [
         provider.name,
         provider.vendor,
@@ -635,7 +656,7 @@ export function ModelsSection() {
       ].join(" ").toLowerCase();
       return searchable.includes(query);
     });
-  }, [orderedProviders, providerSearch]);
+  }, [config, orderedProviders, providerGroupFilter, providerSearch, resolvedEnvVars]);
   const selectedProviderEntry = selectedProvider
     ? getProviderEntry(config, selectedProvider.id)
     : {};
@@ -925,9 +946,34 @@ export function ModelsSection() {
   });
 
   useEffect(() => {
-    if (location.hash === "#moa") setActiveModelTab("moa");
-    if (location.hash === "#image-gen") setActiveModelTab("image");
-  }, [location.hash]);
+    if (location.hash === "#moa") {
+      navigate(`/models/moa${location.search}`, { replace: true });
+      return;
+    }
+    if (location.hash === "#image-gen") {
+      navigate("/image-gen", { replace: true });
+      return;
+    }
+    if (location.hash === "#auxiliary-vision") {
+      navigate("/vision", { replace: true });
+      return;
+    }
+    if (location.hash === "#auxiliary-compression") {
+      navigate("/models/context", { replace: true });
+      return;
+    }
+    if (location.hash === "#auxiliary-web_extract") {
+      navigate("/web", { replace: true });
+      return;
+    }
+    if (location.hash === "#tool-keys") {
+      navigate("/env-vars", { replace: true });
+      return;
+    }
+    if (location.hash.startsWith("#auxiliary-")) {
+      navigate(`/models/auxiliary${location.hash}`, { replace: true });
+    }
+  }, [location.hash, location.search, navigate]);
 
   // A provider link may arrive before its catalog entry. Once resolved, the
   // link must not override a newer selection when the user adds a provider.
@@ -1536,61 +1582,7 @@ export function ModelsSection() {
           <p>{envLoadWarning}。页面仍可使用，但“已配置”等状态可能暂时不准。</p>
         </Alert>
       )}
-      <div className={s.modelTopTabs} role="tablist" aria-label="模型配置类型">
-        <button
-          type="button"
-          className={s.modelTopTab}
-          data-active={activeModelTab === "main"}
-          role="tab"
-          aria-selected={activeModelTab === "main"}
-          onClick={() => setActiveModelTab("main")}
-        >
-          主模型
-          {modelInfo?.model && (
-            <span className={s.modelTopTabValue}>
-              <ModelBrandIcon model={modelInfo.model} provider={modelInfo.provider} size={12} aria-hidden="true" />
-              <span>{modelInfo.model}</span>
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          className={s.modelTopTab}
-          data-active={activeModelTab === "auxiliary"}
-          role="tab"
-          aria-selected={activeModelTab === "auxiliary"}
-          onClick={() => setActiveModelTab("auxiliary")}
-        >
-          辅助模型
-          <span>{configuredAuxiliaryCount} 项已指定</span>
-        </button>
-        <button
-          type="button"
-          className={s.modelTopTab}
-          data-active={activeModelTab === "image"}
-          role="tab"
-          aria-selected={activeModelTab === "image"}
-          onClick={() => setActiveModelTab("image")}
-        >
-          生图
-          <span>{imageGenSummary}</span>
-        </button>
-        <button
-          type="button"
-          className={s.modelTopTab}
-          data-active={activeModelTab === "moa"}
-          role="tab"
-          aria-selected={activeModelTab === "moa"}
-          onClick={() => setActiveModelTab("moa")}
-        >
-          MoA
-          <span>{moaPresetCount > 0 ? `${moaPresetCount} 个预设` : "未启用"}</span>
-        </button>
-      </div>
-
-      {activeModelTab === "main" ? (
-        <>
-          <div className={s.modelsSectionHeader}>
+      <div className={s.modelsSectionHeader}>
             <div>
               <p className={s.desc}>
                 管理 API Key、自定义中转与本地部署服务商。
@@ -1627,10 +1619,10 @@ export function ModelsSection() {
             }}
           />
 
-          <div className={s.providerPresetLayout}>
-            <div className={s.providerGridPane}>
+          <div className={split.splitLayout}>
+            <div className={split.catalogPane}>
               <div className={s.providerGridHeader}>
-                <div className={s.providerGridTitle}>预设服务商</div>
+                <div className={s.providerGridTitle}>预设服务商（共 {orderedProviders.length} 家）</div>
                 <div className={s.providerGridTools}>
                   <Input
                     className={s.providerSearchInput}
@@ -1641,6 +1633,29 @@ export function ModelsSection() {
                   <Button variant="outline" onClick={handleCatalogRefresh}>刷新预设</Button>
                 </div>
               </div>
+              <div className={split.filterPills} role="group" aria-label="按服务商分组筛选">
+                {(
+                  [
+                    ["all", "全部"],
+                    ["configured", "已配置"],
+                    ["official", "官方直连"],
+                    ["plan", "按月套餐"],
+                    ["relay", "中转与聚合"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={split.filterPill}
+                    data-active={providerGroupFilter === key ? "true" : undefined}
+                    onClick={() => setProviderGroupFilter(key)}
+                  >
+                    <span>{label}</span>
+                    <span className={split.filterCount}>{providerGroupCounts[key]}</span>
+                  </button>
+                ))}
+              </div>
+              <div className={split.catalogScroll}>
               {filteredProviders.length > 0 ? (
                 <DndContext
                   sensors={providerDndSensors}
@@ -1654,7 +1669,7 @@ export function ModelsSection() {
                     {groupProvidersForDisplay(filteredProviders).map((group, groupIndex) => (
                       <div key={group.id} className={s.providerGroupSection}>
                         <div className={s.providerGroupHeading}>{group.label}</div>
-                        <div className={s.providerPresetGrid}>
+                        <div className={split.catalogGrid}>
                           {groupIndex === 0 ? (
                             <>
                               <button
@@ -1696,7 +1711,7 @@ export function ModelsSection() {
                   </SortableContext>
                 </DndContext>
               ) : (
-                <div className={s.providerPresetGrid}>
+                <div className={split.catalogGrid}>
                   <button
                     type="button"
                     className={`${s.presetCard} ${s.presetCardAdd}`}
@@ -1718,9 +1733,10 @@ export function ModelsSection() {
                   <div className={s.providerPresetEmpty}>没有找到匹配的服务商</div>
                 </div>
               )}
+              </div>
               <div className={s.providerListHint}>
-                {providerSearch.trim()
-                  ? "清空搜索后可以拖动卡片排序。"
+                {providerSearch.trim() || providerGroupFilter !== "all"
+                  ? "清空筛选后可以拖动卡片排序。"
                   : "拖动卡片可以调整服务商的顺序，顺序保存在当前档案里。"}
               </div>
               <div className={s.providerReviewBanner}>
@@ -1741,9 +1757,9 @@ export function ModelsSection() {
             </div>
 
             {selectedProvider && (
-              <div className={s.providerPresetPanel}>
+              <div className={`${s.providerPresetPanel} ${split.detailSticky}`}>
                   <>
-                    <div className={s.providerPresetHeader}>
+                    <div className={`${s.providerPresetHeader} ${split.detailHeader}`}>
                       <div>
                         <div className={s.providerDetailName}>
                           <ProviderCardIcon provider={selectedProvider} />
@@ -2007,87 +2023,17 @@ export function ModelsSection() {
             )}
           </div>
 
-          <div className={s.advancedEnvBlock}>
-            <button className={s.providerCardHeader} onClick={() => setShowEnvAdvanced((prev) => !prev)}>
-              <span className={s.providerCardName}>
-                <span className={s.providerCardArrow}>{showEnvAdvanced ? "▾" : "▸"}</span>
-                高级环境变量
-              </span>
-              <span className={s.providerCardCount}>
-                {envPending ? "读取中…" : `${providerEnvEntries.length} 项`}
-              </span>
-            </button>
-            {showEnvAdvanced && (
-              <div className={s.providerCardBody}>
-                {envPending ? (
-                  <LoadingState variant="inline" label="正在读取环境变量…" />
-                ) : (
-                  providerEnvEntries.map(([key, info]) => (
-                    <EnvRow key={key} {...envRowProps(key, info)} />
-                  ))
-                )}
-              </div>
-            )}
+          <div className={split.envLinkStrip}>
+            <span>非模型密钥（工具、消息平台、服务凭证与全量 .env 环境变量）已独立管理。</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => navigate("/env-vars")}
+            >
+              前往「高级 → 引擎与连接 → 密钥与环境变量」→
+            </Button>
           </div>
-
-          {nonProviderGroups.map((group) => {
-            const expanded = expandedEnvGroups[group.category] === true;
-            return (
-              <div key={group.category} className={s.advancedEnvBlock}>
-                <button
-                  className={s.providerCardHeader}
-                  onClick={() =>
-                    setExpandedEnvGroups((prev) => ({ ...prev, [group.category]: !expanded }))
-                  }
-                >
-                  <span className={s.providerCardName}>
-                    <span className={s.providerCardArrow}>{expanded ? "▾" : "▸"}</span>
-                    {group.label}
-                  </span>
-                  <span className={s.providerCardCount}>{group.entries.length} 项</span>
-                </button>
-                {expanded && (
-                  <div className={s.providerCardBody}>
-                    {group.entries.map(([key, info]) => (
-                      <EnvRow key={key} {...envRowProps(key, info)} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </>
-      ) : activeModelTab === "auxiliary" ? (
-        <AuxiliaryModelsPanel
-          config={config}
-          modelInfo={modelInfo}
-          providers={allProviders}
-          providerOptions={auxiliaryProviderOptions}
-          selectedTask={selectedAuxTask}
-          form={auxForm}
-          advancedOpen={auxAdvancedOpen}
-          savingTask={auxSavingTask}
-          savedTask={auxSavedTask}
-          error={auxError}
-          onSelectTask={setSelectedAuxTask}
-          onFormChange={setAuxForm}
-          onAdvancedOpenChange={setAuxAdvancedOpen}
-          onSaveTask={() => void handleSaveAuxiliaryTask()}
-          onResetTask={(task) => void handleResetAuxiliaryTask(task)}
-          onResetAll={() => void handleResetAllAuxiliary()}
-          onConfigureApprovalMode={() => navigate("/common#approval-mode")}
-          imageInputMode={getImageInputMode(config)}
-          onImageInputModeChange={(mode) => void handleImageInputModeChange(mode)}
-        />
-      ) : activeModelTab === "image" ? (
-        <ImageGenPanel
-          config={config}
-          customProviders={customImageProviders}
-          envVars={resolvedEnvVars}
-        />
-      ) : (
-        <MoaPanel />
-      )}
 
       <Dialog.Root open={showCustomForm} onOpenChange={(next) => { if (!next) closeCustomForm(); }}>
         <Dialog.Portal>

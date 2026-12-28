@@ -58,8 +58,10 @@ export function normalizeRoutePath(rawPath: string): string {
  */
 export function tier1ResourcesForPath(rawPath: string): readonly Tier1Resource[] {
   const path = normalizeRoutePath(rawPath);
-  if (path === "/models") return ["config", "env", "model-info"];
-  if (path === "/voice") return ["config", "env"];
+  if (path === "/capabilities") return ["config", "model-info"];
+  if (path === "/models" || path === "/models/auxiliary" || path === "/models/context") return ["config", "env", "model-info"];
+  if (path === "/web" || path === "/browser" || path === "/vision" || path === "/image-gen" || path === "/voice") return ["config", "env"];
+  if (path === "/env-vars") return ["env"];
   if (path === "/profiles" || path === "/profiles/new") return ["profiles"];
   if (path === "/skills") return ["skills"];
   if (path === "/mcp") return ["mcp-servers-full"];

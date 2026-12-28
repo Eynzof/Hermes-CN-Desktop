@@ -1,0 +1,206 @@
+import type { ProviderPreset } from "@/lib/provider-catalog";
+import {
+  AUXILIARY_TASKS,
+  type AuxiliaryTaskDefinition,
+  type AuxiliaryTaskForm,
+  type AuxiliaryTaskId,
+} from "@/routes/settings-models-constants";
+
+export const AUXILIARY_MIGRATED_TASK_LINKS = [
+  {
+    id: "vision" as const,
+    name: "视觉分析",
+    configKeys: "auxiliary.vision + agent.image_input_mode",
+    to: "/vision",
+    destination: "图像与语音 · 图片理解",
+  },
+  {
+    id: "web_extract" as const,
+    name: "网页正文摘要",
+    configKeys: "auxiliary.web_extract",
+    to: "/web",
+    destination: "联网与浏览器 · 联网检索",
+  },
+  {
+    id: "compression" as const,
+    name: "上下文压缩",
+    configKeys: "auxiliary.compression + context.engine",
+    to: "/models/context",
+    destination: "模型 · 上下文",
+  },
+] as const;
+
+const MIGRATED_SET = new Set<AuxiliaryTaskId>(
+  AUXILIARY_MIGRATED_TASK_LINKS.map((item) => item.id),
+);
+
+export const AUXILIARY_OWNED_TASKS: readonly AuxiliaryTaskDefinition[] = AUXILIARY_TASKS.filter(
+  (task) => !MIGRATED_SET.has(task.id),
+);
+
+export const AUXILIARY_TASK_BY_ID: Record<AuxiliaryTaskId, AuxiliaryTaskDefinition> =
+  Object.fromEntries(AUXILIARY_TASKS.map((t) => [t.id, t])) as Record<
+    AuxiliaryTaskId,
+    AuxiliaryTaskDefinition
+  >;
+
+function asRecord(value: unknown): Record<string, any> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, any>)
+    : {};
+}
+
+export function getAuxiliarySlot(
+  config: Record<string, any> | undefined,
+  task: AuxiliaryTaskId,
+): Record<string, any> {
+  return asRecord(asRecord(config?.auxiliary)[task]);
+}
+
+export function auxiliaryFormFromConfig(
+  config: Record<string, any> | undefined,
+  task: AuxiliaryTaskId,
+): AuxiliaryTaskForm {
+  const slot = getAuxiliarySlot(config, task);
+  const rawExtraBody = slot.extra_body;
+  const extraBody =
+    rawExtraBody && typeof rawExtraBody === "object" && Object.keys(rawExtraBody).length > 0
+      ? JSON.stringify(rawExtraBody, null, 2)
+      : "";
+  return {
+    provider: typeof slot.provider === "string" && slot.provider.trim() ? slot.provider.trim() : "auto",
+    model: typeof slot.model === "string" ? slot.model : "",
+    timeout: slot.timeout != null ? String(slot.timeout) : "",
+    baseUrl: typeof slot.base_url === "string" ? slot.base_url : "",
+    apiKey: "",
+    downloadTimeout: slot.download_timeout != null ? String(slot.download_timeout) : "",
+    extraBody,
+  };
+}
+
+/**
+ * 仅提交 `auxiliary.<task>` 的稀疏补丁，避免整包 PUT 覆盖其它页面刚写入的 toolset 选型。
+ */
+export function buildAuxiliarySlotPatch(
+  config: Record<string, any> | undefined,
+  task: AuxiliaryTaskId,
+  form: AuxiliaryTaskForm,
+): { patch?: Record<string, any>; error?: string } {
+  const existing = getAuxiliarySlot(config, task);
+  const nextSlot: Record<string, any> = {
+    ...existing,
+    provider: form.provider.trim() || "auto",
+    model: form.provider === "auto" ? "" : form.model.trim(),
+    base_url: form.baseUrl.trim(),
+  };
+
+  const timeoutRaw = form.timeout.trim();
+  if (timeoutRaw) {
+    const parsed = Number(timeoutRaw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return { error: "超时时间必须是大于 0 的数字（秒）。" };
+    }
+    nextSlot.timeout = parsed;
+  } else {
+    nextSlot.timeout = null;
+  }
+
+  if (task === "vision") {
+    const dlRaw = form.downloadTimeout.trim();
+    if (dlRaw) {
+      const parsed = Number(dlRaw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        return { error: "图片下载超时必须是大于 0 的数字（秒）。" };
+      }
+      nextSlot.download_timeout = parsed;
+    } else {
+      nextSlot.download_timeout = null;
+    }
+  }
+
+  if (form.apiKey.trim()) {
+    nextSlot.api_key = form.apiKey.trim();
+  }
+
+  const extraRaw = form.extraBody.trim();
+  if (extraRaw) {
+    try {
+      const parsed = JSON.parse(extraRaw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { error: "extra_body 必须是 JSON 对象。" };
+      }
+      nextSlot.extra_body = parsed;
+    } catch {
+      return { error: "extra_body 不是合法的 JSON。" };
+    }
+  } else if ("extra_body" in existing) {
+    nextSlot.extra_body = {};
+  }
+
+  return {
+    patch: {
+      auxiliary: {
+        [task]: nextSlot,
+      },
+    },
+  };
+}
+
+/**
+ * 重置辅助模型页自有的 8 项后台任务为自动，严禁覆盖已迁出的 vision / web_extract / compression。
+ */
+export function buildOwnedAuxiliaryResetPatch(): Record<string, any> {
+  const auxiliary: Record<string, any> = {};
+  for (const task of AUXILIARY_OWNED_TASKS) {
+    auxiliary[task.id] = {
+      provider: "auto",
+      model: "",
+      base_url: "",
+      timeout: null,
+    };
+  }
+  return { auxiliary };
+}
+
+export function isLikelyVisionCapable(
+  providerId: string,
+  model: string,
+  providers: readonly ProviderPreset[],
+): boolean {
+  if (!model.trim()) return true;
+  const provider = providers.find((item) => item.id === providerId);
+  const entry = provider?.models.find((item) => item.id === model);
+  if (entry?.supportsVision) return true;
+  return /\b(vl|vision|gemini|claude|gpt-4o|gpt-5|gpt-6|pixtral|llava|qwen.*vl)\b/i.test(
+    `${providerId} ${model}`,
+  );
+}
+
+export function getAuxiliaryModelOptions(
+  providerId: string,
+  providers: readonly ProviderPreset[],
+  currentModel: string,
+): string[] {
+  const preset = providers.find((item) => item.id === providerId);
+  const ids = preset ? preset.models.map((m) => m.id) : [];
+  return Array.from(new Set([currentModel, ...ids].filter(Boolean)));
+}
+
+export function describeAuxiliarySlot(
+  config: Record<string, any> | undefined,
+  task: AuxiliaryTaskId,
+): string {
+  const slot = getAuxiliarySlot(config, task);
+  const provider = typeof slot.provider === "string" && slot.provider.trim() ? slot.provider.trim() : "auto";
+  if (provider === "auto") return "自动";
+  const model = typeof slot.model === "string" && slot.model.trim() ? slot.model.trim() : "";
+  return model ? `${provider} · ${model}` : provider;
+}
+
+export function countCustomizedOwnedAuxiliary(config: Record<string, any> | undefined): number {
+  return AUXILIARY_OWNED_TASKS.filter((task) => {
+    const slot = getAuxiliarySlot(config, task.id);
+    const provider = typeof slot.provider === "string" ? slot.provider.trim() : "";
+    return Boolean(provider && provider !== "auto");
+  }).length;
+}

@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import {
+  AiTerminalIcon,
   DocFileConfigIcon,
   ImConnectIcon,
   ImDriveIcon,
@@ -9,6 +10,7 @@ import {
   SysEnvIcon,
   SysHealthIcon,
   SysInfoIcon,
+  SysKeyIcon,
   SysLogsIcon,
   SysShieldOkIcon,
   UiBellIcon,
@@ -33,6 +35,7 @@ export const ENGINE_ROUTES = [
   "/background",
   "/kernel",
   "/config",
+  "/env-vars",
 ] as const;
 
 export const DIAGNOSTICS_ROUTES = [
@@ -40,6 +43,7 @@ export const DIAGNOSTICS_ROUTES = [
   "/env",
   "/logs",
   "/debug",
+  "/console",
 ] as const;
 
 export const UPDATES_ABOUT_ROUTES = [
@@ -71,8 +75,8 @@ export interface AdvancedHubTabMeta<Value extends string> {
 }
 
 export type PreferencesTabId = "common" | "theme" | "notifications" | "security";
-export type EngineTabId = "connection" | "background" | "kernel" | "config";
-export type DiagnosticsTabId = "health" | "env" | "logs" | "debug";
+export type EngineTabId = "connection" | "background" | "kernel" | "config" | "env-vars";
+export type DiagnosticsTabId = "health" | "env" | "logs" | "debug" | "console";
 export type UpdatesAboutTabId = "updates" | "about";
 
 export const PREFERENCES_TABS: readonly AdvancedHubTabMeta<PreferencesTabId>[] = [
@@ -87,6 +91,7 @@ export const ENGINE_TABS: readonly AdvancedHubTabMeta<EngineTabId>[] = [
   { value: "background", label: "后台服务", path: "/background", icon: ImGatewayIcon },
   { value: "kernel", label: "内核管理", path: "/kernel", icon: ImDriveIcon },
   { value: "config", label: "高级参数", path: "/config", icon: DocFileConfigIcon },
+  { value: "env-vars", label: "密钥与环境变量", path: "/env-vars", icon: SysKeyIcon },
 ];
 
 export const DIAGNOSTICS_TABS: readonly AdvancedHubTabMeta<DiagnosticsTabId>[] = [
@@ -94,6 +99,7 @@ export const DIAGNOSTICS_TABS: readonly AdvancedHubTabMeta<DiagnosticsTabId>[] =
   { value: "env", label: "本机环境", path: "/env", icon: SysEnvIcon },
   { value: "logs", label: "运行日志", path: "/logs", icon: SysLogsIcon },
   { value: "debug", label: "调试与排障", path: "/debug", icon: SysDebugIcon },
+  { value: "console", label: "命令行", path: "/console", icon: AiTerminalIcon },
 ];
 
 export const UPDATES_ABOUT_TABS: readonly AdvancedHubTabMeta<UpdatesAboutTabId>[] = [

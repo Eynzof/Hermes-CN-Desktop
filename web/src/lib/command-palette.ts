@@ -1,4 +1,5 @@
 import type { ArtifactSummary, FsEntry, SessionSummary, SkillInfo } from "@hermes/protocol";
+import { CAPABILITY_PALETTE_COMMANDS } from "./command-palette-capability-commands";
 import { resolveSkillOrigin } from "@/lib/skill-origin";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -220,6 +221,7 @@ export const COMMAND_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
     defaultVisible: true,
     priority: 4,
   },
+  ...CAPABILITY_PALETTE_COMMANDS,
   {
     id: "command-models",
     group: "commands",

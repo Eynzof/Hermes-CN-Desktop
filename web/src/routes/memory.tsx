@@ -8,6 +8,7 @@ import {
   ImRefreshIcon,
   UiSlidersIcon,
 } from "@hermes/icons";
+import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import {
   useAddMemoryEntry,
   useMemory,
@@ -16,6 +17,7 @@ import {
   useSaveUserProfile,
   useUpdateMemoryEntry,
 } from "@/hooks/use-memory";
+import hub from "@/components/settings/capability-hub.module.css";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
@@ -138,6 +140,10 @@ function RemoteMemoryRoute() {
 
 function LocalMemoryRoute() {
   const memoryQuery = useMemory();
+  const { data: config } = useConfig();
+  const patchConfig = usePatchConfig();
+  const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
+  const userProfileWriteEnabled = config?.memory?.user_profile_enabled !== false;
   const pendingSummary = useMemoryPendingSummary();
   const openPendingDialog = useSetAtom(openPendingMemoryDialogAtom);
   const pendingCount = pendingSummary.data?.pendingCount ?? 0;
@@ -226,18 +232,84 @@ function LocalMemoryRoute() {
       sub={pageSub}
       tabs={<MemorySystemTabs active="memory" end={tabActions} />}
     >
-      {memoryQuery.isError && !data ? (
-        <div className={s.memoryPage}>
-          <div className={s.errorState}>记忆读取失败：{errorMessage(memoryQuery.error)}</div>
-          <Button type="button" variant="outline" onClick={() => void memoryQuery.refetch()}>重试</Button>
-        </div>
-      ) : isLoading || !data ? (
-        <LoadingState variant="page" label="正在加载记忆…" />
-      ) : (
-        <div className={s.memoryPage}>
-          <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
+      <div className={s.memoryPage}>
+        <section className={hub.card} aria-label="内置记忆写入开关">
+          <div className={hub.cardHead}>
+            <div className={hub.cardHeadMeta}>
+              <h3 className={hub.cardTitle}>记忆写入开关</h3>
+              <p className={hub.cardSub}>
+                控制 Hermes 是否自动将长期事实和用户偏好写入当前档案的内置记忆文件。
+              </p>
+            </div>
+            <span
+              className={hub.badge}
+              data-tone={memoryWriteEnabled && userProfileWriteEnabled ? "ok" : "warn"}
+            >
+              {memoryWriteEnabled && userProfileWriteEnabled
+                ? "事实与画像均开启"
+                : memoryWriteEnabled || userProfileWriteEnabled
+                  ? "部分开启"
+                  : "写入已关闭"}
+            </span>
+          </div>
+          <div>
+            <div className={hub.row}>
+              <div className={hub.rowText}>
+                <div className={hub.rowLabel}>
+                  <span>启用长期事实记忆</span>
+                  <code className={hub.mono}>memory.memory_enabled</code>
+                </div>
+                <div className={hub.rowSub}>写入当前档案的 memories/MEMORY.md。</div>
+              </div>
+              <button
+                type="button"
+                className={hub.toggle}
+                aria-label="启用长期事实记忆"
+                data-on={memoryWriteEnabled ? "true" : undefined}
+                disabled={patchConfig.isPending}
+                onClick={() =>
+                  patchConfig.mutate({
+                    memory: { memory_enabled: !memoryWriteEnabled },
+                  })
+                }
+              />
+            </div>
+            <div className={hub.row}>
+              <div className={hub.rowText}>
+                <div className={hub.rowLabel}>
+                  <span>启用用户画像</span>
+                  <code className={hub.mono}>memory.user_profile_enabled</code>
+                </div>
+                <div className={hub.rowSub}>写入当前档案的 memories/USER.md。</div>
+              </div>
+              <button
+                type="button"
+                className={hub.toggle}
+                aria-label="启用用户画像"
+                data-on={userProfileWriteEnabled ? "true" : undefined}
+                disabled={patchConfig.isPending}
+                onClick={() =>
+                  patchConfig.mutate({
+                    memory: { user_profile_enabled: !userProfileWriteEnabled },
+                  })
+                }
+              />
+            </div>
+          </div>
+        </section>
 
-          <div className={s.capacityGrid}>
+        {memoryQuery.isError && !data ? (
+          <>
+            <div className={s.errorState}>记忆读取失败：{errorMessage(memoryQuery.error)}</div>
+            <Button type="button" variant="outline" onClick={() => void memoryQuery.refetch()}>重试</Button>
+          </>
+        ) : isLoading || !data ? (
+          <LoadingState variant="page" label="正在加载记忆…" />
+        ) : (
+          <>
+            <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
+
+            <div className={s.capacityGrid}>
             <CapacityBar
               label="记忆"
               used={data.memory.charCount}
@@ -386,8 +458,9 @@ function LocalMemoryRoute() {
               </div>
             </section>
           )}
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </SectionShell>
   );
 }

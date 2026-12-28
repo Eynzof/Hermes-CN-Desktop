@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKUP_ITEMS, CONFIG_ITEMS } from "./capability-sidebar";
+import { BACKUP_ITEMS, CONFIG_ITEMS, EXTENSION_ITEMS } from "./capability-sidebar";
 import {
   TOP_TABS,
   chatRailDestination,
@@ -26,14 +26,16 @@ describe("TOP_TABS", () => {
     expect(tabFor("/im/dingtalk")).toBe("skills");
     expect(tabFor("/im/wecom")).toBe("skills");
     expect(tabFor("/im/qq")).toBe("skills");
-    expect(CONFIG_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
+    expect(EXTENSION_ITEMS.some((item) => item.label === "消息接入" && item.path === "/im/feishu")).toBe(true);
   });
 
-  it("routes background service and security under the 03 advanced tab", () => {
+  it("routes background service, security, console, and env-vars under the 03 advanced tab", () => {
     expect(tabFor("/background")).toBe("advanced");
     expect(tabFor("/background/status")).toBe("advanced");
     expect(tabFor("/backgroundx")).toBeUndefined();
     expect(tabFor("/security")).toBe("advanced");
+    expect(tabFor("/console")).toBe("advanced");
+    expect(tabFor("/env-vars")).toBe("advanced");
     expect(CONFIG_ITEMS.some((item) => item.path === "/background")).toBe(false);
   });
 
@@ -70,24 +72,27 @@ describe("TOP_TABS", () => {
     expect(tabFor("/updates")).toBe("advanced");
   });
 
-  it("shows config migration in the 023 backup and restore sidebar section", () => {
-    expect(BACKUP_ITEMS.some((item) => item.label === "配置迁移" && item.path === "/config-migration")).toBe(true);
+  it("shows profiles/persona and backup/migration hubs under the 023 archive and data section", () => {
+    expect(BACKUP_ITEMS.some((item) => item.label === "档案与人格" && item.path === "/profiles")).toBe(true);
+    expect(BACKUP_ITEMS.some((item) => item.label === "备份与迁移" && item.path === "/backup")).toBe(true);
   });
 
-  it("keeps backup restore under the 02 config tab and backup sidebar section", () => {
+  it("keeps backup restore and migration under the 02 config tab", () => {
     expect(tabFor("/backup")).toBe("skills");
-    expect(BACKUP_ITEMS.some((item) => item.label === "备份恢复" && item.path === "/backup")).toBe(true);
+    expect(tabFor("/config-migration")).toBe("skills");
   });
 
-  it("keeps voice setup under the 02 config tab and sidebar section", () => {
+  it("keeps media routes (vision, image-gen, voice) under the 02 config tab and 图像与语音 hub", () => {
+    expect(tabFor("/vision")).toBe("skills");
+    expect(tabFor("/image-gen")).toBe("skills");
     expect(tabFor("/voice")).toBe("skills");
-    expect(CONFIG_ITEMS.some((item) => item.label === "语音" && item.path === "/voice")).toBe(true);
+    expect(CONFIG_ITEMS.some((item) => item.label === "图像与语音" && item.path === "/vision")).toBe(true);
   });
 
-  it("keeps soul under the 02 config tab and sidebar section", () => {
+  it("keeps soul under the 02 config tab and 档案与人格 hub", () => {
     expect(tabFor("/soul")).toBe("skills");
     expect(tabFor("/soul/edit")).toBe("skills");
-    expect(CONFIG_ITEMS.some((item) => item.label === "人格" && item.path === "/soul")).toBe(true);
+    expect(BACKUP_ITEMS.some((item) => item.label === "档案与人格" && item.path === "/profiles")).toBe(true);
   });
 
   it("keeps built-in and external memory together under the 02 config tab", () => {

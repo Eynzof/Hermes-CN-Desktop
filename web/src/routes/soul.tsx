@@ -11,6 +11,7 @@ import { PersonaMarketPanel } from "@/components/persona/persona-market-panel";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSoulEditor, type SoulEditor } from "@/hooks/use-soul-editor";
+import { ProfilesPersonaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -41,7 +42,11 @@ export function SoulRoute() {
   const clean = !errorMessage && !editor.dirty && !editor.conflict && !editor.pendingDraft;
 
   return (
-    <SectionShell title="人格" sub="从人格市场挑选，或自己编辑 SOUL.md">
+    <SectionShell
+      title="档案与人格"
+      sub="从人格市场挑选，或自己编辑 SOUL.md"
+      tabs={<ProfilesPersonaHubTabs active="soul" />}
+    >
       <SettingsHero
         ok={!errorMessage}
         icon={<AiSoulIcon size={24} />}

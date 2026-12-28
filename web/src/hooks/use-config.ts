@@ -80,7 +80,32 @@ export function useSaveConfig() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });
+      qc.invalidateQueries({ queryKey: ["toolsets"] });
       // 服务商已变更，工作台须重新请求模型清单。
+      void refreshModelOptions(qc);
+    },
+  });
+}
+
+/**
+ * 稀疏补丁写入 `PUT /api/config`（Core 端执行 deep-merge）。
+ * 相比整包 `{ ...config }`，仅提交改动分支，防止陈旧缓存覆盖其它页面刚写入的 toolset 选型。
+ */
+export function usePatchConfig(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
+  return useMutation({
+    mutationFn: (patch: Record<string, any>) =>
+      putJSON(
+        withProfileQuery("/api/config", profile),
+        buildConfigUpdateRequest(patch),
+        MutationOkResponse,
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["config"] });
+      qc.invalidateQueries({ queryKey: ["model-info"] });
+      qc.invalidateQueries({ queryKey: ["toolsets"] });
       void refreshModelOptions(qc);
     },
   });

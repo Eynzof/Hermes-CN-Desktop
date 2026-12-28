@@ -1,0 +1,191 @@
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { CtrlArrowRightIcon } from "@hermes/icons";
+import { Button, LoadingState } from "@hermes/shared-ui";
+import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
+import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
+import { useConfig, usePatchConfig } from "@/hooks/use-config";
+import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
+import {
+  AUXILIARY_MIGRATED_TASK_LINKS,
+  AUXILIARY_OWNED_TASKS,
+  AUXILIARY_TASK_BY_ID,
+  buildOwnedAuxiliaryResetPatch,
+  describeAuxiliarySlot,
+} from "@/lib/auxiliary-config";
+import type { AuxiliaryTaskId } from "./settings-models-constants";
+import { SectionShell } from "./section-shell";
+import s from "@/components/settings/capability-hub.module.css";
+
+function ownedTaskFromHash(hash: string): AuxiliaryTaskId | null {
+  const match = hash.match(/^#auxiliary-(.+)$/);
+  if (!match) return null;
+  const candidate = match[1] as AuxiliaryTaskId;
+  return AUXILIARY_OWNED_TASKS.some((task) => task.id === candidate) ? candidate : null;
+}
+
+export function ModelsAuxiliaryRoute() {
+  const navigate = useNavigate();
+  const { hash } = useLocation();
+  const { sub, counts } = useModelsHubMeta();
+  const { data: config, isLoading } = useConfig();
+  const patchConfig = usePatchConfig();
+
+  const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
+    () => ownedTaskFromHash(hash) ?? AUXILIARY_OWNED_TASKS[0].id,
+  );
+  const [resetMessage, setResetMessage] = useState("");
+
+  useEffect(() => {
+    const fromHash = ownedTaskFromHash(hash);
+    if (fromHash) {
+      setSelectedTask(fromHash);
+    }
+  }, [hash]);
+
+  const currentDef = AUXILIARY_TASK_BY_ID[selectedTask] ?? AUXILIARY_OWNED_TASKS[0];
+  const commonTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "common");
+  const advancedTasks = AUXILIARY_OWNED_TASKS.filter((task) => task.group === "advanced");
+
+  const handleResetOwned = async () => {
+    setResetMessage("");
+    try {
+      // T5 guardrail: reset ONLY the 8 background tasks owned by this page.
+      await patchConfig.mutateAsync(buildOwnedAuxiliaryResetPatch());
+      setResetMessage("已将本页 8 项后台辅助任务全部重置为自动（不影响视觉、网页摘要与上下文压缩）。");
+    } catch (err) {
+      setResetMessage(err instanceof Error ? err.message : "重置失败");
+    }
+  };
+
+  return (
+    <SectionShell title="模型" sub={sub} tabs={<ModelsHubTabs active="auxiliary" counts={counts} />}>
+      {isLoading || !config ? (
+        <LoadingState variant="page" label="正在加载辅助模型配置…" />
+      ) : (
+        <div className={s.page}>
+          <section className={s.card}>
+            <div className={s.cardHead}>
+              <div className={s.cardHeadMeta}>
+                <h3 className={s.cardTitle}>由专用页面管理的辅助任务</h3>
+                <p className={s.cardSub}>
+                  以下 3 项已合并至各自对应的能力页中统一配置，这里仅展示当前生效状态。
+                </p>
+              </div>
+            </div>
+            <div>
+              {AUXILIARY_MIGRATED_TASK_LINKS.map((item) => (
+                <div key={item.id} className={s.row}>
+                  <div className={s.rowText}>
+                    <div className={s.rowLabel}>
+                      <span>{item.name}</span>
+                      <code className={s.mono}>{item.configKeys}</code>
+                    </div>
+                    <div className={s.rowSub}>
+                      当前：{describeAuxiliarySlot(config, item.id)}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    trailingIcon={<CtrlArrowRightIcon size={12} />}
+                    onClick={() => navigate(item.to)}
+                  >
+                    前往「{item.destination}」
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className={s.card}>
+            <div className={s.cardHead}>
+              <div className={s.cardHeadMeta}>
+                <h3 className={s.cardTitle}>后台辅助任务（{AUXILIARY_OWNED_TASKS.length} 项）</h3>
+                <p className={s.cardSub}>
+                  选「自动」时沿用主模型；为高频低成本任务指定独立模型可降低开销并加快响应。
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={patchConfig.isPending}
+                onClick={() => void handleResetOwned()}
+              >
+                全部改回自动（仅本页 8 项）
+              </Button>
+            </div>
+
+            {resetMessage ? <div className={s.feedbackOk}>{resetMessage}</div> : null}
+
+            <div className={s.auxSplit}>
+              <div className={s.auxList} role="listbox" aria-label="后台辅助任务列表">
+                <div className={s.sectionHeading}>常用任务</div>
+                {commonTasks.map((task) => (
+                  <button
+                    key={task.id}
+                    id={`auxiliary-${task.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selectedTask === task.id}
+                    className={s.auxItem}
+                    data-active={selectedTask === task.id ? "true" : undefined}
+                    onClick={() => setSelectedTask(task.id)}
+                  >
+                    <span>{task.name}</span>
+                    <span className={s.auxItemVal}>{describeAuxiliarySlot(config, task.id)}</span>
+                  </button>
+                ))}
+                <div className={s.sectionHeading} style={{ marginTop: 8 }}>看板与维护</div>
+                {advancedTasks.map((task) => (
+                  <button
+                    key={task.id}
+                    id={`auxiliary-${task.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selectedTask === task.id}
+                    className={s.auxItem}
+                    data-active={selectedTask === task.id ? "true" : undefined}
+                    onClick={() => setSelectedTask(task.id)}
+                  >
+                    <span>{task.name}</span>
+                    <span className={s.auxItemVal}>{describeAuxiliarySlot(config, task.id)}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className={s.card}>
+                <div className={s.cardHead}>
+                  <div className={s.cardHeadMeta}>
+                    <h4 className={s.cardTitle}>{currentDef.name}</h4>
+                    <p className={s.cardSub}>{currentDef.description}</p>
+                  </div>
+                  <div className={s.rowActions}>
+                    <span className={s.badge}>{describeAuxiliarySlot(config, currentDef.id)}</span>
+                    {currentDef.id === "approval" ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => navigate("/security#approval-mode")}
+                      >
+                        审批模式设置
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <AuxiliarySlotEditor
+                  key={currentDef.id}
+                  taskId={currentDef.id}
+                  saveLabel={`保存「${currentDef.name}」`}
+                />
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+    </SectionShell>
+  );
+}

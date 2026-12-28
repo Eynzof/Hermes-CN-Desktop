@@ -19,9 +19,17 @@ export const routeLoaders = {
   groups: () => import("@/routes/groups"),
   groupRoom: () => import("@/routes/group-room"),
   agents: () => import("@/routes/agents"),
+  capabilities: () => import("@/routes/capabilities"),
   skills: () => import("@/routes/skills"),
   models: () => import("@/routes/models"),
+  modelsAuxiliary: () => import("@/routes/models-auxiliary"),
+  modelsContext: () => import("@/routes/models-context"),
+  modelsMoa: () => import("@/routes/models-moa"),
   subscriptions: () => import("@/routes/subscriptions"),
+  webSearch: () => import("@/routes/web-search"),
+  browserSettings: () => import("@/routes/browser-settings"),
+  visionSettings: () => import("@/routes/vision-settings"),
+  imageGen: () => import("@/routes/image-gen"),
   voice: () => import("@/routes/voice"),
   backup: () => import("@/routes/backup"),
   configMigration: () => import("@/routes/config-migration"),
@@ -103,9 +111,17 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path === "/groups") return "groups";
   if (path.startsWith("/groups/")) return "groupRoom";
   if (path === "/agents") return "agents";
+  if (path === "/capabilities") return "capabilities";
   if (path === "/skills") return "skills";
   if (path === "/models") return "models";
+  if (path === "/models/auxiliary") return "modelsAuxiliary";
+  if (path === "/models/context") return "modelsContext";
+  if (path === "/models/moa") return "modelsMoa";
   if (path === "/subscriptions" || path.startsWith("/subscriptions/")) return "subscriptions";
+  if (path === "/web") return "webSearch";
+  if (path === "/browser") return "browserSettings";
+  if (path === "/vision") return "visionSettings";
+  if (path === "/image-gen") return "imageGen";
   if (path === "/voice") return "voice";
   if (path === "/backup") return "backup";
   if (path === "/config-migration") return "configMigration";
@@ -135,6 +151,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
     path === "/connection" ||
     path === "/kernel" ||
     path === "/env" ||
+    path === "/env-vars" ||
     path === "/about" ||
     path === "/settings" ||
     path.startsWith("/advanced")

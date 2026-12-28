@@ -17,6 +17,7 @@ import { reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
+import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -151,7 +152,11 @@ export function BackupRoute() {
 
   if (runtime.isAttached()) {
     return (
-      <SectionShell title="备份与恢复" sub="备份与恢复只适用于内置内核">
+      <SectionShell
+        title="备份与迁移"
+        sub="备份与恢复只适用于内置内核"
+        tabs={<BackupMigrationHubTabs active="backup" />}
+      >
         <Alert tone="info" size="sm">
           当前正在使用外部 Hermes，桌面端无法替它备份或恢复。请到那台 Hermes 所在的机器上操作。
         </Alert>
@@ -160,7 +165,11 @@ export function BackupRoute() {
   }
 
   return (
-    <SectionShell title="备份与恢复" sub="把当前档案完整导出为压缩包，或从压缩包恢复">
+    <SectionShell
+      title="备份与迁移"
+      sub="把当前档案完整导出为压缩包，或从压缩包恢复"
+      tabs={<BackupMigrationHubTabs active="backup" />}
+    >
       <SettingsHero
         ok={!busy}
         icon={<AiBackupIcon size={24} />}

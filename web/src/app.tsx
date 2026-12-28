@@ -56,9 +56,17 @@ const ArtifactsRoute = lazy(() => routeLoaders.artifacts().then((m) => ({ defaul
 const GroupsRoute = lazy(() => routeLoaders.groups().then((m) => ({ default: m.GroupsRoute })));
 const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ default: m.GroupRoomRoute })));
 const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
+const CapabilitiesRoute = lazy(() => routeLoaders.capabilities().then((m) => ({ default: m.CapabilitiesRoute })));
 const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
 const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
+const ModelsAuxiliaryRoute = lazy(() => routeLoaders.modelsAuxiliary().then((m) => ({ default: m.ModelsAuxiliaryRoute })));
+const ModelsContextRoute = lazy(() => routeLoaders.modelsContext().then((m) => ({ default: m.ModelsContextRoute })));
+const ModelsMoaRoute = lazy(() => routeLoaders.modelsMoa().then((m) => ({ default: m.ModelsMoaRoute })));
 const SubscriptionsRoute = lazy(() => routeLoaders.subscriptions().then((m) => ({ default: m.SubscriptionsRoute })));
+const WebSearchRoute = lazy(() => routeLoaders.webSearch().then((m) => ({ default: m.WebSearchRoute })));
+const BrowserSettingsRoute = lazy(() => routeLoaders.browserSettings().then((m) => ({ default: m.BrowserSettingsRoute })));
+const VisionSettingsRoute = lazy(() => routeLoaders.visionSettings().then((m) => ({ default: m.VisionSettingsRoute })));
+const ImageGenRoute = lazy(() => routeLoaders.imageGen().then((m) => ({ default: m.ImageGenRoute })));
 const VoiceRoute = lazy(() => routeLoaders.voice().then((m) => ({ default: m.VoiceRoute })));
 const BackupRoute = lazy(() => routeLoaders.backup().then((m) => ({ default: m.BackupRoute })));
 const ConfigMigrationRoute = lazy(() => routeLoaders.configMigration().then((m) => ({ default: m.ConfigMigrationRoute })));
@@ -125,9 +133,17 @@ function BackendApp() {
             <Route path="/groups" element={bound(<GroupsRoute />)} />
             <Route path="/groups/:roomId" element={bound(<GroupRoomRoute />)} />
             <Route path="/agents" element={bound(<AgentsRoute />)} />
+            <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
             <Route path="/skills" element={bound(<SkillsRoute />)} />
             <Route path="/models" element={bound(<ModelsRoute />)} />
+            <Route path="/models/auxiliary" element={bound(<ModelsAuxiliaryRoute />)} />
+            <Route path="/models/context" element={bound(<ModelsContextRoute />)} />
+            <Route path="/models/moa" element={bound(<ModelsMoaRoute />)} />
             <Route path="/subscriptions" element={bound(<SubscriptionsRoute />)} />
+            <Route path="/web" element={bound(<WebSearchRoute />)} />
+            <Route path="/browser" element={bound(<BrowserSettingsRoute />)} />
+            <Route path="/vision" element={bound(<VisionSettingsRoute />)} />
+            <Route path="/image-gen" element={bound(<ImageGenRoute />)} />
             <Route path="/voice" element={bound(<VoiceRoute />)} />
             <Route path="/backup" element={bound(<BackupRoute />)} />
             <Route path="/config-migration" element={bound(<ConfigMigrationRoute />)} />
@@ -156,6 +172,7 @@ function BackendApp() {
             <Route path="/kernel" element={bound(<AdvancedRoute />)} />
             <Route path="/background" element={bound(<BackgroundRoute />)} />
             <Route path="/env" element={bound(<AdvancedRoute />)} />
+            <Route path="/env-vars" element={bound(<AdvancedRoute />)} />
             <Route path="/coding-agents" element={bound(<CodingAgentsRoute />)} />
             <Route path="/updates" element={bound(<UpdatesRoute />)} />
             <Route path="/about" element={bound(<AdvancedRoute />)} />

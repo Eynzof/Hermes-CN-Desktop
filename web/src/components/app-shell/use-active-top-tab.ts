@@ -80,6 +80,8 @@ const ADVANCED_ROUTES = [
   "/background",
   "/kernel",
   "/env",
+  "/env-vars",
+  "/console",
   "/about",
   "/updates",
   "/advanced",
@@ -111,6 +113,11 @@ export const TOP_TABS: readonly TopTabDef[] = [
     href: "/models",
     icon: UiSlidersIcon,
     matches: (path) =>
+      isRoute(path, "/capabilities") ||
+      isRoute(path, "/web") ||
+      isRoute(path, "/browser") ||
+      isRoute(path, "/vision") ||
+      isRoute(path, "/image-gen") ||
       path.startsWith("/skills") ||
       path.startsWith("/backup") ||
       path.startsWith("/mcp") ||
@@ -121,7 +128,6 @@ export const TOP_TABS: readonly TopTabDef[] = [
       path.startsWith("/config-migration") ||
       path.startsWith("/soul") ||
       path.startsWith("/cron") ||
-      path.startsWith("/console") ||
       path.startsWith("/coding-agents") ||
       isImRoute(path) ||
       isMemorySystemRoute(path),

@@ -5,19 +5,24 @@ import {
   AiCronIcon,
   AiMcpIcon,
   AiMemoryIcon,
-  AiMigrationIcon,
   AiModelIcon,
   AiProfilesIcon,
   AiSkillsIcon,
-  AiSoulIcon,
-  AiTerminalIcon,
-  AiVoiceIcon,
+  DocImageIcon,
+  DocTreeIcon,
   ImChatMultiIcon,
-  NavUserIcon,
+  ImNetworkIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
+import {
+  isBackupMigrationRoute,
+  isMediaRoute,
+  isModelsHubRoute,
+  isProfilesPersonaRoute,
+  isWebBrowserRoute,
+} from "./config-hub-tabs";
 import { isImRoute, isMemorySystemRoute } from "./use-active-top-tab";
 import s from "./debug-sidebar.module.css";
 
@@ -27,33 +32,37 @@ interface CapabilityItem {
   icon: HermesIconComponent;
   shortcut?: string;
   title?: string;
-  /** Optional custom route matcher for multi-tab hubs (IM / Memory). */
+  /** Optional custom route matcher for multi-tab hubs. */
   matches?: (pathname: string) => boolean;
 }
 
 export const CONFIG_ITEMS: readonly CapabilityItem[] = [
-  { label: "模型", path: "/models", icon: AiModelIcon },
   {
-    label: "订阅",
-    path: "/subscriptions",
-    icon: NavUserIcon,
-    title: "管理 Google AI Ultra、ChatGPT / Codex、Grok、Nous 等账号订阅登录与本机发现",
+    label: "能力总览",
+    path: "/capabilities",
+    icon: DocTreeIcon,
+    title: "查看当前档案的核心能力就绪状态，点击直达对应配置页",
   },
-  { label: "语音", path: "/voice", icon: AiVoiceIcon },
   {
-    label: "档案",
-    path: "/profiles",
-    icon: AiProfilesIcon,
-    title: "档案：每个档案有各自的配置、密钥、对话和技能",
+    label: "模型",
+    path: "/models",
+    icon: AiModelIcon,
+    title: "管理主模型、账号订阅、辅助模型、上下文压缩与 MoA 多模型协作",
+    matches: isModelsHubRoute,
   },
-  { label: "技能", path: "/skills", icon: AiSkillsIcon },
-  { label: "MCP", path: "/mcp", icon: AiMcpIcon },
   {
-    label: "消息接入",
-    path: "/im/feishu",
-    icon: ImChatMultiIcon,
-    title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
-    matches: isImRoute,
+    label: "联网与浏览器",
+    path: "/web",
+    icon: ImNetworkIcon,
+    title: "配置网页搜索、正文提取后端与本地/云端浏览器自动化",
+    matches: isWebBrowserRoute,
+  },
+  {
+    label: "图像与语音",
+    path: "/vision",
+    icon: DocImageIcon,
+    title: "配置图片理解（视觉分析）、图片生成服务与语音识别/朗读",
+    matches: isMediaRoute,
   },
   {
     label: "记忆系统",
@@ -62,37 +71,51 @@ export const CONFIG_ITEMS: readonly CapabilityItem[] = [
     title: "管理内置记忆（MEMORY.md / USER.md）与外置记忆后端",
     matches: isMemorySystemRoute,
   },
-  { label: "终端", path: "/console", icon: AiTerminalIcon, title: "终端：直接运行 Hermes 命令" },
-  {
-    label: "人格",
-    path: "/soul",
-    icon: AiSoulIcon,
-    title: "从人格市场挑选人格，或自己编辑 SOUL.md",
-  },
+];
+
+export const EXTENSION_ITEMS: readonly CapabilityItem[] = [
+  { label: "技能", path: "/skills", icon: AiSkillsIcon },
+  { label: "MCP", path: "/mcp", icon: AiMcpIcon },
   {
     label: "编程 Agent",
     path: "/coding-agents",
     icon: AiCodingAgentIcon,
     title: "检测本机的 Claude Code、Codex CLI，设置委派任务",
   },
+  {
+    label: "消息接入",
+    path: "/im/feishu",
+    icon: ImChatMultiIcon,
+    title: "接入飞书、微信、钉钉、企业微信或 QQ，在聊天工具里和 Hermes 对话",
+    matches: isImRoute,
+  },
+  { label: "定时任务", path: "/cron", icon: AiCronIcon },
 ];
 
 export const BACKUP_ITEMS: readonly CapabilityItem[] = [
-  { label: "备份恢复", path: "/backup", icon: AiBackupIcon },
-  { label: "配置迁移", path: "/config-migration", icon: AiMigrationIcon, shortcut: "/migration" },
-];
-
-const AUTOMATION_ITEMS: readonly CapabilityItem[] = [
-  { label: "定时任务", path: "/cron", icon: AiCronIcon },
+  {
+    label: "档案与人格",
+    path: "/profiles",
+    icon: AiProfilesIcon,
+    title: "管理多档案隔离配置，或从人格市场挑选与编辑 SOUL.md",
+    matches: isProfilesPersonaRoute,
+  },
+  {
+    label: "备份与迁移",
+    path: "/backup",
+    icon: AiBackupIcon,
+    title: "导出/恢复当前档案备份，或从其他 Hermes 环境迁移配置",
+    matches: isBackupMigrationRoute,
+  },
 ];
 
 export const CAPABILITY_SECTIONS: readonly {
   label: string;
   items: readonly CapabilityItem[];
 }[] = [
-  { label: "§021 · 配置", items: CONFIG_ITEMS },
-  { label: "§022 · 自动化", items: AUTOMATION_ITEMS },
-  { label: "§023 · 备份与恢复", items: BACKUP_ITEMS },
+  { label: "§021 · 模型与能力", items: CONFIG_ITEMS },
+  { label: "§022 · 扩展与自动化", items: EXTENSION_ITEMS },
+  { label: "§023 · 档案与数据", items: BACKUP_ITEMS },
 ];
 
 export function CapabilitySidebar() {
