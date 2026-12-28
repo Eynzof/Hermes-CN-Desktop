@@ -1,4 +1,5 @@
 import { detectHostOS, type HostOS } from "./runtime";
+import { cancelWheelFrame, requestWheelFrame, type WheelMove } from "./scroll-frame";
 import { readUiValue, subscribeUiKey } from "./ui-store";
 
 export const DISCRETE_WHEEL_SMOOTH_KEY = "hermes.discrete-wheel-smooth";
@@ -263,13 +264,6 @@ function isScrollableOverflow(value: string): boolean {
   return value === "auto" || value === "scroll" || value === "overlay";
 }
 
-function canScrollInDirection(el: HTMLElement, deltaY: number): boolean {
-  const maxTop = el.scrollHeight - el.clientHeight;
-  if (maxTop <= 1) return false;
-  if (deltaY < 0) return el.scrollTop > 0.5;
-  return el.scrollTop < maxTop - 0.5;
-}
-
 /**
  * Find the nearest vertically scrollable ancestor from `target` that can accept
  * scrolling in `deltaY`'s direction (preserving standard scroll chaining,
@@ -280,6 +274,19 @@ export function findScrollableAncestor(
   target: EventTarget | null,
   deltaY: number,
 ): HTMLElement | null {
+  return findScrollTarget(target, deltaY)?.el ?? null;
+}
+
+interface ScrollTarget {
+  el: HTMLElement;
+  style: CSSStyleDeclaration;
+}
+
+function findScrollTarget(
+  target: EventTarget | null,
+  deltaY: number,
+  active?: ScrollTarget | null,
+): ScrollTarget | null {
   if (typeof window === "undefined" || typeof document === "undefined") return null;
   let current: Element | null =
     target instanceof Element
@@ -298,13 +305,18 @@ export function findScrollableAncestor(
         return null;
       }
 
-      const style = window.getComputedStyle(current);
-      if (isScrollableOverflow(style.overflowY) && current.scrollHeight - current.clientHeight > 1) {
-        if (canScrollInDirection(current, deltaY)) {
-          return current;
-        }
-        if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") {
-          return null;
+      const maxTop = current.scrollHeight - current.clientHeight;
+      if (maxTop > 1) {
+        // The computed style object is live. Reuse it for the current burst,
+        // but still check nested targets, opt-outs and boundary chaining.
+        const style = active?.el === current ? active.style : window.getComputedStyle(current);
+        if (isScrollableOverflow(style.overflowY)) {
+          if (deltaY < 0 ? current.scrollTop > 0.5 : current.scrollTop < maxTop - 0.5) {
+            return { el: current, style };
+          }
+          if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") {
+            return null;
+          }
         }
       }
 
@@ -326,25 +338,18 @@ function wheelDeltaToPixels(event: WheelEvent, container: HTMLElement): number {
 
 function applyScrollTop(el: HTMLElement, top: number, hasSmoothScrollCss: boolean): void {
   if (hasSmoothScrollCss && typeof el.scrollTo === "function") {
-    const before = el.scrollTop;
     el.scrollTo({ top, behavior: "instant" });
-    // Some test DOM environments stub `scrollTo` as a no-op; keep `scrollTop` in sync.
-    if (el.scrollTop === before && Math.abs(top - before) > 0.01) {
-      el.scrollTop = top;
-    }
     return;
   }
   el.scrollTop = top;
 }
 
-interface ActiveSpringState {
-  el: HTMLElement;
+interface ActiveSpringState extends ScrollTarget {
   pos: number;
   target: number;
   velocity: number;
   lastAppliedTop: number;
   lastFrameTime: number;
-  rafId: number;
   hasSmoothScrollCss: boolean;
 }
 
@@ -406,16 +411,13 @@ export function installDiscreteWheelSmoother(
 
   const stopAnimation = () => {
     if (!activeSpring) return;
-    if (activeSpring.rafId) {
-      window.cancelAnimationFrame(activeSpring.rafId);
-    }
+    cancelWheelFrame(stepFrame);
     activeSpring = null;
   };
 
-  const stepFrame = (timestamp: number) => {
+  const stepFrame = (timestamp: number): WheelMove | undefined => {
     const state = activeSpring;
     if (!state) return;
-    state.rafId = 0;
 
     if (!state.el.isConnected) {
       activeSpring = null;
@@ -432,7 +434,13 @@ export function installDiscreteWheelSmoother(
     const maxTop = Math.max(0, state.el.scrollHeight - state.el.clientHeight);
     state.target = Math.max(0, Math.min(maxTop, state.target));
 
-    const dtSeconds = state.lastFrameTime > 0 ? (timestamp - state.lastFrameTime) / 1000 : 1 / 60;
+    // A wheel event can be delivered after the compositor timestamp of
+    // the very first rAF. Never move the spring's clock backwards.
+    const dtSeconds = (timestamp - state.lastFrameTime) / 1000;
+    if (dtSeconds <= 0) {
+      requestWheelFrame(stepFrame);
+      return;
+    }
     state.lastFrameTime = timestamp;
 
     const next = stepCriticallyDampedSpring(
@@ -444,8 +452,8 @@ export function installDiscreteWheelSmoother(
     );
 
     const clampedPos = Math.max(0, Math.min(maxTop, next.pos));
-    applyScrollTop(state.el, clampedPos, state.hasSmoothScrollCss);
-    state.lastAppliedTop = state.el.scrollTop;
+    // Keep the integrator continuous. Only quantize the value sent to the
+    // WebView, so slow tails and small ticks still accumulate displacement.
     state.pos = clampedPos;
     state.velocity = next.velocity;
 
@@ -453,22 +461,21 @@ export function installDiscreteWheelSmoother(
       (clampedPos <= 0 && state.target <= 0) ||
       (clampedPos >= maxTop && state.target >= maxTop);
 
-    if (next.settled || hitBoundary) {
-      if (hitBoundary) {
-        applyScrollTop(state.el, clampedPos <= 0 ? 0 : maxTop, state.hasSmoothScrollCss);
-      }
-      activeSpring = null;
-      return;
-    }
+    if (next.settled || hitBoundary) activeSpring = null;
+    else requestWheelFrame(stepFrame);
 
-    state.rafId = window.requestAnimationFrame(stepFrame);
+    const dpr = window.devicePixelRatio || 1;
+    const top = clampedPos === maxTop ? maxTop : Math.min(maxTop, Math.round(clampedPos * dpr) / dpr);
+    if (top === state.lastAppliedTop) return;
+    state.lastAppliedTop = top;
+    return { el: state.el, top, apply: () => applyScrollTop(state.el, top, state.hasSmoothScrollCss) };
   };
 
   const onWheel = (event: WheelEvent) => {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const nativeSignal = readNativeSignal();
     const kind = classifier.classify(event, now, activeSpring !== null, nativeSignal);
-    if (kind !== "discrete") {
+    if (kind !== "discrete" || !event.cancelable) {
       stats.bypassed += 1;
       if (nativeSignal.kind === "precise") {
         stats.nativePreciseHits += 1;
@@ -485,13 +492,14 @@ export function installDiscreteWheelSmoother(
       stats.nativeDiscreteHits += 1;
     }
 
-    const container = findScrollableAncestor(event.target, event.deltaY);
-    if (!container) {
+    const scrollTarget = findScrollTarget(event.target, event.deltaY, activeSpring);
+    if (!scrollTarget) {
       resetBurst();
       stopAnimation();
       return;
     }
 
+    const container = scrollTarget.el;
     const rawDeltaPx = wheelDeltaToPixels(event, container);
     if (!Number.isFinite(rawDeltaPx) || rawDeltaPx === 0) return;
 
@@ -517,9 +525,11 @@ export function installDiscreteWheelSmoother(
 
     if (activeSpring && activeSpring.el === container) {
       // Sync with actual scrollTop in case layout shifted slightly.
-      if (Math.abs(container.scrollTop - activeSpring.lastAppliedTop) > EXTERNAL_SCROLL_DRIFT_PX) {
-        activeSpring.pos = container.scrollTop;
-        activeSpring.target = container.scrollTop;
+      const actual = container.scrollTop;
+      if (Math.abs(actual - activeSpring.lastAppliedTop) > EXTERNAL_SCROLL_DRIFT_PX) {
+        activeSpring.lastAppliedTop = actual;
+        activeSpring.pos = actual;
+        activeSpring.target = actual;
         activeSpring.velocity = 0;
       }
       const remaining = activeSpring.target - activeSpring.pos;
@@ -542,10 +552,6 @@ export function installDiscreteWheelSmoother(
         );
         activeSpring.velocity = Math.sign(nextRemaining) * nextSpeed;
       }
-      if (!activeSpring.rafId) {
-        activeSpring.lastFrameTime = now;
-        activeSpring.rafId = window.requestAnimationFrame(stepFrame);
-      }
       return;
     }
 
@@ -554,18 +560,16 @@ export function installDiscreteWheelSmoother(
     const target = Math.max(0, Math.min(maxTop, startPos + deltaPx));
     if (Math.abs(target - startPos) < 0.5) return;
 
-    const hasSmoothScrollCss = window.getComputedStyle(container).scrollBehavior === "smooth";
     activeSpring = {
-      el: container,
+      ...scrollTarget,
       pos: startPos,
       target,
       velocity: INITIAL_VELOCITY_RATIO * omega * (target - startPos),
       lastAppliedTop: startPos,
       lastFrameTime: now,
-      rafId: 0,
-      hasSmoothScrollCss,
+      hasSmoothScrollCss: scrollTarget.style.scrollBehavior === "smooth",
     };
-    activeSpring.rafId = window.requestAnimationFrame(stepFrame);
+    requestWheelFrame(stepFrame);
   };
 
   const onPointerOrTouchInterrupt = () => {

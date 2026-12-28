@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startFloatingScrollbars } from "./floating-scrollbars";
 import { writeUiValue } from "./ui-store";
 import {
   DEFAULT_SPRING_OMEGA,
@@ -289,6 +290,7 @@ describe("installDiscreteWheelSmoother", () => {
     delete window.__HERMES_MACOS_WHEEL_KIND__;
     delete window.__HERMES_LAST_DISCRETE_WHEEL_TS__;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, true);
   });
 
@@ -324,7 +326,8 @@ describe("installDiscreteWheelSmoother", () => {
     linuxCleanup();
   });
 
-  it("intercepts macOS native-confirmed small & fractional mechanical ticks (4px / 12px / 16.5px / 24px) and bypasses trackpad", () => {
+  it.each([1, 2])("intercepts macOS small and fractional ticks at DPR %i and bypasses trackpad", (dpr) => {
+    vi.stubGlobal("devicePixelRatio", dpr);
     const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
     try {
       for (const dy of [4, 12, 16.5, 24]) {
@@ -349,7 +352,9 @@ describe("installDiscreteWheelSmoother", () => {
 
         flushFrames(60, 8.33);
         const expectedDelta = mapDiscreteWheelDelta(dy, 0, 0);
-        expect(Math.abs(scroller.scrollTop - (before + expectedDelta))).toBeLessThan(0.5);
+        // At DPR 1 the 24px notch maps to exactly 46.5px. Require the
+        // nearest physical pixel (including the half-pixel tie).
+        expect(scroller.scrollTop).toBe(Math.round((before + expectedDelta) * dpr) / dpr);
       }
 
       expect(window.__HERMES_WHEEL_SMOOTHER_STATS__?.nativeDiscreteHits).toBe(4);
@@ -451,6 +456,131 @@ describe("installDiscreteWheelSmoother", () => {
       window.dispatchEvent(new Event("pointerdown"));
       flushFrames(10);
       expect(scroller.scrollTop).toBe(midPos);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(["auto", "smooth"])("shares a single 120Hz frame with the thumb for scroll-behavior: %s", (behavior) => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)" }));
+    scroller.style.scrollBehavior = behavior;
+    const cleanupBars = startFloatingScrollbars();
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    try {
+      let top = 2000;
+      let wrote = false;
+      let readbacks = 0;
+      const writes: number[] = [];
+      const apply = (value: number) => {
+        writes.push(value);
+        top = value;
+        wrote = true;
+      };
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => {
+          if (wrote) readbacks++;
+          return top;
+        },
+        set: apply,
+      });
+      const instant = vi.fn((options: ScrollToOptions) => {
+        expect(options.behavior).toBe("instant");
+        apply(options.top!);
+      });
+      scroller.scrollTo = instant as typeof scroller.scrollTo;
+      scroller.dispatchEvent(new Event("scroll"));
+      flushFrames(2, 8.33);
+      const thumb = document.querySelector<HTMLElement>('[data-axis="y"][data-on]')!;
+      const height = vi.spyOn(thumb.style, "height", "set");
+      const scrollBehavior = vi.spyOn(scroller.style, "scrollBehavior", "set");
+      const styles = vi.spyOn(window, "getComputedStyle");
+
+      for (let i = 0; i < 60; i++) {
+        wrote = false;
+        const before = writes.length;
+        if (i % 6 === 0) {
+          scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true }));
+        }
+        scroller.dispatchEvent(new Event("scroll"));
+        expect(writes).toHaveLength(before);
+        expect(rafQueue).toHaveLength(1);
+        flushFrames(1, i % 2 ? 8.6 : 8.06);
+        expect(writes).toHaveLength(before + 1);
+        expect(Number.isInteger(top * devicePixelRatio)).toBe(true);
+        // A 600px viewport over 4000px of content has 0.15px of thumb
+        // travel per CSS pixel. It reflects this rAF, not the previous one.
+        const thumbTop = parseFloat(thumb.style.transform.split(",")[1]);
+        expect(Math.abs(thumbTop - (2 + top * 0.15))).toBeLessThan(0.25);
+      }
+      expect(readbacks).toBe(0);
+      expect(styles).toHaveBeenCalledTimes(1);
+      expect(scrollBehavior).not.toHaveBeenCalled();
+      expect(height).not.toHaveBeenCalled();
+      expect(instant).toHaveBeenCalledTimes(behavior === "smooth" ? 60 : 0);
+      expect(top).toBeGreaterThan(1200);
+      // The final tick is only 50ms old: it must still be gliding.
+      expect(top).toBeLessThan(2000);
+      flushFrames(80, 8.33);
+      expect(top).toBe(1200);
+    } finally {
+      cleanup();
+      cleanupBars();
+    }
+  });
+
+  it("keeps a continuous spring through stale timestamps, pixel rounding and external jumps", () => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    const tick = () => scroller.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 120, cancelable: true, bubbles: true }),
+    );
+    try {
+      let top = 2000;
+      const writes: number[] = [];
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => { writes.push(value); top = value; },
+      });
+      tick();
+      rafQueue.shift()!(nowMs - 5);
+      expect(writes).toHaveLength(0);
+      flushFrames(1, 8.33);
+      const velocity = INITIAL_VELOCITY_RATIO * DEFAULT_SPRING_OMEGA * 120;
+      const first = stepCriticallyDampedSpring(2000, 2120, velocity, 0.00833);
+      expect(top).toBe(Math.round(first.pos * 2) / 2);
+      flushFrames(80, 8.33);
+      expect(top).toBe(2120);
+      expect(rafQueue).toHaveLength(0);
+      expect(writes.length).toBeGreaterThan(20);
+      expect(writes.every((value, i) => i === 0 || value > writes[i - 1])).toBe(true);
+
+      tick();
+      flushFrames(1, 8.33);
+      top = 400;
+      flushFrames(2, 8.33);
+      expect(top).toBe(400);
+      expect(rafQueue).toHaveLength(0);
+
+      nowMs += 80; // A new discrete tick outside the fallback classifier’s 25ms window.
+      top = 3380;
+      tick();
+      flushFrames(80, 8.33);
+      expect(top).toBe(3400);
+      expect(writes.filter((v) => v === 3400)).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("does not double-apply native non-cancelable wheel events", () => {
+    const cleanup = installDiscreteWheelSmoother({ hostOS: "macos" });
+    try {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: false }));
+      expect(rafQueue).toHaveLength(0);
+      expect(scroller.scrollTop).toBe(2000);
     } finally {
       cleanup();
     }
