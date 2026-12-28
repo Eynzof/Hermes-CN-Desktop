@@ -15,6 +15,36 @@ use crate::error::AppError;
 use crate::process::dashboard;
 use crate::state::AppState;
 
+/// Read profile-scoped runtime flags (`yolo_mode_effective`, `artifact_sandbox_offline`)
+/// outside the `AppState` mutex so filesystem/SQLite I/O never runs under the lock.
+pub(crate) fn read_profile_runtime_flags(hermes_home: &str) -> (bool, bool) {
+    (
+        dashboard::yolo_mode_effective(hermes_home),
+        crate::ui_store::artifact_sandbox_offline(hermes_home),
+    )
+}
+
+/// Synchronize `inner.yolo_mode` and `inner.preview_sandbox` with the active
+/// `hermes_home`. Unified multiplexed managed Gateways and non-managed
+/// connections never run with process-global `HERMES_YOLO_MODE`, so their
+/// effective `yolo_mode` is always `false`.
+pub(crate) fn apply_profile_runtime_flags(
+    inner: &mut crate::state::AppStateInner,
+    yolo_effective: bool,
+    sandbox_offline: bool,
+) {
+    inner.yolo_mode = if inner.native_gateway.is_some()
+        || inner.connection_mode != crate::connection::ConnectionMode::Managed
+    {
+        false
+    } else {
+        yolo_effective
+    };
+    if let Some(ref sandbox) = inner.preview_sandbox {
+        sandbox.set_pure_offline(sandbox_offline);
+    }
+}
+
 /// Default host/port the desktop binds its managed dashboard to. Honors the
 /// `HERMES_DESKTOP_API_HOST` / `HERMES_DESKTOP_API_PORT` overrides.
 pub fn host_and_port() -> (String, u16) {
@@ -171,9 +201,9 @@ pub struct RespawnResult {
 /// `recovery_home` (pass the same value to simply retry the target). On a
 /// successful (re)spawn this updates the shared AppState connection fields —
 /// `api_base_url`, `gateway_url`, `session_token`, `hermes_home`,
-/// `dashboard_handle` — for whichever home came up. The caller owns any
-/// command-specific state (`current_profile`, `yolo_mode`, sticky file) and
-/// must hold the [`try_begin_restart`] guard for the duration.
+/// `dashboard_handle`, `yolo_mode`, `preview_sandbox` — for whichever home
+/// came up. The caller owns `current_profile` / sticky file and must hold the
+/// [`try_begin_restart`] / [`RestartGuard`] guard for the duration.
 pub async fn respawn_managed_dashboard(
     state: &AppState,
     host: &str,
@@ -222,6 +252,7 @@ pub async fn respawn_managed_dashboard(
         Err(re) => {
             let recovery_error = re.to_string();
             if let Ok(mut inner) = state.inner.lock() {
+                inner.yolo_mode = false;
                 inner.last_runtime_error = Some(format!(
                     "内置内核重启失败（{target_error}），恢复也失败（{recovery_error}）"
                 ));
@@ -279,6 +310,7 @@ async fn spawn_and_adopt(
     };
     let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
     let api_base_url = handle.api_base_url.clone();
+    let (yolo_effective, sandbox_offline) = read_profile_runtime_flags(hermes_home);
 
     {
         let mut inner = state.inner.lock()?;
@@ -287,6 +319,7 @@ async fn spawn_and_adopt(
         inner.session_token = token.clone();
         inner.native_gateway = native_gateway;
         inner.hermes_home = hermes_home.to_string();
+        apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
         inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }
@@ -413,6 +446,7 @@ mod tests {
     #[serial]
     async fn a_profile_switch_lets_the_gateway_shut_down() {
         let running = Running::new();
+        running.state.inner.lock().unwrap().yolo_mode = true;
         let home = running.home().to_string_lossy().into_owned();
         let target = running.home().join("profiles").join("other");
 
@@ -427,7 +461,35 @@ mod tests {
         .unwrap();
 
         assert!(matches!(result.outcome, RespawnOutcome::Down { .. }));
+        assert!(
+            !running.state.inner.lock().unwrap().yolo_mode,
+            "Down outcome must clear stale yolo_mode"
+        );
         running.assert_gateway_not_killed();
+    }
+
+    #[test]
+    fn apply_profile_runtime_flags_syncs_legacy_and_non_managed_modes() {
+        let state = AppState::new();
+        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.preview_sandbox = Some(sandbox.clone());
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            apply_profile_runtime_flags(&mut inner, true, true);
+            assert!(inner.yolo_mode);
+            assert!(sandbox.pure_offline());
+
+            apply_profile_runtime_flags(&mut inner, false, false);
+            assert!(!inner.yolo_mode);
+            assert!(!sandbox.pure_offline());
+
+            // Non-managed mode never runs with process-global HERMES_YOLO_MODE.
+            inner.connection_mode = crate::connection::ConnectionMode::Remote;
+            apply_profile_runtime_flags(&mut inner, true, true);
+            assert!(!inner.yolo_mode);
+            assert!(sandbox.pure_offline());
+        }
     }
 
     #[tokio::test]

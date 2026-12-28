@@ -169,6 +169,93 @@ describe("MoaTurnPanel", () => {
     expect(screen.getByTestId("moa-seat-pane-2").textContent).toContain("执行失败（已降级）");
     expect(screen.getByTestId("moa-seat-pane-2").textContent).toContain("upstream timeout");
   });
+
+  it("never renders misleading '0 席独立参考已完成' or dead expand toggle when showReasoning=false omits reference details", () => {
+    const { container } = render(
+      <MoaTurnPanel
+        references={[]}
+        meta={{
+          aggregator: "google-ai-ultra:gemini-4-neon",
+          aggregatorProvider: "google-ai-ultra",
+          aggregatorModel: "gemini-4-neon",
+          phase: "done",
+        }}
+        streaming={false}
+        hasAggregatorOutput
+      />,
+    );
+
+    expect(container.textContent).not.toContain("0 席独立参考已完成");
+    expect(container.textContent).not.toContain("综合 0 席");
+    expect(screen.queryByTestId("moa-expand-toggle")).toBeNull();
+    expect(screen.getByTestId("moa-aggregator-divider").textContent).toContain("汇总裁决");
+    expect(screen.getByTestId("moa-aggregator-divider").textContent).toContain("gemini-4-neon");
+
+    // When there is neither seat details nor aggregator output, render nothing at all.
+    cleanup();
+    const empty = render(
+      <MoaTurnPanel
+        references={[]}
+        meta={{ phase: "done" }}
+        streaming={false}
+        hasAggregatorOutput={false}
+      />,
+    );
+    expect(empty.container.firstChild).toBeNull();
+  });
+
+  it("omits click-to-preview hint and bogus 0/1 counters when live seats have no reference text payload", () => {
+    render(
+      <MoaTurnPanel
+        references={[]}
+        meta={{
+          phase: "references",
+          refsDone: 1,
+          refsTotal: 2,
+          slots: [
+            {
+              index: 1,
+              label: "google-ai-ultra:gemini-4-neon",
+              provider: "google-ai-ultra",
+              model: "gemini-4-neon",
+              status: "ok",
+            },
+            {
+              index: 2,
+              label: "openai-codex:gpt-6.3-astra",
+              provider: "openai-codex",
+              model: "gpt-6.3-astra",
+              status: "running",
+            },
+          ],
+        }}
+        streaming
+        hasAggregatorOutput={false}
+      />,
+    );
+
+    const panel = screen.getByTestId("moa-turn-panel");
+    expect(panel.textContent).not.toContain("点击已完成席位可提前查看");
+
+    cleanup();
+    render(
+      <MoaTurnPanel
+        references={[]}
+        meta={{
+          phase: "aggregating",
+          aggregator: "google-ai-ultra:gemini-4-neon",
+          aggregatorProvider: "google-ai-ultra",
+          aggregatorModel: "gemini-4-neon",
+        }}
+        streaming
+        hasAggregatorOutput={false}
+      />,
+    );
+    const aggPanel = screen.getByTestId("moa-turn-panel");
+    expect(aggPanel.textContent).not.toContain("0/1");
+    expect(aggPanel.textContent).not.toContain("0 席");
+    expect(aggPanel.textContent).toContain("正在汇总");
+  });
 });
 
 describe("MoaHeaderPill", () => {

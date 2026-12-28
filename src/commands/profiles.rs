@@ -219,6 +219,8 @@ fn soft_switch_unified_gateway(
         write_active_profile_sticky(base, name);
         inner.current_profile = name.to_string();
         inner.hermes_home = new_home_str.clone();
+        // Unified multiplexed Gateway never uses process-global HERMES_YOLO_MODE.
+        inner.yolo_mode = false;
         if let Some(ref sandbox) = inner.preview_sandbox {
             sandbox.set_pure_offline(sandbox_offline);
         }
@@ -235,6 +237,16 @@ fn soft_switch_unified_gateway(
         recovered_previous_profile: None,
         soft_switched: Some(true),
     })
+}
+
+fn commit_switched_profile_state(state: &AppState, name: &str, new_home: &str, base: &str) {
+    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(new_home);
+    if let Ok(mut inner) = state.inner.lock() {
+        inner.current_profile = name.to_string();
+        inner.hermes_home = new_home.to_string();
+        restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    }
+    write_active_profile_sticky(base, name);
 }
 
 async fn do_switch_profile(
@@ -265,15 +277,9 @@ async fn do_switch_profile(
     match respawn.outcome {
         RespawnOutcome::Spawned => {
             // respawn already adopted the new connection + hermes_home; record
-            // the profile-specific state and persist the sticky default.
-            let sandbox_offline = crate::ui_store::artifact_sandbox_offline(new_home);
-            if let Ok(mut inner) = state.inner.lock() {
-                inner.current_profile = name.to_string();
-                if let Some(ref sandbox) = inner.preview_sandbox {
-                    sandbox.set_pure_offline(sandbox_offline);
-                }
-            }
-            write_active_profile_sticky(base, name);
+            // the profile-specific state (current_profile, yolo_mode, sandbox)
+            // and persist the sticky default.
+            commit_switched_profile_state(state, name, new_home, base);
             SwitchProfileResult {
                 ok: true,
                 profile_name: Some(name.to_string()),
@@ -477,5 +483,105 @@ mod tests {
         let inner = state.inner.lock().unwrap();
         assert_eq!(inner.current_profile, "default");
         assert_eq!(inner.hermes_home, base);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn commit_switched_profile_state_syncs_yolo_mode_and_preview_sandbox() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_str().unwrap();
+        let work_home = dir.path().join("profiles").join("work");
+        std::fs::create_dir_all(&work_home).unwrap();
+        let work_home_str = work_home.to_string_lossy().to_string();
+
+        crate::ui_store::set_yolo_mode(base, false).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(base, false).unwrap();
+        crate::ui_store::set_yolo_mode(&work_home_str, true).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(&work_home_str, true).unwrap();
+
+        let state = AppState::new();
+        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home = base.to_string();
+            inner.hermes_home_base = base.to_string();
+            inner.current_profile = "default".to_string();
+            inner.yolo_mode = false;
+            inner.preview_sandbox = Some(sandbox.clone());
+        }
+
+        commit_switched_profile_state(&state, "work", &work_home_str, base);
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "work");
+            assert_eq!(inner.hermes_home, work_home_str);
+            assert!(
+                inner.yolo_mode,
+                "legacy switch must sync yolo_mode from target profile"
+            );
+            assert!(
+                sandbox.pure_offline(),
+                "legacy switch must sync preview_sandbox"
+            );
+        }
+        assert_eq!(read_active_profile_sticky(base), "work");
+
+        // Switching back to default must clear both flags back to default's stored values.
+        commit_switched_profile_state(&state, "default", base, base);
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "default");
+            assert_eq!(inner.hermes_home, base);
+            assert!(
+                !inner.yolo_mode,
+                "switching back to default must clear yolo_mode"
+            );
+            assert!(
+                !sandbox.pure_offline(),
+                "switching back to default must sync preview_sandbox"
+            );
+        }
+        assert_eq!(read_active_profile_sticky(base), "default");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn soft_switch_syncs_preview_sandbox_and_clears_yolo_mode() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_str().unwrap();
+        let work_home = dir.path().join("profiles").join("work");
+        std::fs::create_dir_all(&work_home).unwrap();
+        let work_home_str = work_home.to_string_lossy().to_string();
+
+        crate::ui_store::set_yolo_mode(&work_home_str, true).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(&work_home_str, true).unwrap();
+
+        let state = AppState::new();
+        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = base.to_string();
+            inner.hermes_home_base = base.to_string();
+            inner.current_profile = "default".to_string();
+            inner.yolo_mode = true;
+            inner.preview_sandbox = Some(sandbox.clone());
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
+                "http://127.0.0.1:49152".to_string(),
+            ));
+        }
+
+        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        assert!(res.ok);
+        let inner = state.inner.lock().unwrap();
+        assert!(
+            !inner.yolo_mode,
+            "unified gateway soft switch must keep yolo_mode false"
+        );
+        assert!(
+            sandbox.pure_offline(),
+            "unified gateway soft switch must sync preview_sandbox to target profile"
+        );
     }
 }

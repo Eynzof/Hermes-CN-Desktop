@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   AiSoulIcon,
@@ -11,6 +11,7 @@ import { PersonaMarketPanel } from "@/components/persona/persona-market-panel";
 import { SoulWorkbench } from "@/components/persona/soul-workbench";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useSoulEditor, type SoulEditor } from "@/hooks/use-soul-editor";
+import { isValidProfileSlug } from "@/lib/profile-display";
 import { ProfilesPersonaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
@@ -28,13 +29,25 @@ export function soulHeroBadge(editor: Pick<SoulEditor, "pendingDraft" | "conflic
 }
 
 export function SoulRoute() {
-  const profile = useActiveProfileName();
+  const activeProfile = useActiveProfileName();
+  const [searchParams] = useSearchParams();
+  const requestedProfile = searchParams.get("profile")?.trim() || "";
+  const profile =
+    requestedProfile && isValidProfileSlug(requestedProfile)
+      ? requestedProfile
+      : activeProfile;
+  const editingOtherProfile = profile !== activeProfile;
   const editor = useSoulEditor(profile);
   const { soulQuery } = editor;
-  const [searchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab");
   const [page, setPage] = useState<"market" | "custom">(
-    searchParams.get("tab") === "custom" ? "custom" : "market",
+    tabParam === "custom" ? "custom" : "market",
   );
+
+  useEffect(() => {
+    if (tabParam === "custom") setPage("custom");
+    else if (tabParam === "market") setPage("market");
+  }, [tabParam]);
 
   const error = soulQuery.error;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;
@@ -52,12 +65,29 @@ export function SoulRoute() {
         icon={<AiSoulIcon size={24} />}
         eyebrow="Hermes Agent 人格中心"
         title="选一个专家人格，或者自己写一个"
-        description={(
-          <>
-            人格写在当前档案 <strong>{profile}</strong> 的 SOUL.md 里，是智能体的第一身份。每次改动都会留下历史版本，调好的人格可以存成预设随时切换。切换档案请前往{" "}
-            <Link to="/profiles" className={s.inlineLink}>档案</Link> 页。
-          </>
-        )}
+        description={
+          editingOtherProfile ? (
+            <>
+              正在编辑档案 <strong>{profile}</strong> 的 SOUL.md（当前活跃档案为{" "}
+              <strong>{activeProfile}</strong>）。每次改动都会留下历史版本，调好的人格可以存成预设随时切换。{" "}
+              <Link
+                to={`/profiles?profile=${encodeURIComponent(profile)}`}
+                className={s.inlineLink}
+              >
+                返回档案详情
+              </Link>
+              {" · "}
+              <Link to={`/soul?tab=${page}`} className={s.inlineLink}>
+                回到当前档案
+              </Link>
+            </>
+          ) : (
+            <>
+              人格写在当前档案 <strong>{profile}</strong> 的 SOUL.md 里，是智能体的第一身份。每次改动都会留下历史版本，调好的人格可以存成预设随时切换。切换档案请前往{" "}
+              <Link to="/profiles" className={s.inlineLink}>档案</Link> 页。
+            </>
+          )
+        }
         badge={(
           <span className={settings.statusBadge} data-on={clean}>
             {soulHeroBadge(editor, Boolean(errorMessage))}

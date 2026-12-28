@@ -987,6 +987,19 @@ pub async fn backup_export_profile(
     }
 }
 
+fn commit_restored_profile_state(
+    state: &AppState,
+    target_profile: &str,
+    target_home: &str,
+) -> AppResult<()> {
+    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
+    let mut inner = state.inner.lock()?;
+    inner.current_profile = target_profile.to_string();
+    inner.hermes_home = target_home.to_string();
+    restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn backup_import_profile(
     app: tauri::AppHandle,
@@ -1080,7 +1093,7 @@ pub async fn backup_import_profile(
     }
     harden_secret_permissions(&target_home);
 
-    if !restart::try_begin_restart(&state)? {
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
         return Ok(BackupImportResult {
             ok: false,
             canceled: false,
@@ -1094,7 +1107,7 @@ pub async fn backup_import_profile(
             error: Some("备份已恢复为新 profile，但运行时正在切换中，请稍后手动切换。".to_string()),
             ..Default::default()
         });
-    }
+    };
 
     let (host, port) = restart::host_and_port();
     let target_home_string = target_home.to_string_lossy().to_string();
@@ -1107,7 +1120,6 @@ pub async fn backup_import_profile(
         &previous_home_string,
     )
     .await;
-    restart::end_restart(&state);
 
     let base_result = |ok: bool,
                        api_base_url: Option<String>,
@@ -1140,10 +1152,7 @@ pub async fn backup_import_profile(
                     write_active_profile_sticky(&base, &target_profile).err().map(|err| {
                         format!("已恢复并切换，但写入 active_profile 失败：{}", err)
                     });
-                {
-                    let mut inner = state.inner.lock()?;
-                    inner.current_profile = target_profile.clone();
-                }
+                commit_restored_profile_state(&state, &target_profile, &target_home_string)?;
                 let mut result = base_result(
                     true,
                     respawn.api_base_url,
@@ -1640,5 +1649,57 @@ mod tests {
             & 0o777;
         assert_eq!(dir_mode, 0o700);
         assert_eq!(env_mode, 0o600);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn commit_restored_profile_state_syncs_yolo_mode_and_preview_sandbox() {
+        let tmp = TempDir::new().unwrap();
+        let default_home = tmp.path().join("default");
+        let restored_home = tmp.path().join("profiles/restored-work");
+        fs::create_dir_all(&default_home).unwrap();
+        fs::create_dir_all(&restored_home).unwrap();
+
+        let default_home_str = default_home.to_string_lossy().to_string();
+        let restored_home_str = restored_home.to_string_lossy().to_string();
+
+        crate::ui_store::set_yolo_mode(&default_home_str, false).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(&default_home_str, false).unwrap();
+        crate::ui_store::set_yolo_mode(&restored_home_str, true).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(&restored_home_str, true).unwrap();
+
+        let state = AppState::new();
+        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.current_profile = "default".to_string();
+            inner.hermes_home = default_home_str.clone();
+            inner.yolo_mode = false;
+            inner.preview_sandbox = Some(sandbox.clone());
+        }
+
+        commit_restored_profile_state(&state, "restored-work", &restored_home_str).unwrap();
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "restored-work");
+            assert_eq!(inner.hermes_home, restored_home_str);
+            assert!(
+                inner.yolo_mode,
+                "backup restore must sync inner.yolo_mode from restored profile"
+            );
+            assert!(
+                sandbox.pure_offline(),
+                "backup restore must sync preview_sandbox from restored profile"
+            );
+        }
+
+        // Restoring into a profile with both flags disabled clears stale values.
+        commit_restored_profile_state(&state, "default", &default_home_str).unwrap();
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "default");
+            assert!(!inner.yolo_mode);
+            assert!(!sandbox.pure_offline());
+        }
     }
 }

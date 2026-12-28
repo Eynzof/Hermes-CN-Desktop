@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::commands::runtime_manager;
+use crate::commands::restart::{self, RespawnOutcome};
 use crate::error::{AppError, AppResult};
 use crate::probe_cache::ProbeCache;
 use crate::profile_name::is_valid_profile_name;
@@ -165,7 +165,20 @@ fn write_active_profile_sticky(base: &Path, profile: &str) -> AppResult<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, format!("{}\n", profile))?;
+        let tmp = base.join(format!(
+            ".active_profile.tmp-{}-{}",
+            std::process::id(),
+            unix_timestamp()
+        ));
+        fs::write(&tmp, format!("{}\n", profile))?;
+        #[cfg(windows)]
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        if let Err(err) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 }
@@ -712,8 +725,14 @@ fn copy_file_preserving_metadata(src: &Path, dst: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn copy_dir_filtered(src: &Path, dst: &Path, warnings: &mut Vec<String>) -> AppResult<()> {
+fn copy_dir_filtered(
+    src: &Path,
+    dst: &Path,
+    warnings: &mut Vec<String>,
+    mut created_files: Option<&mut Vec<PathBuf>>,
+) -> AppResult<usize> {
     fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -726,7 +745,12 @@ fn copy_dir_filtered(src: &Path, dst: &Path, warnings: &mut Vec<String>) -> AppR
         let meta = fs::symlink_metadata(entry.path())?;
         if dst_path.exists() {
             if meta.is_dir() && dst_path.is_dir() {
-                copy_dir_filtered(&src_path, &dst_path, warnings)?;
+                copied += copy_dir_filtered(
+                    &src_path,
+                    &dst_path,
+                    warnings,
+                    created_files.as_deref_mut(),
+                )?;
             } else {
                 warnings.push(format!("目标已存在，已跳过：{}", dst_path.display()));
             }
@@ -735,16 +759,25 @@ fn copy_dir_filtered(src: &Path, dst: &Path, warnings: &mut Vec<String>) -> AppR
         if meta.file_type().is_symlink() {
             if src_path.is_file() {
                 copy_file_preserving_metadata(&src_path, &dst_path)?;
+                if let Some(list) = created_files.as_deref_mut() {
+                    list.push(dst_path);
+                }
+                copied += 1;
             } else {
                 warnings.push(format!("已跳过目录符号链接：{}", src_path.display()));
             }
         } else if meta.is_dir() {
-            copy_dir_filtered(&src_path, &dst_path, warnings)?;
+            copied +=
+                copy_dir_filtered(&src_path, &dst_path, warnings, created_files.as_deref_mut())?;
         } else if meta.is_file() {
             copy_file_preserving_metadata(&src_path, &dst_path)?;
+            if let Some(list) = created_files.as_deref_mut() {
+                list.push(dst_path);
+            }
+            copied += 1;
         }
     }
-    Ok(())
+    Ok(copied)
 }
 
 fn copy_migratable_entries(source: &Path, staging: &Path) -> AppResult<(Vec<String>, Vec<String>)> {
@@ -770,8 +803,10 @@ fn copy_migratable_entries(source: &Path, staging: &Path) -> AppResult<(Vec<Stri
             }
             CopyEntryKind::Directory => {
                 if src.is_dir() && is_nonempty_dir(&src) {
-                    copy_dir_filtered(&src, &dst, &mut warnings)?;
-                    imported.push((*rel).to_string());
+                    let copied = copy_dir_filtered(&src, &dst, &mut warnings, None)?;
+                    if copied > 0 {
+                        imported.push((*rel).to_string());
+                    }
                 }
             }
         }
@@ -779,30 +814,165 @@ fn copy_migratable_entries(source: &Path, staging: &Path) -> AppResult<(Vec<Stri
     Ok((imported, warnings))
 }
 
-fn install_staging(staging: &Path, target: &Path, warnings: &mut Vec<String>) -> AppResult<()> {
-    ensure_profile_dirs(target)?;
-    for entry in fs::read_dir(staging)? {
-        let entry = entry?;
-        let dst = target.join(entry.file_name());
-        let src = entry.path();
-        let meta = fs::symlink_metadata(entry.path())?;
-        if dst.exists() {
-            if meta.is_dir() && dst.is_dir() {
-                copy_dir_filtered(&src, &dst, warnings)?;
-            } else {
-                warnings.push(format!("目标已存在，已跳过：{}", dst.display()));
-            }
-            continue;
+#[derive(Debug, Default)]
+struct InstallRollback {
+    created_files: Vec<PathBuf>,
+    created_dirs: Vec<PathBuf>,
+    replaced_files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl InstallRollback {
+    fn revert(self) {
+        for path in self.created_files.into_iter().rev() {
+            let _ = fs::remove_file(path);
         }
-        if fs::rename(&src, &dst).is_err() {
-            if meta.is_dir() {
-                copy_dir_filtered(&src, &dst, warnings)?;
-            } else {
-                copy_file_preserving_metadata(&src, &dst)?;
+        for dir in self.created_dirs.into_iter().rev() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        for (target, backup) in self.replaced_files.into_iter().rev() {
+            if backup.exists() {
+                let _ = fs::remove_file(&target);
+                if fs::rename(&backup, &target).is_err() {
+                    let _ = fs::copy(&backup, &target);
+                    let _ = fs::remove_file(&backup);
+                }
             }
         }
     }
+
+    fn commit(self) {
+        for (_, backup) in self.replaced_files {
+            let _ = fs::remove_file(backup);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct InstallStagingReport {
+    imported_entries: Vec<String>,
+    rollback: InstallRollback,
+}
+
+fn replace_file_with_backup(src: &Path, dst: &Path, backup: &Path) -> AppResult<()> {
+    copy_file_preserving_metadata(dst, backup)?;
+    #[cfg(windows)]
+    {
+        if let Err(err) = fs::remove_file(dst) {
+            let _ = fs::remove_file(backup);
+            return Err(err.into());
+        }
+    }
+    let install_res = if fs::rename(src, dst).is_ok() {
+        Ok(())
+    } else {
+        copy_file_preserving_metadata(src, dst)
+    };
+    if let Err(err) = install_res {
+        let _ = fs::remove_file(dst);
+        if fs::rename(backup, dst).is_err() {
+            let _ = fs::copy(backup, dst);
+            let _ = fs::remove_file(backup);
+        }
+        return Err(err);
+    }
     Ok(())
+}
+
+fn install_staging(
+    staging: &Path,
+    target: &Path,
+    warnings: &mut Vec<String>,
+) -> AppResult<InstallStagingReport> {
+    ensure_profile_dirs(target)?;
+    let mut report = InstallStagingReport::default();
+
+    let result: AppResult<()> = (|| {
+        for (rel, kind, _) in MIGRATABLE_ENTRIES {
+            let src = entry_path(staging, rel);
+            if !src.exists() {
+                continue;
+            }
+            let dst = entry_path(target, rel);
+            let meta = fs::symlink_metadata(&src)?;
+            match kind {
+                CopyEntryKind::File => {
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    if dst.exists() {
+                        if *rel == "config.yaml"
+                            && crate::environment::is_desktop_seeded_default_config(&dst)
+                        {
+                            let backup = dst.with_file_name(format!(
+                                ".config.yaml.pre-migration-{}-{}.bak",
+                                std::process::id(),
+                                unix_timestamp()
+                            ));
+                            replace_file_with_backup(&src, &dst, &backup)?;
+                            report.rollback.replaced_files.push((dst, backup));
+                            report.imported_entries.push((*rel).to_string());
+                        } else {
+                            warnings.push(format!("目标已存在，已跳过：{}", dst.display()));
+                        }
+                        continue;
+                    }
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    if fs::rename(&src, &dst).is_err() {
+                        copy_file_preserving_metadata(&src, &dst)?;
+                    }
+                    report.rollback.created_files.push(dst);
+                    report.imported_entries.push((*rel).to_string());
+                }
+                CopyEntryKind::Directory => {
+                    if !meta.is_dir() {
+                        continue;
+                    }
+                    if dst.exists() {
+                        if dst.is_dir() {
+                            let copied = copy_dir_filtered(
+                                &src,
+                                &dst,
+                                warnings,
+                                Some(&mut report.rollback.created_files),
+                            )?;
+                            if copied > 0 {
+                                report.imported_entries.push((*rel).to_string());
+                            }
+                        } else {
+                            warnings.push(format!("目标已存在，已跳过：{}", dst.display()));
+                        }
+                        continue;
+                    }
+                    if fs::rename(&src, &dst).is_ok() {
+                        if is_nonempty_dir(&dst) {
+                            report.imported_entries.push((*rel).to_string());
+                        }
+                        report.rollback.created_dirs.push(dst);
+                    } else {
+                        let copied = copy_dir_filtered(
+                            &src,
+                            &dst,
+                            warnings,
+                            Some(&mut report.rollback.created_files),
+                        )?;
+                        if copied > 0 {
+                            report.imported_entries.push((*rel).to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        report.rollback.revert();
+        return Err(err);
+    }
+
+    Ok(report)
 }
 
 fn harden_secret_permissions(_target: &Path) {
@@ -858,10 +1028,30 @@ fn wsl_linux_path_to_unc(distro: &str, linux_path: &str) -> Option<PathBuf> {
     )))
 }
 
+fn commit_migrated_profile_state(
+    state: &AppState,
+    target_profile: &str,
+    target_home: &str,
+) -> AppResult<()> {
+    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
+    let mut inner = state.inner.lock()?;
+    inner.current_profile = target_profile.to_string();
+    inner.hermes_home = target_home.to_string();
+    restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn config_migration_import(
     input: ConfigMigrationImportInput,
     state: State<'_, AppState>,
+) -> Result<ConfigMigrationImportResult, AppError> {
+    do_config_migration_import(input, &state).await
+}
+
+async fn do_config_migration_import(
+    input: ConfigMigrationImportInput,
+    state: &AppState,
 ) -> Result<ConfigMigrationImportResult, AppError> {
     {
         let inner = state.inner.lock()?;
@@ -913,7 +1103,7 @@ pub async fn config_migration_import(
     }
     fs::create_dir_all(&staging)?;
 
-    let (imported_entries, mut warnings) = match copy_migratable_entries(&source, &staging) {
+    let (staged_entries, mut warnings) = match copy_migratable_entries(&source, &staging) {
         Ok(result) => result,
         Err(err) => {
             let _ = fs::remove_dir_all(&staging);
@@ -925,7 +1115,7 @@ pub async fn config_migration_import(
         }
     };
 
-    if imported_entries.is_empty() {
+    if staged_entries.is_empty() {
         let _ = fs::remove_dir_all(&staging);
         return Ok(ConfigMigrationImportResult {
             ok: false,
@@ -934,72 +1124,160 @@ pub async fn config_migration_import(
         });
     }
 
-    if let Err(err) = install_staging(&staging, &target_home, &mut warnings) {
+    // Hold the shared restart guard before mutating target_home and respawning
+    // so migration cannot race another profile switch / YOLO toggle / update.
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
         let _ = fs::remove_dir_all(&staging);
         return Ok(ConfigMigrationImportResult {
             ok: false,
-            error: Some(format!("安装迁移配置失败：{}", err)),
+            error: Some("运行时正在切换中，请稍后再试。".to_string()),
+            ..Default::default()
+        });
+    };
+
+    let install_report = match install_staging(&staging, &target_home, &mut warnings) {
+        Ok(report) => report,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Ok(ConfigMigrationImportResult {
+                ok: false,
+                error: Some(format!("安装迁移配置失败（已回滚）：{}", err)),
+                warnings,
+                ..Default::default()
+            });
+        }
+    };
+    let _ = fs::remove_dir_all(&staging);
+
+    let InstallStagingReport {
+        mut imported_entries,
+        rollback,
+    } = install_report;
+
+    if imported_entries.is_empty() {
+        rollback.commit();
+        return Ok(ConfigMigrationImportResult {
+            ok: false,
+            target_profile_name: Some(target_profile),
+            hermes_home: Some(target_home.to_string_lossy().to_string()),
             imported_entries,
             warnings,
+            error: Some("目标位置已存在同名配置，未导入任何配置文件。".to_string()),
             ..Default::default()
         });
     }
-    let _ = fs::remove_dir_all(&staging);
+
     harden_secret_permissions(&target_home);
     invalidate_config_migration_cache();
     crate::commands::environment::invalidate_environment_check_cache();
     crate::commands::local_gateways::invalidate_local_gateways_cache();
 
-    if let Err(err) = write_active_profile_sticky(&base, &target_profile) {
-        return Ok(ConfigMigrationImportResult {
-            ok: false,
-            error: Some(format!("写入 active_profile 失败：{}", err)),
-            target_profile_name: Some(target_profile),
-            hermes_home: Some(target_home.to_string_lossy().to_string()),
-            imported_entries,
-            warnings,
-            ..Default::default()
-        });
-    }
+    let (host, port) = restart::host_and_port();
+    let target_home_string = target_home.to_string_lossy().to_string();
+    let previous_home_string = current_home.to_string_lossy().to_string();
+    let in_place_target = same_path(&target_home, &current_home);
 
+    match restart::respawn_managed_dashboard(
+        state,
+        &host,
+        port,
+        &target_home_string,
+        &previous_home_string,
+    )
+    .await
     {
-        let mut inner = state.inner.lock()?;
-        inner.hermes_home = target_home.to_string_lossy().to_string();
-        inner.current_profile = target_profile.clone();
+        Ok(respawn) => match respawn.outcome {
+            RespawnOutcome::Spawned => {
+                rollback.commit();
+                if let Err(err) = write_active_profile_sticky(&base, &target_profile) {
+                    warnings.push(format!(
+                        "配置已迁移并切换，但写入 active_profile 失败：{}",
+                        err
+                    ));
+                }
+                commit_migrated_profile_state(state, &target_profile, &target_home_string)?;
+                Ok(ConfigMigrationImportResult {
+                    ok: true,
+                    target_profile_name: Some(target_profile),
+                    hermes_home: Some(target_home_string),
+                    api_base_url: respawn.api_base_url,
+                    gateway_url: respawn.gateway_url,
+                    session_token: respawn.session_token,
+                    imported_entries,
+                    warnings,
+                    error: None,
+                })
+            }
+            RespawnOutcome::Recovered { error } => {
+                rollback.commit();
+                Ok(ConfigMigrationImportResult {
+                    ok: false,
+                    target_profile_name: Some(target_profile.clone()),
+                    hermes_home: Some(target_home_string),
+                    api_base_url: respawn.api_base_url,
+                    gateway_url: respawn.gateway_url,
+                    session_token: respawn.session_token,
+                    imported_entries,
+                    warnings,
+                    error: Some(format!(
+                        "配置已迁移到档案 {}，但启动失败：{}。已恢复到原档案 {}。",
+                        target_profile, error, current_profile
+                    )),
+                })
+            }
+            RespawnOutcome::Down {
+                error,
+                recovery_error,
+            } => {
+                if in_place_target {
+                    rollback.revert();
+                    imported_entries.clear();
+                } else {
+                    rollback.commit();
+                }
+                Ok(ConfigMigrationImportResult {
+                    ok: false,
+                    target_profile_name: Some(target_profile.clone()),
+                    hermes_home: Some(target_home_string),
+                    imported_entries,
+                    warnings,
+                    error: Some(if in_place_target {
+                        format!(
+                            "配置迁移后启动失败（{}），恢复原档案 {} 也失败（{}）；已回滚默认档案中的原地变更，请重启桌面端。",
+                            error, current_profile, recovery_error
+                        )
+                    } else {
+                        format!(
+                            "配置已迁移到档案 {}，但启动失败（{}），恢复原档案 {} 也失败（{}）。请重启桌面端。",
+                            target_profile, error, current_profile, recovery_error
+                        )
+                    }),
+                    ..Default::default()
+                })
+            }
+        },
+        Err(err) => {
+            if in_place_target {
+                rollback.revert();
+                imported_entries.clear();
+            } else {
+                rollback.commit();
+            }
+            Ok(ConfigMigrationImportResult {
+                ok: false,
+                target_profile_name: Some(target_profile),
+                hermes_home: Some(target_home_string),
+                imported_entries,
+                warnings,
+                error: Some(if in_place_target {
+                    format!("未能重启 dashboard（{}），已回滚原地变更。", err)
+                } else {
+                    format!("配置已迁移，但 dashboard 重启失败：{}", err)
+                }),
+                ..Default::default()
+            })
+        }
     }
-
-    if let Err(err) = runtime_manager::restart_dashboard(&state).await {
-        return Ok(ConfigMigrationImportResult {
-            ok: false,
-            error: Some(format!("配置已迁移，但 dashboard 重启失败：{}", err)),
-            target_profile_name: Some(target_profile),
-            hermes_home: Some(target_home.to_string_lossy().to_string()),
-            imported_entries,
-            warnings,
-            ..Default::default()
-        });
-    }
-
-    let (api_base_url, gateway_url, session_token) = {
-        let inner = state.inner.lock()?;
-        (
-            inner.api_base_url.clone(),
-            inner.gateway_url.clone(),
-            inner.session_token.clone(),
-        )
-    };
-
-    Ok(ConfigMigrationImportResult {
-        ok: true,
-        target_profile_name: Some(target_profile),
-        hermes_home: Some(target_home.to_string_lossy().to_string()),
-        api_base_url: Some(api_base_url),
-        gateway_url: Some(gateway_url),
-        session_token,
-        imported_entries,
-        warnings,
-        error: None,
-    })
 }
 
 #[cfg(test)]
@@ -1177,14 +1455,111 @@ mod tests {
         write(&staging.join("config.yaml"), "new\n");
         write(&target.join("config.yaml"), "old\n");
         let mut warnings = Vec::new();
-        install_staging(&staging, &target, &mut warnings).unwrap();
+        let report = install_staging(&staging, &target, &mut warnings).unwrap();
         assert_eq!(
             fs::read_to_string(target.join("config.yaml")).unwrap(),
             "old\n"
         );
+        assert!(
+            report.imported_entries.is_empty(),
+            "skipped config.yaml must not appear in imported_entries"
+        );
         assert!(warnings
             .iter()
             .any(|warning| warning.contains("目标已存在")));
+        report.rollback.commit();
+    }
+
+    #[test]
+    fn install_staging_replaces_desktop_seeded_default_config_and_reports_imported() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let target = tmp.path().join("target");
+        assert!(crate::environment::ensure_fresh_home_defaults(&target).unwrap());
+        write(
+            &staging.join("config.yaml"),
+            "model:\n  default: custom-model\n",
+        );
+        write(&staging.join(".env"), "OPENAI_API_KEY=sk-test\n");
+        let mut warnings = Vec::new();
+
+        let report = install_staging(&staging, &target, &mut warnings).unwrap();
+
+        assert!(warnings.is_empty(), "unexpected warnings: {:?}", warnings);
+        assert_eq!(
+            report.imported_entries,
+            vec!["config.yaml".to_string(), ".env".to_string()]
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("config.yaml")).unwrap(),
+            "model:\n  default: custom-model\n"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(".env")).unwrap(),
+            "OPENAI_API_KEY=sk-test\n"
+        );
+        report.rollback.commit();
+        // No backup artifacts left behind after commit.
+        let leftover_baks: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert!(leftover_baks.is_empty());
+    }
+
+    #[test]
+    fn install_staging_rollback_restores_seeded_config_and_removes_new_files() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let target = tmp.path().join("target");
+        assert!(crate::environment::ensure_fresh_home_defaults(&target).unwrap());
+        write(&staging.join("config.yaml"), "model:\n  default: broken\n");
+        write(&staging.join(".env"), "OPENAI_API_KEY=sk-test\n");
+        let mut warnings = Vec::new();
+
+        let report = install_staging(&staging, &target, &mut warnings).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("config.yaml")).unwrap(),
+            "model:\n  default: broken\n"
+        );
+        report.rollback.revert();
+
+        assert!(
+            crate::environment::is_desktop_seeded_default_config(&target.join("config.yaml")),
+            "rollback must restore untouched desktop-seeded default config.yaml"
+        );
+        assert!(
+            !target.join(".env").exists(),
+            "rollback must remove newly created files"
+        );
+    }
+
+    #[test]
+    fn install_staging_excludes_skipped_nested_file_and_all_skipped_dir_from_imported_entries() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let target = tmp.path().join("target");
+        write(&staging.join("memories/MEMORY.md"), "new-mem\n");
+        write(&target.join("memories/MEMORY.md"), "old-mem\n");
+        write(&staging.join("skills/demo/SKILL.md"), "new-skill\n");
+        write(&target.join("skills/demo/SKILL.md"), "old-skill\n");
+        let mut warnings = Vec::new();
+
+        let report = install_staging(&staging, &target, &mut warnings).unwrap();
+        assert!(
+            report.imported_entries.is_empty(),
+            "entries whose files were all skipped must not appear in imported_entries"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("memories/MEMORY.md")).unwrap(),
+            "old-mem\n"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("skills/demo/SKILL.md")).unwrap(),
+            "old-skill\n"
+        );
+        report.rollback.commit();
     }
 
     #[test]
@@ -1197,7 +1572,7 @@ mod tests {
         write(&target.join("skills/demo/SKILL.md"), "old\n");
         let mut warnings = Vec::new();
 
-        install_staging(&staging, &target, &mut warnings).unwrap();
+        let report = install_staging(&staging, &target, &mut warnings).unwrap();
 
         assert_eq!(
             fs::read_to_string(target.join("skills/demo/SKILL.md")).unwrap(),
@@ -1207,9 +1582,111 @@ mod tests {
             fs::read_to_string(target.join("skills/demo/extra.md")).unwrap(),
             "extra\n"
         );
+        assert_eq!(report.imported_entries, vec!["skills".to_string()]);
         assert!(warnings
             .iter()
             .any(|warning| warning.contains("目标已存在")));
+        report.rollback.commit();
+    }
+
+    #[tokio::test]
+    async fn config_migration_import_rejects_when_restart_is_in_flight_without_mutating_state() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("desktop-home");
+        let source = tmp.path().join("source-home");
+        assert!(crate::environment::ensure_fresh_home_defaults(&base).unwrap());
+        write(
+            &source.join("config.yaml"),
+            "model:\n  default: imported-model\n",
+        );
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home_base = base.to_string_lossy().to_string();
+            inner.hermes_home = base.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+        }
+        let _active_restart = restart::RestartGuard::try_begin(&state)
+            .unwrap()
+            .expect("should claim restart guard");
+
+        let res = do_config_migration_import(
+            ConfigMigrationImportInput {
+                source_path: source.to_string_lossy().to_string(),
+                target_profile_name: Some("imported".to_string()),
+                recommended_target_profile: None,
+            },
+            &state,
+        )
+        .await
+        .unwrap();
+
+        assert!(!res.ok);
+        assert!(res.error.unwrap_or_default().contains("切换中"));
+        assert!(
+            !base.join("active_profile").exists(),
+            "busy migration must not mutate active_profile"
+        );
+        assert!(
+            !base.join("profiles/imported/config.yaml").exists(),
+            "busy migration must not install staged files"
+        );
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "default");
+        assert_eq!(inner.hermes_home, base.to_string_lossy());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn config_migration_import_rolls_back_in_place_fresh_install_when_respawn_fails() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("desktop-home");
+        let source = tmp.path().join("source-home");
+        assert!(crate::environment::ensure_fresh_home_defaults(&base).unwrap());
+        write(&source.join("config.yaml"), "model:\n  default: migrated\n");
+        write(&source.join(".env"), "OPENAI_API_KEY=sk-test\n");
+
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        crate::process::dashboard::mark_app_exiting();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home_base = base.to_string_lossy().to_string();
+            inner.hermes_home = base.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            inner.yolo_mode = true;
+        }
+
+        let res = do_config_migration_import(
+            ConfigMigrationImportInput {
+                source_path: source.to_string_lossy().to_string(),
+                target_profile_name: None,
+                recommended_target_profile: None,
+            },
+            &state,
+        )
+        .await
+        .unwrap();
+
+        crate::process::dashboard::reset_app_exiting_for_tests();
+        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+
+        assert!(!res.ok);
+        assert!(res.imported_entries.is_empty());
+        assert!(
+            crate::environment::is_desktop_seeded_default_config(&base.join("config.yaml")),
+            "failed in-place respawn must restore desktop-seeded default config.yaml"
+        );
+        assert!(!base.join(".env").exists());
+        let inner = state.inner.lock().unwrap();
+        assert!(
+            !inner.dashboard_restart_in_flight,
+            "restart guard must be released"
+        );
+        assert!(!inner.yolo_mode, "Down respawn must clear stale yolo_mode");
+        assert_eq!(inner.current_profile, "default");
     }
 
     #[test]

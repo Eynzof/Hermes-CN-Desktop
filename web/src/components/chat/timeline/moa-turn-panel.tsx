@@ -243,12 +243,22 @@ export function MoaTurnPanel({
     [meta?.aggregator, meta?.aggregatorModel, meta?.aggregatorProvider],
   );
 
-  const totalSeats = Math.max(meta?.refsTotal ?? 0, seats.length, 1);
+  const knownTotalSeats = Math.max(meta?.refsTotal ?? 0, seats.length);
+  const hasKnownTotal = knownTotalSeats > 0;
+  const totalSeats = hasKnownTotal ? knownTotalSeats : 0;
   const doneSeats = Math.max(
     meta?.refsDone ?? 0,
     seats.filter((seat) => seat.status === "ok" || seat.status === "failed" || seat.status === "skipped").length,
   );
   const failedSeats = seats.filter((seat) => seat.status === "failed").length;
+  const hasInspectableLiveSeat = seats.some(
+    (seat) => seat.status === "ok" && Boolean(seat.text.trim()),
+  );
+  const hasCompletedSeatDetails = seats.some(
+    (seat) => Boolean(seat.text.trim()) || seat.status === "failed" || seat.status === "skipped",
+  );
+  const completedSeatCount =
+    seats.length > 0 ? seats.length : Math.max(meta?.refsTotal ?? 0, meta?.refsDone ?? 0);
   const completedDurationMs = useMemo(() => {
     if (meta?.startedAt && meta?.completedAt && meta.completedAt >= meta.startedAt) {
       return meta.completedAt - meta.startedAt;
@@ -259,31 +269,41 @@ export function MoaTurnPanel({
 
   if (seats.length === 0 && !meta) return null;
 
+  const showCompletedPanel = seats.length > 0;
+  const showAggregatorDivider =
+    !isLive && hasAggregatorOutput && (seats.length > 0 || Boolean(aggParsed.displayModel) || completedSeatCount > 0);
+  if (!isLive && !showCompletedPanel && !showAggregatorDivider) return null;
+
   const livePreviewSeat = livePreviewKey
     ? seats.find((seat) => seat.key === livePreviewKey && seat.text)
     : undefined;
 
   return (
     <div className={s.panelWrap} data-testid="moa-turn-panel" data-mode={isLive ? "live" : "completed"}>
-      <div className={s.panel}>
-        {isLive ? (
-          <>
-            <div className={s.liveHeader} role="status" aria-live="polite">
-              <div className={s.liveHeaderLeft}>
-                <span className={s.runningDot} aria-hidden="true" />
-                <span className={s.liveTitle}>
-                  {meta?.phase === "aggregating"
-                    ? `参考模型已完成 ${Math.min(doneSeats, totalSeats)}/${totalSeats}`
-                    : `参考模型并行分析中 ${Math.min(doneSeats, totalSeats)}/${totalSeats} 已就绪`}
-                </span>
-                {doneSeats > 0 && meta?.phase !== "aggregating" ? (
-                  <span className={s.liveSub}>（点击已完成席位可提前查看）</span>
+      {isLive || showCompletedPanel ? (
+        <div className={s.panel}>
+          {isLive ? (
+            <>
+              <div className={s.liveHeader} role="status" aria-live="polite">
+                <div className={s.liveHeaderLeft}>
+                  <span className={s.runningDot} aria-hidden="true" />
+                  <span className={s.liveTitle}>
+                    {meta?.phase === "aggregating"
+                      ? hasKnownTotal
+                        ? `参考模型已完成 ${Math.min(doneSeats, totalSeats)}/${totalSeats}`
+                        : "参考模型已完成，正在汇总"
+                      : hasKnownTotal
+                        ? `参考模型并行分析中 ${Math.min(doneSeats, totalSeats)}/${totalSeats} 已就绪`
+                        : "参考模型并行分析中…"}
+                  </span>
+                  {hasInspectableLiveSeat && meta?.phase !== "aggregating" ? (
+                    <span className={s.liveSub}>（点击已完成席位可提前查看）</span>
+                  ) : null}
+                </div>
+                {effectiveStartedAt ? (
+                  <span className={s.liveTimer}>{formatElapsedTimer(elapsedMs)}</span>
                 ) : null}
               </div>
-              {effectiveStartedAt ? (
-                <span className={s.liveTimer}>{formatElapsedTimer(elapsedMs)}</span>
-              ) : null}
-            </div>
 
             {seats.length > 0 ? (
               <div className={s.liveGrid} data-count={seats.length}>
@@ -407,8 +427,12 @@ export function MoaTurnPanel({
                     <span className={s.liveFooterModel}>{aggParsed.displayModel}</span>
                   ) : null}
                   {meta?.phase === "aggregating"
-                    ? ` · 正在综合 ${Math.min(doneSeats, totalSeats)} 席意见…`
-                    : ` · 等待 ${totalSeats} 席意见齐备后开始综合与工具调用`}
+                    ? hasKnownTotal
+                      ? ` · 正在综合 ${Math.min(doneSeats > 0 ? doneSeats : totalSeats, totalSeats)} 席意见…`
+                      : " · 正在综合参考意见…"
+                    : hasKnownTotal
+                      ? ` · 等待 ${totalSeats} 席意见齐备后开始综合与工具调用`
+                      : " · 等待参考意见齐备后开始综合与工具调用"}
                 </span>
               </div>
               {meta?.fanout ? (
@@ -440,17 +464,27 @@ export function MoaTurnPanel({
                     {seats.map((seat, idx) => {
                       const posText = formatMoaReferencePosition(seat.index, seat.count).replace(/[（）]/g, "");
                       const dur = formatDurationSeconds(seat.durationMs);
+                      const chipClickable = hasCompletedSeatDetails;
                       return (
                         <button
                           key={seat.key}
                           type="button"
                           className={s.seatQuickChip}
                           data-failed={seat.status === "failed" ? "true" : undefined}
-                          onClick={() => {
-                            setActiveTabIndex(idx);
-                            setExpanded(true);
-                          }}
-                          title={`查看 ${seat.label} 的参考意见`}
+                          disabled={!chipClickable}
+                          onClick={
+                            chipClickable
+                              ? () => {
+                                  setActiveTabIndex(idx);
+                                  setExpanded(true);
+                                }
+                              : undefined
+                          }
+                          title={
+                            chipClickable
+                              ? `查看 ${seat.label} 的参考意见`
+                              : seat.label
+                          }
                         >
                           <SeatBrandIcon model={seat.model} provider={seat.provider} />
                           <span>
@@ -463,51 +497,53 @@ export function MoaTurnPanel({
                 ) : null}
               </div>
 
-              <div className={s.summaryControls}>
-                {expanded && seats.length === 2 ? (
-                  <div className={s.modeSegment} role="group" aria-label="参考意见展示视图">
-                    <button
-                      type="button"
-                      className={s.modeBtn}
-                      data-active={viewMode === "compare" ? "true" : undefined}
-                      aria-pressed={viewMode === "compare"}
-                      onClick={() => setViewMode("compare")}
-                      data-testid="moa-view-compare-btn"
-                    >
-                      并排对比
-                    </button>
-                    <button
-                      type="button"
-                      className={s.modeBtn}
-                      data-active={viewMode === "tabs" ? "true" : undefined}
-                      aria-pressed={viewMode === "tabs"}
-                      onClick={() => setViewMode("tabs")}
-                      data-testid="moa-view-tabs-btn"
-                    >
-                      单席切换
-                    </button>
-                  </div>
-                ) : null}
+              {hasCompletedSeatDetails ? (
+                <div className={s.summaryControls}>
+                  {expanded && seats.length === 2 ? (
+                    <div className={s.modeSegment} role="group" aria-label="参考意见展示视图">
+                      <button
+                        type="button"
+                        className={s.modeBtn}
+                        data-active={viewMode === "compare" ? "true" : undefined}
+                        aria-pressed={viewMode === "compare"}
+                        onClick={() => setViewMode("compare")}
+                        data-testid="moa-view-compare-btn"
+                      >
+                        并排对比
+                      </button>
+                      <button
+                        type="button"
+                        className={s.modeBtn}
+                        data-active={viewMode === "tabs" ? "true" : undefined}
+                        aria-pressed={viewMode === "tabs"}
+                        onClick={() => setViewMode("tabs")}
+                        data-testid="moa-view-tabs-btn"
+                      >
+                        单席切换
+                      </button>
+                    </div>
+                  ) : null}
 
-                <button
-                  type="button"
-                  className={s.expandToggleBtn}
-                  aria-expanded={expanded}
-                  onClick={() => setExpanded((prev) => !prev)}
-                  data-testid="moa-expand-toggle"
-                >
-                  <span>{expanded ? "收起" : seats.length === 2 ? "展开对比" : "展开查看"}</span>
-                  {expanded ? (
-                    <CtrlChevronDownIcon size={12} aria-hidden="true" />
-                  ) : (
-                    <CtrlChevronRightIcon size={12} aria-hidden="true" />
-                  )}
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    className={s.expandToggleBtn}
+                    aria-expanded={expanded}
+                    onClick={() => setExpanded((prev) => !prev)}
+                    data-testid="moa-expand-toggle"
+                  >
+                    <span>{expanded ? "收起" : seats.length === 2 ? "展开对比" : "展开查看"}</span>
+                    {expanded ? (
+                      <CtrlChevronDownIcon size={12} aria-hidden="true" />
+                    ) : (
+                      <CtrlChevronRightIcon size={12} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              ) : null}
             </div>
 
             {/* Expanded Comparison or Tabbed Body */}
-            {expanded ? (
+            {expanded && hasCompletedSeatDetails ? (
               viewMode === "compare" && seats.length === 2 ? (
                 <div className={s.compareGrid} data-testid="moa-compare-grid">
                   {seats.map((seat) => (
@@ -546,9 +582,10 @@ export function MoaTurnPanel({
           </>
         )}
       </div>
+      ) : null}
 
       {/* 1px minimalist Aggregator Attribution Divider */}
-      {!isLive && hasAggregatorOutput ? (
+      {showAggregatorDivider ? (
         <div className={s.aggregatorDivider} data-testid="moa-aggregator-divider">
           <span className={s.aggregatorDividerText}>
             {aggParsed.model ? (
@@ -564,7 +601,7 @@ export function MoaTurnPanel({
                   <span className={s.aggregatorDividerModel}>{aggParsed.displayModel}</span>
                 </>
               ) : null}
-              {`（综合 ${seats.length} 席参考意见）`}
+              {completedSeatCount > 0 ? `（综合 ${completedSeatCount} 席参考意见）` : null}
             </span>
           </span>
           <span className={s.aggregatorDividerLine} aria-hidden="true" />

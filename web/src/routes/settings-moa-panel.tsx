@@ -18,10 +18,15 @@ import {
   type MoaTemplateKind,
 } from "@/lib/moa-config-utils";
 import { MOA_PROVIDER_SLUG } from "@/lib/moa-display";
+import {
+  confirmSessionModel,
+  ModelSelectionCancelled,
+} from "@/lib/confirm-session-model";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
-import { resolveGatewaySessionId } from "@/lib/session-map";
+import { isGatewaySessionAttached, resolveGatewaySessionId } from "@/lib/session-map";
 import { readModelUsageLog } from "@/lib/model-usage-log";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { buildCandidates } from "@/components/chat/goose-composer-model-picker";
 import { MoaFlowEditor } from "@/components/settings/moa-flow-editor";
@@ -40,6 +45,8 @@ type PendingIntent =
   | { kind: "set-default" }
   | { kind: "delete" };
 
+const declineGuardedModel = async () => false;
+
 export function MoaPanel() {
   const profile = useActiveProfileName();
   return <MoaEditor key={profile} />;
@@ -49,7 +56,9 @@ function MoaEditor() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeSessionId = useAtomValue(activeSessionIdAtom);
-  const { setSessionModel } = useGateway();
+  const { connectionState, setSessionModel } = useGateway();
+  const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
+  const [tryingInChat, setTryingInChat] = useState(false);
 
   const { data: moaData, isLoading, isError, refetch } = useMoaConfig();
   const source = useMoaSource();
@@ -184,7 +193,7 @@ function MoaEditor() {
         setCommitted(prevCommitted);
         setSelectedPreset(prevSelected);
         if (prevDraft) setDraftPreset(prevDraft);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(`保存失败：${err instanceof Error ? err.message : String(err)}`);
         return false;
       }
     },
@@ -342,7 +351,8 @@ function MoaEditor() {
   };
 
   const handleTryInChat = async () => {
-    if (!committed || !effectivePresetName || !activeDraft) return;
+    if (!committed || !effectivePresetName || !activeDraft || tryingInChat) return;
+    setError("");
     if (isDirty) {
       const saved = await saveCurrentDraft();
       if (!saved) return;
@@ -352,21 +362,51 @@ function MoaEditor() {
       model: effectivePresetName,
       providerName: "Mixture of Agents",
     };
-    rememberLastUsedModel(selection);
-    if (activeSessionId) {
-      rememberSessionModelOverride(activeSessionId, selection);
-      const gatewaySessionId = resolveGatewaySessionId(activeSessionId);
-      if (gatewaySessionId) {
-        try {
-          await setSessionModel(gatewaySessionId, effectivePresetName, MOA_PROVIDER_SLUG);
-        } catch {
-          // Best-effort: fallback override still guides the chat view.
-        }
-      }
-      navigate(`/tasks/${encodeURIComponent(activeSessionId)}`);
+    if (!activeSessionId) {
+      rememberLastUsedModel(selection);
+      navigate("/");
       return;
     }
-    navigate("/");
+    if (connectionState && connectionState !== "open") {
+      setError("切换模型失败：当前网关未连接，无法在当前对话启用 MoA 预设。请等待重连后重试。");
+      return;
+    }
+    const mappedGatewayId = resolveGatewaySessionId(activeSessionId);
+    const gatewaySessionId =
+      mappedGatewayId && isGatewaySessionAttached(mappedGatewayId)
+        ? mappedGatewayId
+        : isGatewaySessionAttached(activeSessionId)
+          ? activeSessionId
+          : mappedGatewayId;
+    if (!gatewaySessionId) {
+      setError("切换模型失败：当前对话尚未建立活跃网关会话映射，请先回到对话激活后再切换，或新建对话试用。");
+      return;
+    }
+    setTryingInChat(true);
+    try {
+      const applyModel: typeof setSessionModel = async (sid, model, provider, confirmed) => {
+        const res = await setSessionModel(sid, model, provider, confirmed);
+        return res ?? {};
+      };
+      await confirmSessionModel(
+        applyModel,
+        confirmModel,
+        gatewaySessionId,
+        effectivePresetName,
+        MOA_PROVIDER_SLUG,
+      );
+      rememberLastUsedModel(selection);
+      rememberSessionModelOverride(activeSessionId, selection);
+      navigate(`/tasks/${encodeURIComponent(activeSessionId)}`);
+    } catch (err) {
+      if (err instanceof ModelSelectionCancelled) {
+        setError("已取消切换模型，当前对话仍保持原模型。");
+      } else {
+        setError(`切换模型失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      setTryingInChat(false);
+    }
   };
 
   if (isLoading || source.isLoading) {
@@ -467,6 +507,7 @@ function MoaEditor() {
           defaultPreset={committed.default_preset}
           isDirty={isDirty}
           isSaving={saveMoaConfig.isPending || Boolean(rebuild && source.isFetching)}
+          isTryingInChat={tryingInChat}
           isRebuild={Boolean(rebuild)}
           canDelete={presetNames.length > 1}
           error={error}

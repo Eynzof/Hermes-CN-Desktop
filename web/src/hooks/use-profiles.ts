@@ -501,7 +501,7 @@ export interface DescribeProfileAutoInput {
 export function useDescribeProfileAuto() {
   const qc = useQueryClient();
   return useMutation<ProfileDescribeAutoResponse, Error, DescribeProfileAutoInput>({
-    mutationFn: ({ name, overwrite = true }) =>
+    mutationFn: ({ name, overwrite = false }) =>
       postJSON(
         profilePath(name, "/describe-auto"),
         { overwrite },

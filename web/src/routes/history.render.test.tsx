@@ -8,7 +8,7 @@ import type { SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
-import { pinSession, unpinSessions } from "@/lib/session-ui-state";
+import { pinSession, readPinnedSessionIds, unpinSessions } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 
 const state = vi.hoisted(() => ({
@@ -209,5 +209,40 @@ describe("HistoryRoute 5-state semantic icons", () => {
     vi.advanceTimersByTime(1);
     expect(state.prefetchSpy).toHaveBeenCalledTimes(1);
     expect(state.prefetchSpy).toHaveBeenCalledWith(expect.anything(), "default", "s-b");
+  });
+
+  it("never prunes cross-profile or Chief of Staff pinned sessions when opening /history or switching profile tabs", () => {
+    vi.spyOn(desktopRuntime, "isManaged").mockReturnValue(true);
+    state.profiles = [
+      { name: "default" },
+      { name: "chief-of-staff" },
+      { name: "sandbox" },
+    ];
+    state.sessionsByProfile = {
+      default: [session("default-pinned", "默认置顶会话"), session("default-other", "普通会话")],
+      "chief-of-staff": [session("chief-bot-chat", "幕僚长常驻对话", { profile: "chief-of-staff" })],
+      sandbox: [],
+    };
+    pinSession("default-pinned");
+    pinSession("chief-bot-chat");
+    pinSession("sandbox-pinned");
+
+    renderHistory();
+
+    // Viewing default profile must keep chief-of-staff and sandbox pins intact.
+    expect(Array.from(readPinnedSessionIds())).toEqual([
+      "default-pinned",
+      "chief-bot-chat",
+      "sandbox-pinned",
+    ]);
+
+    // Switching to an empty profile tab must still preserve all pinned sessions across profiles.
+    fireEvent.click(screen.getByRole("tab", { name: "sandbox" }));
+    expect(screen.getByText("档案「sandbox」还没有对话")).toBeTruthy();
+    expect(Array.from(readPinnedSessionIds())).toEqual([
+      "default-pinned",
+      "chief-bot-chat",
+      "sandbox-pinned",
+    ]);
   });
 });

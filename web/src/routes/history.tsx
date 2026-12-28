@@ -219,12 +219,10 @@ export function HistoryRoute() {
     [archiveScope, sessions],
   );
 
-  useEffect(() => {
-    if (!data || data.total > sessions.length || pinnedSessionIds.size === 0) return;
-    const liveIds = new Set(sessions.map((session) => session.id));
-    const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
-    if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
-  }, [data, pinnedSessionIds, sessions]);
+  // NOTE: Do NOT prune global `pinnedSessionIds` against this single-profile
+  // (`listProfile`) session list — pinned sessions can belong to other profiles
+  // (e.g. Chief of Staff Bot Chat). Deleted sessions are explicitly unpinned in
+  // `confirmDelete`, and full-scope reconciliation lives in the sidebar.
 
   const visualStateById = useMemo(() => {
     const map = new Map<string, SessionVisualState>();

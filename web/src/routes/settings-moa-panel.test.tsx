@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoaConfigResponse, ModelOptionsResult } from "@hermes/protocol";
+import { __resetAcceptedModelsForTests } from "@/lib/confirm-session-model";
+import { activeSessionIdAtom } from "@/stores/ui";
 import { MoaPanel } from "./settings-moa-panel";
 
 const navigateMock = vi.fn();
 const mutateAsyncMock = vi.fn();
 const rememberLastUsedModelMock = vi.fn();
+const rememberSessionModelOverrideMock = vi.fn();
+const setSessionModelMock = vi.fn();
+const confirmMock = vi.fn();
+const resolveGatewaySessionIdMock = vi.fn();
+const isGatewaySessionAttachedMock = vi.fn();
+let gatewayConnectionState: "idle" | "connecting" | "open" | "closed" | "error" = "open";
 
 const BASE_MOA_CONFIG: MoaConfigResponse = {
   default_preset: "default",
@@ -85,8 +94,24 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({
-    setSessionModel: vi.fn().mockResolvedValue(undefined),
+    connectionState: gatewayConnectionState,
+    setSessionModel: (...args: unknown[]) => setSessionModelMock(...args),
   }),
+}));
+
+vi.mock("@/lib/use-confirm", () => ({
+  useOptionalConfirm: () => ({
+    confirm: (...args: unknown[]) => confirmMock(...args),
+  }),
+}));
+
+vi.mock("@/lib/session-model-override", () => ({
+  rememberSessionModelOverride: (...args: unknown[]) => rememberSessionModelOverrideMock(...args),
+}));
+
+vi.mock("@/lib/session-map", () => ({
+  resolveGatewaySessionId: (...args: unknown[]) => resolveGatewaySessionIdMock(...args),
+  isGatewaySessionAttached: (...args: unknown[]) => isGatewaySessionAttachedMock(...args),
 }));
 
 vi.mock("@/hooks/use-moa-config", () => ({
@@ -132,10 +157,19 @@ describe("MoaPanel Master-Detail workbench", () => {
     mutateAsyncMock.mockReset();
     navigateMock.mockReset();
     rememberLastUsedModelMock.mockReset();
+    rememberSessionModelOverrideMock.mockReset();
+    setSessionModelMock.mockReset().mockResolvedValue({});
+    confirmMock.mockReset().mockResolvedValue(true);
+    resolveGatewaySessionIdMock.mockReset().mockReturnValue(undefined);
+    isGatewaySessionAttachedMock.mockReset().mockReturnValue(false);
+    gatewayConnectionState = "open";
+    __resetAcceptedModelsForTests();
+    getDefaultStore().set(activeSessionIdAtom, null);
   });
 
   afterEach(() => {
     cleanup();
+    getDefaultStore().set(activeSessionIdAtom, null);
   });
 
   it("renders Master-Detail preset list, starter templates, and per-slot reasoning controls", () => {
@@ -249,5 +283,91 @@ describe("MoaPanel Master-Detail workbench", () => {
       providerName: "Mixture of Agents",
     }));
     expect(navigateMock).toHaveBeenCalledWith("/");
+  });
+
+  it("refuses to write fake model override or navigate when active session has no live gateway mapping", async () => {
+    getDefaultStore().set(activeSessionIdAtom, "sess-unmapped");
+    resolveGatewaySessionIdMock.mockReturnValue(undefined);
+    isGatewaySessionAttachedMock.mockReturnValue(false);
+    renderPanel("/models?preset=review#moa");
+
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+
+    const banner = await screen.findByTestId("moa-error-banner");
+    expect(banner.textContent).toContain("活跃网关会话映射");
+    expect(setSessionModelMock).not.toHaveBeenCalled();
+    expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
+    expect(rememberLastUsedModelMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses to write fake model override or navigate when gateway is disconnected", async () => {
+    getDefaultStore().set(activeSessionIdAtom, "sess-live");
+    resolveGatewaySessionIdMock.mockReturnValue("gw-live");
+    isGatewaySessionAttachedMock.mockReturnValue(true);
+    gatewayConnectionState = "closed";
+    renderPanel("/models?preset=review#moa");
+
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+
+    const banner = await screen.findByTestId("moa-error-banner");
+    expect(banner.textContent).toContain("当前网关未连接");
+    expect(setSessionModelMock).not.toHaveBeenCalled();
+    expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
+    expect(rememberLastUsedModelMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it("does not write override or navigate when setSessionModel RPC fails", async () => {
+    getDefaultStore().set(activeSessionIdAtom, "sess-live");
+    resolveGatewaySessionIdMock.mockReturnValue("gw-live");
+    isGatewaySessionAttachedMock.mockReturnValue(true);
+    setSessionModelMock.mockRejectedValueOnce(new Error("gateway unreachable"));
+    renderPanel("/models?preset=review#moa");
+
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+
+    const banner = await screen.findByTestId("moa-error-banner");
+    expect(banner.textContent).toContain("gateway unreachable");
+    expect(setSessionModelMock).toHaveBeenCalledWith("gw-live", "review", "moa", undefined);
+    expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
+    expect(rememberLastUsedModelMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it("handles confirm_required: blocks on cancel and commits override + navigation only after backend confirmation", async () => {
+    getDefaultStore().set(activeSessionIdAtom, "sess-guarded");
+    resolveGatewaySessionIdMock.mockReturnValue("gw-guarded");
+    isGatewaySessionAttachedMock.mockReturnValue(true);
+    setSessionModelMock
+      .mockResolvedValueOnce({ confirm_required: true, confirm_message: "确认切换到 MoA 昂贵模型组合？" })
+      .mockResolvedValueOnce({ confirm_required: true, confirm_message: "确认切换到 MoA 昂贵模型组合？" })
+      .mockResolvedValueOnce({ confirm_required: false });
+    confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+    renderPanel("/models?preset=review#moa");
+
+    // 1. User cancels confirmation -> no override, no navigation, clear notice.
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+    const cancelBanner = await screen.findByTestId("moa-error-banner");
+    expect(cancelBanner.textContent).toContain("已取消切换模型");
+    expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
+    expect(rememberLastUsedModelMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+
+    // 2. User accepts confirmation -> re-sends confirmed=true -> writes override & navigates.
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/tasks/sess-guarded"));
+    expect(setSessionModelMock).toHaveBeenLastCalledWith("gw-guarded", "review", "moa", true);
+    expect(rememberSessionModelOverrideMock).toHaveBeenCalledWith("sess-guarded", {
+      provider: "moa",
+      model: "review",
+      providerName: "Mixture of Agents",
+    });
+    expect(rememberLastUsedModelMock).toHaveBeenCalledWith({
+      provider: "moa",
+      model: "review",
+      providerName: "Mixture of Agents",
+    });
   });
 });

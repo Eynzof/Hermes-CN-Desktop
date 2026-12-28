@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { Link } from "react-router-dom";
@@ -118,8 +119,12 @@ export const ProfileDetailWorkbench = forwardRef<
   const [descDraft, setDescDraft] = useState(serverDesc);
   const [descTouched, setDescTouched] = useState(false);
   const [autoDescHint, setAutoDescHint] = useState<string | null>(null);
+  const [pendingOverwriteConfirm, setPendingOverwriteConfirm] = useState(false);
+  const prevServerDescRef = useRef(serverDesc);
 
   useEffect(() => {
+    if (prevServerDescRef.current === serverDesc) return;
+    prevServerDescRef.current = serverDesc;
     if (!descTouched) {
       setDescBaseline(serverDesc);
       setDescDraft(serverDesc);
@@ -175,6 +180,7 @@ export const ProfileDetailWorkbench = forwardRef<
     setDescDraft(descBaseline);
     setDescTouched(false);
     setAutoDescHint(null);
+    setPendingOverwriteConfirm(false);
     if (soulBaseline !== null) {
       setSoulDraft(soulBaseline);
     }
@@ -285,16 +291,31 @@ export const ProfileDetailWorkbench = forwardRef<
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isDirty, saveAll]);
 
-  const handleAutoDescribe = () => {
+  const runAutoDescribe = (overwrite: boolean) => {
     setAutoDescHint(null);
+    setPendingOverwriteConfirm(false);
     describeAuto.mutate(
-      { name: profile.name, overwrite: true },
+      { name: profile.name, overwrite },
       {
         onSuccess: (res) => {
           if (res.ok && res.description) {
+            // Core `/describe-auto` persists `description_auto: true` to profile.yaml
+            // immediately. Sync both baseline and draft with disk so discarding edits
+            // never leaves hidden persisted changes behind.
+            setDescBaseline(res.description);
             setDescDraft(res.description);
-            setDescTouched(true);
-            setAutoDescHint("已生成描述草稿，确认无误后点击上方「保存更改」。");
+            setDescTouched(false);
+            setAutoDescHint(
+              "已由 AI 生成并写入档案配置（待复核）；如需改为手动版本，调整后点击「保存更改」。",
+            );
+          } else if (
+            !overwrite &&
+            /user-authored|overwrite/i.test(res.reason || "")
+          ) {
+            setPendingOverwriteConfirm(true);
+            setAutoDescHint(
+              "该档案已有手动保存的职责描述，默认不会覆盖；如确认替换，请点击右侧按钮覆盖重写。",
+            );
           } else {
             setAutoDescHint(res.reason || "没能自动生成描述。");
           }
@@ -305,6 +326,8 @@ export const ProfileDetailWorkbench = forwardRef<
       },
     );
   };
+
+  const handleAutoDescribe = () => runAutoDescribe(false);
 
   const distribution = profile.distribution_name
     ? profile.distribution_version
@@ -486,6 +509,7 @@ export const ProfileDetailWorkbench = forwardRef<
                 onChange={(event) => {
                   setDescDraft(event.target.value);
                   setDescTouched(true);
+                  setPendingOverwriteConfirm(false);
                   setSaveFeedback(null);
                 }}
                 placeholder="用两三句话说明这个档案的职责边界、专长与协作方式。"
@@ -495,7 +519,19 @@ export const ProfileDetailWorkbench = forwardRef<
                 看板分派任务和协作挑选档案时会参考这段简介；手动保存后不会被自动生成覆盖。
               </p>
               {autoDescHint ? (
-                <div className={s.warnText}>{autoDescHint}</div>
+                <div className={s.warnTextRow}>
+                  <span className={s.warnText}>{autoDescHint}</span>
+                  {pendingOverwriteConfirm ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={savingAll || describeAuto.isPending}
+                      onClick={() => runAutoDescribe(true)}
+                    >
+                      确认覆盖并重新生成
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           </div>
@@ -528,7 +564,10 @@ export const ProfileDetailWorkbench = forwardRef<
                   : "定义此档案的身份、判断方式与沟通风格，保存后对新开的对话生效。"}
               </p>
             </div>
-            <Link to="/soul?tab=custom" className={s.sectionLink}>
+            <Link
+              to={`/soul?tab=custom&profile=${encodeURIComponent(profile.name)}`}
+              className={s.sectionLink}
+            >
               前往高级人格页（版本与预设）
               <CtrlArrowRightIcon size={12} aria-hidden="true" />
             </Link>
