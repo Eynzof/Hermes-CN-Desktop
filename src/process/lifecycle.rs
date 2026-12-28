@@ -283,7 +283,7 @@ async fn ask(app: Option<&tauri::AppHandle>, count: Option<usize>) -> Decision {
     }
 }
 
-async fn checked_identity(meta: &ManagedGatewayMeta) -> Result<Value, ControlError> {
+pub(super) async fn checked_identity(meta: &ManagedGatewayMeta) -> Result<Value, ControlError> {
     let peer = &meta.peer;
     let (identity, _) = lifecycle_request(
         &meta.gateway_home,

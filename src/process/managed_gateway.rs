@@ -308,7 +308,14 @@ struct Provenance {
 
 impl Provenance {
     fn current(instance_id: String, peer: Peer) -> Option<Self> {
-        let record = runtime::read_current_record()?;
+        Some(Self::from_record(
+            runtime::read_current_record()?,
+            instance_id,
+            peer,
+        ))
+    }
+
+    fn from_record(record: runtime::RuntimeInstallRecord, instance_id: String, peer: Peer) -> Self {
         let mut hash = Sha256::new();
         for (key, path) in bundled_env() {
             hash.update(key.as_bytes());
@@ -318,7 +325,7 @@ impl Provenance {
             }
             hash.update([0]);
         }
-        Some(Self {
+        Self {
             instance_id,
             runtime_version: record.runtime_version,
             kernel_version: record.kernel_version,
@@ -328,7 +335,7 @@ impl Provenance {
             executable_path: canonicalize_loose(Path::new(&record.executable_path)),
             bundled_env_hash: format!("{:x}", hash.finalize()),
             peer,
-        })
+        }
     }
 }
 
@@ -363,20 +370,22 @@ fn incompatible(reason: impl std::fmt::Display) -> AppError {
 /// Published CN versions carry an ordered revision. Local source builds have
 /// no release tag and must demonstrate the same capabilities at runtime.
 pub(crate) fn check_release(version: &str) -> Result<(), AppError> {
-    let version = version
-        .trim_start_matches("runtime-v")
-        .trim_start_matches('v');
-    if !version.starts_with("dev-local-") {
-        let release = semver::Version::parse(version).map_err(|_| incompatible(version))?;
-        if !release
-            .pre
-            .as_str()
-            .strip_prefix("cn.")
-            .is_some_and(|n| n.parse::<u64>().is_ok())
-            || release < semver::Version::parse(FLOOR).expect("valid runtime floor")
-        {
-            return Err(incompatible(version));
-        }
+    if version.starts_with("dev-local-") {
+        return Ok(());
+    }
+    let release_tag = version
+        .strip_prefix("runtime-v")
+        .or_else(|| version.strip_prefix('v'))
+        .unwrap_or(version);
+    let release = semver::Version::parse(release_tag).map_err(|_| incompatible(version))?;
+    if !release
+        .pre
+        .as_str()
+        .strip_prefix("cn.")
+        .is_some_and(|n| n.parse::<u64>().is_ok())
+        || release < semver::Version::parse(FLOOR).expect("valid runtime floor")
+    {
+        return Err(incompatible(version));
     }
     Ok(())
 }
@@ -407,60 +416,125 @@ pub(crate) async fn validate_current() -> Result<(), AppError> {
     validate_candidate(Path::new(&record.executable_path)).await
 }
 
+/// Discovery is sufficient for a verified drain, but protocol 1 also exists
+/// on cn.14. Only admit() may turn a discovery into a desktop connection.
+struct LiveOwner {
+    meta: ManagedGatewayMeta,
+    binary: Option<Provenance>,
+    source: OwnerSource,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerSource {
+    Launched,
+    Current,
+    Stale,
+    Unknown,
+}
+
+struct Launched {
+    pid: u32,
+    exit_code: Arc<AtomicI32>,
+    record: runtime::RuntimeInstallRecord,
+}
+
+impl LiveOwner {
+    async fn admit(self, lock: &LifecycleLock) -> Result<ManagedBackend, AppError> {
+        let binary = self
+            .binary
+            .ok_or_else(|| incompatible("无法核实运行中网关的内核版本，请手动重启内核"))?;
+        // Only our own child has already passed the probe under this lock.
+        // A competing starter and every deferred replacement must pass here.
+        if self.source != OwnerSource::Launched {
+            check_release(&binary.runtime_version)?;
+            validate_candidate(&binary.executable_path).await?;
+            let identity = lifecycle::checked_identity(&self.meta)
+                .await
+                .map_err(|e| AppError::DashboardProbe(e.to_string()))?;
+            if identity["state"] != "ready" {
+                return Err(AppError::NotReady);
+            }
+        }
+        let native_gateway = self.meta.native_client.clone();
+        let handle = DashboardHandle {
+            api_base_url: native_gateway.endpoint().api_origin.clone(),
+            session_token: None,
+            ownership: crate::state::BackendOwnership::ManagedDetached,
+            command_program: Some(binary.executable_path.to_string_lossy().into_owned()),
+            command_args: ["--profile", "default", "gateway", "run"]
+                .map(str::to_owned)
+                .to_vec(),
+            gateway_runtime_dir: Some(
+                runtime::gateway_runtime_dir()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            gateway_lock_dir: Some(runtime::gateway_lock_dir().to_string_lossy().into_owned()),
+            ownership_marker_path: Some(lock.owner_path().to_string_lossy().into_owned()),
+            ownership_state: Some(
+                match self.source {
+                    OwnerSource::Launched | OwnerSource::Current => "managed-detached",
+                    OwnerSource::Stale => "managed-stale",
+                    OwnerSource::Unknown => "managed-unknown",
+                }
+                .into(),
+            ),
+            attached_pid: Some(self.meta.peer.pid),
+            managed_gateway: Some(self.meta),
+        };
+        Ok(ManagedBackend {
+            handle,
+            native_gateway,
+        })
+    }
+}
+
 pub(crate) async fn attach_for_boot(
     lock: &LifecycleLock,
     resources: Option<&Path>,
     install: bool,
 ) -> Result<Option<ManagedBackend>, AppError> {
-    let Some(mut live) = attach_existing(lock).await? else {
+    let Some(mut live) = discover_existing(lock).await? else {
         return Ok(None);
     };
-    let state = live.handle.ownership_state.as_deref();
     let replace = install
         && std::env::var("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME").as_deref() != Ok("1")
         && runtime::bundled_replacement_needed(resources);
-    if state == Some("managed-unknown") || (!replace && state != Some("managed-stale")) {
-        validate_current().await?;
-        return Ok(Some(live));
+    // Preserve a healthy unknown owner. An incompatible installation may
+    // still be repaired from a validated bundle if the owner is idle.
+    if (!replace && live.source != OwnerSource::Stale)
+        || (live.source == OwnerSource::Unknown && validate_current().await.is_ok())
+    {
+        return live.admit(lock).await.map(Some);
     }
 
-    live.handle.ownership_state = Some("managed-stale".into());
+    if live.source != OwnerSource::Unknown {
+        live.source = OwnerSource::Stale;
+    }
     let staged = if replace {
         match runtime::stage_bundled(resources).await {
-            Ok(next) => Some(next),
+            Ok(next) => {
+                next.validate_gateway().await?;
+                Some(next)
+            }
             Err(e) => {
-                log::warn!("Keeping live gateway: candidate staging failed: {e}");
-                validate_current().await?;
-                return Ok(Some(live));
+                log::warn!("Deferring bundled replacement: {e}");
+                return live.admit(lock).await.map(Some);
             }
         }
     } else {
+        validate_current().await?;
         None
     };
-    match &staged {
-        Some(next) => next.validate_gateway().await?,
-        None => validate_current().await?,
+    // Boot has no responsive UI to answer a drain prompt. Only a compatible
+    // live owner may continue serving the desktop while replacement waits.
+    if !lifecycle::idle(&live.meta).await {
+        return live.admit(lock).await.map(Some);
     }
-    let meta = live
-        .handle
-        .managed_gateway
-        .as_ref()
-        .ok_or(AppError::NotReady)?;
-    // A synchronous boot has no responsive UI to answer a drain prompt.
-    // Defer a busy replacement and let the user restart from runtime settings.
-    if !lifecycle::idle(meta).await {
-        if staged.is_some() {
-            validate_current().await?;
-        }
-        return Ok(Some(live));
-    }
-    if let Err(e) = lifecycle::drain(lock, meta, None).await {
-        if meta.peer.verify() {
-            log::warn!("Keeping live gateway after deferred restart: {e}");
-            if staged.is_some() {
-                validate_current().await?;
-            }
-            return Ok(Some(live));
+    if let Err(e) = lifecycle::drain(lock, &live.meta, None).await {
+        if live.meta.peer.verify() {
+            log::warn!("Deferring gateway replacement after drain failure: {e}");
+            return live.admit(lock).await.map(Some);
         }
         return Err(e);
     }
@@ -472,89 +546,88 @@ pub(crate) async fn attach_for_boot(
     Ok(None)
 }
 
-pub(crate) async fn attach_existing(
+pub(crate) async fn discover_for_drain(
     lock: &LifecycleLock,
-) -> Result<Option<ManagedBackend>, AppError> {
+) -> Result<Option<ManagedGatewayMeta>, AppError> {
+    Ok(discover_existing(lock).await?.map(|owner| owner.meta))
+}
+
+async fn discover_existing(lock: &LifecycleLock) -> Result<Option<LiveOwner>, AppError> {
     match lock.ready().await? {
-        Some(ready) => attach(lock, ready, None).await.map(Some),
+        Some(ready) => discover(lock, ready, None).await.map(Some),
         None => Ok(None),
     }
 }
 
-async fn attach(
+async fn discover(
     lock: &LifecycleLock,
     ready: Identified,
-    spawned: Option<(u32, Arc<AtomicI32>)>,
-) -> Result<ManagedBackend, AppError> {
+    launched: Option<Launched>,
+) -> Result<LiveOwner, AppError> {
     let Identified { endpoint, peer } = ready;
     let instance_id = endpoint.instance_id.clone();
-    let api_base_url = endpoint.api_origin.clone();
     let owner_path = lock.owner_path();
-    let expected = Provenance::current(instance_id.clone(), peer.clone());
-    let stored: Option<Provenance> = fs::read(&owner_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    let ours = spawned.filter(|(pid, _)| *pid == peer.pid);
-    let ownership_state = match (&expected, &stored) {
-        (Some(current), _) if ours.is_some() => {
-            lifecycle::write_record(&owner_path, current)?;
-            "managed-detached"
-        }
-        (Some(current), Some(old)) if old == current => "managed-detached",
-        (Some(_), Some(old)) if old.instance_id == instance_id && old.peer == peer => {
-            "managed-stale"
-        }
-        _ => {
-            log::warn!("Managed gateway provenance unknown. Attach without replacement. Manual restart available.");
-            "managed-unknown"
-        }
+    let (source, binary, exit_code) = if let Some(child) = launched.filter(|c| c.pid == peer.pid) {
+        // Record exactly the release we probed and launched, even if the
+        // current pointer changed while the new gateway was starting.
+        let launched = Provenance::from_record(child.record, instance_id.clone(), peer.clone());
+        lifecycle::write_record(&owner_path, &launched)?;
+        (OwnerSource::Launched, Some(launched), child.exit_code)
+    } else {
+        let current = Provenance::current(instance_id.clone(), peer.clone());
+        let stored = fs::read(&owner_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Provenance>(&bytes).ok())
+            .filter(|old| old.instance_id == instance_id && old.peer == peer);
+        let (source, proof) = if let Some(old) = stored {
+            let source = if current.as_ref() == Some(&old) {
+                OwnerSource::Current
+            } else {
+                OwnerSource::Stale
+            };
+            (source, Some(old))
+        } else {
+            // With no launch record, current.json only describes the live
+            // binary when its canonical path matches the OS peer image.
+            let matched = current.filter(|record| record.executable_path == peer.executable_path
+                && !matches!((&record.source_commit, &endpoint.code_sha), (Some(a),Some(b)) if a != b));
+            (OwnerSource::Unknown, matched)
+        };
+        // A persisted launch record must never turn into an arbitrary CLI
+        // command. Only use the original executable in the managed tree.
+        let versions = canonicalize_loose(&runtime::runtime_root()).join("versions");
+        let binary = proof.filter(|proof| {
+            proof.executable_path.starts_with(&versions)
+                && proof
+                    .executable_path
+                    .canonicalize()
+                    .is_ok_and(|path| path == proof.executable_path)
+        });
+        (source, binary, Arc::new(AtomicI32::new(RUNNING)))
     };
-    let program = runtime::read_current_record().map(|r| r.executable_path);
-    let cli_env = managed_gateway_cli_env(
-        &lock.home,
-        &runtime::gateway_runtime_dir(),
-        &runtime::gateway_lock_dir(),
-    );
     let native_client = Arc::new(NativeGatewayClient::new(
         endpoint,
-        program.as_ref().map(PathBuf::from),
+        binary.as_ref().map(|record| record.executable_path.clone()),
         vec![],
-        cli_env,
+        managed_gateway_cli_env(
+            &lock.home,
+            &runtime::gateway_runtime_dir(),
+            &runtime::gateway_lock_dir(),
+        ),
     ));
-    let pid = peer.pid;
     let meta = ManagedGatewayMeta {
         gateway_home: lock.home.clone(),
         host_state_dir: lock.host.clone(),
         instance_id,
         peer,
-        exit_code: ours
-            .map(|(_, status)| status)
-            .unwrap_or_else(|| Arc::new(AtomicI32::new(RUNNING))),
-        native_client: native_client.clone(),
+        exit_code,
+        native_client,
     };
     lifecycle::recover_freeze(lock, &meta).await;
-    let handle = DashboardHandle {
-        api_base_url,
-        session_token: None,
-        ownership: crate::state::BackendOwnership::ManagedDetached,
-        command_program: program,
-        command_args: ["--profile", "default", "gateway", "run"]
-            .map(str::to_owned)
-            .to_vec(),
-        gateway_runtime_dir: Some(
-            runtime::gateway_runtime_dir()
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        gateway_lock_dir: Some(runtime::gateway_lock_dir().to_string_lossy().into_owned()),
-        ownership_marker_path: Some(owner_path.to_string_lossy().into_owned()),
-        ownership_state: Some(ownership_state.into()),
-        attached_pid: Some(pid),
-        managed_gateway: Some(meta),
-    };
-    Ok(ManagedBackend {
-        handle,
-        native_gateway: native_client,
+    Ok(LiveOwner {
+        meta,
+        binary,
+        source,
     })
 }
 
@@ -604,9 +677,8 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
     if process_util::app_exiting() {
         return Err(process_util::app_exiting_error());
     }
-    if let Some(live) = attach_existing(lock).await? {
-        validate_current().await?;
-        return Ok(live);
+    if let Some(live) = discover_existing(lock).await? {
+        return live.admit(lock).await;
     }
     let (record, _) = runtime::current_runtime_with_cli().ok_or_else(|| {
         AppError::RuntimeUnavailable(format!(
@@ -614,8 +686,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
         ))
     })?;
     check_release(&record.runtime_version)?;
-    let program = record.executable_path;
-    validate_candidate(Path::new(&program)).await?;
+    validate_candidate(Path::new(&record.executable_path)).await?;
     let gateway_home = runtime::hermes_home_dir();
     ensure_not_global_cli_home(&gateway_home)?;
 
@@ -627,11 +698,11 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
     let _ = fs::create_dir_all(&host_state_dir);
     let _ = fs::create_dir_all(&gateway_lock_dir);
 
-    if let Some(live) = attach_existing(lock).await? {
-        return Ok(live);
+    if let Some(live) = discover_existing(lock).await? {
+        return live.admit(lock).await;
     }
     let spawn_args = ["--profile", "default", "gateway", "run"];
-    let mut cmd = Command::new(&program);
+    let mut cmd = Command::new(&record.executable_path);
     use crate::win_console::HideConsoleWindow;
     cmd.hide_console_window();
     cmd.current_dir(dirs::home_dir().as_deref().unwrap_or(&gateway_home));
@@ -710,7 +781,15 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
         // Probe even when our launcher already exited. A competing gateway
         // may have won the Core lock or a platform launcher delegated to it.
         if let Some(ready) = lock.ready().await? {
-            return attach(lock, ready, Some((pid, status))).await;
+            let launched = Launched {
+                pid,
+                exit_code: status,
+                record,
+            };
+            return discover(lock, ready, Some(launched))
+                .await?
+                .admit(lock)
+                .await;
         }
         let code = status.load(Ordering::Acquire);
         if code != RUNNING
@@ -744,12 +823,19 @@ mod tests {
             "1.0.2",
             "1.0.3-cn",
             "1.0.3-cn.invalid",
+            "runtime-vdev-local-1.0.3-worktree",
+            "vdev-local-1.0.3-worktree",
+            "runtime-vruntime-v1.0.3-cn.15",
+            "runtime-vv1.0.3-cn.15",
+            "vv1.0.3-cn.15",
         ] {
             assert!(check_release(old).is_err());
         }
         for new in [
             "1.0.3-cn.15",
             "1.0.3-cn.100",
+            "v1.0.3-cn.15",
+            "runtime-v1.0.3-cn.15",
             "1.0.4-cn.1",
             "dev-local-1.0.3-worktree",
         ] {
@@ -840,669 +926,5 @@ mod tests {
     }
 
     #[cfg(unix)]
-    mod persistent {
-        use super::*;
-        use crate::state::{AppState, BackendOwnership};
-        use serde_json::{json, Value};
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-
-        // Run a real second process to exercise peer credentials, setsid,
-        // descriptor detachment, the exit reaper and control protocol together.
-        #[test]
-        #[serial]
-        fn mock_core() {
-            let Ok(home) = std::env::var("HERMES_TEST_CORE_HOME") else {
-                return;
-            };
-            let home = PathBuf::from(home);
-            let pid = std::process::id();
-            let peer = Peer::read(pid).unwrap();
-            if !home.join("race").exists() {
-                assert_eq!(unsafe { libc::getsid(0) }, pid as i32);
-            }
-            assert!(std::env::var_os("HERMES_YOLO_MODE").is_none());
-            let reservation = fs::File::create(home.join("gateway.lock")).unwrap();
-            fs2::FileExt::lock_exclusive(&reservation).unwrap();
-            let socket = home.join("gateway.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
-            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-            let url = fs::read_to_string(home.join("origin")).unwrap();
-            let watch = home.clone();
-            std::thread::spawn(move || {
-                for _ in 0..300 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if !watch.exists() {
-                        std::process::exit(1);
-                    }
-                }
-                std::process::exit(2);
-            });
-            let mut calls = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(home.join("calls"))
-                .unwrap();
-            let mut n = 0;
-            let mut draining = false;
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let req: Value = serde_json::from_str(&line).unwrap();
-                let verb = req["verb"].as_str().unwrap();
-                let force = req["params"]["force"] == true;
-                writeln!(calls, "{verb} {force}").unwrap();
-                n += 1;
-                if draining && verb == "session-ticket" {
-                    // Core revokes tickets before its control listener closes.
-                    writeln!(
-                        stream,
-                        "{}",
-                        json!({"protocol":1,"ok":false,"id":1,"error":"runtime_draining"})
-                    )
-                    .unwrap();
-                    continue;
-                }
-                let busy = home.join("busy").exists();
-                let work = if busy {
-                    json!([{"kind":"approval"}])
-                } else {
-                    json!([])
-                };
-                let result = match verb {
-                    "identify" => json!({
-                        "pid":pid, "start_time":peer.start_time, "hermes_home":home,
-                        "instance_id":"owner-1","runtime_protocol":1,"authority_epoch":1,
-                        "api_origin":url,"state":if n == 1 {"starting"} else if draining {"draining"} else {"ready"},
-                        "capabilities":if draining {json!([])} else {json!(["session-authority-v1"])}, "code_sha":null
-                    }),
-                    "pause-for-update" if home.join("lost-ack").exists() => continue,
-                    "pause-for-update" => {
-                        if !force && !busy && home.join("new-work").exists() {
-                            // Admission is still open between the ACK and Core's
-                            // final idle barrier. A new turn wins the race.
-                            fs::write(home.join("busy"), "").unwrap();
-                        } else if !draining && (force || !busy) {
-                            draining = true;
-                            let socket = socket.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(100));
-                                let _ = fs::remove_file(socket);
-                                std::thread::sleep(Duration::from_millis(180));
-                                std::process::exit(75);
-                            });
-                        }
-                        json!({"pid":pid, "pausing":true, "drain_timeout":0,"waiting_on":work})
-                    }
-                    "cancel-update-pause" => json!({"pid":pid, "cancelled":true}),
-                    "session-ticket" => {
-                        json!({"instance_id":"owner-1","profile_id":req["params"]["profile_id"],"ticket":format!("ticket-{n}")})
-                    }
-                    "serve-profile" => json!({"served":req["params"]["name"]}),
-                    "reconcile-platforms" => {
-                        fs::write(
-                            home.join("reconciled"),
-                            req["params"]["home"].as_str().unwrap(),
-                        )
-                        .unwrap();
-                        json!({"applied":true, "profile":"work"})
-                    }
-                    "active-work" => {
-                        json!({"pid":pid,"active_work":work,"active_agents":u8::from(busy)})
-                    }
-                    other => panic!("unexpected verb {other}"),
-                };
-                writeln!(
-                    stream,
-                    "{}",
-                    json!({"protocol":1,"ok":true,"id":1,"result":result})
-                )
-                .unwrap();
-            }
-        }
-
-        struct Fixture {
-            _root: tempfile::TempDir,
-        }
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
-                std::env::remove_var("HERMES_YOLO_MODE");
-            }
-        }
-        impl Fixture {
-            fn new(origin: &str) -> Self {
-                let tmp = tempfile::tempdir().unwrap();
-                let root = tmp.path().canonicalize().unwrap();
-                std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &root);
-                std::env::set_var("HERMES_YOLO_MODE", "1");
-                process_util::reset_app_exiting_for_tests();
-                let home = runtime::hermes_home_dir();
-                fs::create_dir_all(&home).unwrap();
-                fs::write(home.join("origin"), origin).unwrap();
-                let cli = root.join("versions/test/hermes");
-                fs::create_dir_all(cli.parent().unwrap()).unwrap();
-                fs::write(&cli,format!(r#"#!/bin/sh
-if [ "$1" = "gateway" ] && [ "$2" = "tickets" ] && [ "$3" = "--probe" ]; then
-  echo '{{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"managed_lifecycle_revision":1,"managed_capabilities":["host_state_isolation_v1","kanban_dispatch_freeze_v1"]}}'
-  exit 0
-fi
-[ "$*" = "--profile default gateway run" ] || exit 9
-export HERMES_TEST_CORE_HOME="$HERMES_HOME"
-echo run >> "$HERMES_HOME/spawns"
-if [ -f "$HERMES_HOME/race" ]; then
-  echo $$ > "$HERMES_HOME/loser"
-  '{0}' --exact process::managed_gateway::tests::persistent::mock_core --nocapture &
-  exit 1
-fi
-exec '{0}' --exact process::managed_gateway::tests::persistent::mock_core --nocapture
-"#,std::env::current_exe().unwrap().display())).unwrap();
-                fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
-                runtime::write_test_current_record(&cli);
-                Self { _root: tmp }
-            }
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn tray_and_im_follow_a_profile_switch_on_one_live_gateway() {
-            use crate::gateway_telemetry::{self, Phase};
-            use wiremock::{
-                matchers::{header_exists, method, path, query_param},
-                Mock, MockServer, ResponseTemplate,
-            };
-            let server = MockServer::start().await;
-            Mock::given(method("GET"))
-                .and(path("/api/status"))
-                .and(query_param("profile", "work"))
-                .and(header_exists("X-Hermes-Gateway-Ticket"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "gateway_running":true, "active_agents":1,
-                    "gateway_platforms":{"feishu":{"state":"connected"}}
-                })))
-                .expect(1)
-                .mount(&server)
-                .await;
-            let _fixture = Fixture::new(&server.uri());
-            let live = ensure_managed_backend().await.unwrap();
-            let meta = live.handle.managed_gateway.clone().unwrap();
-            let home = &meta.gateway_home;
-            let work = home.join("profiles/work");
-            fs::create_dir_all(&work).unwrap();
-            fs::write(work.join("gateway.parked"), "").unwrap();
-            let state = AppState::new();
-            {
-                let mut inner = state.inner.lock().unwrap();
-                inner.hermes_home = home.display().to_string();
-                inner.hermes_home_base = inner.hermes_home.clone();
-                inner.api_base_url = server.uri();
-                inner.native_gateway = Some(live.native_gateway);
-                inner.dashboard_handle = Some(live.handle);
-            }
-            assert!(
-                crate::commands::profiles::switch_active_profile(&state, "work")
-                    .unwrap()
-                    .ok
-            );
-            assert!(
-                gateway_telemetry::restart_for_messaging(&state, home.to_str().unwrap())
-                    .await
-                    .is_err()
-            );
-            gateway_telemetry::restart_for_messaging(&state, work.to_str().unwrap())
-                .await
-                .unwrap();
-            assert_eq!(
-                fs::read_to_string(home.join("reconciled")).unwrap(),
-                work.to_str().unwrap()
-            );
-            assert!(!work.join("gateway.parked").exists());
-            assert_eq!(gateway_telemetry::poll(&state).await, Some(true));
-            assert_eq!(gateway_telemetry::phase(), Phase::Running);
-            assert_eq!(
-                gateway_telemetry::live_telemetry().connected_platform_ids(),
-                ["feishu"]
-            );
-            assert!(meta.peer.verify());
-            assert_eq!(fs::read_to_string(home.join("spawns")).unwrap(), "run\n");
-            assert!(!fs::read_to_string(home.join("calls"))
-                .unwrap()
-                .contains("pause-for-update"));
-            let lock = LifecycleLock::acquire().await.unwrap();
-            crate::commands::restart::stop_current_dashboard(&state, &lock)
-                .await
-                .unwrap();
-            assert!(meta.peer.exited());
-            assert_eq!(gateway_telemetry::phase(), Phase::Off);
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn launcher_exit_reprobes_and_adopts_the_other_winner() {
-            let (origin, _) = crate::kanban_exit::tests::fake_dashboard(|_| (404, "{}".into()));
-            let _fixture = Fixture::new(&origin);
-            let home = runtime::hermes_home_dir();
-            fs::write(home.join("race"), "").unwrap();
-            let owner = ensure_managed_backend().await.unwrap();
-            let loser: u32 = fs::read_to_string(home.join("loser"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            assert_ne!(owner.handle.attached_pid, Some(loser));
-            assert_eq!(
-                owner.handle.ownership_state.as_deref(),
-                Some("managed-unknown")
-            );
-            let lock = LifecycleLock::acquire().await.unwrap();
-            assert!(
-                !lock.owner_path().exists(),
-                "do not invent provenance for the winner"
-            );
-            lifecycle::drain(&lock, owner.handle.managed_gateway.as_ref().unwrap(), None)
-                .await
-                .unwrap();
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn failed_shell_update_revives_only_the_detached_core_and_preserves_remote_ui() {
-            use crate::commands::{app_update, restart};
-            use crate::connection::ConnectionMode;
-            let _fixture = Fixture::new("http://127.0.0.1:9120");
-            let state = AppState::new();
-            {
-                let mut inner = state.inner.lock().unwrap();
-                inner.connection_mode = ConnectionMode::Remote;
-                inner.api_base_url = "https://remote.example".into();
-                inner.dashboard_handle =
-                    Some(DashboardHandle::remote_oauth(inner.api_base_url.clone()));
-            }
-            let lock = LifecycleLock::acquire().await.unwrap();
-            let drained = restart::drain_detached(&state, &lock).await.unwrap();
-            assert!(!drained);
-            assert!(
-                app_update::recover_after_failure(&state, &lock, false, drained)
-                    .await
-                    .is_none()
-            );
-            assert!(!lock.home.join("spawns").exists());
-
-            let owner = ensure_locked(&lock).await.unwrap();
-            let old = owner.handle.managed_gateway.as_ref().unwrap().peer.clone();
-            drop(owner);
-            let drained = restart::drain_detached(&state, &lock).await.unwrap();
-            assert!(drained && old.exited());
-            app_update::recover_after_failure(&state, &lock, false, drained)
-                .await
-                .unwrap()
-                .unwrap();
-            let live = lock.ready().await.unwrap().unwrap();
-            assert_ne!(live.peer, old);
-            assert_eq!(
-                fs::read_to_string(lock.home.join("spawns")).unwrap(),
-                "run\nrun\n"
-            );
-            {
-                let inner = state.inner.lock().unwrap();
-                assert_eq!(inner.connection_mode, ConnectionMode::Remote);
-                assert_eq!(inner.api_base_url, "https://remote.example");
-                assert!(!inner.dashboard_handle.as_ref().unwrap().is_managed());
-            }
-            assert!(restart::drain_detached(&state, &lock).await.unwrap());
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn incompatible_rollback_and_local_update_leave_the_live_owner_and_record_intact() {
-            use crate::commands::runtime_manager::{replace_runtime, Replacement};
-            let _fixture = Fixture::new("http://127.0.0.1:9120");
-            let previous = runtime::runtime_root().join("versions/1.0.3-cn.15");
-            fs::create_dir_all(&previous).unwrap();
-            let legacy = previous.join("hermes-agent-cn-runtime");
-            fs::write(&legacy, "#!/bin/sh\n[ \"$*\" = 'gateway --help' ]\n").unwrap();
-            fs::set_permissions(&legacy, fs::Permissions::from_mode(0o755)).unwrap();
-            let mut record = runtime::read_current_record().unwrap();
-            record.previous_runtime_version = Some("1.0.3-cn.15".into());
-            fs::write(
-                runtime::current_record_path_display(),
-                serde_json::to_vec(&record).unwrap(),
-            )
-            .unwrap();
-            let owner = ensure_managed_backend().await.unwrap();
-            let peer = owner.handle.managed_gateway.as_ref().unwrap().peer.clone();
-            let state = AppState::new();
-            state.inner.lock().unwrap().dashboard_handle = Some(owner.handle);
-            let lock = LifecycleLock::acquire().await.unwrap();
-            let target = runtime::stage_rollback().await.unwrap();
-            let update = Replacement::LocalSource(target.clone());
-            assert!(replace_runtime(&state, &lock, update, false).await.is_err());
-            assert!(peer.verify());
-            let err = replace_runtime(&state, &lock, Replacement::Rollback(target), false)
-                .await
-                .unwrap_err();
-            assert!(err.to_string().contains("runtime-v1.0.3-cn.15"));
-            assert!(peer.verify());
-            assert_eq!(
-                runtime::read_current_record().unwrap().runtime_version,
-                record.runtime_version
-            );
-            assert!(!fs::read_to_string(lock.home.join("calls"))
-                .unwrap()
-                .contains("pause-for-update"));
-            crate::commands::restart::drain_detached(&state, &lock)
-                .await
-                .unwrap();
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn old_release_never_launches_and_reattach_requires_the_managed_probe() {
-            let _fixture = Fixture::new("http://127.0.0.1:9120");
-            let mut record = runtime::read_current_record().unwrap();
-            let original = record.clone();
-            record.runtime_version = "1.0.3-cn.14".into();
-            let pointer = runtime::current_record_path_display();
-            fs::write(&pointer, serde_json::to_vec(&record).unwrap()).unwrap();
-            let error = ensure_managed_backend().await.err().unwrap().to_string();
-            assert!(error.contains("runtime-v1.0.3-cn.15") && error.contains("更新"));
-            assert!(!runtime::hermes_home_dir().join("spawns").exists());
-
-            fs::write(&pointer, serde_json::to_vec(&original).unwrap()).unwrap();
-            let owner = ensure_managed_backend().await.unwrap();
-            fs::write(&record.executable_path, "#!/bin/sh\nexit 1\n").unwrap();
-            let lock = LifecycleLock::acquire().await.unwrap();
-            for result in [
-                attach_for_boot(&lock, None, false).await,
-                ensure_locked(&lock).await.map(Some),
-            ] {
-                assert!(result
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("managed_lifecycle_revision"));
-            }
-            let meta = owner.handle.managed_gateway.unwrap();
-            assert!(meta.peer.verify());
-            assert_eq!(
-                fs::read_to_string(lock.home.join("spawns")).unwrap(),
-                "run\n"
-            );
-            lifecycle::drain(&lock, &meta, None).await.unwrap();
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn missing_revision_or_failed_probe_only_runs_the_probe() {
-            let _fixture = Fixture::new("http://127.0.0.1:9120");
-            let cli = runtime::read_current_record().unwrap().executable_path;
-            for probe in [
-                r#"echo '{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"]}'"#,
-                "exit 2",
-            ] {
-                fs::write(
-                    &cli,
-                    format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n{probe}\n"),
-                )
-                .unwrap();
-                let error = ensure_managed_backend().await.err().unwrap().to_string();
-                assert!(
-                    error.contains("runtime-v1.0.3-cn.15") && error.contains("更新"),
-                    "{error}"
-                );
-                assert_eq!(
-                    fs::read_to_string(format!("{cli}.calls")).unwrap(),
-                    "gateway tickets --probe\n"
-                );
-                fs::remove_file(format!("{cli}.calls")).unwrap();
-            }
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn idle_cutover_allows_an_external_virtualenv_interpreter_to_exit_without_force() {
-            let (origin, requests) =
-                crate::kanban_exit::tests::fake_dashboard(|_| (503, "{}".into()));
-            let _fixture = Fixture::new(&origin);
-            let mut record = runtime::read_current_record().unwrap();
-            let bin = PathBuf::from(&record.path).join("venv/bin");
-            fs::create_dir_all(&bin).unwrap();
-            let launcher = bin.join("hermes");
-            let interpreter = bin.join("python");
-            let exe = std::env::current_exe().unwrap();
-            std::os::unix::fs::symlink(&exe, &interpreter).unwrap();
-            let script = fs::read_to_string(&record.executable_path)
-                .unwrap()
-                .replace(exe.to_str().unwrap(), interpreter.to_str().unwrap());
-            fs::write(&launcher, script).unwrap();
-            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
-            record.source = "local-source".into();
-            record.executable_path = launcher.display().to_string();
-            fs::write(
-                runtime::current_record_path_display(),
-                serde_json::to_vec(&record).unwrap(),
-            )
-            .unwrap();
-            let owner = ensure_managed_backend().await.unwrap();
-            let meta = owner.handle.managed_gateway.as_ref().unwrap();
-            assert!(meta.peer.verify_inside(&runtime::runtime_root()).is_err());
-            let lock = LifecycleLock::acquire().await.unwrap();
-            lifecycle::drain(&lock, meta, None).await.unwrap();
-            assert!(meta.peer.exited());
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while !meta.planned_exit() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("cooperative exit must be reaped as 75");
-            let calls = fs::read_to_string(lock.home.join("calls")).unwrap();
-            assert!(calls.contains("pause-for-update false"));
-            assert!(!calls.contains("pause-for-update true"));
-            assert!(!calls.contains("session-ticket"));
-            assert!(requests.lock().unwrap().is_empty());
-            assert!(!lock.home.join(PLANNED_STOP_MARKER_FILENAME).exists());
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn new_work_after_idle_ack_keeps_the_pause_cancellable() {
-            let (origin, requests) =
-                crate::kanban_exit::tests::fake_dashboard(|_| (404, "{}".into()));
-            let _fixture = Fixture::new(&origin);
-            let owner = ensure_managed_backend().await.unwrap();
-            let meta = owner.handle.managed_gateway.as_ref().unwrap();
-            let lock = LifecycleLock::acquire().await.unwrap();
-            fs::write(lock.home.join("new-work"), "").unwrap();
-            assert!(lifecycle::drain(&lock, meta, None).await.is_err());
-            let calls = fs::read_to_string(lock.home.join("calls")).unwrap();
-            assert!(calls.contains("active-work"));
-            assert!(calls.contains("cancel-update-pause"));
-            assert!(!calls.contains("pause-for-update true"));
-            assert!(requests.lock().unwrap().is_empty());
-            assert!(meta.peer.verify());
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn lost_pause_ack_and_failed_freeze_never_authorize_a_kill() {
-            let (origin, requests) = crate::kanban_exit::tests::fake_dashboard(|line| {
-                if line.contains("/dispatch/freeze") {
-                    (
-                        200,
-                        json!({"frozen":true,"drained":false,"in_flight":1}).to_string(),
-                    )
-                } else {
-                    (200, json!({"ok":true}).to_string())
-                }
-            });
-            let _fixture = Fixture::new(&origin);
-            let owner = ensure_managed_backend().await.unwrap();
-            let meta = owner.handle.managed_gateway.as_ref().unwrap();
-            let home = &meta.gateway_home;
-            let lock = LifecycleLock::acquire().await.unwrap();
-            fs::write(home.join("lost-ack"), "").unwrap();
-            assert!(lifecycle::drain(&lock, meta, None).await.is_err());
-            assert!(requests.lock().unwrap().is_empty());
-            assert!(meta.peer.verify());
-            assert!(!home.join(PLANNED_STOP_MARKER_FILENAME).exists());
-
-            fs::remove_file(home.join("lost-ack")).unwrap();
-            fs::write(home.join("busy"), "").unwrap();
-            assert!(
-                lifecycle::drain_with(&lock, meta, |_| async { lifecycle::Decision::Force })
-                    .await
-                    .is_err()
-            );
-            assert!(meta.peer.verify());
-            let calls = fs::read_to_string(home.join("calls")).unwrap();
-            assert!(!calls.contains("pause-for-update true"));
-            assert!(calls.contains("cancel-update-pause"));
-            assert!(!lock.host.join("managed-kanban-freeze.json").exists());
-            let seen = requests.lock().unwrap();
-            assert!(seen[0].contains("dispatch/freeze"));
-            assert!(seen[1].contains("dispatch/unfreeze"));
-            // The fixture exits on its own when its temporary home goes away.
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn detached_quit_switch_relaunch_cancel_and_verified_drain() {
-            let (origin, requests) = crate::kanban_exit::tests::fake_dashboard(|line| {
-                let body = if line.contains("/dispatch/freeze") {
-                    json!({"frozen":true,"drained":true,"in_flight":0})
-                } else if line.contains("/boards") {
-                    json!({"boards":[{"slug":"default"}]})
-                } else if line.contains("/workers/active") {
-                    json!({"workers":[{"task_id":"task1"}]})
-                } else {
-                    json!({"ok":true})
-                };
-                (200, body.to_string())
-            });
-            let _fixture = Fixture::new(&origin);
-            let live = ensure_managed_backend().await.unwrap();
-            let meta = live.handle.managed_gateway.clone().unwrap();
-            let home = &meta.gateway_home;
-            assert_eq!(live.handle.ownership, BackendOwnership::ManagedDetached);
-            let state = AppState::new();
-            state.inner.lock().unwrap().dashboard_handle = Some(live.handle);
-            state.detach_for_exit();
-            assert!(state.inner.lock().unwrap().dashboard_handle.is_none());
-            assert!(meta.peer.verify());
-
-            let syncs = std::sync::atomic::AtomicUsize::new(0);
-            let live = crate::bootstrap::acquire_or_attach(None, true, || async {
-                syncs.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-            .await
-            .unwrap();
-            assert_eq!(syncs.load(Ordering::SeqCst), 0);
-            assert_eq!(live.handle.attached_pid, Some(meta.peer.pid));
-            let lock = LifecycleLock::acquire().await.unwrap();
-            let record: Value =
-                serde_json::from_slice(&fs::read(lock.owner_path()).unwrap()).unwrap();
-            for key in [
-                "instance_id",
-                "runtime_version",
-                "kernel_version",
-                "artifact_sha256",
-                "source_commit",
-                "local_dirty_hash",
-                "executable_path",
-                "bundled_env_hash",
-            ] {
-                assert!(record.get(key).is_some(), "{key}");
-            }
-            assert_eq!(
-                live.handle.ownership_state.as_deref(),
-                Some("managed-detached")
-            );
-            state.inner.lock().unwrap().dashboard_handle = Some(live.handle);
-            crate::commands::connection::detach_current_backend(&state)
-                .await
-                .unwrap();
-            assert!(meta.peer.verify());
-            assert!(requests.lock().unwrap().is_empty());
-            assert!(!home.join(PLANNED_STOP_MARKER_FILENAME).exists());
-            // A mismatching generation is unknown. The same generation with
-            // different build metadata is known drift.
-            let mut changed = record.clone();
-            changed["kernel_version"] = json!("different");
-            lifecycle::write_record(&lock.owner_path(), &changed).unwrap();
-            let stale = attach_existing(&lock).await.unwrap().unwrap();
-            assert_eq!(
-                stale.handle.ownership_state.as_deref(),
-                Some("managed-stale")
-            );
-            drop(stale);
-            fs::remove_file(lock.owner_path()).unwrap();
-            let other = attach_for_boot(&lock, None, true).await.unwrap().unwrap();
-            assert_eq!(
-                other.handle.ownership_state.as_deref(),
-                Some("managed-unknown")
-            );
-            assert_eq!(fs::read_to_string(home.join("spawns")).unwrap(), "run\n");
-            drop(other);
-
-            fs::write(home.join("busy"), "").unwrap();
-            let calls = || fs::read_to_string(home.join("calls")).unwrap();
-            let result = lifecycle::drain(&lock, &meta, None).await;
-            assert!(result.unwrap_err().to_string().contains("取消"));
-            assert!(calls().contains("cancel-update-pause"));
-            assert!(!calls().contains("pause-for-update true"));
-            assert!(
-                requests.lock().unwrap().is_empty(),
-                "idle wait must not freeze"
-            );
-            assert!(meta.peer.verify());
-
-            // Recover a freeze left by a previous interrupted committed stop.
-            let freeze = lock.host.join("managed-kanban-freeze.json");
-            fs::write(
-                &freeze,
-                json!({"instance_id":meta.instance_id,"peer":meta.peer}).to_string(),
-            )
-            .unwrap();
-            assert!(lifecycle::drain(&lock, &meta, None).await.is_err());
-            assert!(!freeze.exists());
-            assert!(requests.lock().unwrap()[0].contains("dispatch/unfreeze"));
-
-            let mut wrong = meta.clone();
-            wrong.instance_id = "replacement".into();
-            let before = calls().matches("pause-for-update").count();
-            assert!(lifecycle::drain(&lock, &wrong, None).await.is_err());
-            assert_eq!(before, calls().matches("pause-for-update").count());
-            assert!(meta.peer.verify());
-
-            lifecycle::drain_with(&lock, &meta, |count| async move {
-                assert_eq!(count, Some(1));
-                lifecycle::Decision::Force
-            })
-            .await
-            .unwrap();
-            assert!(meta.peer.exited());
-            assert!(calls().contains("pause-for-update false"));
-            assert!(calls().contains("pause-for-update true"));
-            for _ in 0..50 {
-                if meta.planned_exit() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(meta.planned_exit());
-            let seen = requests.lock().unwrap();
-            assert!(seen[1].contains("dispatch/freeze"));
-            assert!(seen.iter().any(|r| r.contains("/task1/reclaim")));
-            for req in seen.iter() {
-                let lower = req.to_lowercase();
-                assert!(lower.contains("x-hermes-gateway-ticket: ticket-"));
-                assert!(!lower.contains("authorization:") && !lower.contains("origin:"));
-            }
-        }
-    }
+    mod persistent;
 }

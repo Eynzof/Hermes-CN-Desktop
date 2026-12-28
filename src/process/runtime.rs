@@ -1798,6 +1798,10 @@ pub async fn check_runtime_update() -> RuntimeUpdateCheckResult {
                 }
                 if let Err(error) = validate_manifest_for_desktop_compatibility(&manifest)
                     .and_then(|_| verify_signature(&manifest))
+                    .and_then(|_| {
+                        super::managed_gateway::check_release(&manifest.runtime_version)
+                            .map_err(|e| e.to_string())
+                    })
                 {
                     return RuntimeUpdateCheckResult {
                         ok: false,
@@ -2558,6 +2562,7 @@ async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Re
     verify_signature(resolved)?;
     let version = validate_manifest_for_current_platform(resolved)?;
     validate_manifest_for_desktop_compatibility(resolved)?;
+    super::managed_gateway::check_release(&resolved.runtime_version).map_err(|e| e.to_string())?;
     if !reinstall && !runtime_candidate_is_newer(resolved) {
         return Err("当前内核已经是此版本或更新版本".into());
     }
@@ -3286,6 +3291,9 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (year, month as u32, day)
 }
 
+#[cfg(all(test, unix))]
+pub(super) use tests::write_test_bundle;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3545,6 +3553,33 @@ mod tests {
         let payload = signature_payload(m);
         let sig = key.sign(&payload);
         m.signature = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn pinned_old_release_is_rejected_before_artifact_resolution_or_download() {
+        let (key, pem) = test_keypair();
+        let mut manifest = fixture_manifest();
+        manifest.platform = current_platform().into();
+        manifest.arch = current_arch().into();
+        manifest.kernel_version = "1.0.3".into();
+        manifest.runtime_version = "1.0.3-cn.14".into();
+        manifest.runtime_revision = 14;
+        // Resolving this URL would report a different error. No network is needed.
+        manifest.artifact_url = "invalid".into();
+        sign_manifest(&key, &mut manifest);
+        let previous = std::env::var_os("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+        std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
+        let update = prepare_runtime_update(&manifest).await;
+        let reinstall = prepare_update(&manifest, true).await;
+        if let Some(key) = previous {
+            std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", key);
+        } else {
+            std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+        }
+        for result in [update, reinstall] {
+            assert!(result.unwrap_err().contains("runtime-v1.0.3-cn.15"));
+        }
     }
 
     fn fixture_install_record(kernel_version: &str, runtime_revision: u32) -> RuntimeInstallRecord {
@@ -5140,16 +5175,14 @@ esac
 "#;
 
     #[cfg(unix)]
-    #[tokio::test]
-    #[serial]
-    async fn install_bundled_runtime_from_expanded_tree() {
+    pub(crate) fn write_test_bundle(
+        resource: &Path,
+        program: &[u8],
+    ) -> (RuntimeUpdateManifest, String) {
         use std::os::unix::fs::PermissionsExt;
-
-        let dir = TempDir::new().unwrap();
-        let runtime_root = dir.path().join("runtime-root");
-        let resource = dir.path().join("resources");
         let bundled = resource.join("bundled-runtime");
         let expanded = bundled_expanded_runtime_dir(&bundled);
+        std::fs::create_dir_all(&expanded).unwrap();
         let web_dist = resource
             .join(DASHBOARD_RESOURCE_DIR)
             .join(DASHBOARD_WEB_DIST_DIR);
@@ -5158,14 +5191,13 @@ esac
             .join("creative")
             .join("demo");
 
-        std::fs::create_dir_all(&expanded).unwrap();
         std::fs::create_dir_all(&web_dist).unwrap();
         std::fs::create_dir_all(&skills).unwrap();
         std::fs::write(web_dist.join("index.html"), b"<html></html>").unwrap();
         std::fs::write(skills.join("SKILL.md"), b"---\nname: demo\n---\n").unwrap();
 
         let executable = expanded.join(primary_runtime_name());
-        std::fs::write(&executable, COMPATIBLE_RUNTIME).unwrap();
+        std::fs::write(&executable, program).unwrap();
         let mut perms = std::fs::metadata(&executable).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&executable, perms).unwrap();
@@ -5181,6 +5213,18 @@ esac
             "37f4d6d615188f1e84bd361a0292e2a26376d72225b2420e5e91a62e7b2ebd0c".to_string();
         sign_manifest(&key, &mut manifest);
         write_json_file(&bundled_manifest_path(&bundled), &manifest).unwrap();
+
+        (manifest, pem)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial]
+    async fn install_bundled_runtime_from_expanded_tree() {
+        let dir = TempDir::new().unwrap();
+        let runtime_root = dir.path().join("runtime-root");
+        let resource = dir.path().join("resources");
+        let (manifest, pem) = write_test_bundle(&resource, COMPATIBLE_RUNTIME);
 
         std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);

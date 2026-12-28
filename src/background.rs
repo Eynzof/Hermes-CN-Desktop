@@ -428,7 +428,10 @@ pub async fn call_core_gateway_wake(app: &AppHandle) -> bool {
 
 /// Human-friendly Chinese label for IM platform identifiers.
 pub fn platform_display_name(id: &str) -> &'static str {
-    match id.to_ascii_lowercase().as_str() {
+    match crate::gateway_telemetry::platform_id(id)
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "feishu" | "lark" => "飞书",
         "weixin" | "wechat" => "微信",
         "wecom" | "wework" => "企微",

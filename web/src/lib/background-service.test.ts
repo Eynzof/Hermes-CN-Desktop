@@ -58,6 +58,20 @@ describe("background-service helpers", () => {
     expect(merged.find((p) => p.id === "weixin")?.state).toBe("connected");
   });
 
+  it("counts a platform once even when multiple served profiles report it", () => {
+    const merged = mergeGatewayPlatforms(
+      [{ id: "feishu", state: "online" }],
+      {
+        "work:feishu": { state: "error", error_code: null, error_message: null, updated_at: null },
+        "sales:wecom": { state: "connected", error_code: null, error_message: null, updated_at: null },
+        wecom: { state: "starting", error_code: null, error_message: null, updated_at: null },
+      },
+    );
+    expect(merged.map(({ id, state }) => [id, state])).toEqual([["feishu", "online"], ["wecom", "connected"]]);
+    expect(imPlatformLabel("sales:wecom")).toBe("企业微信");
+    expect(imPlatformRoute("sales:wecom")).toBe("/im/wecom");
+  });
+
   it("formats watchdog phases, wake reasons, and quit confirmation summaries", () => {
     expect(watchdogPhaseLabel("running").tone).toBe("ok");
     expect(watchdogPhaseLabel("paused").tone).toBe("error");

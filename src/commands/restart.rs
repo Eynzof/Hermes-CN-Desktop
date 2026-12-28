@@ -71,9 +71,7 @@ pub(crate) async fn drain_detached(
     };
     let meta = match meta {
         Some(meta) => Some(meta),
-        None => managed_gateway::attach_existing(lock)
-            .await?
-            .and_then(|b| b.handle.managed_gateway.clone()),
+        None => managed_gateway::discover_for_drain(lock).await?,
     };
     if let Some(meta) = meta {
         let was_alive = !meta.peer.exited();

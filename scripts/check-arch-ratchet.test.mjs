@@ -68,6 +68,7 @@ test("retired files, symbols, imports and IPC names stay banned in Rust and TS",
     "ws_proxy", "gateway_ws_open", "gateway-relay-socket", "gateway-socket-path",
     "HERMES_WS_PATH_LEARNED", "gateway-canonical", "gateway-handshake",
     "gateway-reconnect", "hasPromptReceipt",
+    "do_switch_profile", "LegacyOwnedChild", "port_lock", "gateway_stop",
     ["HERMES_DESKTOP_LEGACY", "DASHBOARD"].join("_"), ["gateway", "watchdog"].join("_"),
   ];
   for (const name of names) {

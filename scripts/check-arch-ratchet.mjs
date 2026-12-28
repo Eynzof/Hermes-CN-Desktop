@@ -21,6 +21,7 @@ const FORBIDDEN = [
   "ws_proxy", "gateway_ws_open", "gateway-relay-socket", "gateway-socket-path",
   "HERMES_WS_PATH_LEARNED", "gateway-canonical", "gateway-handshake",
   "gateway-reconnect", "hasPromptReceipt",
+  "do_switch_profile", "LegacyOwnedChild", "port_lock", "gateway_stop",
   ["HERMES_DESKTOP", "LEGACY_DASHBOARD"].join("_"),
   ["gateway", "watchdog"].join("_"),
 ];

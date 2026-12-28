@@ -66,15 +66,46 @@ pub struct StartManagedGatewayResult {
 pub async fn start_managed_gateway(
     state: State<'_, AppState>,
 ) -> Result<StartManagedGatewayResult, AppError> {
-    let home = {
+    start_group_gateway(&state).await
+}
+
+pub(crate) async fn start_group_gateway(
+    state: &AppState,
+) -> Result<StartManagedGatewayResult, AppError> {
+    let (home, recover) = {
         let inner = state.inner.lock()?;
         if inner.connection_mode != crate::connection::ConnectionMode::Managed {
             return Ok(StartManagedGatewayResult { handled: false });
         }
-        inner.hermes_home.clone()
+        if inner.dashboard_restart_in_flight || inner.app_update_in_flight {
+            return Err(AppError::ProfileSwitchInFlight);
+        }
+        (
+            inner.hermes_home.clone(),
+            inner.dashboard_handle.is_none() || crate::supervisor::is_paused(),
+        )
     };
-    crate::supervisor::trigger_wake();
-    crate::gateway_telemetry::restart_for_messaging(&state, &home).await?;
+    if recover {
+        // A paused supervisor ignores wake events. The guarded restart
+        // resumes supervision only after the new owner has been admitted.
+        crate::commands::runtime_manager::restart_dashboard(state).await?;
+        if let Some(app) = state.desktop.get() {
+            use tauri::Emitter;
+            crate::supervisor::ensure_managed_background_tasks_started(app);
+            let _ = app.emit("managed-runtime-changed", ());
+            crate::tray::sync_menu_from_runtime(app);
+        }
+    } else {
+        crate::supervisor::trigger_wake();
+    }
+    crate::gateway_telemetry::reconcile_profile(state, &home)
+        .await
+        .map_err(|err| match err {
+            AppError::RuntimeUnavailable(detail) => {
+                AppError::RuntimeUnavailable(format!("无法启动群聊服务：{detail}"))
+            }
+            other => other,
+        })?;
     Ok(StartManagedGatewayResult { handled: true })
 }
 

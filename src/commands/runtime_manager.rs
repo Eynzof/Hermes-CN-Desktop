@@ -513,6 +513,13 @@ async fn begin_guarded_managed_restart(
     let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
         return Ok(None);
     };
+    {
+        let inner = state.inner.lock()?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核重启")?;
+        if inner.app_update_in_flight {
+            return Err(AppError::ProfileSwitchInFlight);
+        }
+    }
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     let outcome = restart_dashboard_guarded(state).await;
     drop(_guard);
@@ -939,12 +946,9 @@ pub async fn runtime_rollback(
 /// Fails closed if another lifecycle operation already holds the restart guard
 /// so two restarts (or an uninstall + restart) can never race on the backend.
 pub(crate) async fn restart_dashboard(state: &AppState) -> Result<(), AppError> {
-    let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
-        return Err(AppError::RuntimeUnavailable(
-            "内核正在重启或切换中，请稍后再试".to_string(),
-        ));
-    };
-    restart_dashboard_guarded(state).await
+    begin_guarded_managed_restart(state).await?.ok_or_else(|| {
+        AppError::RuntimeUnavailable("内核正在重启或切换中，请稍后再试".to_string())
+    })?
 }
 
 pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {

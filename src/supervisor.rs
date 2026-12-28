@@ -57,6 +57,11 @@ pub fn auto_restart_count() -> u32 {
     AUTO_RESTART_COUNT.load(Ordering::Relaxed)
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn pause_for_test() {
+    SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
+}
+
 /// Whether the supervisor has paused automatic restarts after hitting the
 /// consecutive crash-loop cap.
 pub fn is_paused() -> bool {

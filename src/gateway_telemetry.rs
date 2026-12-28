@@ -60,6 +60,17 @@ pub(crate) fn clear() {
     };
 }
 
+/// A host response can mix bare platform IDs with profile:platform keys.
+pub(crate) fn platform_id(key: &str) -> &str {
+    key.split_once(':')
+        .filter(|(profile, platform)| {
+            crate::profile_name::is_valid_profile_name(profile)
+                && !platform.is_empty()
+                && !platform.contains(':')
+        })
+        .map_or(key, |(_, platform)| platform)
+}
+
 /// Snapshot of a single messaging platform's live connection state from `/api/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,6 +81,15 @@ pub struct PlatformConnectionSummary {
     pub error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+}
+
+impl PlatformConnectionSummary {
+    fn connected(&self) -> bool {
+        matches!(
+            self.state.to_ascii_lowercase().as_str(),
+            "connected" | "running" | "ready" | "online"
+        )
+    }
 }
 
 /// Live telemetry refreshed by `gateway_telemetry` on its existing 10s `/api/status`
@@ -94,12 +114,7 @@ impl LiveTelemetry {
     pub fn connected_platform_ids(&self) -> Vec<String> {
         self.platforms
             .values()
-            .filter(|p| {
-                matches!(
-                    p.state.to_ascii_lowercase().as_str(),
-                    "connected" | "running" | "ready" | "online"
-                )
-            })
+            .filter(|p| p.connected())
             .map(|p| p.id.clone())
             .collect()
     }
@@ -150,9 +165,18 @@ pub fn parse_status_telemetry(
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0);
 
-    let mut platforms = BTreeMap::new();
+    let mut platforms = BTreeMap::<String, PlatformConnectionSummary>::new();
     if let Some(map) = status.get("gateway_platforms").and_then(Value::as_object) {
-        for (id, entry) in map {
+        for (key, entry) in map {
+            let id = platform_id(key).to_ascii_lowercase();
+            // Show each platform once. A disconnected sibling must not
+            // hide a running bot on another served profile.
+            if platforms
+                .get(&id)
+                .is_some_and(PlatformConnectionSummary::connected)
+            {
+                continue;
+            }
             let state = entry
                 .get("state")
                 .and_then(Value::as_str)
@@ -169,7 +193,7 @@ pub fn parse_status_telemetry(
             platforms.insert(
                 id.clone(),
                 PlatformConnectionSummary {
-                    id: id.clone(),
+                    id,
                     state,
                     error_code,
                     error_message,
@@ -257,12 +281,22 @@ pub(crate) async fn fetch_status(
     native: &NativeGatewayClient,
     profile: &str,
 ) -> Result<Value, String> {
+    request_status(native, Some(profile)).await
+}
+
+async fn request_status(
+    native: &NativeGatewayClient,
+    profile: Option<&str>,
+) -> Result<Value, String> {
     let api_base = &native.endpoint().api_origin;
-    let path = format!("/api/status?profile={}", urlencoding::encode(profile));
+    let path = match profile {
+        Some(name) => format!("/api/status?profile={}", urlencoding::encode(name)),
+        None => "/api/status".into(),
+    };
     let ticket = native
         .mint_ticket(
             crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
-            Some(profile),
+            profile,
             Duration::from_secs(3),
         )
         .await
@@ -280,9 +314,11 @@ pub(crate) async fn fetch_status(
     resp.json::<Value>().await.map_err(|e| e.to_string())
 }
 
-/// Discard late status replies across reconnects, profile switches and drains.
+/// The tray, quit confirmation and sleep guard need host activity. A parked
+/// active profile cannot mint a scoped ticket, and even ?profile=default
+/// excludes the other profiles' platforms from Core's aggregate.
 pub(crate) async fn poll(state: &AppState) -> Option<bool> {
-    let (generation, profile_generation, native, profile) = {
+    let (generation, native) = {
         let inner = state.inner.lock().ok()?;
         if inner.connection_mode != ConnectionMode::Managed
             || inner.dashboard_restart_in_flight
@@ -290,19 +326,12 @@ pub(crate) async fn poll(state: &AppState) -> Option<bool> {
         {
             return None;
         }
-        let native = inner.native_gateway.clone()?;
-        (
-            inner.backend_generation,
-            inner.profile_generation,
-            native,
-            inner.current_profile.clone(),
-        )
+        (inner.backend_generation, inner.native_gateway.clone()?)
     };
-    let result = fetch_status(&native, &profile).await;
+    let result = request_status(&native, None).await;
     let inner = state.inner.lock().ok()?;
     if inner.backend_generation != generation
-        || inner.profile_generation != profile_generation
-        || inner.current_profile != profile
+        || inner.connection_mode != ConnectionMode::Managed
         || inner.dashboard_restart_in_flight
         || inner.app_update_in_flight
         || !inner
@@ -397,15 +426,15 @@ async fn serve_parked_profile(
     Ok(())
 }
 
-/// Apply the saved home only. Never redirect credentials to the active profile
-/// if it changed during verification, and never start an additional gateway.
-pub(crate) async fn restart_for_messaging(
+/// Reconcile only the requested home. The caller supplies the operation's
+/// context for errors. This control operation never launches a gateway.
+pub(crate) async fn reconcile_profile(
     state: &AppState,
     expected_home: &str,
-) -> Result<String, AppError> {
+) -> Result<bool, AppError> {
     let (meta, profile) = {
         let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "消息平台配置")?;
+        crate::connection::require_managed_mode(inner.connection_mode, "恢复档案服务")?;
         if inner.hermes_home != expected_home
             || inner.dashboard_restart_in_flight
             || inner.app_update_in_flight
@@ -433,16 +462,29 @@ pub(crate) async fn restart_for_messaging(
     let reply =
         lifecycle::checked_request(&meta, "reconcile-platforms", json!({"home":expected_home}))
             .await
-            .map_err(|err| {
-                AppError::RuntimeUnavailable(format!("消息平台配置已保存，网关未确认应用：{err}"))
-            })?;
-    trigger_wake("messaging");
+            .map_err(|err| AppError::RuntimeUnavailable(err.to_string()))?;
+    trigger_wake("reconcile-platforms");
     if reply["applied"] != true || reply.get("profile").is_some_and(|p| p != &profile) {
         return Err(AppError::RuntimeUnavailable(
-            "网关未能应用消息平台配置，请检查档案和配置文件。".into(),
+            "网关未确认当前档案的服务状态，请检查档案和配置文件。".into(),
         ));
     }
-    Ok(if reply["pending"] == true {
+    Ok(reply["pending"] == true)
+}
+
+pub(crate) async fn restart_for_messaging(
+    state: &AppState,
+    expected_home: &str,
+) -> Result<String, AppError> {
+    let pending = reconcile_profile(state, expected_home)
+        .await
+        .map_err(|err| match err {
+            AppError::RuntimeUnavailable(detail) => AppError::RuntimeUnavailable(format!(
+                "消息平台配置已保存，网关未确认应用：{detail}"
+            )),
+            other => other,
+        })?;
+    Ok(if pending {
         "网关正在应用消息平台配置。"
     } else {
         "网关已应用消息平台配置。"
@@ -478,6 +520,30 @@ mod tests {
     }
 
     #[test]
+    fn rolls_up_each_platform_once_and_preserves_connected_peers() {
+        let mut live = LiveTelemetry::default();
+        apply_status(
+            &mut live,
+            &json!({
+                "gateway_running": true, "gateway_platforms": {
+                    "feishu":{"state":"disconnected"},
+                    "ops:feishu":{"state":"ready"},
+                    "ops:wecom":{"state":"connected"},
+                    "other:wecom":{"state":"error"},
+                    "work:telegram":{"state":"starting"}
+                }
+            }),
+        );
+        assert_eq!(live.platforms.len(), 3);
+        assert_eq!(live.connected_platform_ids(), ["feishu", "wecom"]);
+        assert_eq!(live.platforms["telegram"].id, "telegram");
+        assert_eq!(
+            crate::background::platform_display_name("ops:wecom"),
+            "企微"
+        );
+    }
+
+    #[test]
     fn live_status_is_shared_by_tray_and_background() {
         let mut live = LiveTelemetry::default();
         apply_status(
@@ -501,6 +567,12 @@ mod tests {
         for mode in [ConnectionMode::Local, ConnectionMode::Remote] {
             let state = AppState::new();
             state.inner.lock().unwrap().connection_mode = mode;
+            assert!(
+                !crate::commands::gateway::start_group_gateway(&state)
+                    .await
+                    .unwrap()
+                    .handled
+            );
             assert!(restart_for_messaging(&state, "").await.is_err());
             assert!(poll(&state).await.is_none());
         }

@@ -41,7 +41,7 @@ fn manifest_json(runtime_version: &str) -> serde_json::Value {
         "runtimeVersion": runtime_version,
         "kernelVersion": runtime_version.split("-cn.").next().unwrap_or(runtime_version),
         "runtimeFlavor": "cn",
-        "runtimeRevision": 1,
+        "runtimeRevision": runtime_version.split_once("-cn.").and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(1),
         "platform": host_platform(),
         "arch": host_arch(),
         "artifactUrl": "https://example.com/foo.zip",
@@ -150,12 +150,20 @@ async fn check_version_fixture(
 async fn returns_manifest_when_remote_responds_with_valid_json() {
     let matrix = CompatibilityMatrix::parse_embedded().unwrap();
     let rule = matrix.rule_for_desktop(env!("CARGO_PKG_VERSION")).unwrap();
-    let version = format!("{}.0-cn.1", rule.core_series.first().unwrap());
+    let version = format!("{}.3-cn.15", rule.core_series.first().unwrap());
     let result = check_version_fixture(&version).await;
     assert!(result.ok, "unexpected error: {:?}", result.error);
     let manifest = result.manifest.expect("manifest should be present");
     assert_eq!(manifest.runtime_version, version);
     assert_eq!(manifest.platform, host_platform());
+}
+
+#[tokio::test]
+#[serial]
+async fn rejects_signed_pre_floor_release_before_offering_an_update() {
+    let result = check_version_fixture("1.0.3-cn.14").await;
+    assert!(!result.ok && !result.update_available && result.manifest.is_none());
+    assert!(result.error.unwrap().contains("runtime-v1.0.3-cn.15"));
 }
 
 #[tokio::test]

@@ -19,9 +19,8 @@ function errorText(error: unknown): string {
 /**
  * 群聊页的「启动群聊服务」。
  *
- * App 跑在非 default 档案上时，dashboard 的重启会被内核拒绝（v1.0 内核只从根目录起网关），
- * 由桌面端从根目录起网关；档案被 `gateway stop` 暂停了的，顺带恢复。其余情况（default 档案、
- * 浏览器里、外接内核）照旧走 dashboard 的重启。出错时返回原因，页面上要显示出来。
+ * 托管模式在现有网关上恢复当前档案。内核缺失或自动重启暂停时，桌面端先恢复内核。
+ * 浏览器和外接服务保留原有的启动入口。
  */
 export function useStartGroupGateway(): StartGroupGateway {
   const restart = useGatewayRestartAction();

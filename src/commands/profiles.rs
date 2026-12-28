@@ -158,7 +158,6 @@ pub(crate) fn switch_active_profile(
             .profile_generation
             .checked_add(1)
             .expect("exhausted profile generations");
-        crate::gateway_telemetry::clear();
         inner.current_profile = name.to_string();
         inner.hermes_home = new_home_str;
         restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
