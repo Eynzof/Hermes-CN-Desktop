@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   toggleError: null as Error | null,
   toggleIsError: false,
   toggleMutate: vi.fn(),
+  toggleMutateAsync: vi.fn(),
   toggleReset: vi.fn(),
   copyMutateAsync: vi.fn(),
 }));
@@ -31,6 +32,7 @@ vi.mock("@/hooks/use-skills", () => ({
   }),
   useToggleSkill: () => ({
     mutate: state.toggleMutate,
+    mutateAsync: state.toggleMutateAsync,
     isPending: state.togglePending,
     isError: state.toggleIsError,
     error: state.toggleError,
@@ -48,6 +50,10 @@ vi.mock("@/hooks/use-skills", () => ({
   useSkillMarkdown: () => ({ data: null, isLoading: false, isError: false, isFetching: false }),
 }));
 
+const setMgmtMock = (next: string | null) => {
+  state.mgmtProfile = next;
+};
+
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
   useManagementProfile: () => state.mgmtProfile,
@@ -58,9 +64,7 @@ vi.mock("@/hooks/use-profiles", () => ({
     ],
     isSuccess: true,
   }),
-  useSetManagementProfile: () => (next: string | null) => {
-    state.mgmtProfile = next;
-  },
+  useSetManagementProfile: () => setMgmtMock,
 }));
 
 import { SkillsRoute } from "./skills";
@@ -99,6 +103,7 @@ afterEach(() => {
   state.toggleError = null;
   state.toggleIsError = false;
   state.toggleMutate.mockReset();
+  state.toggleMutateAsync.mockReset();
   state.toggleReset.mockReset();
   state.copyMutateAsync.mockReset();
   delete window.hermesDesktop;
@@ -143,29 +148,32 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
     state.skills = [
       { name: "alpha-skill", description: "Alpha", category: "productivity", enabled: true, provenance: "bundled" },
     ];
-    state.toggleMutate.mockImplementation((_vars, opts) => {
-      opts?.onError?.(new Error("HTTP 500: write config failed"));
-    });
+    let rejectToggle!: (err: Error) => void;
+    state.toggleMutateAsync.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectToggle = reject;
+        }),
+    );
 
-    const { rerenderLive } = renderSkills();
-    const toggleButtons = screen.getAllByRole("button", { name: "停用" });
+    renderSkills();
+    const toggleButtons = screen.getAllByRole("button", { name: "停用" }) as HTMLButtonElement[];
     expect(toggleButtons.length).toBeGreaterThanOrEqual(2);
     fireEvent.click(toggleButtons[0]!);
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("切换技能「alpha-skill」失败：HTTP 500: write config failed");
-
     // Pending disables both the row toggle and detail toggle button
-    state.togglePending = true;
-    state.toggleMutate.mockClear();
-    rerenderLive(1);
-
+    const disabledDetailBtn = (await screen.findByRole("button", { name: "处理中…" })) as HTMLButtonElement;
     const disabledRowToggle = screen.getByRole("button", { name: "停用" }) as HTMLButtonElement;
-    const disabledDetailBtn = screen.getByRole("button", { name: "处理中…" }) as HTMLButtonElement;
     expect(disabledRowToggle.disabled).toBe(true);
     expect(disabledDetailBtn.disabled).toBe(true);
     fireEvent.click(disabledRowToggle);
-    expect(state.toggleMutate).not.toHaveBeenCalled();
+    expect(state.toggleMutateAsync).toHaveBeenCalledTimes(1);
+
+    rejectToggle(new Error("HTTP 500: write config failed"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("切换技能「alpha-skill」失败：HTTP 500: write config failed");
+    expect(disabledRowToggle.disabled).toBe(false);
   });
 
   it("displays the copy success notice in My Skills after creating a copy", async () => {
@@ -210,39 +218,64 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
     expect(screen.getByRole("heading", { level: 1, name: "地图" })).toBeTruthy();
   });
 
-  it("scopes single-skill toggle pending state to the clicked (owner, skillName) without locking other rows", async () => {
+  it("handles concurrent alpha + beta toggles independently (clears both pending flags, keeps alpha error) and never locks same-name skill in another profile", async () => {
     state.skills = [
       { name: "alpha-skill", description: "Alpha", category: "productivity", enabled: true, provenance: "bundled" },
       { name: "beta-skill", description: "Beta", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "gamma-skill", description: "Gamma", category: "productivity", enabled: true, provenance: "bundled" },
     ];
-    let finishAlpha!: () => void;
-    state.toggleMutate.mockImplementation((_vars, opts) => {
-      finishAlpha = () => opts?.onSettled?.();
+    let rejectAlpha!: (err: Error) => void;
+    let resolveBeta!: (value: { ok: boolean }) => void;
+    state.toggleMutateAsync.mockImplementation((vars: { name: string }) => {
+      if (vars.name === "alpha-skill") {
+        return new Promise((_resolve, reject) => {
+          rejectAlpha = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveBeta = resolve;
+      });
     });
 
-    renderSkills();
+    const { rerenderLive } = renderSkills();
 
-    // Row 0 = alpha-skill toggle, Row 1 = beta-skill toggle, Button 2 = detail toggle (alpha-skill selected)
-    const togglesBefore = screen.getAllByRole("button", { name: "停用" }) as HTMLButtonElement[];
-    fireEvent.click(togglesBefore[0]!);
+    // Row toggles: 0 = alpha, 1 = beta, 2 = gamma; button 3 = detail toggle for selected alpha
+    const initialButtons = screen.getAllByRole("button", { name: "停用" }) as HTMLButtonElement[];
+    const alphaRow = initialButtons[0]!;
+    const betaRow = initialButtons[1]!;
+    const gammaRow = initialButtons[2]!;
+
+    // Click alpha, then immediately click beta while alpha is still pending
+    fireEvent.click(alphaRow);
+    fireEvent.click(betaRow);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "处理中…" })).toBeTruthy();
+      expect(alphaRow.disabled).toBe(true);
+      expect(betaRow.disabled).toBe(true);
+      expect(gammaRow.disabled).toBe(false);
     });
 
-    const alphaRowToggle = togglesBefore[0]!;
-    const betaRowToggle = togglesBefore[1]!;
-    expect(alphaRowToggle.disabled).toBe(true);
-    expect(betaRowToggle.disabled).toBe(false);
+    // Switch management scope to "work" while "default:alpha-skill" is pending -> work's alpha MUST NOT be locked!
+    state.mgmtProfile = "work";
+    rerenderLive(1);
+    const workAlphaRow = screen.getAllByRole("button", { name: "停用" })[0] as HTMLButtonElement;
+    expect(workAlphaRow.disabled).toBe(false);
 
-    // Selecting beta-skill shows an enabled detail toggle while alpha-skill is still pending
-    fireEvent.click(screen.getByText("beta-skill"));
-    const detailBtnForBeta = screen.getAllByRole("button", { name: "停用" }).at(-1) as HTMLButtonElement;
-    expect(detailBtnForBeta.disabled).toBe(false);
+    // Switch back to "default" and settle both concurrent toggles (beta succeeds, alpha rejects)
+    state.mgmtProfile = null;
+    rerenderLive(2);
 
-    finishAlpha();
+    resolveBeta({ ok: true });
+    rejectAlpha(new Error("alpha write failed"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("切换技能「alpha-skill」失败：alpha write failed");
+
     await waitFor(() => {
-      expect(alphaRowToggle.disabled).toBe(false);
+      const settledButtons = screen.getAllByRole("button", { name: "停用" }) as HTMLButtonElement[];
+      expect(settledButtons[0]!.disabled).toBe(false);
+      expect(settledButtons[1]!.disabled).toBe(false);
+      expect(settledButtons[2]!.disabled).toBe(false);
     });
   });
 });

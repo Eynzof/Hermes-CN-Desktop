@@ -18,7 +18,9 @@ import {
   isHttpNotFoundError,
   type ActiveArtifactSelection,
 } from "@/hooks/use-artifacts";
-import { useSessionProfile } from "@/lib/session-profile";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { resolveSessionIdAliases } from "@/lib/session-map";
+import { sessionProfileOf, useSessionProfilesVersion } from "@/lib/session-profile";
 import { ARTIFACT_KIND_LABELS } from "./artifact-meta";
 import type { DetectedArtifactBlock } from "./artifact-detection";
 import s from "./artifacts.module.css";
@@ -33,14 +35,56 @@ export interface ArtifactChatContextValue {
   openArtifact: (selection: ActiveArtifactSelection) => void;
 }
 
-function useRouteProfileParam(): string | null {
+function extractTaskRouteSessionId(pathname: string): string | null {
+  const match = pathname.match(/^\/tasks\/([^/?#]+)/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
+  if (routeId === sessionId) return true;
+  const sessionAliases = new Set<string>(
+    resolveSessionIdAliases(sessionId, { includeExpired: true }),
+  );
+  return resolveSessionIdAliases(routeId, { includeExpired: true }).some((alias) =>
+    sessionAliases.has(alias),
+  );
+}
+
+function useSessionOwnership(
+  sessionId: string | undefined,
+  explicitProfile?: string | null,
+): { ownerProfile: string; resolved: boolean } {
+  const profilesVersion = useSessionProfilesVersion();
+  const activeProfile = useActiveProfileName();
   const inRouter = useInRouterContext();
-  const search = inRouter ? useLocation().search : "";
+  const loc = inRouter ? useLocation() : null;
   return useMemo(() => {
-    if (!search) return null;
-    const raw = new URLSearchParams(search).get("profile")?.trim();
-    return raw || null;
-  }, [search]);
+    void profilesVersion;
+    const explicit = explicitProfile?.trim();
+    if (explicit) return { ownerProfile: explicit, resolved: true };
+
+    const recorded = sessionId ? sessionProfileOf(sessionId) : undefined;
+    const routeSessionId = loc ? extractTaskRouteSessionId(loc.pathname) : null;
+    const routeProfile = loc
+      ? new URLSearchParams(loc.search).get("profile")?.trim() || null
+      : null;
+
+    if (routeSessionId && sessionId) {
+      if (sessionMatchesRouteId(routeSessionId, sessionId)) {
+        return { ownerProfile: routeProfile || recorded || activeProfile, resolved: true };
+      }
+      // Route pathname still points to another session during a cached session transition:
+      // only trust the session registry; if not yet recorded, defer auto-POST until resolved.
+      if (recorded) return { ownerProfile: recorded, resolved: true };
+      return { ownerProfile: activeProfile, resolved: false };
+    }
+    return { ownerProfile: recorded || activeProfile, resolved: true };
+  }, [activeProfile, explicitProfile, loc, profilesVersion, sessionId]);
 }
 
 export const ArtifactChatContext = createContext<ArtifactChatContextValue | null>(null);
@@ -93,13 +137,15 @@ export interface ArtifactCardProps {
  */
 export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps) {
   const chatCtx = useContext(ArtifactChatContext);
-  const routeProfile = useRouteProfileParam();
-  const recordedProfile = useSessionProfile(chatCtx?.sessionId);
-  const ownerProfile = chatCtx?.profile?.trim() || routeProfile || recordedProfile;
+  const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
+    chatCtx?.sessionId,
+    chatCtx?.profile,
+  );
   const [expanded, setExpanded] = useState(false);
-  const persistKey = chatCtx?.sessionId
-    ? `${ownerProfile}:${chatCtx.sessionId}:${artifact.contentHash}`
-    : null;
+  const persistKey =
+    chatCtx?.sessionId && ownershipResolved
+      ? `${ownerProfile}:${chatCtx.sessionId}:${artifact.contentHash}`
+      : null;
   const [persistedState, setPersistedState] = useState<{ key: string; slug: string } | null>(null);
   const persistedSlug =
     persistedState && persistedState.key === persistKey
@@ -110,7 +156,9 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
 
   // Silent idempotent auto-persistence after the message finishes streaming.
   useEffect(() => {
-    if (streaming || artifact.incomplete || !chatCtx?.sessionId || !persistKey) return;
+    if (streaming || artifact.incomplete || !chatCtx?.sessionId || !ownershipResolved || !persistKey) {
+      return;
+    }
     if (artifactsEndpointUnavailable) return;
 
     const existing = persistedSlugByKey.get(persistKey);
@@ -167,6 +215,7 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
     chatCtx?.sessionId,
     chatCtx?.sessionTitle,
     ownerProfile,
+    ownershipResolved,
     persistKey,
     persistedSlug,
     streaming,

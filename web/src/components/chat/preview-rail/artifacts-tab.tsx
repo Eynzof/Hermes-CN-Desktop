@@ -10,8 +10,9 @@ import {
   useArtifactsList,
   useSessionArtifacts,
 } from "@/hooks/use-artifacts";
-import { resolvePersistentSessionId } from "@/lib/session-map";
-import { useSessionProfile } from "@/lib/session-profile";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
+import { sessionProfileOf, useSessionProfilesVersion, wireProfile } from "@/lib/session-profile";
 import { ARTIFACT_KIND_LABELS } from "@/components/artifacts/artifact-meta";
 import { ArtifactRenderer } from "@/components/artifacts/artifact-renderer";
 import s from "@/components/artifacts/artifacts.module.css";
@@ -25,14 +26,54 @@ export interface ArtifactsTabProps {
   profile?: string | null;
 }
 
-function useRouteProfileParam(): string | null {
+function extractTaskRouteSessionId(pathname: string): string | null {
+  const match = pathname.match(/^\/tasks\/([^/?#]+)/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
+  if (routeId === sessionId) return true;
+  const sessionAliases = new Set<string>(
+    resolveSessionIdAliases(sessionId, { includeExpired: true }),
+  );
+  return resolveSessionIdAliases(routeId, { includeExpired: true }).some((alias) =>
+    sessionAliases.has(alias),
+  );
+}
+
+function useSessionOwnership(
+  sessionId: string,
+  explicitProfile?: string | null,
+): { ownerProfile: string; resolved: boolean } {
+  const profilesVersion = useSessionProfilesVersion();
+  const activeProfile = useActiveProfileName();
   const inRouter = useInRouterContext();
-  const search = inRouter ? useLocation().search : "";
+  const loc = inRouter ? useLocation() : null;
   return useMemo(() => {
-    if (!search) return null;
-    const raw = new URLSearchParams(search).get("profile")?.trim();
-    return raw || null;
-  }, [search]);
+    void profilesVersion;
+    const explicit = explicitProfile?.trim();
+    if (explicit) return { ownerProfile: explicit, resolved: true };
+
+    const recorded = sessionProfileOf(sessionId);
+    const routeSessionId = loc ? extractTaskRouteSessionId(loc.pathname) : null;
+    const routeProfile = loc
+      ? new URLSearchParams(loc.search).get("profile")?.trim() || null
+      : null;
+
+    if (routeSessionId) {
+      if (sessionMatchesRouteId(routeSessionId, sessionId)) {
+        return { ownerProfile: routeProfile || recorded || activeProfile, resolved: true };
+      }
+      if (recorded) return { ownerProfile: recorded, resolved: true };
+      return { ownerProfile: activeProfile, resolved: false };
+    }
+    return { ownerProfile: recorded || activeProfile, resolved: true };
+  }, [activeProfile, explicitProfile, loc, profilesVersion, sessionId]);
 }
 
 /**
@@ -49,9 +90,10 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
   const [selection, setSelection] = useAtom(activeArtifactSelectionAtom);
   const [scope, setScope] = useState<RailArtifactScope>("session");
   const persistentSessionId = resolvePersistentSessionId(sessionId) ?? sessionId;
-  const routeProfile = useRouteProfileParam();
-  const recordedProfile = useSessionProfile(persistentSessionId);
-  const ownerProfile = profile?.trim() || routeProfile || recordedProfile;
+  const { ownerProfile, resolved: ownershipResolved } = useSessionOwnership(
+    persistentSessionId,
+    profile,
+  );
   const capabilities = useArtifactCapabilities(ownerProfile);
 
   const sessionKey = `${ownerProfile}:${persistentSessionId}`;
@@ -76,13 +118,13 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
   }, [selection?.inlineDraft?.id]);
 
   const sessionListQuery = useSessionArtifacts(persistentSessionId, {
-    enabled: capabilities.artifactsSupported,
+    enabled: ownershipResolved && capabilities.artifactsSupported,
     profile: ownerProfile,
   });
 
   const allListQuery = useArtifactsList(
     { limit: 100, profile: ownerProfile },
-    { enabled: capabilities.artifactsSupported && scope === "all" },
+    { enabled: ownershipResolved && capabilities.artifactsSupported && scope === "all" },
   );
 
   const sessionItems = useMemo(
@@ -138,7 +180,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
     ownerProfile;
 
   const detailQuery = useArtifactDetail(activeSlug, {
-    enabled: capabilities.artifactsSupported && Boolean(activeSlug),
+    enabled: ownershipResolved && capabilities.artifactsSupported && Boolean(activeSlug),
     profile: detailProfile,
   });
 
@@ -147,7 +189,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
   const refetchedSlugKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const slug = scopedSelection?.slug;
-    if (!slug || !capabilities.artifactsSupported) return;
+    if (!slug || !ownershipResolved || !capabilities.artifactsSupported) return;
     if (visibleItems.some((item) => item.slug === slug)) return;
     const key = `${ownerProfile}:${scope}:${persistentSessionId}:${slug}`;
     if (refetchedSlugKeyRef.current === key) return;
@@ -157,6 +199,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
     activeListQuery,
     capabilities.artifactsSupported,
     ownerProfile,
+    ownershipResolved,
     persistentSessionId,
     scope,
     scopedSelection?.slug,
@@ -197,9 +240,14 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
     }
   };
 
-  const openLibraryUrl = activeSlug
-    ? `/artifacts?slug=${encodeURIComponent(activeSlug)}`
-    : "/artifacts";
+  const openLibraryUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    const targetProfile = wireProfile(detailProfile);
+    if (targetProfile) params.set("profile", targetProfile);
+    if (activeSlug) params.set("slug", activeSlug);
+    const qs = params.toString();
+    return qs ? `/artifacts?${qs}` : "/artifacts";
+  }, [activeSlug, detailProfile]);
 
   const focusedFallbackOption =
     activeSlug &&
@@ -294,6 +342,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
         </div>
       ) : activeInlineDraft ? (
         <ArtifactRenderer
+          key={`inline:${detailProfile}:${activeInlineDraft.id}`}
           inlineDraft={activeInlineDraft}
           profile={detailProfile}
           view={scopedSelection?.view ?? "preview"}
@@ -348,15 +397,16 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
             {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
           </div>
         </div>
-      ) : detailQuery.data ? (
+      ) : detailQuery.data && detailQuery.data.slug === activeSlug ? (
         <ArtifactRenderer
+          key={`${detailProfile}:${detailQuery.data.slug}`}
           artifact={detailQuery.data}
-          profile={detailQuery.data.profile?.trim() || detailProfile}
+          profile={detailProfile}
           version={scopedSelection?.slug === detailQuery.data.slug ? scopedSelection.version : null}
           onVersionChange={(version) =>
             setSelection((prev) => ({
               slug: detailQuery.data.slug,
-              profile: detailQuery.data.profile?.trim() || detailProfile,
+              profile: detailProfile,
               version,
               view: prev?.view ?? "preview",
             }))
@@ -365,7 +415,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
           onViewChange={(view) =>
             setSelection((prev) => ({
               slug: detailQuery.data.slug,
-              profile: detailQuery.data.profile?.trim() || detailProfile,
+              profile: detailProfile,
               version: prev?.version ?? null,
               view,
             }))

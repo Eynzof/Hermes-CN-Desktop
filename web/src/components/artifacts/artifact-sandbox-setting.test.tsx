@@ -272,4 +272,85 @@ describe("ArtifactSandboxOfflineSetting", () => {
       expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
     });
   });
+
+  it("drops a concurrent read started DURING an in-flight write so it cannot overwrite the committed state", async () => {
+    const baseInfo = {
+      baseUrl: "http://127.0.0.1:45678",
+      nonce: "0123456789abcdef0123456789abcdef",
+    };
+    let resolveMidWriteRead!: (value: { baseUrl: string; nonce: string; pureOffline: boolean }) => void;
+    let resolveEnableWrite!: (value: { baseUrl: string; nonce: string; pureOffline: boolean }) => void;
+
+    const infoMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ...baseInfo, pureOffline: false })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveMidWriteRead = resolve;
+          }),
+      );
+    const setOfflineMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveEnableWrite = resolve;
+          }),
+      )
+      .mockImplementation(async (offline: boolean) => ({
+        ...baseInfo,
+        pureOffline: offline,
+      }));
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: infoMock,
+      setArtifactSandboxOffline: setOfflineMock,
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ArtifactSandboxOfflineSetting />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+
+    // 1. Start toggling ON (write is in flight)
+    fireEvent.click(screen.getByRole("radio", { name: "开启" }));
+    await waitFor(() => {
+      expect(setOfflineMock).toHaveBeenCalledWith(true);
+    });
+
+    // 2. While write is STILL in flight, a background read starts (capturing the pre-commit epoch)
+    void qc.refetchQueries({ queryKey: ["artifacts", "sandbox-info"] });
+    await waitFor(() => {
+      expect(infoMock).toHaveBeenCalledTimes(2);
+    });
+
+    // 3. Write commits with pureOffline=true (bumps commit epoch & cancels mid-write read)
+    resolveEnableWrite({ ...baseInfo, pureOffline: true });
+    await waitFor(() => {
+      expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+    });
+
+    // 4. Mid-write read finishes late with stale pureOffline=false -> MUST be discarded!
+    resolveMidWriteRead({ ...baseInfo, pureOffline: false });
+    await new Promise((r) => window.setTimeout(r, 20));
+
+    expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "开启" }).getAttribute("aria-checked")).toBe("true");
+
+    // 5. Clicking "关闭" must immediately fire setOffline(false) (not ignored)
+    fireEvent.click(screen.getByRole("radio", { name: "关闭" }));
+    await waitFor(() => {
+      expect(setOfflineMock).toHaveBeenCalledWith(false);
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+  });
 });

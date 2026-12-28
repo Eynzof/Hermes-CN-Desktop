@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, getDefaultStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
 import {
@@ -840,5 +840,197 @@ describe("PreviewRail artifacts tab", () => {
     expect(sandboxInfoMock).not.toHaveBeenCalled();
     expect(iframe.getAttribute("src")).toBeNull();
     expect(iframe.getAttribute("srcdoc")).toContain("WORK ONLY");
+  });
+
+  it("carries ?profile=work&slug= into 「在产物库中查看」 and does not leak previous session URL ?profile= on switch", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    rememberSessionProfile("sess-work-link", "work");
+    rememberSessionProfile("sess-default-cached", "default");
+
+    function LocationSpy() {
+      const loc = useLocation();
+      return <div data-testid="rail-loc">{`${loc.pathname}${loc.search}`}</div>;
+    }
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "same",
+              title: "工作档产物",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: null,
+              project: null,
+              session_id: "sess-work-link",
+              session_title: "工作会话",
+              profile: "work",
+              entry_file: "doc.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 32,
+              file_count: 1,
+              created_at: "2026-12-28T10:00:00Z",
+              updated_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/same/versions/1/content")) {
+        return { slug: "same", version: 1, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# Work doc", sha256: "w" };
+      }
+      if (path.startsWith("/api/artifacts/same")) {
+        return {
+          slug: "same",
+          title: "工作档产物",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-work-link",
+          session_title: "工作会话",
+          profile: "work",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 32,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [{ version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "w", created_at: "2026-12-28T10:00:00Z" }],
+          current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "w" }],
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const { rerender } = render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <LocationSpy />
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-work-link"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p === "/api/artifacts/same?profile=work")).toBe(true);
+    });
+
+    // While URL is STILL /tasks/sess-work-link?profile=work:
+    // 1) Switching to an unrecorded cached session defers artifact queries (never leaks ?profile=work).
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <LocationSpy />
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-unrecorded"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await new Promise((r) => window.setTimeout(r, 20));
+    expect(requestedPaths.some((p) => p.includes("session_id=sess-unrecorded"))).toBe(false);
+
+    // 2) Switching to a recorded default cached session while URL STILL points to /tasks/sess-work-link?profile=work
+    // queries profile=default (never profile=work).
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <LocationSpy />
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-default-cached"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("session_id=sess-default-cached") && p.includes("profile=default"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("session_id=sess-default-cached") && p.includes("profile=work"))).toBe(false);
+
+    // 3) Returning to sess-work-link and clicking "在产物库中查看" preserves ?profile=work&slug=same.
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <LocationSpy />
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-work-link"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    const openBtn = await screen.findByRole("button", { name: /在产物库中查看/ });
+    fireEvent.click(openBtn);
+    expect(screen.getByTestId("rail-loc").textContent).toBe("/artifacts?profile=work&slug=same");
   });
 });

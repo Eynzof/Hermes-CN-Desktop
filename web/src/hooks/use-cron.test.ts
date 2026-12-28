@@ -93,4 +93,22 @@ describe("fetchCronJobsAcrossProfiles", () => {
       }),
     ).rejects.toBe(abortErr);
   });
+
+  it("prioritizes AbortError over an earlier HTTP 503 rejection even when signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const httpErr = new Error("HTTP 503: Service Unavailable");
+    const abortErr = { name: "AbortError", message: "request aborted" };
+
+    await expect(
+      fetchCronJobsAcrossProfiles({
+        signal: controller.signal,
+        fetchProfiles: vi.fn().mockResolvedValue(["default", "work"]),
+        fetchJobsForProfile: vi.fn().mockImplementation(async (name: string) => {
+          if (name === "default") throw httpErr;
+          throw abortErr;
+        }),
+      }),
+    ).rejects.toBe(abortErr);
+  });
 });

@@ -143,7 +143,12 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
 
     // Browser / Webapp: open blank popup WITHOUT "noopener,noreferrer" (which per HTML spec
     // always returns null), then fail-closed if `popup.opener = null` cannot be guaranteed.
-    const popup = window.open("", "_blank");
+    let popup: Window | null = null;
+    try {
+      popup = window.open("", "_blank");
+    } catch {
+      popup = null;
+    }
     if (popup && popup.document) {
       let openerCleared = false;
       try {

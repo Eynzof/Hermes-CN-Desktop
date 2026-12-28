@@ -27,12 +27,18 @@ function isProfileScopeMismatchError(error: unknown): boolean {
   return /403|profile_scope_mismatch/i.test(message);
 }
 
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
+function isAbortError(error: unknown): boolean {
   if (error && typeof error === "object" && "name" in error) {
     return (error as { name?: unknown }).name === "AbortError";
   }
   return false;
+}
+
+function makeAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && isAbortError(signal.reason)) {
+    return signal.reason;
+  }
+  return new DOMException("Aborted", "AbortError");
 }
 
 /**
@@ -63,7 +69,8 @@ export async function fetchCronJobsAcrossProfiles(
   try {
     names = [...new Set(await loadProfiles(signal))];
   } catch (error) {
-    if (isAbortError(error, signal)) throw error;
+    if (isAbortError(error)) throw error;
+    if (signal?.aborted) throw makeAbortError(signal);
     names = ["default"];
   }
   if (names.length === 0) names = ["default"];
@@ -75,13 +82,15 @@ export async function fetchCronJobsAcrossProfiles(
     }),
   );
 
+  // Scan ALL settled outcomes for AbortError first so an earlier HTTP failure (e.g. 503)
+  // never masks a concurrent cancellation.
   for (const outcome of settled) {
-    if (outcome.status === "rejected" && isAbortError(outcome.reason, signal)) {
+    if (outcome.status === "rejected" && isAbortError(outcome.reason)) {
       throw outcome.reason;
     }
   }
   if (signal?.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+    throw makeAbortError(signal);
   }
 
   const seen = new Set<string>();

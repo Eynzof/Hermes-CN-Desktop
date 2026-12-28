@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import { atom, getDefaultStore } from "jotai";
 import {
   useMutation,
@@ -30,6 +30,8 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
   isCurrentProfileGeneration,
+  launchProfile,
+  sessionProfileOf,
   useProfileSwitchGeneration,
   wireProfile,
 } from "@/lib/session-profile";
@@ -72,6 +74,9 @@ export interface ActiveArtifactSelection {
 }
 
 export const activeArtifactSelectionAtom = atom<ActiveArtifactSelection | null>(null);
+
+/** Propagates the active artifact's immutable owner profile to nested views (e.g. Markdown export). */
+export const ArtifactOwnerProfileContext = createContext<string | null>(null);
 
 // ── Query Keys ────────────────────────────────────────────────────────
 
@@ -183,123 +188,49 @@ export async function listArtifacts(
   return fetchJSON(`/api/artifacts${query}`, { signal }, ArtifactListResponse);
 }
 
-export async function getArtifactDetail(
-  slug: string,
-  profile?: string,
-  signal?: AbortSignal,
-): Promise<ArtifactDetail> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return fetchJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}${query}`,
-    { signal },
-    ArtifactDetail,
-  );
+export async function getArtifactDetail(slug: string, profile?: string, signal?: AbortSignal): Promise<ArtifactDetail> {
+  return fetchJSON(`/api/artifacts/${encodeURIComponent(slug)}${buildQuery({ profile: wireProfile(profile) })}`, { signal }, ArtifactDetail);
 }
 
-export async function getArtifactVersions(
-  slug: string,
-  profile?: string,
-  signal?: AbortSignal,
-): Promise<ArtifactVersionsResponse> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return fetchJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}/versions${query}`,
-    { signal },
-    ArtifactVersionsResponse,
-  );
+export async function getArtifactVersions(slug: string, profile?: string, signal?: AbortSignal): Promise<ArtifactVersionsResponse> {
+  return fetchJSON(`/api/artifacts/${encodeURIComponent(slug)}/versions${buildQuery({ profile: wireProfile(profile) })}`, { signal }, ArtifactVersionsResponse);
 }
 
-export async function getArtifactContent(
-  slug: string,
-  version: number,
-  path?: string | null,
-  profile?: string,
-  signal?: AbortSignal,
-): Promise<ArtifactContentResponse> {
+export async function getArtifactContent(slug: string, version: number, path?: string | null, profile?: string, signal?: AbortSignal): Promise<ArtifactContentResponse> {
   const query = buildQuery({ path: path || undefined, profile: wireProfile(profile) });
-  return fetchJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}/versions/${version}/content${query}`,
-    { signal },
-    ArtifactContentResponse,
-  );
+  return fetchJSON(`/api/artifacts/${encodeURIComponent(slug)}/versions/${version}/content${query}`, { signal }, ArtifactContentResponse);
 }
 
-export async function createArtifact(
-  body: CreateArtifactRequest,
-  profile?: string,
-): Promise<ArtifactDetail> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return postJSON(`/api/artifacts${query}`, body, ArtifactDetail);
+export async function createArtifact(body: CreateArtifactRequest, profile?: string): Promise<ArtifactDetail> {
+  return postJSON(`/api/artifacts${buildQuery({ profile: wireProfile(profile) })}`, body, ArtifactDetail);
 }
 
-export async function editArtifact(
-  slug: string,
-  body: EditArtifactRequest,
-  profile?: string,
-): Promise<ArtifactDetail> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return patchJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}/edit${query}`,
-    body,
-    ArtifactDetail,
-  );
+export async function editArtifact(slug: string, body: EditArtifactRequest, profile?: string): Promise<ArtifactDetail> {
+  return patchJSON(`/api/artifacts/${encodeURIComponent(slug)}/edit${buildQuery({ profile: wireProfile(profile) })}`, body, ArtifactDetail);
 }
 
-export async function patchArtifactMeta(
-  slug: string,
-  body: UpdateArtifactMetaRequest,
-  profile?: string,
-): Promise<ArtifactDetail> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return patchJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}${query}`,
-    body,
-    ArtifactDetail,
-  );
+export async function patchArtifactMeta(slug: string, body: UpdateArtifactMetaRequest, profile?: string): Promise<ArtifactDetail> {
+  return patchJSON(`/api/artifacts/${encodeURIComponent(slug)}${buildQuery({ profile: wireProfile(profile) })}`, body, ArtifactDetail);
 }
 
-export async function deleteArtifact(
-  slug: string,
-  profile?: string,
-): Promise<DeleteArtifactResponse> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return deleteJSON(
-    `/api/artifacts/${encodeURIComponent(slug)}${query}`,
-    undefined,
-    DeleteArtifactResponse,
-  );
+export async function deleteArtifact(slug: string, profile?: string): Promise<DeleteArtifactResponse> {
+  return deleteJSON(`/api/artifacts/${encodeURIComponent(slug)}${buildQuery({ profile: wireProfile(profile) })}`, undefined, DeleteArtifactResponse);
 }
 
-export async function reindexArtifacts(
-  body: ReindexArtifactsRequest = { full: false },
-  profile?: string,
-): Promise<ReindexArtifactsResponse> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return postJSON(`/api/artifacts/reindex${query}`, body, ReindexArtifactsResponse);
+export async function reindexArtifacts(body: ReindexArtifactsRequest = { full: false }, profile?: string): Promise<ReindexArtifactsResponse> {
+  return postJSON(`/api/artifacts/reindex${buildQuery({ profile: wireProfile(profile) })}`, body, ReindexArtifactsResponse);
 }
 
 export async function getReportExportPreflight(
   path: string,
   options?: { sessionId?: string | null; profile?: string; signal?: AbortSignal },
 ): Promise<ReportExportPreflightResponse> {
-  const query = buildQuery({
-    path,
-    session_id: options?.sessionId || undefined,
-    profile: wireProfile(options?.profile),
-  });
-  return fetchJSON(
-    `/api/fs/export-report/preflight${query}`,
-    { signal: options?.signal },
-    ReportExportPreflightResponse,
-  );
+  const query = buildQuery({ path, session_id: options?.sessionId || undefined, profile: wireProfile(options?.profile) });
+  return fetchJSON(`/api/fs/export-report/preflight${query}`, { signal: options?.signal }, ReportExportPreflightResponse);
 }
 
-export async function exportMarkdownReport(
-  body: ReportExportRequest,
-  profile?: string,
-): Promise<ReportExportResponse> {
-  const query = buildQuery({ profile: wireProfile(profile) });
-  return postJSON(`/api/fs/export-report${query}`, body, ReportExportResponse);
+export async function exportMarkdownReport(body: ReportExportRequest, profile?: string): Promise<ReportExportResponse> {
+  return postJSON(`/api/fs/export-report${buildQuery({ profile: wireProfile(profile) })}`, body, ReportExportResponse);
 }
 
 // ── Tauri Native Bridge Wrappers (graceful browser fallback) ──────────
@@ -377,19 +308,14 @@ export async function openArtifactUrlInBrowser(url: string): Promise<void> {
 export function encodeUtf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
   const chunks: string[] = [];
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + step)));
-  }
+  for (let i = 0; i < bytes.length; i += 0x8000) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
   return btoa(chunks.join(""));
 }
 
 export function decodeBase64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64.trim());
   const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
 
@@ -467,10 +393,10 @@ export function retainArtifactWsSync(queryClient: QueryClient): () => void {
           const store = getDefaultStore();
           const current = store.get(activeArtifactSelectionAtom);
           const currentProfile = current?.profile?.trim() || current?.inlineDraft?.profile?.trim() || null;
-          if (
-            current?.slug === deletedSlug &&
-            (!deletedProfile || !currentProfile || currentProfile === deletedProfile)
-          ) {
+          const profileMatches = deletedProfile
+            ? !currentProfile || currentProfile === deletedProfile
+            : !currentProfile || currentProfile === launchProfile();
+          if (current?.slug === deletedSlug && profileMatches) {
             store.set(activeArtifactSelectionAtom, null);
           }
         }
@@ -506,7 +432,8 @@ export interface ArtifactCapabilities {
 
 export function useArtifactCapabilities(profileOverride?: string | null): ArtifactCapabilities {
   const activeProfile = useActiveProfileName();
-  const profile = profileOverride?.trim() || activeProfile;
+  const ctxProfile = useContext(ArtifactOwnerProfileContext);
+  const profile = profileOverride?.trim() || ctxProfile?.trim() || activeProfile;
   const statusQuery = useStatus();
   const statusCaps = statusQuery.data?.capabilities;
   const declaredArtifacts = statusCaps?.artifacts;
@@ -701,6 +628,7 @@ export function useReindexArtifacts() {
 }
 
 let sandboxWriteEpoch = 0;
+let sandboxWriteSeq = 0;
 
 export function useArtifactSandboxInfo(enabled = true) {
   const queryClient = useQueryClient();
@@ -736,15 +664,16 @@ export function useSetArtifactSandboxOffline() {
     originProfile: string;
     originGeneration: number;
     originQueryKey: ReturnType<typeof artifactKeys.sandboxFor>;
-    writeEpoch: number;
+    writeSeq: number;
   };
   return useMutation<ArtifactSandboxInfo, Error, boolean, SandboxCtx>({
     onMutate: async () => {
       const { profile: originProfile, switchGeneration: originGeneration } = latestScopeRef.current;
       const originQueryKey = artifactKeys.sandboxFor(originProfile, originGeneration);
-      const writeEpoch = ++sandboxWriteEpoch;
+      const writeSeq = ++sandboxWriteSeq;
+      sandboxWriteEpoch += 1;
       await queryClient.cancelQueries({ queryKey: originQueryKey, exact: true });
-      return { originProfile, originGeneration, originQueryKey, writeEpoch };
+      return { originProfile, originGeneration, originQueryKey, writeSeq };
     },
     mutationFn: (offline: boolean) => updateArtifactSandboxOffline(offline),
     onSuccess: (info, _offline, context) => {
@@ -753,13 +682,16 @@ export function useSetArtifactSandboxOffline() {
         latestScopeRef.current.profile === context.originProfile &&
         latestScopeRef.current.switchGeneration === context.originGeneration &&
         isCurrentProfileGeneration(context.originGeneration);
-      if (!sameScope || sandboxWriteEpoch !== context.writeEpoch) {
+      sandboxWriteEpoch += 1;
+      if (!sameScope || sandboxWriteSeq !== context.writeSeq) {
         void queryClient.invalidateQueries({ queryKey: artifactKeys.sandbox });
         return;
       }
+      void queryClient.cancelQueries({ queryKey: context.originQueryKey, exact: true });
       queryClient.setQueryData(context.originQueryKey, info);
     },
     onError: () => {
+      sandboxWriteEpoch += 1;
       void queryClient.invalidateQueries({ queryKey: artifactKeys.sandbox });
     },
   });
@@ -769,8 +701,12 @@ export function useReportExportPreflight(
   filePath: string | null | undefined,
   sessionId?: string | null,
   enabled = true,
+  profileOverride?: string | null,
 ) {
-  const profile = useActiveProfileName();
+  const activeProfile = useActiveProfileName();
+  const ctxProfile = useContext(ArtifactOwnerProfileContext);
+  const profile =
+    profileOverride?.trim() || ctxProfile?.trim() || (sessionId ? sessionProfileOf(sessionId) : undefined) || activeProfile;
   const path = filePath?.trim() || "";
   return useQuery<ReportExportPreflightResponse>({
     queryKey: artifactKeys.reportPreflight(profile, path, sessionId),
@@ -781,10 +717,18 @@ export function useReportExportPreflight(
   });
 }
 
-export function useExportReport() {
+export function useExportReport(profileOverride?: string | null) {
   const activeProfile = useActiveProfileName();
+  const ctxProfile = useContext(ArtifactOwnerProfileContext);
   return useMutation({
-    mutationFn: (input: { body: ReportExportRequest; profile?: string }) =>
-      exportMarkdownReport(input.body, input.profile?.trim() || activeProfile),
+    mutationFn: (input: { body: ReportExportRequest; profile?: string }) => {
+      const targetProfile =
+        input.profile?.trim() ||
+        profileOverride?.trim() ||
+        ctxProfile?.trim() ||
+        (input.body.session_id ? sessionProfileOf(input.body.session_id) : undefined) ||
+        activeProfile;
+      return exportMarkdownReport(input.body, targetProfile);
+    },
   });
 }

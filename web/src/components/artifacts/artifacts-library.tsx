@@ -41,6 +41,12 @@ import s from "./artifacts-library.module.css";
 export function ArtifactsLibrary() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSlug = searchParams.get("slug")?.trim() || null;
+  const urlProfile = searchParams.get("profile")?.trim() || null;
+
+  const activeProfile = useActiveProfileName();
+  const libraryProfile = urlProfile || activeProfile;
+  const libraryProfileRef = useRef(libraryProfile);
+  libraryProfileRef.current = libraryProfile;
 
   const [category, setCategory] = useState<ArtifactCategoryFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<"all" | ArtifactSource>("all");
@@ -48,44 +54,71 @@ export function ArtifactsLibrary() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(urlSlug);
-  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
-  const [drawerView, setDrawerView] = useState<ArtifactViewMode>("preview");
+  const selectedIdentity = `${libraryProfile}:${selectedSlug ?? ""}`;
+  const [versionState, setVersionState] = useState<{ identity: string; version: number | null }>({
+    identity: selectedIdentity,
+    version: null,
+  });
+  const [viewState, setViewState] = useState<{ identity: string; view: ArtifactViewMode }>({
+    identity: selectedIdentity,
+    view: "preview",
+  });
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [knownProjects, setKnownProjects] = useState<string[]>([]);
 
-  const activeProfile = useActiveProfileName();
-  const activeProfileRef = useRef(activeProfile);
-  activeProfileRef.current = activeProfile;
+  const selectedVersion =
+    versionState.identity === selectedIdentity ? versionState.version : null;
+  const drawerView: ArtifactViewMode =
+    viewState.identity === selectedIdentity ? viewState.view : "preview";
+  const setSelectedVersion = useCallback(
+    (next: number | null) => setVersionState({ identity: selectedIdentity, version: next }),
+    [selectedIdentity],
+  );
+  const setDrawerView = useCallback(
+    (next: ArtifactViewMode) => setViewState({ identity: selectedIdentity, view: next }),
+    [selectedIdentity],
+  );
+
   const selectedSlugRef = useRef<string | null>(selectedSlug);
   selectedSlugRef.current = selectedSlug;
 
   const { confirm } = useConfirm();
-  const capabilities = useArtifactCapabilities(activeProfile);
-  const lastUrlSlugRef = useRef<string | null>(urlSlug);
-  const prevProfileRef = useRef(activeProfile);
+  const capabilities = useArtifactCapabilities(libraryProfile);
+  const lastUrlTargetRef = useRef<string>(`${urlProfile ?? ""}:${urlSlug ?? ""}`);
+  const prevActiveProfileRef = useRef(activeProfile);
 
   useEffect(() => {
-    if (prevProfileRef.current !== activeProfile) {
-      prevProfileRef.current = activeProfile;
+    if (prevActiveProfileRef.current !== activeProfile) {
+      prevActiveProfileRef.current = activeProfile;
       setSelectedSlug(null);
-      setSelectedVersion(null);
-      setDrawerView("preview");
+      setVersionState({ identity: `${activeProfile}:`, version: null });
+      setViewState({ identity: `${activeProfile}:`, view: "preview" });
       setLightboxIndex(null);
       setKnownProjects([]);
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("slug") && !prev.has("profile")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("slug");
+          next.delete("profile");
+          return next;
+        },
+        { replace: true },
+      );
     }
-  }, [activeProfile]);
+  }, [activeProfile, setSearchParams]);
 
   useEffect(() => {
-    if (urlSlug !== lastUrlSlugRef.current) {
-      lastUrlSlugRef.current = urlSlug;
-      if (urlSlug) {
-        setSelectedSlug(urlSlug);
-        setSelectedVersion(null);
-        setDrawerView("preview");
-      }
+    const targetKey = `${urlProfile ?? ""}:${urlSlug ?? ""}`;
+    if (targetKey !== lastUrlTargetRef.current) {
+      lastUrlTargetRef.current = targetKey;
+      setSelectedSlug(urlSlug);
+      const nextIdentity = `${urlProfile || activeProfile}:${urlSlug ?? ""}`;
+      setVersionState({ identity: nextIdentity, version: null });
+      setViewState({ identity: nextIdentity, view: "preview" });
     }
-  }, [urlSlug]);
+  }, [activeProfile, urlProfile, urlSlug]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 200);
@@ -104,16 +137,21 @@ export function ArtifactsLibrary() {
       source: sourceFilter,
       project: projectFilter || undefined,
       limit: 100,
+      profile: libraryProfile,
     },
     { enabled: capabilities.artifactsSupported },
   );
 
   const detailQuery = useArtifactDetail(selectedSlug, {
     enabled: capabilities.artifactsSupported && Boolean(selectedSlug),
-    profile: activeProfile,
+    profile: libraryProfile,
   });
 
-  const sandboxQuery = useArtifactSandboxInfo(capabilities.artifactsSupported);
+  const isSandboxCompatible = libraryProfile === activeProfile;
+  const sandboxQuery = useArtifactSandboxInfo(
+    isSandboxCompatible && capabilities.artifactsSupported,
+  );
+  const sandboxInfo = isSandboxCompatible ? sandboxQuery.data : null;
   const reindexMutation = useReindexArtifacts();
   const deleteMutation = useDeleteArtifact();
 
@@ -133,11 +171,11 @@ export function ArtifactsLibrary() {
       .map((item) => {
         let src = "";
         try {
-          src = resolveArtifactFileUrl(sandboxQuery.data, {
+          src = resolveArtifactFileUrl(sandboxInfo, {
             slug: item.slug,
             version: item.current_version,
             path: item.entry_file,
-            profile: item.profile?.trim() || activeProfile,
+            profile: libraryProfile,
           });
         } catch {
           src = "";
@@ -147,14 +185,15 @@ export function ArtifactsLibrary() {
           lightbox: { title: item.title, src },
         };
       });
-  }, [activeProfile, items, sandboxQuery.data]);
+  }, [items, libraryProfile, sandboxInfo]);
 
   const selectArtifact = useCallback(
     (slug: string | null) => {
-      lastUrlSlugRef.current = slug;
+      const nextIdentity = `${libraryProfileRef.current}:${slug ?? ""}`;
+      lastUrlTargetRef.current = `${urlProfile ?? ""}:${slug ?? ""}`;
       setSelectedSlug(slug);
-      setSelectedVersion(null);
-      setDrawerView("preview");
+      setVersionState({ identity: nextIdentity, version: null });
+      setViewState({ identity: nextIdentity, view: "preview" });
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -165,7 +204,7 @@ export function ArtifactsLibrary() {
         { replace: true },
       );
     },
-    [setSearchParams],
+    [setSearchParams, urlProfile],
   );
 
   // Close the right preview drawer on Escape unless an IME composition,
@@ -202,26 +241,26 @@ export function ArtifactsLibrary() {
   }, [lightboxIndex, selectArtifact, selectedSlug]);
 
   const handleReindex = async () => {
-    const ownerProfile = activeProfile;
+    const ownerProfile = libraryProfile;
     setStatusNotice(null);
     try {
       const res = await reindexMutation.mutateAsync({ full: true, profile: ownerProfile });
-      if (activeProfileRef.current !== ownerProfile) return;
+      if (libraryProfileRef.current !== ownerProfile) return;
       setStatusNotice(
         `索引重建完成：扫描 ${res.scanned_sessions} 个会话，收录 ${res.indexed_artifacts} 个产物（耗时 ${Math.round(res.duration_ms)} ms）。`,
       );
     } catch (error) {
-      if (activeProfileRef.current !== ownerProfile) return;
+      if (libraryProfileRef.current !== ownerProfile) return;
       setStatusNotice(
         `重建索引失败：${error instanceof Error ? error.message : String(error)}`,
       );
     }
   };
 
-  const handleDelete = async (artifact: ArtifactDetail) => {
-    // Capture immutable (ownerProfile, slug) BEFORE awaiting the confirm dialog so
-    // a soft profile switch while the dialog is open can never delete another profile's artifact.
-    const ownerProfile = artifact.profile?.trim() || activeProfile;
+  const handleDelete = async (artifact: ArtifactDetail, queriedOwnerProfile: string) => {
+    // Always delete from the queried `queriedOwnerProfile` (NEVER trust `artifact.profile`
+    // from manifest JSON, which on cloned profiles still points to the source profile!).
+    const ownerProfile = queriedOwnerProfile;
     const targetSlug = artifact.slug;
     const targetTitle = artifact.title;
     const ok = await confirm({
@@ -233,7 +272,7 @@ export function ArtifactsLibrary() {
     if (!ok) return;
     try {
       await deleteMutation.mutateAsync({ slug: targetSlug, profile: ownerProfile });
-      if (selectedSlugRef.current === targetSlug && activeProfileRef.current === ownerProfile) {
+      if (selectedSlugRef.current === targetSlug && libraryProfileRef.current === ownerProfile) {
         selectArtifact(null);
       }
       setStatusNotice(`已删除产物「${targetTitle}」。`);
@@ -252,7 +291,7 @@ export function ArtifactsLibrary() {
         title="产物库"
         sub={
           capabilities.artifactsSupported
-            ? `共 ${totalCount} 项`
+            ? `${urlProfile && urlProfile !== activeProfile ? `档案 ${urlProfile} · ` : ""}共 ${totalCount} 项`
             : "产物库需要最新版 Hermes CN 内核支持"
         }
       />
@@ -471,7 +510,7 @@ export function ArtifactsLibrary() {
                         data-active={selectedSlug === item.slug ? "true" : undefined}
                         onClick={() => selectArtifact(item.slug)}
                       >
-                        <ArtifactThumbnail item={item} sandboxInfo={sandboxQuery.data} />
+                        <ArtifactThumbnail item={item} sandboxInfo={sandboxInfo} />
 
                         <div className={s.cardBody}>
                           <div className={s.cardHead}>
@@ -533,16 +572,17 @@ export function ArtifactsLibrary() {
                       {detailQuery.error instanceof Error ? detailQuery.error.message : "未知错误"}
                     </div>
                   </div>
-                ) : detailQuery.data ? (
+                ) : detailQuery.data && detailQuery.data.slug === selectedSlug ? (
                   <ArtifactRenderer
+                    key={`${libraryProfile}:${detailQuery.data.slug}`}
                     artifact={detailQuery.data}
-                    profile={detailQuery.data.profile?.trim() || activeProfile}
+                    profile={libraryProfile}
                     version={selectedVersion}
                     onVersionChange={setSelectedVersion}
                     view={drawerView}
                     onViewChange={setDrawerView}
                     showBackToSession
-                    onDelete={(art) => void handleDelete(art)}
+                    onDelete={(art) => void handleDelete(art, libraryProfile)}
                   />
                 ) : null}
               </aside>

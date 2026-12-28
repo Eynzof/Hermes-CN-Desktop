@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { getDefaultStore } from "jotai";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   __resetSessionProfilesForTests,
@@ -254,5 +255,58 @@ describe("ArtifactCard no-hijack and idempotent auto-persistence", () => {
       expect(postJSON).toHaveBeenCalledTimes(2);
     });
     expect(vi.mocked(postJSON).mock.calls[1]?.[0]).toBe("/api/artifacts?profile=default");
+  });
+
+  it("defers auto-POST when URL ?profile= still belongs to another session during cached session switch", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const openArtifact = vi.fn();
+    vi.mocked(postJSON).mockResolvedValue({
+      slug: "default-cached-slug",
+      title: "可视化报表",
+      kind: "page",
+      source: "auto",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: "sess-cached-b",
+      session_title: "缓存会话 B",
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: sampleHtml.length,
+      file_count: 1,
+      created_at: "2026-12-28T10:00:00Z",
+      updated_at: "2026-12-28T10:00:00Z",
+      versions: [],
+      current_files: [],
+    });
+
+    // URL still points to sess-work?profile=work while ArtifactCard renders for sess-cached-b (not yet recorded).
+    render(
+      <MemoryRouter initialEntries={["/tasks/sess-work?profile=work"]}>
+        <ArtifactChatContext.Provider
+          value={{ sessionId: "sess-cached-b", sessionTitle: "缓存会话 B", openArtifact }}
+        >
+          <ArtifactCard artifact={{ ...block, incomplete: false }} streaming={false} />
+        </ArtifactChatContext.Provider>
+      </MemoryRouter>,
+    );
+
+    await new Promise((r) => window.setTimeout(r, 20));
+    // Must NOT prematurely POST into "work"!
+    expect(postJSON).not.toHaveBeenCalled();
+
+    // Once sess-cached-b ownership is registered as "default", auto-POST runs against "default".
+    rememberSessionProfile("sess-cached-b", "default");
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?profile=default");
   });
 });

@@ -106,6 +106,39 @@ describe("use-artifacts WS sync and browser bridge fallback", () => {
     expect(wsState.listeners.size).toBe(0);
   });
 
+  it("does not clear a cross-profile selection when an unscoped artifact.deleted WS event omits profile", () => {
+    const qc = new QueryClient();
+    vi.spyOn(qc, "invalidateQueries").mockResolvedValue();
+    const store = getDefaultStore();
+    store.set(activeProfileAtom, "default");
+    store.set(activeArtifactSelectionAtom, { slug: "same", profile: "work", view: "preview" });
+
+    const release = retainArtifactWsSync(qc);
+
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "artifact.deleted",
+        payload: {
+          slug: "same",
+          title: "默认档同名产物",
+          kind: "page",
+          source: "published",
+          current_version: 1,
+          session_id: "s1",
+          updated_at: "2026-12-28T12:00:00Z",
+        },
+      } as GatewayEvent);
+    }
+
+    expect(store.get(activeArtifactSelectionAtom)).toEqual({
+      slug: "same",
+      profile: "work",
+      view: "preview",
+    });
+
+    release();
+  });
+
   it("validates URLs before opening in browser and rejects forbidden schemes", async () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 

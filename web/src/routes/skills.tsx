@@ -111,14 +111,29 @@ export function SkillsRoute() {
     profilesQuery.isSuccess,
   );
   const urlProfile = searchParams.get("profile");
-  const pendingUrlProfile =
+  const lastSeenUrlProfileRef = useRef<string | null>(null);
+  const pendingDeepLinkProfileRef = useRef<string | null>(null);
+  if (pendingDeepLinkProfileRef.current && (mgmt === pendingDeepLinkProfileRef.current || !urlProfile)) {
+    pendingDeepLinkProfileRef.current = null;
+  }
+  const awaitingDeepLink =
     Boolean(urlProfile) &&
     urlProfile !== active &&
     mgmt !== urlProfile &&
+    (urlProfile !== lastSeenUrlProfileRef.current || pendingDeepLinkProfileRef.current === urlProfile) &&
     (!profilesQuery.isSuccess || profileNames.includes(urlProfile!));
   useEffect(() => {
-    if (urlProfile) setMgmt(urlProfile);
-  }, [urlProfile, setMgmt]);
+    if (urlProfile && urlProfile !== lastSeenUrlProfileRef.current) {
+      lastSeenUrlProfileRef.current = urlProfile;
+      if (mgmt !== urlProfile) {
+        pendingDeepLinkProfileRef.current = urlProfile;
+        setMgmt(urlProfile);
+      }
+    } else if (!urlProfile) {
+      lastSeenUrlProfileRef.current = null;
+      pendingDeepLinkProfileRef.current = null;
+    }
+  }, [mgmt, setMgmt, urlProfile]);
 
   useEffect(() => {
     if (mgmt && profilesQuery.isSuccess && !profileNames.includes(mgmt)) {
@@ -129,7 +144,7 @@ export function SkillsRoute() {
   // Sync management scope TO the URL without clobbering a pending initial `?profile=`
   // or sibling params like `?skill=` (always clone prev rather than mutating in place).
   useEffect(() => {
-    if (pendingUrlProfile) return;
+    if (awaitingDeepLink) return;
     setSearchParams((prev) => {
       const inUrl = prev.get("profile");
       if (scope && scope !== inUrl) {
@@ -144,7 +159,7 @@ export function SkillsRoute() {
       }
       return prev;
     }, { replace: true });
-  }, [pendingUrlProfile, scope, setSearchParams]);
+  }, [awaitingDeepLink, scope, setSearchParams]);
 
   const { data: skills, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
   const toggleSkill = useToggleSkill(scope);
@@ -170,12 +185,12 @@ export function SkillsRoute() {
   const [copyName, setCopyName] = useState("");
   const [copyValidationError, setCopyValidationError] = useState("");
   const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [toggleErrors, setToggleErrors] = useState<Array<{ key: string; owner: string; message: string }>>([]);
   const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingToggleKeysRef = useRef<Set<string>>(new Set());
   const selectedFromQuery = searchParams.get("skill");
 
   useEffect(() => {
-    setToggleError(null);
     setUserActionMessage(null);
     toggleSkill.reset?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -204,8 +219,6 @@ export function SkillsRoute() {
   const currentList = tab === "builtin" ? builtin : tab === "user" ? user : [];
   const enabledCount = effectiveSkills.filter((sk) => sk.enabled).length;
   const managedProfileName = scope || active;
-  const managedProfileRef = useRef(managedProfileName);
-  managedProfileRef.current = managedProfileName;
   const managedProfilePath = profilesQuery.data?.find(
     (profile) => profile.name === managedProfileName,
   )?.path;
@@ -308,52 +321,29 @@ export function SkillsRoute() {
     );
   }, [active, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
 
-  const effectiveToggleError =
-    toggleError ??
-    (toggleSkill.isError
-      ? toggleSkill.error instanceof Error
-        ? toggleSkill.error.message
-        : "切换技能状态失败。"
-      : null);
+  const visibleToggleErrors = toggleErrors.filter((entry) => entry.owner === managedProfileName);
 
   const toggleKeyOf = (owner: string, skillName: string) => `${owner}:${skillName}`;
-  const isSkillTogglePending = (skillName: string): boolean => {
-    if (pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName))) return true;
-    if (toggleSkill.isPending) {
-      const pendingName = (toggleSkill as { variables?: { name?: string } }).variables?.name;
-      return pendingName ? pendingName === skillName : true;
-    }
-    return false;
-  };
+  const isSkillTogglePending = (skillName: string): boolean =>
+    pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName));
 
-  const handleToggleSkill = (sk: SkillInfo) => {
+  const handleToggleSkill = async (sk: SkillInfo) => {
     const owner = managedProfileName;
     const key = toggleKeyOf(owner, sk.name);
-    if (isRequiredCoreSkill(sk, essential) || isSkillTogglePending(sk.name)) return;
-    setToggleError(null);
-    setPendingToggleKeys((prev) => new Set(prev).add(key));
-    const clearPending = () =>
-      setPendingToggleKeys((prev) => {
-        if (!prev.has(key)) return prev;
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    toggleSkill.mutate(
-      { name: sk.name, enabled: !sk.enabled },
-      {
-        onSuccess: clearPending,
-        onError: (err) => {
-          clearPending();
-          if (managedProfileRef.current !== owner) return;
-          const msg = err instanceof Error ? err.message : String(err || "未知错误");
-          setToggleError(
-            `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`,
-          );
-        },
-        onSettled: clearPending,
-      },
-    );
+    if (isRequiredCoreSkill(sk, essential) || pendingToggleKeysRef.current.has(key)) return;
+    pendingToggleKeysRef.current.add(key);
+    setToggleErrors((prev) => prev.filter((entry) => entry.key !== key));
+    setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
+    try {
+      await toggleSkill.mutateAsync({ name: sk.name, enabled: !sk.enabled });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || "未知错误");
+      const message = `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`;
+      setToggleErrors((prev) => [...prev.filter((entry) => entry.key !== key), { key, owner, message }]);
+    } finally {
+      pendingToggleKeysRef.current.delete(key);
+      setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
+    }
   };
 
   // 过滤 + 搜索
@@ -470,19 +460,29 @@ export function SkillsRoute() {
         </div>
       )}
 
-      {effectiveToggleError && (tab === "builtin" || tab === "user") && (
+      {visibleToggleErrors.length > 0 && (tab === "builtin" || tab === "user") && (
         <div className={s.scopeRail}>
           <Alert
             tone="error"
             size="sm"
             layout="inline"
             actions={(
-              <Button type="button" variant="ghost" size="xs" onClick={() => { setToggleError(null); toggleSkill.reset?.(); }}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setToggleErrors((prev) => prev.filter((entry) => entry.owner !== managedProfileName));
+                  toggleSkill.reset?.();
+                }}
+              >
                 关闭
               </Button>
             )}
           >
-            {effectiveToggleError}
+            {visibleToggleErrors.map((entry) => (
+              <div key={entry.key}>{entry.message}</div>
+            ))}
           </Alert>
         </div>
       )}
@@ -626,7 +626,7 @@ export function SkillsRoute() {
                           skill={sk}
                           active={selected?.name === sk.name}
                           onSelect={() => setSelectedName(sk.name)}
-                          onToggle={() => handleToggleSkill(sk)}
+                          onToggle={() => void handleToggleSkill(sk)}
                           showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
                           essential={required}
                           pending={isSkillTogglePending(sk.name)}
@@ -661,7 +661,7 @@ export function SkillsRoute() {
               profileOverride={scope}
               essential={isRequiredCoreSkill(selected, essential)}
               pending={isSkillTogglePending(selected.name)}
-              onToggle={() => handleToggleSkill(selected)}
+              onToggle={() => void handleToggleSkill(selected)}
             />
           ) : (
             <section className={s.detail}>

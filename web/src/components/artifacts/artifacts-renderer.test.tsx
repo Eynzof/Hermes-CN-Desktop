@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_THEME_CONFIG, themeAtom, type ThemeVariant } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactSandboxInfo } from "@hermes/protocol";
 import {
+  __resetSessionProfilesForTests,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import {
   ALL_ARTIFACT_THEMES,
   buildArtifactThemeMessage,
 } from "./artifact-theme";
@@ -30,7 +34,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
   };
 });
 
-import { fetchJSON } from "@/lib/transport";
+import { fetchJSON, postJSON } from "@/lib/transport";
 
 const SAMPLE_SANDBOX: ArtifactSandboxInfo = {
   baseUrl: "http://127.0.0.1:45678",
@@ -63,6 +67,7 @@ afterEach(() => {
   cleanup();
   delete window.__HERMES_RUNTIME__;
   delete window.hermesDesktop;
+  __resetSessionProfilesForTests();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -323,6 +328,18 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
       "ok",
       expect.stringContaining("在系统浏览器中打开该文件后打印或另存为 PDF"),
     );
+  });
+
+  it("handles window.open throwing gracefully without uncaught error or host window.print", () => {
+    vi.spyOn(window, "open").mockImplementation(() => {
+      throw new Error("popup API blocked by policy");
+    });
+    const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    expect(() => fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }))).not.toThrow();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
   });
 
   it("falls back to a hidden print iframe instead of host window.print when popup is blocked", () => {
@@ -845,5 +862,120 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
       expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/1/content") && p.includes("profile=work"))).toBe(true);
     });
     expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/2/") && p.includes("profile=work"))).toBe(false);
+  });
+
+  it("resets version on standalone A v2 -> B(v3) -> A without key and routes Markdown export to ownerProfile", async () => {
+    setExplicitProfileRouting(true);
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: true },
+        };
+      }
+      if (path.startsWith("/api/fs/export-report/preflight")) {
+        return { formats: { md: { available: true }, docx: { available: true }, pdf: { available: true } } };
+      }
+      return {
+        slug: path.includes("doc-b") ? "doc-b" : "doc-a",
+        version: path.includes("/versions/2/") ? 2 : 3,
+        path: "doc.md",
+        mime_type: "text/markdown",
+        size_bytes: 16,
+        encoding: "utf-8",
+        content: "# Doc",
+        sha256: "sha",
+      };
+    });
+    vi.mocked(postJSON).mockResolvedValue({ ok: true, out_dir: "/tmp/out" } as never);
+
+    const makeMd = (slug: string): ArtifactDetail => ({
+      slug,
+      title: slug,
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "work",
+      entry_file: "doc.md",
+      file_path: "/tmp/work/doc.md",
+      url: null,
+      language: null,
+      current_version: 3,
+      version_count: 3,
+      size_bytes: 16,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+      versions: [
+        { version: 1, label: "v1", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s1", created_at: "2026-12-28T00:00:00Z" },
+        { version: 2, label: "v2", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s2", created_at: "2026-12-28T00:00:00Z" },
+        { version: 3, label: "v3", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "s3", created_at: "2026-12-28T00:00:00Z" },
+      ],
+      current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s3" }],
+    });
+
+    const docA = makeMd("doc-a");
+    const docB = makeMd("doc-b");
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={docA} profile="work" />,
+    );
+
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "2" } });
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("2");
+
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={docB} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/2/"))).toBe(false);
+
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={docA} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
+
+    // Trigger Markdown report export -> both preflight & POST must carry ?profile=work
+    const exportBtn = await screen.findByTestId("markdown-report-export-trigger");
+    fireEvent.click(exportBtn);
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.startsWith("/api/fs/export-report/preflight") && p.includes("profile=work"))).toBe(true);
+    });
+    const docxBtn = await screen.findByRole("button", { name: /导出 Word/ });
+    await waitFor(() => {
+      expect((docxBtn as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(docxBtn);
+    await waitFor(() => {
+      expect(postJSON).toHaveBeenCalledWith(
+        "/api/fs/export-report?profile=work",
+        expect.objectContaining({ path: "/tmp/work/doc.md", formats: ["docx"] }),
+        expect.anything(),
+      );
+    });
   });
 });

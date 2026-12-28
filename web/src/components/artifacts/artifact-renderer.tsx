@@ -19,6 +19,7 @@ import type {
   ArtifactVersionSummary,
 } from "@hermes/protocol";
 import {
+  ArtifactOwnerProfileContext,
   encodeUtf8ToBase64,
   hasRevealInFileManagerBridge,
   openArtifactUrlInBrowser,
@@ -158,40 +159,35 @@ export function ArtifactRenderer({
   const title = artifact?.title ?? inlineDraft?.title ?? "未命名产物";
   const versions = artifact?.versions ?? [];
 
-  // Scope local view/version/file/notice state to `(ownerProfile, slug)` so switching
-  // artifacts or profiles synchronously resets on render 0 and never fires a stale v2 request.
-  const [viewState, setViewState] = useState<{ identity: string; view: ArtifactViewMode }>({
-    identity: artifactIdentity,
-    view: "preview",
-  });
-  const [versionState, setVersionState] = useState<{ identity: string; version: number | null }>({
-    identity: artifactIdentity,
-    version: null,
-  });
-  const [fileState, setFileState] = useState<{
-    identity: string;
-    version: number;
-    path: string;
-  } | null>(null);
+  // Reset local view/version/file/notice synchronously during render whenever `(ownerProfile, slug)`
+  // changes so switching `A v2 -> B(v3) -> A` never requests `B v2` and never resurrects stale `A v2`.
+  const [prevIdentity, setPrevIdentity] = useState(artifactIdentity);
+  const [internalView, setInternalView] = useState<ArtifactViewMode>("preview");
+  const [internalVersion, setInternalVersion] = useState<number | null>(null);
+  const [fileState, setFileState] = useState<{ version: number; path: string } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [noticeState, setNoticeState] = useState<{
-    identity: string;
-    tone: "ok" | "error" | "info";
-    message: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; message: string } | null>(null);
 
-  const internalView = viewState.identity === artifactIdentity ? viewState.view : "preview";
-  const view = controlledView ?? internalView;
+  const identityChanged = prevIdentity !== artifactIdentity;
+  if (identityChanged) {
+    setPrevIdentity(artifactIdentity);
+    setInternalView("preview");
+    setInternalVersion(null);
+    setFileState(null);
+    setNotice(null);
+  }
+
+  const effectiveInternalView: ArtifactViewMode = identityChanged ? "preview" : internalView;
+  const view = controlledView ?? effectiveInternalView;
   const setView = (next: ArtifactViewMode) => {
-    setViewState({ identity: artifactIdentity, view: next });
+    setInternalView(next);
     if (next === "preview" && kind === "files") {
       setFileState(null);
     }
     onViewChange?.(next);
   };
 
-  const rawInternalVersion =
-    versionState.identity === artifactIdentity ? versionState.version : null;
+  const rawInternalVersion = identityChanged ? null : internalVersion;
   const candidateVersion = controlledVersion ?? rawInternalVersion;
   const activeVersion =
     candidateVersion != null &&
@@ -210,17 +206,14 @@ export function ArtifactRenderer({
     [artifact, activeVersion, activeVersionMeta],
   );
   const effectiveSelectedFile =
+    !identityChanged &&
     fileState &&
-    fileState.identity === artifactIdentity &&
     fileState.version === activeVersion &&
     activeFiles.some((file) => file.path === fileState.path)
       ? fileState.path
       : null;
   const activePath = effectiveSelectedFile ?? entryFile;
-  const notice =
-    noticeState && noticeState.identity === artifactIdentity
-      ? { tone: noticeState.tone, message: noticeState.message }
-      : null;
+  const activeNotice = identityChanged ? null : notice;
 
   const isHistoricalVersion =
     Boolean(artifact) && activeVersion !== artifact!.current_version;
@@ -308,7 +301,7 @@ export function ArtifactRenderer({
         : null;
 
   const pushNotice = (tone: "ok" | "error" | "info", message: string) => {
-    setNoticeState({ identity: artifactIdentity, tone, message });
+    setNotice({ tone, message });
   };
 
   const handleCopy = async () => {
@@ -398,7 +391,7 @@ export function ArtifactRenderer({
 
   const handleBackToSession = () => {
     if (!artifact?.session_id) return;
-    navigate(sessionRoute(artifact.session_id, artifact.profile));
+    navigate(sessionRoute(artifact.session_id, ownerProfile));
   };
 
   if (!artifact && !inlineDraft) {
@@ -447,7 +440,7 @@ export function ArtifactRenderer({
               onChange={(event) => {
                 const next = Number(event.target.value);
                 setFileState(null);
-                setVersionState({ identity: artifactIdentity, version: next });
+                setInternalVersion(next);
                 onVersionChange?.(next);
               }}
             >
@@ -535,7 +528,7 @@ export function ArtifactRenderer({
               className={s.fileChip}
               data-active={activePath === file.path ? "true" : undefined}
               onClick={() => {
-                setFileState({ identity: artifactIdentity, version: activeVersion, path: file.path });
+                setFileState({ version: activeVersion, path: file.path });
                 if (
                   kind === "page" &&
                   effectiveView === "preview" &&
@@ -568,7 +561,7 @@ export function ArtifactRenderer({
             onClick={() => {
               const latest = artifact?.current_version ?? 1;
               setFileState(null);
-              setVersionState({ identity: artifactIdentity, version: latest });
+              setInternalVersion(latest);
               onVersionChange?.(latest);
             }}
           >
@@ -577,15 +570,16 @@ export function ArtifactRenderer({
         </div>
       ) : null}
 
-      {notice ? (
-        <div className={s.feedbackBanner} data-tone={notice.tone} role="status">
-          <span>{notice.message}</span>
-          <button type="button" className={s.actionBtn} onClick={() => setNoticeState(null)}>
+      {activeNotice ? (
+        <div className={s.feedbackBanner} data-tone={activeNotice.tone} role="status">
+          <span>{activeNotice.message}</span>
+          <button type="button" className={s.actionBtn} onClick={() => setNotice(null)}>
             关闭
           </button>
         </div>
       ) : null}
 
+      <ArtifactOwnerProfileContext.Provider value={ownerProfile}>
       <div className={s.body}>
         <Suspense fallback={<LoadingState variant="block" label="正在加载产物渲染器…" />}>
           {contentQuery.isLoading && needsContent && textContent === null ? (
@@ -656,7 +650,7 @@ export function ArtifactRenderer({
               assetJsonContent={activePath === "asset.json" ? textContent : null}
               files={activeFiles}
               onInspectFile={(relPath) => {
-                setFileState({ identity: artifactIdentity, version: activeVersion, path: relPath });
+                setFileState({ version: activeVersion, path: relPath });
                 setView("source");
               }}
               onNotice={pushNotice}
@@ -677,6 +671,7 @@ export function ArtifactRenderer({
           )}
         </Suspense>
       </div>
+      </ArtifactOwnerProfileContext.Provider>
     </div>
   );
 }
