@@ -1122,7 +1122,7 @@ pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), Ap
         dashboard::EnsureDashboardOptions {
             host,
             port,
-            hermes_home,
+            hermes_home: hermes_home.clone(),
             allow_external_agent: dashboard::external_agent_allowed(),
             allow_port_fallback: true,
             connection_mode: crate::connection::ConnectionMode::Managed,
@@ -1158,6 +1158,7 @@ pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), Ap
     };
 
     let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
+    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(&hermes_home);
 
     {
         let mut inner = state.inner.lock()?;
@@ -1165,6 +1166,7 @@ pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), Ap
         inner.gateway_url = gateway_url;
         inner.session_token = token;
         inner.native_gateway = native_gateway;
+        restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
         inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }

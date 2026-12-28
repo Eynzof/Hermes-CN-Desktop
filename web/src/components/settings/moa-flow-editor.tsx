@@ -33,6 +33,7 @@ export interface MoaFlowEditorProps {
   defaultPreset: string;
   isDirty: boolean;
   isSaving: boolean;
+  isTryingInChat?: boolean;
   isRebuild?: boolean;
   canDelete: boolean;
   error: string;
@@ -63,6 +64,7 @@ export function MoaFlowEditor({
   defaultPreset,
   isDirty,
   isSaving,
+  isTryingInChat = false,
   isRebuild = false,
   canDelete,
   error,
@@ -314,7 +316,8 @@ export function MoaFlowEditor({
               type="button"
               variant="outline"
               size="sm"
-              disabled={isSaving}
+              loading={isTryingInChat}
+              disabled={isSaving || isTryingInChat}
               trailingIcon={<CtrlArrowRightIcon size={12} aria-hidden="true" />}
               onClick={onTryInChat}
               data-testid="moa-try-in-chat-btn"
@@ -660,7 +663,7 @@ export function MoaFlowEditor({
         <div className={s.footerStatus}>
           {error ? (
             <span className={s.footerError} role="alert" data-testid="moa-error-banner">
-              保存失败：{error}
+              {error}
             </span>
           ) : savedFlash ? (
             <span className={s.footerSaved} data-testid="moa-saved-flash">

@@ -216,6 +216,75 @@ describe("SOUL editor", () => {
       observer.disconnect();
     }
   });
+
+  it("reads and saves the ?profile= query target instead of overwriting the active profile", async () => {
+    const profileDisk: Record<string, { content: string; exists: boolean }> = {
+      default: { content: "# 默认档案人格", exists: true },
+      archivist: { content: "# 档案官专属人格", exists: true },
+    };
+    mockFetch.mockImplementation(async (path: string) => {
+      const m = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+      if (m) return { ...profileDisk[decodeURIComponent(m[1]!)] } as never;
+      throw new Error(`unexpected fetch ${path}`);
+    });
+    mockPut.mockImplementation(async (path: string, body: unknown) => {
+      const m = /^\/api\/profiles\/([^/]+)\/soul$/.exec(String(path));
+      if (m) {
+        profileDisk[decodeURIComponent(m[1]!)] = {
+          content: (body as { content: string }).content,
+          exists: true,
+        };
+        return { ok: true } as never;
+      }
+      throw new Error(`unexpected put ${path}`);
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/soul?tab=custom&profile=archivist"]}>
+          <SoulRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(textarea().value).toBe("# 档案官专属人格"));
+    expect(document.body.textContent).toContain("正在编辑档案 archivist 的 SOUL.md");
+    expect(document.body.textContent).toContain("当前活跃档案为 default");
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/profiles/archivist/soul",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(mockFetch).not.toHaveBeenCalledWith(
+      "/api/profiles/default/soul",
+      expect.anything(),
+      expect.anything(),
+    );
+
+    fireEvent.change(textarea(), { target: { value: "# 更新后的档案官人格" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存人格/ }));
+    await waitFor(() => expect(profileDisk.archivist?.content).toBe("# 更新后的档案官人格"));
+    expect(profileDisk.default?.content).toBe("# 默认档案人格");
+  });
+
+  it("falls back to active profile when ?profile= contains an invalid slug", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/soul?tab=custom&profile=../etc"]}>
+          <SoulRoute />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(textarea().value).toBe(disk.content));
+    expect(mockFetch).toHaveBeenCalledWith(
+      "/api/profiles/default/soul",
+      expect.anything(),
+      expect.anything(),
+    );
+  });
 });
 
 describe("soulHeroBadge", () => {

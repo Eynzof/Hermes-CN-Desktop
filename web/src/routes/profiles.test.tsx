@@ -395,4 +395,64 @@ describe("ProfilesRoute Master-Detail workbench", () => {
     fireEvent.click(within(switchDialog).getByRole("button", { name: "确认切换" }));
     expect(mocks.setActiveMutate).toHaveBeenCalledWith("default", expect.any(Object));
   });
+
+  it("links to /soul with ?profile= matching the inspected non-active profile", async () => {
+    renderRoute("/profiles?profile=archivist");
+    await screen.findByLabelText("人格（SOUL.md）");
+
+    const soulLink = screen.getByRole("link", { name: /前往高级人格页/ }) as HTMLAnchorElement;
+    expect(soulLink.getAttribute("href")).toBe("/soul?tab=custom&profile=archivist");
+  });
+
+  it("uses overwrite:false by default for AI description, requires confirmation to overwrite manual text, and syncs persisted result without fake dirty bar", async () => {
+    mocks.describeAutoMutate
+      .mockImplementationOnce((_vars, opts) => {
+        opts?.onSuccess?.({
+          ok: false,
+          reason: "profile already has a user-authored description (use --overwrite to replace)",
+          description: null,
+          description_auto: false,
+        });
+      })
+      .mockImplementationOnce((_vars, opts) => {
+        opts?.onSuccess?.({
+          ok: true,
+          reason: "described",
+          description: "AI 生成的新职责描述。",
+          description_auto: true,
+        });
+      });
+
+    renderRoute("/profiles?profile=archivist");
+    const descTextarea = screen.getByLabelText("职责描述") as HTMLTextAreaElement;
+    await screen.findByLabelText("人格（SOUL.md）");
+    const originalDesc = descTextarea.value;
+
+    // Default click must NOT pass overwrite: true.
+    fireEvent.click(screen.getByRole("button", { name: "AI 自动生成" }));
+    expect(mocks.describeAutoMutate).toHaveBeenNthCalledWith(
+      1,
+      { name: "archivist", overwrite: false },
+      expect.any(Object),
+    );
+    expect(descTextarea.value).toBe(originalDesc);
+    expect(screen.queryByText("有未保存的更改")).toBeNull();
+
+    // Explicit overwrite confirmation triggers overwrite: true and syncs baseline cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "确认覆盖并重新生成" }));
+    expect(mocks.describeAutoMutate).toHaveBeenNthCalledWith(
+      2,
+      { name: "archivist", overwrite: true },
+      expect.any(Object),
+    );
+    expect(descTextarea.value).toBe("AI 生成的新职责描述。");
+    expect(screen.queryByText("有未保存的更改")).toBeNull();
+    expect(screen.getByText(/已由 AI 生成并写入档案配置/)).toBeTruthy();
+
+    // Editing after AI apply and discarding reverts to the persisted AI text, not stale baseline.
+    fireEvent.change(descTextarea, { target: { value: "临时编辑" } });
+    expect(screen.getByText("有未保存的更改")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "放弃更改" }));
+    expect(descTextarea.value).toBe("AI 生成的新职责描述。");
+  });
 });

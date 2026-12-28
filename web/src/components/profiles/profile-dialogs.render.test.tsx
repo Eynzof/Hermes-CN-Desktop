@@ -156,4 +156,82 @@ describe("ProfileCreateDialog & ProfileRenameDialog Chinese support", () => {
     expect(readProfileCustomLabels().work).toBeUndefined();
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("describes blank profile credential reuse honestly and passes mirror_credentials/share_auth=false when full isolation is checked", () => {
+    const onClose = vi.fn();
+    mocks.createMutate.mockImplementation((_body, opts) => opts?.onSuccess?.());
+    renderWithQuery(
+      <ProfileCreateDialog
+        profiles={[makeProfile("default", true)]}
+        onClose={onClose}
+      />,
+    );
+
+    const cloneSelect = screen.getByLabelText("复制自") as HTMLSelectElement;
+    expect(cloneSelect.options[0]?.textContent).toBe("全新空白（默认复用现有模型与登录）");
+    expect(cloneSelect.textContent).not.toContain("空白（之后再配置）");
+
+    // Unchecked default: does not send mirror_credentials=false or share_auth=false.
+    fireEvent.change(screen.getByPlaceholderText(/例如 work \/ sandbox/), {
+      target: { value: "reuse-profile" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+
+    const firstPayload = mocks.createMutate.mock.calls[0]![0] as Record<string, unknown>;
+    expect(firstPayload.name).toBe("reuse-profile");
+    expect(firstPayload.mirror_credentials).toBeUndefined();
+    expect(firstPayload.share_auth).toBeUndefined();
+
+    // Re-render and tick full isolation -> explicitly passes mirror_credentials: false, share_auth: false.
+    cleanup();
+    mocks.createMutate.mockReset();
+    mocks.createMutate.mockImplementation((_body, opts) => opts?.onSuccess?.());
+    renderWithQuery(
+      <ProfileCreateDialog
+        profiles={[makeProfile("default", true)]}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/例如 work \/ sandbox/), {
+      target: { value: "isolated-profile" },
+    });
+    const isolateCheckbox = screen.getByLabelText(
+      /完全隔离：不复用现有密钥与登录/,
+    ) as HTMLInputElement;
+    expect(isolateCheckbox.checked).toBe(false);
+    fireEvent.click(isolateCheckbox);
+    expect(isolateCheckbox.checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+
+    expect(mocks.createMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "isolated-profile",
+        mirror_credentials: false,
+        share_auth: false,
+      }),
+      expect.any(Object),
+    );
+
+    // Selecting a clone source hides the isolation checkbox and omits false flags.
+    cleanup();
+    mocks.createMutate.mockReset();
+    mocks.createMutate.mockImplementation((_body, opts) => opts?.onSuccess?.());
+    renderWithQuery(
+      <ProfileCreateDialog
+        profiles={[makeProfile("default", true)]}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText(/例如 work \/ sandbox/), {
+      target: { value: "cloned-profile" },
+    });
+    fireEvent.click(screen.getByLabelText(/完全隔离：不复用现有密钥与登录/));
+    fireEvent.change(screen.getByLabelText("复制自"), { target: { value: "default" } });
+    expect(screen.queryByLabelText(/完全隔离：不复用现有密钥与登录/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const clonePayload = mocks.createMutate.mock.calls[0]![0] as Record<string, unknown>;
+    expect(clonePayload.clone_from).toBe("default");
+    expect(clonePayload.mirror_credentials).toBeUndefined();
+    expect(clonePayload.share_auth).toBeUndefined();
+  });
 });

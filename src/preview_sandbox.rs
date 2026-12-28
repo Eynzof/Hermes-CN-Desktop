@@ -111,6 +111,15 @@ impl PreviewSandboxHandle {
         self.pure_offline.store(offline, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn dummy_for_tests(pure_offline: bool) -> Self {
+        Self {
+            port: 0,
+            nonce: "test-nonce".to_string(),
+            pure_offline: Arc::new(AtomicBool::new(pure_offline)),
+        }
+    }
+
     pub fn info(&self) -> ArtifactSandboxInfo {
         ArtifactSandboxInfo {
             base_url: self.base_url(),

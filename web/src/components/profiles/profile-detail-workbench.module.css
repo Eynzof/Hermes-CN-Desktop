@@ -379,6 +379,13 @@
   line-height: 1.5;
 }
 
+.warnTextRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .warnText {
   font-size: 11.5px;
   color: var(--h-color-warning-fg);

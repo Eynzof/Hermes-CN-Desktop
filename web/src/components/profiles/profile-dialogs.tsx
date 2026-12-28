@@ -50,6 +50,7 @@ export function ProfileCreateDialog({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [cloneAll, setCloneAll] = useState(false);
   const [noSkills, setNoSkills] = useState(false);
+  const [isolateCredentials, setIsolateCredentials] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const cloning = cloneFrom.length > 0;
@@ -83,6 +84,9 @@ export function ProfileCreateDialog({
         clone_from: cloning ? cloneFrom : undefined,
         clone_all: cloning && cloneAll ? true : undefined,
         no_skills: !cloning && noSkills ? true : undefined,
+        ...(!cloning && isolateCredentials
+          ? { mirror_credentials: false, share_auth: false }
+          : {}),
         description: description.trim() || undefined,
         provider: picked?.provider,
         model: picked?.model,
@@ -167,14 +171,17 @@ export function ProfileCreateDialog({
         </div>
       )}
 
-      <Field label="复制自" hint="从已有档案复制配置、密钥、人格和技能；不选则新建一个空白档案。">
+      <Field
+        label="复制自"
+        hint="从已有档案复制配置、密钥、人格和技能；不选则新建空白档案，默认复用现有模型与登录。"
+      >
         <Select
           aria-label="复制自"
           value={cloneFrom}
           onChange={(e) => setCloneFrom(e.target.value)}
           disabled={create.isPending}
         >
-          <option value="">空白（之后再配置）</option>
+          <option value="">全新空白（默认复用现有模型与登录）</option>
           {profiles.map((p) => (
             <option key={p.name} value={p.name}>
               {profileDisplay.format(p.name)}
@@ -182,6 +189,20 @@ export function ProfileCreateDialog({
           ))}
         </Select>
       </Field>
+
+      {!cloning && (
+        <div className={s.checks}>
+          <label>
+            <input
+              type="checkbox"
+              checked={isolateCredentials}
+              onChange={(e) => setIsolateCredentials(e.target.checked)}
+              disabled={create.isPending}
+            />
+            <span>完全隔离：不复用现有密钥与登录（从零配置）</span>
+          </label>
+        </div>
+      )}
 
       <Field label="描述（可选）">
         <Textarea

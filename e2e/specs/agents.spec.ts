@@ -172,7 +172,7 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   await expect(card).toContainText(`档案${NEW}`);
   await expect(card.getByRole("button", { name: "更换头像" })).toHaveCount(0);
   await card.getByRole("button", { name: "编辑人格" }).click();
-  const soul = page.getByRole("dialog", { name: /编辑 SOUL\.md/ });
+  const soul = page.getByRole("dialog", { name: /编辑人格（SOUL\.md）/ });
   await expect(soul).toContainText(NEW);
   await page.keyboard.press("Escape");
   await expect(soul).toBeHidden();
