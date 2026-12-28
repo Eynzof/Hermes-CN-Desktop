@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
 import { runtime } from "./runtime";
 import * as webappAuth from "./webapp-auth";
-import { rememberSessionMapping, resolveGatewaySessionId } from "./session-map";
 import * as versionCheck from "./version-check";
+import { rememberSessionMapping, resolveGatewaySessionId } from "./session-map";
 
 class MockWebSocket {
   static CONNECTING = 0;
