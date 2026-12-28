@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import {
   awaitingRoute,
@@ -434,5 +434,138 @@ describe("H165 Phase 2B：duration_s、omitted、passed、round_index 与话题�
       roundIndex: 2,
       threadId: "t-9",
     });
+  });
+});
+
+describe("H191：reason_code 为 unknown 时保留并翻译真实错误", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("真实 404 模型未加载错误不再被吞成「未知错误」，且移除桌面端不适用的 CLI 文案", () => {
+    nextSeq = 1;
+    const rawError =
+      "Model 'qwen3.8-flash-next-abliterated-v2-iq4-xs' isn't available on custom. " +
+      "Pick a different model with /model (or `hermes model` in a terminal).\n\n" +
+      "Provider said: HTTP 404: The model 'qwen3.8-flash-next-abliterated-v2-iq4-xs' is not loaded; " +
+      "currently serving 'huihui-qwen4-35b-a3b-abliterated-ud-q6_k_xl'";
+    const events = [
+      ev("turn.failed", {
+        member_id: "bob",
+        reason_code: "unknown",
+        error: rawError,
+      }),
+    ];
+    const items = buildGroupTimeline(events, members);
+    expect(items).toHaveLength(1);
+    const item = items[0] as Extract<typeof items[number], { type: "notice" }>;
+    expect(item.type).toBe("notice");
+    expect(item.tone).toBe("error");
+    expect(item.text).toContain("老鲍 没能回复：");
+    expect(item.text).not.toContain("未知错误");
+    expect(item.text).not.toContain("/model");
+    expect(item.text).not.toContain("hermes model");
+    expect(item.text).not.toContain("in a terminal");
+    expect(item.text).not.toMatch(/[\r\n]/);
+    expect(item.text).toContain("模型 'qwen3.8-flash-next-abliterated-v2-iq4-xs' 不可用");
+    expect(item.text).toContain("HTTP 404");
+    expect(item.text).toContain("is not loaded");
+    expect(item.text).toContain("currently serving 'huihui-qwen4-35b-a3b-abliterated-ud-q6_k_xl'");
+  });
+
+  it("仅在 error 为空或空白时才回退「未知错误」", () => {
+    nextSeq = 1;
+    const events = [
+      ev("turn.failed", { member_id: "bob", reason_code: "unknown", error: "" }),
+      ev("turn.failed", { member_id: "alice", reason_code: "unknown", error: "   \n\t " }),
+      ev("turn.failed", { member_id: "alice", reason_code: "unknown" }),
+    ];
+    const texts = buildGroupTimeline(events, members).map((item) => (item as { text: string }).text);
+    expect(texts).toEqual([
+      "老鲍 没能回复：未知错误",
+      "alice 没能回复：未知错误",
+      "alice 没能回复：未知错误",
+    ]);
+  });
+
+  it("翻译 macOS Errno 65 本地网络权限错误，且非 macOS 仅展示连接错误", () => {
+    nextSeq = 1;
+    const failed = ev("turn.failed", {
+      member_id: "alice",
+      reason_code: "unknown",
+      error: "httpx.ConnectError: [Errno 65] No route to host",
+    });
+
+    vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "tauri" } });
+    const macItem = buildGroupTimeline([failed], members)[0] as { text: string };
+    expect(macItem.text).not.toContain("未知错误");
+    expect(macItem.text).toContain("无法访问局域网模型服务");
+    expect(macItem.text).toContain("系统设置 → 隐私与安全性 → 本地网络");
+
+    vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "tauri" } });
+    const winItem = buildGroupTimeline([failed], members)[0] as { text: string };
+    expect(winItem.text).toContain("连不上模型服务");
+    expect(winItem.text).toContain("[Errno 65] No route to host");
+    expect(winItem.text).not.toContain("系统设置 → 隐私与安全性 → 本地网络");
+  });
+
+  it("对错误体中的敏感凭据与参数做脱敏，且超长多行错误单行截断", () => {
+    nextSeq = 1;
+    const leaky = ev("turn.failed", {
+      member_id: "bob",
+      reason_code: "unknown",
+      error:
+        "HTTP 401: POST https://admin:supersecret@api.example.com/v1?api_key=querySecret123&token=tokSecret456 " +
+        "failed (Authorization: Bearer bearerSecret789, key sk-abcdefghijklmnop1234567890)",
+    });
+    const verbose = ev("turn.failed", {
+      member_id: "alice",
+      reason_code: "unknown",
+      error: `Upstream failure\n\nline2\n${"detail-segment ".repeat(30)}`,
+    });
+    const items = buildGroupTimeline([leaky, verbose], members) as Array<{ text: string }>;
+
+    expect(items[0]!.text).toContain("模型服务拒绝了 API Key");
+    expect(items[0]!.text).toContain("***");
+    expect(items[0]!.text).not.toMatch(
+      /admin:supersecret|supersecret|querySecret123|tokSecret456|bearerSecret789|sk-abcdefghijklmnop1234567890/,
+    );
+
+    expect(items[1]!.text).not.toMatch(/[\r\n]/);
+    expect(items[1]!.text.endsWith("…")).toBe(true);
+    expect(Array.from(items[1]!.text).length).toBeLessThanOrEqual(240);
+  });
+
+  it("turn.deferred 与 member.unavailable 同样不让 unknown 吞掉更具体的错误文本", () => {
+    nextSeq = 1;
+    const events = [
+      ev("turn.deferred", {
+        member_id: "alice",
+        reason_code: "unknown",
+        reason: "unknown",
+        error: "HTTP 503 Service Unavailable",
+      }),
+      ev("member.unavailable", {
+        reason_code: "unknown",
+        error:
+          "Model 'qwen3.8-test' isn't available on custom. " +
+          "Pick a different model with /model (or `hermes model` in a terminal).",
+      }),
+      ev("member.unavailable", {
+        member_id: "bob",
+        reason_code: "unknown",
+        error: "HTTP 502 Bad Gateway",
+      }),
+      ev("member.unavailable", {
+        member_id: "alice",
+      }),
+    ];
+    const texts = buildGroupTimeline(events, members).map((item) => (item as { text: string }).text);
+    expect(texts[0]).toBe("alice 的回复暂缓：模型服务暂时不可用：HTTP 503 Service Unavailable");
+    expect(texts[1]).toBe("有成员暂时联系不上：模型 'qwen3.8-test' 不可用（custom）");
+    expect(texts[2]).toBe("老鲍 暂时联系不上：模型服务暂时不可用：HTTP 502 Bad Gateway");
+    expect(texts[3]).toBe("alice 暂时联系不上");
   });
 });

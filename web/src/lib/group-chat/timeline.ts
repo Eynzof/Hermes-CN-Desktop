@@ -1,6 +1,6 @@
 import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import { messageAttachments, type GroupMessageAttachment } from "./attachments";
-import { groupReasonText, isHandoffMismatch, knownReasonText } from "./labels";
+import { isHandoffMismatch, resolveGroupEventReason } from "./labels";
 import { parseMentions } from "./mentions";
 import { memberLabel } from "./roster";
 
@@ -434,14 +434,8 @@ export function buildGroupTimeline(
   for (const event of events) {
     const payload = event.payload;
     const memberId = str(payload.member_id);
-    // reason_code 是 unknown 时，error 里常常有更具体的原因码（比如 runtime_draining）。
-    const code = str(payload.reason_code);
-    const reason =
-      (code && code !== "unknown" ? groupReasonText(code) : "") ||
-      groupReasonText(payload.reason) ||
-      knownReasonText(payload.error) ||
-      groupReasonText(code) ||
-      str(payload.error);
+    const code = str(payload.reason_code).trim();
+    const reason = resolveGroupEventReason(payload);
     switch (event.kind) {
       case "message.user":
       {
@@ -563,7 +557,11 @@ export function buildGroupTimeline(
           );
           break;
         }
-        notice(event, "warn", memberId ? `${nameOf(memberId)} 暂时联系不上` : `有成员暂时联系不上${reason ? `：${reason}` : ""}`);
+        notice(
+          event,
+          "warn",
+          `${memberId ? `${nameOf(memberId)} 暂时联系不上` : "有成员暂时联系不上"}${reason ? `：${reason}` : ""}`,
+        );
         break;
       case "room.stop_requested":
         notice(event, "info", "已停止讨论");
@@ -639,7 +637,7 @@ export function buildGroupTimeline(
             discussionEventId: discussionOf(event),
             count: paused.count,
             actionable: paused.actionable,
-            reason: groupReasonText(payload.reason_code),
+            reason: resolveGroupEventReason(payload),
             at: event.created_at,
           });
         }

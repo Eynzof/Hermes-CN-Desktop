@@ -8,6 +8,8 @@ import {
 } from "./local-network-hint";
 import type { HostOS } from "./runtime";
 
+export const GENERIC_ERROR_TITLE = "这次回复出错了";
+
 export interface ErrorPresentationAction {
   kind: "open_macos_local_network_settings";
   label: string;
@@ -144,7 +146,7 @@ const RULES: Rule[] = [
     retryable: true,
   },
   {
-    test: /\b404\b|model[_ ]not[_ ]found|does not exist|unknown model|no such model|模型不存在/i,
+    test: /\b404\b|model[_ ]not[_ ]found|does not exist|unknown model|no such model|模型不存在|\bmodel\b[^.\n]{0,120}\bis(?:n't| not)\s+(?:available|loaded)\b|['"`][^'"`\n]{1,160}['"`]\s+is(?:n't| not)\s+available\s+on\b|\bis not loaded\b/i,
     title: "找不到这个模型",
     hint: "检查模型名称是否正确，或在模型选择里换一个。",
     retryable: false,
@@ -210,7 +212,7 @@ export function presentError(
     return { title: rule.title, hint: rule.hint, detail: text || undefined, retryable: rule.retryable };
   }
   return {
-    title: "这次回复出错了",
+    title: GENERIC_ERROR_TITLE,
     hint: "可以重试；如果反复出现，展开详情把原始错误反馈给我们。",
     detail: text || undefined,
     retryable: true,

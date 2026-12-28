@@ -1,3 +1,5 @@
+import { redactSummary } from "@/lib/debug-redact";
+import { GENERIC_ERROR_TITLE, presentError, type PresentErrorOptions } from "@/lib/error-presentation";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 
@@ -56,7 +58,183 @@ export function isHandoffMismatch(error: unknown): boolean {
 
 export function groupReasonText(reason: unknown): string {
   if (typeof reason !== "string" || !reason.trim()) return "";
-  return REASON_TEXT[reason] ?? reason;
+  return REASON_TEXT[reason.trim()] ?? reason.trim();
+}
+
+const MAX_GROUP_REASON_LENGTH = 220;
+
+const FREE_TIER_REFUSAL_RE =
+  /free tier|insufficient[_ ](?:balance|quota|credit)|credit balance|余额不足|额度不足/i;
+const CORE_MODEL_UNAVAILABLE_RE =
+  /\bmodel\s+['"`]([^'"`\n]+)['"`]\s+is(?:n't| not)\s+available(?:\s+on\s+([^.\n]+?))?(?=\s*(?:\.|$|\n))/i;
+const QUOTED_MODEL_UNAVAILABLE_RE =
+  /^['"`]([^'"`\n]+)['"`]\s+is(?:n't| not)\s+available(?:\s+on\s+([^.\n]+?))?(?=\s*(?:\.|$|\n))/i;
+const PROVIDER_MODEL_UNAVAILABLE_RE =
+  /(?:\bthe\s+)?\bmodel\s+['"`]([^'"`\n]+)['"`]\s+(?:is\s+not\s+(?:loaded|available|found)|does\s+not\s+exist|not\s+found|was\s+not\s+found)/i;
+const BOILERPLATE_UNAVAILABLE_RE =
+  /^(?:model\s+)?['"`][^'"`\n]+['"`]\s+is(?:n't| not)\s+available(?:\s+on\s+[^.\n]+)?\.?$/i;
+
+const PROVIDER_DETAIL_SPLIT_RE = /(?:(?:\r?\n)+|\.\s+)(?:Provider said|Details)\s*:\s*/i;
+const LEADING_PROVIDER_LABEL_RE = /^(?:Provider said|Details)\s*:\s*/i;
+
+const CLI_GUIDANCE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\s*Pick (?:a different|another)(?: model)? with \/model(?:\s*\([^)]*\))?(?:,\s*or check the details in `[^`]+`)?\.?/gi,
+  /\s*Run (?:\/model|`hermes [^`]+`)[^.\n]*\.?/gi,
+  /\s*(?:Start a clean session with \/new|Switch models with \/model|Send \/retry)[^.\n]*\.?/gi,
+  /\s*To avoid this in future,\s*add a backup provider with `hermes [^`]+`\.?/gi,
+  /\s*Update it in Settings[^.\n]*`hermes [^`]+`[^.\n]*\.?/gi,
+  /\s*Sign in again:\s*`[^`]+`\.?/gi,
+  /,?\s*or (?:switch|try|run|use|pick|check)[^.\n]*(?:\/model|\/new|\/compress|\/retry|`hermes [^`]+`|logs\/agent\.log)[^.\n]*\.?/gi,
+  /,?\s*or\s+\/model\s+to\s+switch\.?/gi,
+];
+
+function isUnknownSentinel(value: string): boolean {
+  return value.toLowerCase() === "unknown";
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function stripTrailingChinesePeriod(text: string): string {
+  return text.replace(/。+$/, "");
+}
+
+function truncateGroupReason(text: string, max = MAX_GROUP_REASON_LENGTH): string {
+  const singleLine = collapseWhitespace(text);
+  const chars = Array.from(singleLine);
+  if (chars.length <= max) return singleLine;
+  return `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+function splitProviderDetail(text: string): { lead: string; providerDetail: string } {
+  const match = PROVIDER_DETAIL_SPLIT_RE.exec(text);
+  if (match) {
+    return {
+      lead: text.slice(0, match.index).trim(),
+      providerDetail: text.slice(match.index + match[0].length).trim(),
+    };
+  }
+  if (LEADING_PROVIDER_LABEL_RE.test(text)) {
+    return {
+      lead: "",
+      providerDetail: text.replace(LEADING_PROVIDER_LABEL_RE, "").trim(),
+    };
+  }
+  return { lead: text.trim(), providerDetail: "" };
+}
+
+function stripCliGuidance(text: string): string {
+  let cleaned = text;
+  for (const pattern of CLI_GUIDANCE_PATTERNS) {
+    cleaned = cleaned.replace(pattern, "");
+  }
+  return collapseWhitespace(cleaned);
+}
+
+function extractUnavailableModel(text: string): { model: string; provider?: string } | null {
+  if (FREE_TIER_REFUSAL_RE.test(text)) return null;
+  for (const pattern of [CORE_MODEL_UNAVAILABLE_RE, QUOTED_MODEL_UNAVAILABLE_RE]) {
+    const match = pattern.exec(text);
+    if (match?.[1]) {
+      return {
+        model: match[1].trim(),
+        provider: match[2]?.trim() || undefined,
+      };
+    }
+  }
+  const providerMatch = PROVIDER_MODEL_UNAVAILABLE_RE.exec(text);
+  if (providerMatch?.[1]) {
+    return { model: providerMatch[1].trim() };
+  }
+  return null;
+}
+
+/**
+ * 将群聊事件里的原始错误文本脱敏、清理不适用于桌面端的 CLI 文案，并翻译成
+ * 适合单行 notice 胶囊展示的简明中文主因与关键上下文。
+ */
+export function formatGroupErrorReason(
+  raw: unknown,
+  options?: PresentErrorOptions,
+): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || isUnknownSentinel(trimmed)) return "";
+
+  const known = knownReasonText(trimmed);
+  if (known) return known;
+
+  const redacted = redactSummary(trimmed);
+  for (const [pattern, text] of ERROR_PATTERNS) {
+    if (pattern.test(redacted)) {
+      return truncateGroupReason(stripTrailingChinesePeriod(text));
+    }
+  }
+
+  const { lead, providerDetail } = splitProviderDetail(redacted);
+  const cleanLead = stripCliGuidance(lead);
+  const cleanProvider = stripCliGuidance(providerDetail);
+  const detail = cleanProvider || cleanLead || collapseWhitespace(redacted);
+
+  const unavailable = extractUnavailableModel(redacted);
+  if (unavailable) {
+    const head = `模型 '${unavailable.model}' 不可用`;
+    if (cleanProvider) {
+      return truncateGroupReason(`${head}：${cleanProvider}`);
+    }
+    if (cleanLead && !BOILERPLATE_UNAVAILABLE_RE.test(cleanLead)) {
+      return truncateGroupReason(`${head}：${cleanLead}`);
+    }
+    if (unavailable.provider) {
+      return truncateGroupReason(`${head}（${collapseWhitespace(unavailable.provider)}）`);
+    }
+    return truncateGroupReason(head);
+  }
+
+  const presented = presentError(redacted, options);
+  if (presented.action?.kind === "open_macos_local_network_settings") {
+    return truncateGroupReason(`${presented.title}：${stripTrailingChinesePeriod(presented.hint)}`);
+  }
+  if (presented.title !== GENERIC_ERROR_TITLE) {
+    if (detail && detail !== presented.title) {
+      return truncateGroupReason(`${presented.title}：${detail}`);
+    }
+    return truncateGroupReason(presented.title);
+  }
+
+  return truncateGroupReason(detail);
+}
+
+/**
+ * 解析群聊事件（turn.failed / turn.deferred / member.unavailable 等）的展示原因：
+ * - 已知且非 `unknown` 的 `reason_code` 直接按词表翻译；
+ * - `reason_code` 为空或 `unknown` 时，优先从 `reason` / `error` 提取并翻译真实错误，
+ *   绝不让 `"未知错误"` 覆盖非空错误文本；
+ * - 仅在没有更具体错误文本时才回退到 `"未知错误"`。
+ */
+export function resolveGroupEventReason(
+  payload: Record<string, unknown>,
+  options?: PresentErrorOptions,
+): string {
+  const code = typeof payload.reason_code === "string" ? payload.reason_code.trim() : "";
+  if (code && !isUnknownSentinel(code)) return groupReasonText(code);
+
+  const rawReason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+  if (rawReason && !isUnknownSentinel(rawReason)) {
+    return knownReasonText(rawReason) || formatGroupErrorReason(rawReason, options);
+  }
+
+  const rawError = typeof payload.error === "string" ? payload.error.trim() : "";
+  if (rawError && !isUnknownSentinel(rawError)) {
+    return knownReasonText(rawError) || formatGroupErrorReason(rawError, options);
+  }
+
+  return (
+    groupReasonText(isUnknownSentinel(code) ? "unknown" : code) ||
+    groupReasonText(isUnknownSentinel(rawReason) ? "unknown" : rawReason) ||
+    groupReasonText(isUnknownSentinel(rawError) ? "unknown" : rawError)
+  );
 }
 
 /** 内核常见的英文报错，换成用户看得懂的中文。 */

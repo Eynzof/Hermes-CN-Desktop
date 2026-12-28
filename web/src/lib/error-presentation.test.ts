@@ -70,6 +70,21 @@ describe("presentError", () => {
       "尚未配置模型服务的访问凭证",
       false,
     ],
+    [
+      "Model 'qwen3.8-flash-next-abliterated-v2-iq4-xs' isn't available on custom.",
+      "找不到这个模型",
+      false,
+    ],
+    [
+      "The model 'qwen3.8-flash-next-abliterated-v2-iq4-xs' is not loaded; currently serving 'huihui-qwen4-35b-a3b-abliterated-ud-q6_k_xl'",
+      "找不到这个模型",
+      false,
+    ],
+    [
+      "Model 'gpt-5' isn't available on the free tier.",
+      "模型服务的余额或额度不足",
+      false,
+    ],
   ])("translates %s", (raw, title, retryable) => {
     const shown = presentError(raw);
     expect(shown.title).toBe(title);
