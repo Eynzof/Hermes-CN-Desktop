@@ -97,6 +97,16 @@ function stripHermesImageDirectives(value: string, labels: string[]): string {
     .trim();
 }
 
+function inferImageMimeFromPath(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  const clean = path.split(/[?#]/, 1)[0]?.toLowerCase() ?? "";
+  if (clean.endsWith(".png")) return "image/png";
+  if (clean.endsWith(".jpg") || clean.endsWith(".jpeg")) return "image/jpeg";
+  if (clean.endsWith(".gif")) return "image/gif";
+  if (clean.endsWith(".webp")) return "image/webp";
+  return undefined;
+}
+
 function isAbsoluteProfileAttachment(path: string): boolean {
   if (!/^(?:\/|[A-Za-z]:\/|\/\/)/.test(path)) return false;
   const parts = path.split("/").filter(Boolean);
@@ -269,6 +279,10 @@ export async function prepareComposerPrompt(
     // paths, so image bytes must be uploaded (matches the official desktop's
     // `remote ? attach_bytes : attach{path}`).
     remote?: boolean;
+    // True when connected to canonical `hermes-gateway-v1`, which only supports
+    // `image.attach_bytes` (legacy path-based `image.attach` and `image.detach`
+    // return 4001 on canonical gateways).
+    canonicalGateway?: boolean;
     // Read a local image file's bytes for remote upload (path-only attachments
     // such as drag-dropped files, which have no in-browser File to read).
     readImageBytes?(
@@ -299,6 +313,10 @@ export async function prepareComposerPrompt(
     name?: string;
     mimeType?: string;
   }>;
+  attachments: Array<{
+    path: string;
+    mime?: string;
+  }>;
 }> {
   const parts: string[] = [];
   const displayImages: Array<{
@@ -307,6 +325,10 @@ export async function prepareComposerPrompt(
     title?: string;
     name?: string;
     mimeType?: string;
+  }> = [];
+  const attachments: Array<{
+    path: string;
+    mime?: string;
   }> = [];
 
   for (const attachment of payload.attachments) {
@@ -329,7 +351,7 @@ export async function prepareComposerPrompt(
       // upstream syncs — matching the official desktop's image-attach path.
       if (looksLikeImage) {
         let attached: ImageAttachResult | undefined;
-        if (previousPath && options.detachImage) {
+        if (previousPath && options.detachImage && !helpers.canonicalGateway) {
           await options.detachImage(sessionId, previousPath);
           try {
             options.beforeAttachment?.();
@@ -341,11 +363,10 @@ export async function prepareComposerPrompt(
           }
         }
         // Send bytes when there's no gateway-readable path (an in-browser File,
-        // e.g. a pasted screenshot) OR when remote (the gateway can't read this
-        // machine's paths). Otherwise pass the path. This mirrors the official
-        // desktop's `remote ? attach_bytes : attach{path}`, extended to also
-        // cover our pathless pasted Files.
-        const useBytes = !path || !!helpers.remote;
+        // e.g. a pasted screenshot), when remote, OR when speaking canonical
+        // `hermes-gateway-v1` (which only exposes `image.attach_bytes`, not
+        // legacy `image.attach` / `image.detach`).
+        const useBytes = !path || !!helpers.remote || !!helpers.canonicalGateway;
         if (!attached && useBytes) {
           if (!helpers.attachImageBytes) {
             throw new Error("当前环境不支持上传这个图片附件");
@@ -356,14 +377,15 @@ export async function prepareComposerPrompt(
             error: undefined,
           });
           let contentBase64 = "";
+          const sourcePath = attachment.path || path;
           let filename =
             attachment.file?.name ||
-            (path ? fileNameFromPath(path) : attachment.name || "image.png");
+            (sourcePath ? fileNameFromPath(sourcePath) : attachment.name || "image.png");
           if (attachment.file) {
             const dataUrl = await readFileAsDataUrl(attachment.file);
             contentBase64 = dataUrl ? dataUrl.slice(dataUrl.indexOf(",") + 1) : "";
-          } else if (path && helpers.readImageBytes) {
-            const payload = await helpers.readImageBytes(path);
+          } else if (sourcePath && helpers.readImageBytes) {
+            const payload = await helpers.readImageBytes(sourcePath);
             if (payload) {
               contentBase64 = payload.contentBase64;
               filename = payload.filename;
@@ -412,13 +434,25 @@ export async function prepareComposerPrompt(
             IMAGE_BLOCK_END,
           ].join("\n"));
         }
+        const stagedImagePath = attached.path || path;
+        const resolvedMime =
+          attachment.mimeType?.trim() ||
+          attached.mime?.trim() ||
+          attached.mime_type?.trim() ||
+          inferImageMimeFromPath(stagedImagePath);
+        if (stagedImagePath && resolvedMime) {
+          attachments.push({
+            path: stagedImagePath,
+            mime: resolvedMime,
+          });
+        }
         const label = attachment.name || uploadedName || attached.name || fileNameFromPath(path);
         displayImages.push({
           url: await imageDisplayUrl(attachment, attached.path || path),
           alt: label,
           title: label,
           name: label,
-          mimeType: attachment.mimeType,
+          mimeType: resolvedMime || attachment.mimeType,
         });
         helpers.onAttachmentUpdate?.(attachment.id, { status: "done", progress: 100 });
         continue;
@@ -443,10 +477,15 @@ export async function prepareComposerPrompt(
         const name = attachment.name || uploadedName || fileNameFromPath(path);
         let attached: FileAttachResult | undefined;
         const saved = options.stagedFiles?.get(attachment.id);
-        if (saved?.path) {
-          // file.attach may copy even a valid staged path. Verify the original file without copying it.
-          const existing = await helpers.detectDroppedPath(sessionId, saved.path);
-          if (existing.matched && !existing.is_image) attached = saved;
+        if (saved?.path && !helpers.canonicalGateway) {
+          // Legacy gateways only: canonical `hermes-gateway-v1` does not expose
+          // `input.detect_drop` (returns 4001), so re-stage directly via `file.attach`.
+          try {
+            const existing = await helpers.detectDroppedPath(sessionId, saved.path);
+            if (existing.matched && !existing.is_image) attached = saved;
+          } catch {
+            // Fall through to re-attach via file.attach if detect_drop is unavailable.
+          }
         }
         if (!attached) {
           const dataUrl = attachment.file
@@ -546,5 +585,6 @@ export async function prepareComposerPrompt(
     promptText,
     displayText: buildComposerDisplayText(payload),
     displayImages,
+    attachments,
   };
 }

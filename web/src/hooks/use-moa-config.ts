@@ -5,6 +5,8 @@ import { fetchJSON, putJSON } from "@/lib/transport";
 import { refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { runtime } from "@/lib/runtime";
+import { withProfileQuery } from "@/lib/session-profile";
 import { inspectMoaYaml } from "@/lib/moa-config-source";
 import { isLoopbackHttpOrigin } from "@/lib/browser-companion";
 import { MoaConfigResponse } from "@hermes/protocol";
@@ -29,6 +31,13 @@ export function useMoaSource(enabled = true) {
     enabled: enabled && Boolean(origin),
     queryFn: async ({ signal }) => {
       if (!origin || localSourceOrigin() !== origin) return null;
+      if (runtime.isNativeGateway()) {
+        const { yaml } = await fetchJSON<{ yaml: string }>(
+          withProfileQuery("/api/config/raw", profile),
+          { signal },
+        );
+        return localSourceOrigin() === origin ? inspectMoaYaml(yaml) : null;
+      }
       const { current } = await fetchJSON<{ current: string }>("/api/profiles/active", { signal });
       if (current !== profile || localSourceOrigin() !== origin) return null;
       // "current" uses the running dashboard's actual home, including portable installations.
@@ -46,7 +55,8 @@ export function useMoaConfig(enabled = true) {
   return useQuery<MoaConfigResponse>({
     queryKey: ["moa-config", profile],
     enabled,
-    queryFn: ({ signal }) => fetchJSON("/api/model/moa", { signal }, MoaConfigResponse),
+    queryFn: ({ signal }) =>
+      fetchJSON(withProfileQuery("/api/model/moa", profile), { signal }, MoaConfigResponse),
     // 只有保存会改变配置（保存后主动失效），避免窗口聚焦风暴。
     staleTime: 60_000,
     gcTime: CONFIG_GC_TIME_MS,
@@ -61,7 +71,7 @@ export function useSaveMoaConfig() {
   const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (config: MoaConfigResponse) =>
-      putJSON("/api/model/moa", config, MoaConfigResponse),
+      putJSON(withProfileQuery("/api/model/moa", profile), config, MoaConfigResponse),
     onSuccess: (saved) => {
       const selected = readLastUsedModel();
       if (selected?.provider === "moa" && !saved.presets[selected.model]) {

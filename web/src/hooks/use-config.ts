@@ -72,11 +72,13 @@ export function useModelInfo(profileOverride?: string | null) {
   });
 }
 
-export function useSaveConfig() {
+export function useSaveConfig(profileOverride?: string | null) {
   const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useMutation({
     mutationFn: (config: Record<string, any>) =>
-      putJSON("/api/config", buildConfigUpdateRequest(config), MutationOkResponse),
+      putJSON(withProfileQuery("/api/config", profile), buildConfigUpdateRequest(config), MutationOkResponse),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: ["model-info"] });

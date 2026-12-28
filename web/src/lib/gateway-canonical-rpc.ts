@@ -51,22 +51,29 @@ export async function executeCanonicalRequest<T>(
           ...(action.profile ? { profile: action.profile } : {}),
         },
       );
+      const needsSnapshot =
+        eventsResult?.snapshot_required === true ||
+        eventsResult?.reset === true ||
+        eventsResult?.truncated === true;
       const resumeResult = await bridge.send<Record<string, unknown>>(
         "session.resume",
         {
           session_id: action.sessionId,
-          omit_messages: true,
+          omit_messages: !needsSnapshot,
           ...(action.profile ? { profile: action.profile } : {}),
         },
       );
       tracker.noteSessionResult("session.resume", action.sessionId, resumeResult, action.profile);
+      const resumedLastSequence =
+        typeof resumeResult?.last_sequence === "number" ? resumeResult.last_sequence : undefined;
       const merged: Record<string, unknown> = {
         ...(resumeResult && typeof resumeResult === "object" ? resumeResult : {}),
         replay: {
           session_id: action.sessionId,
           events: Array.isArray(eventsResult?.events) ? eventsResult.events : [],
           truncated: eventsResult?.truncated === true,
-          reset: eventsResult?.snapshot_required === true,
+          reset: eventsResult?.snapshot_required === true || eventsResult?.reset === true,
+          ...(resumedLastSequence !== undefined ? { last_sequence: resumedLastSequence } : {}),
         },
       };
       if (merged.open_requests == null && Array.isArray(eventsResult?.open_requests)) {

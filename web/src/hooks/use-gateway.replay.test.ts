@@ -92,4 +92,80 @@ describe("断线重连补事件", () => {
     expect(texts()[0]).toBe("一");
     expect(store.get(chatRuntimeBySessionAtom).gw!.messages.at(-1)!.metadata?.joinedMidway).toBe(true);
   });
+
+  it("replay.reset 时将 lastEventSeq 重置到新快照水位，避免丢弃新代次低序号缓冲事件 (#4)", async () => {
+    emit(frame(1, "message.start"));
+    emit(frame(100, "message.interim", { text: "old" }));
+    expect(store.get(chatRuntimeBySessionAtom).gw?.lastEventSeq).toBe(100);
+
+    client.request.mockImplementation(async (method: string) => {
+      if (method !== "session.resume") return {};
+      // 服务端换新 replay_epoch，序号回到 2；期间已缓冲到达 seq=3 的新事件。
+      client.any?.(parseGatewayFrameParams(frame(3, "message.interim", { text: "after-reset" })));
+      return {
+        session_id: "gw",
+        resumed: persistent,
+        messages: [],
+        running: true,
+        last_sequence: 2,
+        replay: {
+          session_id: "gw",
+          epoch: "e2",
+          reset: true,
+          last_sequence: 2,
+          events: [],
+        },
+      };
+    });
+
+    await act(async () => { await reattachActiveSessionAfterReconnect(); });
+    expect(store.get(chatRuntimeBySessionAtom).gw?.lastEventSeq).toBe(3);
+    expect(texts()).toContain("after-reset");
+  });
+
+  it("慢重连超过 5 秒后仍保持缓冲直到 session.resume 返回，避免提前按旧高水位丢弃低序号事件", async () => {
+    vi.useFakeTimers();
+    try {
+      emit(frame(1, "message.start"));
+      emit(frame(100, "message.interim", { text: "old" }));
+      expect(store.get(chatRuntimeBySessionAtom).gw?.lastEventSeq).toBe(100);
+
+      let resolveResume!: (value: unknown) => void;
+      client.request.mockImplementation((method: string) => {
+        if (method !== "session.resume") return Promise.resolve({});
+        return new Promise((resolve) => {
+          resolveResume = resolve;
+        });
+      });
+
+      const pending = reattachActiveSessionAfterReconnect();
+      await Promise.resolve();
+      // 服务端已切换新代次并推送 seq=3，但 session.resume 响应延迟超过旧 5s 上限。
+      client.any?.(parseGatewayFrameParams(frame(3, "message.interim", { text: "after-slow-reset" })));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_500);
+      });
+
+      resolveResume({
+        session_id: "gw",
+        resumed: persistent,
+        messages: [],
+        running: true,
+        last_sequence: 2,
+        replay: {
+          session_id: "gw",
+          epoch: "e2",
+          reset: true,
+          last_sequence: 2,
+          events: [],
+        },
+      });
+      await act(async () => { await pending; });
+
+      expect(store.get(chatRuntimeBySessionAtom).gw?.lastEventSeq).toBe(3);
+      expect(texts()).toContain("after-slow-reset");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -377,6 +377,156 @@ describe("gateway-canonical protocol adapter", () => {
     delete (globalThis as { window?: unknown }).window;
   });
 
+  it("prefers per-session replayEpoch over process epoch and requests full snapshot on reset/truncated", async () => {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteDescribe({
+      instance_id: "inst-2",
+      profile_id: "/tmp/hermes",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", "event-replay-v1"],
+    });
+    tracker.noteSessionResult(
+      "session.resume",
+      "s-replay",
+      {
+        session_id: "s-replay",
+        replay_epoch: "session-epoch-42",
+        revision: 3,
+        execution_generation: 1,
+      },
+      "work",
+    );
+
+    // Even if a caller passes the process-wide epoch, canonical translation must send the session epoch.
+    const action = translateCanonicalRequest(
+      "session.resume",
+      { session_id: "s-replay", since_seq: 9, epoch: "process-epoch-999" },
+      tracker,
+    );
+    expect(action).toEqual({
+      kind: "resume-with-replay",
+      sessionId: "s-replay",
+      profile: "work",
+      lastSequence: 9,
+      replayEpoch: "session-epoch-42",
+    });
+
+    // When session.events.since returns reset/snapshot_required, session.resume must NOT set omit_messages: true.
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const { executeCanonicalRequest } = await import("./gateway-canonical-rpc");
+    const resumed = await executeCanonicalRequest<Record<string, unknown>>(
+      "session.resume",
+      { session_id: "s-replay", since_seq: 9, epoch: "process-epoch-999" },
+      tracker,
+      {
+        send: async <T,>(method: string, params: Record<string, unknown> = {}) => {
+          sent.push({ method, params });
+          if (method === "session.events.since") {
+            return { session_id: "s-replay", events: [], reset: true, truncated: false } as T;
+          }
+          return {
+            session_id: "s-replay",
+            stored_session_id: "s-replay",
+            messages: [{ role: "assistant", content: "recovered" }],
+            replay_epoch: "session-epoch-43",
+            revision: 4,
+            execution_generation: 1,
+          } as T;
+        },
+        replayOpenRequests: () => {},
+        isRpcError: (err): err is never => err instanceof GatewayRpcError,
+      },
+    );
+    expect(sent[0]).toEqual({
+      method: "session.events.since",
+      params: {
+        session_id: "s-replay",
+        last_sequence: 9,
+        replay_epoch: "session-epoch-42",
+        profile: "work",
+      },
+    });
+    expect(sent[1]).toEqual({
+      method: "session.resume",
+      params: {
+        session_id: "s-replay",
+        omit_messages: false,
+        profile: "work",
+      },
+    });
+    expect((resumed.replay as { reset?: boolean }).reset).toBe(true);
+  });
+
+  it("produces explicit attachments from prepareComposerPrompt and forwards them through canonical prompt.submit", async () => {
+    const { prepareComposerPrompt } = await import("./composer-prompt");
+    const attachImageBytes = vi.fn(async () => ({
+      attached: true,
+      path: "/tmp/work/uploads/paste-1.png",
+      name: "paste-1.png",
+      text: "A screenshot of a dashboard",
+    }));
+    const prepared = await prepareComposerPrompt(
+      "s-img",
+      {
+        text: "describe this image",
+        attachments: [
+          {
+            id: "att-1",
+            kind: "image",
+            name: "paste-1.png",
+            path: "/tmp/local/paste-1.png",
+            mimeType: "image/png",
+            source: "path",
+            status: "ready",
+          },
+        ],
+      },
+      {
+        attachImage: vi.fn(),
+        attachImageBytes,
+        remote: true,
+        readImageBytes: vi.fn(async () => ({
+          contentBase64: "iVBORw0KGgo=",
+          filename: "paste-1.png",
+        })),
+        detectDroppedPath: vi.fn(),
+      },
+    );
+    expect(prepared.attachments).toEqual([
+      { path: "/tmp/work/uploads/paste-1.png", mime: "image/png" },
+    ]);
+
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteDescribe({
+      instance_id: "inst-3",
+      profile_id: "/tmp/hermes",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", "event-replay-v1"],
+    });
+    const action = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-img",
+        text: prepared.promptText,
+        profile: "work",
+        attachments: prepared.attachments,
+        client_message_id: "sub-img-1",
+      },
+      tracker,
+    );
+    expect(action).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-img",
+        text: prepared.promptText,
+        submission_id: "sub-img-1",
+        profile: "work",
+        attachments: [{ path: "/tmp/work/uploads/paste-1.png", mime: "image/png" }],
+      },
+    });
+  });
+
   it("fans out /api/cron/jobs per profile cleanly without calling ?profile=all", async () => {
     const fetchJobs = vi.fn(async (profileName: string) => [
       { id: `j-${profileName}`, name: `Job ${profileName}`, prompt: "hi", schedule: "* * * * *", enabled: true },

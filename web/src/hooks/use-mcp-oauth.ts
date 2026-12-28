@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import { openExternalUrl } from "@/lib/external-links";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import { reloadMcp } from "./use-mcp";
 
 interface McpOAuthFlow {
@@ -10,14 +12,17 @@ interface McpOAuthFlow {
   authorization_url?: string | null;
   error?: string | null;
 }
-const flowPath = (id: string) => `/api/mcp/oauth/flows/${encodeURIComponent(id)}`;
+const flowPath = (id: string, profile?: string) =>
+  withProfileQuery(`/api/mcp/oauth/flows/${encodeURIComponent(id)}`, profile);
 
 export function useMcpOAuth(name: string) {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   const [phase, setPhase] = useState<"authorize" | "reload" | "cancel" | "logout" | null>(null);
   const [message, setMessage] = useState("");
   const generation = useRef(0);
   const flowId = useRef<string | null>(null);
+  const flowProfile = useRef<string>(profile);
   const starting = useRef<Promise<McpOAuthFlow> | null>(null);
   const cancel = async () => {
     const run = ++generation.current;
@@ -25,8 +30,9 @@ export function useMcpOAuth(name: string) {
     setMessage("正在取消授权…");
     try {
       const id = flowId.current ?? (await starting.current)?.flow_id;
+      const owner = flowProfile.current;
       flowId.current = null;
-      if (id) await deleteJSON(flowPath(id));
+      if (id) await deleteJSON(flowPath(id, owner));
       if (run === generation.current) setMessage("授权已取消");
     } catch (error) {
       if (run === generation.current) setMessage(error instanceof Error ? error.message : "取消授权失败");
@@ -37,20 +43,26 @@ export function useMcpOAuth(name: string) {
   useEffect(() => () => {
     generation.current += 1;
     const id = flowId.current;
+    const owner = flowProfile.current;
     flowId.current = null;
-    if (id) void deleteJSON(flowPath(id)).catch(() => {});
+    if (id) void deleteJSON(flowPath(id, owner)).catch(() => {});
   }, [name]);
 
   const authorize = async (): Promise<boolean> => {
     const run = ++generation.current;
+    const owner = profile;
+    flowProfile.current = owner;
     setPhase("authorize");
     setMessage("正在发起授权…");
     try {
-      starting.current = postJSON<McpOAuthFlow>(`/api/mcp/servers/${encodeURIComponent(name)}/auth`, {});
+      starting.current = postJSON<McpOAuthFlow>(
+        withProfileQuery(`/api/mcp/servers/${encodeURIComponent(name)}/auth`, owner),
+        {},
+      );
       let flow = await starting.current;
       starting.current = null;
       if (run !== generation.current) {
-        await deleteJSON(flowPath(flow.flow_id));
+        await deleteJSON(flowPath(flow.flow_id, owner));
         return false;
       }
       flowId.current = flow.flow_id;
@@ -62,7 +74,7 @@ export function useMcpOAuth(name: string) {
           setPhase("reload");
           setMessage("授权已完成，正在加载工具…");
           await qc.invalidateQueries({ queryKey: ["mcp-servers-full"] });
-          await reloadMcp();
+          await reloadMcp(owner);
           if (run !== generation.current) return false;
           setMessage("授权成功");
           return true;
@@ -74,7 +86,7 @@ export function useMcpOAuth(name: string) {
         }
         await new Promise(resolve => window.setTimeout(resolve, 1000));
         if (run !== generation.current) return false;
-        flow = await fetchJSON<McpOAuthFlow>(flowPath(flow.flow_id));
+        flow = await fetchJSON<McpOAuthFlow>(flowPath(flow.flow_id, owner));
       }
     } catch (error) {
       if (run === generation.current) setMessage(error instanceof Error ? error.message : "授权失败");
@@ -85,10 +97,11 @@ export function useMcpOAuth(name: string) {
   };
 
   const logout = async () => {
+    const owner = profile;
     setPhase("logout");
     try {
-      await deleteJSON(`/api/mcp/servers/${encodeURIComponent(name)}/auth`);
-      await reloadMcp();
+      await deleteJSON(withProfileQuery(`/api/mcp/servers/${encodeURIComponent(name)}/auth`, owner));
+      await reloadMcp(owner);
       await qc.invalidateQueries({ queryKey: ["mcp-servers-full"] });
       setMessage("已退出登录并停用服务");
     } catch (error) {

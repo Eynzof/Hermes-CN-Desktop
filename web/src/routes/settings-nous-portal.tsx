@@ -6,6 +6,7 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useGateway } from "@/hooks/use-gateway";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { rememberLastUsedModel } from "@/lib/last-used-model";
+import { withProfileQuery } from "@/lib/session-profile";
 import { postJSON } from "@/lib/transport";
 import { OAuthProvidersSection } from "./settings-oauth-section";
 import s from "./settings.module.css";
@@ -47,7 +48,11 @@ function AccountModels({ profile, currentModel }: { profile: string; currentMode
   const choice = available(selected) ? selected : available(currentModel) ? currentModel! : models.find(m => !locked.has(m)) ?? "";
   const save = useMutation({
     mutationFn: async (model: string) => {
-      await postJSON("/api/model/set", { scope: "main", provider: "nous", model }, MutationOkResponse);
+      await postJSON(
+        withProfileQuery("/api/model/set", profile),
+        { scope: "main", provider: "nous", model },
+        MutationOkResponse,
+      );
       rememberLastUsedModel({ provider: "nous", providerName: "Nous Portal", model });
       await Promise.all([
         refreshModelOptions(client),

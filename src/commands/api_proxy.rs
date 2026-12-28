@@ -914,18 +914,29 @@ pub async fn api_request_from_state_for_caller(
             .body
             .as_deref()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-        let target_profile = crate::process::gateway_control::native_grant_profile(
-            &input.path,
-            parsed_body.as_ref(),
-            Some(method),
-        )
-        .map_err(|err| AppError::InvalidRequest(err.to_string()))?;
+        let (target_profile, from_header) =
+            crate::process::gateway_control::native_grant_profile_with_headers(
+                &input.path,
+                parsed_body.as_ref(),
+                Some(method),
+                input.headers.as_ref(),
+            )
+            .map_err(|err| AppError::InvalidRequest(err.to_string()))?;
+        let mut routed_input = input;
+        if from_header {
+            if let Some(ref profile) = target_profile {
+                routed_input.path = crate::process::gateway_control::append_profile_query(
+                    &routed_input.path,
+                    profile,
+                );
+            }
+        }
         let ticket = native
             .mint_ticket(purpose, target_profile.as_deref(), Duration::from_secs(5))
             .await
             .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
         return api_request_impl_native_gateway(
-            input,
+            routed_input,
             &api_base_url,
             &ticket,
             &hermes_home,
@@ -1438,7 +1449,7 @@ pub async fn upload_file(
                 .profile
                 .as_deref()
                 .map(str::trim)
-                .filter(|p| !p.is_empty() && *p != "current");
+                .filter(|p| !p.is_empty());
             let ticket = native
                 .mint_ticket(
                     crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
@@ -1494,7 +1505,7 @@ pub fn upload_target_path(input: &UploadFileInput) -> Result<String, AppError> {
             .profile
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty() && *p != "current")
+            .filter(|p| !p.is_empty())
         {
             if !crate::process::gateway_control::is_valid_profile_name(profile) {
                 return Err(AppError::InvalidRequest(format!(

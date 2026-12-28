@@ -68,6 +68,7 @@ import {
   isUnboundPrompt,
   markActiveReplyIncomplete,
   nextClarificationIndex,
+  rebaseSessionEventSeq,
 } from "./chat-runtime/turn-routing";
 import { reduceGatewayEvent } from "./chat-runtime/reducer";
 
@@ -574,6 +575,12 @@ export const markReplyIncompleteAtom = atom(null, (_get, set, sessionId: string)
   set(chatRuntimeBySessionAtom, (state) =>
     state[sessionId] ? updateSessionRuntime(state, sessionId, markActiveReplyIncomplete) : state,
   );
+});
+
+/** 重连后服务端 replay_epoch 重置时重置高水位（#4）。 */
+export const rebaseEventSeqAtom = atom(null, (_get, set, params: { sessionId: string; lastEventSeq: number }) => {
+  set(chatRuntimeBySessionAtom, (state) =>
+    state[params.sessionId] ? updateSessionRuntime(state, params.sessionId, (r) => rebaseSessionEventSeq(r, params.lastEventSeq)) : state);
 });
 
 /** 中途转向（session.redirect）：已有输出时追加 steer part；尚无输出时归位为前置用户气泡或与上一条去重。 */

@@ -189,7 +189,11 @@ export function launchProfile(): string {
  */
 export function isExplicitProfileRouting(): boolean {
   if (explicitProfileRoutingOverride !== null) return explicitProfileRoutingOverride;
-  return typeof window !== "undefined" && window.__HERMES_RUNTIME__?.nativeGateway === true;
+  if (typeof window === "undefined") return false;
+  return (
+    window.__HERMES_RUNTIME__?.nativeGateway === true ||
+    (window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__ === "webapp"
+  );
 }
 
 export function setExplicitProfileRouting(enabled: boolean | null): void {

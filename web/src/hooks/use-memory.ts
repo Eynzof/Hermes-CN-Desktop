@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import type { MemoryInfo, MemoryMutationResult } from "@/lib/runtime";
 import {
   MemoryProviderConfigMutationResponse,
@@ -59,9 +60,10 @@ export function memoryProviderStatusQueryKey(profile: string, provider: VisibleM
 export async function saveMemoryProviderConfig(
   provider: VisibleMemoryProvider,
   values: Record<string, unknown>,
+  profile?: string,
 ) {
   return putJSON(
-    `/api/memory/providers/${encodeURIComponent(provider)}/config`,
+    withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/config`, profile),
     memoryProviderConfigPayload(values),
     MemoryProviderConfigMutationResponse,
   );
@@ -74,8 +76,12 @@ export function memoryCharLimitConfigPayload(limit: number) {
   return { config: { memory: { memory_char_limit: limit } } };
 }
 
-export async function saveMemoryCharLimit(limit: number) {
-  return putJSON("/api/config", memoryCharLimitConfigPayload(limit), MutationOkResponse);
+export async function saveMemoryCharLimit(limit: number, profile?: string) {
+  return putJSON(
+    withProfileQuery("/api/config", profile),
+    memoryCharLimitConfigPayload(limit),
+    MutationOkResponse,
+  );
 }
 
 function ensureMemoryBridge() {
@@ -98,7 +104,7 @@ export function useRemoteMemorySummary() {
     queryKey: [sessionStorageKey("remote-memory-summary"), profile],
     queryFn: async ({ signal }) => {
       try {
-        return await fetchJSON("/api/memory", { signal }, RemoteMemorySummary);
+        return await fetchJSON(withProfileQuery("/api/memory", profile), { signal }, RemoteMemorySummary);
       } catch (error) {
         if (error instanceof Error && /^HTTP (404|405|501)\b/.test(error.message)) return null;
         throw error;
@@ -164,7 +170,7 @@ export function useSaveMemoryCharLimit() {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   return useMutation({
-    mutationFn: saveMemoryCharLimit,
+    mutationFn: (limit: number) => saveMemoryCharLimit(limit, profile),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config", profile] });
       qc.invalidateQueries({ queryKey: ["memory", profile] });
@@ -177,7 +183,11 @@ export function useMemoryProviders(options: { enabled?: boolean } = {}) {
   return useQuery<MemoryProvidersState>({
     queryKey: ["memory-providers", profile],
     queryFn: async ({ signal }) => {
-      const data = await fetchJSON("/api/memory", { signal }, MemoryProvidersResponse);
+      const data = await fetchJSON(
+        withProfileQuery("/api/memory", profile),
+        { signal },
+        MemoryProvidersResponse,
+      );
       return toMemoryProvidersState(data);
     },
     staleTime: 30_000,
@@ -190,7 +200,7 @@ export function useMemoryProviderConfig(provider: VisibleMemoryProvider, enabled
   return useQuery({
     queryKey: memoryProviderConfigQueryKey(profile, provider),
     queryFn: ({ signal }) => fetchJSON(
-      `/api/memory/providers/${encodeURIComponent(provider)}/config`,
+      withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/config`, profile),
       { signal },
       MemoryProviderConfigResponse,
     ),
@@ -204,7 +214,7 @@ export function useMemoryProviderStatus(provider: VisibleMemoryProvider, enabled
   return useQuery({
     queryKey: memoryProviderStatusQueryKey(profile, provider),
     queryFn: ({ signal }) => fetchJSON(
-      `/api/memory/providers/${encodeURIComponent(provider)}/status`,
+      withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/status`, profile),
       { signal },
       MemoryProviderRuntimeStatusResponse,
     ),
@@ -220,7 +230,7 @@ export function useSaveMemoryProviderConfig() {
   const profile = useActiveProfileName();
   return useMutation({
     mutationFn: ({ provider, values }: { provider: VisibleMemoryProvider; values: Record<string, unknown> }) =>
-      saveMemoryProviderConfig(provider, values),
+      saveMemoryProviderConfig(provider, values, profile),
     onSuccess: (_result, input) => {
       qc.invalidateQueries({ queryKey: ["memory-provider-config", profile, input.provider] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile, input.provider] });
@@ -234,7 +244,7 @@ export function useSetupMemoryProvider() {
   const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (provider: VisibleMemoryProvider) => postJSON(
-      `/api/memory/providers/${encodeURIComponent(provider)}/setup`,
+      withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/setup`, profile),
       { values: {} },
       MemoryProviderSetupResponse,
     ),
@@ -251,7 +261,7 @@ export function useSetMemoryProvider() {
   const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (provider: string) =>
-      putJSON("/api/memory/provider", { provider }, MutationOkResponse),
+      putJSON(withProfileQuery("/api/memory/provider", profile), { provider }, MutationOkResponse),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["memory-providers", profile] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile] });

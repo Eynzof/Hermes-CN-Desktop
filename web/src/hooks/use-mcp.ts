@@ -4,7 +4,9 @@ import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { gwSessionIdAtom } from "@/stores/chat";
+import { activeProfileAtom } from "@/stores/ui";
 import {
   McpEnabledResponse,
   McpServer,
@@ -20,8 +22,8 @@ import {
 
 const SERVERS_KEY = "mcp-servers-full";
 
-const mcpPath = (name: string, suffix = "") =>
-  `/api/mcp/servers/${encodeURIComponent(name)}${suffix}`;
+const mcpPath = (name: string, suffix = "", profile?: string) =>
+  withProfileQuery(`/api/mcp/servers/${encodeURIComponent(name)}${suffix}`, profile);
 
 // GET /api/mcp/servers — 完整服务列表（env 已脱敏）。queryKey 含 profile，
 // 与 use-mcp-servers / use-profiles 的 profile-aware 失效保持一致。
@@ -30,7 +32,11 @@ export function useMcpServersFull() {
   return useQuery<McpServer[]>({
     queryKey: [SERVERS_KEY, profile],
     queryFn: async ({ signal }) => {
-      const r = await fetchJSON("/api/mcp/servers", { signal }, McpServersFullResponse);
+      const r = await fetchJSON(
+        withProfileQuery("/api/mcp/servers", profile),
+        { signal },
+        McpServersFullResponse,
+      );
       return r.servers;
     },
     staleTime: 30_000,
@@ -40,16 +46,19 @@ export function useMcpServersFull() {
 
 export function useAddMcpServer() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation<McpServer, Error, McpServerCreate>({
-    mutationFn: (body) => postJSON("/api/mcp/servers", body, McpServer),
+    mutationFn: (body) =>
+      postJSON(withProfileQuery("/api/mcp/servers", profile), body, McpServer),
     onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
   });
 }
 
 export function useRemoveMcpServer() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation<MutationOkResponse, Error, string>({
-    mutationFn: (name) => deleteJSON(mcpPath(name), undefined, MutationOkResponse),
+    mutationFn: (name) => deleteJSON(mcpPath(name, "", profile), undefined, MutationOkResponse),
     onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
   });
 }
@@ -61,9 +70,10 @@ export interface SetMcpEnabledInput {
 
 export function useSetMcpEnabled() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation<McpEnabledResponse, Error, SetMcpEnabledInput>({
     mutationFn: ({ name, enabled }) =>
-      putJSON(mcpPath(name, "/enabled"), { enabled }, McpEnabledResponse),
+      putJSON(mcpPath(name, "/enabled", profile), { enabled }, McpEnabledResponse),
     onSuccess: () => qc.invalidateQueries({ queryKey: [SERVERS_KEY] }),
   });
 }
@@ -71,8 +81,9 @@ export function useSetMcpEnabled() {
 // 测试连接：后端连服务、列工具、断开。OAuth 服务会在这里触发浏览器授权。
 // 不进 query 缓存——结果由调用方按服务名自行存。
 export function useTestMcpServer() {
+  const profile = useActiveProfileName();
   return useMutation<McpTestResult, Error, string>({
-    mutationFn: (name) => postJSON(mcpPath(name, "/test"), {}, McpTestResult),
+    mutationFn: (name) => postJSON(mcpPath(name, "/test", profile), {}, McpTestResult),
   });
 }
 
@@ -85,10 +96,13 @@ export interface ReloadMcpResult {
 // 即时生效：handler 内部全局 shutdown_mcp_servers() + discover_mcp_tools()，再刷新
 // 当前会话的工具快照。settings 页通常没有活跃会话，session_id 传空字符串即触发
 // 全局重连，下次会话自然用上新配置。confirm:true 跳过会话级确认门。
-export async function reloadMcp(): Promise<ReloadMcpResult> {
-  const sessionId = getDefaultStore().get(gwSessionIdAtom) ?? "";
+export async function reloadMcp(profileOverride?: string): Promise<ReloadMcpResult> {
+  const store = getDefaultStore();
+  const sessionId = store.get(gwSessionIdAtom) ?? "";
+  const profile = wireProfile(profileOverride ?? store.get(activeProfileAtom));
   return getGatewayClient().request<ReloadMcpResult>("reload.mcp", {
     session_id: sessionId,
     confirm: true,
+    ...(profile ? { profile } : {}),
   });
 }

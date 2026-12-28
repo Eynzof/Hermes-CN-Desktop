@@ -52,7 +52,7 @@ describe("OAuth multi-profile cache isolation", () => {
     await refreshAfterOAuthChange(qc, "work", { bypassServerCache: true });
 
     expect(mockFetchJSON).toHaveBeenCalledWith(
-      "/api/providers/oauth?refresh=true",
+      "/api/providers/oauth?refresh=true&profile=work",
       undefined,
       expect.anything(),
     );

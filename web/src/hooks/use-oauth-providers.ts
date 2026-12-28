@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import { invalidateModelOptionsCache, refreshModelOptions } from "@/lib/model-options-cache";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { fetchJSON, postJSON, deleteJSON } from "@/lib/transport";
@@ -47,7 +48,11 @@ export function useOAuthProviders(enabled = true) {
     queryKey: ["oauth-providers", profile],
     enabled,
     queryFn: async ({ signal }) => {
-      const res = await fetchJSON("/api/providers/oauth", { signal }, OAuthProvidersResponse);
+      const res = await fetchJSON(
+        withProfileQuery("/api/providers/oauth", profile),
+        { signal },
+        OAuthProvidersResponse,
+      );
       return res.providers;
     },
     retry: 1,
@@ -68,7 +73,11 @@ export async function refreshAfterOAuthChange(
 ) {
   if (options?.bypassServerCache) {
     try {
-      const res = await fetchJSON("/api/providers/oauth?refresh=true", undefined, OAuthProvidersResponse);
+      const res = await fetchJSON(
+        withProfileQuery("/api/providers/oauth?refresh=true", profile),
+        undefined,
+        OAuthProvidersResponse,
+      );
       client.setQueryData<OAuthProvider[]>(["oauth-providers", profile], res.providers);
     } catch {
       // Fall back to regular query invalidation below.
@@ -98,7 +107,7 @@ export function useDisconnectOAuth() {
       const mode = typeof input === "string" ? undefined : input.mode;
       const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : "";
       return deleteJSON(
-        `/api/providers/oauth/${encodeURIComponent(providerId)}${suffix}`,
+        withProfileQuery(`/api/providers/oauth/${encodeURIComponent(providerId)}${suffix}`, profile),
         undefined,
         OAuthDisconnectResponse,
       );
@@ -108,10 +117,11 @@ export function useDisconnectOAuth() {
 }
 
 export function useStartOAuthLogin() {
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (providerId: string) =>
       postJSON(
-        `/api/providers/oauth/${encodeURIComponent(providerId)}/start`,
+        withProfileQuery(`/api/providers/oauth/${encodeURIComponent(providerId)}/start`, profile),
         {},
         OAuthStartResponse,
       ),
@@ -124,7 +134,7 @@ export function useSubmitOAuthCode() {
   return useMutation({
     mutationFn: (vars: { providerId: string; sessionId: string; code: string }) =>
       postJSON(
-        `/api/providers/oauth/${encodeURIComponent(vars.providerId)}/submit`,
+        withProfileQuery(`/api/providers/oauth/${encodeURIComponent(vars.providerId)}/submit`, profile),
         { session_id: vars.sessionId, code: vars.code },
         OAuthSubmitResponse,
       ),
@@ -149,7 +159,10 @@ export function usePollOAuthSession(
     queryKey: ["oauth-poll", providerId, sessionId],
     queryFn: async ({ signal }) => {
       const result = await fetchJSON(
-        `/api/providers/oauth/${encodeURIComponent(providerId!)}/poll/${encodeURIComponent(sessionId!)}`,
+        withProfileQuery(
+          `/api/providers/oauth/${encodeURIComponent(providerId!)}/poll/${encodeURIComponent(sessionId!)}`,
+          profile,
+        ),
         { signal },
         OAuthPollResponse,
       );
@@ -177,8 +190,9 @@ export function usePollOAuthSession(
 }
 
 export function useCancelOAuthSession() {
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: (sessionId: string) =>
-      deleteJSON(`/api/providers/oauth/sessions/${encodeURIComponent(sessionId)}`),
+      deleteJSON(withProfileQuery(`/api/providers/oauth/sessions/${encodeURIComponent(sessionId)}`, profile)),
   });
 }

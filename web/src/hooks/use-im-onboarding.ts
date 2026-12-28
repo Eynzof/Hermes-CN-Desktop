@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON, raceAbort } from "@/lib/transport";
 import type {
   ImOnboardingApplyInput,
@@ -69,8 +70,15 @@ export function messagingPlatformsQueryKey(profile: string) {
   return ["messaging-platforms", profile] as const;
 }
 
-async function fetchMessagingPlatforms(signal?: AbortSignal): Promise<MessagingPlatformInfo[]> {
-  const result = await fetchJSON("/api/messaging/platforms", { signal }, MessagingPlatformsResponse);
+async function fetchMessagingPlatforms(
+  profile: string,
+  signal?: AbortSignal,
+): Promise<MessagingPlatformInfo[]> {
+  const result = await fetchJSON(
+    withProfileQuery("/api/messaging/platforms", profile),
+    { signal },
+    MessagingPlatformsResponse,
+  );
   return result.platforms;
 }
 
@@ -78,7 +86,7 @@ export function useMessagingPlatform(platform: ImPlatform) {
   const profile = useActiveProfileName();
   const query = useQuery<MessagingPlatformInfo[], Error, MessagingPlatformInfo | null>({
     queryKey: messagingPlatformsQueryKey(profile),
-    queryFn: ({ signal }) => fetchMessagingPlatforms(signal),
+    queryFn: ({ signal }) => fetchMessagingPlatforms(profile, signal),
     select: (platforms) => platforms.find((item) => item.id === platform) ?? null,
     staleTime: 10_000,
     refetchInterval: 15_000,
@@ -148,7 +156,7 @@ export function useImPlatformCapabilities(): ImPlatformCapabilities | undefined 
   const profile = useActiveProfileName();
   const query = useQuery<MessagingPlatformInfo[], Error, ImPlatformCapabilities>({
     queryKey: messagingPlatformsQueryKey(profile),
-    queryFn: ({ signal }) => fetchMessagingPlatforms(signal),
+    queryFn: ({ signal }) => fetchMessagingPlatforms(profile, signal),
     select: detectImPlatformCapabilities,
     staleTime: 60_000,
   });
@@ -172,11 +180,12 @@ export function useQqbotSupported(): boolean | undefined {
 
 export function useTestMessagingPlatform(platform: ImPlatform) {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation<MessagingPlatformTestResponseType, Error, void>({
     mutationFn: async () => {
       try {
         return await postJSON(
-          `/api/messaging/platforms/${encodeURIComponent(platform)}/test`,
+          withProfileQuery(`/api/messaging/platforms/${encodeURIComponent(platform)}/test`, profile),
           {},
           MessagingPlatformTestResponse,
         );

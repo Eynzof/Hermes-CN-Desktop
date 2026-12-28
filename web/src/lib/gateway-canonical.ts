@@ -312,7 +312,9 @@ export function translateCanonicalRequest(
           sessionId,
           profile: effectiveProfile,
           lastSequence: typeof params.since_seq === "number" ? Math.max(0, params.since_seq) : 0,
-          replayEpoch: asNonEmptyString(params.epoch) ?? meta?.replayEpoch,
+          // Always prefer the session-scoped replay_epoch from prior session.resume;
+          // process-wide gateway.ready epochs differ and cause Core to reject replay.
+          replayEpoch: meta?.replayEpoch ?? asNonEmptyString(params.epoch),
         };
       }
       const out: Record<string, unknown> = {};

@@ -43,7 +43,7 @@ describe("useRemoveMcpServer", () => {
     });
 
     expect(deleteJSON).toHaveBeenCalledWith(
-      "/api/mcp/servers/unreal-engine",
+      "/api/mcp/servers/unreal-engine?profile=e2e-director",
       undefined,
       expect.anything(),
     );

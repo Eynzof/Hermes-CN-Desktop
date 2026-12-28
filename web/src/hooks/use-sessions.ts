@@ -411,7 +411,12 @@ export function useSessionSearch(q: string) {
   const profile = useActiveProfileName();
   return useQuery<{ results: SearchResult[] }>({
     queryKey: ["sessions-search", profile, q],
-    queryFn: ({ signal }) => fetchJSON(`/api/sessions/search?q=${encodeURIComponent(q)}&limit=20`, { signal }, SearchResponse),
+    queryFn: ({ signal }) =>
+      fetchJSON(
+        withProfileQuery(`/api/sessions/search?q=${encodeURIComponent(q)}&limit=20`, profile),
+        { signal },
+        SearchResponse,
+      ),
     enabled: q.length >= 2,
     staleTime: 10_000,
   });
@@ -599,10 +604,17 @@ export interface UseArchiveSessionOptions {
 
 export function useArchiveSession(options?: UseArchiveSessionOptions) {
   const qc = useQueryClient();
+  const activeProfile = useActiveProfileName();
   const recordUndoToast = options?.recordUndoToast !== false;
   return useMutation({
-    mutationFn: (id: string) =>
-      postJSON(`/api/sessions/${encodeURIComponent(id)}/archive`, {}, MutationOkResponse),
+    mutationFn: (id: string) => {
+      const owner = sessionProfileOf(id) ?? activeProfile;
+      return postJSON(
+        withProfileQuery(`/api/sessions/${encodeURIComponent(id)}/archive`, owner),
+        {},
+        MutationOkResponse,
+      );
+    },
     onMutate: async (id) => {
       await Promise.all([
         qc.cancelQueries({ queryKey: ["sessions"] }),
@@ -678,9 +690,16 @@ export function useArchiveSession(options?: UseArchiveSessionOptions) {
 // only ever observed where the row should disappear.
 export function useUnarchiveSession() {
   const qc = useQueryClient();
+  const activeProfile = useActiveProfileName();
   return useMutation({
-    mutationFn: (id: string) =>
-      deleteJSON(`/api/sessions/${encodeURIComponent(id)}/archive`, undefined, MutationOkResponse),
+    mutationFn: (id: string) => {
+      const owner = sessionProfileOf(id) ?? activeProfile;
+      return deleteJSON(
+        withProfileQuery(`/api/sessions/${encodeURIComponent(id)}/archive`, owner),
+        undefined,
+        MutationOkResponse,
+      );
+    },
     onMutate: async (id) => {
       await Promise.all([
         qc.cancelQueries({ queryKey: ["sessions"] }),
