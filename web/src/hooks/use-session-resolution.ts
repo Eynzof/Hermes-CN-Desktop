@@ -36,7 +36,10 @@ export function resolveSessionRuntime(
   ownerProfile?: string,
 ): SessionResolution {
   const restSessionId = resolvePersistentSessionId(taskId);
-  const ownGateway = (gatewayId: string) => gatewaySessionMatchesProfile(gatewayId, ownerProfile);
+  const ownGateway = (gatewayId: string) => {
+    const owner = runtimeBySession[gatewayId]?.ownerProfile;
+    return owner && ownerProfile ? owner === ownerProfile : gatewaySessionMatchesProfile(gatewayId, ownerProfile);
+  };
 
   // The live gateway session is the ground truth for what is streaming *right
   // now*. When it belongs to the same persistent session this route is showing,
@@ -58,14 +61,14 @@ export function resolveSessionRuntime(
   // The route can still contain the gateway ID from before a Core restart.
   // Once resumed, both rendering and sending must follow the new binding.
   const runtimeSessionId =
-    activeMappedGatewaySessionId ?? (taskId && runtimeBySession[taskId] ? taskId : undefined);
-  const runtime = taskId
-    ? runtimeBySession[runtimeSessionId ?? taskId] ?? EMPTY_CHAT_RUNTIME
+    activeMappedGatewaySessionId ?? (taskId && ownGateway(taskId) && runtimeBySession[taskId] ? taskId : undefined);
+  const runtime = runtimeSessionId
+    ? runtimeBySession[runtimeSessionId] ?? EMPTY_CHAT_RUNTIME
     : EMPTY_CHAT_RUNTIME;
   const runtimeIsBusy = isRuntimeRunning(runtime);
   const isGatewayLinked = Boolean(
     taskId &&
-      (gwSessionId === taskId ||
+      ((gwSessionId === taskId && ownGateway(taskId)) ||
         gwSessionId === activeMappedGatewaySessionId ||
         (resolvePersistentSessionId(gwSessionId ?? undefined) === restSessionId && ownGateway(gwSessionId ?? ""))),
   );

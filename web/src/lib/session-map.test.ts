@@ -122,9 +122,12 @@ describe("session-map", () => {
     expect(resolveGatewaySessionId("sess-1")).toBeUndefined();
   });
 
-  it("no-ops when gateway and persistent ids are the same", () => {
+  it("only reverse-resolves a self mapping on the attached connection", () => {
     rememberSessionMapping("same-id", "same-id");
     expect(resolvePersistentSessionId("same-id")).toBe("same-id");
+    expect(resolveGatewaySessionId("same-id")).toBe("same-id");
+    expect(resolveGatewaySessionId("same-id", () => false)).toBeUndefined();
+    invalidateAttachedSessions();
     expect(resolveGatewaySessionId("same-id")).toBeUndefined();
   });
 

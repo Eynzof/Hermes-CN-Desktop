@@ -245,6 +245,9 @@ export class GatewayClient {
         reject(e instanceof Error ? e : new Error(String(e)));
         return;
       }
+      // A CLOSING socket can be replaced before onclose runs. Its callbacks
+      // are ignored after replacement, so retire its subscriptions here too.
+      if (this.ws && this.ws !== ws) this.emitDisconnect();
       this.ws = ws;
       this.abortConnect = abortConnect;
 
@@ -564,7 +567,8 @@ export class GatewayClient {
 
     // Even a confirmed -32601 belongs only to the socket that answered it.
     // Never reconnect in send() after translating a guarded call for this peer.
-    let negotiatedSocket: WebSocket | undefined;
+    // session.events.since and the following resume must share one socket.
+    let negotiatedSocket = method === "session.resume" && this.socketOpen ? this.ws! : undefined;
     if (guardedWrite) {
       await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
       if (typeof options === "object") options.dispatch?.beforeSend();
@@ -740,6 +744,7 @@ export class GatewayClient {
     this.connect().catch(() => {});
   }
 
+  get socketOpen() { return this.ws?.readyState === WebSocket.OPEN; }
   resolveEventProfile(sessionId: string, replayEpoch?: string, subscriptionId?: string) {
     return this.canonical.resolveProfileForEvent(sessionId, replayEpoch, subscriptionId);
   }
@@ -765,6 +770,7 @@ export class GatewayClient {
   close() {
     this.intentionalClose = true;
     this.canonical.resetAll();
+    invalidateAttachedSessions();
     this.cancelReconnect();
     this.removeWakeListeners();
     this.detachSocket("WebSocket closed", "idle");

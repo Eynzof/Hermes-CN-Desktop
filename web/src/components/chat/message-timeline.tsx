@@ -313,46 +313,40 @@ export function MessageTimeline({
     }
   }, [mountedWindowStart, visibleMessages.length, syncScrollTop]);
 
-  const loadEarlierMessages = useCallback((detach = true) => {
+  const [earlierStatus, setEarlierStatus] = useState<"idle" | "pending" | "failed">("idle");
+  const earlierError = earlierStatus === "failed";
+  const loadingEarlier = isLoadingOlderFromServer || earlierStatus === "pending";
+  const olderRequest = useRef<object | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    olderRequest.current = pendingScrollRestoreRef.current = null;
+    setEarlierStatus("idle");
+  }, [sessionWindowKey]);
+
+  const loadEarlierMessages = useCallback(async (detach = true) => {
+    if (!mountedWindowStart && (!hasServerOlder || isLoadingOlderFromServer || olderRequest.current)) return;
+    const container = containerRef.current;
+    if (container && !pendingScrollRestoreRef.current) {
+      pendingScrollRestoreRef.current = { scrollHeight: container.scrollHeight, scrollTop: container.scrollTop, detach };
+    }
     if (mountedWindowStart > 0) {
-      const container = containerRef.current;
-      if (container && !pendingScrollRestoreRef.current) {
-        pendingScrollRestoreRef.current = {
-          scrollHeight: container.scrollHeight,
-          scrollTop: container.scrollTop,
-          detach,
-        };
-      }
-      const nextStart = expandWindowByStep(mountedWindowStart, windowStep);
-      setWindowState({ key: sessionWindowKey, initialized: true, start: nextStart });
+      const start = expandWindowByStep(mountedWindowStart, windowStep);
+      setWindowState({ key: sessionWindowKey, initialized: true, start });
       return;
     }
-    if (hasServerOlder && !isLoadingOlderFromServer) {
-      const container = containerRef.current;
-      if (container && !pendingScrollRestoreRef.current) {
-        pendingScrollRestoreRef.current = {
-          scrollHeight: container.scrollHeight,
-          scrollTop: container.scrollTop,
-          detach,
-        };
-      }
-      const maybePromise = onLoadOlderFromServer?.();
-      if (maybePromise && typeof (maybePromise as Promise<boolean>).then === "function") {
-        void (maybePromise as Promise<boolean>).then((loaded) => {
-          if (!loaded) pendingScrollRestoreRef.current = null;
-        }).catch(() => {
-          pendingScrollRestoreRef.current = null;
-        });
-      }
+    const request = {};
+    olderRequest.current = request;
+    setEarlierStatus("pending");
+    let loaded = false;
+    try {
+      loaded = (await onLoadOlderFromServer?.()) !== false;
+    } catch {
+      // The existing history stays usable. Retry only on an explicit click.
     }
-  }, [
-    hasServerOlder,
-    isLoadingOlderFromServer,
-    mountedWindowStart,
-    onLoadOlderFromServer,
-    sessionWindowKey,
-    windowStep,
-  ]);
+    if (olderRequest.current !== request) return;
+    olderRequest.current = null;
+    if (!loaded) pendingScrollRestoreRef.current = null;
+    setEarlierStatus(loaded ? "idle" : "failed");
+  }, [hasServerOlder, isLoadingOlderFromServer, mountedWindowStart, onLoadOlderFromServer, sessionWindowKey, windowStep]);
 
   const lastTurnId = turnAnchors.at(-1)?.id ?? null;
   const showLatestTurn = useCallback(() => {
@@ -626,13 +620,13 @@ export function MessageTimeline({
     const container = containerRef.current;
     if (
       container &&
-      showLoadEarlierBar &&
+      showLoadEarlierBar && !earlierError &&
       scrollMode.current !== "following" &&
       container.scrollTop <= TIMELINE_WINDOW_TOP_TRIGGER_PX
     ) {
       loadEarlierMessages(false);
     }
-  }, [active, loadEarlierMessages, onScroll, scrollMode, showLoadEarlierBar]);
+  }, [active, earlierError, loadEarlierMessages, onScroll, scrollMode, showLoadEarlierBar]);
 
   return (
     <div className={s.timelineFrame} data-part="timeline-frame">
@@ -680,17 +674,18 @@ export function MessageTimeline({
 
           {showLoadEarlierBar ? (
             <div className={s.loadEarlierBar} data-part="timeline-load-earlier" data-find-ignore="true">
+              {earlierError && !hiddenEarlierCount && <span role="status" className={s.loadEarlierError}>更早历史加载失败</span>}
               <button
                 type="button"
                 className={s.loadEarlierButton}
-                disabled={hiddenEarlierCount === 0 && isLoadingOlderFromServer}
+                disabled={hiddenEarlierCount === 0 && loadingEarlier}
                 onClick={() => loadEarlierMessages(true)}
               >
                 {hiddenEarlierCount > 0
                   ? `加载更早消息（还有 ${hiddenEarlierCount}${hasServerOlder ? "+" : ""} 条）`
-                  : isLoadingOlderFromServer
+                  : loadingEarlier
                     ? "正在加载更早历史…"
-                    : "加载更早历史"}
+                    : earlierError ? "重试加载更早历史" : "加载更早历史"}
               </button>
             </div>
           ) : null}

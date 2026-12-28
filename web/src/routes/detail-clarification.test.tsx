@@ -6,6 +6,8 @@ import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
+import { __resetSessionProfilesForTests } from "@/lib/session-profile";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom } from "@/stores/chat";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -19,7 +21,13 @@ vi.mock("@/components/chat/message-timeline", () => ({
 vi.mock("@/components/chat/preview-rail/preview-rail", () => ({ PreviewRail: () => null }));
 vi.mock("@/hooks/use-gateway", () => ({ useGateway: () => ({ getSessionUsage: async () => ({}) }) }));
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  // The fixtures use identical ids in independent profiles.
+  __resetUiStoreForTests();
+  __resetSessionProfilesForTests();
+});
 
 const id = "20261201_100000_abcdef";
 

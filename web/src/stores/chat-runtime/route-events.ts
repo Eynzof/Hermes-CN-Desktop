@@ -1,3 +1,4 @@
+import { joinRunningTurn } from "./resume-turn";
 import type { GatewayEvent } from "@hermes/protocol";
 import {
   extractRouteFromSessionPayload,
@@ -15,30 +16,16 @@ import { rememberSettledTurn, settledTurnIdFor } from "./turn-routing";
 
 export function reduceInterruptedSessionEvent(
   runtime: ChatSessionRuntime,
-  event: GatewayEvent,
   payload: Record<string, unknown>,
   now: number,
 ): ChatSessionRuntime {
-  let updated = runtime;
-  if (
-    event.type === "session.info" &&
-    typeof payload.yolo === "boolean" &&
-    payload.yolo !== updated.sessionYolo
-  ) {
-    updated = { ...updated, sessionYolo: payload.yolo, updatedAt: now };
-  }
-  const routeOutcome =
-    event.type === "session.updated"
-      ? extractRouteFromUpdatedEvent(payload, updated.route)
-      : extractRouteFromSessionPayload(payload);
-  if (routeOutcome?.route) {
-    updated = { ...updated, route: routeOutcome.route, updatedAt: now };
-  }
-  return updated;
+  const route = extractRouteFromUpdatedEvent(payload, runtime.route)?.route;
+  return route ? { ...runtime, route, updatedAt: now } : runtime;
 }
 
 export function reduceSessionInfoEvent(
   runtime: ChatSessionRuntime,
+  sessionId: string,
   payload: Record<string, unknown>,
   now: number,
   hasActiveBlockers: (rt: ChatSessionRuntime) => boolean,
@@ -53,6 +40,8 @@ export function reduceSessionInfoEvent(
   if (routeInfo?.route) {
     withYolo = { ...withYolo, route: routeInfo.route, updatedAt: now };
   }
+  const joined = joinRunningTurn(withYolo, sessionId, payload, now);
+  if (joined !== withYolo) return joined;
   if (payload.running === false) {
     if (
       isStreamingStatus(withYolo.streamStatus) &&
@@ -66,23 +55,7 @@ export function reduceSessionInfoEvent(
     }
     return withYolo;
   }
-  const startedSeconds =
-    typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
-  if (!payload.running || !startedSeconds) return withYolo;
-  if (withYolo.settledTurn) return withYolo;
-  const startedAt = Math.round(startedSeconds * 1000);
-  const joined: ChatSessionRuntime = isStreamingStatus(withYolo.streamStatus)
-    ? withYolo
-    : { ...withYolo, streamStatus: "streaming", updatedAt: now };
-  if (joined.turnStartedAt !== undefined && joined.turnStartedAt <= startedAt) return joined;
-  return {
-    ...joined,
-    turnStartedAt: startedAt,
-    turnJoinedMidway:
-      withYolo.turnFirstTokenAt === undefined && withYolo.turnStartedAt === undefined
-        ? true
-        : withYolo.turnJoinedMidway,
-  };
+  return withYolo;
 }
 
 export function reduceSessionUpdatedEvent(

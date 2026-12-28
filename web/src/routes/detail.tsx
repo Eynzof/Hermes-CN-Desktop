@@ -2,9 +2,7 @@ import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
-  isGatewaySessionAttached,
   persistentSessionIdOf,
-  resolveGatewaySessionId,
   resolvePersistentSessionId,
 } from "@/lib/session-map";
 import { useEffect, useMemo, useCallback, useRef, useState, type CSSProperties } from "react";
@@ -42,7 +40,7 @@ import { detectHostOS } from "@/lib/runtime";
 import { parseSlashExecution } from "@/lib/slash-catalog";
 import { isMethodUnsupportedError } from "@/lib/message-actions";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { gatewaySessionMatchesProfile, rememberSessionProfile, sessionRoute, useSessionProfile, wireProfile } from "@/lib/session-profile";
+import { rememberSessionProfile, sessionRoute, useSessionProfile, wireProfile } from "@/lib/session-profile";
 import { CONTEXT_INVENTORY_KEY, type ContextInspector } from "@/hooks/use-context-inventory";
 import { useGateway } from "@/hooks/use-gateway";
 import { useConfig, useModelInfo } from "@/hooks/use-config";
@@ -369,15 +367,15 @@ export function DetailRoute() {
     return undefined;
   }, [ownerProfile, queryClient, restSessionId, sessionSummary, taskId]);
   const ensureGatewaySession = useCallback(async (): Promise<string> => {
-    if (!taskId) throw new Error("缺少会话 ID");
-    if (restSessionId) {
-      // 只用这个档案那一份的网关会话：同一个 id 在别的档案里的那份可能也连着。
-      const attachedId = resolveGatewaySessionId(restSessionId, (id) => gatewaySessionMatchesProfile(id, ownerProfile));
-      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, ownerProfile);
-      return attachedId;
-    }
-    return activeMappedGatewaySessionId ?? taskId;
-  }, [activeMappedGatewaySessionId, ownerProfile, restSessionId, resumeSession, taskId]);
+    if (!restSessionId) throw new Error("缺少会话 ID");
+    return gateway.attachedSession?.(restSessionId, ownerProfile) ?? resumeSession(restSessionId, ownerProfile);
+  }, [gateway.attachedSession, ownerProfile, restSessionId, resumeSession]);
+
+  // A cold canonical tab has no local busy flag. Attach only the selected
+  // conversation, never a background timeline or a prefetched sidebar entry.
+  useEffect(() => {
+    if (gateway.canonicalOpen && taskId === urlTaskId && restSessionId) void ensureGatewaySession().catch(() => {});
+  }, [ensureGatewaySession, gateway.canonicalOpen, restSessionId, taskId, urlTaskId]);
 
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const composerDraftKey = useMemo(
@@ -1089,14 +1087,14 @@ export function DetailRoute() {
     // A deliberate Stop suppresses exactly one auto-drain so the queue doesn't
     // immediately re-fire the turn the user just halted.
     sendQueue.markUserInterrupted();
-    await interruptSession(sessionId);
-  }, [interruptSession, runtimeIsBusy, runtimeSessionId, sendQueue, taskId]);
+    await interruptSession(sessionId, ownerProfile);
+  }, [interruptSession, ownerProfile, runtimeIsBusy, runtimeSessionId, sendQueue, taskId]);
   onStopRef.current = onStop;
 
   const onRetryNow = useCallback(() => {
     const id = runtimeSessionId ?? taskId;
-    return id && runtimeIsBusy ? retryNowSession(id) : Promise.resolve({ ok: false, woke: false });
-  }, [retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
+    return id && runtimeIsBusy ? retryNowSession(id, ownerProfile) : Promise.resolve({ ok: false, woke: false });
+  }, [ownerProfile, retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
   const title = chatAgent

@@ -35,6 +35,7 @@ export type GatewaySocketFactory = (url: string, protocols?: string | string[]) 
 
 export interface GatewayClientLike {
   state: ConnectionState;
+  readonly socketOpen?: boolean;
   /** 事件序号属于哪个内核进程。 */
   replayEpoch?: string;
   /** 当前连接是否为规范 `hermes-gateway-v1` Session Authority。 */
@@ -76,6 +77,8 @@ const EVENT_IDENTITY_KEYS = [
   "client_message_id",
   "submission_id",
   "admission_id",
+  "execution_generation",
+  "authority_epoch",
   "replay_epoch",
   "subscription_id",
   "profile",

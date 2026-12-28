@@ -48,12 +48,12 @@ export function inventoryFromBreakdown(breakdown: ContextBreakdownResult): Conte
 }
 
 /** 取一次占用明细；内核没有新接口就退到分类合计，再没有就说不支持。 */
-export async function fetchContextInventory(sessionId: string): Promise<ContextInventoryState> {
+export async function fetchContextInventory(sessionId: string, profile?: string): Promise<ContextInventoryState> {
   const client = getGatewayClient();
   try {
     const data = parseGatewayResult(
       ContextInventoryResult,
-      await client.request("session.context_inventory", { session_id: sessionId }),
+      await client.request("session.context_inventory", { session_id: sessionId, ...(profile ? { profile } : {}) }),
       "session.context_inventory",
     );
     if (data.status === "building") return { status: "building", sessionId };
@@ -64,7 +64,7 @@ export async function fetchContextInventory(sessionId: string): Promise<ContextI
   try {
     const breakdown = parseGatewayResult(
       ContextBreakdownResult,
-      await client.request("session.context_breakdown", { session_id: sessionId }),
+      await client.request("session.context_breakdown", { session_id: sessionId, ...(profile ? { profile } : {}) }),
       "session.context_breakdown",
     );
     if (breakdown.categories.length === 0) return { status: "empty" };
@@ -78,10 +78,11 @@ export async function fetchContextInventory(sessionId: string): Promise<ContextI
 export async function fetchContextItemText(
   sessionId: string,
   item: string,
+  profile?: string | null,
 ): Promise<{ text: string; masked: boolean }> {
   const result = parseGatewayResult(
     ContextInventoryResult,
-    await getGatewayClient().request("session.context_inventory", { session_id: sessionId, item }),
+    await getGatewayClient().request("session.context_inventory", { session_id: sessionId, item, ...(profile ? { profile } : {}) }),
     "session.context_inventory",
   );
   if (!result.item) throw new Error("这一项已经不在当前上下文里了，请关掉再打开看看。");

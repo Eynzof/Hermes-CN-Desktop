@@ -3,6 +3,7 @@ import { GatewayClient } from "./gateway-client";
 import { runtime } from "./runtime";
 import * as webappAuth from "./webapp-auth";
 import * as versionCheck from "./version-check";
+import { rememberSessionMapping, resolveGatewaySessionId } from "./session-map";
 
 class MockWebSocket {
   static CONNECTING = 0;
@@ -970,6 +971,27 @@ describe("GatewayClient", () => {
       expect(client.state).toBe("open");
 
       client.close();
+    });
+
+    it("retires self mappings on socket replacement and explicit close", async () => {
+      const client = new GatewayClient();
+      const first = client.connect();
+      const socket = MockWebSocket.instances[0]!;
+      socket.open();
+      await first;
+      rememberSessionMapping("self", "self", "default");
+      expect(resolveGatewaySessionId("self")).toBe("self");
+      socket.readyState = 2; // CLOSING, the old onclose has not fired
+      expect(client.socketOpen).toBe(false);
+      const second = client.connect();
+      MockWebSocket.instances[1]!.open();
+      await second;
+      expect(resolveGatewaySessionId("self")).toBeUndefined();
+      rememberSessionMapping("self", "self", "default");
+      socket.onclose?.();
+      expect(resolveGatewaySessionId("self")).toBe("self");
+      client.close();
+      expect(resolveGatewaySessionId("self")).toBeUndefined();
     });
 
     it("forceReconnect tears down current socket and reconnects immediately", async () => {

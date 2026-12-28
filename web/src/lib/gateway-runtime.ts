@@ -7,12 +7,14 @@ import { runtime } from "@/lib/runtime";
 import { parseGatewayResult } from "@/lib/gateway-result";
 import { createDeltaCoalescer } from "@/lib/gateway-delta-coalescer";
 import {
+  activeAdmissions,
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
 } from "@/lib/gateway-reconnect";
 import { queryClient as appQueryClient } from "@/lib/query-client";
-import { rememberSessionMapping, resolveGatewaySessionId, resolvePersistentSessionId } from "@/lib/session-map";
-import { attachedSessionOwner, rememberSessionProfiles, sessionProfileOf, wireProfile } from "@/lib/session-profile";
+import { attachmentGeneration, rememberSessionMapping, resolveGatewaySessionId, resolvePersistentSessionId, sessionAttachment } from "@/lib/session-map";
+import { sessionStorageKey } from "@/lib/connection-scope";
+import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
 import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
@@ -40,9 +42,10 @@ import {
   rebaseEventSeqAtom,
   resetChatSessionAtom,
   restorePendingPromptsAtom,
-  terminateAllStreamsAtom,
+  settleDetachedTurnAtom,
   terminateSessionStreamAtom,
 } from "@/stores/chat";
+import { stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 
@@ -84,7 +87,7 @@ interface HeldEventBuffer {
 }
 
 let runtimeBridge: GatewayRuntimeBridge | null = null;
-let reattachInFlight = false;
+let resumeFlights = new WeakMap<JotaiStore, Map<string, Promise<SessionResumeResult>>>();
 const heldEvents = new Map<string, HeldEventBuffer>();
 
 function primaryLease(bridge: GatewayRuntimeBridge | null): GatewayRuntimeLease {
@@ -104,8 +107,10 @@ function applyGatewayEventAndSync(
   const staleRoute = Boolean(sid && owner && isStaleBeforeResumeWatermark(
     owner, [sid], eventSeq(event), eventEnvelopeIdentity(event).replayEpoch,
   ));
+  const priorOwner = sid && store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile;
+  if (priorOwner && priorOwner !== owner) return;
   if (owner && syncRouteFromGatewayEvent(event, store, owner, staleRoute) === "duplicate") return;
-  store.set(applyGatewayEventAtom, event, staleRoute);
+  store.set(applyGatewayEventAtom, event, staleRoute, owner);
   if (gatewayEventChangesSessionList(event)) {
     void invalidateSessionListQueries(queryClient);
   }
@@ -135,7 +140,8 @@ function holdEvents(
   sessionId: string,
   ownerProfile: string,
 ): (targetSessionId?: string) => void {
-  const key = JSON.stringify([ownerProfile, sessionId]);
+  const generation = attachmentGeneration();
+  const key = JSON.stringify([generation, ownerProfile, sessionId]);
   const buffer = heldEvents.get(key) ?? { events: [], overflowed: false, readers: 0 };
   buffer.readers++;
   heldEvents.set(key, buffer);
@@ -146,6 +152,7 @@ function holdEvents(
     buffer.readers--;
     if (buffer.readers > 0 || heldEvents.get(key) !== buffer) return;
     heldEvents.delete(key);
+    if (generation !== attachmentGeneration()) return;
     const { store, queryClient } = primaryLease(runtimeBridge);
     const activeId = targetSessionId || sessionId;
     const bound = mountedOwner(store, activeId, sessionId);
@@ -167,38 +174,23 @@ function holdEvents(
   };
 }
 
-/** Normal opens can receive the first live frames before the resume RPC
- * returns too. Commit the snapshot/reset first, then release this owner's frames. */
-export async function resumeMountedSession(
-  store: JotaiStore,
-  id: string,
-  owner: string | undefined,
-  commit: (result: SessionResumeResult) => void,
-): Promise<string> {
-  const mounted = store.get(mountedSessionOwnerAtom);
-  const profile = wireProfile(owner);
-  const routeOwner = owner ?? store.get(activeProfileAtom);
-  const release = holdEvents(id, routeOwner);
-  try {
-    const result = parseGatewayResult(SessionResumeResult, await getGatewayClient().request("session.resume", {
-      session_id: id,
-      ...(profile ? { profile } : {}),
-    }), "session.resume");
-    const current = store.get(mountedSessionOwnerAtom);
-    if ((mounted?.sessionIds.includes(id) && !current?.sessionIds.includes(id)) ||
-        (current?.sessionIds.includes(id) && current.profile !== routeOwner)) {
-      throw new Error("当前对话已切换");
-    }
-    if (extractRouteFromSessionPayload(result)) {
-      recordRouteResumeWatermark(routeOwner, [id, result.session_id, result.resumed], result.last_sequence,
-        typeof result.replay_epoch === "string" ? result.replay_epoch : undefined);
-    }
-    commit(result);
-    release(result.session_id);
-    return result.session_id;
-  } finally {
-    release();
-  }
+function flightKey(id: string, profile: string): string {
+  return JSON.stringify([attachmentGeneration(), getProfileSwitchGeneration(), profile, sessionStorageKey(id)]);
+}
+
+/** Join a pending resume before using its route. Otherwise, only the current
+ * socket's verified owner and subscription may skip a new resume. */
+export function attachedSession(store: JotaiStore, id: string, owner: string): string | undefined {
+  if (resumeFlights.get(store)?.has(flightKey(id, owner))) return undefined;
+  const client = getGatewayClient();
+  if (client.state !== "open" || client.socketOpen === false) return undefined;
+  return resolveGatewaySessionId(id, gatewayId => {
+    const binding = sessionAttachment(gatewayId);
+    if (binding?.owner !== owner || binding.persistentId !== id) return false;
+    if (!client.isCanonicalGateway) return true;
+    return Boolean(binding.subscriptionId &&
+      client.resolveEventProfile?.(gatewayId, binding.replayEpoch, binding.subscriptionId) === owner);
+  });
 }
 
 function applyMissedEvents(
@@ -251,33 +243,24 @@ function isTurnInFlight(status: string | undefined): boolean {
 /**
  * Settle turns that finished while the transport was detached or the window was
  * hidden in the tray (F-19): invalidate history, then clear stale in-flight
- * runtime only if no newer turn activity arrived in the meantime.
+ * runtime only if the same turn is still active after the history fetch.
  */
-export async function settleTurnEndedWhileDetached(sessionIds: string[]): Promise<void> {
-  const { store, queryClient } = primaryLease(runtimeBridge);
+export async function settleTurnEndedWhileDetached(
+  sessionIds: string[],
+  { store, queryClient } = primaryLease(runtimeBridge),
+  historyKey: string[] = ["session-messages"],
+): Promise<void> {
   const before = store.get(chatRuntimeBySessionAtom);
   const stale = [...new Set(sessionIds)]
     .filter((id) => isTurnInFlight(before[id]?.streamStatus))
     .map((id) => [id, before[id]!] as const);
   if (stale.length === 0) return;
   try {
-    await queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+    await queryClient.invalidateQueries({ queryKey: historyKey });
   } catch {
     // Still clear stale in-flight state even if history reload fails.
   }
-  const after = store.get(chatRuntimeBySessionAtom);
-  for (const [id, runtime] of stale) {
-    const current = after[id];
-    if (!current || !isTurnInFlight(current.streamStatus)) continue;
-    if (
-      current.activeAssistantId !== runtime.activeAssistantId ||
-      current.turnStartedAt !== runtime.turnStartedAt ||
-      current.updatedAt !== runtime.updatedAt
-    ) {
-      continue;
-    }
-    store.set(resetChatSessionAtom, id);
-  }
+  for (const [id, runtime] of stale) store.set(settleDetachedTurnAtom, id, runtime);
 }
 
 /** Whether the active session should resync when the main window returns to foreground. */
@@ -294,144 +277,179 @@ export function activeSessionNeedsResync(): boolean {
 /** Foreground resync after tray hide / visibility restore (F-19). */
 export async function resyncActiveSessionAfterHidden(reason: string): Promise<void> {
   const client = getGatewayClient();
-  const { queryClient } = primaryLease(runtimeBridge);
   if (client.state === "open") {
     await reattachActiveSessionAfterReconnect();
-    void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
     return;
   }
   if (client.state === "connecting") return;
   client.forceReconnect(`resync:${reason}`);
 }
 
-/**
- * Re-pin the active gateway session after transport reconnect or page refresh
- * by re-issuing `session.resume` with `since_seq` replay cursor.
- */
-export async function reattachActiveSessionAfterReconnect(): Promise<void> {
-  if (reattachInFlight) return;
-  reattachInFlight = true;
-  const { store, queryClient } = primaryLease(runtimeBridge);
-  let replay: ReplayResult | undefined;
-  let resumedLastSeq: number | undefined;
-  let resumedReplayEpoch: string | undefined;
-  let resumedYolo: boolean | undefined;
-  let resumedRoute: ReturnType<typeof extractRouteFromSessionPayload> = null;
-  let pendingPrompts: unknown;
-  let failedSessionIds: string[] = [];
-  let release: (targetSessionId?: string) => void = () => {};
+/** Opens, inspectors and transport recovery share a transaction, including
+ * holding early frames, replay, committing the snapshot and releasing frames. */
+export function resumeMountedSession(
+  store: JotaiStore, queryClient: QueryClient, id: string, owner: string | undefined, reconnectFrom?: string,
+): Promise<SessionResumeResult> {
+  const profile = owner ?? store.get(activeProfileAtom);
+  const key = flightKey(id, profile);
+  let flights = resumeFlights.get(store);
+  if (!flights) {
+    flights = new Map();
+    resumeFlights.set(store, flights);
+  }
+  const inflight = flights.get(key);
+  if (inflight) return inflight;
+  const current = () => key === flightKey(id, profile);
+  const pending = performResume({ store, queryClient }, id, profile, current, reconnectFrom)
+    .finally(() => flights.delete(key));
+  flights.set(key, pending);
+  return pending;
+}
+
+async function performResume(
+  lease: GatewayRuntimeLease, id: string, owner: string, current: () => boolean, reconnectFrom?: string,
+): Promise<SessionResumeResult> {
+  const { store, queryClient } = lease;
+  const mounted = store.get(mountedSessionOwnerAtom);
+  const client = getGatewayClient();
+  const previous = reconnectFrom ?? resolveGatewaySessionId(id, gid => {
+    const existing = store.get(chatRuntimeBySessionAtom)[gid];
+    return (existing?.ownerProfile ?? attachedSessionOwner(gid, id)) === owner;
+  }) ?? id;
+  const before = store.get(chatRuntimeBySessionAtom)[previous];
+  const sameOwner = !before?.ownerProfile || before.ownerProfile === owner;
+  const lastSeq = sameOwner ? before?.lastEventSeq : undefined;
+  const release = holdEvents(previous, owner);
+  const releasePersistent = previous !== id ? holdEvents(id, owner) : undefined;
+  let snapshot: SessionResumeResult | undefined;
+  let committed = false;
+  let refreshHistory = Boolean(reconnectFrom);
+  let historyKey = client.isCanonicalGateway ? ["session-messages", owner, id] : ["session-messages"];
+  const validate = () => {
+    const live = store.get(mountedSessionOwnerAtom);
+    if (!current() || (reconnectFrom && store.get(gwSessionIdAtom) !== reconnectFrom) ||
+        (mounted?.sessionIds.includes(id) && !live) ||
+        (live && (!live.sessionIds.includes(id) || live.profile !== owner))) {
+      throw new Error("当前对话已切换");
+    }
+  };
   try {
+    validate();
     await reattachAfterReconnect({
-      getActiveSessionId: () => store.get(gwSessionIdAtom),
-      resolvePersistentId: (id) => resolvePersistentSessionId(id) ?? id,
-      resolveOwner: (sid, id) => mountedOwner(store, sid, id) ?? attachedSessionOwner(sid, id),
-      resume: async (persistentId, owner) => {
+      getActiveSessionId: () => reconnectFrom ? store.get(gwSessionIdAtom) : previous,
+      resolvePersistentId: () => id,
+      resolveOwner: () => owner,
+      resume: async () => {
         const profile = wireProfile(owner);
-        const client = getGatewayClient();
-        const attachedId = store.get(gwSessionIdAtom);
-        failedSessionIds = [attachedId, persistentId].filter((id): id is string => Boolean(id));
-        const lastSeq = attachedId ? store.get(chatRuntimeBySessionAtom)[attachedId]?.lastEventSeq : undefined;
-        if (attachedId) release = holdEvents(attachedId, owner ?? store.get(activeProfileAtom));
-        const result = SessionResumeResult.parse(
-          await client.request(
-            "session.resume",
-            {
-              session_id: persistentId,
-              ...(profile ? { profile } : {}),
-              ...(lastSeq === undefined
-                ? {}
-                : {
-                    since_seq: lastSeq,
-                    since_session_id: attachedId,
-                    // Canonical gateway tracks replay_epoch per session inside
-                    // CanonicalSessionTracker; sending process-level client.replayEpoch
-                    // causes Core to reject replay with a reset.
-                    ...(!runtime.isNativeGateway() && client.replayEpoch
-                      ? { epoch: client.replayEpoch }
-                      : {}),
-                  }),
-            },
-            { timeoutMs: 300_000 },
-          ),
-        );
-        replay = (result as { replay?: ReplayResult }).replay;
-        pendingPrompts = result.pending_prompts;
-        resumedLastSeq = typeof result.last_sequence === "number" ? result.last_sequence : undefined;
-        resumedReplayEpoch =
-          typeof (result as unknown as { replay_epoch?: unknown }).replay_epoch === "string"
-            ? (result as unknown as { replay_epoch: string }).replay_epoch
-            : undefined;
-        resumedYolo =
-          typeof result.info?.yolo === "boolean"
-            ? result.info.yolo
-            : typeof result.yolo === "boolean"
-              ? result.yolo
-              : undefined;
-        resumedRoute = extractRouteFromSessionPayload(result);
+        const raw = await client.request("session.resume", {
+          session_id: id,
+          ...(profile ? { profile } : {}),
+          ...(lastSeq === undefined ? {} : {
+            since_seq: lastSeq, since_session_id: previous,
+            ...(!runtime.isNativeGateway() && client.replayEpoch ? { epoch: client.replayEpoch } : {}),
+          }),
+        }, { timeoutMs: 300_000 });
+        validate();
+        const result = parseGatewayResult(SessionResumeResult, raw, "session.resume");
+        if ((result.profile && result.profile !== owner) || (client.state === "open" && client.socketOpen === false)) {
+          throw new Error("当前对话已切换");
+        }
+        snapshot = result;
         return result;
       },
-      onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
-        const effectiveOwner = owner?.trim() || sessionProfileOf(persistentId);
-        const mounted = mountedOwner(store, gatewaySessionId, persistentId);
-        if (mounted && effectiveOwner && mounted !== effectiveOwner) return;
-        rememberSessionProfiles([[gatewaySessionId, effectiveOwner]]);
-        rememberSessionMapping(gatewaySessionId, persistentId);
-        mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
-        store.set(gwSessionIdAtom, gatewaySessionId);
-        const routeOwner = effectiveOwner ?? store.get(activeProfileAtom);
-        if (resumedRoute) {
-          recordRouteResumeWatermark(routeOwner, [gatewaySessionId, persistentId], resumedLastSeq, resumedReplayEpoch);
+      onResumed: (gatewayId, persistentId) => {
+        validate();
+        const result = snapshot;
+        if (!result) throw new Error("未收到对话快照");
+        if (client.isCanonicalGateway) historyKey = ["session-messages", owner, persistentId];
+        const replay = result.replay as ReplayResult | undefined;
+        const route = extractRouteFromSessionPayload(result);
+        const yolo = result.info?.yolo ?? result.yolo;
+        const existing = store.get(chatRuntimeBySessionAtom)[gatewayId];
+        if (existing?.ownerProfile && existing.ownerProfile !== owner) {
+          store.get(stoppingTurnsAtom)[gatewayId]?.finish("finished");
+          store.set(resetChatSessionAtom, gatewayId);
+        }
+        rememberSessionProfiles([[id, owner], [persistentId, owner], [gatewayId, owner]]);
+        rememberSessionMapping(gatewayId, persistentId, owner, result);
+        mirrorSessionWorkspaceMapping(gatewayId, persistentId);
+        store.set(gwSessionIdAtom, gatewayId);
+        if (route) {
+          const ids = [id, gatewayId, persistentId];
+          recordRouteResumeWatermark(owner, ids, result.last_sequence,
+            typeof result.replay_epoch === "string" ? result.replay_epoch : undefined);
           store.set(recordSessionRouteAtom, {
-            profile: routeOwner,
-            sessionIds: [gatewaySessionId, persistentId],
-            route: resumedRoute.route,
-            fromWireRouteView: resumedRoute.fromWireRouteView,
-            origin: "rpc_resume",
+            profile: owner, sessionIds: ids, route: route.route,
+            fromWireRouteView: route.fromWireRouteView, origin: "rpc_resume",
           });
         }
-        applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
-        if (replay?.reset === true || replay?.truncated === true) {
-          void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+        if (replay || (reconnectFrom && lastSeq !== undefined)) {
+          applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
-        // Apply the snapshot before releasing newer live settlements (seq > last_sequence).
-        store.set(restorePendingPromptsAtom, gatewaySessionId, pendingClarify, pendingPrompts);
-        if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
-          store.set(applyGatewayEventAtom, {
-            type: "session.info",
-            session_id: gatewaySessionId,
-            payload: {
-              ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
-              ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
-              ...(resumedRoute ? {
-                model: resumedRoute.route.model,
-                provider: resumedRoute.route.provider,
-                ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
-              } : {}),
-            },
-          });
+        const running = result.running === true;
+        const hasActiveTurn = running || activeAdmissions(result, owner).length > 0;
+        store.set(applyGatewayEventAtom, {
+          type: "session.info", session_id: gatewayId,
+          payload: {
+            ...(hasActiveTurn ? {
+              running, turn_started_at: result.turn_started_at, pending: result.pending,
+              execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
+            } : {}),
+            ...(typeof yolo === "boolean" ? { yolo } : {}),
+            ...(route ? { model: route.route.model, provider: route.route.provider,
+              ...(route.fromWireRouteView ? { route: route.route } : {}) } : {}),
+          },
+        }, false, owner);
+        // Admit the new generation first. Otherwise the previous Stop gate
+        // rejects its approval and clarification requests as late frames.
+        store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts);
+        if (hasActiveTurn && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
+          historyKey = ["session-messages", owner, persistentId];
+          refreshHistory = true;
         }
-        release(gatewaySessionId);
+        committed = true;
       },
-      onTurnNotRunning: (previousGatewaySessionId, gatewaySessionId) => {
-        void settleTurnEndedWhileDetached([previousGatewaySessionId, gatewaySessionId]);
+      onTurnNotRunning: (prev, next) => {
+        // A snapshot requested before the next submit cannot end that submit.
+        if (!sameOwner || !before || !isTurnInFlight(before.streamStatus)) return;
+        const reply = before.messages.find(message => message.id === before.activeAssistantId);
+        if (reply?.metadata?.clientMessageId && !reply.metadata.admissionId && !reply.metadata.gatewayTurnId &&
+            !before.turnJoinedMidway) return; // submitted locally, not yet admitted
+        const active = store.get(chatRuntimeBySessionAtom)[prev];
+        if (active?.activeAssistantId !== before.activeAssistantId || active?.localPromptCount !== before.localPromptCount ||
+            active?.turnStartedAt !== before.turnStartedAt) return;
+        refreshHistory = false;
+        void settleTurnEndedWhileDetached([prev, next], lease, historyKey);
       },
-      onResumeFailed: (error) => {
-        if (isDefinitiveMissingSessionError(error)) {
-          if (failedSessionIds.length > 0) {
-            for (const id of new Set(failedSessionIds)) {
-              store.set(terminateSessionStreamAtom, id);
-            }
-          } else {
-            store.set(terminateAllStreamsAtom);
-          }
-        }
-      },
+      onResumeFailed: error => { throw error; },
     });
+    if (!snapshot || !committed) throw new Error("当前对话已切换");
+    return snapshot;
   } finally {
-    release();
-    reattachInFlight = false;
-    void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
-    void invalidateSessionListQueries(queryClient);
+    release(snapshot?.session_id);
+    releasePersistent?.(snapshot?.session_id);
+    if (current()) {
+      if (refreshHistory) {
+        void queryClient.invalidateQueries({ queryKey: historyKey, ...(historyKey.length > 1 ? { exact: true } : {}) });
+      }
+      void invalidateSessionListQueries(queryClient);
+    }
+  }
+}
+
+export async function reattachActiveSessionAfterReconnect(): Promise<void> {
+  const { store, queryClient } = primaryLease(runtimeBridge);
+  const previous = store.get(gwSessionIdAtom);
+  if (!previous) return;
+  const id = resolvePersistentSessionId(previous) ?? previous;
+  const owner = mountedOwner(store, previous, id);
+  try {
+    await resumeMountedSession(store, queryClient, id, owner, previous);
+  } catch (error) {
+    if (isDefinitiveMissingSessionError(error) && store.get(gwSessionIdAtom) === previous &&
+        mountedOwner(store, previous, id) === owner) {
+      for (const sid of new Set([previous, id])) store.set(terminateSessionStreamAtom, sid);
+    }
   }
 }
 
@@ -507,7 +525,7 @@ export function ensureGatewayRuntime(): GatewayRuntimeBridge {
   bridge.unsubscribeAny = client.onAny((event) => {
     const owner = resolveGatewayEventOwner(event, primaryLease(bridge).store);
     if (event.session_id && !owner) return;
-    const held = event.session_id && heldEvents.get(JSON.stringify([owner, event.session_id]));
+    const held = event.session_id && heldEvents.get(JSON.stringify([attachmentGeneration(), owner, event.session_id]));
     if (held) {
       if (held.events.length < MAX_HELD_EVENTS) {
         held.events.push(event);
@@ -531,6 +549,7 @@ export function ensureGatewayRuntime(): GatewayRuntimeBridge {
 
   bridge.unsubscribeDisconnect = client.on("gateway.disconnected", () => {
     coalescer.flush();
+    heldEvents.clear();
     needsResumeOnReopen = true;
     const { store } = primaryLease(bridge);
     store.set(markStreamsReconnectingAtom);
@@ -607,5 +626,5 @@ export function __resetGatewayRuntimeForTests(): void {
   }
   heldEvents.clear();
   __resetRouteResumeWatermarksForTests();
-  reattachInFlight = false;
+  resumeFlights = new WeakMap();
 }

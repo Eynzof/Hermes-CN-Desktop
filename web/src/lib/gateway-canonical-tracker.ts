@@ -453,6 +453,8 @@ export class CanonicalSessionTracker {
     // Never invent or overwrite meta.replayEpoch from an incoming event frame:
     // only authoritative session.resume / session.create receipts bind replayEpoch.
 
+    // A delayed progress tick has no authority to retarget a later Stop.
+    if (eventType === "status.update") return;
     const gen = asInt(rawFrame.execution_generation);
     if (eventType === "approval.settled" || eventType === "clarify.settled") {
       if (!payload) return;

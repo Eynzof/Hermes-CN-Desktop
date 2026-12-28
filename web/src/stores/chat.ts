@@ -70,6 +70,7 @@ import {
   markActiveReplyIncomplete,
   nextClarificationIndex,
   rebaseSessionEventSeq,
+  rememberSettledTurn,
 } from "./chat-runtime/turn-routing";
 import { reduceGatewayEvent, restoreCanonicalPrompts } from "./chat-runtime/reducer";
 
@@ -207,6 +208,30 @@ export const resetChatSessionAtom = atom(null, (get, set, sessionId: string) => 
   );
 });
 
+/** A rejected frame can advance lastEventSeq during a history read. Compare
+ * turn identity and settle against the latest state, preserving the binding. */
+export const settleDetachedTurnAtom = atom(null, (get, set, id: string, before: ChatSessionRuntime) => {
+  const runtime = get(chatRuntimeBySessionAtom)[id];
+  if (!runtime || !isStreamingStatus(runtime.streamStatus) ||
+      runtime.ownerProfile !== before.ownerProfile || runtime.activeAssistantId !== before.activeAssistantId ||
+      runtime.localPromptCount !== before.localPromptCount || runtime.turnStartedAt !== before.turnStartedAt) return;
+  const now = Date.now();
+  const active = runtime.messages.find(message => message.id === runtime.activeAssistantId);
+  const turnId = active?.metadata?.gatewayTurnId;
+  set(chatRuntimeBySessionAtom, state => ({
+    ...state,
+    [id]: {
+      ...resetStream(runtime, now),
+      streamStatus: "idle",
+      messages: runtime.messages.filter(message => message.metadata?.persistedId != null && message.status !== "streaming"),
+      interrupted: undefined,
+      settledTurn: { at: now, turnId, admissionId: active?.metadata?.admissionId, inputId: active?.metadata?.clientMessageId },
+      settledTurnIds: rememberSettledTurn(runtime, turnId),
+    },
+  }));
+  get(stoppingTurnsAtom)[id]?.finish("finished");
+});
+
 export const resetStreamStateAtom = atom(null, (_get, set, sessionId: string) => {
   const now = Date.now();
   set(chatRuntimeBySessionAtom, (state) =>
@@ -226,6 +251,8 @@ export const markSessionInterruptedAtom = atom(null, (get, set, sessionId: strin
     updateSessionRuntime(state, sessionId, (runtime) => ({
       ...runtime,
       interrupted: true,
+      messages: runtime.messages.map(message => message.id === runtime.activeAssistantId
+        ? { ...message, parts: withoutProgressParts(message.parts) } : message),
       pendingClarifications: [],
       pendingSecrets: [],
       streamStatus: waiting ? runtime.streamStatus : "idle",
@@ -291,6 +318,8 @@ function strandedAssistantId(runtime: ChatSessionRuntime): string | undefined {
     .reverse()
     .find((message) => message.role === "assistant" && message.status === "streaming");
   if (!liveAssistant || liveAssistant.role !== "assistant") return undefined;
+  // A confirmed running generation may be attached before its prompt appears in REST.
+  if (runtime.turnJoinedMidway && runtime.executionGeneration != null && liveAssistant.metadata?.joinedMidway) return undefined;
   const liveIndex = runtime.messages.indexOf(liveAssistant);
   let completedReply: HermesUIMessage | undefined;
   for (let index = liveIndex - 1; index >= 0; index--) {
@@ -423,7 +452,12 @@ export const recoverCompletedTurnFromStoredMessagesAtom = atom(
 
 export const startPromptAtom = atom(
   null,
-  (_get, set, params: { sessionId: string; text: string; retry?: boolean; images?: ImageEntry[]; now?: number; historyBoundaryId?: string | null; clientMessageId?: string }) => {
+  (get, set, params: {
+    sessionId: string; text: string; ownerProfile?: string; retry?: boolean; images?: ImageEntry[];
+    now?: number; historyBoundaryId?: string | null; clientMessageId?: string;
+  }) => {
+    const owner = get(chatRuntimeBySessionAtom)[params.sessionId]?.ownerProfile;
+    if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
     const now = params.now ?? Date.now();
     const assistantId = assistantClientId(now);
     const userParts: HermesMessagePart[] = [];
@@ -438,6 +472,9 @@ export const startPromptAtom = atom(
         ...resetStream(runtime, now),
         interrupted: undefined,
         settledTurn: undefined,
+        ownerProfile: params.ownerProfile ?? runtime.ownerProfile,
+        executionGeneration: undefined,
+        authorityEpoch: undefined,
         localPromptCount: (runtime.localPromptCount ?? 0) + (params.retry ? 0 : 1),
         messages: [
           ...(params.retry
@@ -732,9 +769,10 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
   })().catch(() => {});
 }
 
-export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false) => {
+export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false, owner?: string) => {
   if (!event.session_id) return;
   const stop = get(stoppingTurnsAtom)[event.session_id];
+  const interrupted = stop && event.type === "session.info" && get(chatRuntimeBySessionAtom)[event.session_id]?.interrupted;
   if (stop && (event.type === "message.complete" || event.type === "error" || (!stop.waiting && event.type === "message.start"))) {
     stop.finish("finished");
   }
@@ -747,7 +785,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
   const activeGwId = get(gwSessionIdAtom);
   set(chatRuntimeBySessionAtom, (state) => {
     const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
-      const next = reduceGatewayEvent(runtime, event);
+      const next = reduceGatewayEvent(owner && !runtime.ownerProfile ? { ...runtime, ownerProfile: owner } : runtime, event);
       persistCompletedTurnStats(next, event);
       return preserveRoute && next.route !== runtime.route ? { ...next, route: runtime.route } : next;
     });
@@ -755,6 +793,9 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
       ? state
       : pruneIdleSessionRuntimes(updated, [activeGwId, event.session_id]);
   });
+  if (interrupted && !get(chatRuntimeBySessionAtom)[event.session_id]?.interrupted) {
+    stop.finish("finished");
+  }
   // Route subagent activity into its own store (issue #238). Self-contained in
   // stores/subagents.ts; chat timeline reduction is untouched.
   set(routeSubagentGatewayEventAtom, event);

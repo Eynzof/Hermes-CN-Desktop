@@ -6,6 +6,8 @@ import {
   type HermesMessagePart,
 } from "@hermes/protocol";
 import { approvalChoices, promptRequestId } from "@/lib/gateway-canonical";
+import { asGeneration } from "@/lib/gateway-reconnect";
+import { matchesActiveProgress } from "./resume-turn";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import {
   reduceInterruptedSessionEvent,
@@ -163,13 +165,15 @@ function reduceGatewayEventInner(
   const sessionId = sessionIdFor(runtime, event);
 
   // A stopped turn can still have an approval on screen until Core settles it.
-  if (runtime.interrupted && event.type !== "approval.settled" && event.type !== "clarify.settled") {
+  // session.info can establish that a different generation has already started.
+  if (runtime.interrupted && event.type !== "session.info" &&
+      event.type !== "approval.settled" && event.type !== "clarify.settled") {
     if (event.type === "message.start") {
       // 新回合开始即解除屏蔽，远程发起的回合和 busy 重试都依赖这里恢复渲染
       return reduceGatewayEvent({ ...runtime, interrupted: undefined }, event, now);
     }
-    if (event.type === "session.info" || event.type === "session.updated") {
-      return reduceInterruptedSessionEvent(runtime, event, payload, now);
+    if (event.type === "session.updated") {
+      return reduceInterruptedSessionEvent(runtime, payload, now);
     }
     if (event.type !== "message.complete" && event.type !== "error" && event.type !== "turn.failed") {
       // 丢弃被中断回合迟到的流式事件；终态事件放行，让半截消息正常收尾
@@ -183,14 +187,21 @@ function reduceGatewayEventInner(
   }
   const afterSettled = reduceAfterSettledTurn(runtime, event, payload, now, reduceGatewayEventInner);
   if (afterSettled !== undefined) return afterSettled;
+  // A phase or a wait is never evidence of a new reply. Check it before
+  // routeToTurn, which can legitimately allocate a row for new content.
+  if (event.type === "turn.phase") {
+    return matchesActiveProgress(runtime, event, payload) ? reduceTurnPhaseEvent(runtime, payload, now) : runtime;
+  }
   const routed = routeToTurn(runtime, event, payload, sessionId, now);
   if (!routed) return runtime;
   runtime = routed;
+  const startedAt = runtime.turnStartedAt ?? (runtime.turnJoinedMidway ? undefined : now);
 
   switch (event.type) {
     case "session.info":
       return reduceSessionInfoEvent(
         runtime,
+        sessionId,
         payload,
         now,
         hasActiveBlockers,
@@ -222,7 +233,11 @@ function reduceGatewayEventInner(
           statusUpdatedAt: undefined,
           retryWait: undefined,
           activeAssistantId: id,
-          turnStartedAt: changedTurn ? now : runtime.turnStartedAt ?? now,
+          executionGeneration: asGeneration((event as Record<string, unknown>).execution_generation ?? payload.execution_generation)
+            ?? (changedTurn ? undefined : runtime.executionGeneration),
+          authorityEpoch: asGeneration((event as Record<string, unknown>).authority_epoch ?? payload.authority_epoch)
+            ?? runtime.authorityEpoch,
+          turnStartedAt: changedTurn ? now : startedAt,
           turnFirstTokenAt: undefined,
           turnJoinedMidway: changedTurn ? undefined : runtime.turnJoinedMidway,
           updatedAt: now,
@@ -260,7 +275,7 @@ function reduceGatewayEventInner(
           ...runtime,
           streamStatus: "streaming",
           activeAssistantId: id,
-          turnStartedAt: runtime.turnStartedAt ?? now,
+          turnStartedAt: startedAt,
           turnFirstTokenAt: runtime.turnFirstTokenAt ?? (text ? now : runtime.turnFirstTokenAt),
           updatedAt: now,
         }),
@@ -324,14 +339,14 @@ function reduceGatewayEventInner(
               ...runtime,
               streamStatus: "streaming" as const,
               activeAssistantId: id,
-              turnStartedAt: runtime.turnStartedAt ?? now,
+              turnStartedAt: startedAt,
               updatedAt: now,
             }
           : clearProviderStatus({
               ...runtime,
               streamStatus: "streaming" as const,
               activeAssistantId: id,
-              turnStartedAt: runtime.turnStartedAt ?? now,
+              turnStartedAt: startedAt,
               updatedAt: now,
             });
         return updateActiveAssistant(
@@ -358,7 +373,7 @@ function reduceGatewayEventInner(
             ...runtime,
             streamStatus: "streaming",
             activeAssistantId: id,
-            turnStartedAt: runtime.turnStartedAt ?? now,
+            turnStartedAt: startedAt,
             statusMessage: displayWait,
             statusKind: waitKind,
             statusUpdatedAt: now,
@@ -399,7 +414,7 @@ function reduceGatewayEventInner(
           ...runtime,
           streamStatus: "streaming",
           activeAssistantId: id,
-          turnStartedAt: runtime.turnStartedAt ?? now,
+          turnStartedAt: startedAt,
           turnFirstTokenAt: runtime.turnFirstTokenAt ?? (text.trim() ? now : runtime.turnFirstTokenAt),
           updatedAt: now,
         }),
@@ -533,7 +548,7 @@ function reduceGatewayEventInner(
           ...runtime,
           streamStatus: "streaming",
           activeAssistantId: id,
-          turnStartedAt: runtime.turnStartedAt ?? now,
+          turnStartedAt: startedAt,
           updatedAt: now,
         }),
         sessionId,
@@ -687,10 +702,8 @@ function reduceGatewayEventInner(
     }
 
     case "status.update":
+      if (isProviderStatusKind(payload.kind) && !matchesActiveProgress(runtime, event, payload)) return runtime;
       return reduceStatusUpdateEvent(runtime, payload, now);
-
-    case "turn.phase":
-      return reduceTurnPhaseEvent(runtime, payload, now);
 
     case "turn.failed":
     case "error": {

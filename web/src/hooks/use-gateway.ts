@@ -17,7 +17,6 @@ import {
   getGatewayClient,
   type GatewayDispatchObserver,
 } from "@/lib/gateway-client";
-import { runningTurnStartedAt } from "@/lib/gateway-reconnect";
 import { humanizeGatewayError, parseGatewayResult } from "@/lib/gateway-result";
 import {
   requestAttachFile,
@@ -63,6 +62,7 @@ import {
 } from "@/lib/session-rewind-rpc";
 import {
   acquireGatewayRuntime,
+  attachedSession as findAttachedSession,
   activeSessionNeedsResync,
   ensureGatewayRuntime,
   resumeMountedSession,
@@ -86,7 +86,9 @@ import {
 import { sessionCreateParams } from "@/lib/session-create";
 import {
   detachGatewaySession,
+  rememberSessionAlias,
   rememberSessionMapping,
+  sessionAttachment,
   resolveGatewaySessionId,
   resolvePersistentSessionId,
 } from "@/lib/session-map";
@@ -97,7 +99,6 @@ import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
 import {
   activeGwStreamStatusAtom,
   appendSteerAtom,
-  applyGatewayEventAtom,
   bindPromptReceiptAtom,
   chatRuntimeBySessionAtom,
   createEmptyChatRuntime,
@@ -106,7 +107,6 @@ import {
   gwSessionIdAtom,
   markSessionInterruptedAtom,
   resetChatSessionAtom,
-  restorePendingPromptsAtom,
   setSessionErrorAtom,
   setSessionYoloAtom,
   startPromptAtom,
@@ -142,7 +142,7 @@ async function rememberPersistentSessionKey(gatewaySessionId: string) {
     const result = await requestSessionTitle(gatewaySessionId);
     if (result.session_key) {
       rememberSessionProfiles([[result.session_key, sessionProfileOf(gatewaySessionId)]]);
-      rememberSessionMapping(gatewaySessionId, result.session_key);
+      rememberSessionAlias(gatewaySessionId, result.session_key);
       mirrorSessionWorkspaceMapping(gatewaySessionId, result.session_key);
     }
   } catch {}
@@ -188,10 +188,8 @@ export function useGateway() {
   const streamStatus = useAtomValue(activeGwStreamStatusAtom);
   const setRuntimeBySession = useSetAtom(chatRuntimeBySessionAtom);
   const setGwSessionId = useSetAtom(gwSessionIdAtom);
-  const applyGatewayEvent = useSetAtom(applyGatewayEventAtom);
   const ensureChatSession = useSetAtom(ensureChatSessionAtom);
   const resetChatSession = useSetAtom(resetChatSessionAtom);
-  const restorePendingPrompts = useSetAtom(restorePendingPromptsAtom);
   const markSessionInterrupted = useSetAtom(markSessionInterruptedAtom);
   const startPromptInStore = useSetAtom(startPromptAtom);
   const bindPromptReceipt = useSetAtom(bindPromptReceiptAtom);
@@ -212,7 +210,7 @@ export function useGateway() {
   const startPrompt = useCallback(
     (params: Parameters<typeof startPromptInStore>[0]) => {
       const persistentId = resolvePersistentSessionId(params.sessionId) ?? params.sessionId;
-      const owner = sessionProfileOf(persistentId) ?? store.get(activeProfileAtom);
+      const owner = params.ownerProfile ?? sessionAttachment(params.sessionId)?.owner ?? sessionProfileOf(params.sessionId) ?? store.get(activeProfileAtom);
       const history = queryClient.getQueryData<MessagesResponse>([
         "session-messages",
         owner,
@@ -220,6 +218,7 @@ export function useGateway() {
       ]);
       startPromptInStore({
         ...params,
+        ownerProfile: owner,
         clientMessageId: params.clientMessageId ?? newClientMessageId(),
         historyBoundaryId: history
           ? messagesResponseToHermesUIMessages(history).at(-1)?.id ?? null
@@ -269,6 +268,7 @@ export function useGateway() {
           [result.stored_session_id, profile],
         ]);
       }
+      rememberSessionMapping(result.session_id, result.stored_session_id ?? result.session_id, owner, result);
       const createdRoute = extractRouteFromSessionPayload(result);
       if (createdRoute) {
         store.set(recordSessionRouteAtom, {
@@ -343,12 +343,15 @@ export function useGateway() {
     async (sessionId: string, ownerProfile?: string | null) => {
       if (!sessionId) return;
       ensureSubscribed();
-      const profile = wireProfile(ownerProfile?.trim() || sessionProfileOf(sessionId));
+      const owner = ownerProfile?.trim() || sessionProfileOf(sessionId);
+      const profile = wireProfile(owner);
+      const attachment = sessionAttachment(sessionId);
       await getGatewayClient().request("session.close", {
         session_id: sessionId,
         ...(profile ? { profile } : {}),
       });
-      detachGatewaySession(sessionId);
+      if (sessionAttachment(sessionId) !== attachment || (owner && attachment?.owner && owner !== attachment.owner)) return;
+      detachGatewaySession(sessionId, owner);
       // Read after the detach completes. Capturing gwSessionId here also
       // restarts Home's prewarm effect whenever a draft is adopted.
       if (store.get(gwSessionIdAtom) === sessionId) setGwSessionId(null);
@@ -358,10 +361,10 @@ export function useGateway() {
   );
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean, clientMessageId?: string) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean, clientMessageId?: string, ownerProfile?: string) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images, retry, clientMessageId });
+      startPrompt({ sessionId, text, now, images, retry, clientMessageId, ownerProfile });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
@@ -373,68 +376,20 @@ export function useGateway() {
     [setSessionError],
   );
 
+  const attachedSession = useCallback(
+    (id: string, owner: string) => findAttachedSession(store, id, owner),
+    [store],
+  );
+
   const resumeSession = useCallback(
     async (persistentSessionId: string, ownerProfile?: string | null): Promise<string> => {
       ensureSubscribed();
       const owner = ownerProfile?.trim() || sessionProfileOf(persistentSessionId);
-      return resumeMountedSession(store, persistentSessionId, owner, (result) => {
-        const resumed = result.resumed ?? persistentSessionId;
-        rememberSessionProfiles([
-          [persistentSessionId, owner],
-          [resumed, owner],
-          [result.session_id, owner],
-        ]);
-        rememberSessionMapping(result.session_id, resumed);
-        mirrorSessionWorkspaceMapping(result.session_id, resumed);
-        setGwSessionId(result.session_id);
-        resetChatSession(result.session_id);
-        const turnStartedAt = runningTurnStartedAt(result);
-        const resumedYolo =
-          typeof result.info?.yolo === "boolean"
-            ? result.info.yolo
-            : typeof result.yolo === "boolean"
-              ? result.yolo
-              : undefined;
-        const resumedRoute = extractRouteFromSessionPayload(result);
-        if (resumedRoute) {
-          store.set(recordSessionRouteAtom, {
-            profile: owner ?? store.get(activeProfileAtom),
-            sessionIds: [result.session_id, resumed, persistentSessionId],
-            route: resumedRoute.route,
-            fromWireRouteView: resumedRoute.fromWireRouteView,
-            origin: "rpc_resume",
-          });
-        }
-        if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
-          applyGatewayEvent({
-            type: "session.info",
-            session_id: result.session_id,
-            payload: {
-              ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
-              ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
-              ...(resumedRoute ? {
-                model: resumedRoute.route.model,
-                provider: resumedRoute.route.provider,
-                ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
-              } : {}),
-            },
-          });
-        }
-        restorePendingPrompts(result.session_id, result.pending_clarify, result.pending_prompts);
-        setSessionTipRedirect((prev) => recordTipRedirect(prev, persistentSessionId, result.resumed));
-        void invalidateSessionListQueries(queryClient);
-      });
+      const result = await resumeMountedSession(store, queryClient, persistentSessionId, owner);
+      setSessionTipRedirect(prev => recordTipRedirect(prev, persistentSessionId, result.resumed));
+      return result.session_id;
     },
-    [
-      applyGatewayEvent,
-      ensureSubscribed,
-      queryClient,
-      resetChatSession,
-      restorePendingPrompts,
-      setGwSessionId,
-      setSessionTipRedirect,
-      store,
-    ],
+    [ensureSubscribed, queryClient, setSessionTipRedirect, store],
   );
 
   const sendPrompt = useCallback(
@@ -703,29 +658,41 @@ export function useGateway() {
   );
 
   const interruptSession = useCallback(
-    async (sessionId: string) => {
-      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
+    async (sessionId: string, ownerProfile?: string) => {
+      const owner = ownerProfile ?? store.get(chatRuntimeBySessionAtom)[sessionId]?.ownerProfile ?? sessionProfileOf(sessionId);
+      const gatewaySessionId = resolveGatewaySessionId(sessionId, id => !owner || sessionProfileOf(id) === owner) ?? sessionId;
       if (!gatewaySessionId) return;
       ensureSubscribed();
+      const current = () => store.get(chatRuntimeBySessionAtom)[gatewaySessionId];
+      const turn = current();
+      if (owner && turn?.ownerProfile && owner !== turn.ownerProfile) throw new Error("当前对话已切换");
+      const sameTurn = () => current()?.ownerProfile === turn?.ownerProfile &&
+        current()?.activeAssistantId === turn?.activeAssistantId;
       const stop = store.set(beginStoppingTurnAtom, gatewaySessionId);
       void stop.done.then((outcome) => {
-        if (outcome === "timed-out") markSessionInterrupted(gatewaySessionId);
+        if (outcome === "timed-out" && sameTurn()) markSessionInterrupted(gatewaySessionId);
       });
 
       try {
-        const profile = wireProfile(sessionProfileOf(gatewaySessionId));
-        await getGatewayClient().request(
+        const profile = wireProfile(owner);
+        const client = getGatewayClient();
+        const generation = turn?.executionGeneration;
+        await client.request(
           "session.interrupt",
-          { session_id: gatewaySessionId, ...(profile ? { profile } : {}) },
+          {
+            session_id: gatewaySessionId,
+            ...(profile ? { profile } : {}),
+            ...(client.isCanonicalGateway && generation != null ? { execution_generation: generation } : {}),
+          },
           { timeoutMs: 10_000 },
         );
       } catch (error) {
         stop.finish("failed");
-        setSessionError({ sessionId: gatewaySessionId, message: errorMessage(error) });
+        if (sameTurn()) setSessionError({ sessionId: gatewaySessionId, message: errorMessage(error) });
         throw error;
       }
 
-      if (store.get(stoppingTurnsAtom)[gatewaySessionId]?.done === stop.done) {
+      if (sameTurn() && store.get(stoppingTurnsAtom)[gatewaySessionId]?.done === stop.done) {
         markSessionInterrupted(gatewaySessionId);
       }
     },
@@ -764,7 +731,7 @@ export function useGateway() {
       const owner = ownerProfile?.trim() || sessionProfileOf(sessionId);
       if (result.session_key) {
         rememberSessionProfiles([[result.session_key, owner]]);
-        rememberSessionMapping(sessionId, result.session_key);
+        rememberSessionAlias(sessionId, result.session_key);
         mirrorSessionWorkspaceMapping(sessionId, result.session_key);
       }
       await Promise.all([
@@ -806,6 +773,8 @@ export function useGateway() {
     closeSession,
     beginPrompt,
     failPrompt,
+    attachedSession,
+    canonicalOpen: connectionState === "open" && getGatewayClient().isCanonicalGateway,
     resumeSession,
     sendPrompt,
     getSessionUsage: requestSessionUsage,

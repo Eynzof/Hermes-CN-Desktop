@@ -223,6 +223,9 @@ export function sameStableMessage(stored: HermesUIMessage, live: HermesUIMessage
 
 export function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMessage): boolean {
   if (stored.id === live.id || hasSamePersistedId(stored, live)) return true;
+  if (stored.role === "user" && live.role === "user" && stored.metadata?.clientMessageId && live.metadata?.clientMessageId) {
+    return stored.metadata.clientMessageId === live.metadata.clientMessageId;
+  }
   if (sameStableMessage(stored, live) === true) return true;
   if (stored.role !== live.role) return false;
   if (stored.metadata?.persistedId !== undefined && live.metadata?.persistedId !== undefined) return false;
