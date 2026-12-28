@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,27 +20,31 @@ const MAX_TOTAL_SOURCE_BYTES: u64 = 250 * 1024 * 1024;
 
 const CONFIG_FILES: &[&str] = &["config.yaml", ".env", "auth.json", ".anthropic_oauth.json"];
 
-const SENSITIVE_KEY_NEEDLES: &[&str] = &[
-    "api_key",
-    "apikey",
-    "api-key",
-    "authorization",
-    "x-hermes-session-token",
-    "session_token",
-    "sessiontoken",
-    "session-token",
-    "secret",
-    "password",
-    "access_token",
-    "accesstoken",
-    "refresh_token",
-    "refreshtoken",
-    "key_env",
-    "token",
-];
-
+// Match both structured names and assignments (env, headers, JSON and query
+// strings). "key" needs a component boundary to avoid matching e.g. "monkey".
+static SENSITIVE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)api[_-]?key | authorization | basic[_-]?auth | secret | password | key_env
+        | token | ticket | (?:^|[_.-])(?:key|cookie)(?:$|[_.-])",
+    )
+    .expect("valid sensitive key regex")
+});
+static METRIC_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:tokenizer|token[_-]?(?:count|usage|limit)|(?:input|output|max|total|completion|prompt)[_-]?tokens)$")
+        .expect("valid token metric regex")
+});
+static USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s?#"<>]+@"#).expect("valid URL userinfo regex")
+});
+static WS_TICKET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(hermes-(?:gateway|plugin)-ticket\.)[^\s,"'\]]+"#)
+        .expect("valid websocket ticket regex")
+});
 static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9_.\-+/=]{8,}").expect("valid bearer redaction regex")
+    Regex::new(r"(?i)\b(Bearer[ \t]+)[A-Za-z0-9_.~+/=-]+").expect("valid bearer redaction regex")
+});
+static BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(Basic[ \t]+)([A-Za-z0-9+/]+=*)").expect("valid Basic regex")
 });
 static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -47,24 +52,22 @@ static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid token redaction regex")
 });
-static QUERY_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)([?&](?:token|session_token|access_token|refresh_token)=)[^&\s]+")
-        .expect("valid query token redaction regex")
+static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([a-zA-Z0-9_.%-]+)["']?[ \t]*[:=][ \t]*|(--[a-zA-Z0-9_.-]+)[ \t]+"#)
+        .expect("valid assignment regex")
 });
-static KEY_VALUE_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+static VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?ix)
-        ( ["']?
-          [A-Za-z0-9_.-]*
-          (?: api[_-]?key | authorization | x-hermes-session-token | session[_-]?token | secret | password | access[_-]?token | refresh[_-]?token | key_env | token )
-          [A-Za-z0-9_.-]*
-          ["']? \s* [:=] \s* ["']? )
-        ( [^"'\s,;}]+ )
-        ( ["']? )
-        "#,
+        r#"(?ix)\A(?:
+              "(?:\\(?s:.)|[^"\\])*(?:"|\\?\z)
+            | '(?:\\(?s:.)|[^'\\])*(?:'|\\?\z)
+            | (?:(?:Basic|Bearer)[\x20\t]+)?[^"'\s,;}\]]+
+        )"#,
     )
-    .expect("valid key/value redaction regex")
+    .expect("valid quoted value regex")
 });
+static QUERY_VALUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\A[^&\s#"']+"#).expect("valid query value regex"));
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -288,9 +291,9 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
         hermes_home,
         hermes_home_base,
         current_profile,
-        runtime_info: redact_json(runtime_info_value),
-        desktop_state: redact_json(desktop_state),
-        selected_env: redact_json(selected_environment()),
+        runtime_info: runtime_info_value,
+        desktop_state,
+        selected_env: selected_environment(),
         smoke_failure_output: runtime::smoke_output::last_failure_output(),
     })
 }
@@ -310,6 +313,33 @@ fn build_debug_bundle(
         "Hermes Agent 中文社区桌面版 debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n请直接把整个 zip 发给开发者用于排查问题。\n",
     )?;
 
+    add_diagnostics(&mut bundle, &snapshot, input)?;
+    add_config_snapshots(&mut bundle, &snapshot);
+    add_log_directories(&mut bundle, &snapshot);
+    add_runtime_artifacts(&mut bundle, &snapshot);
+
+    let included_files = bundle.included_files;
+    let mut warnings = bundle.finish()?;
+    let size_bytes = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
+
+    warnings.sort();
+    warnings.dedup();
+
+    Ok(ExportDebugBundleResult {
+        ok: true,
+        zip_path: zip_path.to_string_lossy().to_string(),
+        directory_path: output_dir.to_string_lossy().to_string(),
+        size_bytes,
+        included_files,
+        warnings,
+    })
+}
+
+fn add_diagnostics(
+    bundle: &mut DebugBundleWriter,
+    snapshot: &DebugStateSnapshot,
+    input: ExportDebugBundleInput,
+) -> AppResult<()> {
     bundle.add_json(
         "diagnostics/manifest.json",
         &json!({
@@ -339,38 +369,17 @@ fn build_debug_bundle(
     bundle.add_json("diagnostics/selected-env.json", &snapshot.selected_env)?;
 
     if let Some(renderer) = input.renderer_diagnostics {
-        bundle.add_json("diagnostics/renderer.json", &redact_json(renderer))?;
+        bundle.add_json("diagnostics/renderer.json", &renderer)?;
     }
     if let Some(frontend_debug) = input.frontend_debug {
-        bundle.add_json(
-            "diagnostics/frontend-debug-bus.json",
-            &redact_json(frontend_debug),
-        )?;
+        bundle.add_json("diagnostics/frontend-debug-bus.json", &frontend_debug)?;
     }
 
     if !snapshot.smoke_failure_output.is_empty() {
         bundle.add_text("runtime/smoke-check.txt", &snapshot.smoke_failure_output)?;
     }
 
-    add_config_snapshots(&mut bundle, &snapshot);
-    add_log_directories(&mut bundle, &snapshot);
-    add_runtime_artifacts(&mut bundle, &snapshot);
-
-    let included_files = bundle.included_files;
-    let mut warnings = bundle.finish()?;
-    let size_bytes = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
-
-    warnings.sort();
-    warnings.dedup();
-
-    Ok(ExportDebugBundleResult {
-        ok: true,
-        zip_path: zip_path.to_string_lossy().to_string(),
-        directory_path: output_dir.to_string_lossy().to_string(),
-        size_bytes,
-        included_files,
-        warnings,
-    })
+    Ok(())
 }
 
 struct DebugBundleWriter {
@@ -391,17 +400,22 @@ impl DebugBundleWriter {
     }
 
     fn add_json(&mut self, entry_name: &str, value: &Value) -> AppResult<()> {
-        let text = serde_json::to_string_pretty(value)
+        let text = serde_json::to_string_pretty(&redact_json(value))
             .map_err(|e| AppError::Internal(format!("Failed to serialize JSON: {e}")))?;
-        self.add_text(entry_name, &format!("{text}\n"))
+        self.write_entry(entry_name, &format!("{text}\n"))
     }
 
     fn add_text(&mut self, entry_name: &str, text: &str) -> AppResult<()> {
+        self.write_entry(entry_name, &redact_text(text))
+    }
+
+    // Accept only sanitized content, including already serialized JSON/YAML.
+    fn write_entry(&mut self, entry_name: &str, text: &str) -> AppResult<()> {
         let opts = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o644);
         self.zip
-            .start_file(safe_entry_name(entry_name), opts)
+            .start_file(safe_entry_name(&redact_text(entry_name)), opts)
             .map_err(zip_err)?;
         self.zip.write_all(text.as_bytes())?;
         self.included_files += 1;
@@ -409,6 +423,19 @@ impl DebugBundleWriter {
     }
 
     fn add_redacted_file(&mut self, path: &Path, entry_name: &str) -> AppResult<()> {
+        // Managed host-state contains bare credentials, including atomic
+        // write temps like host-serve.token.tmp. There is no key to match.
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if name
+            .split('.')
+            .any(|part| matches!(part, "token" | "ticket" | "key" | "pem" | "secret"))
+        {
+            return Ok(());
+        }
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(err) => {
@@ -436,6 +463,11 @@ impl DebugBundleWriter {
 
         let mut file = File::open(path)?;
         let size = meta.len();
+        if CONFIG_FILES.contains(&name.as_str())
+            && size > MAX_TEXT_FILE_BYTES.min(MAX_TOTAL_SOURCE_BYTES - self.source_bytes)
+        {
+            return self.add_text(entry_name, "[配置文件超出读取上限，内容已省略]");
+        }
         let take_tail = size > MAX_TEXT_FILE_BYTES;
         let read_bytes = if take_tail {
             self.warnings.push(format!(
@@ -458,16 +490,48 @@ impl DebugBundleWriter {
         limited.read_to_end(&mut bytes)?;
         self.source_bytes = self.source_bytes.saturating_add(bytes.len() as u64);
 
+        if name == ".env" {
+            // Even a custom variable or a comment can contain a credential.
+            // Retain the names only, never interpolated values or parse errors.
+            let mut names = String::new();
+            for item in dotenvy::from_read_iter(bytes.as_slice()) {
+                let Ok((key, _)) = item else {
+                    self.warnings
+                        .push("无法完整解析 .env，仅收录已解析的变量名".into());
+                    break;
+                };
+                names.push_str(&format!("{key}=***\n"));
+            }
+            return self.add_text(entry_name, &names);
+        }
+        if name == "config.yaml" {
+            // Folded and block scalars can put the whole secret on later lines.
+            return match serde_yaml::from_slice::<Value>(&bytes)
+                .and_then(|value| serde_yaml::to_string(&redact_json(&value)))
+            {
+                Ok(text) => self.write_entry(entry_name, &text),
+                Err(_) => self.add_text(entry_name, "[无法解析配置文件，内容已省略]"),
+            };
+        }
+        if matches!(name.as_str(), "auth.json" | ".anthropic_oauth.json") {
+            // Decode escaped property names before checking them. Don't fall
+            // back to partially parsed plaintext for a damaged credential file.
+            return match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) => self.add_json(entry_name, &value),
+                Err(_) => self.add_text(entry_name, "[无法解析凭据文件，内容已省略]"),
+            };
+        }
         let mut text = String::from_utf8_lossy(&bytes).to_string();
         if take_tail {
+            // The first partial line may have lost its credential name.
+            let tail = text.split_once('\n').map_or("", |(_, tail)| tail);
             text = format!(
                 "[Hermes Debug Bundle] 原文件大小 {} bytes；此文件仅收录尾部 {} bytes。\n\n{}",
                 size,
                 bytes.len(),
-                text
+                tail
             );
         }
-        let text = redact_text(&text);
         self.add_text(entry_name, &text)
     }
 
@@ -536,7 +600,11 @@ impl DebugBundleWriter {
 
     fn finish(self) -> AppResult<Vec<String>> {
         self.zip.finish().map_err(zip_err)?;
-        Ok(self.warnings)
+        Ok(self
+            .warnings
+            .iter()
+            .map(|warning| redact_text(warning))
+            .collect())
     }
 }
 
@@ -722,39 +790,100 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn redact_json(value: Value) -> Value {
+fn redact_json(value: &Value) -> Value {
     match value {
-        Value::String(s) => Value::String(redact_text(&s)),
-        Value::Array(items) => Value::Array(items.into_iter().map(redact_json).collect()),
+        Value::String(s) => Value::String(redact_text(s)),
+        Value::Array(items) => {
+            let mut mask_next = false;
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| {
+                        let mask = mask_next;
+                        mask_next = item.as_str().is_some_and(|arg| {
+                            arg.starts_with("--") && !arg.contains('=') && is_sensitive_key(arg)
+                        });
+                        if mask {
+                            json!("***")
+                        } else {
+                            redact_json(item)
+                        }
+                    })
+                    .collect(),
+            )
+        }
         Value::Object(map) => {
             let mut next = serde_json::Map::new();
             for (key, value) in map {
-                if is_sensitive_key(&key) {
-                    next.insert(key, Value::String("***".to_string()));
+                let safe = if is_sensitive_key(key) && !value.is_boolean() {
+                    json!("***")
                 } else {
-                    next.insert(key, redact_json(value));
-                }
+                    redact_json(value)
+                };
+                next.insert(redact_text(key), safe);
             }
             Value::Object(next)
         }
-        other => other,
+        other => other.clone(),
     }
 }
 
+fn redact_assignments(text: &str) -> String {
+    let mut out = String::new();
+    let mut offset = 0;
+    // Scan names first so "stderr: KEY=..." and "url=...?token=..." cannot
+    // swallow nested assignments. A quoted secret is consumed in its entirety.
+    for captures in ASSIGNMENT_RE.captures_iter(text) {
+        let key = captures.get(1).or_else(|| captures.get(2)).unwrap();
+        if key.start() < offset {
+            continue;
+        }
+        let decoded = urlencoding::decode(key.as_str()).unwrap_or_else(|_| key.as_str().into());
+        if !is_sensitive_key(&decoded) {
+            continue;
+        }
+        let start = captures.get(0).unwrap().end();
+        let query = text[..key.start()].ends_with(['?', '&', '#'])
+            && text[..start].trim_end().ends_with('=')
+            && !text[start..].starts_with(['"', '\'']);
+        let pattern = if query { &QUERY_VALUE_RE } else { &VALUE_RE };
+        let Some(value) = pattern.find(&text[start..]) else {
+            continue;
+        };
+        out.push_str(&text[offset..start]);
+        match value.as_str().as_bytes()[0] {
+            b'"' => out.push_str(r#""***""#),
+            b'\'' => out.push_str("'***'"),
+            _ => out.push_str("***"),
+        }
+        offset = start + value.end();
+    }
+    out.push_str(&text[offset..]);
+    out
+}
+
 pub(crate) fn redact_text(input: &str) -> String {
-    let text = BEARER_RE.replace_all(input, "${1}***");
-    let text = LONG_TOKEN_RE.replace_all(&text, "***");
-    let text = QUERY_TOKEN_RE.replace_all(&text, "${1}***");
-    KEY_VALUE_SECRET_RE
-        .replace_all(&text, "${1}***${3}")
-        .to_string()
+    let text = USERINFO_RE.replace_all(input, "${1}***@");
+    let text = redact_assignments(&text);
+    let text = WS_TICKET_RE.replace_all(&text, "${1}***");
+    let text = BEARER_RE.replace_all(&text, "${1}***");
+    let text = BASIC_RE.replace_all(&text, |captures: &regex::Captures<'_>| {
+        // Standalone Basic credentials must decode to user:pass. Ordinary
+        // phrases such as "Basic settings" must remain readable.
+        if STANDARD
+            .decode(&captures[2])
+            .is_ok_and(|bytes| bytes.contains(&b':'))
+        {
+            format!("{}***", &captures[1])
+        } else {
+            captures[0].to_string()
+        }
+    });
+    LONG_TOKEN_RE.replace_all(&text, "***").into_owned()
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_lowercase();
-    SENSITIVE_KEY_NEEDLES
-        .iter()
-        .any(|needle| lower.contains(needle))
+    SENSITIVE_KEY_RE.is_match(key) && !METRIC_KEY_RE.is_match(key)
 }
 
 fn join_entry_path(prefix: &str, rel: &Path) -> String {
@@ -819,16 +948,180 @@ mod tests {
             "sessionToken": "abc123456789",
             "nested": { "api_key": "sk-abcdefghijklmnop123456", "normal": "ok" }
         });
-        let out = redact_json(value);
+        let out = redact_json(&value);
         assert_eq!(out["sessionToken"], "***");
         assert_eq!(out["nested"]["api_key"], "***");
         assert_eq!(out["nested"]["normal"], "ok");
     }
 
     #[test]
+    fn redacts_compound_keys_and_complete_quoted_values() {
+        let out = redact_text(
+            r#"FEISHU_ENCRYPT_KEY=privateEnc API_SERVER_KEY=privateServer
+FEISHU_APP_SECRET='private app value' OPENAI_API_KEY=privateOpenAI
+export ANTHROPIC_API_KEY="private \"quoted\" tail" FOO_PASSWORD=privatePass
+FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
+{"webappBasicAuthPasswordHash":"privateHash","APP_TOKEN_BACKUP":"privateBackup","port":9120}"#,
+        );
+        for fragment in ["private", "app value", "quoted", "tail", "b c"] {
+            assert!(!out.contains(fragment), "{out}");
+        }
+        assert!(out.contains(r#""port":9120"#));
+    }
+
+    #[test]
+    fn redacts_auth_headers_proxy_urls_and_ticket_protocols() {
+        let out = redact_text(
+            "https://privateUser:p%40ss@host/p?token=privateA&profile=dev&token=privateB&api_key=privateC\n\
+             url=?%74oken=private;privateTail,privateValue&mode=dev&token=<private>\n\
+             HTTP_PROXY=http://privateHttp:privatePwd@proxy:8888\n\
+             ALL_PROXY=socks5h://privateProxy:privatePass@proxy:1080\n\
+             Authorization: Basic cHJpdmF0ZQ==\nAuthorization: Bearer short\n\
+             X-Hermes-Gateway-Ticket: privateHeader\n\
+             Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.privateWs, hermes-plugin-ticket.privatePlugin",
+        );
+        for fragment in ["private", "p%40ss", "cHJpdmF0ZQ", "short"] {
+            assert!(!out.contains(fragment), "{out}");
+        }
+        assert!(out.contains("host/p?token=***&profile=dev&token=***&api_key=***"));
+        assert!(out.contains("proxy:1080"));
+        assert_eq!(redact_text(&out), out);
+    }
+
+    #[test]
+    fn redacts_nested_webapp_env_and_gateway_diagnostics() {
+        let out = redact_json(&json!({
+            "rendererRuntime": {
+                "sessionTokenPresent": false,
+                "wsUrl": "wss://host/ws?ticket=privateQuery",
+                "nested": [{"gatewayTicket": "privateTicket", "API_SERVER_KEY": "privateServer"}],
+                "webappBasicAuth": { "username": "privateUser", "passwordHash": "privateHash" }
+            },
+            "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "privateUsername",
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH": "privateHash",
+            "HERMES_DASHBOARD_BASIC_AUTH_SECRET": "privateSecret",
+            "HTTP_PROXY": "http://privateUser:privatePass@proxy:8080"
+        }));
+        assert!(!out.to_string().contains("private"), "{out}");
+        assert_eq!(out["rendererRuntime"]["sessionTokenPresent"], false);
+    }
+
+    #[test]
     fn safe_entry_name_strips_path_traversal() {
         assert_eq!(safe_entry_name("logs/../evil/./x"), "logs/evil/x");
         assert_eq!(safe_entry_name("/absolute/path"), "absolute/path");
+    }
+
+    #[test]
+    fn gateway_runtime_omits_raw_host_tokens_including_atomic_write_temps() {
+        let dir = TempDir::new().unwrap();
+        let runtime = dir.path().join("gateway-runtime");
+        let state = runtime.join("host-state");
+        fs::create_dir_all(&state).unwrap();
+        for name in ["host-serve.token", "host-gateway.token.tmp"] {
+            fs::write(state.join(name), "opaque-without-key-or-prefix").unwrap();
+        }
+        fs::write(state.join("host-serve.json"), r#"{"pid":1234}"#).unwrap();
+        let zip = dir.path().join("report.zip");
+        let mut writer = DebugBundleWriter::new(File::create(&zip).unwrap());
+        writer
+            .add_redacted_dir(&runtime, "runtime/gateway-runtime")
+            .unwrap();
+        writer.finish().unwrap();
+        let archive = zip::ZipArchive::new(File::open(zip).unwrap()).unwrap();
+        assert_eq!(
+            archive.file_names().collect::<Vec<_>>(),
+            ["runtime/gateway-runtime/host-state/host-serve.json"]
+        );
+    }
+
+    #[test]
+    fn redacts_cli_arguments_and_standalone_http_credentials() {
+        let out = redact_json(&json!({
+            "commandLine": "gateway --token privateArg --api-key 'private key' --port 9120",
+            "commandArgs": ["--token", "privateArg", "--api-key", "private key", "--port", "9120"],
+            "message": "Basic dXNlcjpwYXNz Bearer privateBearer",
+            "stats": "Basic settings: tokenizer=fast token_count=18 max_tokens=1024",
+        }));
+        assert!(!out.to_string().contains("private"), "{out}");
+        assert!(!out.to_string().contains("dXNlcjpwYXNz"));
+        assert_eq!(out["commandArgs"][5], "9120");
+        assert_eq!(
+            out["stats"],
+            "Basic settings: tokenizer=fast token_count=18 max_tokens=1024"
+        );
+    }
+
+    #[test]
+    fn bundle_redacts_config_smoke_failure_output_and_diagnostics_at_write_time() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        fs::write(
+            home.join("config.yaml"),
+            "webapp:\n  basic_auth:\n    password: |\n      private multi\n      line tail\nport: 9120\n",
+        ).unwrap();
+        fs::write(
+            home.join(".env"),
+            "FEISHU_ENCRYPT_KEY=privateEnv\nAPI_SERVER_KEY=\"private value tail\"\n\
+             HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=privateHash\nCUSTOM_CREDENTIAL=privateOpaque\n",
+        )
+        .unwrap();
+        fs::write(
+            home.join("auth.json"),
+            r#"{"providers":[{"api_key":"private one tail","ticket":"privateAuth","refresh\u005ftoken":"privateRefresh"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".anthropic_oauth.json"),
+            r#"{"accessToken":"private access tail","refreshToken":"privateRefresh"}"#,
+        )
+        .unwrap();
+        let snapshot = DebugStateSnapshot {
+            generated_at_unix_ms: 0,
+            hermes_home: home.to_string_lossy().into_owned(),
+            hermes_home_base: String::new(),
+            current_profile: "default?token=privateManifest".into(),
+            runtime_info: json!({"stderr": "Authorization: Basic cHJpdmF0ZQ=="}),
+            desktop_state: json!({"lastRuntimeError": "gateway failed ?token=privateError"}),
+            selected_env: json!({"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "privatePassword"}),
+            smoke_failure_output: "stderr: API_SERVER_KEY=\"private smoke tail\"\nstdout: https://privateUser:privatePass@host?token=privateSmoke".into(),
+        };
+        let zip = home.join("report.zip");
+        let mut writer = DebugBundleWriter::new(File::create(&zip).unwrap());
+        add_config_snapshots(&mut writer, &snapshot);
+        add_diagnostics(
+            &mut writer,
+            &snapshot,
+            ExportDebugBundleInput {
+                renderer_diagnostics: Some(
+                    json!({"rendererRuntime":{"sessionToken":"privateSession"}}),
+                ),
+                frontend_debug: Some(json!({"stdout":"FEISHU_ENCRYPT_KEY=privateKey"})),
+            },
+        )
+        .unwrap();
+        writer.finish().unwrap();
+
+        let mut archive = zip::ZipArchive::new(File::open(zip).unwrap()).unwrap();
+        assert_eq!(archive.len(), 11);
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            for fragment in ["private", "tail", "cHJpdmF0ZQ"] {
+                assert!(!text.contains(fragment), "{}: {text}", entry.name());
+            }
+            assert!(text.contains("***"), "{}: {text}", entry.name());
+            if entry.name().ends_with(".json") {
+                serde_json::from_str::<Value>(&text).unwrap();
+            }
+            if entry.name().ends_with("config.yaml.redacted.txt") {
+                assert!(text.contains("9120"));
+            }
+            if entry.name() == "runtime/smoke-check.txt" {
+                assert!(text.contains("stderr:") && text.contains("stdout:"));
+            }
+        }
     }
 
     #[test]

@@ -37,6 +37,26 @@ const context = {
 };
 
 describe("config migration assistant prompt", () => {
+  it.each(["runtimeConfig", "process"])("omits credentials from %s endpoints before prompting", (source) => {
+    const gatewayUrl = "wss://privateUser:privatePass@host/api/ws?token=privateSession&ticket=privateTicket";
+    const apiBaseUrl = "https://privateAdmin:privateProxy@host/v1?api_key=privateKey";
+    const input = {
+      runtimeConfig: source === "runtimeConfig" ? { gatewayUrl, dashboardApiBaseUrl: apiBaseUrl } : null,
+      runtimeInfo: {
+        ...context.runtimeInfo,
+        process: {
+          ...context.runtimeInfo.process, gatewayUrl, apiBaseUrl,
+          currentProfile: "work Authorization: Basic cHJpdmF0ZQ== Bearer privateBearer",
+        },
+      },
+    };
+    for (const text of [summarizeConfigMigrationRuntimeContext(input), buildConfigMigrationAssistantPrompt(input)]) {
+      expect(text).not.toMatch(/private|cHJpdmF0ZQ|[?&](token|ticket|api_key)=/);
+      expect(text).toContain("wss://host/api/ws");
+      expect(text).toContain("https://host/v1");
+    }
+  });
+
   it("summarizes runtime context without requiring a native migration scan", () => {
     const summary = summarizeConfigMigrationRuntimeContext(context);
     expect(summary).toContain("当前桌面端 profile：default");
