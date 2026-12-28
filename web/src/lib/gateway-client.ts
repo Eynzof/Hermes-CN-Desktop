@@ -537,18 +537,19 @@ export class GatewayClient {
     const guardedWrite = isGuardedCanonicalWrite(method, rawParams);
 
     if (guardedWrite) {
-      const mustVerifyDescribe =
-        this.isCanonicalGateway ||
-        Boolean(this.describePromise) ||
-        this.canonical.describeState === "failed" ||
-        "expected_route" in rawParams;
-      if (mustVerifyDescribe) {
+      // H192 P1-8: Even on an unrecognized non-native socket whose describeState is still
+      // "pending" (and even when expected_route is omitted), negotiate runtime.describe
+      // before dispatching ANY guarded write until explicitly confirmed non-canonical (-32601).
+      if (this.canonical.describeState !== "not_canonical") {
+        await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+        if (typeof options === "object") options.dispatch?.beforeSend();
         await this.ensureCanonicalDescribe(connectTimeoutMs);
-        if (this.canonical.describeState === "not_canonical") {
+        const stateAfterDescribe = this.canonical.describeState as string;
+        if (stateAfterDescribe === "not_canonical") {
           const { expected_route: _dropped, ...legacyParams } = rawParams;
           return this.send<T>(method, legacyParams, options);
         }
-        if (this.canonical.describeState !== "resolved") {
+        if (stateAfterDescribe !== "resolved") {
           throw new RouteUnconfirmedError(
             "无法确认内核路由守卫能力，已阻止无保护写入，请重连后重试。",
           );
@@ -728,6 +729,9 @@ export class GatewayClient {
     return this.canonical.resolveProfileForEvent(sessionId, replayEpoch, subscriptionId);
   }
   hasAmbiguousProfile(sessionId: string) { return this.canonical.hasAmbiguousProfile(sessionId); }
+  isForeignEventForProfile(sessionId: string, mountedProfile: string | undefined, replayEpoch?: string, subscriptionId?: string) {
+    return this.canonical.isForeignEventForProfile(sessionId, mountedProfile, replayEpoch, subscriptionId);
+  }
   clearModelConfirmToken(sessionId: string, profile?: string) {
     this.canonical.clearConfirmToken(sessionId, "model", profile);
   }

@@ -33,8 +33,20 @@ class MockWebSocket {
 
   send(data: string) {
     this.all.push(data);
+    const frame = JSON.parse(data) as { id?: string; method?: string };
+    // 旧非规范内核不实现 runtime.describe，按 JSON-RPC -32601 回复。
+    if (frame.method === "runtime.describe" && frame.id) {
+      this.onmessage?.({
+        data: JSON.stringify({
+          jsonrpc: "2.0",
+          id: frame.id,
+          error: { code: -32601, message: "Method not found" },
+        }),
+      });
+      return;
+    }
     // 握手帧单独记，旧用例按「业务帧」数个数。
-    if (JSON.parse(data).method !== "client.capabilities") this.sent.push(data);
+    if (frame.method !== "client.capabilities") this.sent.push(data);
   }
 
   close(code?: number, reason?: string) {
@@ -178,8 +190,9 @@ describe("GatewayClient", () => {
     await connected;
 
     const request = client.request("prompt.submit", { session_id: "s1", text: "hi" });
-    await Promise.resolve();
-    expect(MockWebSocket.instances[0].sent).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances[0].sent).toHaveLength(1);
+    });
 
     client.close();
     await expect(request).rejects.toThrow("WebSocket closed");

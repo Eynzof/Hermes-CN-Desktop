@@ -713,9 +713,11 @@ export function DetailRoute() {
     delivery: {
       queued?: boolean;
       queuedEntryId?: string;
+      queueKey?: string;
       expectedRoute?: string;
       onDelivered?: () => void;
       awaitAdmission?: boolean;
+      recoveryGroupId?: string;
       stoppedTurn?: Promise<StopOutcome>;
     } = {},
   ) => {
@@ -739,6 +741,9 @@ export function DetailRoute() {
       },
       connect: connectForPrompt,
       ...delivery,
+      ...(delivery.queued || delivery.queuedEntryId
+        ? { queueKey: delivery.queueKey ?? queueKey ?? undefined }
+        : {}),
     }, {
       ...payload,
       workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,

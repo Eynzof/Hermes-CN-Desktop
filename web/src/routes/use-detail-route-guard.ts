@@ -44,6 +44,28 @@ interface UseDetailRouteGuardArgs {
   setComposerPrefill: Dispatch<SetStateAction<ComposerPrefillState>>;
 }
 
+/**
+ * Module-level cache mapping `(profile, sessionId, detailUpdatedAt) -> requestSeq`
+ * so unmounting & remounting DetailRoute with a stale React Query cache entry
+ * never mints a fresh requestSeq that overwrites a newer live WS RouteView (P1-4).
+ */
+const MAX_DETAIL_SEQ_CACHE = 128;
+const detailUpdatedAtSeqCache = new Map<string, number>();
+
+function rememberDetailUpdatedSeq(cacheKey: string, seq: number): void {
+  detailUpdatedAtSeqCache.delete(cacheKey);
+  detailUpdatedAtSeqCache.set(cacheKey, seq);
+  while (detailUpdatedAtSeqCache.size > MAX_DETAIL_SEQ_CACHE) {
+    const oldest = detailUpdatedAtSeqCache.keys().next().value;
+    if (oldest === undefined) break;
+    detailUpdatedAtSeqCache.delete(oldest);
+  }
+}
+
+export function __resetDetailRouteSeqCacheForTests(): void {
+  detailUpdatedAtSeqCache.clear();
+}
+
 export function useDetailRouteGuard({
   ownerProfile,
   taskId,
@@ -88,7 +110,19 @@ export function useDetailRouteGuard({
   }
   prevDetailFetchingRef.current = sessionFetching;
   if (sessionUpdatedAt > 0 && sessionUpdatedAt !== lastDetailUpdatedAtRef.current) {
-    settledDetailSeqRef.current = inFlightDetailSeqRef.current ?? currentRouteObservationSeq();
+    const cacheKey = `${scopeKey}\0${sessionUpdatedAt}`;
+    const cachedSeq = detailUpdatedAtSeqCache.get(cacheKey);
+    if (cachedSeq !== undefined) {
+      settledDetailSeqRef.current = cachedSeq;
+    } else if (inFlightDetailSeqRef.current !== undefined) {
+      settledDetailSeqRef.current = inFlightDetailSeqRef.current;
+      rememberDetailUpdatedSeq(cacheKey, inFlightDetailSeqRef.current);
+    } else {
+      // Mounted with pre-existing React Query cache (no witnessed fetch on this mount):
+      // assign 0 so any live WS/RPC observation (>= 1) strictly takes precedence on remount (P1-4).
+      settledDetailSeqRef.current = 0;
+      rememberDetailUpdatedSeq(cacheKey, 0);
+    }
     lastDetailUpdatedAtRef.current = sessionUpdatedAt;
     if (!sessionFetching) inFlightDetailSeqRef.current = undefined;
   }

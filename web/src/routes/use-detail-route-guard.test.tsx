@@ -14,7 +14,7 @@ import {
   recordSessionRouteAtom,
   routeMismatchByKeyAtom,
 } from "@/stores/session-route";
-import { useDetailRouteGuard } from "./use-detail-route-guard";
+import { __resetDetailRouteSeqCacheForTests, useDetailRouteGuard } from "./use-detail-route-guard";
 
 const rollbackMocks = vi.hoisted(() => ({
   findTurnRollbackCheckpoint: vi.fn(),
@@ -32,6 +32,7 @@ vi.mock("@/lib/rollback-rpc", async (importOriginal) => {
 
 afterEach(() => {
   cleanup();
+  __resetDetailRouteSeqCacheForTests();
   vi.clearAllMocks();
 });
 
@@ -302,5 +303,92 @@ describe("useDetailRouteGuard real hook integration (Round 2 P0-2 & P1-4)", () =
     expect(result.current.model?.model).toBe("model-b");
     expect(result.current.expectedRouteToken).toBe(liveWsRouteSameRev.token);
     expect(new RouteMismatchError({ actualRoute: routeB, actualModel: "model-b", reason: "route_mismatch" })).toBeInstanceOf(RouteMismatchError);
+  });
+
+  it("P1-4 (remount): unmounting and remounting with the same cached REST sessionData A NEVER overwrites live WS route B at the same revision", () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+
+    const cachedDetailA: SessionDetail = {
+      id: "sess-remount",
+      model: "model-a",
+      provider: "openai",
+      title: "Remount Test",
+      started_at: 1,
+      ended_at: null,
+      message_count: 2,
+      input_tokens: 0,
+      output_tokens: 0,
+      estimated_cost_usd: null,
+      route: routeA, // revision 5
+    };
+    const liveWsRouteSameRev: RouteView = {
+      ...routeB,
+      revision: 5,
+    };
+
+    const firstMount = renderHook(
+      () =>
+        useDetailRouteGuard({
+          ownerProfile: "chief",
+          taskId: "sess-remount",
+          restSessionId: "sess-remount",
+          sessionData: cachedDetailA,
+          sessionFetching: false,
+          sessionUpdatedAt: 1000,
+          sessionError: false,
+          sessionUsage: null,
+          switchingModel: false,
+          supportsRouteGuard: true,
+          hasRouteGuard: () => true,
+          refreshUsage: async () => {},
+          ensureGatewaySession: async () => "gw-remount",
+          composerDraftKey: null,
+          setComposerPrefill: vi.fn(),
+        }),
+      { wrapper },
+    );
+    expect(firstMount.result.current.model?.model).toBe("model-a");
+
+    // Live WS pushes route B at revision 5.
+    act(() => {
+      store.set(recordSessionRouteAtom, {
+        profile: "chief",
+        sessionIds: ["sess-remount"],
+        route: liveWsRouteSameRev,
+        fromWireRouteView: true,
+        origin: "ws_event",
+      });
+    });
+    expect(firstMount.result.current.model?.model).toBe("model-b");
+
+    // Unmount and remount component while React Query still holds stale cachedDetailA (updatedAt=1000)!
+    firstMount.unmount();
+
+    const remount = renderHook(
+      () =>
+        useDetailRouteGuard({
+          ownerProfile: "chief",
+          taskId: "sess-remount",
+          restSessionId: "sess-remount",
+          sessionData: cachedDetailA,
+          sessionFetching: false,
+          sessionUpdatedAt: 1000,
+          sessionError: false,
+          sessionUsage: null,
+          switchingModel: false,
+          supportsRouteGuard: true,
+          hasRouteGuard: () => true,
+          refreshUsage: async () => {},
+          ensureGatewaySession: async () => "gw-remount",
+          composerDraftKey: null,
+          setComposerPrefill: vi.fn(),
+        }),
+      { wrapper },
+    );
+
+    // MUST stay on live WS route B (NEVER regress to stale cached REST A)!
+    expect(remount.result.current.model?.model).toBe("model-b");
+    expect(remount.result.current.expectedRouteToken).toBe(liveWsRouteSameRev.token);
   });
 });

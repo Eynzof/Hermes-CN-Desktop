@@ -51,6 +51,8 @@ export interface GatewayClientLike {
   resolveEventProfile?(sessionId: string, replayEpoch?: string, subscriptionId?: string): string | undefined;
   /** 同 sessionId 是否存在多个档案绑定（禁止无作用域猜测，P1-2）。 */
   hasAmbiguousProfile?(sessionId: string): boolean;
+  /** 判断事件帧的 replay_epoch/subscription_id 是否与当前挂载档案订阅冲突（P0-A）。 */
+  isForeignEventForProfile?(sessionId: string, mountedProfile: string | undefined, replayEpoch?: string, subscriptionId?: string): boolean;
   /** 取消受保护模型确认时清除该档案/会话缓存的 canonical challenge token（P0-6）。 */
   clearModelConfirmToken?(sessionId: string, profile?: string): void;
   connect(options?: GatewayConnectOptions | number): Promise<void>;

@@ -86,6 +86,7 @@ vi.mock("@/lib/runtime", async (importOriginal) => {
 
 import { PanelComposer } from "./panel-composer";
 import { forgetLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
+import { __clearRecordedPromptsForTests, getRecordedPromptForSession } from "@/lib/retry-last-prompt";
 import { __resetSessionProfilesForTests, advanceProfileSwitchGeneration } from "@/lib/session-profile";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { writeWorkspacePath } from "@/lib/workspaces";
@@ -315,5 +316,36 @@ describe("PanelComposer prewarm workspace reuse", () => {
       modelSelection: { model: "qwen3:32b", provider: "custom:strata" },
     });
     expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-1");
+  });
+
+  it("P1-7: records Home first send under the active non-default chatProfile so first retry preserves attachments", async () => {
+    __clearRecordedPromptsForTests();
+    mocks.activeProfile = "work";
+    window.__HERMES_RUNTIME__ = {
+      ...(window.__HERMES_RUNTIME__ ?? {}),
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "work",
+    } as typeof window.__HERMES_RUNTIME__;
+    mocks.createAndSendSession.mockImplementationOnce(async (_payload, _controls, options) => {
+      const sid = options?.createSession ? await options.createSession() : "cold-work-1";
+      (options as { onBeforeOpen?: (id: string) => void } | undefined)?.onBeforeOpen?.(sid);
+      return sid;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "work first prompt" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
+    expect(getRecordedPromptForSession(["draft-1"], "work")?.text).toBe("work first prompt");
+    expect(getRecordedPromptForSession(["draft-1"], "default")).toBeUndefined();
   });
 });

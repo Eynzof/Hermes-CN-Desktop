@@ -63,6 +63,8 @@ function setupFakeRuntime(
     resolveEventProfile: (sid: string, epoch?: string, sub?: string) =>
       tracker.resolveProfileForEvent(sid, epoch, sub),
     hasAmbiguousProfile: (sid: string) => tracker.hasAmbiguousProfile(sid),
+    isForeignEventForProfile: (sid: string, mounted?: string, epoch?: string, sub?: string) =>
+      tracker.isForeignEventForProfile(sid, mounted, epoch, sub),
     connect: vi.fn(async () => {}),
     close: vi.fn(),
     enableAutoReconnect: vi.fn(),
@@ -345,6 +347,155 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
       payload: { route: newerRoute },
     });
     expect(readSessionRouteFromStore(store, "chief", ["gw-reconn"])?.route).toEqual(newerRoute);
+    release();
+  });
+
+  it("P0-A & P1-3: blocks foreign profile stream frames from bleeding into mounted chief chat-runtime, preserves unsettled seq 6 claim 4009 across reconnect watermark, and never lets duplicate old claim overwrite newer same-revision route C", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    rememberSessionProfile("gw-shared", "chief");
+    rememberSessionProfile("gw-shared", "cfo");
+    store.set(gwSessionIdAtom, "gw-shared");
+    store.set(chatRuntimeBySessionAtom, {
+      "gw-shared": {
+        ...createEmptyChatRuntime(100),
+        lastEventSeq: 4,
+      },
+    });
+
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult("session.resume", "gw-shared", { replay_epoch: "ep-chief", subscription_id: "sub-chief" }, "chief");
+    tracker.noteSessionResult("session.resume", "gw-shared", { replay_epoch: "ep-cfo", subscription_id: "sub-cfo" }, "cfo");
+
+    const routeA = {
+      model: "model-a",
+      provider: "openai",
+      source: "session_pick" as const,
+      revision: 5,
+      token: "rt1:11111111111111111111111111111111",
+      pending: null,
+      conflict: null,
+    };
+    const routeC = {
+      model: "model-c",
+      provider: "anthropic",
+      source: "session_pick" as const,
+      revision: 5,
+      token: "rt1:33333333333333333333333333333333",
+      pending: null,
+      conflict: null,
+    };
+
+    registerPendingRouteSubmission({
+      profile: "chief",
+      sessionIds: ["gw-shared"],
+      submissionId: "sub-reconn-claim",
+      expectedModel: "model-expected",
+      expectedToken: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      draft: { text: "important reconnect draft", attachments: [] },
+      actionKind: "send",
+      createdAt: 100,
+    });
+
+    let releaseResume!: () => void;
+    const resumeGate = new Promise<void>((resolve) => { releaseResume = resolve; });
+
+    const { emitRawFrame, emitState, release } = setupFakeRuntime(store, {
+      tracker,
+      requestImpl: async (method) => {
+        if (method === "session.resume") {
+          await resumeGate;
+          return {
+            session_id: "gw-shared",
+            resumed: "gw-shared",
+            replay_epoch: "ep-chief",
+            last_sequence: 6,
+            info: { route: routeA },
+            replay: { session_id: "gw-shared", last_sequence: 6, events: [] },
+          };
+        }
+        return {};
+      },
+    });
+
+    // 1. P0-A: Foreign cfo stream frames on same session_id MUST NOT enter mounted chief chatRuntimeBySessionAtom!
+    emitRawFrame({
+      type: "message.start",
+      session_id: "gw-shared",
+      replay_epoch: "ep-cfo",
+      turn_id: "turn-cfo-leak",
+      payload: { turn_id: "turn-cfo-leak" },
+    });
+    emitRawFrame({
+      type: "message.delta",
+      session_id: "gw-shared",
+      replay_epoch: "ep-cfo",
+      turn_id: "turn-cfo-leak",
+      payload: { text: "CFO SECRET REPLY" },
+    });
+    expect(store.get(chatRuntimeBySessionAtom)["gw-shared"]?.messages).toHaveLength(0);
+
+    // 2. P1-3a: Reconnect starts; buffered seq 6 claim failure + foreign cfo frame arrive while resume(last_sequence: 6) is in flight!
+    emitState("reconnecting");
+    emitState("open");
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Foreign cfo message during hold MUST also be dropped from heldEvents.
+    emitRawFrame({
+      type: "message.delta",
+      session_id: "gw-shared",
+      replay_epoch: "ep-cfo",
+      session_seq: 9,
+      payload: { text: "CFO HELD LEAK" },
+    });
+    // Chief's unsettled seq 6 claim failure (4009) MUST NOT be dropped by last_sequence=6 watermark!
+    emitRawFrame({
+      type: "turn.failed",
+      session_id: "gw-shared",
+      replay_epoch: "ep-chief",
+      session_seq: 6,
+      payload: {
+        code: 4009,
+        reason: "route_mismatch",
+        submission_id: "sub-reconn-claim",
+        route: routeA,
+      },
+    });
+
+    releaseResume();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Foreign CFO text never bled into chief's messages.
+    expect(store.get(chatRuntimeBySessionAtom)["gw-shared"]?.messages).toHaveLength(0);
+    // Unsettled seq 6 claim failure survived reconnect watermark with draft intact!
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["gw-shared"])).toMatchObject({
+      draft: { text: "important reconnect draft", attachments: [] },
+      unmatchedClaim: false,
+    });
+
+    // 3. P1-3b: Route advances to C at same revision 5; duplicate replay of old claim carrying route A MUST NOT overwrite route C!
+    emitRawFrame({
+      type: "session.info",
+      session_id: "gw-shared",
+      replay_epoch: "ep-chief",
+      session_seq: 7,
+      payload: { route: routeC },
+    });
+    expect(readSessionRouteFromStore(store, "chief", ["gw-shared"])?.route).toEqual(routeC);
+
+    emitRawFrame({
+      type: "turn.failed",
+      session_id: "gw-shared",
+      replay_epoch: "ep-chief",
+      session_seq: 8,
+      payload: {
+        code: 4009,
+        reason: "route_mismatch",
+        submission_id: "sub-reconn-claim",
+        route: routeA,
+      },
+    });
+    expect(readSessionRouteFromStore(store, "chief", ["gw-shared"])?.route).toEqual(routeC);
     release();
   });
 });

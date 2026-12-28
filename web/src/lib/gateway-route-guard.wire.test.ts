@@ -492,4 +492,88 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
     expect(tracker.resolveProfileForEvent("s-same", undefined, "sub-cfo")).toBe("cfo");
     expect(tracker.resolveProfileForEvent("s-same", undefined, undefined)).toBeUndefined();
   });
+
+  it("P0-A & P1-8: noteEvent refuses to overwrite sole binding replayEpoch with foreign epoch, malformed non-string capabilities fail closed, and unrecognized non-native pending describe blocks first tokenless guarded write", async () => {
+    // 1. P0-A: Sole binding ("chief", "dup-1", replayEpoch="ep-chief") MUST NOT be overwritten by early foreign frame ("ep-cfo").
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult(
+      "session.resume",
+      "dup-1",
+      { replay_epoch: "ep-chief", subscription_id: "sub-chief", execution_generation: 2 },
+      "chief",
+    );
+    tracker.noteEvent({
+      type: "message.start",
+      session_id: "dup-1",
+      replay_epoch: "ep-cfo",
+      execution_generation: 99,
+      payload: {},
+    });
+    expect(tracker.getSession("dup-1", "chief")?.replayEpoch).toBe("ep-chief");
+    expect(tracker.getSession("dup-1", "chief")?.executionGeneration).toBe(2);
+    expect(tracker.isForeignEventForProfile("dup-1", "chief", "ep-cfo")).toBe(true);
+    expect(tracker.isForeignEventForProfile("dup-1", "chief", "ep-chief")).toBe(false);
+
+    // 2. P1-8a: capabilities array containing non-string elements MUST fail closed (NOT downgrade or resolve).
+    setFakeWindow(true);
+    const badCapsWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-bad-caps",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: [ROUTE_GUARD_CAPABILITY, 123, null],
+          },
+        });
+      }
+    });
+    const badCapsClient = new GatewayClient(badCapsWs.factory);
+    await badCapsClient.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(badCapsClient.describeState).toBe("failed");
+    await expect(
+      badCapsClient.request("prompt.submit", {
+        session_id: "s1",
+        text: "bad caps must fail closed",
+        expected_route: "rt1:11111111111111111111111111111111",
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    expect(badCapsWs.sent.some((f) => f.method === "prompt.submit")).toBe(false);
+    badCapsClient.close();
+
+    // 3. P1-8b: Unrecognized non-native socket (describeState="pending") receiving a tokenless prompt.submit
+    // (NO expected_route) MUST still negotiate runtime.describe first and block tokenless writes!
+    setFakeWindow(false);
+    const nonNativeTokenlessWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-nn-tokenless",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+          },
+        });
+      }
+      if (frame.method === "prompt.submit") {
+        return reply({ result: { admission_id: "adm-should-not-happen", status: "started" } });
+      }
+    });
+    const nnTokenlessClient = new GatewayClient(nonNativeTokenlessWs.factory);
+    await nnTokenlessClient.connect();
+    expect(nnTokenlessClient.isCanonicalGateway).toBe(false);
+    expect(nnTokenlessClient.describeState).toBe("pending");
+    await expect(
+      nnTokenlessClient.request("prompt.submit", {
+        session_id: "s1",
+        text: "first write without expected_route on non-native socket",
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    expect(nonNativeTokenlessWs.sent.some((f) => f.method === "runtime.describe")).toBe(true);
+    expect(nonNativeTokenlessWs.sent.some((f) => f.method === "prompt.submit")).toBe(false);
+    nnTokenlessClient.close();
+  });
 });

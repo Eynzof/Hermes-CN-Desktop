@@ -25,6 +25,7 @@ import {
 import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { isGatewaySessionAttached, resolveGatewaySessionId } from "@/lib/session-map";
+import { sessionProfileOf } from "@/lib/session-profile";
 import { readModelUsageLog } from "@/lib/model-usage-log";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { activeSessionIdAtom } from "@/stores/ui";
@@ -384,9 +385,15 @@ function MoaEditor() {
       return;
     }
     setTryingInChat(true);
+    // H192 P0-B: Resolve the conversation's actual owner profile once and pass it
+    // consistently to setSessionModel, confirmSessionModel, and onCancel token invalidation.
+    const targetProfile =
+      sessionProfileOf(gatewaySessionId) ??
+      sessionProfileOf(activeSessionId) ??
+      activeProfile;
     try {
       const applyModel: typeof setSessionModel = async (sid, model, provider, confirmed) => {
-        const res = await setSessionModel(sid, model, provider, confirmed);
+        const res = await setSessionModel(sid, model, provider, confirmed, targetProfile);
         return res ?? {};
       };
       await confirmSessionModel(
@@ -396,8 +403,8 @@ function MoaEditor() {
         effectivePresetName,
         MOA_PROVIDER_SLUG,
         {
-          profile: activeProfile,
-          onCancel: () => clearModelConfirmToken?.(gatewaySessionId, activeProfile),
+          profile: targetProfile,
+          onCancel: () => clearModelConfirmToken?.(gatewaySessionId, targetProfile),
         },
       );
       rememberLastUsedModel(selection);

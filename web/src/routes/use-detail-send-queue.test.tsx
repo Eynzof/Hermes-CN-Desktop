@@ -441,4 +441,66 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
     expect(result.current.queuedPrompts).toHaveLength(0);
     expect(store.get(promptNoticesAtom)[noticeKey]).toBeUndefined();
   });
+
+  it("P1-5: blocks immediate steer (session.redirect) and disables QueuePanel sendNow when currentRouteToken is absent (awaiting_confirm)", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "blocked during awaiting_confirm",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-a",
+      },
+      6000,
+    )!;
+    trackedIds.push(entry.id);
+
+    const { result } = renderHook(
+      () =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "chief",
+          runtimeSessionId: "gw-chief",
+          runtimeIsBusy: true,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          supportsRouteGuard: true,
+          currentRouteToken: undefined, // awaiting_confirm clears expectedRouteToken
+          currentRouteModel: "expensive-b",
+          submitPayload: vi.fn().mockResolvedValue(undefined),
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.routeDriftHold).toMatchObject({ awaitingConfirm: true });
+    render(
+      <QueuePanel
+        entries={result.current.queuedPrompts}
+        busy
+        editingId={null}
+        routeDriftHold={result.current.routeDriftHold}
+        onSendNow={result.current.onQueueSendNow}
+        onEdit={result.current.onQueueEdit}
+        onDelete={result.current.onQueueDelete}
+      />,
+    );
+    expect((screen.getByRole("button", { name: "立即发送这条排队消息" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /改用 .* 继续发送/ })).toBeNull();
+
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).not.toHaveBeenCalled();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+    expect(result.current.drainError).toContain("尚未确认");
+  });
 });

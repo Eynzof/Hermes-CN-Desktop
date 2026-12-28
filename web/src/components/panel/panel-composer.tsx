@@ -416,7 +416,7 @@ export function PanelComposer() {
         profile: profileOverride,
         onBeforeOpen(sessionId, meta) {
           opened = true;
-          recordLastSubmittedPrompt([sessionId], payload);
+          recordLastSubmittedPrompt([sessionId], payload, chatProfile);
           const box =
             wrapperRef.current?.querySelector<HTMLElement>('[data-part="composer-box"]') ??
             wrapperRef.current;

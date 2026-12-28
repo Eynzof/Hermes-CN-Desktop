@@ -16,17 +16,15 @@ import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
 import {
-  extractRouteFromSessionPayload,
-  extractRouteFromUpdatedEvent,
-  extractRouteMismatch,
-} from "@/lib/session-route";
+  __resetRouteResumeWatermarksForTests,
+  isForeignEventForMountedSession,
+  isRouteMismatchFailureEvent,
+  recordRouteResumeWatermark,
+  syncRouteFromGatewayEvent,
+} from "@/lib/gateway-runtime-route";
+import { extractRouteFromSessionPayload } from "@/lib/session-route";
 import { SessionResumeResult } from "@hermes/protocol";
-import {
-  consumePendingRouteSubmission,
-  readSessionRouteFromStore,
-  recordSessionRouteAtom,
-  setRouteMismatchAtom,
-} from "@/stores/session-route";
+import { recordSessionRouteAtom } from "@/stores/session-route";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
@@ -78,198 +76,17 @@ const MAX_HELD_EVENTS = 2_000;
 interface HeldEventBuffer {
   events: GatewayEvent[];
   overflowed: boolean;
+  ownerProfile?: string;
 }
 
 let runtimeBridge: GatewayRuntimeBridge | null = null;
 let reattachInFlight = false;
 const heldEvents = new Map<string, HeldEventBuffer>();
-/** Per-(profile, sessionId) resume sequence watermark to drop late stale catch-up route events (P1-4). */
-const routeResumeWatermark = new Map<string, { seq: number; replayEpoch?: string }>();
-
-function watermarkKey(profile: string, sessionId: string): string {
-  return JSON.stringify([profile, sessionId]);
-}
-
-function recordRouteResumeWatermark(
-  profile: string,
-  sessionIds: readonly (string | undefined)[],
-  seq: number | undefined,
-  replayEpoch?: string,
-): void {
-  if (seq === undefined || !Number.isFinite(seq)) return;
-  for (const raw of sessionIds) {
-    const id = raw?.trim();
-    if (!id) continue;
-    routeResumeWatermark.set(watermarkKey(profile, id), { seq, replayEpoch });
-  }
-}
-
-function isStaleBeforeResumeWatermark(
-  profile: string,
-  sessionIds: readonly string[],
-  seq: number | undefined,
-  replayEpoch?: string,
-): boolean {
-  if (seq === undefined) return false;
-  for (const id of sessionIds) {
-    const mark = routeResumeWatermark.get(watermarkKey(profile, id));
-    if (!mark) continue;
-    // Different replay_epoch means a new epoch started; do not drop against the old epoch.
-    if (mark.replayEpoch && replayEpoch && mark.replayEpoch !== replayEpoch) continue;
-    if (seq <= mark.seq) return true;
-  }
-  return false;
-}
 
 function primaryLease(bridge: GatewayRuntimeBridge | null): GatewayRuntimeLease {
   const first = bridge?.leases[0];
   if (first) return first;
   return { store: getDefaultStore(), queryClient: appQueryClient };
-}
-
-function syncRouteFromGatewayEvent(
-  event: GatewayEvent,
-  store: JotaiStore,
-): void {
-  const sid = event.session_id;
-  if (!sid) return;
-  const payload =
-    event.payload && typeof event.payload === "object"
-      ? (event.payload as Record<string, unknown>)
-      : {};
-  const persistentId = resolvePersistentSessionId(sid);
-  const sessionIds = persistentId && persistentId !== sid ? [sid, persistentId] : [sid];
-  const outer = event as unknown as {
-    profile?: unknown;
-    replay_epoch?: unknown;
-    subscription_id?: unknown;
-    submission_id?: unknown;
-    admission_id?: unknown;
-    client_message_id?: unknown;
-  };
-  const eventProfile = typeof outer.profile === "string" ? outer.profile.trim() : "";
-  const eventReplayEpoch =
-    typeof outer.replay_epoch === "string" && outer.replay_epoch.trim()
-      ? outer.replay_epoch.trim()
-      : undefined;
-  const eventSubscriptionId =
-    typeof outer.subscription_id === "string" && outer.subscription_id.trim()
-      ? outer.subscription_id.trim()
-      : undefined;
-  const client = getGatewayClient();
-  // H192 P1-2: Real Core events carry replay_epoch/subscription_id (not profile).
-  // Map back via CanonicalSessionTracker; never fall back to global latest owner on ambiguous IDs.
-  const trackedOwner = client.resolveEventProfile?.(sid, eventReplayEpoch, eventSubscriptionId);
-  const ambiguous = Boolean(!eventProfile && !trackedOwner && client.hasAmbiguousProfile?.(sid));
-  if (ambiguous) return;
-  const owner =
-    eventProfile ||
-    trackedOwner ||
-    sessionProfileOf(sid) ||
-    sessionProfileOf(persistentId) ||
-    store.get(activeProfileAtom);
-  const seq = eventSeq(event);
-
-  if (event.type === "session.info") {
-    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
-    const extracted = extractRouteFromSessionPayload(payload);
-    if (extracted) {
-      store.set(recordSessionRouteAtom, {
-        profile: owner,
-        sessionIds,
-        route: extracted.route,
-        fromWireRouteView: extracted.fromWireRouteView,
-        origin: "ws_event",
-      });
-    }
-    return;
-  }
-
-  if (event.type === "session.updated") {
-    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
-    const existing = readSessionRouteFromStore(store, owner, sessionIds)?.route;
-    const outcome = extractRouteFromUpdatedEvent(payload, existing);
-    if (outcome?.route) {
-      store.set(recordSessionRouteAtom, {
-        profile: owner,
-        sessionIds,
-        route: outcome.route,
-        fromWireRouteView: outcome.fromWireRouteView,
-        origin: "ws_event",
-      });
-    }
-    return;
-  }
-
-  if (event.type === "turn.failed" || event.type === "error") {
-    const mismatch = extractRouteMismatch({
-      ...payload,
-      ...(outer.submission_id !== undefined && payload.submission_id === undefined
-        ? { submission_id: outer.submission_id }
-        : {}),
-      ...(outer.admission_id !== undefined && payload.admission_id === undefined
-        ? { admission_id: outer.admission_id }
-        : {}),
-      ...(outer.client_message_id !== undefined && payload.client_message_id === undefined
-        ? { client_message_id: outer.client_message_id }
-        : {}),
-    });
-    if (mismatch) {
-      store.set(recordSessionRouteAtom, {
-        profile: owner,
-        sessionIds,
-        route: mismatch.actualRoute,
-        fromWireRouteView: Boolean(mismatch.actualRoute.token),
-        origin: "route_mismatch",
-      });
-      // H192 P1-1 / P1-3: Correlate strictly by (ownerProfile, sessionId, submission_id|admission_id).
-      // Ignore duplicate claim-stage failure frames for already-settled submissions.
-      const lookup = consumePendingRouteSubmission({
-        profile: owner,
-        sessionIds,
-        submissionId: mismatch.submissionId,
-        admissionId: mismatch.admissionId,
-      });
-      if (lookup === "duplicate") return;
-      const matched = lookup;
-      if (matched && (matched.userMessageId || matched.assistantMessageId)) {
-        store.set(chatRuntimeBySessionAtom, (state) => {
-          const current = state[sid];
-          if (!current) return state;
-          const dropIds = new Set(
-            [matched.userMessageId, matched.assistantMessageId].filter(
-              (id): id is string => Boolean(id),
-            ),
-          );
-          return {
-            ...state,
-            [sid]: {
-              ...current,
-              messages: current.messages.filter((m) => !dropIds.has(m.id)),
-            },
-          };
-        });
-      }
-      store.set(setRouteMismatchAtom, {
-        profile: owner,
-        sessionId: persistentId ?? sid,
-        expectedModel: matched?.expectedModel,
-        expectedProvider: matched?.expectedProvider,
-        expectedToken: matched?.expectedToken ?? mismatch.expectedToken,
-        actualRoute: mismatch.actualRoute,
-        draft: matched?.draft,
-        editParams: matched?.editParams,
-        regenerateParams: matched?.regenerateParams,
-        rewindCompleted: matched?.rewindCompleted,
-        submittedText: matched?.submittedText,
-        queuedEntryId: matched?.queuedEntryId,
-        submissionId: matched?.submissionId ?? mismatch.submissionId,
-        unmatchedClaim: !matched,
-        actionKind: matched?.actionKind ?? "send",
-        createdAt: Date.now(),
-      });
-    }
-  }
 }
 
 function applyGatewayEventAndSync(
@@ -278,6 +95,9 @@ function applyGatewayEventAndSync(
   queryClient: QueryClient,
 ): void {
   syncRouteFromGatewayEvent(event, store);
+  // H192 P0-A: Never dispatch a foreign profile's event frame into the mounted
+  // session's chat-runtime reducer when equal session IDs exist across profiles.
+  if (isForeignEventForMountedSession(event, store)) return;
   store.set(applyGatewayEventAtom, event);
   if (gatewayEventChangesSessionList(event)) {
     void invalidateSessionListQueries(queryClient);
@@ -304,8 +124,11 @@ function applyGatewayEventAndSync(
   }
 }
 
-function holdEvents(sessionId: string): (targetSessionId?: string) => void {
-  const buffer: HeldEventBuffer = { events: [], overflowed: false };
+function holdEvents(
+  sessionId: string,
+  ownerProfile?: string,
+): (targetSessionId?: string, minSeq?: number) => void {
+  const buffer: HeldEventBuffer = { events: [], overflowed: false, ownerProfile };
   heldEvents.set(sessionId, buffer);
   let released = false;
   return (targetSessionId?: string, minSeq?: number) => {
@@ -328,8 +151,14 @@ function holdEvents(sessionId: string): (targetSessionId?: string) => void {
     }
     held?.events
       .filter((event) => {
+        if (isForeignEventForMountedSession(event, store, held.ownerProfile)) return false;
         const seq = eventSeq(event);
-        return seq === undefined || seq > watermark;
+        // H192 P1-3: Watermark filters stale route/stream catch-up frames (<= last_sequence)
+        // WITHOUT dropping unsettled claim-stage route_mismatch failure events!
+        if (seq !== undefined && seq <= watermark) {
+          return isRouteMismatchFailureEvent(event);
+        }
+        return true;
       })
       .forEach((event) => runtimeBridge?.dispatchEvent(event));
   };
@@ -465,7 +294,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         const attachedId = store.get(gwSessionIdAtom);
         failedSessionIds = [attachedId, persistentId].filter((id): id is string => Boolean(id));
         const lastSeq = attachedId ? store.get(chatRuntimeBySessionAtom)[attachedId]?.lastEventSeq : undefined;
-        if (attachedId && lastSeq !== undefined) release = holdEvents(attachedId);
+        if (attachedId && lastSeq !== undefined) release = holdEvents(attachedId, owner ?? store.get(activeProfileAtom));
         const result = SessionResumeResult.parse(
           await client.request(
             "session.resume",
@@ -647,6 +476,12 @@ export function ensureGatewayRuntime(): GatewayRuntimeBridge {
   bridge.unsubscribeAny = client.onAny((event) => {
     const held = event.session_id ? heldEvents.get(event.session_id) : undefined;
     if (held) {
+      const { store } = primaryLease(bridge);
+      // H192 P0-A: Never buffer a foreign profile's frame into the reconnecting session's held queue.
+      if (isForeignEventForMountedSession(event, store, held.ownerProfile)) {
+        syncRouteFromGatewayEvent(event, store);
+        return;
+      }
       if (held.events.length < MAX_HELD_EVENTS) {
         held.events.push(event);
       } else {
@@ -744,6 +579,6 @@ export function __resetGatewayRuntimeForTests(): void {
     runtimeBridge = null;
   }
   heldEvents.clear();
-  routeResumeWatermark.clear();
+  __resetRouteResumeWatermarksForTests();
   reattachInFlight = false;
 }

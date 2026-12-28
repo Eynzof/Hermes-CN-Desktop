@@ -8,6 +8,8 @@ export interface PromptNotice {
   reason: string;
   check(): void;
   resend(): void;
+  /** Invalidate this notice and abort any late receipt / resend action (H192 P1-6). */
+  dismiss?(): void;
 }
 
 interface PromptDeliveryActions {
@@ -53,7 +55,14 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
 
   function show(status: PromptNotice["status"] | null) {
     notice = status;
-    actions.show(status && { status, reason, check, resend });
+    actions.show(status && { status, reason, check, resend, dismiss });
+  }
+
+  function dismiss() {
+    ++generation;
+    receipts.abort();
+    uncertainAttempt = false;
+    show(null);
   }
 
   // A matching history update can arrive while a manual check or a retry is preparing.

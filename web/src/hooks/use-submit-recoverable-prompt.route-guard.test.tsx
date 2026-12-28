@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { GatewayRpcError } from "@/lib/gateway-client";
-import { RouteMismatchError } from "@/lib/session-route";
+import { RouteMismatchError, RouteUnconfirmedError } from "@/lib/session-route";
 import { enqueueQueuedPrompt, removeQueuedPrompt, useQueuedPrompts } from "@/stores/composer-queue";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { createEmptyChatRuntime } from "@/stores/chat-runtime/types";
@@ -15,6 +15,7 @@ import {
   consumePendingRouteSubmission,
   readRouteMismatch,
   readSessionRouteFromStore,
+  recordSessionRouteAtom,
   routeMismatchByKeyAtom,
   setRouteMismatchAtom,
 } from "@/stores/session-route";
@@ -919,5 +920,324 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
     expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["sess-await-draft"])?.createdAt).toBe(
       newerCreatedAt,
     );
+  });
+
+  it("P1-2, P1-5 & P1-6: recovery edit (keepOriginal) re-checks drift before branch, normal send aborts on awaiting_confirm, old busy retry respects queue drift hold, banner success clears stale busy notice, and same-ms monotonic seq protects newer mismatches", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+
+    const routeA = {
+      model: "model-a",
+      provider: "openai",
+      source: "session_pick" as const,
+      revision: 3,
+      token: "rt1:11111111111111111111111111111111",
+      pending: null,
+      conflict: null,
+    };
+    const routeB = {
+      model: "model-b",
+      provider: "anthropic",
+      source: "session_pick" as const,
+      revision: 4,
+      token: "rt1:22222222222222222222222222222222",
+      pending: null,
+      conflict: null,
+    };
+    const routeC = {
+      model: "model-c",
+      provider: "custom:strata",
+      source: "session_pick" as const,
+      revision: 5,
+      token: "rt1:33333333333333333333333333333333",
+      pending: null,
+      conflict: null,
+    };
+
+    // 1. P1-2a: Recovery edit (keepOriginal=true) where ensureGatewaySession drifts route B -> C MUST abort BEFORE calling editSessionMessage (zero branch/rewind)!
+    const editSessionMessage = vi.fn();
+    store.set(setRouteMismatchAtom, {
+      profile: "chief",
+      sessionId: "sess-rec-edit",
+      expectedModel: "model-a",
+      actualRoute: routeB,
+      actionKind: "edit",
+      editParams: { rowId: 40, text: "edited branch text", keepOriginal: true },
+      createdAt: 6001,
+    });
+    const recEdit = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-rec-edit",
+          restSessionId: "sess-rec-edit",
+          runtimeSessionId: "gw-rec-edit",
+          queueKey: "chief:sess-rec-edit",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => {
+            store.set(recordSessionRouteAtom, {
+              profile: "chief",
+              sessionIds: ["gw-rec-edit", "sess-rec-edit"],
+              route: routeC,
+              fromWireRouteView: true,
+              origin: "rpc_resume",
+            });
+            return "gw-rec-edit";
+          },
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload: vi.fn(),
+          editSessionMessage,
+          regenerateSessionMessage: vi.fn(),
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft: vi.fn(),
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await recEdit.result.current.useActualAndSend();
+    });
+    expect(editSessionMessage).not.toHaveBeenCalled();
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["sess-rec-edit"])?.actualRoute).toEqual(
+      routeC,
+    );
+
+    // 2. P1-2b: Normal send where resume flips pending.state to awaiting_confirm MUST abort with RouteUnconfirmedError instead of sending stale token B!
+    const gwAwait = createGatewayMock();
+    const submitAwait = renderHook(() => useSubmitRecoverablePrompt(gwAwait as never), { wrapper });
+    const onUnconfirmedRoute = vi.fn();
+    await expect(
+      submitAwait.result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-await-normal",
+          ownerProfile: "chief",
+          expectedRoute: routeB.token,
+          awaitAdmission: true,
+          onUnconfirmedRoute,
+          connect: async () => {
+            store.set(recordSessionRouteAtom, {
+              profile: "chief",
+              sessionIds: ["gw-await-normal", "sess-await-normal"],
+              route: {
+                ...routeA,
+                pending: {
+                  model: "model-b",
+                  provider: "anthropic",
+                  token: routeB.token,
+                  state: "awaiting_confirm",
+                },
+              },
+              fromWireRouteView: true,
+              origin: "rpc_resume",
+            });
+            return "gw-await-normal";
+          },
+        },
+        { text: "do not reuse B", attachments: [] },
+        { updateAttachment: vi.fn() },
+      ),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    expect(gwAwait.sendPrompt).not.toHaveBeenCalled();
+    expect(onUnconfirmedRoute).toHaveBeenCalledTimes(1);
+
+    // 3. P1-5: Old busy "重新发送" notice for a queued entry whose session drifted externally A -> B MUST NOT send on B or remove queue entry!
+    const qKey = "chief:sess-q-busy";
+    const qEntry = enqueueQueuedPrompt(
+      qKey,
+      {
+        text: "queued item hit busy then drifted",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: routeA.token,
+        routeModel: routeA.model,
+      },
+      7000,
+    )!;
+    try {
+      store.set(recordSessionRouteAtom, {
+        profile: "chief",
+        sessionIds: ["gw-q-busy", "sess-q-busy"],
+        route: routeA,
+        fromWireRouteView: true,
+        origin: "rpc_resume",
+      });
+      const gwQ = createGatewayMock({
+        sendPrompt: vi.fn().mockRejectedValueOnce(new Error("session busy")),
+      });
+      const submitQ = renderHook(() => useSubmitRecoverablePrompt(gwQ as never), { wrapper });
+      const onDeliveredQ = vi.fn();
+      await expect(
+        submitQ.result.current(
+          {
+            kind: "existing",
+            sessionId: "sess-q-busy",
+            persistentId: "sess-q-busy",
+            ownerProfile: "chief",
+            queued: true,
+            queuedEntryId: qEntry.id,
+            queueKey: qKey,
+            expectedRoute: routeA.token,
+            onDelivered: onDeliveredQ,
+            connect: async () => "gw-q-busy",
+          },
+          { text: qEntry.text, attachments: [] },
+          { updateAttachment: vi.fn() },
+        ),
+      ).rejects.toThrow("session busy");
+      const qNotice = Object.values(store.get(promptNoticesAtom)).find(
+        (n) => n.sessionId === "sess-q-busy" && n.queuedEntryId === qEntry.id,
+      );
+      expect(qNotice).toBeDefined();
+
+      // External drift A -> B while busy notice is visible!
+      store.set(recordSessionRouteAtom, {
+        profile: "chief",
+        sessionIds: ["gw-q-busy", "sess-q-busy"],
+        route: routeB,
+        fromWireRouteView: true,
+        origin: "ws_event",
+      });
+      await act(async () => {
+        qNotice!.resend();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      // sendPrompt MUST NOT be called a second time on drifted B, and queue entry MUST stay intact!
+      expect(gwQ.sendPrompt).toHaveBeenCalledTimes(1);
+      expect(onDeliveredQ).not.toHaveBeenCalled();
+      const qView = renderHook(() => useQueuedPrompts(qKey));
+      expect(qView.result.current.some((e) => e.id === qEntry.id)).toBe(true);
+    } finally {
+      removeQueuedPrompt(qKey, qEntry.id);
+    }
+
+    // 4. P1-6a: Banner attempt #1 hits busy -> leaves notice -> banner attempt #2 succeeds -> clears & dismisses stale busy notice!
+    const gwBanner = createGatewayMock({
+      sendPrompt: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("session busy"))
+        .mockResolvedValueOnce({ status: "started", admission_id: "adm-ok-2" }),
+    });
+    const submitBanner = renderHook(() => useSubmitRecoverablePrompt(gwBanner as never), { wrapper });
+    store.set(setRouteMismatchAtom, {
+      profile: "chief",
+      sessionId: "sess-banner-busy",
+      expectedModel: "model-a",
+      actualRoute: routeB,
+      draft: { text: "retry after busy", attachments: [] },
+      actionKind: "send",
+      createdAt: 8001,
+    });
+    const bannerHook = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-banner-busy",
+          restSessionId: "sess-banner-busy",
+          runtimeSessionId: "gw-banner-busy",
+          queueKey: "chief:sess-banner-busy",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => "gw-banner-busy",
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload: async (p, _u, d) => {
+            await submitBanner.result.current(
+              {
+                kind: "existing",
+                sessionId: "sess-banner-busy",
+                persistentId: "sess-banner-busy",
+                ownerProfile: "chief",
+                expectedRoute: d?.expectedRoute,
+                awaitAdmission: d?.awaitAdmission,
+                recoveryGroupId: d?.recoveryGroupId,
+                connect: async () => "gw-banner-busy",
+              },
+              p,
+              { updateAttachment: vi.fn() },
+            );
+          },
+          editSessionMessage: vi.fn(),
+          regenerateSessionMessage: vi.fn(),
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft: vi.fn(),
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await bannerHook.result.current.useActualAndSend();
+    });
+    const staleNotices = Object.values(store.get(promptNoticesAtom)).filter(
+      (n) => n.sessionId === "sess-banner-busy",
+    );
+    expect(staleNotices).toHaveLength(1);
+    const staleNoticeRef = staleNotices[0]!;
+
+    // Attempt #2 succeeds -> stale busy notice MUST be removed AND calling old resend() MUST be a no-op!
+    await act(async () => {
+      await bannerHook.result.current.useActualAndSend();
+    });
+    expect(
+      Object.values(store.get(promptNoticesAtom)).filter((n) => n.sessionId === "sess-banner-busy"),
+    ).toHaveLength(0);
+    await act(async () => {
+      staleNoticeRef.resend();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(gwBanner.sendPrompt).toHaveBeenCalledTimes(2);
+
+    // 5. P1-6b: Same-millisecond Date.now() race — delayed older receipt NEVER clears a newer mismatch recorded in the exact same millisecond!
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      let resolveSameMs!: () => void;
+      const gwSameMs = createGatewayMock({
+        sendPrompt: vi.fn(() => new Promise<void>((done) => { resolveSameMs = done; })),
+      });
+      const submitSameMs = renderHook(() => useSubmitRecoverablePrompt(gwSameMs as never), { wrapper });
+      let pendingSameMs!: Promise<void>;
+      act(() => {
+        pendingSameMs = submitSameMs.result.current(
+          {
+            kind: "existing",
+            sessionId: "sess-same-ms",
+            persistentId: "sess-same-ms",
+            ownerProfile: "chief",
+            expectedRoute: routeB.token,
+            awaitAdmission: true,
+            connect: async () => "gw-same-ms",
+          },
+          { text: "same ms attempt", attachments: [] },
+          { updateAttachment: vi.fn() },
+        );
+      });
+      await waitFor(() => expect(gwSameMs.sendPrompt).toHaveBeenCalledTimes(1));
+
+      // Newer mismatch recorded at the EXACT SAME millisecond (1_700_000_000_000)!
+      act(() => {
+        store.set(setRouteMismatchAtom, {
+          profile: "chief",
+          sessionId: "sess-same-ms",
+          expectedModel: "same-ms-newer",
+          actualRoute: routeC,
+          actionKind: "send",
+          createdAt: Date.now(),
+        });
+      });
+
+      await act(async () => {
+        resolveSameMs();
+        await pendingSameMs;
+      });
+      expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["sess-same-ms"])).toMatchObject({
+        expectedModel: "same-ms-newer",
+        actualRoute: routeC,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

@@ -14,6 +14,7 @@ import {
 type JotaiStore = ReturnType<typeof getDefaultStore>;
 
 let routeObservationSeq = 0;
+let routeMismatchSeq = 0;
 
 export function currentRouteObservationSeq(): number {
   return routeObservationSeq;
@@ -22,6 +23,15 @@ export function currentRouteObservationSeq(): number {
 export function nextRouteObservationSeq(): number {
   routeObservationSeq += 1;
   return routeObservationSeq;
+}
+
+export function currentRouteMismatchSeq(): number {
+  return routeMismatchSeq;
+}
+
+export function nextRouteMismatchSeq(): number {
+  routeMismatchSeq += 1;
+  return routeMismatchSeq;
 }
 
 export function sessionRouteKey(
@@ -142,6 +152,10 @@ export interface ActiveRouteMismatch {
     isLastTurn?: boolean;
   };
   queuedEntryId?: string;
+  /** Strictly monotonic sequence number replacing wall-clock ms ordering (H192 P1-6). */
+  seq?: number;
+  /** Correlation group ID shared across retries of the same recovery flow to clear stale notices (H192 P1-6). */
+  recoveryGroupId?: string;
   createdAt: number;
 }
 
@@ -280,7 +294,13 @@ export const setRouteMismatchAtom = atom(
   (_get, set, mismatch: ActiveRouteMismatch) => {
     const key = sessionRouteKey(mismatch.profile, mismatch.sessionId);
     if (!key) return;
-    set(routeMismatchByKeyAtom, (prev) => ({ ...prev, [key]: mismatch }));
+    const seq = mismatch.seq ?? nextRouteMismatchSeq();
+    const stamped: ActiveRouteMismatch = {
+      ...mismatch,
+      seq,
+      recoveryGroupId: mismatch.recoveryGroupId ?? `rec-${seq}`,
+    };
+    set(routeMismatchByKeyAtom, (prev) => ({ ...prev, [key]: stamped }));
   },
 );
 
@@ -293,8 +313,10 @@ export const clearRouteMismatchAtom = atom(
       profile?: string | null;
       sessionIds: ReadonlyArray<string | null | undefined>;
       onlyIfCreatedAt?: number;
-      /** Only clear mismatches created at or before this timestamp so delayed older receipts never wipe newer failures (P1-3). */
+      /** Only clear mismatches created at or before this timestamp (legacy). */
       onlyIfOlderThan?: number;
+      /** Only clear mismatches whose monotonic seq <= this value so same-ms delayed receipts never wipe newer failures (H192 P1-6). */
+      onlyIfSeqAtMost?: number;
     },
   ) => {
     const keys = params.sessionIds
@@ -306,6 +328,12 @@ export const clearRouteMismatchAtom = atom(
       const next = { ...prev };
       for (const key of keys) {
         if (key in next) {
+          if (
+            params.onlyIfSeqAtMost !== undefined &&
+            (next[key]!.seq ?? 0) > params.onlyIfSeqAtMost
+          ) {
+            continue;
+          }
           if (
             params.onlyIfCreatedAt !== undefined &&
             next[key]!.createdAt !== params.onlyIfCreatedAt
@@ -341,6 +369,7 @@ export function readRouteMismatch(
 
 export function __resetSessionRouteStoreForTests(store: JotaiStore = getDefaultStore()): void {
   routeObservationSeq = 0;
+  routeMismatchSeq = 0;
   pendingSubmissions.clear();
   settledClaimKeys.clear();
   store.set(sessionRouteByKeyAtom, {});

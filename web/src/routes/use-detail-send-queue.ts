@@ -35,6 +35,7 @@ interface UseDetailSendQueueArgs {
     delivery?: {
       queued?: boolean;
       queuedEntryId?: string;
+      queueKey?: string;
       expectedRoute?: string;
       onDelivered?: () => void;
     },
@@ -72,13 +73,18 @@ export function useDetailSendQueue({
   const userInterruptedRef = useRef(false);
   const [drainError, setDrainError] = useState<string | undefined>(undefined);
 
-  // Pause auto-drain whenever:
-  // 1. An existing/pre-upgrade queue entry has no routeToken under route-guard-v1 (P1-5), or
-  // 2. The session route drifted externally (profile edit, another client, deferred pick refused).
+  // Pause auto-drain & steering whenever:
+  // 1. An existing/pre-upgrade queue entry has no routeToken under route-guard-v1 (P1-5),
+  // 2. Current route token is unavailable (e.g. pending.state === "awaiting_confirm", P1-5), or
+  // 3. The session route drifted externally (profile edit, another client, deferred pick refused).
   const headEntry = queuedPrompts[0];
   const headMissingRouteToken = Boolean(supportsRouteGuard && headEntry && !headEntry.routeToken);
+  const currentRouteUnavailable = Boolean(
+    headEntry && !currentRouteToken && (supportsRouteGuard || Boolean(headEntry.routeToken)),
+  );
   const hasExternalRouteDrift = Boolean(
     headMissingRouteToken ||
+      currentRouteUnavailable ||
       (headEntry?.routeToken &&
         currentRouteToken &&
         headEntry.routeToken !== currentRouteToken),
@@ -120,6 +126,7 @@ export function useDetailSendQueue({
         {
           queued: true,
           queuedEntryId: entry.id,
+          queueKey,
           expectedRoute: resolvedExpectedRoute,
           onDelivered: settleOnce,
         },
@@ -163,13 +170,28 @@ export function useDetailSendQueue({
   ]);
 
   const routeDriftHold = useMemo(() => {
-    if (!hasExternalRouteDrift || !currentRouteModel) return null;
+    if (!hasExternalRouteDrift) return null;
+    if (currentRouteUnavailable) {
+      return {
+        currentModel: currentRouteModel || "待确认模型",
+        queuedModel: headEntry?.routeModel,
+        awaitingConfirm: true,
+        onContinueWithCurrentRoute,
+      };
+    }
+    if (!currentRouteModel) return null;
     return {
       currentModel: currentRouteModel,
       queuedModel: headEntry?.routeModel,
       onContinueWithCurrentRoute,
     };
-  }, [currentRouteModel, hasExternalRouteDrift, headEntry?.routeModel, onContinueWithCurrentRoute]);
+  }, [
+    currentRouteModel,
+    currentRouteUnavailable,
+    hasExternalRouteDrift,
+    headEntry?.routeModel,
+    onContinueWithCurrentRoute,
+  ]);
 
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
   // unless an explicit Stop interrupted the turn or external route drift paused the queue.
@@ -209,11 +231,17 @@ export function useDetailSendQueue({
   const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
     if (!taskId || !queueKey || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
     if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
-    // H192 P0-5 / P1-5: Block immediate steer when route drifted or queue entry lacks routeToken!
+    // H192 P0-5 / P1-5: Block immediate steer when currentRouteToken is absent (e.g. awaiting_confirm),
+    // route drifted, or queue entry lacks routeToken!
+    const currentUnavailable = Boolean(!currentRouteToken && (supportsRouteGuard || entry.routeToken));
     const missingToken = Boolean(supportsRouteGuard && !entry.routeToken);
     const drifted = Boolean(entry.routeToken && currentRouteToken && entry.routeToken !== currentRouteToken);
-    if (hasExternalRouteDrift || missingToken || drifted) {
-      setDrainError("会话模型路由已变化或尚未绑定，请先点击下方确认按钮后再发送。");
+    if (hasExternalRouteDrift || currentUnavailable || missingToken || drifted) {
+      setDrainError(
+        currentUnavailable
+          ? "当前会话模型路由尚未确认，请先完成确认后再发送。"
+          : "会话模型路由已变化或尚未绑定，请先点击下方确认按钮后再发送。",
+      );
       return;
     }
     setSteerNotice(undefined);

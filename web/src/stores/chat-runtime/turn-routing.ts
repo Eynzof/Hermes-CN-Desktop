@@ -147,13 +147,20 @@ export function routeToTurn(
     (typeof payload.submission_id === "string" && payload.submission_id ? payload.submission_id : undefined);
   const pending = isUnboundPrompt(active) ? active : runtime.messages.find(isUnboundPrompt);
   if (pending) {
+    // H192 P0-A: Never let promptQueued bind a foreign admission_id (Y) onto an
+    // optimistic bubble already tagged with a distinct admission_id (X).
+    const admissionConflict =
+      pending.metadata?.admissionId !== undefined &&
+      eventAdmissionId !== undefined &&
+      pending.metadata.admissionId !== eventAdmissionId;
     const mine =
-      (eventClientOrSubmissionId !== undefined &&
+      !admissionConflict &&
+      ((eventClientOrSubmissionId !== undefined &&
         pending.metadata?.clientMessageId === eventClientOrSubmissionId) ||
-      (eventAdmissionId !== undefined &&
-        pending.metadata?.admissionId === eventAdmissionId) ||
-      // Core 把这条消息排进了队列：上一回合结束后开始的下一个回合就是它。
-      (pending.metadata?.promptQueued === true && starts);
+        (eventAdmissionId !== undefined &&
+          pending.metadata?.admissionId === eventAdmissionId) ||
+        // Core 把这条消息排进了队列：上一回合结束后开始的下一个回合就是它。
+        (pending.metadata?.promptQueued === true && starts));
     if (mine) {
       return bindReplyToTurn({ ...runtime, messages: closed(runtime.messages), activeAssistantId: pending.id }, pending.id, turnId, messageId);
     }
@@ -452,8 +459,18 @@ export function applyPromptReceipt(
       : undefined;
   const other = runtime.messages.slice(0, at).reverse().find((message) =>
     message.role === "assistant" && message.status === "streaming" && message.metadata?.gatewayTurnId);
+  // H192 P1-1: If message.start/complete carrying receiptAdmissionId already arrived
+  // BEFORE a `queued` receipt, collapse it instead of marking reply as promptQueued!
+  const earlyAdmissionCandidate = receiptAdmissionId
+    ? runtime.messages.slice(0, at).reverse().find(
+        (message) =>
+          message.role === "assistant" &&
+          Boolean(message.metadata?.gatewayTurnId) &&
+          message.metadata?.admissionId === receiptAdmissionId,
+      )
+    : undefined;
 
-  if (receipt.status === "queued") {
+  if (receipt.status === "queued" && !earlyAdmissionCandidate) {
     return updateMessage(runtime, reply.id, (message) => ({
       ...message,
       metadata: {
@@ -497,14 +514,15 @@ export function applyPromptReceipt(
   };
   // 回执之前就到了的事件（含已完成的快速回合）可能已经另开了一条，收回到原乐观气泡。
   const candidate =
-    other && other.createdAt >= reply.createdAt && other.id === runtime.activeAssistantId
+    earlyAdmissionCandidate ??
+    (other && other.createdAt >= reply.createdAt && other.id === runtime.activeAssistantId
       ? other
       : runtime.messages.slice(0, at).reverse().find((message) =>
           message.role === "assistant" &&
           Boolean(message.metadata?.gatewayTurnId) &&
-          ((receiptAdmissionId && message.metadata?.admissionId === receiptAdmissionId) ||
-            (message.createdAt >= reply.createdAt && message.status === "complete")),
-        );
+          message.createdAt >= reply.createdAt &&
+          message.status === "complete",
+        ));
   if (!candidate) return adoptable;
   const { gatewayTurnId, messageId } = candidate.metadata ?? {};
   const moved: ChatSessionRuntime = {

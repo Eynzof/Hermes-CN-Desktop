@@ -214,4 +214,134 @@ describe("end-to-end streaming turn completion with independent admission_id and
     expect(assistants[0]?.status).toBe("complete");
     expect(assistants[0]?.parts).toEqual([{ type: "text", text: "fast reply" }]);
   });
+
+  it("P1-1: collapses late queued receipt arriving AFTER message.start/complete into single completed bubble instead of hanging in streaming", async () => {
+    const { store, result } = setup();
+    let resolveReceipt!: (v: unknown) => void;
+    gatewayRequest.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === "prompt.submit") {
+        return new Promise((resolve) => {
+          resolveReceipt = (raw) =>
+            resolve(normalizeCanonicalResult("prompt.submit", raw, params));
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    let submitDone!: Promise<void>;
+    act(() => {
+      submitDone = result.current.submit(
+        {
+          kind: "existing",
+          sessionId: "gw-s1",
+          ownerProfile: "chief",
+          expectedRoute: routeA.token,
+          awaitAdmission: true,
+          connect: async () => "gw-s1",
+        },
+        { text: "排队晚回执", attachments: [] },
+        { updateAttachment: vi.fn() },
+      );
+    });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    // Stream events for admission_id="adm-q" start and complete BEFORE the queued receipt arrives!
+    act(() => {
+      store.set(applyGatewayEventAtom, {
+        type: "message.start",
+        session_id: "gw-s1",
+        turn_id: "turn-q",
+        admission_id: "adm-q",
+        payload: { turn_id: "turn-q" },
+      } as never);
+      store.set(applyGatewayEventAtom, {
+        type: "message.delta",
+        session_id: "gw-s1",
+        turn_id: "turn-q",
+        payload: { text: "queued fast reply" },
+      } as never);
+      store.set(applyGatewayEventAtom, {
+        type: "message.complete",
+        session_id: "gw-s1",
+        turn_id: "turn-q",
+        payload: { text: "queued fast reply", status: "complete" },
+      } as never);
+    });
+
+    await act(async () => {
+      resolveReceipt({ admission_id: "adm-q", status: "queued" });
+      await submitDone;
+    });
+
+    const runtime = store.get(chatRuntimeBySessionAtom)["gw-s1"]!;
+    expect(runtime.streamStatus).toBe("complete");
+    expect(runtime.activeAssistantId).toBeUndefined();
+    const assistants = runtime.messages.filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]?.status).toBe("complete");
+    expect(assistants[0]?.parts).toEqual([{ type: "text", text: "queued fast reply" }]);
+  });
+
+  it("P0-A: promptQueued optimistic bubble with admission_id X MUST NOT bind an incoming message.start carrying foreign admission_id Y", async () => {
+    const { store, result } = setup();
+    gatewayRequest.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === "prompt.submit") {
+        return normalizeCanonicalResult(
+          "prompt.submit",
+          { admission_id: "adm-X", status: "queued" },
+          params,
+        );
+      }
+      return {};
+    });
+
+    await act(async () => {
+      await result.current.submit(
+        {
+          kind: "existing",
+          sessionId: "gw-s1",
+          ownerProfile: "chief",
+          expectedRoute: routeA.token,
+          awaitAdmission: true,
+          connect: async () => "gw-s1",
+        },
+        { text: "排队等待 X", attachments: [] },
+        { updateAttachment: vi.fn() },
+      );
+    });
+
+    // Foreign admission_id="adm-Y" (e.g., earlier queued turn or another turn) starts and completes.
+    act(() => {
+      store.set(applyGatewayEventAtom, {
+        type: "message.start",
+        session_id: "gw-s1",
+        turn_id: "turn-Y",
+        admission_id: "adm-Y",
+        payload: { turn_id: "turn-Y" },
+      } as never);
+      store.set(applyGatewayEventAtom, {
+        type: "message.delta",
+        session_id: "gw-s1",
+        turn_id: "turn-Y",
+        payload: { text: "reply for Y" },
+      } as never);
+      store.set(applyGatewayEventAtom, {
+        type: "message.complete",
+        session_id: "gw-s1",
+        turn_id: "turn-Y",
+        payload: { text: "reply for Y", status: "complete" },
+      } as never);
+    });
+
+    const afterY = store.get(chatRuntimeBySessionAtom)["gw-s1"]!;
+    const bubbleX = afterY.messages.find((m) => m.metadata?.admissionId === "adm-X");
+    expect(bubbleX).toBeDefined();
+    expect(bubbleX?.parts.some((p) => p.type === "text")).toBe(false);
+    expect(bubbleX?.metadata?.turnId).toBeUndefined();
+    const bubbleY = afterY.messages.find((m) => m.metadata?.admissionId === "adm-Y");
+    expect(bubbleY?.parts).toEqual([{ type: "text", text: "reply for Y" }]);
+  });
 });

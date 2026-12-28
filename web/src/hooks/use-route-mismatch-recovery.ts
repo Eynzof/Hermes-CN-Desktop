@@ -16,11 +16,13 @@ import {
   expectedRouteTokenOf,
   extractRouteMismatch,
   parseRouteView,
+  RouteMismatchError,
+  RouteUnconfirmedError,
 } from "@/lib/session-route";
 import { PostRewindSubmitError } from "@/lib/session-rewind-rpc";
 import { appendNoticeAtom } from "@/stores/chat";
 import { rebindQueuedPromptsRoute, removeQueuedPrompt } from "@/stores/composer-queue";
-import { clearPromptNoticesForQueueEntry } from "@/stores/prompt-recovery";
+import { clearPromptNoticesForQueueEntry, clearPromptNoticesForRecovery } from "@/stores/prompt-recovery";
 import {
   clearRouteMismatchAtom,
   currentRouteObservationSeq,
@@ -58,9 +60,11 @@ interface UseRouteMismatchRecoveryArgs {
     delivery?: {
       queued?: boolean;
       queuedEntryId?: string;
+      queueKey?: string;
       expectedRoute?: string;
       onDelivered?: () => void;
       awaitAdmission?: boolean;
+      recoveryGroupId?: string;
     },
   ) => Promise<void>;
   editSessionMessage: (
@@ -177,6 +181,35 @@ export function useRouteMismatchRecovery({
       }
       if (active.actionKind === "edit" && active.editParams) {
         const gatewaySessionId = await ensureGatewaySession();
+        // H192 P1-2: Re-check live resumed route BEFORE editSessionMessage runs branch (keepOriginal) or rewind!
+        const liveRecord = readSessionRouteFromStore(store, ownerProfile, [
+          gatewaySessionId,
+          restSessionId,
+          taskId,
+        ]);
+        const liveTarget = effectiveRouteTargetOf(liveRecord?.route);
+        if (liveTarget?.awaitingConfirm) {
+          throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再发送。");
+        }
+        if (
+          expectedRoute &&
+          liveRecord?.fromWireRouteView &&
+          liveTarget?.token &&
+          liveTarget.token !== expectedRoute
+        ) {
+          throw new RouteMismatchError(
+            {
+              expectedToken: expectedRoute,
+              actualModel: liveTarget.model,
+              actualProvider: liveTarget.provider,
+              actualRoute: liveRecord.route,
+              reason: "route_mismatch",
+            },
+            targetSelection?.model
+              ? { model: targetSelection.model, provider: targetSelection.provider }
+              : undefined,
+          );
+        }
         const submissionId = makeActionSubmissionId("edit");
         const submittedText = active.submittedText ?? active.editParams.text;
         // H192 P1-3: Register recovery edit submission so any subsequent claim-stage 4009 correlates cleanly.
@@ -211,6 +244,35 @@ export function useRouteMismatchRecovery({
       }
       if (active.actionKind === "regenerate") {
         const gatewaySessionId = await ensureGatewaySession();
+        // H192 P1-2: Re-check live resumed route before regenerate rewind/submit!
+        const liveRecord = readSessionRouteFromStore(store, ownerProfile, [
+          gatewaySessionId,
+          restSessionId,
+          taskId,
+        ]);
+        const liveTarget = effectiveRouteTargetOf(liveRecord?.route);
+        if (liveTarget?.awaitingConfirm) {
+          throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再发送。");
+        }
+        if (
+          expectedRoute &&
+          liveRecord?.fromWireRouteView &&
+          liveTarget?.token &&
+          liveTarget.token !== expectedRoute
+        ) {
+          throw new RouteMismatchError(
+            {
+              expectedToken: expectedRoute,
+              actualModel: liveTarget.model,
+              actualProvider: liveTarget.provider,
+              actualRoute: liveRecord.route,
+              reason: "route_mismatch",
+            },
+            targetSelection?.model
+              ? { model: targetSelection.model, provider: targetSelection.provider }
+              : undefined,
+          );
+        }
         const submissionId = makeActionSubmissionId("regen");
         const submittedText = active.submittedText ?? active.regenerateParams?.targetText;
         // H192 P1-3: Register recovery regenerate submission for claim-stage correlation.
@@ -286,6 +348,9 @@ export function useRouteMismatchRecovery({
           throw new Error("输入框内容为空，请补充内容后重新发送。");
         }
         const isQueuedAction = active.actionKind === "queue" || Boolean(active.queuedEntryId);
+        const recoveryGroupId =
+          active.recoveryGroupId ??
+          (active.seq !== undefined ? `rec-${active.seq}` : `rec-${active.createdAt}`);
         const settleQueued =
           active.queuedEntryId && queueKey
             ? () => {
@@ -293,7 +358,8 @@ export function useRouteMismatchRecovery({
                 clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, active.queuedEntryId);
               }
             : undefined;
-        // H192 P1-6: Always await admission receipt before clearing Composer draft!
+        // H192 P1-6: Always await admission receipt before clearing Composer draft,
+        // and clear/dismiss all stale busy/unsent notices left by earlier banner attempts!
         await submitPayload(
           {
             text: submitText,
@@ -306,12 +372,20 @@ export function useRouteMismatchRecovery({
           {
             queued: isQueuedAction,
             queuedEntryId: active.queuedEntryId,
+            queueKey: queueKey ?? undefined,
             expectedRoute,
             onDelivered: settleQueued,
             awaitAdmission: true,
+            recoveryGroupId,
           },
         );
         settleQueued?.();
+        clearPromptNoticesForRecovery(
+          store,
+          ownerProfile,
+          [taskId, restSessionId, runtimeSessionId],
+          { recoveryGroupId, queuedEntryId: active.queuedEntryId },
+        );
         if (active.actionKind === "send") {
           onClearDraft(live?.version);
         }
@@ -327,6 +401,7 @@ export function useRouteMismatchRecovery({
       readLiveDraft,
       regenerateSessionMessage,
       restSessionId,
+      runtimeSessionId,
       store,
       submitPayload,
       taskId,
@@ -353,6 +428,7 @@ export function useRouteMismatchRecovery({
         rewindCompleted: active.rewindCompleted === true || err instanceof PostRewindSubmitError,
         submittedText:
           err instanceof PostRewindSubmitError ? err.submittedText : active.submittedText,
+        recoveryGroupId: active.recoveryGroupId,
         createdAt: Date.now(),
       });
       return true;

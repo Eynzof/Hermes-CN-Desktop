@@ -329,6 +329,23 @@ export function updateQueuedPrompt(
   commit(updateEntry(liveState, key, id, patch));
 }
 
+export function findQueuedPrompt(
+  key: string | null | undefined,
+  id: string | null | undefined,
+): QueuedPromptEntry | undefined {
+  if (!key || !id) return undefined;
+  return entriesFor(liveState, key).find((entry) => entry.id === id);
+}
+
+export function findQueuedPromptById(id: string | null | undefined): QueuedPromptEntry | undefined {
+  if (!id) return undefined;
+  for (const entries of Object.values(liveState)) {
+    const found = entries.find((entry) => entry.id === id);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** Subscribe a component to the queued entries for one session. */
 export function useQueuedPrompts(key: string | null | undefined): QueuedPromptEntry[] {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

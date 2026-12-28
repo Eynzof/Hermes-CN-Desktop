@@ -20,10 +20,11 @@ interface QueuePanelProps {
   notice?: string;
   /** 出队发送失败时的显式报错（替代吞错的 console.error）。 */
   errorNotice?: string;
-  /** 外部路由变更导致自动出队暂停时的确认条。 */
+  /** 外部路由变更或待确认导致自动出队暂停时的确认条。 */
   routeDriftHold?: {
     currentModel: string;
     queuedModel?: string;
+    awaitingConfirm?: boolean;
     onContinueWithCurrentRoute: () => void;
   } | null;
   onSendNow: (id: string) => void;
@@ -124,17 +125,23 @@ export function QueuePanel({
       ) : null}
       {routeDriftHold ? (
         <div className={s.driftBanner} role="alert" data-testid="queue-route-drift-banner">
-          <span>
-            会话模型已由外部变更为 {routeDriftHold.currentModel}
-            {routeDriftHold.queuedModel ? `（入队时为 ${routeDriftHold.queuedModel}）` : ""}，已暂停自动发送。
-          </span>
-          <button
-            type="button"
-            className={s.driftAction}
-            onClick={routeDriftHold.onContinueWithCurrentRoute}
-          >
-            改用 {routeDriftHold.currentModel} 继续发送
-          </button>
+          {routeDriftHold.awaitingConfirm ? (
+            <span>当前会话模型路由待确认，已暂停排队发送，请先完成确认。</span>
+          ) : (
+            <>
+              <span>
+                会话模型已由外部变更为 {routeDriftHold.currentModel}
+                {routeDriftHold.queuedModel ? `（入队时为 ${routeDriftHold.queuedModel}）` : ""}，已暂停自动发送。
+              </span>
+              <button
+                type="button"
+                className={s.driftAction}
+                onClick={routeDriftHold.onContinueWithCurrentRoute}
+              >
+                改用 {routeDriftHold.currentModel} 继续发送
+              </button>
+            </>
+          )}
         </div>
       ) : null}
       {errorNotice ? (

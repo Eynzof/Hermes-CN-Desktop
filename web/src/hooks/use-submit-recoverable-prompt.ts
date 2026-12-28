@@ -10,14 +10,17 @@ import type { StopOutcome } from "@/stores/stopping-turn";
 import { activeProfileAtom } from "@/stores/ui";
 import { rememberSessionProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
+import { findQueuedPrompt, findQueuedPromptById } from "@/stores/composer-queue";
 import {
   clearPromptNoticesForQueueEntry,
+  clearPromptNoticesForRecovery,
   promptNoticeKey,
   promptNoticesAtom,
 } from "@/stores/prompt-recovery";
 import {
   bindPendingRouteSubmissionAdmission,
   clearRouteMismatchAtom,
+  currentRouteMismatchSeq,
   deletePendingRouteSubmission,
   readSessionRouteFromStore,
   recordSessionRouteAtom,
@@ -60,6 +63,8 @@ type Target = {
   onDelivered?: () => void;
   /** When true, awaits the initial admission receipt before resolving (used by interactive 4009 recovery so draft clears only after admission, P1-6). */
   awaitAdmission?: boolean;
+  /** Banner recovery correlation group ID so succeeding clears earlier busy notices (P1-6). */
+  recoveryGroupId?: string;
 } & (
   | { kind: "new"; open(): void }
   | {
@@ -68,6 +73,7 @@ type Target = {
       connect(): Promise<string>;
       queued?: boolean;
       queuedEntryId?: string;
+      queueKey?: string;
       stoppedTurn?: Promise<StopOutcome>;
     }
 );
@@ -259,12 +265,60 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         : undefined,
       async send(dispatch, retry) {
         const attemptStartedAt = Date.now();
+        const attemptMismatchSeq = currentRouteMismatchSeq();
         // Reuse the exact same submission/clientMessageId across optimistic bubble,
         // pendingRouteSubmission, prompt.submit, and bindPromptReceipt (H192 P0 #1).
         const attemptSubmissionId =
           !retry && target.kind === "new" ? initialSubmissionId : newAttemptSubmissionId();
         requireOriginalProfile();
         dispatch.beforeSend();
+        // H192 P1-5: Validate that a queued busy retry respects the live queue entry's
+        // route binding / pause state so external drift (A -> B) or awaiting_confirm cannot be bypassed.
+        const assertQueuedRetryNotPaused = (
+          routeRecord: ReturnType<typeof readSessionRouteFromStore>,
+        ): { token?: string; selection?: ComposerSubmitPayload["modelSelection"] } | null => {
+          if (!retry || target.kind !== "existing" || (!target.queuedEntryId && !target.queued)) {
+            return null;
+          }
+          const routeTarget = effectiveRouteTargetOf(routeRecord?.route);
+          if (routeTarget?.awaitingConfirm) {
+            throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再发送。");
+          }
+          const liveEntry = target.queuedEntryId
+            ? (findQueuedPrompt(target.queueKey, target.queuedEntryId) ??
+              findQueuedPromptById(target.queuedEntryId))
+            : undefined;
+          if (liveEntry) {
+            if (routeRecord?.fromWireRouteView && !liveEntry.routeToken) {
+              throw new RouteUnconfirmedError("该排队消息尚未绑定当前会话模型，请先在队列确认后再发送。");
+            }
+            if (
+              liveEntry.routeToken &&
+              routeRecord?.fromWireRouteView &&
+              (!routeTarget?.token || liveEntry.routeToken !== routeTarget.token)
+            ) {
+              throw new RouteUnconfirmedError("会话模型已变更，该排队消息已暂停，请先在队列确认后再发送。");
+            }
+            return {
+              token:
+                liveEntry.routeToken ??
+                (routeRecord?.fromWireRouteView ? routeTarget?.token : undefined),
+              selection: liveEntry.routeModel
+                ? { model: liveEntry.routeModel, provider: liveEntry.routeProvider }
+                : routeTarget
+                  ? { model: routeTarget.model, provider: routeTarget.provider }
+                  : undefined,
+            };
+          }
+          if (
+            target.expectedRoute &&
+            routeRecord?.fromWireRouteView &&
+            (!routeTarget?.token || target.expectedRoute !== routeTarget.token)
+          ) {
+            throw new RouteUnconfirmedError("会话模型已变更，该排队消息已暂停，请先在队列确认后再发送。");
+          }
+          return null;
+        };
         // H192 P0-4: On manual retry, freeze what the user saw at click time BEFORE
         // connect/dispatchCommand/attachment staging so mid-staging drift (B -> C)
         // never silently submits on C.
@@ -280,10 +334,15 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           if (entryTarget?.awaitingConfirm) {
             throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再重新发送。");
           }
-          frozenRetryToken = entryRouteRecord?.fromWireRouteView ? entryTarget?.token : undefined;
-          frozenRetrySelection = entryTarget
-            ? { model: entryTarget.model, provider: entryTarget.provider }
-            : undefined;
+          const queuedFrozen = assertQueuedRetryNotPaused(entryRouteRecord);
+          frozenRetryToken =
+            queuedFrozen?.token ??
+            (entryRouteRecord?.fromWireRouteView ? entryTarget?.token : undefined);
+          frozenRetrySelection =
+            queuedFrozen?.selection ??
+            (entryTarget
+              ? { model: entryTarget.model, provider: entryTarget.provider }
+              : undefined);
         }
         if (target.kind === "existing") {
           try {
@@ -301,20 +360,30 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             (mappedPersistent && mappedPersistent !== sessionId ? mappedPersistent : undefined) ??
             target.persistentId ??
             mappedPersistent;
-          if (retry && frozenRetryToken === undefined) {
-            const afterConnectRecord = readSessionRouteFromStore(store, ownerProfile, [
-              sessionId,
-              persistentSessionId,
-              target.sessionId,
-            ]);
-            const afterConnectTarget = effectiveRouteTargetOf(afterConnectRecord?.route);
-            if (afterConnectTarget?.awaitingConfirm) {
-              throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再重新发送。");
+          const afterConnectRecord = readSessionRouteFromStore(store, ownerProfile, [
+            sessionId,
+            persistentSessionId,
+            target.sessionId,
+          ]);
+          const afterConnectTarget = effectiveRouteTargetOf(afterConnectRecord?.route);
+          // H192 P1-2: Normal send & retry alike must abort when resume flips pending to awaiting_confirm.
+          if (afterConnectTarget?.awaitingConfirm) {
+            const err = new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再发送。");
+            target.onUnconfirmedRoute?.(payload, err);
+            throw err;
+          }
+          if (retry) {
+            const queuedFrozen = assertQueuedRetryNotPaused(afterConnectRecord);
+            if (frozenRetryToken === undefined) {
+              frozenRetryToken =
+                queuedFrozen?.token ??
+                (afterConnectRecord?.fromWireRouteView ? afterConnectTarget?.token : undefined);
+              frozenRetrySelection =
+                queuedFrozen?.selection ??
+                (afterConnectTarget
+                  ? { model: afterConnectTarget.model, provider: afterConnectTarget.provider }
+                  : frozenRetrySelection);
             }
-            frozenRetryToken = afterConnectRecord?.fromWireRouteView ? afterConnectTarget?.token : undefined;
-            frozenRetrySelection = afterConnectTarget
-              ? { model: afterConnectTarget.model, provider: afterConnectTarget.provider }
-              : frozenRetrySelection;
           }
         }
         // If Core is still stopping, it owns the queue. A local assistant row
@@ -449,6 +518,16 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           target.sessionId,
         ]);
         const liveTarget = effectiveRouteTargetOf(liveRouteRecord?.route);
+        // H192 P1-2: Re-check live pending.state right before prompt.submit so an
+        // awaiting_confirm transition during resume/staging NEVER reuses an old token B.
+        if (liveTarget?.awaitingConfirm) {
+          const err = new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再发送。");
+          target.onUnconfirmedRoute?.(payload, err);
+          throw err;
+        }
+        if (retry) {
+          assertQueuedRetryNotPaused(liveRouteRecord);
+        }
         // On initial send, keep frozen target.expectedRoute; on manual retry, keep
         // frozenRetryToken captured at click time BEFORE attachment staging (H192 P0-4).
         const effectiveExpectedRoute = retry
@@ -522,12 +601,20 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           if (queuedEntryId) {
             clearPromptNoticesForQueueEntry(store, ownerProfile, target.sessionId, queuedEntryId);
           }
-          // H192 P1-3: Only clear mismatches older than this attempt so a delayed older
-          // receipt can never wipe a newer mismatch created after this attempt started.
+          if (target.recoveryGroupId || queuedEntryId) {
+            clearPromptNoticesForRecovery(
+              store,
+              ownerProfile,
+              [sessionId, persistentSessionId, target.sessionId],
+              { recoveryGroupId: target.recoveryGroupId, queuedEntryId },
+            );
+          }
+          // H192 P1-6: Compare strictly monotonic mismatch seq instead of wall-clock Date.now()
+          // so even a delayed receipt arriving in the exact same millisecond never wipes a newer mismatch.
           store.set(clearRouteMismatchAtom, {
             profile: stagingProfile,
             sessionIds: [sessionId, persistentSessionId, target.sessionId],
-            onlyIfOlderThan: attemptStartedAt,
+            onlyIfSeqAtMost: attemptMismatchSeq,
           });
         } catch (error) {
           deletePendingRouteSubmission(stagingProfile, attemptSubmissionId);
@@ -577,6 +664,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
               },
               actionKind,
               queuedEntryId,
+              ...(target.recoveryGroupId ? { recoveryGroupId: target.recoveryGroupId } : {}),
               createdAt: Date.now(),
             });
             throw new RouteMismatchError(mismatch, expectedSelection);
@@ -590,6 +678,17 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         target.onDelivered?.();
         if (target.kind === "existing" && target.queuedEntryId) {
           clearPromptNoticesForQueueEntry(store, ownerProfile, target.sessionId, target.queuedEntryId);
+        }
+        if (target.recoveryGroupId || (target.kind === "existing" && target.queuedEntryId)) {
+          clearPromptNoticesForRecovery(
+            store,
+            ownerProfile,
+            [sessionId, persistentSessionId, target.sessionId],
+            {
+              recoveryGroupId: target.recoveryGroupId,
+              queuedEntryId: target.kind === "existing" ? target.queuedEntryId : undefined,
+            },
+          );
         }
         // Clear only this attempt's error. Later prompts own their own status.
         store.set(chatRuntimeBySessionAtom, (state) => {
@@ -608,6 +707,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           if (notice) next[noticeKey] = {
             profile: ownerProfile, sessionId: target.sessionId,
             ...(target.kind === "existing" && target.queuedEntryId ? { queuedEntryId: target.queuedEntryId } : {}),
+            ...(target.recoveryGroupId ? { recoveryGroupId: target.recoveryGroupId } : {}),
             ...notice, messageId: userId, text: optimisticDisplayText, refreshAfterTurn,
             observeHistory(id, history) {
               if (matchesHistory(id, history)) confirmDelivery();

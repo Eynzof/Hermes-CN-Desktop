@@ -249,6 +249,31 @@ export class CanonicalSessionTracker {
     return profiles.size === 1 ? [...profiles][0] : undefined;
   }
 
+  /** Returns true when an incoming event frame conflicts with the active subscription for (profile, sessionId) (H192 P0-A). */
+  isForeignEventForProfile(
+    sessionId: string,
+    mountedProfile: string | undefined,
+    replayEpoch?: string,
+    subscriptionId?: string,
+  ): boolean {
+    const cleanProfile = asNonEmptyString(mountedProfile);
+    const cleanEpoch = asNonEmptyString(replayEpoch);
+    const cleanSub = asNonEmptyString(subscriptionId);
+    const resolvedOwner = this.resolveProfileForEvent(sessionId, cleanEpoch, cleanSub);
+    if (resolvedOwner && cleanProfile && resolvedOwner !== cleanProfile) return true;
+    if (!resolvedOwner && this.hasAmbiguousProfile(sessionId)) return true;
+    if (cleanProfile) {
+      const mountedMeta = this.getSession(sessionId, cleanProfile);
+      if (mountedMeta?.subscriptionId) {
+        if (cleanSub && mountedMeta.subscriptionId !== cleanSub) return true;
+        if (cleanEpoch && mountedMeta.replayEpoch && mountedMeta.replayEpoch !== cleanEpoch) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /** Invalidate a cached confirmation challenge token on user cancel (H192 P0-6). */
   clearConfirmToken(sessionId: string, operation = "model", profile?: string): void {
     const meta = this.getSession(sessionId, profile);
@@ -267,13 +292,16 @@ export class CanonicalSessionTracker {
       this._capabilities = [];
       return;
     }
-    // H192 P1-1: capabilities MUST be a valid array; null/missing capabilities
-    // MUST fail closed instead of looking like an older Core without route-guard-v1.
+    // H192 P1-1 / P1-8: capabilities MUST be a valid array of strings; null, missing,
+    // or arrays containing non-string elements MUST fail closed instead of stripping route guards.
     if (typeof rec.instance_id === "string" && typeof rec.authority_epoch === "number") {
       this._isCanonical = true;
-      if (Array.isArray(rec.capabilities)) {
+      if (
+        Array.isArray(rec.capabilities) &&
+        rec.capabilities.every((c): c is string => typeof c === "string")
+      ) {
         this._describeState = "resolved";
-        this._capabilities = rec.capabilities.filter((c): c is string => typeof c === "string");
+        this._capabilities = rec.capabilities;
       } else {
         this._describeState = "failed";
         this._capabilities = [];
@@ -285,8 +313,14 @@ export class CanonicalSessionTracker {
   }
 
   noteNotCanonical(): void {
-    this._isCanonical = false;
     this._capabilities = [];
+    if (this._isCanonical) {
+      // Already proven canonical (e.g. desktop_protocol="hermes-gateway-v1") on an older
+      // runtime without runtime.describe (-32601): stay canonical with confirmed empty capabilities.
+      this._describeState = "resolved";
+      return;
+    }
+    this._isCanonical = false;
     this._describeState = "not_canonical";
   }
 
@@ -366,8 +400,17 @@ export class CanonicalSessionTracker {
   noteEvent(rawFrame: Record<string, unknown>): void {
     const sid = asNonEmptyString(rawFrame.session_id);
     if (!sid) return;
+    const eventType = asNonEmptyString(rawFrame.type);
+    // Always capture prompt events for any in-flight session.resume reconciliation
+    // BEFORE epoch/binding guards: reconcileResumePrompts filters strictly by
+    // (session_id, replay_epoch, seq > last_sequence).
+    if (eventType && PROMPT_EVENTS.has(eventType)) {
+      for (const events of this.resuming) events.push(rawFrame);
+    }
     const payload = asRecord(rawFrame.payload);
     const frameProfile = asNonEmptyString(rawFrame.profile) ?? asNonEmptyString(payload?.profile);
+    const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
+    const frameSub = asNonEmptyString(rawFrame.subscription_id);
     let meta: CanonicalSessionMeta | undefined;
     if (frameProfile) {
       meta = this.ensureSession(sid, frameProfile);
@@ -376,10 +419,18 @@ export class CanonicalSessionTracker {
       if (matches.length === 0) {
         meta = this.ensureSession(sid, undefined);
       } else if (matches.length === 1) {
-        meta = matches[0];
+        const sole = matches[0]!;
+        // H192 P0-A: Never let an early frame carrying a different replay_epoch or
+        // subscription_id (e.g. another profile resuming the same session_id) overwrite
+        // the existing sole binding's replayEpoch or session metadata.
+        if (
+          (sole.replayEpoch && frameEpoch && sole.replayEpoch !== frameEpoch) ||
+          (sole.subscriptionId && frameSub && sole.subscriptionId !== frameSub)
+        ) {
+          return;
+        }
+        meta = sole;
       } else {
-        const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
-        const frameSub = asNonEmptyString(rawFrame.subscription_id);
         const narrowed = matches.filter(
           (entry) =>
             (frameEpoch && entry.replayEpoch === frameEpoch) ||
@@ -392,14 +443,10 @@ export class CanonicalSessionTracker {
 
     const seq = asInt(rawFrame.seq) ?? asInt(rawFrame.session_seq);
     if (seq !== undefined) meta.lastSequence = seq;
-    const epoch = asNonEmptyString(rawFrame.replay_epoch);
-    if (epoch) meta.replayEpoch = epoch;
+    // Never invent or overwrite meta.replayEpoch from an incoming event frame:
+    // only authoritative session.resume / session.create receipts bind replayEpoch.
 
     const gen = asInt(rawFrame.execution_generation);
-    const eventType = asNonEmptyString(rawFrame.type);
-    if (eventType && PROMPT_EVENTS.has(eventType)) {
-      for (const events of this.resuming) events.push(rawFrame);
-    }
     if (eventType === "approval.settled" || eventType === "clarify.settled") {
       if (!payload) return;
       const id = promptRequestId(payload);
