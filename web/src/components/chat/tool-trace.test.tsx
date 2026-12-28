@@ -1,11 +1,63 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatToolItem } from "./chat-types";
 import { SystemNoticeText } from "./timeline/message-blocks";
-import { ReasoningBlock, ToolActivity } from "./tool-trace";
+import { ReasoningBlock, SmoothCollapse, ToolActivity } from "./tool-trace";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("SmoothCollapse", () => {
+  const view = (open: boolean) => <SmoothCollapse open={open}>工具输出</SmoothCollapse>;
+
+  it("uses the fast pixel transition, reverses before unmount and waits for the final height", () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ transitionDuration: "0.16s" } as CSSStyleDeclaration);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(96);
+    const { container, rerender } = render(view(false));
+    rerender(view(true));
+    const el = container.querySelector<HTMLElement>("[data-collapsible]")!;
+    expect(el.dataset.speed).toBe("fast");
+    expect(el.style.height).toBe("0px");
+    act(() => vi.advanceTimersByTime(32));
+    expect(el.style.height).toBe("96px");
+    const endHeight = () => {
+      const event = new Event("transitionend");
+      Object.defineProperty(event, "propertyName", { value: "height" });
+      act(() => { el.dispatchEvent(event); });
+    };
+    endHeight();
+    expect(el.style.height).toBe("auto");
+    rerender(view(false));
+    expect(el.style.height).toBe("96px");
+    act(() => vi.advanceTimersByTime(64));
+    expect(el.style.height).toBe("0px");
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ height: 48 } as DOMRect);
+    rerender(view(true));
+    expect(el.style.height).toBe("48px");
+    act(() => vi.advanceTimersByTime(260));
+    expect(el.style.height).toBe("auto");
+    expect(el.isConnected).toBe(true);
+    rerender(view(false));
+    act(() => vi.advanceTimersByTime(160));
+    expect(el.isConnected).toBe(true);
+    endHeight();
+    expect(el.isConnected).toBe(false);
+  });
+
+  it("removes closed details immediately when reduced motion is requested", () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ transitionDuration: "0.16s" } as CSSStyleDeclaration);
+    const { container, rerender } = render(view(true));
+    rerender(view(false));
+    expect(container.firstChild).toBeNull();
+  });
+});
 
 function makeTool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -154,10 +206,10 @@ describe("ToolActivity (DSH Harness style)", () => {
     expect(cmdRow.getAttribute("data-open")).toBe("true");
     expect(cmdRow.querySelector('[data-hermes-icon="ctrl-chevron-right"]')).toBe(l2ChevronBefore);
 
-    // Collapsing keeps the collapse grid mounted and flips data-open="false" for smooth slide-up
+    // With CSS disabled, the detail body is removed synchronously.
     fireEvent.click(cmdRow);
     expect(cmdRow.getAttribute("data-open")).toBe("false");
-    expect(container.querySelector('[data-open="false"]')).not.toBeNull();
+    expect(container.querySelector("pre")).toBeNull();
   });
 });
 

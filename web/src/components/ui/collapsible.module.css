@@ -1,56 +1,48 @@
-/* Unified smooth disclosure & chevron rotation primitives.
-   Normal (panels/popovers/inspectors): chevron 180ms, panel reveal + slide 200ms.
-   Fast (chat tool/subagent/approval cards): chevron 90ms, panel reveal + slide 100ms. */
-
 .collapsible {
   --collapsible-duration: 200ms;
-  --collapsible-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --collapsible-ease: cubic-bezier(0.4, 0, 0.2, 1);
 
-  display: grid;
-  grid-template-rows: 0fr;
+  min-width: 0;
   opacity: 0;
   overflow: hidden;
   transition:
-    grid-template-rows var(--collapsible-duration) var(--collapsible-ease),
+    height var(--collapsible-duration) var(--collapsible-ease),
     opacity var(--collapsible-duration) var(--collapsible-ease);
 }
 
 .collapsible[data-speed="fast"] {
-  --collapsible-duration: 100ms;
+  --collapsible-duration: 160ms;
 }
 
-.collapsible[data-open="true"] {
-  grid-template-rows: 1fr;
+.collapsible[data-visible="true"] {
   opacity: 1;
 }
 
-/* Keep overflow clipping on .collapsible rather than .collapsibleInner:
-   WebKit's grid-template-rows 0fr <-> 1fr interpolation sizes the child track
-   shorter than the outer grid height mid-transition, which causes inner clipping
-   to leave a blank gap below the revealing rows. */
+/* Keep the children's margins in the measured height and clip only outside. */
 .collapsibleInner {
+  display: flow-root;
   min-height: 0;
   min-width: 0;
   transform: translateY(-8px);
   transition: transform var(--collapsible-duration) var(--collapsible-ease);
 }
 
-.collapsible[data-open="true"] > .collapsibleInner {
+.collapsible[data-visible="true"] > .collapsibleInner {
   transform: translateY(0);
 }
 
 .chevron {
-  --collapsible-chevron-duration: 180ms;
+  --collapsible-chevron-duration: 200ms;
 
   flex: 0 0 auto;
   display: inline-block;
   transform: rotate(0deg);
   transform-origin: center;
-  transition: transform var(--collapsible-chevron-duration) cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--collapsible-chevron-duration) cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .chevron[data-speed="fast"] {
-  --collapsible-chevron-duration: 90ms;
+  --collapsible-chevron-duration: 160ms;
 }
 
 .chevron[data-open="true"] {

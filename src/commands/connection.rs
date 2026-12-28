@@ -28,6 +28,7 @@ use crate::state::{AppState, DashboardHandle};
 
 static CONNECTION_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .expect("failed to build connection test HTTP client")
@@ -49,9 +50,7 @@ pub struct ConnectionConfigInput {
     pub mode: Option<String>,
     pub local_url: Option<String>,
     pub remote_url: Option<String>,
-    /// Empty/absent keeps the previously saved token (so the user can edit the
-    /// URL without re-entering the secret), matching the official desktop's
-    /// coerce behavior.
+    /// Empty/absent preserves a token only within its original origin.
     pub remote_token: Option<String>,
     /// "token" (default) or "oauth". Absent keeps the saved mode.
     pub remote_auth_mode: Option<String>,
@@ -141,11 +140,15 @@ fn coerce_config(
         Some(_) => None,
         None => existing.remote_url.clone(),
     };
-    let remote_token = match input.remote_token.as_deref().map(str::trim) {
-        Some(token) if !token.is_empty() => Some(token.to_string()),
-        // Empty or absent keeps the saved secret — the form never round-trips it.
-        _ => existing.remote_token.clone(),
-    };
+    let remote_token = remote_url.as_deref().and_then(|url| {
+        input
+            .remote_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .or_else(|| existing.token_for(url))
+            .map(str::to_owned)
+    });
 
     let local_url = if mode == ConnectionMode::Local {
         Some(local_url.unwrap_or_else(|| connection::DEFAULT_LOCAL_DASHBOARD_URL.to_string()))
@@ -175,14 +178,10 @@ fn coerce_config(
         }
     }
 
-    // Editing the URL invalidates any saved cookie session (it belonged to the
-    // old gateway) so it is never sent to a different host.
-    let url_changed = remote_url != existing.remote_url;
-    let remote_session = if url_changed {
-        None
-    } else {
-        existing.remote_session.clone()
-    };
+    let remote_session = remote_url
+        .as_deref()
+        .and_then(|url| existing.cookies_for(url))
+        .map(<[_]>::to_vec);
 
     Ok(ConnectionConfig {
         mode,
@@ -253,9 +252,8 @@ fn test_target(input: &ConnectionConfigInput) -> AppResult<TestTarget> {
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .or(env_url)
-        .or(saved.remote_url)
+        .or(env_url.as_deref())
+        .or(saved.remote_url.as_deref())
         .ok_or_else(|| {
             AppError::InvalidRequest("没有可测试的远程地址：请先填写 URL".to_string())
         })?;
@@ -264,16 +262,21 @@ fn test_target(input: &ConnectionConfigInput) -> AppResult<TestTarget> {
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .or(env_token)
-        .or(saved.remote_token)
+        .or_else(|| {
+            env_token.as_deref().filter(|_| {
+                env_url
+                    .as_deref()
+                    .is_some_and(|url| connection::same_remote_origin(url, raw_url))
+            })
+        })
+        .or_else(|| saved.token_for(raw_url))
         .ok_or_else(|| {
             AppError::InvalidRequest("没有可测试的 token：请先填写 session token".to_string())
         })?;
 
     Ok(TestTarget::Remote {
-        base_url: connection::normalize_remote_base_url(&raw_url)?,
-        token,
+        base_url: connection::normalize_remote_base_url(raw_url)?,
+        token: token.to_owned(),
     })
 }
 
@@ -591,8 +594,8 @@ async fn test_oauth_connection(
 
     let session = crate::oauth_session::session_for(&base_url)?;
     // Seed from persisted cookies so a saved login can test without re-auth.
-    if let Some(cookies) = connection::read_config().remote_session {
-        session.import_cookies(&cookies);
+    if let Some(cookies) = connection::read_config().cookies_for(&base_url) {
+        session.import_cookies(cookies);
     }
     if !session.has_live_session() {
         result.needs_oauth_login = true;
@@ -757,8 +760,8 @@ async fn apply_remote_oauth(
     }
 
     let session = crate::oauth_session::session_for(base_url)?;
-    if let Some(cookies) = config.remote_session.clone() {
-        session.import_cookies(&cookies);
+    if let Some(cookies) = config.cookies_for(base_url) {
+        session.import_cookies(cookies);
     }
     // Verify the session is live by minting a ticket; a 401 means re-login.
     if let Err(err) = session.mint_ws_ticket().await {
@@ -1201,17 +1204,48 @@ mod tests {
     }
 
     #[test]
-    fn coerce_empty_token_keeps_saved_secret() {
+    fn coerce_empty_token_keeps_same_origin_secret() {
         let input = ConnectionConfigInput {
             mode: Some("remote".to_string()),
-            remote_url: Some("http://new-host:9120/".to_string()),
+            remote_url: Some("http://HOST:9221/prefix/".to_string()),
             remote_token: Some("   ".to_string()),
             ..Default::default()
         };
         let coerced = coerce_config(&remote_config(), &input).unwrap();
         assert_eq!(coerced.mode, ConnectionMode::Remote);
-        assert_eq!(coerced.remote_url.as_deref(), Some("http://new-host:9120"));
+        assert_eq!(
+            coerced.remote_url.as_deref(),
+            Some("http://host:9221/prefix")
+        );
         assert_eq!(coerced.remote_token.as_deref(), Some("saved-token"));
+    }
+
+    #[test]
+    fn coerce_cross_origin_requires_new_credentials_even_with_an_empty_token() {
+        let mut saved = remote_config();
+        saved.remote_session = Some(vec![crate::oauth_session::PersistedCookie {
+            name: "hermes_session_at".into(),
+            value: "AT".into(),
+            expires_at_ms: None,
+        }]);
+        for target in ["http://other:9221", "http://host:80", "https://host:9221"] {
+            let mut input = ConnectionConfigInput {
+                mode: Some("remote".into()),
+                remote_url: Some(target.into()),
+                remote_token: Some("  ".into()),
+                ..Default::default()
+            };
+            assert!(coerce_config(&saved, &input).is_err());
+            input.remote_auth_mode = Some("oauth".into());
+            let oauth = coerce_config(&saved, &input).unwrap();
+            assert_eq!(oauth.remote_session, None);
+            assert_eq!(oauth.remote_token, None);
+            input.remote_token = Some("fresh".into());
+            input.remote_auth_mode = Some("token".into());
+            let fresh = coerce_config(&saved, &input).unwrap();
+            assert_eq!(fresh.remote_token.as_deref(), Some("fresh"));
+            assert_eq!(fresh.remote_session, None);
+        }
     }
 
     #[test]
@@ -1261,6 +1295,6 @@ mod tests {
         };
         let coerced = coerce_config(&remote_config(), &input).unwrap();
         assert_eq!(coerced.remote_url, None);
-        assert_eq!(coerced.remote_token.as_deref(), Some("saved-token"));
+        assert_eq!(coerced.remote_token, None);
     }
 }

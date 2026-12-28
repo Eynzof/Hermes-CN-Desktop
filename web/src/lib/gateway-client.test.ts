@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
+import { runtime } from "./runtime";
+import * as webappAuth from "./webapp-auth";
 import * as versionCheck from "./version-check";
 
 class MockWebSocket {
@@ -596,6 +598,125 @@ describe("GatewayClient", () => {
 
       client.close();
       expect(states).toEqual(["idle", "connecting", "open", "closed", "connecting", "open", "idle"]);
+    });
+  });
+
+  describe("explicit reconnect", () => {
+    it("publishes the pending dial before notifying state listeners", async () => {
+      const client = new GatewayClient();
+      let reentrant: Promise<void> | undefined;
+      client.onState((state) => {
+        if (state === "connecting") reentrant = client.connect();
+      });
+      const connected = client.connect();
+      expect(reentrant).toBe(connected);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      MockWebSocket.instances[0].open();
+      await connected;
+      client.close();
+    });
+
+    it("retries a synchronous dial failure after forceReconnect without parallel sockets", async () => {
+      vi.useFakeTimers();
+      let fail = true;
+      const client = new GatewayClient((url) => {
+        if (fail) {
+          fail = false;
+          throw new Error("runtime restarting");
+        }
+        return new MockWebSocket(url) as unknown as WebSocket;
+      });
+      client.enableAutoReconnect();
+      client.forceReconnect();
+      expect(client.state).toBe("error");
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      MockWebSocket.instances[0].open();
+      expect(client.state).toBe("open");
+      client.close();
+    });
+
+    it("restores a deliberately closed socket and wake listeners when a backend switch fails", async () => {
+      const unsubscribe = vi.fn();
+      const resume = vi.fn(() => unsubscribe);
+      Object.assign(window, { hermesDesktop: { onSystemResume: resume } });
+      const client = new GatewayClient();
+      client.enableAutoReconnect();
+      const initial = client.connect();
+      MockWebSocket.instances[0].open();
+      await initial;
+      client.close();
+      client.forceReconnect("connection-switch-failed");
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(MockWebSocket.instances).toHaveLength(2);
+      const connected = client.connect();
+      MockWebSocket.instances[1].open();
+      await connected;
+      expect(client.state).toBe("open");
+      client.close();
+    });
+
+    it("can manually replace a pending dial with automatic retries disabled", async () => {
+      const client = new GatewayClient();
+      const initial = client.connect();
+      client.forceReconnect();
+      await expect(initial).rejects.toThrow("connection lost");
+      const active = client.connect();
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(MockWebSocket.instances[0].readyState).toBe(MockWebSocket.CLOSED);
+      MockWebSocket.instances[0].open();
+      expect(client.state).toBe("connecting");
+      MockWebSocket.instances[1].open();
+      await active;
+      client.close();
+    });
+
+    it("invalidates an old ticket before a new dial and ignores a late auth rejection", async () => {
+      vi.spyOn(runtime, "isGatewayWebapp").mockReturnValue(true);
+      let oldHooks!: Parameters<typeof webappAuth.connectWebappWithTicket>[1];
+      vi.spyOn(webappAuth, "connectWebappWithTicket")
+        .mockImplementationOnce(async (_, hooks) => {
+          oldHooks = hooks;
+          await new Promise(() => {});
+        })
+        .mockImplementationOnce(async (_, hooks) => {
+          await Promise.resolve();
+          return hooks.dial(["new"]);
+        });
+      const client = new GatewayClient();
+      const first = client.connect();
+      expect(client.connect()).toBe(first);
+      client.forceReconnect("refresh");
+      await expect(first).rejects.toThrow("connection lost");
+      expect(oldHooks.isClosed()).toBe(true);
+      await oldHooks.dial(["old"]);
+      oldHooks.onAuthDenied();
+      expect(MockWebSocket.instances).toHaveLength(1);
+      MockWebSocket.instances[0].open();
+      await client.connect();
+      expect(client.state).toBe("open");
+      client.close();
+    });
+
+    it("never redials after close while the backoff timer is refreshing credentials", async () => {
+      vi.useFakeTimers();
+      let finish!: (url: string) => void;
+      const refresh = vi.spyOn(runtime, "refreshGatewayUrl")
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      const client = new GatewayClient();
+      client.enableAutoReconnect();
+      const initial = client.connect();
+      MockWebSocket.instances[0].open();
+      await initial;
+      MockWebSocket.instances[0].close(1006);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(refresh).toHaveBeenCalledOnce();
+      client.close();
+      finish("ws://localhost");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(client.state).toBe("idle");
     });
   });
 

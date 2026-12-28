@@ -62,7 +62,7 @@
   color: var(--h-text-4);
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 80ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
+  transition: transform 160ms cubic-bezier(0.4, 0, 0.2, 1), color 140ms ease;
 }
 
 .chevronSpacer {
@@ -75,32 +75,6 @@
 .activitySummary[data-open="true"] .chevron,
 .toolRow[data-open="true"] .chevron {
   transform: rotate(90deg);
-}
-
-.collapseGrid {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    grid-template-rows 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    visibility 0ms linear 90ms;
-}
-
-.collapseGrid[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  visibility: visible;
-  transition:
-    grid-template-rows 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    visibility 0ms linear 0ms;
-}
-
-.collapseInner {
-  min-height: 0;
-  overflow: hidden;
 }
 
 .reasoningBody {
@@ -556,8 +530,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chevron,
-  .collapseGrid {
+  .chevron {
     transition: none;
   }
 

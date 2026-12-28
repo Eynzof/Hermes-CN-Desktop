@@ -61,8 +61,7 @@ jobs:
         if: steps.dedupe.outputs.skip != 'true'
         run: |
           pnpm -r test:unit
-          pnpm run hot-update:control:test
-          node --test scripts/desktop-release-policy.test.mjs tests/release-draft-mode.test.mjs
+          node --test scripts/*.test.mjs tests/*.test.mjs
 
       - name: Record verified tree status
         if: steps.dedupe.outputs.skip != 'true'

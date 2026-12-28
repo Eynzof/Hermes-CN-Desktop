@@ -79,8 +79,7 @@ impl StoredCookie {
 pub struct SessionCookieJar {
     /// (host, port, https) the jar is bound to — cookies only flow to/from
     /// the exact dashboard origin (defence in depth alongside redirect::none).
-    host: String,
-    port: Option<u16>,
+    origin: url::Origin,
     cookies: Mutex<HashMap<String, StoredCookie>>,
     dirty: AtomicBool,
 }
@@ -88,15 +87,14 @@ pub struct SessionCookieJar {
 impl SessionCookieJar {
     fn new(base_url: &Url) -> Self {
         Self {
-            host: base_url.host_str().unwrap_or_default().to_string(),
-            port: base_url.port_or_known_default(),
+            origin: base_url.origin(),
             cookies: Mutex::new(HashMap::new()),
             dirty: AtomicBool::new(false),
         }
     }
 
     fn url_in_scope(&self, url: &Url) -> bool {
-        url.host_str() == Some(self.host.as_str()) && url.port_or_known_default() == self.port
+        url.origin() == self.origin
     }
 
     fn import(&self, cookies: &[PersistedCookie]) {
@@ -404,11 +402,8 @@ pub fn persist_if_dirty(base_url: &str, session: &OauthSession) {
     let mut config = crate::connection::read_config();
     let matches = config.mode == crate::connection::ConnectionMode::Remote
         && config.remote_auth_mode == crate::connection::RemoteAuthMode::Oauth
-        && config
-            .remote_url
-            .as_deref()
-            .map(|u| normalize_key(u) == normalize_key(base_url))
-            .unwrap_or(false);
+        && config.matches_remote(base_url)
+        && crate::connection::same_remote_origin(session.base_url(), base_url);
     if !matches {
         return;
     }
@@ -454,6 +449,17 @@ mod tests {
         assert!(j
             .cookies(&Url::parse("https://evil.example.net/y").unwrap())
             .is_none());
+    }
+
+    #[test]
+    fn cookies_never_cross_scheme_or_port() {
+        let j = jar("https://GW.example.com");
+        set(&j, "https://gw.example.com:443/a", "hermes_session_at=AT");
+        for url in ["http://gw.example.com:443", "https://gw.example.com:444"] {
+            set(&j, url, "hermes_session_at=other");
+            assert!(j.cookies(&Url::parse(url).unwrap()).is_none());
+        }
+        assert_eq!(j.export()[0].value, "AT");
     }
 
     #[test]

@@ -10,7 +10,7 @@ if ($Action -eq 'UninstallerDigest') {
     exit 0
 }
 if ($Action -eq 'CheckResources') {
-    $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'bundled-skills', 'bundled-plugins') {
+    $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'webapp-dist', 'bundled-skills', 'bundled-plugins') {
         $dir = Join-Path $root $name
         if (Test-Path -LiteralPath $dir -PathType Container) { $dir }
     }

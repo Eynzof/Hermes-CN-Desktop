@@ -9,7 +9,7 @@
 //   pnpm verify -- --e2e --record-status  # Record hermes/local-e2e tree status via gh CLI so `main` skips duplicate E2E
 //   pnpm verify -- --core-dir ../Hermes-CN-Core  # Explicit sibling Core path for E2E
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -232,12 +232,14 @@ async function main() {
   if (!args.skipWeb) {
     runSync("pnpm", ["typecheck"]);
     runSync("pnpm", ["-r", "test:unit"]);
-    runSync("pnpm", ["run", "hot-update:control:test"]);
-    runSync("node", [
-      "--test",
-      "scripts/desktop-release-policy.test.mjs",
-      "tests/release-draft-mode.test.mjs",
-    ]);
+    // execFileSync does not expand shell globs (including on Windows).
+    const scriptTests = ["scripts", "tests"].flatMap((dir) =>
+      readdirSync(join(ROOT, dir))
+        .filter((name) => name.endsWith(".test.mjs"))
+        .sort()
+        .map((name) => join(dir, name)),
+    );
+    runSync("node", ["--test", ...scriptTests]);
   }
 
   if (runRust) {

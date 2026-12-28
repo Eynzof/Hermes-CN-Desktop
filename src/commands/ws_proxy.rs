@@ -205,12 +205,25 @@ struct WsClosedPayload {
     code: Option<u16>,
 }
 
-/// Tear down whatever connection is currently active (if any). Caller holds no lock.
-fn shutdown_active(state: &State<'_, AppState>) -> Result<(), AppError> {
+/// Reserve the slot before awaiting the handshake. Otherwise a slow, obsolete
+/// open can overwrite a replacement socket after the webview has closed it.
+fn begin_relay(state: &AppState, handle: GatewayWsHandle) -> Result<(), AppError> {
     let mut inner = state.inner.lock()?;
-    if let Some(prev) = inner.gateway_ws.take() {
+    if let Some(prev) = inner.gateway_ws.replace(handle) {
         prev.abort.store(true, Ordering::Relaxed);
         prev.notify.notify_waiters();
+    }
+    Ok(())
+}
+
+fn close_relay(state: &AppState, connection_id: &str) -> Result<(), AppError> {
+    let mut inner = state.inner.lock()?;
+    if let Some(handle) = inner.gateway_ws.as_ref() {
+        if handle.connection_id == connection_id {
+            handle.abort.store(true, Ordering::Relaxed);
+            handle.notify.notify_waiters();
+            inner.gateway_ws = None;
+        }
     }
     Ok(())
 }
@@ -511,23 +524,32 @@ pub async fn gateway_ws_open(
     app: tauri::AppHandle,
 ) -> Result<(), AppError> {
     let connection_id = input.connection_id;
-    shutdown_active(&state)?;
-    let stream = connect_gateway_stream(&app, &state).await?;
-
-    let (mut sink, mut read) = stream.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let abort = Arc::new(AtomicBool::new(false));
     let notify = Arc::new(Notify::new());
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.gateway_ws = Some(GatewayWsHandle {
+    let cancelled = notify.notified();
+    begin_relay(
+        &state,
+        GatewayWsHandle {
             connection_id: connection_id.clone(),
             tx,
             abort: abort.clone(),
             notify: notify.clone(),
-        });
-    }
+        },
+    )?;
+    let connected = tokio::select! {
+        biased;
+        _ = cancelled => return Err(AppError::GatewayWs("relay closed".into())),
+        result = connect_gateway_stream(&app, &state) => result,
+    };
+    let stream = match connected {
+        Ok(stream) => stream,
+        Err(err) => {
+            close_relay(&state, &connection_id)?;
+            return Err(err);
+        }
+    };
+    let (mut sink, mut read) = stream.split();
 
     // Writer task: drains outbound frames; closes the socket on abort / channel drop.
     {
@@ -800,15 +822,7 @@ pub async fn gateway_ws_close(
     input: GatewayWsCloseInput,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let mut inner = state.inner.lock()?;
-    if let Some(handle) = inner.gateway_ws.as_ref() {
-        if handle.connection_id == input.connection_id {
-            handle.abort.store(true, Ordering::Relaxed);
-            handle.notify.notify_waiters();
-            inner.gateway_ws = None;
-        }
-    }
-    Ok(())
+    close_relay(&state, &input.connection_id)
 }
 
 #[cfg(test)]
@@ -882,6 +896,39 @@ mod tests {
         }
         let full = batcher.push(delta_frame(RELAY_MAX_BATCH_FRAMES, "last"), t1);
         assert_eq!(full.map(|v| v.len()), Some(RELAY_MAX_BATCH_FRAMES));
+    }
+
+    #[tokio::test]
+    async fn replacing_pending_relay_cancels_it_and_ignores_its_late_close() {
+        let state = AppState::default();
+        let handle = |id: &str| GatewayWsHandle {
+            connection_id: id.to_owned(),
+            tx: mpsc::unbounded_channel().0,
+            abort: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
+        };
+        let old = handle("old");
+        let notify = old.notify.clone();
+        let cancelled = notify.notified();
+        begin_relay(&state, old).unwrap();
+        begin_relay(&state, handle("new")).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), cancelled)
+            .await
+            .unwrap();
+        close_relay(&state, "old").unwrap();
+        assert_eq!(
+            state
+                .inner
+                .lock()
+                .unwrap()
+                .gateway_ws
+                .as_ref()
+                .unwrap()
+                .connection_id,
+            "new"
+        );
+        close_relay(&state, "new").unwrap();
+        assert!(state.inner.lock().unwrap().gateway_ws.is_none());
     }
 
     #[test]

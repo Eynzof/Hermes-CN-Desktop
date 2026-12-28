@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -376,8 +376,9 @@ test("every install replaces the bundled resource directories as a whole", () =>
     .filter((target) => target.endsWith("/"))
     .map((target) => target.slice(0, -1))
     .sort();
-  assert.deepEqual(declared, ["bundled-plugins", "bundled-runtime", "bundled-skills", "dashboard"]);
+  assert.deepEqual(declared, ["bundled-plugins", "bundled-runtime", "bundled-skills", "dashboard", "webapp-dist"]);
 
+  assert.equal(config.bundle.resources["static/webapp-dist/"], "webapp-dist/");
   const hooks = read("../installer/nsis/hooks.nsh");
   const preinstall = hooks.split("!macro NSIS_HOOK_PREINSTALL\n")[1].split("!macroend")[0];
   const check = preinstall.indexOf('!insertmacro HermesProcessAction CheckResources "$INSTDIR"');
@@ -401,6 +402,10 @@ test("every install replaces the bundled resource directories as a whole", () =>
   assert.ok(install.indexOf("!insertmacro CheckHermesInstallProcess") < hook);
   assert.ok(hook < install.indexOf('File "${MAINBINARYSRCPATH}"'));
   assert.ok(hook < install.indexOf("{{#each resources}}"));
+  // Uninstall removes the packaged files and empty ancestors via the Tauri manifest.
+  const uninstall = template.split("\nSection Uninstall\n")[1].split("\nSectionEnd")[0];
+  assert.match(uninstall, /{{#each resources}}\s+Delete "\$INSTDIR\\\\{{this\.\[1\]}}"/);
+  assert.match(uninstall, /{{#each resources_ancestors}}\s+RMDir \/REBOOTOK "\$INSTDIR\\\\{{this}}"/);
 });
 
 test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
@@ -421,6 +426,8 @@ test("constrained PowerShell permits a fresh install and protects an existing co
   }
   assert.equal(run("Inspect"), 0);
   assert.equal(run("CheckResources"), 0);
+  mkdirSync(join(root, "webapp-dist"));
+  assert.equal(run("CheckResources"), 13);
   writeFileSync(target, "existing");
   assert.equal(run("Inspect"), 13);
   assert.equal(readFileSync(target, "utf8"), "existing");

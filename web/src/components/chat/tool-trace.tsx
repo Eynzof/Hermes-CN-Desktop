@@ -13,6 +13,7 @@ import {
   DocMarkdownIcon,
   NavAgentIcon,
 } from "@hermes/icons";
+import { Collapsible } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { truncateMiddle } from "@/lib/truncate-middle";
@@ -77,51 +78,8 @@ function ToolCategoryIcon({ kind }: { kind: ToolSemanticKind }) {
   }
 }
 
-/** Smooth CSS grid-template-rows (0fr <-> 1fr) + opacity collapse container.
- *  Lazy-mounts closed content on first open so initial timeline render stays
- *  lightweight while preserving real expand & collapse transitions. */
-export function SmoothCollapse({
-  open,
-  children,
-}: {
-  open: boolean;
-  children: ReactNode;
-}) {
-  const [rendered, setRendered] = useState(open);
-  const [expanded, setExpanded] = useState(open);
-
-  useEffect(() => {
-    if (!open) {
-      setExpanded(false);
-      return;
-    }
-    if (!rendered) {
-      setRendered(true);
-      return;
-    }
-    if (expanded) return;
-    let raf2 = 0;
-    const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => setExpanded(true));
-    });
-    return () => {
-      window.cancelAnimationFrame(raf1);
-      window.cancelAnimationFrame(raf2);
-    };
-  }, [open, rendered, expanded]);
-
-  if (!rendered) return null;
-
-  return (
-    <div
-      className={s.collapseGrid}
-      data-open={expanded ? "true" : "false"}
-      aria-hidden={!open || undefined}
-      inert={!open ? true : undefined}
-    >
-      <div className={s.collapseInner}>{children}</div>
-    </div>
-  );
+export function SmoothCollapse({ open, children }: { open: boolean; children: ReactNode }) {
+  return <Collapsible open={open} speed="fast">{children}</Collapsible>;
 }
 
 /** 轻量思考过程：默认收起为 1 行 `--h-text-3`，展开为克制低对比缩进正文。 */
