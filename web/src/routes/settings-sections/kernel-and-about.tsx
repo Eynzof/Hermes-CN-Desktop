@@ -26,6 +26,7 @@ import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { useAboutConfig } from "@/hooks/use-about-config";
+import { redact, redactSummary } from "@/lib/debug-redact";
 import { openExternalUrl } from "@/lib/external-links";
 import { detectHostOS } from "@/lib/runtime";
 import { versionLabel } from "@/lib/build-info";
@@ -57,23 +58,33 @@ import {
 
 export function KernelSection({ showHeading = true }: SettingsSectionProps) {
   const statusQuery = useStatus();
-  const status = statusQuery.data;
   const runtimeInfo = useRuntimeInfo();
   const gatewayRestart = useGatewayRestartAction();
   const [runtimeMessage, setRuntimeMessage] = useState("");
   const [aboutMessage, setAboutMessage] = useState("");
 
-  const info = runtimeInfo.data;
+  // Render and copy the same sanitized snapshot. Keep raw paths for native actions only.
+  const renderer = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
+  const diagnostics = useMemo(() => redact({
+    generatedAt: new Date().toISOString(),
+    runtime: runtimeInfo.data ?? null,
+    status: statusQuery.data ?? null,
+    rendererRuntime: renderer ?? null,
+    bridge: typeof window !== "undefined" ? {
+      windowType: window.hermesDesktop?.windowType ?? null,
+      hasRuntimeInfo: Boolean(window.hermesDesktop?.getRuntimeInfo),
+      hasOpenWorkspacePath: Boolean(window.hermesDesktop?.openWorkspacePath),
+    } : null,
+  }), [runtimeInfo.data, renderer, statusQuery.data]);
+  const { runtime: info, status, rendererRuntime } = diagnostics;
   const process = info?.process;
   const source = info?.source;
   const kernelRuntimeTag = kernelRuntimeTagLabel(info?.current);
-  const rendererRuntime = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const isRemote = rendererRuntime?.connectionMode === "remote";
   const isLocalConnection = rendererRuntime?.connectionMode === "local";
   const isAttachedConnection = rendererRuntime?.connectionMode === "remote" || rendererRuntime?.connectionMode === "local";
   const attachedConnectionLabel = isRemote ? "远程 Hermes Agent" : "本机 Hermes Agent CLI";
   const hermesHomePath = status?.hermes_home;
-  const runtimeRootPath = info?.runtimeRoot;
   const hasRuntimeBridge = typeof window !== "undefined" && Boolean(window.hermesDesktop?.getRuntimeInfo);
   const refreshing = runtimeInfo.isFetching || statusQuery.isFetching;
   const runtimeInsideRoot = Boolean(
@@ -86,17 +97,6 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
     runtimeInsideRoot &&
     process,
   );
-  const diagnostics = useMemo(() => ({
-    generatedAt: new Date().toISOString(),
-    runtime: info ?? null,
-    status: status ?? null,
-    rendererRuntime: rendererRuntime ?? null,
-    bridge: typeof window !== "undefined" ? {
-      windowType: window.hermesDesktop?.windowType ?? null,
-      hasRuntimeInfo: Boolean(window.hermesDesktop?.getRuntimeInfo),
-      hasOpenWorkspacePath: Boolean(window.hermesDesktop?.openWorkspacePath),
-    } : null,
-  }), [info, rendererRuntime, status]);
 
   const handleRefreshAll = async () => {
     setAboutMessage("");
@@ -109,7 +109,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
     setAboutMessage("");
     const result = await window.hermesDesktop.openWorkspacePath({ path });
     if (!result.ok) {
-      setMessage(result.body || `打开${label}失败`);
+      setMessage(redactSummary(result.body || `打开${label}失败`));
     }
   };
 
@@ -153,7 +153,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         <Button
           variant="outline"
           type="button"
-          onClick={() => handleOpenPath(hermesHomePath, " HERMES_HOME", setAboutMessage)}
+          onClick={() => handleOpenPath(statusQuery.data?.hermes_home, " HERMES_HOME", setAboutMessage)}
           disabled={isRemote || !hermesHomePath || !window.hermesDesktop?.openWorkspacePath}
           title={isRemote ? "远程 Hermes 的主目录不在这台电脑上" : undefined}
         >
@@ -163,8 +163,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         <Button
           variant="outline"
           type="button"
-          onClick={() => handleOpenPath(runtimeRootPath, "内核目录")}
-          disabled={!runtimeRootPath || !window.hermesDesktop?.openWorkspacePath}
+          onClick={() => handleOpenPath(runtimeInfo.data?.runtimeRoot, "内核目录")}
+          disabled={!info?.runtimeRoot || !window.hermesDesktop?.openWorkspacePath}
         >
           <DocFolderOpenIcon size={12} />
           打开内核目录
@@ -174,7 +174,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           tone="accent"
           onClick={() => void gatewayRestart.restart()}
           disabled={gatewayRestart.locked || isAttachedConnection}
-          title={isAttachedConnection ? "外部 Hermes 的网关由它自己管理" : gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)}
+          title={isAttachedConnection ? "外部 Hermes 的网关由它自己管理" : redactSummary(gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message))}
           aria-busy={gatewayRestart.busy}
         >
           <ImResetIcon size={12} />
@@ -184,7 +184,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
       {aboutMessage && <div className={s.runtimeMessage} data-tone="error">{aboutMessage}</div>}
       {gatewayRestart.message && (
         <div className={s.runtimeMessage} data-tone={gatewayRestart.phase === "error" ? "error" : "normal"}>
-          {gatewayRestart.message}
+          {redactSummary(gatewayRestart.message)}
         </div>
       )}
 

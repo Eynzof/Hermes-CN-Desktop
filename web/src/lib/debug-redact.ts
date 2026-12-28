@@ -1,74 +1,89 @@
-const SENSITIVE_KEYS = [
-  "api_key",
-  "apikey",
-  "api-key",
-  "authorization",
-  "x-hermes-session-token",
-  "session_token",
-  "sessiontoken",
-  "session-token",
-  "token",
-  "secret",
-  "password",
-  "access_token",
-  "accesstoken",
-  "refresh_token",
-  "refreshtoken",
-  "key_env",
-];
-
-const SENSITIVE_KEY_SET = new Set(SENSITIVE_KEYS.map((k) => k.toLowerCase()));
-
-const BEARER_RE = /(Bearer\s+)([A-Za-z0-9_.\-+/=]{8,})/gi;
-const LONG_TOKEN_RE = /\b(sk-[A-Za-z0-9_\-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,})\b/g;
-const SENSITIVE_TEXT_KEY_RE = new RegExp(
-  `(^|[\\s,{\\[])(["']?)(` +
-    SENSITIVE_KEYS.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") +
-    `)\\2(\\s*[:=]\\s*)(?:(["'])((?:\\\\.|(?!\\5)[^\\\\])*)\\5|([^"'\\s,;&}\\]]+))`,
-  "gi",
-);
-
 const MASK = "***";
 const MAX_DEPTH = 6;
 
-function maskString(value: string): string {
-  return value
-    .replace(BEARER_RE, (_, prefix) => `${prefix}${MASK}`)
-    .replace(LONG_TOKEN_RE, MASK)
-    .replace(SENSITIVE_TEXT_KEY_RE, (_match, prefix, keyQuote, key, sep, valueQuote) => {
-      const quote = valueQuote ?? "";
-      return `${prefix}${keyQuote}${key}${keyQuote}${sep}${quote}${MASK}${quote}`;
-    });
+// Use the same rules for JSON properties, headers, URL parameters and env names.
+// Match key as a component so that words like "keyboard" and "monkey" survive.
+function isSensitiveKey(key: string): boolean {
+  if (/^(?:tokenizer|token[_-]?(?:count|usage|limit)|(?:input|output|max|total|completion|prompt)[_-]?tokens)$/i.test(key)) {
+    return false;
+  }
+  return /api[_-]?key|authorization|basic[_-]?auth|secret|password|key_env|token|ticket/i.test(key)
+    || /(?:^|[_.-])(?:key|cookie)(?:$|[_.-])/i.test(key);
 }
 
-function isSensitiveKey(key: string): boolean {
-  const lower = key.toLowerCase();
-  if (SENSITIVE_KEY_SET.has(lower)) return true;
-  return SENSITIVE_KEYS.some((needle) => lower.includes(needle));
+const USERINFO_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^/\s?#"<>]+@/gi;
+const WS_TICKET_RE = /\b(hermes-(?:gateway|plugin)-ticket\.)[^\s,"'\]]+/gi;
+const BEARER_RE = /\b(Bearer[ \t]+)[A-Za-z0-9_.~+/=-]+/gi;
+const BASIC_RE = /\b(Basic[ \t]+)([A-Za-z0-9+/]+=*)/gi;
+const LONG_TOKEN_RE = /\b(sk-[A-Za-z0-9_\-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,})\b/g;
+
+// Scan only names first. A non-secret "message:" or "url=" must not consume
+// the assignment inside its value. Match quoted values including escapes.
+const KEY_RE = /(?:^|[^\w.%-])["']?(--[\w.-]+(?=[ \t])|[\w.%-]+(?=["']?[ \t]*[:=]))["']?/g;
+const VALUE_RE = /([ \t]*[:=][ \t]*|[ \t]+)("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(?:(?:Basic|Bearer)[ \t]+)?[^"'\s,;}\]]+)/iy;
+const QUERY_VALUE_RE = /(=)([^&\s#"']+)/y;
+
+function maskAssignments(text: string): string {
+  let result = "";
+  let offset = 0;
+  for (const match of text.matchAll(KEY_RE)) {
+    if (match.index < offset) continue;
+    let key = match[1]!;
+    if (key.includes("%")) {
+      try {
+        key = decodeURIComponent(key);
+      } catch {
+        // A malformed escape must not prevent checking the rest of the log.
+      }
+    }
+    if (!isSensitiveKey(key)) continue;
+    const start = match.index + match[0].length;
+    const query = /^[?&#]/.test(match[0]) && text[start] === "="
+      && !/[\s"']/.test(text[start + 1] ?? "");
+    const pattern = query ? QUERY_VALUE_RE : VALUE_RE;
+    pattern.lastIndex = start;
+    const value = pattern.exec(text);
+    if (!value) continue;
+    const quote = /^["']/.test(value[2]!) ? value[2]![0] : "";
+    result += text.slice(offset, value.index) + value[1] + quote + MASK + quote;
+    offset = pattern.lastIndex;
+  }
+  return result + text.slice(offset);
+}
+
+function maskString(value: string): string {
+  return maskAssignments(value.replace(USERINFO_RE, "$1***@"))
+    .replace(WS_TICKET_RE, "$1***")
+    .replace(BEARER_RE, "$1***")
+    .replace(BASIC_RE, (match, prefix, encoded) => {
+      // Outside an Authorization header, distinguish user:pass from prose.
+      try {
+        return atob(encoded).includes(":") ? prefix + MASK : match;
+      } catch {
+        return match;
+      }
+    })
+    .replace(LONG_TOKEN_RE, MASK);
 }
 
 export function redact<T>(value: T, depth = 0): T {
-  if (depth > MAX_DEPTH) return value;
   if (value == null) return value;
-  if (typeof value === "string") return maskString(value) as unknown as T;
+  if (typeof value === "string") return maskString(value) as T;
   if (typeof value !== "object") return value;
-
+  // Never reattach the raw subtree, even when it contains a cycle.
+  if (depth > MAX_DEPTH) return MASK as T;
   if (Array.isArray(value)) {
-    return value.map((item) => redact(item, depth + 1)) as unknown as T;
+    return value.map((item, index) => {
+      const previous = value[index - 1];
+      return typeof previous === "string" && /^--[\w.-]+$/.test(previous) && isSensitiveKey(previous)
+        ? MASK : redact(item, depth + 1);
+    }) as T;
   }
 
-  const entries = Object.entries(value as Record<string, unknown>);
-  const next: Record<string, unknown> = {};
-  for (const [key, val] of entries) {
-    if (isSensitiveKey(key)) {
-      if (typeof val === "string" && val.length > 0) next[key] = MASK;
-      else if (val == null) next[key] = val;
-      else next[key] = MASK;
-    } else {
-      next[key] = redact(val, depth + 1);
-    }
-  }
-  return next as unknown as T;
+  return Object.fromEntries(Object.entries(value).map(([key, val]) => [
+    maskString(key),
+    isSensitiveKey(key) && val != null && typeof val !== "boolean" ? MASK : redact(val, depth + 1),
+  ])) as T;
 }
 
 export function redactSummary(summary: string): string {

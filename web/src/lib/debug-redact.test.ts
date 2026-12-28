@@ -2,6 +2,39 @@ import { describe, expect, it } from "vitest";
 import { redact, redactSummary } from "./debug-redact";
 
 describe("redact", () => {
+  it("masks nested webapp and gateway credentials without replacing status flags", () => {
+    const data = {
+      rendererRuntime: {
+        sessionToken: "privateSession",
+        wsUrl: "wss://host/ws?ticket=privateWs",
+        webappBasicAuth: { username: "privateUser", passwordHash: "privateHash" },
+        items: [{ gatewayTicket: "privateTicket", FEISHU_ENCRYPT_KEY: "privateEnv" }],
+        sessionTokenPresent: false,
+      },
+    };
+    const out = redact(data);
+    expect(JSON.stringify(out)).not.toContain("private");
+    expect(out.rendererRuntime.sessionTokenPresent).toBe(false);
+    expect(data.rendererRuntime.sessionToken).toBe("privateSession");
+  });
+
+  it("never returns raw subtrees at the depth limit or on cycles", () => {
+    const deep = { a: [{ b: [{ c: [{ d: { sessionToken: "privateDeep" } }] }] }] };
+    const cyclic: Record<string, unknown> = { deep };
+    cyclic.self = cyclic;
+    expect(JSON.stringify(redact(cyclic))).not.toContain("privateDeep");
+  });
+
+  it("masks command arguments and standalone Basic credentials", () => {
+    const out = redact({
+      commandLine: "gateway --token privateArg --api-key 'private key' --port 9120",
+      commandArgs: ["--token", "privateArg", "--api-key", "private key", "--port", "9120"],
+      message: "Basic dXNlcjpwYXNz Bearer privateBearer",
+    });
+    expect(JSON.stringify(out)).not.toMatch(/private|dXNlcjpwYXNz/);
+    expect(out.commandArgs.at(-1)).toBe("9120");
+  });
+
   it("masks sensitive top-level keys", () => {
     const out = redact({ api_key: "sk-aaa", baseUrl: "https://x" }) as Record<string, unknown>;
     expect(out.api_key).toBe("***");
@@ -60,6 +93,45 @@ describe("redact", () => {
 });
 
 describe("redactSummary", () => {
+  it("masks compound assignments, including quoted values with spaces and escaped quotes", () => {
+    const text = [
+      'OPENAI_API_KEY=privateOpenAI FEISHU_APP_SECRET="private one two"',
+      "FEISHU_ENCRYPT_KEY='private three four' API_SERVER_KEY=privateApi",
+      'export ANTHROPIC_API_KEY="private \\"five\\" six" FOO_PASSWORD=privatePw',
+      '{"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH":"privateHash","APP_TOKEN_BACKUP":"privateBackup","port":9120}',
+    ].join("\n");
+    const out = redactSummary(text);
+    expect(out).not.toMatch(/private|one|two|three|four|five|six/);
+    expect(out).toContain('FEISHU_APP_SECRET="***"');
+    expect(out).toContain('"port":9120');
+  });
+
+  it("masks proxy credentials, repeated URL parameters, headers and WS subprotocols", () => {
+    const text = [
+      "https://privateUser:p%40ss@host/p?token=privateA&profile=dev&token=privateB&api_key=privateC",
+      "ALL_PROXY=socks5h://privateProxy:privatePass@proxy:1080",
+      "Authorization: Basic cHJpdmF0ZQ==\nAuthorization: Bearer short",
+      "X-Hermes-Gateway-Ticket: privateHeader",
+      "Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.privateWs, hermes-plugin-ticket.privatePlugin",
+    ].join("\n");
+    const out = redactSummary(text);
+    expect(out).not.toMatch(/private|p%40ss|cHJpdmF0ZQ|short/);
+    expect(out).toContain("host/p?token=***&profile=dev&token=***&api_key=***");
+    expect(out).toContain("proxy:1080");
+    expect(redactSummary(out)).toBe(out);
+  });
+
+  it("keeps ordinary labels, token statistics and non-secret URL parameters", () => {
+    const plain = "Basic settings: status=ok keyboard=us monkey=1 tokenizer=fast max_tokens=2048 token_count=42 https://host/p?profile=dev&limit=3";
+    expect(redactSummary(plain)).toBe(plain);
+  });
+
+  it("handles escaped parameter names, punctuation and truncated quoted values", () => {
+    expect(redactSummary("url=?%74oken=private;value,tail&mode=dev&token=<private>"))
+      .toBe("url=?%74oken=***&mode=dev&token=***");
+    expect(redactSummary('FOO_SECRET="private value\\')).toBe('FOO_SECRET="***"');
+  });
+
   it("masks Bearer in human summaries", () => {
     expect(redactSummary("PUT /api/x → 401 (Bearer abcdefghij)")).toContain("Bearer ***");
   });

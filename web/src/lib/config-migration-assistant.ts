@@ -1,4 +1,5 @@
 import type { RuntimeInfo } from "@hermes/protocol";
+import { redactSummary } from "./debug-redact";
 
 export interface ConfigMigrationRuntimeConfig {
   platform?: string;
@@ -25,14 +26,26 @@ function display(value: unknown, fallback = "未知，需要在会话中探测")
   return clean(value) ?? fallback;
 }
 
-function runtimeProcess(context: ConfigMigrationAssistantContext) {
-  return context.runtimeInfo?.process;
+// Migration only needs the endpoint. Never forward userinfo, queries or
+// fragments (including future credential parameters) to the model.
+function endpoint(value: string | undefined): string {
+  if (value) {
+    try {
+      const url = new URL(redactSummary(value));
+      if (/^(?:https?|wss?):$/.test(url.protocol)) {
+        return `${url.protocol}//${url.host}${url.pathname}`;
+      }
+    } catch {
+      // Missing or malformed endpoints can be rediscovered by the assistant.
+    }
+  }
+  return display(undefined);
 }
 
 export function summarizeConfigMigrationRuntimeContext(
   context: ConfigMigrationAssistantContext = {},
 ): string {
-  const process = runtimeProcess(context);
+  const process = context.runtimeInfo?.process;
   const runtimeConfig = context.runtimeConfig;
   const currentProfile =
     clean(process?.currentProfile) ??
@@ -41,19 +54,18 @@ export function summarizeConfigMigrationRuntimeContext(
   const dashboardUrl =
     clean(runtimeConfig?.dashboardApiBaseUrl) ??
     clean(runtimeConfig?.apiBaseUrl) ??
-    clean(process?.apiBaseUrl) ??
-    "未知，需要在会话中探测";
+    clean(process?.apiBaseUrl);
 
-  return [
+  return redactSummary([
     `- 当前桌面端 profile：${currentProfile}`,
     `- 当前配置目录：${display(process?.hermesHome)}`,
     `- 桌面端配置根目录：${display(process?.hermesHomeBase)}`,
-    `- Dashboard API：${dashboardUrl}`,
-    `- Gateway URL：${display(runtimeConfig?.gatewayUrl ?? process?.gatewayUrl)}`,
+    `- Dashboard API：${endpoint(dashboardUrl)}`,
+    `- Gateway URL：${endpoint(runtimeConfig?.gatewayUrl ?? process?.gatewayUrl)}`,
     `- 运行模式：${display(context.runtimeInfo?.mode)}`,
     `- Hermes 程序路径：${display(context.runtimeInfo?.current?.executablePath)}`,
     `- 采集时间：${display(context.collectedAt, "未记录")}`,
-  ].join("\n");
+  ].join("\n"));
 }
 
 export function buildConfigMigrationAssistantPrompt(
