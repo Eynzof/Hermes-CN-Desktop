@@ -32,19 +32,25 @@ function requireDesktop() {
   return api;
 }
 
+const REMOTE_IM_BLOCKED_MSG =
+  "当前已连接远程 Hermes，桌面端消息接入向导仅管理本机配置，不会写入本机 .env 或修改远程服务器。请直接在远程主机操作，或切回本机内置内核。";
+
 export function useImOnboardingState(platform: ImPlatform) {
   const profile = useActiveProfileName();
   return useQuery<ImOnboardingStateResult>({
     queryKey: ["im-onboarding", platform, profile],
     queryFn: ({ signal }) => raceAbort(requireDesktop().imOnboardingState!({ platform }), signal),
-    enabled: typeof window !== "undefined" && Boolean(window.hermesDesktop?.imOnboardingState),
+    enabled: typeof window !== "undefined" && Boolean(window.hermesDesktop?.imOnboardingState) && !runtime.isRemote(),
     staleTime: 10_000,
   });
 }
 
 export function useBeginImOnboarding() {
   return useMutation<ImOnboardingBeginResult, Error, ImOnboardingBeginInput>({
-    mutationFn: (input) => requireDesktop().imOnboardingBegin!(input),
+    mutationFn: async (input) => {
+      if (runtime.isRemote()) throw new Error(REMOTE_IM_BLOCKED_MSG);
+      return requireDesktop().imOnboardingBegin!(input);
+    },
   });
 }
 
@@ -59,6 +65,7 @@ export function useApplyImOnboarding(platform: ImPlatform) {
   const activeProfile = useActiveProfileName();
   return useMutation<ImOnboardingApplyResult, Error, ImOnboardingApplyInput>({
     mutationFn: async (input) => {
+      if (runtime.isRemote()) throw new Error(REMOTE_IM_BLOCKED_MSG);
       const api = requireDesktop();
       const originatingGen = getProfileSwitchGeneration();
       let originatingHome = input.expectedHermesHome?.trim() || undefined;

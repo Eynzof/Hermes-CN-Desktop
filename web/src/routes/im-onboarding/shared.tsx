@@ -32,6 +32,7 @@ import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import type { QrImSave } from "@/hooks/use-qr-im-onboarding";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
+import { runtime } from "@/lib/runtime";
 import {
   buildImDiagnosticPrompt,
   feishuCredentialsConfigured,
@@ -88,13 +89,15 @@ export function startSerialPolling(
   };
 }
 
+const isRemoteMode = () => typeof window !== "undefined" && runtime.isRemote();
+
 export function sectionFromPath(pathname: string): ImSection | null {
   if (pathname === "/im" || pathname === "/im/") return "feishu";
   if (pathname === "/im/feishu") return "feishu";
   if (pathname === "/im/weixin") return "weixin";
   if (pathname === "/im/dingtalk") return "dingtalk";
   if (pathname === "/im/wecom") return "wecom";
-  if (pathname === "/im/qq") return "qqbot";
+  if (pathname === "/im/qq" || pathname === "/im/qqbot") return "qqbot";
   return null;
 }
 
@@ -175,6 +178,7 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
   startBusy?: boolean;
 }) {
   const [src, setSrc] = useState<string | null>(null);
+  const isRemote = isRemoteMode();
   useEffect(() => {
     let cancelled = false;
     setSrc(null);
@@ -204,7 +208,7 @@ export function QrPanel({ data, url, status, message, onStart, startLabel, start
           <div className={s.qrPlaceholder}>
             <span>QR</span>
             {onStart ? (
-              <button className={`${s.btn} ${s.primary} ${s.qrStartBtn}`} type="button" onClick={onStart} disabled={startBusy}>
+              <button className={`${s.btn} ${s.primary} ${s.qrStartBtn}`} type="button" onClick={onStart} disabled={startBusy || isRemote}>
                 <ImQrScanIcon size={16} />{startBusy ? "生成中…" : startLabel ?? "开始扫码"}
               </button>
             ) : null}
@@ -255,21 +259,33 @@ export function Hero({ platform, stateSub }: {
   primaryBusy?: boolean;
 }) {
   const { sub } = HERO_COPY[platform];
+  const isRemote = isRemoteMode();
   return (
-    <div className={s.headBand}>
-      <div className={s.heroLead}>
-        <span className={s.heroBrandBadge} aria-hidden="true">
-          <ImPlatformIcon platform={platform} size={24} />
-        </span>
-        <div className={s.heroCopy}>
-          <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
-          <p className={s.sub}>{sub}</p>
+    <>
+      <div className={s.headBand}>
+        <div className={s.heroLead}>
+          <span className={s.heroBrandBadge} aria-hidden="true">
+            <ImPlatformIcon platform={platform} size={24} />
+          </span>
+          <div className={s.heroCopy}>
+            <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
+            <p className={s.sub}>{sub}</p>
+          </div>
+        </div>
+        <div className={s.heroActions}>
+          <span className={s.heroState}>{isRemote ? "远程模式 · 仅查看状态" : stateSub}</span>
         </div>
       </div>
-      <div className={s.heroActions}>
-        <span className={s.heroState}>{stateSub}</span>
-      </div>
-    </div>
+      {isRemote ? (
+        <div className={s.errorBox} role="alert" data-testid="im-remote-mode-banner">
+          <SysFailIcon size={16} />
+          <div>
+            <b>当前已连接远程 Hermes，本页不会修改远程服务器</b>
+            <span>消息接入向导仅管理本机配置与托管网关，已禁止写入本机 <code>.env</code>。如需为远程主机配置消息平台，请在远程服务器操作，或在「连接」中切回本机内置内核。</span>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -313,8 +329,11 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
 }) {
   const preferOfficialPlatform = platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
   // /api/status 只列内核启动时就配好的平台，刚接入的钉钉、企业微信和 QQ 不在里面，要看消息平台接口。
-  const runtime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
-  const mode = configured.FEISHU_CONNECTION_MODE?.redactedValue;
+  const platformRuntime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
+  const mode = (
+    configured.FEISHU_CONNECTION_MODE?.value
+    ?? configured.FEISHU_CONNECTION_MODE?.redactedValue
+  )?.trim().toLowerCase();
   const feishuMode = mode === "websocket" ? "长连接" : mode === "webhook" ? "Webhook 回调" : "未知";
   const connectionLabel = { feishu: feishuMode, weixin: "自动轮询", dingtalk: "长连接", wecom: "长连接", qqbot: "长连接" }[platform];
   const credentialSet = platform === "feishu"
@@ -327,8 +346,8 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
           ? Boolean(configured.QQ_APP_ID?.isSet && configured.QQ_CLIENT_SECRET?.isSet)
           : Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
   // 钉钉、企业微信和 QQ 的内核会如实报告重试和失败，直接说出来；其他平台保持原样。
-  const pendingLabel = preferOfficialPlatform && statusData?.gateway_running && runtime?.state
-    ? platformStateLabel(runtime.state)
+  const pendingLabel = preferOfficialPlatform && statusData?.gateway_running && platformRuntime?.state
+    ? platformStateLabel(platformRuntime.state)
     : "待连接";
   let credentialLabel = credentialSet ? "已保存" : "未保存";
   if (platform === "feishu") {
@@ -341,9 +360,9 @@ export function MetaStrip({ platform, profile, statusData, configured, platformI
         <div><span>连接方式</span><b>{connectionLabel}</b></div>
         <div><span>网关</span><b data-tone={statusData?.gateway_running ? "ok" : "warn"}>{statusData?.gateway_running ? "已运行" : "未运行"}</b></div>
         <div><span>密钥</span><b data-tone={credentialSet === undefined ? undefined : credentialSet ? "ok" : "warn"}>{credentialLabel}</b></div>
-        <div><span>平台连接</span><b data-tone={runtime?.state === "connected" ? "ok" : undefined}>{runtime?.state === "connected" ? "已连接" : pendingLabel}</b></div>
+        <div><span>平台连接</span><b data-tone={platformRuntime?.state === "connected" ? "ok" : undefined}>{platformRuntime?.state === "connected" ? "已连接" : pendingLabel}</b></div>
       </div>
-      {gatewayStart && statusData && !statusData.gateway_running && credentialSet ? (
+      {!isRemoteMode() && gatewayStart && statusData && !statusData.gateway_running && credentialSet ? (
         <div className={s.gatewayStart} role="group" aria-label="启动网关">
           <span>网关没有运行，消息收不到。用已保存的设置启动即可，不用重新扫码。</span>
           <button type="button" className={`${s.btn} ${s.primary}`} onClick={gatewayStart.onStart} disabled={gatewayStart.busy} aria-busy={gatewayStart.busy}>

@@ -28,6 +28,7 @@ import {
   feishuCredentialsConfigured,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
@@ -184,8 +185,9 @@ export function FeishuRoute() {
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const scannedOpenId = isSet(credential?.openId) ? credential.openId : null;
+  const isRemote = runtime.isRemote();
   const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
-  const busy = begin.isPending || poll.isPending || apply.isPending;
+  const busy = isRemote || begin.isPending || poll.isPending || apply.isPending;
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
@@ -227,12 +229,14 @@ export function FeishuRoute() {
   const settings = () => {
     const allowAll = dmPolicy === "open" ? "true" : "false";
     const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));
-    const allowedList = dmPolicy === "scanned" || dmPolicy === "allowlist"
-      ? compactList([
-        ...(useScannedOpenId ? [FEISHU_SCANNED_OPEN_ID_TOKEN] : []),
-        ...splitAllowedUsers(allowedUsers),
-      ])
-      : "";
+    const allowedList = dmPolicy === "scanned"
+      ? (useScannedOpenId ? FEISHU_SCANNED_OPEN_ID_TOKEN : "")
+      : dmPolicy === "allowlist"
+        ? compactList([
+          ...(useScannedOpenId ? [FEISHU_SCANNED_OPEN_ID_TOKEN] : []),
+          ...splitAllowedUsers(allowedUsers),
+        ])
+        : "";
     const patch: Record<string, string> = {
       FEISHU_DOMAIN: domain,
       FEISHU_CONNECTION_MODE: connectionMode,

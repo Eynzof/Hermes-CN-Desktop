@@ -18,6 +18,7 @@ import {
   explainMessagingFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
@@ -128,7 +129,8 @@ export function DingtalkRoute() {
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
 
-  const { stateQuery, flow, pollResult, status, credential, latestSave, busy } = onboarding;
+  const { stateQuery, flow, pollResult, status, credential, latestSave } = onboarding;
+  const busy = runtime.isRemote() || onboarding.busy;
   const { state: saveState } = latestSave;
   // null = 读不准：不说放开，也不说只有允许的人能用。
   const openToAll = stateQuery.data?.dingtalkOpenToAll ?? stateQuery.data?.openToAll ?? null;

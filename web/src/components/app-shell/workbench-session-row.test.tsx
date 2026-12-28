@@ -55,7 +55,9 @@ describe("WorkbenchSessionRow", () => {
 
     expect(container.querySelector("[data-hover-time]")).toBeNull();
     expect(container.textContent).not.toMatch(/分钟前|小时前|刚刚/);
-    expect(container.querySelector('[data-model-badge="true"]')).not.toBeNull();
+    const standardBrand = container.querySelector('[data-model-badge="true"]');
+    expect(standardBrand).not.toBeNull();
+    expect(standardBrand?.getAttribute("data-brand-kind")).toBe("icon");
 
     rerender(
       <WorkbenchSessionRow
@@ -73,7 +75,23 @@ describe("WorkbenchSessionRow", () => {
 
     expect(container.querySelector("[data-hover-time]")).toBeNull();
     expect(container.textContent).not.toMatch(/分钟前|小时前|刚刚/);
-    expect(container.querySelector('[data-model-badge="true"]')).not.toBeNull();
+    const compactBrand = container.querySelector('[data-model-badge="true"]');
+    expect(compactBrand).not.toBeNull();
+    expect(compactBrand?.getAttribute("data-brand-kind")).toBe("icon");
+
+    // Text fallback & MoA badges keep data-brand-kind="badge" so pill layout stays untouched.
+    rerender(
+      <WorkbenchSessionRow
+        session={makeSession({ model: "custom-internal-model" })}
+        visualState={completedVisual}
+        active={false}
+        summary="未知品牌模型"
+        displayMode="standard"
+        pinned={false}
+        onClick={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-model-badge="true"]')?.getAttribute("data-brand-kind")).toBe("badge");
   });
 
   it("renders in-place archive countdown tray in standard and compact modes and invokes onCancelArchive", () => {

@@ -111,6 +111,7 @@ function WorkbenchSessionRowInner({
 
   const isMoa = isMoaSession(session, moaPresetNames);
   const modelBrand = !isMoa && session.model ? resolveModelBrand({ model: session.model }) : "unknown";
+  const isBrandIconOnly = !isMoa && modelBrand !== "unknown";
   const modelFallbackLabel = session.model && (isMoa || modelBrand === "unknown")
     ? compactModelBadge(session.model, {
         sessionId: session.id,
@@ -201,6 +202,7 @@ function WorkbenchSessionRowInner({
       <span
         className={r.brandSlot}
         data-model-badge="true"
+        data-brand-kind={isBrandIconOnly ? "icon" : "badge"}
         data-moa-badge={isMoa ? "true" : undefined}
         data-hide-on-hover={hideOnHover ? "true" : undefined}
         title={modelBadgeTitle}

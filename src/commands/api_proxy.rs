@@ -617,7 +617,7 @@ enum ProxyAuth<'a> {
 
 /// Core implementation variant used by the Tauri command so local desktop
 /// intercepts can read both the active profile home and the profile root.
-/// Token-auth entry point (loopback/local/remote-token + all existing tests).
+/// Token-auth entry point (loopback/local + existing managed-mode tests).
 pub async fn api_request_impl_with_home_base(
     input: ApiRequestInput,
     api_base_url: &str,
@@ -625,17 +625,40 @@ pub async fn api_request_impl_with_home_base(
     hermes_home: &str,
     hermes_home_base: &str,
 ) -> Result<ApiRequestResult, AppError> {
+    api_request_impl_with_mode(
+        input,
+        api_base_url,
+        session_token,
+        hermes_home,
+        hermes_home_base,
+        crate::connection::ConnectionMode::Managed,
+    )
+    .await
+}
+
+/// Token-auth entry point parameterized by `ConnectionMode` so `Remote` mode
+/// never touches local disk intercepts or local SQLite archive state.
+pub async fn api_request_impl_with_mode(
+    input: ApiRequestInput,
+    api_base_url: &str,
+    session_token: Option<&str>,
+    hermes_home: &str,
+    hermes_home_base: &str,
+    mode: crate::connection::ConnectionMode,
+) -> Result<ApiRequestResult, AppError> {
     api_request_impl_inner(
         input,
         api_base_url,
         ProxyAuth::Token(session_token),
         hermes_home,
         hermes_home_base,
+        mode,
     )
     .await
 }
 
 /// OAuth-auth entry point for gated remote gateways (cookie session client).
+/// Always runs with `ConnectionMode::Remote` so local disk intercepts never fire.
 pub async fn api_request_impl_oauth(
     input: ApiRequestInput,
     api_base_url: &str,
@@ -649,6 +672,7 @@ pub async fn api_request_impl_oauth(
         ProxyAuth::Oauth(session),
         hermes_home,
         hermes_home_base,
+        crate::connection::ConnectionMode::Remote,
     )
     .await
 }
@@ -661,12 +685,32 @@ pub async fn api_request_impl_native_gateway(
     hermes_home: &str,
     hermes_home_base: &str,
 ) -> Result<ApiRequestResult, AppError> {
+    api_request_impl_native_gateway_with_mode(
+        input,
+        api_base_url,
+        gateway_ticket,
+        hermes_home,
+        hermes_home_base,
+        crate::connection::ConnectionMode::Managed,
+    )
+    .await
+}
+
+async fn api_request_impl_native_gateway_with_mode(
+    input: ApiRequestInput,
+    api_base_url: &str,
+    gateway_ticket: &str,
+    hermes_home: &str,
+    hermes_home_base: &str,
+    mode: crate::connection::ConnectionMode,
+) -> Result<ApiRequestResult, AppError> {
     api_request_impl_inner(
         input,
         api_base_url,
         ProxyAuth::NativeGateway(gateway_ticket),
         hermes_home,
         hermes_home_base,
+        mode,
     )
     .await
 }
@@ -677,36 +721,75 @@ async fn api_request_impl_inner(
     auth: ProxyAuth<'_>,
     hermes_home: &str,
     hermes_home_base: &str,
+    mode: crate::connection::ConnectionMode,
 ) -> Result<ApiRequestResult, AppError> {
     let method = input.method.as_deref().unwrap_or("GET");
     let path = &input.path;
     let url_p = url_path(path);
+    let is_remote = mode == crate::connection::ConnectionMode::Remote;
 
-    // 1. Session log intercept
+    // 1. Session log intercept (desktop-local disk only; never read local disk in Remote mode)
     if let Some(rest) = url_p.strip_prefix(SESSION_LOG_ROUTE_PREFIX) {
+        if is_remote {
+            return Ok(json_result(
+                409,
+                "Conflict",
+                serde_json::json!({
+                    "ok": false,
+                    "error": "remote_local_disk_blocked",
+                    "message": "远程连接模式下不支持读取本机桌面端会话日志"
+                }),
+            ));
+        }
         let session_id = urlencoding::decode(rest).unwrap_or_default().to_string();
         let (status, body) = session_log::handle_session_log_request(&session_id, hermes_home);
         let status_text = if status == 200 { "OK" } else { "Not Found" };
         return Ok(json_result(status, status_text, body));
     }
 
-    // 2. Session archive intercept
-    if let Some((status, body)) = session_archive::handle_archive_request(path, method, hermes_home)
-    {
-        let status_text = if status == 200 { "OK" } else { "Error" };
-        return Ok(json_result(status, status_text, body));
+    // 2. Session archive intercept (local desktop-ui.sqlite only; in Remote mode pass through to remote)
+    if !is_remote {
+        if let Some((status, body)) =
+            session_archive::handle_archive_request(path, method, hermes_home)
+        {
+            let status_text = if status == 200 { "OK" } else { "Error" };
+            return Ok(json_result(status, status_text, body));
+        }
     }
 
-    // 3. Cron run history intercept (desktop-local, read-only)
-    if let Some((status, body)) =
-        cron_runs::handle_cron_runs_request(path, method, hermes_home_base)
-    {
-        let status_text = if status == 200 { "OK" } else { "Error" };
-        return Ok(json_result(status, status_text, body));
+    // 3. Cron run history intercept (desktop-local disk only; never read local disk in Remote mode)
+    if url_p.starts_with("/__hermes_cron_runs/") {
+        if is_remote {
+            return Ok(json_result(
+                409,
+                "Conflict",
+                serde_json::json!({
+                    "ok": false,
+                    "error": "remote_local_disk_blocked",
+                    "message": "远程连接模式下不支持读取本机计划任务运行历史"
+                }),
+            ));
+        }
+        if let Some((status, body)) =
+            cron_runs::handle_cron_runs_request(path, method, hermes_home_base)
+        {
+            let status_text = if status == 200 { "OK" } else { "Error" };
+            return Ok(json_result(status, status_text, body));
+        }
     }
 
-    // 4. Runtime update intercept
+    // 4. Runtime update intercept (managed desktop runtime only; never run local updater in Remote/Local modes)
     if url_p == "/api/hermes/update" && method.to_uppercase() == "POST" {
+        if mode != crate::connection::ConnectionMode::Managed {
+            return Ok(json_result(
+                409,
+                "Conflict",
+                serde_json::json!({
+                    "ok": false,
+                    "error": "当前连接的不是本机内核，无法更新桌面端 managed runtime"
+                }),
+            ));
+        }
         let result = crate::process::runtime::install_runtime_update(None).await;
         let status = if result.ok { 200 } else { 503 };
         let status_text = if result.ok {
@@ -804,8 +887,12 @@ async fn api_request_impl_inner(
         .collect();
     let raw_body = res.text().await.unwrap_or_default();
 
-    // 6. Post-process: filter archived sessions
-    let body = session_archive::filter_archived_from_response(path, method, hermes_home, &raw_body);
+    // 6. Post-process: filter archived sessions (local disk SQLite only; skip in Remote mode)
+    let body = if is_remote {
+        raw_body
+    } else {
+        session_archive::filter_archived_from_response(path, method, hermes_home, &raw_body)
+    };
 
     Ok(ApiRequestResult {
         ok: (200..300).contains(&status),
@@ -935,12 +1022,13 @@ pub async fn api_request_from_state_for_caller(
             .mint_ticket(purpose, target_profile.as_deref(), Duration::from_secs(5))
             .await
             .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
-        return api_request_impl_native_gateway(
+        return api_request_impl_native_gateway_with_mode(
             routed_input,
             &api_base_url,
             &ticket,
             &hermes_home,
             &hermes_home_base,
+            mode,
         )
         .await;
     }
@@ -951,12 +1039,13 @@ pub async fn api_request_from_state_for_caller(
             None
         }
     };
-    let first = api_request_impl_with_home_base(
+    let first = api_request_impl_with_mode(
         input.clone(),
         &api_base_url,
         session_token.as_deref(),
         &hermes_home,
         &hermes_home_base,
+        mode,
     )
     .await?;
     // Remote tokens are static (entered in Settings or via env); the
@@ -989,12 +1078,13 @@ pub async fn api_request_from_state_for_caller(
         inner.gateway_url = fresh_gateway_url;
     }
 
-    api_request_impl_with_home_base(
+    api_request_impl_with_mode(
         input,
         &api_base_url,
         fresh_token.as_deref(),
         &hermes_home,
         &hermes_home_base,
+        mode,
     )
     .await
 }

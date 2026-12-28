@@ -18,6 +18,7 @@ import {
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
@@ -103,7 +104,8 @@ export function WecomRoute() {
     getSettings: () => ({ WECOM_GROUP_POLICY: groupPolicyRef.current }),
   });
 
-  const { stateQuery, flow, pollResult, status, credential, latestSave, busy } = onboarding;
+  const { stateQuery, flow, pollResult, status, credential, latestSave } = onboarding;
+  const busy = runtime.isRemote() || onboarding.busy;
   const { state: saveState } = latestSave;
   const openToAll = stateQuery.data?.openToAll ?? null;
   const configured = stateQuery.data?.configured ?? {};

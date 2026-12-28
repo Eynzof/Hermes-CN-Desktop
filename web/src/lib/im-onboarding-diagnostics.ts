@@ -587,7 +587,8 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   }
 
   if (input.platform === "feishu") {
-    if (envCredentialsSet && hasRequiredCredential && !isConfigured(configured, "FEISHU_ALLOWED_USERS") && configured.FEISHU_DM_POLICY?.redactedValue !== "open") {
+    const feishuDmPolicy = (configured.FEISHU_DM_POLICY?.value ?? configured.FEISHU_DM_POLICY?.redactedValue)?.trim().toLowerCase();
+    if (envCredentialsSet && hasRequiredCredential && !isConfigured(configured, "FEISHU_ALLOWED_USERS") && feishuDmPolicy !== "open") {
       addIssue(issues, {
         level: "warn",
         title: "飞书允许用户列表为空",
@@ -607,7 +608,8 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     if (input.qrStatus === "expired" || input.qrStatus === "denied") {
       addIssue(issues, explainMessagingFailure("weixin", input.qrStatus === "expired" ? "二维码已过期" : "二维码已拒绝"));
     }
-    if (hasRequiredCredential && configured.WEIXIN_DM_POLICY?.redactedValue === "allowlist" && !isConfigured(configured, "WEIXIN_ALLOWED_USERS")) {
+    const weixinDmPolicy = (configured.WEIXIN_DM_POLICY?.value ?? configured.WEIXIN_DM_POLICY?.redactedValue)?.trim().toLowerCase();
+    if (hasRequiredCredential && weixinDmPolicy === "allowlist" && !isConfigured(configured, "WEIXIN_ALLOWED_USERS")) {
       addIssue(issues, {
         level: "warn",
         title: "微信允许用户列表为空",

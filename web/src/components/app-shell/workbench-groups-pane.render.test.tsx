@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   rooms: [] as GroupRoom[],
   renameMutate: vi.fn(),
   disbandMutateAsync: vi.fn(),
-  confirm: vi.fn(async () => true),
+  confirm: vi.fn(async (_opts?: { body?: string }) => true),
 }));
 
 vi.mock("@/hooks/use-group-chat", () => ({
@@ -200,6 +200,9 @@ describe("WorkbenchGroupsPane", () => {
       await Promise.resolve();
     });
     expect(h.confirm).toHaveBeenCalledTimes(1);
+    const confirmBody = (h.confirm.mock.calls[0]?.[0] as { body?: string } | undefined)?.body ?? "";
+    expect(confirmBody).not.toContain("永久删除");
+    expect(confirmBody).toContain("90 天");
     expect(h.disbandMutateAsync).toHaveBeenCalledWith("r2");
     expect(screen.getByTestId("loc").textContent).toBe("/groups/r1");
   });

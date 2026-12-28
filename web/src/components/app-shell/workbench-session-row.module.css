@@ -662,6 +662,20 @@
   color: var(--h-text-3);
 }
 
+.brandSlot svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.brandSlot[data-brand-kind="icon"] {
+  min-width: 20px;
+  justify-content: center;
+}
+
+.row[data-display-mode="compact"] .brandSlot[data-brand-kind="icon"] {
+  height: 20px;
+}
+
 .brandFallbackBadge {
   display: inline-flex;
   align-items: center;

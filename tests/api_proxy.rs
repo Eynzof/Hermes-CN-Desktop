@@ -21,12 +21,15 @@ use std::time::Duration;
 
 use base64::Engine;
 use hermes_agent_cn::commands::api_proxy::{
-    api_request_impl, api_request_impl_native_gateway, api_request_impl_with_home_base,
-    download_external_image_impl, external_request, external_request_impl, upload_file_impl,
+    api_request_impl, api_request_impl_native_gateway, api_request_impl_oauth,
+    api_request_impl_with_home_base, api_request_impl_with_mode, download_external_image_impl,
+    external_request, external_request_impl, upload_file_impl,
     upload_file_impl_with_gateway_ticket, ApiRequestInput, DownloadExternalImageInput,
     UploadFileInput,
 };
+use hermes_agent_cn::connection::ConnectionMode;
 use hermes_agent_cn::error::AppError;
+use hermes_agent_cn::oauth_session;
 use hermes_agent_cn::ui_store;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -946,4 +949,238 @@ async fn upload_file_with_gateway_ticket_sends_ticket_and_profile_query() {
     .await
     .expect("native ticket upload ok");
     assert_eq!(res.status, 200);
+}
+
+#[tokio::test]
+async fn oauth_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/sessions/remote-sess-1/archive"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"ok":true,"remote":true}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "sessions": [{"id": "locally-archived", "title": "remote session"}],
+            "total": 1
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let base = tempdir();
+    let home = base.path().join("profiles").join("alpha");
+    let sessions_dir = home.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(
+        sessions_dir.join("session_local_secret.json"),
+        r#"{"session_id":"local_secret","messages":[{"role":"user","content":"LOCAL_SECRET_DATA"}]}"#,
+    )
+    .unwrap();
+    let cron_dir = home.join("cron").join("output").join("job1");
+    std::fs::create_dir_all(&cron_dir).unwrap();
+    std::fs::write(
+        cron_dir.join("2026-06-07_09-00-00.md"),
+        "# Cron Job: Local\n\n## Response\n\nLOCAL_CRON_SECRET",
+    )
+    .unwrap();
+    ui_store::set_session_archived(home.to_str().unwrap(), "locally-archived", true).unwrap();
+
+    let session = oauth_session::session_for(&server.uri()).unwrap();
+
+    // 1. /__hermes_session_log/* must be explicitly blocked (409) without reading local disk.
+    let log_res = api_request_impl_oauth(
+        input_get("/__hermes_session_log/local_secret"),
+        &server.uri(),
+        &session,
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(log_res.status, 409, "got body: {}", log_res.body);
+    assert!(!log_res.body.contains("LOCAL_SECRET_DATA"));
+
+    // 2. /__hermes_cron_runs/* must be explicitly blocked (409) without reading local disk.
+    let cron_res = api_request_impl_oauth(
+        input_get("/__hermes_cron_runs/alpha/job1?limit=30"),
+        &server.uri(),
+        &session,
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cron_res.status, 409, "got body: {}", cron_res.body);
+    assert!(!cron_res.body.contains("LOCAL_CRON_SECRET"));
+
+    // 3. POST /api/sessions/*/archive must forward to remote instead of writing local sqlite.
+    let archive_res = api_request_impl_oauth(
+        ApiRequestInput {
+            path: "/api/sessions/remote-sess-1/archive".to_string(),
+            method: Some("POST".to_string()),
+            headers: None,
+            body: None,
+        },
+        &server.uri(),
+        &session,
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(archive_res.status, 200);
+    assert!(archive_res.body.contains(r#""remote":true"#));
+    assert!(
+        !ui_store::read_archived_session_ids(home.to_str().unwrap()).contains("remote-sess-1"),
+        "remote archive must not mutate local desktop-ui.sqlite"
+    );
+
+    // 4. GET /api/sessions must NOT apply local archive filtering in remote mode.
+    let list_res = api_request_impl_oauth(
+        input_get("/api/sessions"),
+        &server.uri(),
+        &session,
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_res.status, 200);
+    assert!(list_res.body.contains("locally-archived"));
+
+    // 5. POST /api/hermes/update must be explicitly rejected (409) without running local updater.
+    let update_res = api_request_impl_oauth(
+        ApiRequestInput {
+            path: "/api/hermes/update".to_string(),
+            method: Some("POST".to_string()),
+            headers: None,
+            body: None,
+        },
+        &server.uri(),
+        &session,
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(update_res.status, 409);
+
+    oauth_session::drop_session(&server.uri());
+}
+
+#[tokio::test]
+async fn token_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/sessions/remote-tok-1/archive"))
+        .and(header("authorization", "Bearer remote-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"ok":true,"remote":true}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "sessions": [{"id": "local-archived-tok", "title": "remote"}],
+            "total": 1
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let base = tempdir();
+    let home = base.path().join("profiles").join("beta");
+    let sessions_dir = home.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(
+        sessions_dir.join("session_tok_secret.json"),
+        r#"{"session_id":"tok_secret","messages":[{"role":"user","content":"LOCAL_TOK_SECRET"}]}"#,
+    )
+    .unwrap();
+    let cron_dir = home.join("cron").join("output").join("job2");
+    std::fs::create_dir_all(&cron_dir).unwrap();
+    std::fs::write(
+        cron_dir.join("2026-06-07_09-00-00.md"),
+        "# Cron Job: Local\n\n## Response\n\nLOCAL_TOK_CRON",
+    )
+    .unwrap();
+    ui_store::set_session_archived(home.to_str().unwrap(), "local-archived-tok", true).unwrap();
+
+    let log_res = api_request_impl_with_mode(
+        input_get("/__hermes_session_log/tok_secret"),
+        &server.uri(),
+        Some("remote-token"),
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+        ConnectionMode::Remote,
+    )
+    .await
+    .unwrap();
+    assert_eq!(log_res.status, 409);
+    assert!(!log_res.body.contains("LOCAL_TOK_SECRET"));
+
+    let cron_res = api_request_impl_with_mode(
+        input_get("/__hermes_cron_runs/beta/job2?limit=30"),
+        &server.uri(),
+        Some("remote-token"),
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+        ConnectionMode::Remote,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cron_res.status, 409);
+    assert!(!cron_res.body.contains("LOCAL_TOK_CRON"));
+
+    let archive_res = api_request_impl_with_mode(
+        ApiRequestInput {
+            path: "/api/sessions/remote-tok-1/archive".to_string(),
+            method: Some("POST".to_string()),
+            headers: None,
+            body: None,
+        },
+        &server.uri(),
+        Some("remote-token"),
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+        ConnectionMode::Remote,
+    )
+    .await
+    .unwrap();
+    assert_eq!(archive_res.status, 200);
+    assert!(archive_res.body.contains(r#""remote":true"#));
+    assert!(!ui_store::read_archived_session_ids(home.to_str().unwrap()).contains("remote-tok-1"));
+
+    let list_res = api_request_impl_with_mode(
+        input_get("/api/sessions"),
+        &server.uri(),
+        Some("remote-token"),
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+        ConnectionMode::Remote,
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_res.status, 200);
+    assert!(list_res.body.contains("local-archived-tok"));
+
+    let update_res = api_request_impl_with_mode(
+        ApiRequestInput {
+            path: "/api/hermes/update".to_string(),
+            method: Some("POST".to_string()),
+            headers: None,
+            body: None,
+        },
+        &server.uri(),
+        Some("remote-token"),
+        home.to_str().unwrap(),
+        base.path().to_str().unwrap(),
+        ConnectionMode::Remote,
+    )
+    .await
+    .unwrap();
+    assert_eq!(update_res.status, 409);
 }
