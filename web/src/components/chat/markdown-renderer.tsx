@@ -1,15 +1,21 @@
 import { cjk } from "@streamdown/cjk";
 import { createMathPlugin } from "@streamdown/math";
 import {
+  cloneElement,
   createContext,
+  createElement,
+  isValidElement,
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type ComponentProps,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
@@ -18,7 +24,6 @@ import { defaultRemarkPlugins, Streamdown, type DiagramPlugin } from "streamdown
 import type { MermaidConfig } from "mermaid";
 import "katex/dist/katex.min.css";
 import { MessageImage } from "./message-image";
-import { isImageReference } from "@/lib/message-images";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { splitMarkdownWithArtifacts } from "@/components/artifacts/artifact-detection";
@@ -26,7 +31,24 @@ import {
   lezerCodeHighlighterPlugin,
   scheduleCommonHighlightPrewarm,
 } from "./code-highlight";
+import {
+  hasReferenceOrFootnoteConstruct,
+  normalizeMarkdownImageDestinations,
+  normalizeTexMathDelimiters,
+  repairStreamingTail,
+  splitStableMarkdownBlocks,
+} from "./markdown-stream-blocks";
 import s from "./markdown-renderer.module.css";
+
+export {
+  hasReferenceOrFootnoteConstruct,
+  normalizeTexMathDelimiters,
+  repairStreamingTail,
+  splitStableMarkdownBlocks,
+};
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface MarkdownTextProps {
   text: string;
@@ -118,8 +140,6 @@ const streamdownTranslations: ComponentProps<typeof Streamdown>["translations"] 
   copyCode: "复制代码",
 };
 
-const MARKDOWN_IMAGE_DEST_RE = /!\[([^\]\n]*)\]\(\s*(?:<([A-Za-z]:[\\/][^<>\n]+)>|([^<\n)]*?\.(?:apng|avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)(?:[?#][^\n)]*)?))\s*\)/gi;
-
 const markdownSanitizeSchema: SanitizeSchema = {
   ...defaultSchema,
   protocols: {
@@ -150,137 +170,6 @@ const streamdownRehypePlugins: ComponentProps<typeof Streamdown>["rehypePlugins"
     },
   ],
 ];
-
-function isEscaped(text: string, index: number): boolean {
-  let slashCount = 0;
-  for (let cursor = index - 1; cursor >= 0 && text[cursor] === "\\"; cursor -= 1) {
-    slashCount += 1;
-  }
-  return slashCount % 2 === 1;
-}
-
-function linePrefix(text: string, index: number): string {
-  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
-  return text.slice(lineStart, index);
-}
-
-function fenceAt(text: string, index: number): { marker: "`" | "~"; length: number } | null {
-  const prefix = linePrefix(text, index);
-  if (!/^[ \t]{0,3}$/.test(prefix)) return null;
-  const match = text.slice(index).match(/^(`{3,}|~{3,})/);
-  if (!match) return null;
-  const marker = match[1][0] as "`" | "~";
-  return { marker, length: match[1].length };
-}
-
-function closingFenceAt(text: string, index: number, fence: { marker: "`" | "~"; length: number }): boolean {
-  const found = fenceAt(text, index);
-  return Boolean(found && found.marker === fence.marker && found.length >= fence.length);
-}
-
-function tickRunLength(text: string, index: number): number {
-  let length = 0;
-  while (text[index + length] === "`") length += 1;
-  return length;
-}
-
-function findUnescaped(text: string, needle: string, from: number): number {
-  let index = from;
-  while (index < text.length) {
-    const found = text.indexOf(needle, index);
-    if (found === -1) return -1;
-    if (!isEscaped(text, found)) return found;
-    index = found + needle.length;
-  }
-  return -1;
-}
-
-function normalizeTexMathDelimiters(text: string): string {
-  // Fast O(1) bailout: most replies contain no LaTeX \(...\) or \[...\] delimiters.
-  if (!text.includes("\\(") && !text.includes("\\[")) return text;
-  let result = "";
-  let index = 0;
-  let fence: { marker: "`" | "~"; length: number } | null = null;
-  let inlineTicks = 0;
-
-  while (index < text.length) {
-    if (inlineTicks === 0) {
-      const currentFence = fenceAt(text, index);
-      if (currentFence) {
-        if (fence && closingFenceAt(text, index, fence)) {
-          fence = null;
-        } else if (!fence) {
-          fence = currentFence;
-        }
-        const length = currentFence.length;
-        result += text.slice(index, index + length);
-        index += length;
-        continue;
-      }
-    }
-
-    if (!fence && text[index] === "`") {
-      const length = tickRunLength(text, index);
-      if (inlineTicks === 0) {
-        inlineTicks = length;
-      } else if (length === inlineTicks) {
-        inlineTicks = 0;
-      }
-      result += text.slice(index, index + length);
-      index += length;
-      continue;
-    }
-
-    if (!fence && inlineTicks === 0 && !isEscaped(text, index)) {
-      if (text.startsWith("\\(", index)) {
-        const close = findUnescaped(text, "\\)", index + 2);
-        if (close !== -1) {
-          result += `$${text.slice(index + 2, close)}$`;
-          index = close + 2;
-          continue;
-        }
-      }
-
-      if (text.startsWith("\\[", index)) {
-        const close = findUnescaped(text, "\\]", index + 2);
-        if (close !== -1) {
-          result += `\n\n$$\n${text.slice(index + 2, close).trim()}\n$$\n\n`;
-          index = close + 2;
-          continue;
-        }
-      }
-    }
-
-    result += text[index];
-    index += 1;
-  }
-
-  return result;
-}
-
-function toMarkdownSafeImageDestination(url: string): string {
-  // Windows absolute paths (D:\foo or D:/foo) parse as an unknown URL scheme
-  // ("d:") in rehype-harden and get blocked → "[Image blocked]" before the
-  // local-path handling in MessageImage ever runs. Convert them to a
-  // POSIX-style /D:/foo so the harden pass keeps them as relative paths;
-  // MessageImage maps them back to the real path in normalizeLocalFilePath.
-  const drive = url.match(/^([A-Za-z]):[\\/](.*)$/);
-  if (!drive) return url;
-  return `/${drive[1]}:/${drive[2].replace(/\\/g, "/")}`;
-}
-
-function normalizeMarkdownImageDestinations(text: string): string {
-  return text.replace(MARKDOWN_IMAGE_DEST_RE, (match, alt: string, bracketedDrive: string | undefined, rawUrl: string) => {
-    const url = (bracketedDrive ?? rawUrl).trim();
-    if (!isImageReference(url)) return match;
-    const normalized = toMarkdownSafeImageDestination(url);
-    if (normalized !== url) {
-      return bracketedDrive || /\s/.test(normalized) ? `![${alt}](<${normalized}>)` : `![${alt}](${normalized})`;
-    }
-    if (/\s/.test(url)) return `![${alt}](<${url}>)`;
-    return match;
-  });
-}
 
 function safeHref(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -492,27 +381,21 @@ function sanitizeStyleValue(name: string, value: unknown): string | undefined {
   }
 }
 
+const CAMEL_STYLE_MAP: Record<string, keyof CSSProperties> = {
+  color: "color",
+  "font-size": "fontSize",
+  fontsize: "fontSize",
+  opacity: "opacity",
+  "font-weight": "fontWeight",
+  fontweight: "fontWeight",
+  "font-style": "fontStyle",
+  fontstyle: "fontStyle",
+  "line-height": "lineHeight",
+  lineheight: "lineHeight",
+};
+
 function toCamelStyleName(name: string): keyof CSSProperties | null {
-  switch (name.trim().toLowerCase()) {
-    case "color":
-      return "color";
-    case "font-size":
-    case "fontsize":
-      return "fontSize";
-    case "opacity":
-      return "opacity";
-    case "font-weight":
-    case "fontweight":
-      return "fontWeight";
-    case "font-style":
-    case "fontstyle":
-      return "fontStyle";
-    case "line-height":
-    case "lineheight":
-      return "lineHeight";
-    default:
-      return null;
-  }
+  return CAMEL_STYLE_MAP[name.trim().toLowerCase()] ?? null;
 }
 
 function sanitizeInlineStyle(style: unknown): CSSProperties | undefined {
@@ -645,20 +528,203 @@ function MarkdownStrong({
   );
 }
 
+function MarkdownParagraph({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"p"> & { node?: unknown }) {
+  // Mirror Streamdown's single-image / block-code paragraph unwrapping without
+  // its position-only React.memo comparator, which otherwise skips updating
+  // earlier paragraphs when a late-arriving reference-link or footnote
+  // definition resolves them at the same source line/column range.
+  const list = (Array.isArray(children) ? children : [children]).filter(
+    (child) => child != null && child !== "",
+  );
+  if (list.length === 1 && isValidElement(list[0])) {
+    const childProps = list[0].props as {
+      node?: { tagName?: string };
+      "data-block"?: unknown;
+    };
+    const tag = childProps.node?.tagName;
+    if (tag === "img" || (tag === "code" && "data-block" in childProps)) {
+      return <>{children}</>;
+    }
+  }
+  return <p {...props}>{children}</p>;
+}
+
+function createContentAwareTag<K extends "ol" | "ul" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "thead" | "tbody" | "tr" | "th" | "td" | "sup" | "sub">(
+  tag: K,
+  streamdownName: string,
+) {
+  return function ContentAwareMarkdownTag({
+    children,
+    node: _node,
+    ...props
+  }: ComponentProps<K> & { node?: unknown }) {
+    return createElement(tag, { ...props, "data-streamdown": streamdownName }, children);
+  };
+}
+
+const MarkdownOl = createContentAwareTag("ol", "ordered-list");
+
+function MarkdownTable({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"table"> & { node?: unknown }) {
+  return (
+    <div data-streamdown="table-wrapper">
+      <div>
+        <table {...props} data-streamdown="table">
+          {children}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function isEmptyFootnoteItem(node: ReactNode): boolean {
+  if (!isValidElement(node)) return false;
+  let hasContent = false;
+  let hasBackref = false;
+  const visit = (value: ReactNode): void => {
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (!child) continue;
+      if (typeof child === "string") {
+        if (child.trim() !== "") hasContent = true;
+      } else if (isValidElement(child)) {
+        const p = child.props as { children?: ReactNode; "data-footnote-backref"?: unknown };
+        if (p["data-footnote-backref"] !== undefined) hasBackref = true;
+        else if (p.children !== undefined) visit(p.children);
+        else hasContent = true;
+      }
+    }
+  };
+  visit((node.props as { children?: ReactNode }).children);
+  return hasBackref && !hasContent;
+}
+
+function MarkdownSection({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"section"> & { node?: unknown; "data-footnotes"?: unknown }) {
+  if (!("data-footnotes" in props)) return <section {...props}>{children}</section>;
+  const filtered = Array.isArray(children)
+    ? children.map((item) => {
+        if (!isValidElement(item) || item.type !== MarkdownOl) return item;
+        const raw = (item.props as { children?: ReactNode }).children;
+        const items = (Array.isArray(raw) ? raw : [raw]).filter((e) => !isEmptyFootnoteItem(e));
+        return items.length === 0 ? null : cloneElement(item, undefined, ...items);
+      })
+    : children;
+  const keep = Array.isArray(filtered) ? filtered.some((x) => x !== null) : filtered !== null;
+  return keep ? <section {...props}>{filtered}</section> : null;
+}
+
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
 ];
 
+// Override Streamdown's position-only memo containers so late-arriving reference
+// links and growing footnotes update in place across all block/table/list types.
 const streamdownComponents = {
-  a: MarkdownAnchor,
-  img: MarkdownImage,
-  mark: MarkdownMark,
-  small: MarkdownSmall,
-  span: MarkdownSpan,
-  strong: MarkdownStrong,
-  time: MarkdownTime,
+  a: MarkdownAnchor, blockquote: createContentAwareTag("blockquote", "blockquote"),
+  h1: createContentAwareTag("h1", "heading-1"), h2: createContentAwareTag("h2", "heading-2"),
+  h3: createContentAwareTag("h3", "heading-3"), h4: createContentAwareTag("h4", "heading-4"),
+  h5: createContentAwareTag("h5", "heading-5"), h6: createContentAwareTag("h6", "heading-6"),
+  img: MarkdownImage, li: createContentAwareTag("li", "list-item"), mark: MarkdownMark,
+  ol: MarkdownOl, p: MarkdownParagraph, section: MarkdownSection, small: MarkdownSmall,
+  span: MarkdownSpan, strong: MarkdownStrong, sub: createContentAwareTag("sub", "subscript"),
+  sup: createContentAwareTag("sup", "superscript"), table: MarkdownTable,
+  tbody: createContentAwareTag("tbody", "table-body"), td: createContentAwareTag("td", "table-cell"),
+  th: createContentAwareTag("th", "table-header-cell"), thead: createContentAwareTag("thead", "table-header"),
+  time: MarkdownTime, tr: createContentAwareTag("tr", "table-row"),
+  ul: createContentAwareTag("ul", "unordered-list"),
 };
+
+interface MarkdownBlockProps {
+  content: string;
+  isAnimating: boolean;
+  animateEnter: boolean;
+}
+
+/**
+ * Memoized static Streamdown block. Using `mode="static"` per block renders
+ * synchronously (eliminating Streamdown 2.5's `useTransition` starvation) while
+ * closed prefix blocks remain frozen across subsequent streaming deltas and
+ * stay mounted without remounting when streaming finishes.
+ */
+const MemoMarkdownBlock = memo(function MarkdownBlock({
+  content,
+  isAnimating,
+  animateEnter,
+}: MarkdownBlockProps) {
+  return (
+    <div
+      className={s.markdownBlock}
+      data-stream-enter={animateEnter ? "true" : undefined}
+    >
+      <Streamdown
+        className={s.blockRoot}
+        components={streamdownComponents}
+        controls={streamdownControls}
+        dir="auto"
+        isAnimating={isAnimating}
+        lineNumbers={false}
+        linkSafety={streamdownLinkSafety}
+        mode="static"
+        plugins={streamdownPlugins}
+        rehypePlugins={streamdownRehypePlugins}
+        remarkPlugins={streamdownRemarkPlugins}
+        translations={streamdownTranslations}
+      >
+        {content}
+      </Streamdown>
+    </div>
+  );
+});
+
+const MarkdownSegmentView = memo(function MarkdownSegmentView({
+  text,
+  streaming,
+}: {
+  text: string;
+  streaming: boolean;
+}) {
+  const blocks = useMemo(() => splitStableMarkdownBlocks(text), [text]);
+  const [enterBaseline, setEnterBaseline] = useState<number>(() => blocks.length);
+
+  // Sync baseline strictly after commit when non-streaming updates append blocks
+  // or when block count shrinks, so non-streaming additions never animate in.
+  useIsomorphicLayoutEffect(() => {
+    if (!streaming || blocks.length < enterBaseline) {
+      if (enterBaseline !== blocks.length) {
+        setEnterBaseline(blocks.length);
+      }
+    }
+  }, [blocks.length, enterBaseline, streaming]);
+
+  return (
+    <div className={s.markdownSegment}>
+      {blocks.map((block, blockIndex) => {
+        const isLast = blockIndex === blocks.length - 1;
+        const isTailStreaming = streaming && isLast;
+        const content = isTailStreaming ? repairStreamingTail(block) : block;
+        return (
+          <MemoMarkdownBlock
+            key={`block-${blockIndex}`}
+            content={content}
+            isAnimating={isTailStreaming}
+            animateEnter={streaming && blockIndex >= enterBaseline}
+          />
+        );
+      })}
+    </div>
+  );
+});
 
 // memo：Markdown 解析（streamdown + KaTeX + mermaid）是重量级渲染，父组件
 // 与正文无关的 state 变化（编辑器字符计数、保存状态等）不应触发整篇重解析。
@@ -688,9 +754,8 @@ export const MarkdownText = memo(function MarkdownText({
     [segments],
   );
 
-  // Streamdown 用低优先级更新换正文，回复正在输出时会一直排不上，界面停在旧文字。
-  // 接着往下写没关系；整段换成另一段（刷新后历史补到前面、各段顺移）时必须重建，
-  // 否则后面那段话会留在前面那段的位置上，看起来就是重复加乱序。
+  // 接着往下写时沿用同一棵子树（已闭合块保持 memo 冻结不卸载重挂）；
+  // 整段换成另一段（历史补到前面、各段顺移）时重建，防止残留旧块。
   const segment = useRef({ text, generation: 0 });
   if (segment.current.text !== text) {
     const continued = text.startsWith(segment.current.text);
@@ -710,23 +775,11 @@ export const MarkdownText = memo(function MarkdownText({
           );
         }
         return (
-          <Streamdown
+          <MarkdownSegmentView
             key={`md-${index}`}
-            className={s.markdownRoot}
-            components={streamdownComponents}
-            controls={streamdownControls}
-            dir="auto"
-            isAnimating={streaming && index === renderedSegments.length - 1}
-            lineNumbers={false}
-            linkSafety={streamdownLinkSafety}
-            mode={streaming && index === renderedSegments.length - 1 ? "streaming" : "static"}
-            plugins={streamdownPlugins}
-            rehypePlugins={streamdownRehypePlugins}
-            remarkPlugins={streamdownRemarkPlugins}
-            translations={streamdownTranslations}
-          >
-            {part.text}
-          </Streamdown>
+            text={part.text}
+            streaming={streaming && index === renderedSegments.length - 1}
+          />
         );
       })}
     </div>

@@ -1,9 +1,11 @@
 import { lazy, Suspense } from "react";
+import { useSmoothStreamingText } from "@/hooks/use-smooth-stream-text";
 import s from "./message-timeline.module.css";
 
 interface MessageTextProps {
   text: string;
   streaming?: boolean;
+  messageId?: string;
 }
 
 const MarkdownText = lazy(() =>
@@ -55,11 +57,12 @@ function PlainMessageText({ text }: Pick<MessageTextProps, "text">) {
   );
 }
 
-export function MessageText({ text, streaming = false }: MessageTextProps) {
+export function MessageText({ text, streaming = false, messageId }: MessageTextProps) {
+  const displayedText = useSmoothStreamingText(text, streaming, messageId);
   return (
-    <div className={s.messageText}>
-      <Suspense fallback={<PlainMessageText text={text} />}>
-        <MarkdownText text={text} streaming={streaming} />
+    <div className={s.messageText} data-markdown-surface="message">
+      <Suspense fallback={<PlainMessageText text={displayedText} />}>
+        <MarkdownText text={displayedText} streaming={streaming} />
       </Suspense>
     </div>
   );

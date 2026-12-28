@@ -5,6 +5,39 @@
   word-break: normal;
 }
 
+.markdownSegment {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.markdownBlock {
+  min-width: 0;
+}
+
+.blockRoot {
+  display: block;
+  min-width: 0;
+}
+
+.markdownBlock[data-stream-enter="true"] {
+  animation: streamBlockIn var(--h-duration-fast, 120ms) var(--h-ease-standard, ease-out) both;
+}
+
+@keyframes streamBlockIn {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdownBlock[data-stream-enter="true"] {
+    animation: none;
+  }
+}
+
 /* 基础 Markdown 排版（用 :where 保持 0 特异性，允许 messageText 等外层按需覆盖）。
    保证 TeammateCard、群聊、看板、定时任务、更新日志等所有 <MarkdownText /> 入口
    都能正确渲染标题、列表、表格横向滚动与代码块，不再退化为无样式标签。 */
@@ -46,6 +79,34 @@
 
 .markdownRoot :where(ul:last-child, ol:last-child) {
   margin-bottom: 0;
+}
+
+/* Restore baseline contiguous block margins across per-block wrappers without
+   affecting li > p or blockquote > p:last-child, preserving 12px/16px inside
+   messageText and 8px/12px in standalone markdownRoot. */
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > p:last-child) {
+  margin-bottom: 8px;
+}
+
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > ul:last-child),
+.markdownRoot :where(.markdownBlock:not(:last-child) > .blockRoot > ol:last-child) {
+  margin-bottom: 8px;
+}
+
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h1:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h2:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h3:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h4:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h5:first-child),
+.markdownRoot :where(.markdownBlock:not(:first-child) > .blockRoot > h6:first-child) {
+  margin-top: 12px;
+}
+
+:global([data-markdown-surface="message"])
+  .markdownBlock:not(:last-child)
+  > .blockRoot
+  > p:last-child {
+  margin-bottom: 12px;
 }
 
 .markdownRoot :where(li) {
