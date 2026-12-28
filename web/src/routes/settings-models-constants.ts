@@ -101,14 +101,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     defaultTimeout: 120,
     group: "common",
   },
-  {
-    id: "web_extract",
-    name: "网页抽取",
-    shortName: "抽取",
-    description: "负责总结从网页、PDF 等抓取的内容，默认超时时间较长。",
-    defaultTimeout: 360,
-    group: "common",
-  },
+  // Core (hermes_cli/config_defaults.py) no longer uses aux LLM for web_extract or skills_hub.
   {
     id: "title_generation",
     name: "标题生成",
@@ -132,14 +125,6 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责挑选要用的 MCP 工具，适合响应快的模型。",
     defaultTimeout: 30,
     group: "common",
-  },
-  {
-    id: "skills_hub",
-    name: "技能中心",
-    shortName: "技能",
-    description: "技能中心里的辅助调用由它负责。",
-    defaultTimeout: 30,
-    group: "advanced",
   },
   {
     id: "triage_specifier",

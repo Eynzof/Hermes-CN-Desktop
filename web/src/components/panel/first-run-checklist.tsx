@@ -198,7 +198,7 @@ export function FirstRunChecklist({
                 tone="accent"
                 size="sm"
                 trailingIcon={<CtrlArrowRightIcon size={12} />}
-                onClick={() => navigate("/guide?replay=1&step=2")}
+                onClick={() => navigate(onboardingState.completedAt ? "/guide?replay=1&step=2" : "/guide?step=2")}
               >
                 去接通
               </Button>

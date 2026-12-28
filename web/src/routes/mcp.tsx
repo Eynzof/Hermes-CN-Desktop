@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { CtrlPlusIcon, ImGatewayIcon, ImRefreshIcon } from "@hermes/icons";
@@ -9,6 +9,7 @@ import {
   useSetMcpEnabled,
   useTestMcpServer,
 } from "@/hooks/use-mcp";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { McpAddDialog, McpDeleteDialog, McpServerCard } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
@@ -22,6 +23,8 @@ type Editor = { kind: "add" } | { kind: "delete"; name: string };
 type Notice = { tone: "ok" | "warn" | "err"; text: string };
 
 export function McpRoute() {
+  const profile = useActiveProfileName();
+  const profileRef = useRef(profile);
   const serversQuery = useMcpServersFull();
   const setEnabled = useSetMcpEnabled();
   const testMut = useTestMcpServer();
@@ -32,6 +35,17 @@ export function McpRoute() {
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+
+  useEffect(() => {
+    if (profileRef.current === profile) return;
+    profileRef.current = profile;
+    setEditor(null);
+    setNotice(null);
+    setTestResults({});
+    setTestingName(null);
+    setTogglingName(null);
+    setReloading(false);
+  }, [profile]);
 
   const servers = serversQuery.data ?? [];
   // 从占用分析跳过来：滚到那个服务并标出来。
@@ -55,9 +69,11 @@ export function McpRoute() {
 
   // 增删改后调用官方 reload.mcp 让改动即时生效；失败不阻断操作，仅降级提示。
   const runReload = useCallback(async (okText: string) => {
+    const ownerProfile = profileRef.current;
     setReloading(true);
     try {
-      const r = await reloadMcp();
+      const r = await reloadMcp(ownerProfile);
+      if (profileRef.current !== ownerProfile) return;
       // 正常返回 { status: "reloaded" }；若服务端开了确认门则返回
       // confirm_required（理论上 confirm:true 已跳过）。其余已解析的返回都按成功处理。
       if (r?.status === "confirm_required") {
@@ -69,41 +85,56 @@ export function McpRoute() {
         setNotice({ tone: "ok", text: okText });
       }
     } catch {
+      if (profileRef.current !== ownerProfile) return;
       setNotice({
         tone: "warn",
         text: "配置已保存，但没能立即生效，重启内核或开始新对话后会生效。",
       });
     } finally {
-      setReloading(false);
+      if (profileRef.current === ownerProfile) setReloading(false);
     }
   }, []);
 
   const handleToggle = (server: McpServer) => {
+    const ownerProfile = profile;
     const next = !server.enabled;
     setTogglingName(server.name);
     setEnabled.mutate(
       { name: server.name, enabled: next },
       {
-        onSuccess: () => runReload(`已${next ? "启用" : "停用"} ${server.name}`),
-        onError: (err) => setNotice({ tone: "err", text: errText(err) }),
-        onSettled: () => setTogglingName(null),
+        onSuccess: () => {
+          if (profileRef.current !== ownerProfile) return;
+          void runReload(`已${next ? "启用" : "停用"} ${server.name}`);
+        },
+        onError: (err) => {
+          if (profileRef.current !== ownerProfile) return;
+          setNotice({ tone: "err", text: errText(err) });
+        },
+        onSettled: () => {
+          if (profileRef.current === ownerProfile) setTogglingName(null);
+        },
       },
     );
   };
 
   const handleTest = (server: McpServer) => {
+    const ownerProfile = profile;
     setTestingName(server.name);
     testMut.mutate(server.name, {
       onSuccess: (res) => {
+        if (profileRef.current !== ownerProfile) return;
         setTestResults((prev) => ({ ...prev, [server.name]: res }));
         if (!res.ok) setNotice({ tone: "err", text: `${server.name}：${res.error ?? "连接失败"}` });
       },
       onError: (err) => {
+        if (profileRef.current !== ownerProfile) return;
         const error = errText(err);
         setTestResults((prev) => ({ ...prev, [server.name]: { ok: false, error, tools: [] } }));
         setNotice({ tone: "err", text: error });
       },
-      onSettled: () => setTestingName(null),
+      onSettled: () => {
+        if (profileRef.current === ownerProfile) setTestingName(null);
+      },
     });
   };
 
@@ -162,6 +193,9 @@ export function McpRoute() {
             {serversQuery.error instanceof Error ? serversQuery.error.message : "未知错误"}
             。通常重启一下内核就能解决。
           </p>
+          <Button variant="outline" size="sm" onClick={() => void serversQuery.refetch()}>
+            重试
+          </Button>
         </div>
       ) : isLoading ? (
         <LoadingState variant="block" label="正在加载 MCP 服务…" />
@@ -173,7 +207,7 @@ export function McpRoute() {
         <div className={s.list}>
           {servers.map((server) => (
             <McpServerCard
-              key={server.name}
+              key={`${profile}:${server.name}`}
               server={server}
               focused={server.name === focused}
               result={testResults[server.name]}

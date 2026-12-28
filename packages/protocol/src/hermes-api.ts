@@ -1163,6 +1163,9 @@ export const McpServer = z.object({
   enabled: z.boolean(),
   // 启用的工具名列表；null = 全部启用。
   tools: z.array(z.string()).nullable().optional(),
+  // 来源标记："plugin" | "config"（Core web_server_mcp._mcp_server_summary）。
+  source: z.string().nullable().optional(),
+  plugin: z.string().nullable().optional(),
 });
 export type McpServer = z.infer<typeof McpServer>;
 

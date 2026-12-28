@@ -336,6 +336,8 @@ export function SubscriptionsSection() {
             <NousPortalPanel
               account={provider}
               currentModel={modelInfo?.provider === "nous" ? modelInfo.model : undefined}
+              hideOAuthHeader
+              onReauthenticate={() => setLoginProvider(provider)}
             />
           </div>
         )}

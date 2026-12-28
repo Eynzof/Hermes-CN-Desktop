@@ -254,11 +254,12 @@ describe("Config & Capability IA integration and guardrails", () => {
     expect(screen.getByRole("tab", { name: /MoA/ }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("T5 guardrail: buildOwnedAuxiliaryResetPatch resets only the 8 owned background tasks", () => {
+  it("T5 guardrail: buildOwnedAuxiliaryResetPatch resets only active owned background tasks (excluding vision, compression, and deprecated web_extract/skills_hub)", () => {
     const patch = buildOwnedAuxiliaryResetPatch();
     expect(Object.keys(patch.auxiliary).sort()).toEqual(AUXILIARY_OWNED_TASKS.map((t) => t.id).sort());
     expect(patch.auxiliary).not.toHaveProperty("vision");
     expect(patch.auxiliary).not.toHaveProperty("web_extract");
+    expect(patch.auxiliary).not.toHaveProperty("skills_hub");
     expect(patch.auxiliary).not.toHaveProperty("compression");
   });
 

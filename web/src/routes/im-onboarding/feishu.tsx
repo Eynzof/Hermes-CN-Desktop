@@ -28,6 +28,7 @@ import {
   feishuCredentialsConfigured,
 } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
@@ -152,6 +153,7 @@ export function FeishuScanSaveAction({ ready, busy, onSave }: {
 }
 
 export function FeishuRoute() {
+  const activeProfile = useActiveProfileName();
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("feishu");
   const statusQuery = useStatus();
@@ -176,6 +178,42 @@ export function FeishuRoute() {
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
   const flowHomeRef = useRef<string | undefined>(undefined);
+  const prevActiveProfileRef = useRef(activeProfile);
+  const prevObservedHomeRef = useRef<string | undefined>(stateQuery.data?.hermesHome);
+  const scopeGenRef = useRef(0);
+
+  const observedHome = stateQuery.data?.hermesHome;
+  useEffect(() => {
+    const profileSwitched = prevActiveProfileRef.current !== activeProfile;
+    const homeSwitched = Boolean(
+      observedHome &&
+      prevObservedHomeRef.current &&
+      prevObservedHomeRef.current !== observedHome,
+    );
+    prevActiveProfileRef.current = activeProfile;
+    if (profileSwitched) {
+      prevObservedHomeRef.current = undefined;
+    } else if (observedHome) {
+      prevObservedHomeRef.current = observedHome;
+    }
+    if (!profileSwitched && !homeSwitched) return;
+    scopeGenRef.current += 1;
+    flowHomeRef.current = undefined;
+    setDmPolicy("pairing");
+    setAllowedUsers("");
+    setIncludeScannedOpenId(true);
+    setGroupDraft(null);
+    setShowAdvanced(false);
+    setHomeChannel("");
+    setFlow(null);
+    setPollResult(null);
+    setResult(null);
+    setDiagnosticError(null);
+    begin.reset();
+    poll.reset();
+    apply.reset();
+    testPlatform.reset();
+  }, [activeProfile, observedHome]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const configured = stateQuery.data?.configured ?? {};
   const groupPolicy = groupDraft && groupDraft.home === stateQuery.data?.hermesHome
@@ -191,6 +229,7 @@ export function FeishuRoute() {
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
+    const gen = scopeGenRef.current;
     begin.reset();
     poll.reset();
     testPlatform.reset();
@@ -203,6 +242,7 @@ export function FeishuRoute() {
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "feishu", domain }, {
       onSuccess: (next) => {
+        if (scopeGenRef.current !== gen) return;
         flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
@@ -213,7 +253,12 @@ export function FeishuRoute() {
   const pollOnce = () => {
     const flowId = flow?.flowId;
     if (!flowId) return;
-    poll.mutate({ platform: "feishu", flowId }, { onSuccess: setPollResult });
+    const gen = scopeGenRef.current;
+    poll.mutate({ platform: "feishu", flowId }, {
+      onSuccess: (next) => {
+        if (scopeGenRef.current === gen) setPollResult(next);
+      },
+    });
   };
   const qrPollActive = Boolean(flow?.flowId)
     && pollResult?.status !== "confirmed" && pollResult?.status !== "expired" && pollResult?.status !== "denied";
@@ -251,6 +296,7 @@ export function FeishuRoute() {
     return patch;
   };
   const save = () => {
+    const gen = scopeGenRef.current;
     apply.mutate({
       platform: "feishu",
       flowId: flow?.flowId,
@@ -258,7 +304,11 @@ export function FeishuRoute() {
       settings: settings(),
       restartGateway: true,
       expectedHermesHome: flowHomeRef.current || stateQuery.data?.hermesHome,
-    }, { onSuccess: setResult });
+    }, {
+      onSuccess: (next) => {
+        if (scopeGenRef.current === gen) setResult(next);
+      },
+    });
   };
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const useScannedOpenId = Boolean(scannedOpenId) && (dmPolicy === "scanned" || (dmPolicy === "allowlist" && includeScannedOpenId));

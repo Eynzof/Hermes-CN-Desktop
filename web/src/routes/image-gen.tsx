@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
@@ -85,8 +85,7 @@ export function ImageGenRoute() {
     [imageToolset.data?.providers],
   );
 
-  const activeToolsetRow =
-    specializedProviders.find((row) => row.is_active) ?? specializedProviders[0];
+  const activeToolsetRow = specializedProviders.find((row) => row.is_active);
   const modelsQuery = useToolsetModels(
     "image_gen",
     activeToolsetRow?.name,
@@ -98,6 +97,17 @@ export function ImageGenRoute() {
   const [needsNousNotice, setNeedsNousNotice] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
+  const prevProfileRef = useRef(profile);
+
+  useEffect(() => {
+    if (prevProfileRef.current === profile) return;
+    prevProfileRef.current = profile;
+    setChannelOverride(null);
+    setModelSearch("");
+    setNeedsNousNotice(false);
+    setActionError("");
+    setActionSaved("");
+  }, [profile]);
 
   const visibleModels = useMemo(() => {
     const list = modelsQuery.data?.models ?? [];
@@ -142,10 +152,16 @@ export function ImageGenRoute() {
   };
 
   const handleSelectToolsetModel = async (modelId: string) => {
+    if (!activeToolsetRow) return;
     setActionError("");
     setActionSaved("");
     try {
-      await selectModel.mutateAsync({ model: modelId, provider: activeToolsetRow?.name });
+      if (!activeToolsetRow.is_active || !isOtherBackend(savedImageState.backend)) {
+        const res = await selectProvider.mutateAsync({ provider: activeToolsetRow.name });
+        if (res.needs_nous_auth) setNeedsNousNotice(true);
+      }
+      await selectModel.mutateAsync({ model: modelId, provider: activeToolsetRow.name });
+      setChannelOverride(null);
       setActionSaved(`已选定生图模型：${modelId}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "切换生图模型失败");
@@ -232,6 +248,18 @@ export function ImageGenRoute() {
               <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
                 {imageToolset.isLoading ? (
                   <LoadingState variant="inline" label="正在读取专业生图后端目录…" />
+                ) : imageToolset.isError ? (
+                  <Alert
+                    tone="danger"
+                    title="无法读取专业生图后端目录"
+                    actions={(
+                      <Button type="button" variant="outline" size="sm" onClick={() => void imageToolset.refetch()}>
+                        重试
+                      </Button>
+                    )}
+                  >
+                    <p>{imageToolset.error instanceof Error ? imageToolset.error.message : "请确认内核已就绪。"}</p>
+                  </Alert>
                 ) : (
                   <>
                     <div className={s.sectionHeading}>
@@ -239,7 +267,7 @@ export function ImageGenRoute() {
                     </div>
                     <div className={s.choiceGrid}>
                       {specializedProviders.map((row) => {
-                        const active = activeToolsetRow?.name === row.name;
+                        const active = Boolean(row.is_active);
                         const brand = resolveCapabilityBrand(row.name, Boolean(row.managed_nous_feature), "image");
                         return (
                           <button
@@ -264,6 +292,12 @@ export function ImageGenRoute() {
                         );
                       })}
                     </div>
+
+                    {!activeToolsetRow ? (
+                      <p className={s.cardSub}>
+                        尚未启用任何专业生图后端，请先点击上方一家服务卡片启用，再配置密钥与生图模型。
+                      </p>
+                    ) : null}
 
                     {(activeToolsetRow?.env_vars ?? []).map((env) => (
                       <InlineEnvKeyCard

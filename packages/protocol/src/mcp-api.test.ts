@@ -59,6 +59,23 @@ describe("McpServersFullResponse (GET /api/mcp/servers)", () => {
     });
     expect(added.command).toBe("uvx");
   });
+
+  it("preserves plugin source metadata from Core _mcp_server_summary", () => {
+    const parsed = McpServersFullResponse.parse({
+      servers: [
+        {
+          name: "plugin-mcp",
+          transport: "stdio",
+          command: "npx",
+          enabled: true,
+          source: "plugin",
+          plugin: "acme-tools",
+        },
+      ],
+    });
+    expect(parsed.servers[0].source).toBe("plugin");
+    expect(parsed.servers[0].plugin).toBe("acme-tools");
+  });
 });
 
 describe("McpTestResult (POST /api/mcp/servers/{name}/test)", () => {

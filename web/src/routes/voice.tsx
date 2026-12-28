@@ -508,6 +508,29 @@ export function VoiceRoute() {
   const [ttsTesting, setTtsTesting] = useState(false);
   const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
+  const sttTimerRef = useRef<number | null>(null);
+  const sttRecordingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (sttTimerRef.current !== null) {
+        window.clearTimeout(sttTimerRef.current);
+        sttTimerRef.current = null;
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+        audioRef.current = null;
+      }
+      if (sttRecordingRef.current) {
+        sttRecordingRef.current = false;
+        micRecorder.cancel();
+      }
+    };
+  }, [micRecorder]);
 
   useEffect(() => {
     if (!config) {
@@ -515,6 +538,12 @@ export function VoiceRoute() {
         syncedProfileRef.current = profile;
         baselineRef.current = null;
         setDraft(null);
+        setFeedback(null);
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.src = "";
+          audioRef.current = null;
+        }
       }
       return;
     }
@@ -530,6 +559,14 @@ export function VoiceRoute() {
     );
     syncedProfileRef.current = profile;
     baselineRef.current = nextFromConfig;
+    if (profileChanged) {
+      setFeedback(null);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+        audioRef.current = null;
+      }
+    }
     if (!dirty) {
       setDraft(nextFromConfig);
     }
@@ -553,8 +590,12 @@ export function VoiceRoute() {
     [activeDraft, schema],
   );
 
-  const save = async () => {
-    if (!config || !activeDraft) return;
+  const isDraftDirty = Boolean(
+    activeDraft && baselineRef.current && isVoiceDraftDirty(activeDraft, baselineRef.current),
+  );
+
+  const saveDraft = async (options?: { silentSuccess?: boolean }): Promise<boolean> => {
+    if (!config || !activeDraft) return false;
     setFeedback(null);
     try {
       await saveConfig.mutateAsync(buildVoiceSaveConfig(config, activeDraft));
@@ -563,23 +604,55 @@ export function VoiceRoute() {
       }
       const nextSavedDraft = { ...activeDraft, sttApiKey: "", ttsApiKey: "" };
       baselineRef.current = nextSavedDraft;
-      setDraft(nextSavedDraft);
-      setFeedback({ tone: "ok", message: "语音设置已保存。" });
+      if (mountedRef.current) {
+        setDraft(nextSavedDraft);
+        if (!options?.silentSuccess) {
+          setFeedback({ tone: "ok", message: "语音设置已保存。" });
+        }
+      }
+      return true;
     } catch (error) {
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
+      if (mountedRef.current) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
+      }
+      return false;
     }
+  };
+
+  const save = async () => {
+    await saveDraft();
   };
 
   const testStt = async () => {
     if (!activeDraft) return;
     setSttTesting(true);
-    setFeedback({ tone: "info", message: `请开始说话，录音会在 ${Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 120))} 秒内自动停止。` });
     try {
+      if (isDraftDirty) {
+        const savedOk = await saveDraft({ silentSuccess: true });
+        if (!savedOk || !mountedRef.current) return;
+      }
+      const testSeconds = Math.min(5, Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 5)));
+      setFeedback({ tone: "info", message: `请开始说话，试录将在 ${testSeconds} 秒后自动停止并识别。` });
+      sttRecordingRef.current = true;
       await micRecorder.start();
-      await new Promise((resolve) => window.setTimeout(resolve, Math.min(5, Math.max(1, activeDraft.maxRecordingSeconds)) * 1000));
+      if (!mountedRef.current) {
+        sttRecordingRef.current = false;
+        micRecorder.cancel();
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        sttTimerRef.current = window.setTimeout(() => {
+          sttTimerRef.current = null;
+          resolve();
+        }, testSeconds * 1000);
+      });
+      if (!mountedRef.current) return;
       const recording = await micRecorder.stop();
+      sttRecordingRef.current = false;
+      if (!mountedRef.current) return;
       if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");
       const result = await transcribeAudioBlob(recording.audio, profile);
+      if (!mountedRef.current) return;
       setFeedback({
         tone: "ok",
         message: result.transcript
@@ -587,10 +660,19 @@ export function VoiceRoute() {
           : "识别完成，但没有识别出文字。请说得清楚一些，或换一个服务商试试。",
       });
     } catch (error) {
-      micRecorder.cancel();
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
+      if (sttTimerRef.current !== null) {
+        window.clearTimeout(sttTimerRef.current);
+        sttTimerRef.current = null;
+      }
+      if (sttRecordingRef.current) {
+        sttRecordingRef.current = false;
+        micRecorder.cancel();
+      }
+      if (mountedRef.current) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
+      }
     } finally {
-      setSttTesting(false);
+      if (mountedRef.current) setSttTesting(false);
     }
   };
 
@@ -603,16 +685,25 @@ export function VoiceRoute() {
     setTtsTesting(true);
     setFeedback(null);
     try {
+      if (isDraftDirty) {
+        const savedOk = await saveDraft({ silentSuccess: true });
+        if (!savedOk || !mountedRef.current) return;
+      }
       audioRef.current?.pause();
       const result = await speakText(text, profile);
+      if (!mountedRef.current) return;
       const audio = new Audio(result.data_url);
       audioRef.current = audio;
       await audio.play();
-      setFeedback({ tone: "ok", message: "正在播放试听…" });
+      if (mountedRef.current) {
+        setFeedback({ tone: "ok", message: "正在播放试听…" });
+      }
     } catch (error) {
-      setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
+      if (mountedRef.current) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
+      }
     } finally {
-      setTtsTesting(false);
+      if (mountedRef.current) setTtsTesting(false);
     }
   };
 

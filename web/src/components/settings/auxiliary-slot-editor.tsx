@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProviderCatalog } from "@/hooks/use-provider-catalog";
 import { customProviderPresetsFromConfig } from "@/lib/provider-catalog";
 import {
@@ -28,6 +29,7 @@ export function AuxiliarySlotEditor({
   showResetButton = true,
   onSaved,
 }: AuxiliarySlotEditorProps) {
+  const profile = useActiveProfileName();
   const { data: config } = useConfig();
   const patchConfig = usePatchConfig();
   const { catalog } = useProviderCatalog();
@@ -42,16 +44,26 @@ export function AuxiliarySlotEditor({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
+  // Sync form from server config without clearing the saved confirmation banner on post-save refetch.
   useEffect(() => {
     setForm(savedForm);
+  }, [savedForm]);
+
+  useEffect(() => {
     setError("");
     setSaved(false);
-  }, [savedForm, taskId]);
+  }, [profile, taskId]);
 
   const def = AUXILIARY_TASK_BY_ID[taskId];
   const existingSlot = getAuxiliarySlot(config, taskId);
   const hasInlineKey = Boolean(existingSlot.api_key);
+  const hasExtraBody = Boolean(
+    existingSlot.extra_body &&
+    typeof existingSlot.extra_body === "object" &&
+    Object.keys(existingSlot.extra_body).length > 0,
+  );
   const isAuto = form.provider === "auto";
+  const canReset = !isAuto || hasInlineKey || Boolean(existingSlot.base_url) || hasExtraBody;
   const modelOptions = getAuxiliaryModelOptions(form.provider, allProviders, form.model);
   const showVisionWarn =
     taskId === "vision" && !isAuto && !isLikelyVisionCapable(form.provider, form.model, allProviders);
@@ -70,9 +82,28 @@ export function AuxiliarySlotEditor({
       setError(validationError ?? "参数校验失败");
       return;
     }
+    const nextProvider = form.provider.trim() || "auto";
+    const finalPatch = nextProvider === "auto"
+      ? {
+          auxiliary: {
+            [taskId]: {
+              ...patch.auxiliary[taskId],
+              provider: "auto",
+              model: "",
+              base_url: "",
+              api_key: "",
+              extra_body: {},
+            },
+          },
+        }
+      : patch;
     try {
-      await patchConfig.mutateAsync(patch);
-      setForm((prev) => ({ ...prev, apiKey: "" }));
+      await patchConfig.mutateAsync(finalPatch);
+      setForm((prev) => ({
+        ...prev,
+        apiKey: "",
+        ...(nextProvider === "auto" ? { baseUrl: "", model: "", extraBody: "" } : {}),
+      }));
       setSaved(true);
       onSaved?.();
     } catch (err) {
@@ -90,7 +121,10 @@ export function AuxiliarySlotEditor({
             provider: "auto",
             model: "",
             base_url: "",
+            api_key: "",
+            extra_body: {},
             timeout: null,
+            ...(taskId === "vision" ? { download_timeout: null } : {}),
           },
         },
       });
@@ -214,7 +248,7 @@ export function AuxiliarySlotEditor({
         >
           {saveLabel}
         </Button>
-        {showResetButton && !isAuto ? (
+        {showResetButton && canReset ? (
           <Button
             type="button"
             variant="outline"

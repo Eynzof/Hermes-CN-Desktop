@@ -330,7 +330,7 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
     expect(mockLocalGatewaysDiscover).not.toHaveBeenCalled();
   });
 
-  it("renders inline NousPortalPanel inside connected Nous Portal subscription card", async () => {
+  it("renders inline NousPortalPanel inside connected Nous Portal subscription card without duplicating header or sign-out buttons", async () => {
     mockLocalSubscriptionsDiscover.mockResolvedValue({
       generatedAtMs: Date.now(),
       managedLocalMode: true,
@@ -340,11 +340,16 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
       providers: [{ slug: "nous", models: [], catalog_state: "empty" }],
     });
     mockOAuthProviders.current = [
-      { id: "nous", name: "Nous Portal", flow: "device_code", status: { logged_in: true } },
+      { id: "nous", name: "Nous Portal", flow: "device_code", disconnectable: true, status: { logged_in: true } },
     ];
 
     renderSubscriptions();
     expect(await screen.findByText("这个账号暂无可用模型")).toBeTruthy();
+
+    const nousCard = document.getElementById("provider-nous")!;
+    expect(nousCard).toBeTruthy();
+    expect(within(nousCard).getAllByText("Nous Portal")).toHaveLength(1);
+    expect(within(nousCard).getAllByRole("button", { name: "退出登录" })).toHaveLength(1);
   });
 
   it("shows honest warning when revoking Google AI Ultra returns revoked: false", async () => {

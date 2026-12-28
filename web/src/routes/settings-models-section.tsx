@@ -18,6 +18,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON } from "@/lib/transport";
 import { backendScopeKey } from "@/lib/model-options-cache";
 import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
@@ -478,6 +479,7 @@ export function ModelsSection() {
     model: string;
     contextWindow: string;
     providerId: string;
+    profile: string;
   } | null>(null);
   const providerFormRef = useRef(providerForm);
   providerFormRef.current = providerForm;
@@ -488,9 +490,11 @@ export function ModelsSection() {
   const [providerSetCurrentPending, setProviderSetCurrentPending] = useState(false);
   const [providerDeletePending, setProviderDeletePending] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState("");
+  const [customSaveError, setCustomSaveError] = useState("");
   const [providerOrderOverride, setProviderOrderOverride] = useState<string[] | null>(null);
   const providerOrderSaveTimerRef = useRef<number | null>(null);
   const providerOrderSaveSeqRef = useRef(0);
+  const probeGenerationRef = useRef(0);
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVal, setEditVal] = useState("");
   const [revealedValues, setRevealedValues] = useState<Record<string, string>>({});
@@ -524,11 +528,13 @@ export function ModelsSection() {
     setShowCustomForm(false);
     setCustomProviderMode("custom");
     setCustomForm(initialCustomProviderForm("custom"));
+    setCustomSaveError("");
   }, []);
 
   const openCustomProviderForm = useCallback((mode: CustomProviderMode) => {
     setCustomProviderMode(mode);
     setCustomForm(initialCustomProviderForm(mode));
+    setCustomSaveError("");
     setShowCustomForm(true);
   }, []);
 
@@ -552,11 +558,16 @@ export function ModelsSection() {
 
   const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
   const profile = useActiveProfileName();
+  const prevProfileRef = useRef(profile);
   // /api/config flattens model to its name. This endpoint preserves the actual
   // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
   const legacyEndpoint = useQuery({
     queryKey: ["model-info", profile, "stepfun-endpoint"],
-    queryFn: ({ signal }) => fetchJSON<{ current: CurrentEndpoint }>("/api/providers/custom-endpoints", { signal }),
+    queryFn: ({ signal }) =>
+      fetchJSON<{ current: CurrentEndpoint }>(
+        withProfileQuery("/api/providers/custom-endpoints", profile),
+        { signal },
+      ),
     enabled: runtimeProviderId === "stepfun" && Boolean(getProviderEntry(config, "stepfun").base_url),
   });
   const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
@@ -810,6 +821,36 @@ export function ModelsSection() {
     : "";
 
   useEffect(() => {
+    if (prevProfileRef.current === profile) return;
+    prevProfileRef.current = profile;
+    if (providerOrderSaveTimerRef.current != null) {
+      window.clearTimeout(providerOrderSaveTimerRef.current);
+      providerOrderSaveTimerRef.current = null;
+    }
+    providerOrderSaveSeqRef.current += 1;
+    probeGenerationRef.current += 1;
+    selectedProviderIdRef.current = "";
+    setSelectedProviderId("");
+    savedSnapshotRef.current = null;
+    setSavedSnapshot(null);
+    setProviderForm({
+      apiKey: "",
+      baseUrl: initialProvider?.baseUrl ?? "",
+      model: initialProvider?.defaultModel ?? "",
+      contextWindow: "",
+    });
+    setSavedFlashFor(null);
+    setProbeState(null);
+    setProviderSaveError("");
+    setCustomSaveError("");
+    setProviderOrderOverride(null);
+    setEditKey(null);
+    setEditVal("");
+    setRevealedValues({});
+    closeCustomForm();
+  }, [profile, closeCustomForm, initialProvider?.baseUrl, initialProvider?.defaultModel]);
+
+  useEffect(() => {
     if (!selectedProvider) return;
     const model = typeof savedProviderModel === "string"
       ? savedProviderModel
@@ -829,17 +870,19 @@ export function ModelsSection() {
     const prevForm = providerFormRef.current;
     const sameProviderDirty = Boolean(
       prevSnapshot &&
+      prevSnapshot.profile === profile &&
       prevSnapshot.providerId === selectedProvider.id &&
       (prevForm.apiKey.trim() !== "" ||
         prevForm.baseUrl !== prevSnapshot.baseUrl ||
         prevForm.model !== prevSnapshot.model ||
         prevForm.contextWindow !== prevSnapshot.contextWindow),
     );
-    setSavedSnapshot({ baseUrl, model, contextWindow, providerId: selectedProvider.id });
+    setSavedSnapshot({ baseUrl, model, contextWindow, providerId: selectedProvider.id, profile });
     if (!sameProviderDirty) {
       setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
     }
   }, [
+    profile,
     selectedProvider,
     selectedProviderEntry.base_url,
     selectedProviderEntry.api,
@@ -857,17 +900,57 @@ export function ModelsSection() {
 
   // Switching to a different provider hides any stale "已保存" indicator.
   useEffect(() => {
+    probeGenerationRef.current += 1;
     setSavedFlashFor(null);
     setProbeState(null);
     setProviderSaveError("");
   }, [selectedProvider?.id]);
 
+  const resolveProbeApiKey = useCallback(async (provider: ProviderPreset): Promise<string> => {
+    const typedKey = providerForm.apiKey.trim();
+    if (typedKey) return typedKey;
+    if (!usingSavedEndpoint) return "";
+
+    const entry = getProviderEntry(config, provider.id);
+    const canReveal = typeof revealSavedKey === "function";
+
+    const savedKeyEnv = typeof entry.key_env === "string" && entry.key_env.trim()
+      ? entry.key_env.trim()
+      : typeof entry.api_key_env === "string" && entry.api_key_env.trim()
+        ? entry.api_key_env.trim()
+        : "";
+    if (savedKeyEnv && canReveal) {
+      const revealed = await revealSavedKey(savedKeyEnv);
+      if (revealed?.value?.trim()) return revealed.value.trim();
+    }
+
+    if (canReveal) {
+      for (const envKey of providerApiKeyLabels(provider)) {
+        if (!isWritableProviderEnvKey(envKey) || !resolvedEnvVars?.[envKey]?.is_set) continue;
+        const revealed = await revealSavedKey(envKey);
+        if (revealed?.value?.trim()) return revealed.value.trim();
+      }
+    }
+
+    if (desktopRuntimeProvider(provider.id) === "custom:stepfun" && hasPaygEnv && canReveal) {
+      const revealed = await revealSavedKey("STEP_API_KEY");
+      if (revealed?.value?.trim()) return revealed.value.trim();
+    }
+
+    if (typeof entry.api_key === "string" && entry.api_key.trim()) {
+      return entry.api_key.trim();
+    }
+    return config ? getStoredProviderApiKey(config, provider.id) : "";
+  }, [config, hasPaygEnv, providerForm.apiKey, resolvedEnvVars, revealSavedKey, usingSavedEndpoint]);
+
   const handleProbe = useCallback(async () => {
     if (!selectedProvider) return;
-    const apiKey = liveApiKey;
+    const probeGen = ++probeGenerationRef.current;
     const baseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     setProbeState({ providerId: selectedProvider.id, status: "pending" });
     try {
+      const apiKey = await resolveProbeApiKey(selectedProvider);
+      if (probeGenerationRef.current !== probeGen) return;
       // Map catalog id → backend canonical slug for env-var fallback. When
       // the catalog id has no canonical equivalent (e.g. baidu-qianfan,
       // tencent-hunyuan — not in CANONICAL_PROVIDERS), we pass the catalog
@@ -894,24 +977,26 @@ export function ModelsSection() {
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
               provider: desktopRuntimeProvider(selectedProvider.id),
-              api_key: await keyForProviderRequest(desktopRuntimeProvider(selectedProvider.id), apiKey || undefined),
+              api_key: apiKey || undefined,
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
               timeout_ms: 8000,
             });
+      if (probeGenerationRef.current !== probeGen) return;
       setProbeState({
         providerId: selectedProvider.id,
         status: result.ok ? "ok" : "error",
         result,
       });
     } catch (error) {
+      if (probeGenerationRef.current !== probeGen) return;
       setProbeState({
         providerId: selectedProvider.id,
         status: "error",
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [keyForProviderRequest, probeProvider, liveApiKey, providerForm.baseUrl, providerForm.model, selectedProvider]);
+  }, [probeProvider, providerForm.baseUrl, providerForm.model, resolveProbeApiKey, selectedProvider]);
 
   const probeForSelected = probeState && selectedProvider && probeState.providerId === selectedProvider.id
     ? probeState
@@ -1226,6 +1311,7 @@ export function ModelsSection() {
         model: savedModel,
         contextWindow: providerForm.contextWindow,
         providerId,
+        profile,
       });
       setSavedFlashFor(providerId);
     } catch (error) {
@@ -1272,6 +1358,7 @@ export function ModelsSection() {
         model: savedModel,
         contextWindow: providerForm.contextWindow,
         providerId,
+        profile,
       });
       setSavedFlashFor(providerId);
       // PanelComposer seeds its model picker from the UI store.
@@ -1330,14 +1417,18 @@ export function ModelsSection() {
 
   const handleAddCustom = () => {
     if (!config) return;
+    setCustomSaveError("");
     const name = customForm.name.trim();
     const baseUrl = customForm.baseUrl.trim();
     const model = customForm.model.trim();
     const apiKey = customForm.apiKey.trim();
     const contextWindow = customProviderMode === "local" ? customForm.contextWindow.trim() : "";
-    if (!name || !baseUrl || !model) return;
+    if (!name || !baseUrl || !model) {
+      setCustomSaveError("请完整填写名称、Base URL 和默认模型。");
+      return;
+    }
     if (!isValidProviderBaseUrl(baseUrl)) {
-      setProviderSaveError("Base URL 需要以 http:// 或 https:// 开头");
+      setCustomSaveError("Base URL 需要以 http:// 或 https:// 开头");
       return;
     }
     const host = new URL(baseUrl).host || "endpoint";
@@ -1387,6 +1478,9 @@ export function ModelsSection() {
           selectProvider(candidate);
           closeCustomForm();
           setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+        },
+        onError: (error) => {
+          setCustomSaveError(error instanceof Error ? error.message : String(error || "添加服务商失败，请重试"));
         },
       },
     );
@@ -2229,6 +2323,11 @@ export function ModelsSection() {
                     </div>
                   )}
                 </>
+              )}
+              {customSaveError && (
+                <div className={s.modelPickerError} role="alert">
+                  出错了：{customSaveError}
+                </div>
               )}
             </div>
             <div className={s.customProviderActions}>
