@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ChatCopyIcon,
@@ -29,6 +29,8 @@ import {
   type ArtifactViewMode,
   type InlineArtifactDraft,
 } from "@/hooks/use-artifacts";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { runtime } from "@/lib/runtime";
 import { sessionRoute } from "@/lib/session-profile";
 import {
   ARTIFACT_KIND_LABELS,
@@ -73,6 +75,8 @@ export interface ArtifactRendererProps {
   artifact?: ArtifactDetail | null;
   /** Optional inline draft when previewing an unpersisted chat artifact card. */
   inlineDraft?: InlineArtifactDraft | null;
+  /** Immutable owner profile of the artifact/session (guards sandbox mismatch & version reset). */
+  profile?: string | null;
   /** Selected version override (defaults to `artifact.current_version`). */
   version?: number | null;
   onVersionChange?: (version: number) => void;
@@ -130,6 +134,7 @@ function resolveVersionFiles(
 export function ArtifactRenderer({
   artifact,
   inlineDraft,
+  profile: profileProp,
   version: controlledVersion,
   onVersionChange,
   view: controlledView,
@@ -139,28 +144,61 @@ export function ArtifactRenderer({
 }: ArtifactRendererProps) {
   const navigate = useNavigate();
   const { config } = useTheme();
-  const [internalView, setInternalView] = useState<ArtifactViewMode>("preview");
-  const [internalVersion, setInternalVersion] = useState<number | null>(null);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [notice, setNotice] = useState<{ tone: "ok" | "error" | "info"; message: string } | null>(null);
+  const activeProfile = useActiveProfileName();
 
+  const slug = artifact?.slug ?? null;
+  const ownerProfile =
+    profileProp?.trim() ||
+    artifact?.profile?.trim() ||
+    inlineDraft?.profile?.trim() ||
+    activeProfile;
+  const artifactProfile = ownerProfile || undefined;
+  const artifactIdentity = `${ownerProfile}:${slug ?? inlineDraft?.id ?? ""}`;
+  const kind: ArtifactKind = artifact?.kind ?? inlineDraft?.kind ?? "code";
+  const title = artifact?.title ?? inlineDraft?.title ?? "未命名产物";
+  const versions = artifact?.versions ?? [];
+
+  // Scope local view/version/file/notice state to `(ownerProfile, slug)` so switching
+  // artifacts or profiles synchronously resets on render 0 and never fires a stale v2 request.
+  const [viewState, setViewState] = useState<{ identity: string; view: ArtifactViewMode }>({
+    identity: artifactIdentity,
+    view: "preview",
+  });
+  const [versionState, setVersionState] = useState<{ identity: string; version: number | null }>({
+    identity: artifactIdentity,
+    version: null,
+  });
+  const [fileState, setFileState] = useState<{
+    identity: string;
+    version: number;
+    path: string;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [noticeState, setNoticeState] = useState<{
+    identity: string;
+    tone: "ok" | "error" | "info";
+    message: string;
+  } | null>(null);
+
+  const internalView = viewState.identity === artifactIdentity ? viewState.view : "preview";
   const view = controlledView ?? internalView;
   const setView = (next: ArtifactViewMode) => {
-    setInternalView(next);
+    setViewState({ identity: artifactIdentity, view: next });
     if (next === "preview" && kind === "files") {
-      setSelectedFile(null);
+      setFileState(null);
     }
     onViewChange?.(next);
   };
 
-  const slug = artifact?.slug ?? null;
-  const artifactProfile = artifact?.profile?.trim() || undefined;
-  const kind: ArtifactKind = artifact?.kind ?? inlineDraft?.kind ?? "code";
-  const title = artifact?.title ?? inlineDraft?.title ?? "未命名产物";
-  const versions = artifact?.versions ?? [];
+  const rawInternalVersion =
+    versionState.identity === artifactIdentity ? versionState.version : null;
+  const candidateVersion = controlledVersion ?? rawInternalVersion;
   const activeVersion =
-    controlledVersion ?? internalVersion ?? artifact?.current_version ?? 1;
+    candidateVersion != null &&
+    (versions.length === 0 || versions.some((v) => v.version === candidateVersion))
+      ? candidateVersion
+      : (artifact?.current_version ?? 1);
+
   const activeVersionMeta = useMemo(
     () => versions.find((v) => v.version === activeVersion) ?? null,
     [versions, activeVersion],
@@ -172,26 +210,34 @@ export function ArtifactRenderer({
     [artifact, activeVersion, activeVersionMeta],
   );
   const effectiveSelectedFile =
-    selectedFile && activeFiles.some((file) => file.path === selectedFile) ? selectedFile : null;
+    fileState &&
+    fileState.identity === artifactIdentity &&
+    fileState.version === activeVersion &&
+    activeFiles.some((file) => file.path === fileState.path)
+      ? fileState.path
+      : null;
   const activePath = effectiveSelectedFile ?? entryFile;
+  const notice =
+    noticeState && noticeState.identity === artifactIdentity
+      ? { tone: noticeState.tone, message: noticeState.message }
+      : null;
 
-  // Reset view tab, selected sub-file, version override, and notice whenever switching artifacts.
-  useEffect(() => {
-    setInternalView("preview");
-    setSelectedFile(null);
-    setInternalVersion(null);
-    setNotice(null);
-  }, [slug, inlineDraft?.id]);
-
-  // Reset selected sub-file whenever switching versions so removed/new files cannot trigger 404.
-  useEffect(() => {
-    setSelectedFile(null);
-  }, [activeVersion]);
-
-  const sandboxQuery = useArtifactSandboxInfo(
-    Boolean(slug) && (kind === "page" || kind === "pdf" || kind === "image"),
+  const isHistoricalVersion =
+    Boolean(artifact) && activeVersion !== artifact!.current_version;
+  const historicalFilesUnavailable = Boolean(
+    isHistoricalVersion &&
+      activeVersionMeta &&
+      activeVersionMeta.file_count > 1 &&
+      activeFiles.length === 0,
   );
-  const sandboxInfo = sandboxQuery.data ?? null;
+
+  // Desktop Rust loopback preview sandbox is bound to `AppState.current_profile` (`activeProfile`).
+  // Never serve a different profile's artifact through it; fall back to profile-scoped REST/content.
+  const isSandboxCompatible = ownerProfile === activeProfile;
+  const sandboxQuery = useArtifactSandboxInfo(
+    isSandboxCompatible && Boolean(slug) && (kind === "page" || kind === "pdf" || kind === "image"),
+  );
+  const sandboxInfo = isSandboxCompatible ? (sandboxQuery.data ?? null) : null;
 
   // Fetch textual/binary content when needed (for source view, text renderers, or export fallback).
   const needsContent =
@@ -231,6 +277,13 @@ export function ArtifactRenderer({
     }
   }, [activePath, activeVersion, artifactProfile, config.theme, sandboxInfo, slug]);
 
+  const pdfCrossProfileTauri =
+    kind === "pdf" && !isSandboxCompatible && runtime.platform === "tauri";
+  const pdfStreamUrl = pdfCrossProfileTauri ? null : streamUrl;
+  const pdfUnavailableMessage = pdfCrossProfileTauri
+    ? `当前正在跨档案查看（所属档案：${ownerProfile}），桌面端本地预览沙箱绑定当前活跃档案，暂不支持直接内嵌 PDF；请点击「另存为」查看或切换至该档案。`
+    : undefined;
+
   const imageSrc = useMemo(() => {
     if (kind !== "image") return "";
     if (sandboxInfo && streamUrl) return streamUrl;
@@ -255,7 +308,7 @@ export function ArtifactRenderer({
         : null;
 
   const pushNotice = (tone: "ok" | "error" | "info", message: string) => {
-    setNotice({ tone, message });
+    setNoticeState({ identity: artifactIdentity, tone, message });
   };
 
   const handleCopy = async () => {
@@ -393,8 +446,8 @@ export function ArtifactRenderer({
               value={activeVersion}
               onChange={(event) => {
                 const next = Number(event.target.value);
-                setSelectedFile(null);
-                setInternalVersion(next);
+                setFileState(null);
+                setVersionState({ identity: artifactIdentity, version: next });
                 onVersionChange?.(next);
               }}
             >
@@ -482,7 +535,7 @@ export function ArtifactRenderer({
               className={s.fileChip}
               data-active={activePath === file.path ? "true" : undefined}
               onClick={() => {
-                setSelectedFile(file.path);
+                setFileState({ identity: artifactIdentity, version: activeVersion, path: file.path });
                 if (
                   kind === "page" &&
                   effectiveView === "preview" &&
@@ -499,10 +552,35 @@ export function ArtifactRenderer({
         </div>
       ) : null}
 
+      {historicalFilesUnavailable ? (
+        <div
+          className={s.feedbackBanner}
+          data-tone="info"
+          role="status"
+          data-testid="artifact-historical-files-hint"
+        >
+          <span>
+            历史版本 v{activeVersion} 包含 {activeVersionMeta?.file_count} 个文件，当前仅展示入口文件（{entryFile}），完整文件列表请切回当前版本 v{artifact?.current_version}。
+          </span>
+          <button
+            type="button"
+            className={s.actionBtn}
+            onClick={() => {
+              const latest = artifact?.current_version ?? 1;
+              setFileState(null);
+              setVersionState({ identity: artifactIdentity, version: latest });
+              onVersionChange?.(latest);
+            }}
+          >
+            切回当前版本
+          </button>
+        </div>
+      ) : null}
+
       {notice ? (
         <div className={s.feedbackBanner} data-tone={notice.tone} role="status">
           <span>{notice.message}</span>
-          <button type="button" className={s.actionBtn} onClick={() => setNotice(null)}>
+          <button type="button" className={s.actionBtn} onClick={() => setNoticeState(null)}>
             关闭
           </button>
         </div>
@@ -562,9 +640,10 @@ export function ArtifactRenderer({
           ) : kind === "pdf" ? (
             <LazyPdfRenderer
               title={title}
-              streamUrl={streamUrl}
+              streamUrl={pdfStreamUrl}
               filePath={artifact?.file_path}
               sandboxInfo={sandboxInfo}
+              unavailableMessage={pdfUnavailableMessage}
               onSaveAs={() => void handleSaveAs()}
               onNotice={pushNotice}
             />
@@ -577,7 +656,7 @@ export function ArtifactRenderer({
               assetJsonContent={activePath === "asset.json" ? textContent : null}
               files={activeFiles}
               onInspectFile={(relPath) => {
-                setSelectedFile(relPath);
+                setFileState({ identity: artifactIdentity, version: activeVersion, path: relPath });
                 setView("source");
               }}
               onNotice={pushNotice}

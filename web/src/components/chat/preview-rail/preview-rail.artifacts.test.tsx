@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider as JotaiProvider } from "jotai";
+import { createStore, getDefaultStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import {
+  __resetSessionProfilesForTests,
+  rememberSessionProfile,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -21,6 +27,9 @@ import { PreviewRail } from "./preview-rail";
 afterEach(() => {
   cleanup();
   delete window.__HERMES_RUNTIME__;
+  delete window.hermesDesktop;
+  getDefaultStore().set(activeProfileAtom, "default");
+  __resetSessionProfilesForTests();
   vi.clearAllMocks();
 });
 
@@ -684,5 +693,152 @@ describe("PreviewRail artifacts tab", () => {
     });
     const select = screen.getByLabelText("切换全部产物") as HTMLSelectElement;
     expect(select.value).toBe("new-while-in-all");
+  });
+
+  it("queries and previews a cross-profile session using its owner profile and never uses mismatched desktop sandbox", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+    rememberSessionProfile("sess-work-rail", "work");
+
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "local",
+      backendReady: true,
+    };
+    const sandboxInfoMock = vi.fn().mockResolvedValue({
+      baseUrl: "http://127.0.0.1:45678",
+      nonce: "0123456789abcdef0123456789abcdef",
+      pureOffline: false,
+    });
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: sandboxInfoMock,
+    };
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [
+            {
+              slug: "work-page",
+              title: "工作档交互页面",
+              kind: "page",
+              source: "published",
+              icon: "page",
+              summary: null,
+              project: null,
+              session_id: "sess-work-rail",
+              session_title: "工作会话",
+              profile: "work",
+              entry_file: "index.html",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 64,
+              file_count: 1,
+              created_at: "2026-12-28T10:00:00Z",
+              updated_at: "2026-12-28T10:00:00Z",
+            },
+          ],
+          total: 1,
+          projects: [],
+          counts_by_kind: { page: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/work-page/versions/1/content")) {
+        return {
+          slug: "work-page",
+          version: 1,
+          path: "index.html",
+          mime_type: "text/html",
+          size_bytes: 40,
+          encoding: "utf-8",
+          content: "<!DOCTYPE html><html><body><h1>WORK ONLY</h1></body></html>",
+          sha256: "work-sha",
+        };
+      }
+      if (path.startsWith("/api/artifacts/work-page")) {
+        return {
+          slug: "work-page",
+          title: "工作档交互页面",
+          kind: "page",
+          source: "published",
+          icon: "page",
+          summary: null,
+          project: null,
+          session_id: "sess-work-rail",
+          session_title: "工作会话",
+          profile: "work",
+          entry_file: "index.html",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 64,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [
+            { version: 1, label: null, entry_file: "index.html", file_count: 1, size_bytes: 64, sha256: "work-sha", created_at: "2026-12-28T10:00:00Z" },
+          ],
+          current_files: [
+            { path: "index.html", mime_type: "text/html", size_bytes: 64, sha256: "work-sha" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-rail?profile=work"]}>
+            <ConfirmProvider>
+              <PreviewRail
+                sessionId="sess-work-rail"
+                workspaceRoot=""
+                active="artifacts"
+                onSelect={vi.fn()}
+                onClose={vi.fn()}
+              />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    // Must fetch list, detail, and content with profile=work (never default).
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts?") && p.includes("profile=work"))).toBe(true);
+    expect(requestedPaths.some((p) => p === "/api/artifacts/work-page?profile=work")).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content") && p.includes("profile=work"))).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts") && p.includes("profile=default"))).toBe(false);
+    // Must NOT point iframe src at active-profile's desktop loopback sandbox!
+    expect(sandboxInfoMock).not.toHaveBeenCalled();
+    expect(iframe.getAttribute("src")).toBeNull();
+    expect(iframe.getAttribute("srcdoc")).toContain("WORK ONLY");
   });
 });

@@ -13,6 +13,7 @@ export interface PdfRendererProps {
   streamUrl: string | null;
   filePath?: string | null;
   sandboxInfo?: ArtifactSandboxInfo | null;
+  unavailableMessage?: string;
   onSaveAs?: () => void;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
 }
@@ -22,6 +23,7 @@ export function PdfRenderer({
   streamUrl,
   filePath,
   sandboxInfo,
+  unavailableMessage,
   onSaveAs,
   onNotice,
 }: PdfRendererProps) {
@@ -92,7 +94,7 @@ export function PdfRenderer({
         />
       ) : (
         <div className={s.emptyState}>
-          <div>当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。</div>
+          <div>{unavailableMessage || "当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。"}</div>
         </div>
       )}
     </>

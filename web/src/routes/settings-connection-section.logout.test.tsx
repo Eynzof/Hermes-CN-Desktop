@@ -101,4 +101,28 @@ describe("ConnectionSection remote OAuth logout", () => {
       expect(screen.queryByText("已登录：Alice")).toBeNull();
     });
   });
+
+  it("ignores stale logout errors after switching remoteUrl so old gateway responses never pollute the new target", async () => {
+    let rejectLogout!: (err: Error) => void;
+    await renderAuthenticatedRemote(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectLogout = reject;
+        }),
+    );
+
+    const logoutBtn = screen.getByRole("button", { name: "退出登录" });
+    fireEvent.click(logoutBtn);
+
+    // Change remote URL while old logout is still in flight
+    const urlInput = screen.getByPlaceholderText("https://gateway.example.com/hermes");
+    fireEvent.change(urlInput, { target: { value: "https://other.example.com/hermes" } });
+
+    // Now the old gateway's logout fails late -> must be ignored
+    rejectLogout(new Error("old gateway timeout"));
+    await new Promise((r) => window.setTimeout(r, 20));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/old gateway timeout/)).toBeNull();
+  });
 });

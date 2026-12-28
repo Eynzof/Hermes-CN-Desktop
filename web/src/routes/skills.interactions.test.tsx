@@ -7,6 +7,7 @@ import type { BundledSkillsStatus, SkillInfo } from "@hermes/protocol";
 const state = vi.hoisted(() => ({
   skills: [] as SkillInfo[],
   bundled: null as BundledSkillsStatus | null,
+  mgmtProfile: null as string | null,
   isError: false,
   isFetching: false,
   error: null as Error | null,
@@ -49,9 +50,17 @@ vi.mock("@/hooks/use-skills", () => ({
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
-  useManagementProfile: () => null,
-  useProfiles: () => ({ data: [{ name: "default", path: "/tmp/hermes-default" }], isSuccess: true }),
-  useSetManagementProfile: () => vi.fn(),
+  useManagementProfile: () => state.mgmtProfile,
+  useProfiles: () => ({
+    data: [
+      { name: "default", path: "/tmp/hermes-default" },
+      { name: "work", path: "/tmp/hermes-work" },
+    ],
+    isSuccess: true,
+  }),
+  useSetManagementProfile: () => (next: string | null) => {
+    state.mgmtProfile = next;
+  },
 }));
 
 import { SkillsRoute } from "./skills";
@@ -81,6 +90,7 @@ afterEach(() => {
   cleanup();
   state.skills = [];
   state.bundled = null;
+  state.mgmtProfile = null;
   state.isError = false;
   state.isFetching = false;
   state.error = null;
@@ -179,6 +189,60 @@ describe("SkillsRoute query cleanup, error retry, toggle guard, and copy notice"
 
     await waitFor(() => {
       expect(screen.getByText("已创建 alpha-skill-custom，可以打开目录继续编辑。")).toBeTruthy();
+    });
+  });
+
+  it("preserves explicit ?profile= while removing ?skill= from URL", async () => {
+    state.skills = [
+      { name: "maps", description: "Maps", category: "productivity", enabled: true, provenance: "bundled" },
+    ];
+
+    const { rerenderLive } = renderSkills("/skills?profile=work&skill=maps");
+    // Flush state.mgmtProfile update into next render (simulating Jotai atom update)
+    await waitFor(() => {
+      expect(state.mgmtProfile).toBe("work");
+    });
+    rerenderLive(1);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search").textContent).toBe("?profile=work");
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "地图" })).toBeTruthy();
+  });
+
+  it("scopes single-skill toggle pending state to the clicked (owner, skillName) without locking other rows", async () => {
+    state.skills = [
+      { name: "alpha-skill", description: "Alpha", category: "productivity", enabled: true, provenance: "bundled" },
+      { name: "beta-skill", description: "Beta", category: "productivity", enabled: true, provenance: "bundled" },
+    ];
+    let finishAlpha!: () => void;
+    state.toggleMutate.mockImplementation((_vars, opts) => {
+      finishAlpha = () => opts?.onSettled?.();
+    });
+
+    renderSkills();
+
+    // Row 0 = alpha-skill toggle, Row 1 = beta-skill toggle, Button 2 = detail toggle (alpha-skill selected)
+    const togglesBefore = screen.getAllByRole("button", { name: "停用" }) as HTMLButtonElement[];
+    fireEvent.click(togglesBefore[0]!);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "处理中…" })).toBeTruthy();
+    });
+
+    const alphaRowToggle = togglesBefore[0]!;
+    const betaRowToggle = togglesBefore[1]!;
+    expect(alphaRowToggle.disabled).toBe(true);
+    expect(betaRowToggle.disabled).toBe(false);
+
+    // Selecting beta-skill shows an enabled detail toggle while alpha-skill is still pending
+    fireEvent.click(screen.getByText("beta-skill"));
+    const detailBtnForBeta = screen.getAllByRole("button", { name: "停用" }).at(-1) as HTMLButtonElement;
+    expect(detailBtnForBeta.disabled).toBe(false);
+
+    finishAlpha();
+    await waitFor(() => {
+      expect(alphaRowToggle.disabled).toBe(false);
     });
   });
 });

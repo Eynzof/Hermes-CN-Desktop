@@ -156,4 +156,120 @@ describe("ArtifactSandboxOfflineSetting", () => {
     });
     expect(infoMock).toHaveBeenCalledTimes(2);
   });
+
+  it("ignores delayed write from previous profile after switching profiles without polluting target profile cache", async () => {
+    const baseInfo = {
+      baseUrl: "http://127.0.0.1:45678",
+      nonce: "0123456789abcdef0123456789abcdef",
+    };
+    const infoMock = vi.fn().mockResolvedValue({ ...baseInfo, pureOffline: false });
+    let resolveDelayedWrite!: (value: { baseUrl: string; nonce: string; pureOffline: boolean }) => void;
+    const setOfflineMock = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDelayedWrite = resolve;
+        }),
+    );
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: infoMock,
+      setArtifactSandboxOffline: setOfflineMock,
+    };
+
+    renderSetting();
+
+    await waitFor(() => {
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+
+    // Start toggling ON under profile "default"
+    fireEvent.click(screen.getByRole("radio", { name: "开启" }));
+    await waitFor(() => {
+      expect(setOfflineMock).toHaveBeenCalledWith(true);
+    });
+
+    // Switch to profile "work" (pureOffline=false) BEFORE default's write resolves
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+    await waitFor(() => {
+      expect(infoMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+
+    // Delayed write from "default" resolves with pureOffline=true -> must NOT pollute "work"
+    resolveDelayedWrite({ ...baseInfo, pureOffline: true });
+
+    await waitFor(() => {
+      expect(infoMock.mock.calls.length).toBeGreaterThanOrEqual(3);
+    });
+    expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "关闭" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("does not let a stale in-flight background read overwrite a completed toggle write", async () => {
+    const baseInfo = {
+      baseUrl: "http://127.0.0.1:45678",
+      nonce: "0123456789abcdef0123456789abcdef",
+    };
+    let resolveStaleRead!: (value: { baseUrl: string; nonce: string; pureOffline: boolean }) => void;
+    const infoMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ...baseInfo, pureOffline: false })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleRead = resolve;
+          }),
+      );
+    const setOfflineMock = vi.fn().mockImplementation(async (offline: boolean) => ({
+      ...baseInfo,
+      pureOffline: offline,
+    }));
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: infoMock,
+      setArtifactSandboxOffline: setOfflineMock,
+    };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ArtifactSandboxOfflineSetting />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+
+    // Start a slow background read that will later return stale pureOffline=false
+    void qc.refetchQueries({ queryKey: ["artifacts", "sandbox-info"] });
+    await waitFor(() => {
+      expect(infoMock).toHaveBeenCalledTimes(2);
+    });
+
+    // User toggles ON -> write completes with pureOffline=true
+    fireEvent.click(screen.getByRole("radio", { name: "开启" }));
+    await waitFor(() => {
+      expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+    });
+
+    // Now the stale background read resolves with pureOffline=false -> must NOT overwrite true
+    resolveStaleRead({ ...baseInfo, pureOffline: false });
+    await new Promise((r) => window.setTimeout(r, 20));
+
+    expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "开启" }).getAttribute("aria-checked")).toBe("true");
+
+    // Next click on "关闭" must work (not silently ignored)
+    fireEvent.click(screen.getByRole("radio", { name: "关闭" }));
+    await waitFor(() => {
+      expect(setOfflineMock).toHaveBeenCalledWith(false);
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+  });
 });

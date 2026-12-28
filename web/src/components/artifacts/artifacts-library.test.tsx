@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultStore } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import {
+  __resetSessionProfilesForTests,
+  advanceProfileSwitchGeneration,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -15,7 +23,7 @@ vi.mock("@/lib/transport", async (importOriginal) => {
   };
 });
 
-import { fetchJSON, postJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import { ArtifactsLibrary } from "./artifacts-library";
 
 function renderLibrary(initialUrl = "/artifacts") {
@@ -33,6 +41,9 @@ function renderLibrary(initialUrl = "/artifacts") {
 
 afterEach(() => {
   cleanup();
+  getDefaultStore().set(activeProfileAtom, "default");
+  getDefaultStore().set(activeArtifactSelectionAtom, null);
+  __resetSessionProfilesForTests();
   vi.clearAllMocks();
 });
 
@@ -586,6 +597,120 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("artifacts-preview-drawer")).toBeNull();
+    });
+  });
+
+  it("deletes the captured origin profile when soft-switching profiles before confirming a same-slug delete", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const makeItem = (profile: string, title: string) => ({
+      slug: "same",
+      title,
+      kind: "markdown",
+      source: "published",
+      icon: "doc",
+      summary: `${profile} summary`,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile,
+      entry_file: "doc.md",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 32,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    });
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.7",
+          release_date: "2026-12-28",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      const isWork = path.includes("profile=work");
+      const prof = isWork ? "work" : "default";
+      const title = isWork ? "工作档同名产物" : "默认档同名产物";
+      if (path.startsWith("/api/artifacts?")) {
+        return {
+          items: [makeItem(prof, title)],
+          total: 1,
+          projects: [],
+          counts_by_kind: { markdown: 1 },
+          indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/same/versions/1/content")) {
+        return {
+          slug: "same",
+          version: 1,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: `# ${title}`,
+          sha256: "sha",
+        };
+      }
+      if (path.startsWith("/api/artifacts/same")) {
+        return {
+          ...makeItem(prof, title),
+          versions: [
+            { version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "sha", created_at: "2026-12-28T00:00:00Z" },
+          ],
+          current_files: [
+            { path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "sha" },
+          ],
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockResolvedValue({ deleted: true, slug: "same" } as never);
+
+    renderLibrary();
+
+    const defaultCard = await screen.findByTestId("artifact-gallery-card-same");
+    expect(defaultCard.textContent).toContain("默认档同名产物");
+    fireEvent.click(defaultCard);
+
+    const deleteBtn = await screen.findByRole("button", { name: "删除产物" });
+    fireEvent.click(deleteBtn);
+    const confirmBtn = await screen.findByRole("button", { name: "确认删除" });
+
+    // Soft-switch active profile to "work" while the delete confirmation dialog is open,
+    // and select work's same-slug artifact in the global selection atom.
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+    getDefaultStore().set(activeArtifactSelectionAtom, {
+      slug: "same",
+      profile: "work",
+      view: "preview",
+    });
+
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(deleteJSON).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(deleteJSON).mock.calls[0]?.[0]).toBe("/api/artifacts/same?profile=default");
+    // Must not clear work's same-slug selection when default's copy is deleted.
+    expect(getDefaultStore().get(activeArtifactSelectionAtom)).toEqual({
+      slug: "same",
+      profile: "work",
+      view: "preview",
     });
   });
 });

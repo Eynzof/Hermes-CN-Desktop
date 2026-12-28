@@ -4,14 +4,17 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  profile: "default",
   togglePending: false,
   toggleMutate: vi.fn(),
+  toggleReset: vi.fn(),
   patchPending: false,
   patchMutateAsync: vi.fn(),
+  patchReset: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "default",
+  useActiveProfileName: () => state.profile,
 }));
 
 vi.mock("@/hooks/use-config", () => ({
@@ -31,6 +34,7 @@ vi.mock("@/hooks/use-config", () => ({
     isError: false,
     error: null,
     mutateAsync: state.patchMutateAsync,
+    reset: state.patchReset,
   }),
 }));
 
@@ -43,6 +47,7 @@ vi.mock("@/hooks/use-context-inventory", () => ({
     isError: false,
     error: null,
     mutate: state.toggleMutate,
+    reset: state.toggleReset,
   }),
 }));
 
@@ -66,10 +71,13 @@ function renderVision() {
 
 afterEach(() => {
   cleanup();
+  state.profile = "default";
   state.togglePending = false;
   state.toggleMutate.mockReset();
+  state.toggleReset.mockReset();
   state.patchPending = false;
   state.patchMutateAsync.mockReset();
+  state.patchReset.mockReset();
 });
 
 describe("VisionSettingsRoute mutation error surfacing and pending guards", () => {
@@ -114,5 +122,43 @@ describe("VisionSettingsRoute mutation error surfacing and pending guards", () =
     await waitFor(() => {
       expect(disabledToggle.getAttribute("aria-busy")).toBe("true");
     });
+  });
+
+  it("resets mutation state and ignores late async results from the previous profile after profile switch", async () => {
+    let rejectOldMode!: (err: Error) => void;
+    state.patchMutateAsync.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectOldMode = reject;
+        }),
+    );
+
+    const { rerender } = renderVision();
+    const select = screen.getByLabelText("图片输入模式") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "native" } });
+
+    await waitFor(() => {
+      expect(select.disabled).toBe(true);
+    });
+
+    // Switch profile from "default" -> "work" while default's save is still in flight
+    state.profile = "work";
+    rerender(
+      <MemoryRouter>
+        <VisionSettingsRoute />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(state.patchReset).toHaveBeenCalled();
+      expect((screen.getByLabelText("图片输入模式") as HTMLSelectElement).disabled).toBe(false);
+    });
+
+    // Late rejection from "default" must NOT surface on "work"
+    rejectOldMode(new Error("stale default save failed"));
+    await new Promise((r) => window.setTimeout(r, 20));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/stale default save failed/)).toBeNull();
   });
 });

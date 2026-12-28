@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { atom, getDefaultStore } from "jotai";
 import {
   useMutation,
@@ -28,7 +28,11 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
-import { useProfileSwitchGeneration, wireProfile } from "@/lib/session-profile";
+import {
+  isCurrentProfileGeneration,
+  useProfileSwitchGeneration,
+  wireProfile,
+} from "@/lib/session-profile";
 import { deleteJSON, fetchJSON, patchJSON, postJSON } from "@/lib/transport";
 
 // ── Global Jotai Selection State ──────────────────────────────────────
@@ -48,12 +52,15 @@ export interface InlineArtifactDraft {
   language?: string | null;
   entryFile: string;
   sessionId?: string | null;
+  profile?: string | null;
   contentHash?: string;
 }
 
 export interface ActiveArtifactSelection {
   /** Persisted artifact slug, or `null` when viewing an unpersisted inline draft. */
   slug: string | null;
+  /** Immutable owner profile of the artifact/session (prevents cross-profile drift). */
+  profile?: string | null;
   /** Selected version number (`null` / `undefined` means latest `current_version`). */
   version?: number | null;
   /** Active view tab inside the unified renderer. */
@@ -446,15 +453,24 @@ export function retainArtifactWsSync(queryClient: QueryClient): () => void {
       void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
 
       if (event.type === "artifact.deleted") {
+        const rawPayload = event.payload as Record<string, unknown> | undefined;
         const deletedSlug = isArtifactWsEvent(event)
           ? event.payload.slug
-          : typeof (event.payload as Record<string, unknown> | undefined)?.slug === "string"
-            ? String((event.payload as Record<string, unknown>).slug)
+          : typeof rawPayload?.slug === "string"
+            ? String(rawPayload.slug)
+            : null;
+        const deletedProfile =
+          typeof rawPayload?.profile === "string" && rawPayload.profile.trim()
+            ? rawPayload.profile.trim()
             : null;
         if (deletedSlug) {
           const store = getDefaultStore();
           const current = store.get(activeArtifactSelectionAtom);
-          if (current?.slug === deletedSlug) {
+          const currentProfile = current?.profile?.trim() || current?.inlineDraft?.profile?.trim() || null;
+          if (
+            current?.slug === deletedSlug &&
+            (!deletedProfile || !currentProfile || currentProfile === deletedProfile)
+          ) {
             store.set(activeArtifactSelectionAtom, null);
           }
         }
@@ -488,12 +504,13 @@ export interface ArtifactCapabilities {
   needsKernelUpgrade: boolean;
 }
 
-export function useArtifactCapabilities(): ArtifactCapabilities {
-  const profile = useActiveProfileName();
+export function useArtifactCapabilities(profileOverride?: string | null): ArtifactCapabilities {
+  const activeProfile = useActiveProfileName();
+  const profile = profileOverride?.trim() || activeProfile;
   const statusQuery = useStatus();
   const statusCaps = statusQuery.data?.capabilities;
   const declaredArtifacts = statusCaps?.artifacts;
-  const declaredReportExport = statusCaps?.report_export;
+  const reportExportSupported = statusCaps?.report_export === true;
 
   // Fallback probe when `/api/status` does not explicitly advertise `capabilities.artifacts`.
   // Wait for `/api/status` to finish loading first so new kernels never issue a redundant probe.
@@ -519,45 +536,16 @@ export function useArtifactCapabilities(): ArtifactCapabilities {
     },
   });
 
-  if (declaredArtifacts === true) {
-    return {
-      artifactsSupported: true,
-      reportExportSupported: declaredReportExport === true,
-      isChecking: false,
-      needsKernelUpgrade: false,
-    };
+  const resolved = declaredArtifacts ?? probeQuery.data;
+  if (resolved === true) {
+    return { artifactsSupported: true, reportExportSupported, isChecking: false, needsKernelUpgrade: false };
   }
-
-  if (declaredArtifacts === false) {
-    return {
-      artifactsSupported: false,
-      reportExportSupported: declaredReportExport === true,
-      isChecking: false,
-      needsKernelUpgrade: true,
-    };
+  if (resolved === false) {
+    return { artifactsSupported: false, reportExportSupported, isChecking: false, needsKernelUpgrade: true };
   }
-
-  if (probeQuery.data === true) {
-    return {
-      artifactsSupported: true,
-      reportExportSupported: declaredReportExport === true,
-      isChecking: false,
-      needsKernelUpgrade: false,
-    };
-  }
-
-  if (probeQuery.data === false) {
-    return {
-      artifactsSupported: false,
-      reportExportSupported: declaredReportExport === true,
-      isChecking: false,
-      needsKernelUpgrade: true,
-    };
-  }
-
   return {
     artifactsSupported: false,
-    reportExportSupported: declaredReportExport === true,
+    reportExportSupported,
     isChecking: statusQuery.isLoading || probeQuery.isLoading,
     needsKernelUpgrade: false,
   };
@@ -656,9 +644,7 @@ export function useCreateArtifact() {
   return useMutation({
     mutationFn: (input: { body: CreateArtifactRequest; profile?: string }) =>
       createArtifact(input.body, input.profile?.trim() || activeProfile),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
-    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: artifactKeys.all }),
   });
 }
 
@@ -668,9 +654,7 @@ export function useEditArtifact() {
   return useMutation({
     mutationFn: (input: { slug: string; body: EditArtifactRequest; profile?: string }) =>
       editArtifact(input.slug, input.body, input.profile?.trim() || activeProfile),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
-    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: artifactKeys.all }),
   });
 }
 
@@ -680,9 +664,7 @@ export function usePatchArtifactMeta() {
   return useMutation({
     mutationFn: (input: { slug: string; body: UpdateArtifactMetaRequest; profile?: string }) =>
       patchArtifactMeta(input.slug, input.body, input.profile?.trim() || activeProfile),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
-    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: artifactKeys.all }),
   });
 }
 
@@ -693,9 +675,12 @@ export function useDeleteArtifact() {
     mutationFn: (input: { slug: string; profile?: string }) =>
       deleteArtifact(input.slug, input.profile?.trim() || activeProfile),
     onSuccess: (_result, variables) => {
+      const deletedProfile = variables.profile?.trim() || activeProfile;
       const store = getDefaultStore();
       const current = store.get(activeArtifactSelectionAtom);
-      if (current?.slug === variables.slug) {
+      const currentProfile =
+        current?.profile?.trim() || current?.inlineDraft?.profile?.trim() || activeProfile;
+      if (current?.slug === variables.slug && currentProfile === deletedProfile) {
         store.set(activeArtifactSelectionAtom, null);
       }
       void queryClient.invalidateQueries({ queryKey: artifactKeys.all });
@@ -715,12 +700,24 @@ export function useReindexArtifacts() {
   });
 }
 
+let sandboxWriteEpoch = 0;
+
 export function useArtifactSandboxInfo(enabled = true) {
+  const queryClient = useQueryClient();
   const profile = useActiveProfileName();
   const switchGeneration = useProfileSwitchGeneration();
+  const queryKey = artifactKeys.sandboxFor(profile, switchGeneration);
   return useQuery<ArtifactSandboxInfo | null>({
-    queryKey: artifactKeys.sandboxFor(profile, switchGeneration),
-    queryFn: fetchArtifactSandboxInfo,
+    queryKey,
+    queryFn: async () => {
+      const readEpoch = sandboxWriteEpoch;
+      const info = await fetchArtifactSandboxInfo();
+      if (sandboxWriteEpoch !== readEpoch) {
+        const cached = queryClient.getQueryData<ArtifactSandboxInfo | null>(queryKey);
+        if (cached !== undefined) return cached;
+      }
+      return info;
+    },
     enabled,
     staleTime: 0,
     refetchOnMount: "always",
@@ -732,10 +729,38 @@ export function useSetArtifactSandboxOffline() {
   const queryClient = useQueryClient();
   const profile = useActiveProfileName();
   const switchGeneration = useProfileSwitchGeneration();
-  return useMutation({
+  const latestScopeRef = useRef({ profile, switchGeneration });
+  latestScopeRef.current = { profile, switchGeneration };
+
+  type SandboxCtx = {
+    originProfile: string;
+    originGeneration: number;
+    originQueryKey: ReturnType<typeof artifactKeys.sandboxFor>;
+    writeEpoch: number;
+  };
+  return useMutation<ArtifactSandboxInfo, Error, boolean, SandboxCtx>({
+    onMutate: async () => {
+      const { profile: originProfile, switchGeneration: originGeneration } = latestScopeRef.current;
+      const originQueryKey = artifactKeys.sandboxFor(originProfile, originGeneration);
+      const writeEpoch = ++sandboxWriteEpoch;
+      await queryClient.cancelQueries({ queryKey: originQueryKey, exact: true });
+      return { originProfile, originGeneration, originQueryKey, writeEpoch };
+    },
     mutationFn: (offline: boolean) => updateArtifactSandboxOffline(offline),
-    onSuccess: (info) => {
-      queryClient.setQueryData(artifactKeys.sandboxFor(profile, switchGeneration), info);
+    onSuccess: (info, _offline, context) => {
+      if (!context) return;
+      const sameScope =
+        latestScopeRef.current.profile === context.originProfile &&
+        latestScopeRef.current.switchGeneration === context.originGeneration &&
+        isCurrentProfileGeneration(context.originGeneration);
+      if (!sameScope || sandboxWriteEpoch !== context.writeEpoch) {
+        void queryClient.invalidateQueries({ queryKey: artifactKeys.sandbox });
+        return;
+      }
+      queryClient.setQueryData(context.originQueryKey, info);
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: artifactKeys.sandbox });
     },
   });
 }

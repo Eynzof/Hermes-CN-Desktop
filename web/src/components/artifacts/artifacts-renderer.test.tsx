@@ -61,6 +61,9 @@ function renderWithProviders(
 
 afterEach(() => {
   cleanup();
+  delete window.__HERMES_RUNTIME__;
+  delete window.hermesDesktop;
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -213,11 +216,12 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
     expect(root.getAttribute("data-fullscreen")).toBeNull();
   });
 
-  it("prints slides via a non-null window without noopener/noreferrer and clears popup.opener", () => {
+  it("prints slides via a non-null window without noopener/noreferrer, clears popup.opener, and closes on afterprint", () => {
     vi.useFakeTimers();
     try {
       const writeLog: string[] = [];
       let openerAtWrite: unknown = "unset";
+      const listeners = new Map<string, () => void>();
       const fakePopup = {
         opener: window as unknown,
         document: {
@@ -228,8 +232,12 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
           }),
           close: vi.fn(),
         },
+        addEventListener: vi.fn((ev: string, cb: () => void) => {
+          listeners.set(ev, cb);
+        }),
         focus: vi.fn(),
         print: vi.fn(),
+        close: vi.fn(),
       };
       const openSpy = vi
         .spyOn(window, "open")
@@ -251,9 +259,70 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
       vi.advanceTimersByTime(250);
       expect(fakePopup.print).toHaveBeenCalledTimes(1);
       expect(hostPrintSpy).not.toHaveBeenCalled();
+
+      listeners.get("afterprint")?.();
+      expect(fakePopup.close).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("fail-closes popup and notifies error when popup.opener cannot be cleared (never writes or prints shell)", () => {
+    const closeSpy = vi.fn();
+    const writeSpy = vi.fn();
+    const fakePopup: Record<string, unknown> = {
+      document: { open: vi.fn(), write: writeSpy, close: vi.fn() },
+      close: closeSpy,
+      print: vi.fn(),
+    };
+    Object.defineProperty(fakePopup, "opener", {
+      get: () => window,
+      set: () => {
+        throw new Error("readonly opener");
+      },
+    });
+    vi.spyOn(window, "open").mockReturnValue(fakePopup as unknown as Window);
+    const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith("error", expect.stringContaining("导出 HTML"));
+  });
+
+  it("exports print-ready standalone HTML with browser guidance on Tauri desktop instead of silent print()", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "local",
+      backendReady: true,
+    };
+    const saveMock = vi.fn().mockResolvedValue("/Users/demo/Desktop/deck.html");
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      saveArtifactExport: saveMock,
+    };
+    const openSpy = vi.spyOn(window, "open");
+    const hostPrintSpy = vi.spyOn(window, "print");
+    const onNotice = vi.fn();
+
+    renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} onNotice={onNotice} />);
+    fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveMock.mock.calls[0]?.[0]).toMatch(/\.html$/);
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(hostPrintSpy).not.toHaveBeenCalled();
+    expect(onNotice).toHaveBeenCalledWith(
+      "ok",
+      expect.stringContaining("在系统浏览器中打开该文件后打印或另存为 PDF"),
+    );
   });
 
   it("falls back to a hidden print iframe instead of host window.print when popup is blocked", () => {
@@ -645,5 +714,136 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(screen.queryByRole("button", { name: "v2-only.js" })).toBeNull();
     expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=v2-only.js"))).toBe(false);
     expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=legacy.html"))).toBe(true);
+  });
+
+  it("synchronously resets version when switching slug or owner profile (never fetches stale v2) and shows hint when older multi-file version lacks files list", async () => {
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      return {
+        slug: "demo",
+        version: 1,
+        path: "index.html",
+        mime_type: "text/html",
+        size_bytes: 16,
+        encoding: "utf-8",
+        content: "<h1>Demo</h1>",
+        sha256: "sha",
+      };
+    });
+
+    const artifactV2: ArtifactDetail = {
+      slug: "slug-a",
+      title: "多文件版本产物",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 2,
+      version_count: 2,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-27T10:00:00Z",
+      versions: [
+        // Core cn.16 omits `files` on historical version while reporting file_count > 1.
+        { version: 1, label: "初版", entry_file: "v1.html", file_count: 3, size_bytes: 32, sha256: "s1", created_at: "2026-12-26T10:00:00Z" },
+        { version: 2, label: "新版", entry_file: "index.html", file_count: 2, size_bytes: 64, sha256: "s2", created_at: "2026-12-27T10:00:00Z" },
+      ],
+      current_files: [
+        { path: "index.html", mime_type: "text/html", size_bytes: 32, sha256: "s2a" },
+        { path: "app.js", mime_type: "application/javascript", size_bytes: 32, sha256: "s2b" },
+      ],
+    };
+
+    const artifactV1Only: ArtifactDetail = {
+      ...artifactV2,
+      slug: "slug-b",
+      title: "仅单版本产物",
+      current_version: 1,
+      version_count: 1,
+      versions: [
+        { version: 1, label: null, entry_file: "only.html", file_count: 1, size_bytes: 16, sha256: "sb", created_at: "2026-12-27T10:00:00Z" },
+      ],
+      current_files: [
+        { path: "only.html", mime_type: "text/html", size_bytes: 16, sha256: "sb" },
+      ],
+    };
+
+    const workSameSlugV1: ArtifactDetail = {
+      ...artifactV1Only,
+      slug: "slug-a",
+      profile: "work",
+    };
+
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={artifactV2} profile="default" />,
+    );
+
+    // Switch to historical v1 (file_count=3, no `files` array) -> shows honest Chinese hint.
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "1" } });
+    const hint = await screen.findByTestId("artifact-historical-files-hint");
+    expect(hint.textContent).toContain("历史版本 v1 包含 3 个文件");
+    expect(hint.textContent).toContain("v1.html");
+
+    // Click "切回当前版本" returns to v2 and restores current_files chips.
+    fireEvent.click(screen.getByRole("button", { name: "切回当前版本" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifact-historical-files-hint")).toBeNull();
+      expect(screen.getByRole("button", { name: "app.js" })).toBeTruthy();
+    });
+
+    // Switch to slug-b (v1 only) while internalVersion was 2 -> MUST NEVER request /slug-b/versions/2/.
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={artifactV1Only} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-b/versions/1/content"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-b/versions/2/"))).toBe(false);
+
+    // Switch back to slug-a (v2) then switch ownerProfile only ("default" -> "work" v1-only).
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={artifactV2} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "2" } });
+
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={workSameSlugV1} profile="work" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/1/content") && p.includes("profile=work"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/slug-a/versions/2/") && p.includes("profile=work"))).toBe(false);
   });
 });

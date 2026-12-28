@@ -6,6 +6,8 @@ import {
   useArtifactSandboxInfo,
   useSetArtifactSandboxOffline,
 } from "@/hooks/use-artifacts";
+import { useActiveProfileName } from "@/hooks/use-profiles";
+import { useProfileSwitchGeneration } from "@/lib/session-profile";
 import s from "./artifacts.module.css";
 
 function useRouterHash(): string {
@@ -20,11 +22,19 @@ function useRouterHash(): string {
  */
 export function ArtifactSandboxOfflineSetting() {
   const supported = hasArtifactSandboxBridge();
+  const profile = useActiveProfileName();
+  const switchGeneration = useProfileSwitchGeneration();
   const sandboxQuery = useArtifactSandboxInfo(supported);
   const setOffline = useSetArtifactSandboxOffline();
   const routerHash = useRouterHash();
   const [error, setError] = useState("");
   const sectionRef = useRef<HTMLElement | null>(null);
+  const scopeRef = useRef({ profile, switchGeneration });
+  scopeRef.current = { profile, switchGeneration };
+
+  useEffect(() => {
+    setError("");
+  }, [profile, switchGeneration]);
 
   useEffect(() => {
     const focusFromHash = () => {
@@ -58,10 +68,17 @@ export function ArtifactSandboxOfflineSetting() {
 
   const handleChange = async (nextOffline: boolean) => {
     if (!supported || busy || loadFailed || nextOffline === pureOffline) return;
+    const origin = { profile, switchGeneration };
     setError("");
     try {
       await setOffline.mutateAsync(nextOffline);
     } catch (err) {
+      if (
+        scopeRef.current.profile !== origin.profile ||
+        scopeRef.current.switchGeneration !== origin.switchGeneration
+      ) {
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err || "切换失败"));
     }
   };

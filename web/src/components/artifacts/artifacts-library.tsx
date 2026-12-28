@@ -19,6 +19,7 @@ import {
   useReindexArtifacts,
   type ArtifactViewMode,
 } from "@/hooks/use-artifacts";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { formatBytes } from "@/lib/preview-rail";
 import { useConfirm } from "@/lib/use-confirm";
 import {
@@ -53,9 +54,27 @@ export function ArtifactsLibrary() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [knownProjects, setKnownProjects] = useState<string[]>([]);
 
+  const activeProfile = useActiveProfileName();
+  const activeProfileRef = useRef(activeProfile);
+  activeProfileRef.current = activeProfile;
+  const selectedSlugRef = useRef<string | null>(selectedSlug);
+  selectedSlugRef.current = selectedSlug;
+
   const { confirm } = useConfirm();
-  const capabilities = useArtifactCapabilities();
+  const capabilities = useArtifactCapabilities(activeProfile);
   const lastUrlSlugRef = useRef<string | null>(urlSlug);
+  const prevProfileRef = useRef(activeProfile);
+
+  useEffect(() => {
+    if (prevProfileRef.current !== activeProfile) {
+      prevProfileRef.current = activeProfile;
+      setSelectedSlug(null);
+      setSelectedVersion(null);
+      setDrawerView("preview");
+      setLightboxIndex(null);
+      setKnownProjects([]);
+    }
+  }, [activeProfile]);
 
   useEffect(() => {
     if (urlSlug !== lastUrlSlugRef.current) {
@@ -91,6 +110,7 @@ export function ArtifactsLibrary() {
 
   const detailQuery = useArtifactDetail(selectedSlug, {
     enabled: capabilities.artifactsSupported && Boolean(selectedSlug),
+    profile: activeProfile,
   });
 
   const sandboxQuery = useArtifactSandboxInfo(capabilities.artifactsSupported);
@@ -117,6 +137,7 @@ export function ArtifactsLibrary() {
             slug: item.slug,
             version: item.current_version,
             path: item.entry_file,
+            profile: item.profile?.trim() || activeProfile,
           });
         } catch {
           src = "";
@@ -126,7 +147,7 @@ export function ArtifactsLibrary() {
           lightbox: { title: item.title, src },
         };
       });
-  }, [items, sandboxQuery.data]);
+  }, [activeProfile, items, sandboxQuery.data]);
 
   const selectArtifact = useCallback(
     (slug: string | null) => {
@@ -181,13 +202,16 @@ export function ArtifactsLibrary() {
   }, [lightboxIndex, selectArtifact, selectedSlug]);
 
   const handleReindex = async () => {
+    const ownerProfile = activeProfile;
     setStatusNotice(null);
     try {
-      const res = await reindexMutation.mutateAsync({ full: true });
+      const res = await reindexMutation.mutateAsync({ full: true, profile: ownerProfile });
+      if (activeProfileRef.current !== ownerProfile) return;
       setStatusNotice(
         `索引重建完成：扫描 ${res.scanned_sessions} 个会话，收录 ${res.indexed_artifacts} 个产物（耗时 ${Math.round(res.duration_ms)} ms）。`,
       );
     } catch (error) {
+      if (activeProfileRef.current !== ownerProfile) return;
       setStatusNotice(
         `重建索引失败：${error instanceof Error ? error.message : String(error)}`,
       );
@@ -195,19 +219,24 @@ export function ArtifactsLibrary() {
   };
 
   const handleDelete = async (artifact: ArtifactDetail) => {
+    // Capture immutable (ownerProfile, slug) BEFORE awaiting the confirm dialog so
+    // a soft profile switch while the dialog is open can never delete another profile's artifact.
+    const ownerProfile = artifact.profile?.trim() || activeProfile;
+    const targetSlug = artifact.slug;
+    const targetTitle = artifact.title;
     const ok = await confirm({
-      title: `删除产物「${artifact.title}」`,
+      title: `删除产物「${targetTitle}」`,
       body: "删除后将移除该产物的所有历史版本与索引记录，此操作不可撤销。",
       confirmLabel: "确认删除",
       danger: true,
     });
     if (!ok) return;
     try {
-      await deleteMutation.mutateAsync({ slug: artifact.slug });
-      if (selectedSlug === artifact.slug) {
+      await deleteMutation.mutateAsync({ slug: targetSlug, profile: ownerProfile });
+      if (selectedSlugRef.current === targetSlug && activeProfileRef.current === ownerProfile) {
         selectArtifact(null);
       }
-      setStatusNotice(`已删除产物「${artifact.title}」。`);
+      setStatusNotice(`已删除产物「${targetTitle}」。`);
     } catch (error) {
       setStatusNotice(
         `删除产物失败：${error instanceof Error ? error.message : String(error)}`,
@@ -507,6 +536,7 @@ export function ArtifactsLibrary() {
                 ) : detailQuery.data ? (
                   <ArtifactRenderer
                     artifact={detailQuery.data}
+                    profile={detailQuery.data.profile?.trim() || activeProfile}
                     version={selectedVersion}
                     onVersionChange={setSelectedVersion}
                     view={drawerView}

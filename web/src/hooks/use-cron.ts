@@ -27,6 +27,14 @@ function isProfileScopeMismatchError(error: unknown): boolean {
   return /403|profile_scope_mismatch/i.test(message);
 }
 
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (error && typeof error === "object" && "name" in error) {
+    return (error as { name?: unknown }).name === "AbortError";
+  }
+  return false;
+}
+
 /**
  * Fan out `GET /api/cron/jobs?profile=<name>` per profile.
  * Canonical Gateway's `native_http.py` rejects `?profile=all` with 403 because
@@ -54,7 +62,8 @@ export async function fetchCronJobsAcrossProfiles(
   let names: string[];
   try {
     names = [...new Set(await loadProfiles(signal))];
-  } catch {
+  } catch (error) {
+    if (isAbortError(error, signal)) throw error;
     names = ["default"];
   }
   if (names.length === 0) names = ["default"];
@@ -65,6 +74,15 @@ export async function fetchCronJobsAcrossProfiles(
       return jobs.map((job) => (job.profile || job.profile_name ? job : { ...job, profile: name }));
     }),
   );
+
+  for (const outcome of settled) {
+    if (outcome.status === "rejected" && isAbortError(outcome.reason, signal)) {
+      throw outcome.reason;
+    }
+  }
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+  }
 
   const seen = new Set<string>();
   const merged: CronJob[] = [];

@@ -11,6 +11,7 @@ import {
 import { useTheme } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { saveArtifactTextExport } from "@/hooks/use-artifacts";
+import { runtime } from "@/lib/runtime";
 import { sanitizeExportFilename } from "./artifact-meta";
 import { buildArtifactThemeMessage } from "./artifact-theme";
 import { buildStandaloneSlidesHtml, parseSlidesMarkdown } from "./slides-parser";
@@ -112,32 +113,85 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
     }
   };
 
-  const handlePrintPdf = () => {
+  const handlePrintPdf = async () => {
     const themeMsg = buildArtifactThemeMessage(config.theme);
     const html = buildStandaloneSlidesHtml(title, deck, themeMsg);
-    // Do NOT pass "noopener,noreferrer" to window.open: per HTML spec it always returns null,
-    // which would prevent writing the standalone slides document. Sever opener explicitly instead.
-    const popup = window.open("", "_blank");
-    if (popup && popup.document) {
+
+    // Native Tauri WebViews (WKWebView / Wry 0.55.1) lack print delegate support so
+    // popup/iframe print() silently no-ops. Export a print-ready standalone HTML deck
+    // instead and guide the user to print / save PDF in the system browser.
+    if (runtime.platform === "tauri") {
       try {
-        popup.opener = null;
-      } catch {
-        // Some WebViews expose opener as non-writable; ignore safely.
+        const filename = sanitizeExportFilename(title, "html");
+        const saved = await saveArtifactTextExport(filename, html, "text/html;charset=utf-8");
+        if (saved) {
+          onNotice?.(
+            "ok",
+            `已导出可打印幻灯片 HTML：${saved}。桌面端内嵌视图不支持直接拉起打印面板，请在系统浏览器中打开该文件后打印或另存为 PDF。`,
+          );
+        } else {
+          onNotice?.("info", "已取消导出可打印幻灯片 HTML。");
+        }
+      } catch (error) {
+        onNotice?.(
+          "error",
+          error instanceof Error ? error.message : "导出可打印幻灯片 HTML 失败",
+        );
       }
-      popup.document.open();
-      popup.document.write(html);
-      popup.document.close();
-      popup.focus?.();
-      window.setTimeout(() => {
-        try {
-          popup.print();
-        } catch {}
-      }, 200);
       return;
     }
 
-    // Fallback when popups are blocked (e.g. Tauri WKWebView/WebView2): print via a temporary hidden iframe
-    // so only the slide deck is printed rather than the full desktop application shell.
+    // Browser / Webapp: open blank popup WITHOUT "noopener,noreferrer" (which per HTML spec
+    // always returns null), then fail-closed if `popup.opener = null` cannot be guaranteed.
+    const popup = window.open("", "_blank");
+    if (popup && popup.document) {
+      let openerCleared = false;
+      try {
+        popup.opener = null;
+        openerCleared = popup.opener === null;
+      } catch {
+        openerCleared = false;
+      }
+      if (!openerCleared) {
+        try {
+          popup.close?.();
+        } catch {}
+        onNotice?.("error", "无法安全隔离幻灯片打印窗口，请点击「导出 HTML」后在浏览器打印 PDF。");
+        return;
+      }
+
+      let popupClosed = false;
+      const closePopup = () => {
+        if (popupClosed) return;
+        popupClosed = true;
+        try {
+          popup.close?.();
+        } catch {}
+      };
+
+      try {
+        popup.document.open();
+        popup.document.write(html);
+        popup.document.close();
+        popup.addEventListener?.("afterprint", closePopup, { once: true });
+        popup.focus?.();
+        window.setTimeout(() => {
+          try {
+            popup.print();
+          } catch {
+            closePopup();
+            onNotice?.("error", "幻灯片打印失败，请点击「导出 HTML」后在浏览器打印 PDF。");
+          }
+        }, 200);
+      } catch {
+        closePopup();
+        onNotice?.("error", "无法写入幻灯片打印文档，请点击「导出 HTML」后在浏览器打印 PDF。");
+      }
+      return;
+    }
+
+    // Popup blocked in browser: print via a temporary hidden iframe so only slides are printed
+    // (never fall back to `window.print()`, which prints the entire app shell).
     if (typeof document !== "undefined" && document.body) {
       const iframe = document.createElement("iframe");
       iframe.setAttribute("aria-hidden", "true");
@@ -148,36 +202,45 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
       iframe.style.opacity = "0";
       iframe.style.pointerEvents = "none";
       let cleaned = false;
+      let fallbackTimer: number | null = null;
       const cleanup = () => {
         if (cleaned) return;
         cleaned = true;
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
         iframe.remove();
       };
       document.body.appendChild(iframe);
       const frameWin = iframe.contentWindow;
       const frameDoc = iframe.contentDocument ?? frameWin?.document;
-      if (frameWin && frameDoc) {
-        frameDoc.open();
-        frameDoc.write(html);
-        frameDoc.close();
-        frameWin.addEventListener?.("afterprint", cleanup, { once: true });
-        window.setTimeout(() => {
-          try {
-            frameWin.focus?.();
-            frameWin.print?.();
-          } catch {
-            cleanup();
-          }
-        }, 200);
-        window.setTimeout(cleanup, 60_000);
-        return;
+      if (frameWin && frameDoc && typeof frameWin.print === "function") {
+        try {
+          frameDoc.open();
+          frameDoc.write(html);
+          frameDoc.close();
+          frameWin.addEventListener?.("afterprint", cleanup, { once: true });
+          fallbackTimer = window.setTimeout(cleanup, 60_000);
+          window.setTimeout(() => {
+            try {
+              frameWin.focus?.();
+              frameWin.print();
+            } catch {
+              cleanup();
+              onNotice?.("error", "幻灯片打印失败，请点击「导出 HTML」后在浏览器打印 PDF。");
+            }
+          }, 200);
+          return;
+        } catch {
+          cleanup();
+        }
+      } else {
+        cleanup();
       }
-      cleanup();
     }
 
-    if (typeof window.print === "function") {
-      window.print();
-    }
+    onNotice?.("error", "当前浏览器无法直接打印幻灯片，请点击「导出 HTML」后在系统浏览器中打开并打印 PDF。");
   };
 
   return (
@@ -239,7 +302,7 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
           <button
             type="button"
             className={s.slidesToolbarBtn}
-            onClick={handlePrintPdf}
+            onClick={() => void handlePrintPdf()}
           >
             <ChatPrintIcon size={12} aria-hidden="true" />
             打印 PDF

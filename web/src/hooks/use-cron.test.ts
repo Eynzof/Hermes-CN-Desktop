@@ -59,4 +59,38 @@ describe("fetchCronJobsAcrossProfiles", () => {
     expect(result[0]?.id).toBe("job-1");
     expect(result[0]?.profile).toBe("work");
   });
+
+  it("rethrows cross-realm AbortError from fetchProfiles without falling back to default profile", async () => {
+    const abortErr = { name: "AbortError", message: "aborted" };
+    const fetchJobs = vi.fn();
+
+    await expect(
+      fetchCronJobsAcrossProfiles({
+        fetchProfiles: vi.fn().mockRejectedValue(abortErr),
+        fetchJobsForProfile: fetchJobs,
+      }),
+    ).rejects.toBe(abortErr);
+    expect(fetchJobs).not.toHaveBeenCalled();
+  });
+
+  it("rethrows cross-realm AbortError even when another profile succeeded instead of returning partial jobs", async () => {
+    const abortErr = { name: "AbortError", message: "cancelled" };
+    const job: CronJob = {
+      id: "job-1",
+      name: "日报巡检",
+      prompt: "汇报状态",
+      schedule: "0 9 * * *",
+      enabled: true,
+    };
+
+    await expect(
+      fetchCronJobsAcrossProfiles({
+        fetchProfiles: vi.fn().mockResolvedValue(["default", "work"]),
+        fetchJobsForProfile: vi.fn().mockImplementation(async (name: string) => {
+          if (name === "default") return [job];
+          throw abortErr;
+        }),
+      }),
+    ).rejects.toBe(abortErr);
+  });
 });

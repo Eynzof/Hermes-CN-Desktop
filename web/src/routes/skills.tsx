@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
@@ -111,6 +111,11 @@ export function SkillsRoute() {
     profilesQuery.isSuccess,
   );
   const urlProfile = searchParams.get("profile");
+  const pendingUrlProfile =
+    Boolean(urlProfile) &&
+    urlProfile !== active &&
+    mgmt !== urlProfile &&
+    (!profilesQuery.isSuccess || profileNames.includes(urlProfile!));
   useEffect(() => {
     if (urlProfile) setMgmt(urlProfile);
   }, [urlProfile, setMgmt]);
@@ -121,23 +126,25 @@ export function SkillsRoute() {
     }
   }, [mgmt, profileNames, profilesQuery.isSuccess, setMgmt]);
 
-  // Sync management scope TO the URL whenever it changes, so the scope
-  // survives page refresh (Bug #4 fix — URL-Driven Scope).
-  // Handles both onSelect changes and external clearing (active-profile switch).
+  // Sync management scope TO the URL without clobbering a pending initial `?profile=`
+  // or sibling params like `?skill=` (always clone prev rather than mutating in place).
   useEffect(() => {
+    if (pendingUrlProfile) return;
     setSearchParams((prev) => {
-      const current = scope;
       const inUrl = prev.get("profile");
-      if (current && current !== inUrl) {
-        prev.set("profile", current);
-      } else if (!current && inUrl) {
-        prev.delete("profile");
-      } else {
-        return prev; // already in sync — skip update
+      if (scope && scope !== inUrl) {
+        const next = new URLSearchParams(prev);
+        next.set("profile", scope);
+        return next;
+      }
+      if (!scope && inUrl) {
+        const next = new URLSearchParams(prev);
+        next.delete("profile");
+        return next;
       }
       return prev;
     }, { replace: true });
-  }, [scope, setSearchParams]);
+  }, [pendingUrlProfile, scope, setSearchParams]);
 
   const { data: skills, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
   const toggleSkill = useToggleSkill(scope);
@@ -164,11 +171,14 @@ export function SkillsRoute() {
   const [copyValidationError, setCopyValidationError] = useState("");
   const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
+  const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
   const selectedFromQuery = searchParams.get("skill");
 
   useEffect(() => {
     setToggleError(null);
     setUserActionMessage(null);
+    toggleSkill.reset?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);
 
   const effectiveSkills = useMemo(
@@ -194,6 +204,8 @@ export function SkillsRoute() {
   const currentList = tab === "builtin" ? builtin : tab === "user" ? user : [];
   const enabledCount = effectiveSkills.filter((sk) => sk.enabled).length;
   const managedProfileName = scope || active;
+  const managedProfileRef = useRef(managedProfileName);
+  managedProfileRef.current = managedProfileName;
   const managedProfilePath = profilesQuery.data?.find(
     (profile) => profile.name === managedProfileName,
   )?.path;
@@ -304,18 +316,42 @@ export function SkillsRoute() {
         : "切换技能状态失败。"
       : null);
 
+  const toggleKeyOf = (owner: string, skillName: string) => `${owner}:${skillName}`;
+  const isSkillTogglePending = (skillName: string): boolean => {
+    if (pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName))) return true;
+    if (toggleSkill.isPending) {
+      const pendingName = (toggleSkill as { variables?: { name?: string } }).variables?.name;
+      return pendingName ? pendingName === skillName : true;
+    }
+    return false;
+  };
+
   const handleToggleSkill = (sk: SkillInfo) => {
-    if (isRequiredCoreSkill(sk, essential) || toggleSkill.isPending) return;
+    const owner = managedProfileName;
+    const key = toggleKeyOf(owner, sk.name);
+    if (isRequiredCoreSkill(sk, essential) || isSkillTogglePending(sk.name)) return;
     setToggleError(null);
+    setPendingToggleKeys((prev) => new Set(prev).add(key));
+    const clearPending = () =>
+      setPendingToggleKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     toggleSkill.mutate(
       { name: sk.name, enabled: !sk.enabled },
       {
+        onSuccess: clearPending,
         onError: (err) => {
+          clearPending();
+          if (managedProfileRef.current !== owner) return;
           const msg = err instanceof Error ? err.message : String(err || "未知错误");
           setToggleError(
             `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`,
           );
         },
+        onSettled: clearPending,
       },
     );
   };
@@ -441,15 +477,7 @@ export function SkillsRoute() {
             size="sm"
             layout="inline"
             actions={(
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setToggleError(null);
-                  toggleSkill.reset?.();
-                }}
-              >
+              <Button type="button" variant="ghost" size="xs" onClick={() => { setToggleError(null); toggleSkill.reset?.(); }}>
                 关闭
               </Button>
             )}
@@ -468,21 +496,11 @@ export function SkillsRoute() {
             actions={(
               <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 {userActionMessage.tone === "ok" && Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath) && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => void openUserSkillsDirectory()}
-                  >
+                  <Button type="button" variant="outline" size="xs" onClick={() => void openUserSkillsDirectory()}>
                     打开技能目录
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setUserActionMessage(null)}
-                >
+                <Button type="button" variant="ghost" size="xs" onClick={() => setUserActionMessage(null)}>
                   关闭
                 </Button>
               </div>
@@ -504,14 +522,7 @@ export function SkillsRoute() {
         <div className={s.statePane} role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <span>技能加载失败：{error instanceof Error ? error.message : "未知错误"}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isFetching}
-              loading={isFetching}
-              onClick={() => void refetch()}
-            >
+            <Button type="button" variant="outline" size="sm" disabled={isFetching} loading={isFetching} onClick={() => void refetch()}>
               重试
             </Button>
           </div>
@@ -618,7 +629,7 @@ export function SkillsRoute() {
                           onToggle={() => handleToggleSkill(sk)}
                           showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
                           essential={required}
-                          pending={toggleSkill.isPending}
+                          pending={isSkillTogglePending(sk.name)}
                         />
                       );
                     })}
@@ -649,7 +660,7 @@ export function SkillsRoute() {
               setLang={setLang}
               profileOverride={scope}
               essential={isRequiredCoreSkill(selected, essential)}
-              pending={toggleSkill.isPending}
+              pending={isSkillTogglePending(selected.name)}
               onToggle={() => handleToggleSkill(selected)}
             />
           ) : (
