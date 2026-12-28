@@ -14,9 +14,10 @@ import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-promp
 import { parseGatewayFrameParams } from "@/lib/gateway-client";
 import type { GatewayClientLike, GatewayRequestOptions } from "@/lib/gateway-client-types";
 import { resolveSessionRuntime } from "@/hooks/use-session-resolution";
+import { stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { mountedSessionOwnerAtom } from "@/stores/session-route";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
-import { __resetSessionProfilesForTests, setExplicitProfileRouting } from "@/lib/session-profile";
+import { __resetSessionProfilesForTests, rememberSessionProfile, setExplicitProfileRouting } from "@/lib/session-profile";
 import { invalidateAttachedSessions, resolveGatewaySessionId } from "@/lib/session-map";
 import { chatRuntimeBySessionAtom, gwSessionIdAtom, recoverCompletedTurnFromStoredMessagesAtom, startPromptAtom } from "@/stores/chat";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
@@ -129,6 +130,7 @@ function setup(receipt = "queued", early = false, short = false) {
       };
     }
     if (method === "session.events.since") return { events: [], session_id: sid, replay_epoch: "epoch-1", last_sequence: seq };
+    if (method === "session.retry_now") return { ok: true, woke: true };
     if (method === "session.context_inventory") {
       return { status: "ready", model: route.model, groups: [], context_used: 100, context_max: 2048 };
     }
@@ -565,4 +567,162 @@ it("backfills newly verified input on an untimed cold row without replacing its 
   expect(p.runtime().activeAssistantId).toBe(id);
   expect(p.runtime().messages.at(-1)?.parts).toContainEqual({ type: "text", text: "partial" });
   expect(p.runtime().turnStartedAt).toBeUndefined();
+});
+
+const second = { admission_id: "aid-2", input_id: "request-2", status: "started", execution_generation: 6, text: "second prompt" };
+
+it("joins a newer generation after Stop without inheriting the previous assistant, clock or stopping latch", async () => {
+  const p = setup();
+  await p.submit();
+  act(() => p.frame("message.interim", { text: "first partial" }));
+  const previous = p.runtime().activeAssistantId;
+  await p.stop();
+  expect(p.runtime().interrupted).toBe(true);
+  await act(async () => { await reattachActiveSessionAfterReconnect(); });
+  expect(p.runtime().interrupted).toBe(true);
+  expect(p.runtime().activeAssistantId).toBe(previous);
+  Object.assign(p.overrides, { running: true, execution_generation: 6, pending: [second] });
+  await act(async () => { await reattachActiveSessionAfterReconnect(); });
+  const current = p.runtime();
+  expect(current.interrupted).toBeUndefined();
+  expect(current.activeAssistantId).not.toBe(previous);
+  expect(current.turnStartedAt).toBeUndefined();
+  expect(current.turnFirstTokenAt).toBeUndefined();
+  expect(current.streamStatus).toBe("streaming");
+  expect(p.store.get(stoppingTurnsAtom)[sid]).toBeUndefined();
+  expect(current.messages.filter(m => m.status === "streaming")).toHaveLength(1);
+  expect(current.messages.find(m => m.id === previous)?.parts).toContainEqual({ type: "text", text: "first partial" });
+  expect(current.messages.at(-2)?.parts).toEqual([{ type: "text", text: second.text }]);
+  p.wait();
+  expect(p.runtime().statusMessage).toBe("");
+  p.wait(second.admission_id, 6);
+  expect(p.runtime().statusMessage).toBe(localized);
+  act(() => {
+    p.frame("message.delta", { text: "new content" }, second.admission_id, 6);
+    // A non-buffered frame flushes the delta coalescer synchronously.
+    p.frame("turn.phase", { phase: "streaming" }, second.admission_id, 6);
+  });
+  expect(p.runtime().messages.at(-1)?.parts).toContainEqual({ type: "text", text: "new content" });
+  const { node } = openDetail(p);
+  expect(node('[aria-label="停止回复"]')).toBeTruthy();
+  fireEvent.click(node('[aria-label="停止回复"]'));
+  await waitFor(() => expect(p.send).toHaveBeenCalledWith("session.interrupt", {
+    session_id: sid, profile: owner, execution_generation: 6,
+  }));
+  act(() => p.frame("message.complete", { status: "complete" }, second.admission_id, 6));
+});
+
+it("resumes a previously unseen queued admission after completion even before generation assignment", async () => {
+  const p = setup();
+  await p.submit();
+  act(() => p.frame("message.complete", { turn_id: tid, status: "complete", text: "first" }));
+  const queued = { ...second, status: "queued", execution_generation: null };
+  Object.assign(p.overrides, { running: false, execution_generation: 5, pending: [{ ...queued, admission_id: aid }] });
+  await act(async () => { await p.resume(); });
+  expect(p.resolution().runtimeIsBusy).toBe(false);
+  p.overrides.pending = [queued];
+  await act(async () => { await p.resume(); await p.resume(); });
+  expect(p.resolution().runtimeIsBusy).toBe(true);
+  expect(p.runtime().settledTurn).toBeUndefined();
+  expect(p.runtime().messages.filter(m => m.role === "user" && m.metadata?.clientMessageId === second.input_id)).toHaveLength(1);
+  const id = p.runtime().activeAssistantId;
+  act(() => p.frame("message.start", { turn_id: "turn-2" }, second.admission_id, 6));
+  expect(p.runtime().activeAssistantId).toBe(id);
+  expect(p.runtime().executionGeneration).toBe(6);
+  expect(p.runtime().messages.filter(m => m.status === "streaming")).toHaveLength(1);
+  expect(p.requests.filter(method => method === "prompt.submit")).toHaveLength(1);
+});
+
+it("joins running generation 6 without pending after generation 5 settled and survives history reconciliation", async () => {
+  const p = setup();
+  await p.submit();
+  act(() => p.frame("message.complete", { turn_id: tid, status: "complete", text: "first" }));
+  Object.assign(p.overrides, { running: true, execution_generation: 5, pending: [] });
+  await act(async () => { await p.resume(); });
+  expect(p.resolution().runtimeIsBusy).toBe(false);
+  p.overrides.execution_generation = 6;
+  await act(async () => { await p.resume(); });
+  p.assertRunning();
+  expect(p.runtime().executionGeneration).toBe(6);
+  expect(p.runtime().turnStartedAt).toBeUndefined();
+  expect(p.runtime().settledTurn).toBeUndefined();
+  const id = p.runtime().activeAssistantId;
+  act(() => p.frame("tool.start", { tool_id: "t6", name: "list" }, second.admission_id, 6));
+  expect(p.runtime().activeAssistantId).toBe(id);
+  expect(p.runtime().messages.at(-1)?.parts).toContainEqual(expect.objectContaining({ type: "tool", toolCallId: "t6" }));
+});
+
+it("prefers the live binding over a later visit to a same-id profile when reconnecting without a mounted route", async () => {
+  const p = setup();
+  await p.submit();
+  const id = p.runtime().activeAssistantId;
+  rememberSessionProfile(sid, "copy");
+  await act(async () => { await reattachActiveSessionAfterReconnect(); });
+  const resumes = p.send.mock.calls.filter(([method]) => method === "session.resume");
+  expect(resumes.at(-1)?.[1].profile).toBe(owner);
+  expect(p.runtime().activeAssistantId).toBe(id);
+  p.assertRunning();
+});
+
+it("sends retry_now to the mounted profile after another copy of the id entered the registry", async () => {
+  const p = setup();
+  await p.submit();
+  const { view } = openDetail(p);
+  act(() => p.frame("status.update", {
+    kind: "provider_wait", text: "retrying", attempt: 2, max_attempts: 3,
+    retry_in_s: 60, retry_at_ms: Date.now() + 60_000, can_retry_now: true,
+  }));
+  const retry = await view.findByRole("button", { name: "立即重试" });
+  rememberSessionProfile(sid, "copy");
+  fireEvent.click(retry);
+  await waitFor(() => expect(p.send).toHaveBeenCalledWith("session.retry_now", { session_id: sid, profile: owner }));
+});
+
+it("rejects an unmounted resume of A that completes after B mounts", async () => {
+  const p = setup();
+  let finish!: (value: unknown) => void;
+  const deferred = new Promise(resolve => { finish = resolve; });
+  vi.spyOn(wire.client!, "request").mockImplementationOnce(() => deferred);
+  await act(async () => {
+    const resume = p.resume();
+    p.store.set(mountedSessionOwnerAtom, { profile: owner, sessionIds: ["session-b"] });
+    p.store.set(gwSessionIdAtom, "session-b");
+    finish({ session_id: sid, running: true, execution_generation: 5 });
+    await expect(resume).rejects.toThrow("当前对话已切换");
+  });
+  expect(p.store.get(gwSessionIdAtom)).toBe("session-b");
+  expect(p.attached()).toBeUndefined();
+  expect(p.store.get(chatRuntimeBySessionAtom)[sid]).toBeUndefined();
+});
+
+it("restores approval and clarification for the newly accepted generation after Stop", async () => {
+  const p = setup();
+  await p.submit();
+  await p.stop();
+  Object.assign(p.overrides, {
+    running: true, execution_generation: 6, pending: [second],
+    prompts: [
+      { kind: "approval", prompt_id: "approval-2", execution_generation: 6, command: "list", choices: ["once", "deny"] },
+      { kind: "clarify", prompt_id: "question-2", execution_generation: 6, question: "choose a folder" },
+    ],
+  });
+  await act(async () => { await p.resume(); });
+  expect(p.runtime().pendingApprovals).toMatchObject([{ requestId: "approval-2", executionGeneration: 6 }]);
+  expect(p.runtime().pendingClarifications).toMatchObject([{ requestId: "question-2", executionGeneration: 6 }]);
+});
+
+it("retains the terminal admission fence after dropping detached rows", async () => {
+  const p = setup();
+  await p.submit();
+  Object.assign(p.overrides, { running: false, pending: [] });
+  await act(async () => { await p.resume(); });
+  await waitFor(() => expect(p.runtime().streamStatus).toBe("idle"));
+  expect(p.runtime().messages).toHaveLength(0);
+  p.overrides.pending = [{ admission_id: aid, status: "queued", execution_generation: null }];
+  await act(async () => { await p.resume(); });
+  expect(p.resolution().runtimeIsBusy).toBe(false);
+  p.overrides.pending = [{ ...second, status: "queued", execution_generation: null }];
+  await act(async () => { await p.resume(); });
+  expect(p.resolution().runtimeIsBusy).toBe(true);
+  expect(p.runtime().messages.at(-2)?.parts).toEqual([{ type: "text", text: second.text }]);
 });

@@ -42,6 +42,7 @@ import {
   rebaseEventSeqAtom,
   resetChatSessionAtom,
   restorePendingPromptsAtom,
+  settleDetachedTurnAtom,
   terminateSessionStreamAtom,
 } from "@/stores/chat";
 import { stoppingTurnsAtom } from "@/stores/stopping-turn";
@@ -242,7 +243,7 @@ function isTurnInFlight(status: string | undefined): boolean {
 /**
  * Settle turns that finished while the transport was detached or the window was
  * hidden in the tray (F-19): invalidate history, then clear stale in-flight
- * runtime only if no newer turn activity arrived in the meantime.
+ * runtime only if the same turn is still active after the history fetch.
  */
 export async function settleTurnEndedWhileDetached(
   sessionIds: string[],
@@ -259,13 +260,7 @@ export async function settleTurnEndedWhileDetached(
   } catch {
     // Still clear stale in-flight state even if history reload fails.
   }
-  const after = store.get(chatRuntimeBySessionAtom);
-  for (const [id, runtime] of stale) {
-    const current = after[id];
-    if (!current || !isTurnInFlight(current.streamStatus)) continue;
-    if (current !== runtime) continue;
-    store.set(resetChatSessionAtom, id);
-  }
+  for (const [id, runtime] of stale) store.set(settleDetachedTurnAtom, id, runtime);
 }
 
 /** Whether the active session should resync when the main window returns to foreground. */
@@ -333,8 +328,8 @@ async function performResume(
   const validate = () => {
     const live = store.get(mountedSessionOwnerAtom);
     if (!current() || (reconnectFrom && store.get(gwSessionIdAtom) !== reconnectFrom) ||
-        (mounted?.sessionIds.includes(id) && !live?.sessionIds.includes(id)) ||
-        (live?.sessionIds.includes(id) && live.profile !== owner)) {
+        (mounted?.sessionIds.includes(id) && !live) ||
+        (live && (!live.sessionIds.includes(id) || live.profile !== owner))) {
       throw new Error("当前对话已切换");
     }
   };
@@ -392,7 +387,6 @@ async function performResume(
           applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
         const running = result.running === true || activeAdmissions(result, owner).length > 0;
-        store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts);
         store.set(applyGatewayEventAtom, {
           type: "session.info", session_id: gatewayId,
           payload: {
@@ -405,7 +399,10 @@ async function performResume(
               ...(route.fromWireRouteView ? { route: route.route } : {}) } : {}),
           },
         }, false, owner);
-        if (running && (!sameOwner || !isTurnInFlight(existing?.streamStatus))) {
+        // Admit the new generation first. Otherwise the previous Stop gate
+        // rejects its approval and clarification requests as late frames.
+        store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts);
+        if (running && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
           historyKey = ["session-messages", owner, persistentId];
           refreshHistory = true;
         }
@@ -444,7 +441,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   const previous = store.get(gwSessionIdAtom);
   if (!previous) return;
   const id = resolvePersistentSessionId(previous) ?? previous;
-  const owner = mountedOwner(store, previous, id) ?? attachedSessionOwner(previous, id);
+  const owner = mountedOwner(store, previous, id);
   try {
     await resumeMountedSession(store, queryClient, id, owner, previous);
   } catch (error) {

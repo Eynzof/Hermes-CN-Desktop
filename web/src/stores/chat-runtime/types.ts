@@ -166,7 +166,7 @@ export interface ChatSessionRuntime {
    * 属于它（或不带 turn_id）的迟到流式事件一律丢弃：不新建助手消息，也不把
    * 会话改回进行中。本地发起新回合（startPrompt）时清除。
    */
-  settledTurn?: { at: number; turnId?: string };
+  settledTurn?: { at: number; turnId?: string; admissionId?: string; inputId?: string };
   /** 最近结束的几个回合的编号：它们的迟到事件按编号丢弃，不会写进后来的回合。 */
   settledTurnIds?: string[];
   /** 已处理的最后一个事件序号（Core 按会话递增）。重连时从这里补漏掉的事件。 */

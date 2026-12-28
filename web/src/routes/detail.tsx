@@ -1093,8 +1093,8 @@ export function DetailRoute() {
 
   const onRetryNow = useCallback(() => {
     const id = runtimeSessionId ?? taskId;
-    return id && runtimeIsBusy ? retryNowSession(id) : Promise.resolve({ ok: false, woke: false });
-  }, [retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
+    return id && runtimeIsBusy ? retryNowSession(id, ownerProfile) : Promise.resolve({ ok: false, woke: false });
+  }, [ownerProfile, retryNowSession, runtimeIsBusy, runtimeSessionId, taskId]);
 
   const homeSendEnter = useHomeSendChromeEnter(taskId);
   const title = chatAgent

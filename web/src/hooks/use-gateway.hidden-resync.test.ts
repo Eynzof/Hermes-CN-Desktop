@@ -2,8 +2,8 @@
 // F-19：窗口收进托盘期间回合结束、页面没处理到结束事件；窗口重新显示后要把回复补出来。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDefaultStore } from "jotai";
-import type { HermesUIMessage } from "@hermes/protocol";
-import { chatRuntimeBySessionAtom, createEmptyChatRuntime, gwSessionIdAtom, type ChatSessionRuntime } from "@/stores/chat";
+import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
+import { applyGatewayEventAtom, chatRuntimeBySessionAtom, createEmptyChatRuntime, gwSessionIdAtom, type ChatSessionRuntime } from "@/stores/chat";
 import { promptNoticesAtom, type SessionPromptNotice } from "@/stores/prompt-recovery";
 import { rememberSessionMapping } from "@/lib/session-map";
 import { queryClient } from "@/lib/query-client";
@@ -168,13 +168,41 @@ describe("settleTurnEndedWhileDetached", () => {
     expect(store.get(chatRuntimeBySessionAtom).idle?.messages).toHaveLength(2);
   });
 
-  it("拉历史期间又有事件进来（回合其实还在收尾）：不动它", async () => {
+  it.each([
+    { ownerProfile: "other" }, { activeAssistantId: "next" }, { localPromptCount: 2 }, { turnStartedAt: 9_999 },
+  ])("拉历史期间切换档案或开始新回合时跳过旧收尾 %o", async change => {
     vi.spyOn(queryClient, "invalidateQueries").mockImplementation(async () => {
-      store.set(chatRuntimeBySessionAtom, { [gatewayId]: stuckRuntime({ updatedAt: 9_999 }) });
+      store.set(chatRuntimeBySessionAtom, { [gatewayId]: stuckRuntime(change) });
     });
     await settleTurnEndedWhileDetached([gatewayId]);
     expect(runtime()?.messages).toHaveLength(2);
     expect(runtime()?.streamStatus).toBe("streaming");
+  });
+
+  it("仅迟到帧推进事件游标时仍能结束离线回合并保留新游标", async () => {
+    store.set(chatRuntimeBySessionAtom, { [gatewayId]: stuckRuntime({ lastEventSeq: 40, executionGeneration: 5 }) });
+    vi.spyOn(queryClient, "invalidateQueries").mockImplementation(async () => {
+      store.set(applyGatewayEventAtom, {
+        type: "status.update", session_id: gatewayId, session_seq: 41, execution_generation: 4,
+        payload: { kind: "provider_wait", text: "stale progress" },
+      } as GatewayEvent);
+    });
+    await settleTurnEndedWhileDetached([gatewayId]);
+    expect(runtime()).toMatchObject({ streamStatus: "idle", lastEventSeq: 41, messages: [], statusMessage: "" });
+    expect(runtime()?.activeAssistantId).toBeUndefined();
+  });
+
+  it("离线终态仅丢弃运行中的临时行，保留档案、路由、授权和回放信息", async () => {
+    const binding = {
+      ownerProfile: "work", sessionYolo: true, executionGeneration: 5, authorityEpoch: 3,
+      localPromptCount: 2, normalCompletionCount: 1, lastEventSeq: 41,
+      route: { model: "test", provider: "example", source: "profile_default", revision: 2, token: "route" },
+    } as const;
+    store.set(chatRuntimeBySessionAtom, { [gatewayId]: stuckRuntime(binding) });
+    await settleTurnEndedWhileDetached([gatewayId]);
+    expect(runtime()).toMatchObject({ ...binding, streamStatus: "idle", messages: [], statusMessage: "" });
+    expect(runtime()?.turnStartedAt).toBeUndefined();
+    expect(runtime()?.activeAssistantId).toBeUndefined();
   });
 
   it("历史拉不到也照样收尾", async () => {

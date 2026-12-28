@@ -1,8 +1,8 @@
 import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
 import { activeAdmissions, asGeneration, runningTurnStartedAt } from "@/lib/gateway-reconnect";
-import { isStreamingStatus, OPTIMISTIC_ASSISTANT_PROGRESS } from "./parts";
+import { isStreamingStatus, OPTIMISTIC_ASSISTANT_PROGRESS, terminateRunningTools, withoutProgressParts } from "./parts";
 import type { ChatSessionRuntime } from "./types";
-import { envelopeString, eventTurnId } from "./turn-routing";
+import { envelopeString, eventTurnId, rememberSettledTurn } from "./turn-routing";
 
 /** Core may know that a turn is running without knowing when it started.
  * Treat the timestamp strictly as timing data. Never replace a live reply
@@ -11,31 +11,44 @@ export function joinRunningTurn(
   runtime: ChatSessionRuntime, sessionId: string, payload: Record<string, unknown>, now: number,
 ): ChatSessionRuntime {
   const snapshot = { ...payload, session_id: sessionId };
-  const entries = activeAdmissions(snapshot, runtime.ownerProfile);
-  if (payload.running !== true && !entries.length) return runtime;
-  const active = runtime.messages.find(message => message.id === runtime.activeAssistantId);
+  const ended = Boolean(runtime.interrupted || runtime.settledTurn);
+  const generation = asGeneration(payload.execution_generation);
+  const newer = (value?: number) => value != null &&
+    (runtime.executionGeneration == null || value > runtime.executionGeneration);
+  const entries = activeAdmissions(snapshot, runtime.ownerProfile).filter(entry => {
+    if (!ended) return true;
+    // Queued admissions have no execution generation until Core claims them.
+    if (entry.status !== "queued" && !newer(entry.generation ?? generation)) return false;
+    const seen = (admission?: string, input?: string) =>
+      (entry.admissionId && entry.admissionId === admission) || (entry.inputId && entry.inputId === input);
+    return !seen(runtime.settledTurn?.admissionId, runtime.settledTurn?.inputId) &&
+      !runtime.messages.some(m => seen(m.metadata?.admissionId, m.metadata?.clientMessageId));
+  });
+  if (!entries.length && (payload.running !== true || (ended && !newer(generation)))) return runtime;
+  const previous = runtime.messages.find(message => message.id === runtime.activeAssistantId);
+  const active = ended ? undefined : previous;
   const meta = active?.metadata;
   const matching = entries.find(entry => (
     (entry.admissionId && entry.admissionId === meta?.admissionId) ||
     (entry.inputId && entry.inputId === meta?.clientMessageId)
   ));
   const pending = matching ?? entries.find(entry => entry.status === "started") ?? entries[0];
-  const executionGeneration = pending?.generation ?? asGeneration(payload.execution_generation);
+  const executionGeneration = pending?.generation ?? generation;
   const authorityEpoch = asGeneration(payload.authority_epoch);
-  const current = isStreamingStatus(runtime.streamStatus);
+  const current = !ended && isStreamingStatus(runtime.streamStatus);
   if (current && ((meta?.admissionId && pending?.admissionId && pending.admissionId !== meta.admissionId) ||
       (runtime.executionGeneration != null && executionGeneration != null && executionGeneration < runtime.executionGeneration))) {
     return runtime;
   }
-  if (runtime.settledTurn || runtime.interrupted) {
-    const known = pending?.admissionId && runtime.messages.some(m => m.metadata?.admissionId === pending.admissionId);
-    if (known || !pending || !executionGeneration ||
-        (runtime.executionGeneration != null && executionGeneration <= runtime.executionGeneration)) return runtime;
-  }
   const seconds = runningTurnStartedAt(snapshot);
-  const startedAt = runtime.turnStartedAt ?? (seconds == null ? undefined : Math.round(seconds * 1000));
+  const startedAt = (current ? runtime.turnStartedAt : undefined) ?? (seconds == null ? undefined : Math.round(seconds * 1000));
   const joined: ChatSessionRuntime = {
     ...runtime,
+    ...(ended ? {
+      interrupted: undefined, settledTurn: undefined, activeAssistantId: undefined, pendingTurnStart: undefined,
+      settledTurnIds: rememberSettledTurn(runtime, previous?.metadata?.gatewayTurnId),
+      turnFirstTokenAt: undefined, retryWait: undefined,
+    } : {}),
     streamStatus: "streaming",
     turnStartedAt: startedAt,
     turnJoinedMidway: current && runtime.turnStartedAt != null ? runtime.turnJoinedMidway : true,
@@ -49,15 +62,27 @@ export function joinRunningTurn(
     // A warm resume must keep the identical message objects, including all
     // text and tool parts already reduced from the stream.
     if (!pending || meta?.admissionId || (meta?.clientMessageId && !matching)) return joined;
-  } else if (seconds && !pending) {
+  } else if (seconds && !pending && executionGeneration == null && !ended) {
     return joined; // Legacy timed resume projects its first row with the first delta.
   }
 
   // A cold canonical attach can precede both REST persistence and the first
   // delta. Use input identity to join the durable row once it arrives.
   const createdAt = startedAt ?? now;
-  const identity = pending?.admissionId ?? pending?.inputId ?? String(now);
+  const identity = pending?.admissionId ?? pending?.inputId ??
+    (executionGeneration == null ? String(now) : `generation-${authorityEpoch ?? 0}-${executionGeneration}`);
   const messages: HermesUIMessage[] = [...runtime.messages];
+  if (ended && previous?.status === "streaming") {
+    // Stop retains the old row for a late completion. Retire it before
+    // allocating the next generation, preserving any partial reply.
+    const index = messages.indexOf(previous);
+    const parts = terminateRunningTools(withoutProgressParts(previous.parts));
+    if (!parts.length) messages.splice(index, 1);
+    else messages[index] = {
+      ...previous, status: "complete", parts,
+      metadata: { ...previous.metadata, finishReason: "interrupted" },
+    };
+  }
   const at = active ? messages.indexOf(active) : messages.length;
   const prior = messages[at - 1];
   if (pending?.text?.trim() && (!active || (runtime.turnJoinedMidway && prior?.role !== "user")) &&
@@ -83,7 +108,7 @@ export function joinRunningTurn(
       promptQueued: pending?.status === "queued",
     },
   });
-  return { ...joined, messages, activeAssistantId: id, interrupted: undefined, settledTurn: undefined };
+  return { ...joined, messages, activeAssistantId: id };
 }
 
 /** Progress is incidental to an existing turn. It cannot create one. */

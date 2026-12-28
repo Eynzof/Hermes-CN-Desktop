@@ -16,26 +16,11 @@ import { rememberSettledTurn, settledTurnIdFor } from "./turn-routing";
 
 export function reduceInterruptedSessionEvent(
   runtime: ChatSessionRuntime,
-  event: GatewayEvent,
   payload: Record<string, unknown>,
   now: number,
 ): ChatSessionRuntime {
-  let updated = runtime;
-  if (
-    event.type === "session.info" &&
-    typeof payload.yolo === "boolean" &&
-    payload.yolo !== updated.sessionYolo
-  ) {
-    updated = { ...updated, sessionYolo: payload.yolo, updatedAt: now };
-  }
-  const routeOutcome =
-    event.type === "session.updated"
-      ? extractRouteFromUpdatedEvent(payload, updated.route)
-      : extractRouteFromSessionPayload(payload);
-  if (routeOutcome?.route) {
-    updated = { ...updated, route: routeOutcome.route, updatedAt: now };
-  }
-  return updated;
+  const route = extractRouteFromUpdatedEvent(payload, runtime.route)?.route;
+  return route ? { ...runtime, route, updatedAt: now } : runtime;
 }
 
 export function reduceSessionInfoEvent(

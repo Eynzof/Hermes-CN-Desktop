@@ -87,7 +87,9 @@ export function eventEnvelopeIdentity(event: GatewayEvent): {
 export function mountedOwner(store: RouteRuntimeStore, sid: string, persistentId?: string): string | undefined {
   const mounted = store.get(mountedSessionOwnerAtom);
   if (mounted?.sessionIds.some((id) => id && (id === sid || id === persistentId))) return mounted.profile;
-  return store.get(gwSessionIdAtom) === sid ? attachedSessionOwner(sid, persistentId) : undefined;
+  if (store.get(gwSessionIdAtom) !== sid) return undefined;
+  // Visiting a same-id copy changes the registry, not the running turn's owner.
+  return store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile ?? attachedSessionOwner(sid, persistentId);
 }
 
 /** Validate before coalescing (keyed only by sid), then recheck on delivery

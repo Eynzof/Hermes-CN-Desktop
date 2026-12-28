@@ -165,13 +165,15 @@ function reduceGatewayEventInner(
   const sessionId = sessionIdFor(runtime, event);
 
   // A stopped turn can still have an approval on screen until Core settles it.
-  if (runtime.interrupted && event.type !== "approval.settled" && event.type !== "clarify.settled") {
+  // session.info can establish that a different generation has already started.
+  if (runtime.interrupted && event.type !== "session.info" &&
+      event.type !== "approval.settled" && event.type !== "clarify.settled") {
     if (event.type === "message.start") {
       // 新回合开始即解除屏蔽，远程发起的回合和 busy 重试都依赖这里恢复渲染
       return reduceGatewayEvent({ ...runtime, interrupted: undefined }, event, now);
     }
-    if (event.type === "session.info" || event.type === "session.updated") {
-      return reduceInterruptedSessionEvent(runtime, event, payload, now);
+    if (event.type === "session.updated") {
+      return reduceInterruptedSessionEvent(runtime, payload, now);
     }
     if (event.type !== "message.complete" && event.type !== "error" && event.type !== "turn.failed") {
       // 丢弃被中断回合迟到的流式事件；终态事件放行，让半截消息正常收尾
