@@ -562,4 +562,58 @@ describe("buildTraceSessionView", () => {
     expect(turn3Layout.bars.length).toBe(view.turns[2]!.stepCount);
     expect(turn3Layout.bars.every((b) => view.spanById[b.spanId]?.turnIndex === 3)).toBe(true);
   });
+
+  it("mounts dsh and gemini CLI delegation spans with display labels and failure details", () => {
+    const view = buildTraceSessionView({
+      sessionId: "sess-trace-1",
+      rawMessages: makeRawConversation(),
+      cliDelegations: [
+        {
+          id: "cli-dsh-1",
+          agent: "dsh",
+          origin: "events",
+          execution: "foreground",
+          status: "completed",
+          mode: "headless",
+          promptExcerpt: "为解析器补齐回归测试",
+          startedAt: (BASE_SEC + 3) * 1000,
+          completedAt: (BASE_SEC + 6) * 1000,
+          outputTail: "all green",
+          timeline: [],
+          result: { model: "deepseek-v4-pro", totalTokens: 640 },
+        },
+        {
+          id: "cli-gem-1",
+          agent: "gemini",
+          origin: "fallback",
+          execution: "foreground",
+          status: "failed",
+          mode: "print",
+          promptExcerpt: "检查鉴权中间件",
+          startedAt: (BASE_SEC + 8) * 1000,
+          completedAt: (BASE_SEC + 9) * 1000,
+          outputTail: "",
+          timeline: [],
+          errorText: "pty requires background=true in headless mode",
+        },
+      ],
+    });
+
+    const dshSpan = view.spans.find((sp) => sp.spanId === "span-cli-cli-dsh-1");
+    const gemSpan = view.spans.find((sp) => sp.spanId === "span-cli-cli-gem-1");
+    expect(dshSpan).toMatchObject({
+      kind: "subagent",
+      status: "ok",
+      name: "DeepSeek Harness: 为解析器补齐回归测试",
+      model: "deepseek-v4-pro",
+      tokensTotal: 640,
+    });
+    expect(gemSpan).toMatchObject({
+      kind: "subagent",
+      status: "error",
+      name: "Gemini CLI: 检查鉴权中间件",
+      toolError: "pty requires background=true in headless mode",
+      subagentSummary: "pty requires background=true in headless mode",
+    });
+  });
 });

@@ -1,94 +1,136 @@
-// CLI 委派识别与输出解析（Claude Code / Codex）。
+// CLI 委派识别与输出解析（Claude Code / Codex / DeepSeek Harness / Gemini CLI）。
 //
-// 与后端 Hermes-CN-Core `tui_gateway/cli_delegation.py`（P-047）保持同一套
-// 分类语义：新内核由后端发 delegation.cli.* 事件，本模块是旧内核回退路径
-// （对 tool.start 的 context / tool.complete 的 args.command 做命令识别）
+// 与后端 Hermes-CN-Core `tui_gateway/cli_delegation.py`（P-047 / P-212）保持同一套
+// 分类语义：新内核由后端发 delegation.cli.* 事件，本模块是回退路径
+// （对 tool.start 的 args/context / tool.complete 的 args.command 做命令识别）
 // 与历史重载恢复的唯一实现。分类规则改动必须双仓同步——共享 fixture 见
 // cli-delegation.test.ts（与 Core tests/tui_gateway/test_cli_delegation_classifier.py
 // 字面一致）。
 
-export type CliDelegationAgent = "claude-code" | "codex";
+import {
+  CLI_AGENT_LABELS,
+  extractClaudeResult,
+  extractCodexResult,
+  extractDshResult,
+  extractGeminiResult,
+  extractResult,
+  normalizeOutputLine,
+  oneline,
+  parseClaudeStreamJsonLine,
+  parseCodexJsonlLine,
+  parseDshJsonlLine,
+  parseGeminiJsonLine,
+  resultFromWire,
+  subEventFromWire,
+  timelineFromOutput,
+  type CliDelegationAgent,
+  type CliDelegationResult,
+  type CliDelegationSpec,
+  type CliDelegationSubEvent,
+} from "./cli-delegation-output";
 
-export interface CliDelegationSpec {
-  agent: CliDelegationAgent;
-  mode: string; // print | exec | review | resume | interactive
-  promptExcerpt: string;
-  workdir: string | null;
-  flags: Record<string, unknown>;
-}
-
-export interface CliDelegationSubEvent {
-  kind: "init" | "text" | "tool_use" | "result" | "raw";
-  text?: string;
-  toolName?: string;
-  sessionId?: string;
-  model?: string;
-  workdir?: string;
-  numTurns?: number;
-  subtype?: string;
-  isError?: boolean;
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedInputTokens?: number;
-  cacheCreationInputTokens?: number;
-  cacheReadInputTokens?: number;
-  totalTokens?: number;
-}
-
-export interface CliDelegationResult {
-  sessionId?: string;
-  model?: string;
-  workdir?: string;
-  numTurns?: number;
-  subtype?: string;
-  isError?: boolean;
-  text?: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedInputTokens?: number;
-  cacheCreationInputTokens?: number;
-  cacheReadInputTokens?: number;
-  totalTokens?: number;
-}
+export {
+  CLI_AGENT_LABELS,
+  extractClaudeResult,
+  extractCodexResult,
+  extractDshResult,
+  extractGeminiResult,
+  extractResult,
+  normalizeOutputLine,
+  parseClaudeStreamJsonLine,
+  parseCodexJsonlLine,
+  parseDshJsonlLine,
+  parseGeminiJsonLine,
+  resultFromWire,
+  subEventFromWire,
+  timelineFromOutput,
+  type CliDelegationAgent,
+  type CliDelegationResult,
+  type CliDelegationSpec,
+  type CliDelegationSubEvent,
+};
 
 const PROMPT_EXCERPT_CAP = 200;
-const EVENT_TEXT_CAP = 300;
 
 const EXCLUDED_LEADERS = new Set(["tmux", "ssh", "scp", "mosh"]);
 const TRANSPARENT_WRAPPERS = new Set(["nohup", "time", "caffeinate", "stdbuf", "nice", "timeout", "env"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
 const CLAUDE_UTILITY_SUBCOMMANDS = new Set([
-  "auth", "login", "logout", "doctor", "update", "install", "uninstall",
-  "config", "mcp", "migrate-installer", "setup-token", "plugin",
+  "auth", "login", "logout", "doctor", "update", "upgrade", "install", "uninstall",
+  "config", "mcp", "migrate-installer", "setup-token", "plugin", "plugins",
+  "auto-mode", "agents", "logs", "stop", "kill", "rm", "purge", "gateway", "import",
 ]);
 const CODEX_DELEGATION_SUBCOMMANDS = new Set(["exec", "e", "review", "resume"]);
 const CODEX_UTILITY_SUBCOMMANDS = new Set([
   "login", "logout", "auth", "mcp", "proto", "completion", "debug",
-  "apply", "sandbox", "cloud", "features", "doctor", "env",
+  "apply", "sandbox", "cloud", "features", "doctor", "env", "update", "plugin", "help",
+  "app", "app-server", "remote-control", "agents", "queue", "archive", "unarchive", "delete", "exec-server",
+]);
+const DSH_UTILITY_SUBCOMMANDS = new Set([
+  "plugin", "plugins", "auth", "login", "logout", "config", "doctor",
+  "update", "upgrade", "install", "uninstall", "mcp", "web", "acp", "desktop",
+  "sdk", "sdk-preset", "sdk-minimal", "cua-mcp", "help",
+]);
+const GEMINI_UTILITY_SUBCOMMANDS = new Set([
+  "mcp", "extensions", "extension", "auth", "login", "logout",
+  "config", "hooks", "skills", "update", "doctor", "install", "uninstall", "help",
 ]);
 
 const VERSION_HELP_FLAGS = new Set(["--version", "-v", "--help", "-h", "-V"]);
+const GEMINI_EXCLUDED_FLAGS = new Set([
+  "--list-sessions", "--delete-session", "--list-extensions", "--show-memory-usage",
+]);
 
 const CLAUDE_VALUE_FLAGS = new Set([
   "--output-format", "--input-format", "--max-turns", "--model",
   "--resume", "-r", "--session-id", "--allowedTools", "--allowed-tools",
   "--disallowedTools", "--disallowed-tools", "--append-system-prompt",
-  "--system-prompt", "--json-schema", "--add-dir", "--mcp-config",
-  "--permission-mode", "--permission-prompt-tool", "--settings",
-  "--agents", "--fallback-model", "--betas",
+  "--append-system-prompt-file", "--system-prompt", "--system-prompt-file",
+  "--json-schema", "--add-dir", "--mcp-config", "--permission-mode",
+  "--permission-prompt-tool", "--permission-prompts", "--settings",
+  "--setting-sources", "--agents", "--agent", "--fallback-model", "--betas",
+  "--effort", "-n", "--name", "--max-budget-usd", "--tools",
+  "--plugin-dir", "--plugin-url", "--debug-file", "--teammate-mode",
+  "--autocompact", "--environment", "--file", "--remote-control-session-name-prefix",
+  "--system-prompt-snapshot",
 ]);
 const CODEX_VALUE_FLAGS = new Set([
   "--model", "-m", "--sandbox", "-s", "--cd", "-C",
   "--output-last-message", "-o", "--output-schema", "--profile", "-p",
-  "--image", "-i", "--base",
+  "--image", "-i", "--base", "--effort", "-c", "--config",
+  "--add-dir", "-a", "--ask-for-approval", "--color",
+  "--enable", "--disable", "--web-search", "--reasoning-summary",
+  "--verbosity", "--service-tier", "--approvals-reviewer",
+  "--local-provider", "--remote", "--remote-auth-token-env", "--env",
+  "--thread-source", "--cyber-access-program", "--commit", "--title",
+]);
+const DSH_LAUNCHER_VALUE_FLAGS = new Set([
+  "--profile", "-p", "--patch", "--from-default-profile", "-C", "--cwd", "--cd",
+]);
+const DSH_VALUE_FLAGS = new Set([
+  ...DSH_LAUNCHER_VALUE_FLAGS,
+  "--session-id", "--permission-mode", "--approval-policy", "--add-dir",
+  "--model", "-m", "--effort", "--max-turns", "--output-format", "-o",
+]);
+const GEMINI_VALUE_FLAGS = new Set([
+  "-p", "--prompt", "-m", "--model", "-o", "--output-format",
+  "--approval-mode", "--include-directories",
+  "-r", "--resume", "-i", "--prompt-interactive",
+  "--allowed-mcp-server-names", "--allowed-tools", "-e", "--extensions",
+  "--policy", "--admin-policy", "--session-id", "-C", "--cwd",
+]);
+const GEMINI_SANDBOX_VALUES = new Set([
+  "true", "false", "1", "0", "docker", "podman", "seatbelt", "sandbox-exec", "none", "auto", "default",
+]);
+const GEMINI_OPTIONAL_VALUE_FLAGS: ReadonlyMap<string, (value: string) => boolean> = new Map([
+  ["--sandbox", (value) => GEMINI_SANDBOX_VALUES.has(value.toLowerCase())],
 ]);
 
 const PUNCT = "|&;()<>";
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const MAX_SHELL_RECURSION = 3;
 
-const oneline = (text: string, cap: number) => text.replace(/\s+/g, " ").trim().slice(0, cap);
 const staticWorkdir = (value: unknown): string | null => {
   const text = typeof value === "string" ? value.trim() : "";
   return text && !text.includes("$") && !text.includes("`") ? text : null;
@@ -235,16 +277,36 @@ function stripWrappers(words: string[]): string[] {
   return words.slice(i);
 }
 
+/** 仅扫描 `--` 终结符之前的 flag，避免把 prompt 内容里的 `--help` / `--version` 误当选项。 */
+function preDoubleDashTokens(rest: string[]): string[] {
+  const dd = rest.indexOf("--");
+  return dd >= 0 ? rest.slice(0, dd) : rest;
+}
+
 function parseFlagWalk(
   rest: string[],
   valueFlags: ReadonlySet<string>,
-): { values: Map<string, string>; positionals: string[] } {
+  optionalValueFlags?: ReadonlyMap<string, (value: string) => boolean>,
+): { values: Map<string, string>; positionals: string[]; flagsSeen: Set<string> } {
   const values = new Map<string, string>();
   const positionals: string[] = [];
+  const flagsSeen = new Set<string>();
   let i = 0;
+  let afterDoubleDash = false;
   while (i < rest.length) {
     const tok = rest[i]!;
+    if (afterDoubleDash) {
+      positionals.push(tok);
+      i += 1;
+      continue;
+    }
+    if (tok === "--") {
+      afterDoubleDash = true;
+      i += 1;
+      continue;
+    }
     if (valueFlags.has(tok)) {
+      flagsSeen.add(tok);
       if (i + 1 < rest.length && !rest[i + 1]!.startsWith("-")) {
         values.set(tok, rest[i + 1]!);
         i += 2;
@@ -253,50 +315,87 @@ function parseFlagWalk(
       }
       continue;
     }
-    if (tok.startsWith("--") && tok.includes("=")) {
+    const optionalPredicate = optionalValueFlags?.get(tok);
+    if (optionalPredicate) {
+      flagsSeen.add(tok);
+      if (i + 1 < rest.length && !rest[i + 1]!.startsWith("-") && optionalPredicate(rest[i + 1]!)) {
+        values.set(tok, rest[i + 1]!);
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (tok.startsWith("-") && tok.includes("=")) {
       const eq = tok.indexOf("=");
       const name = tok.slice(0, eq);
-      if (valueFlags.has(name)) values.set(name, tok.slice(eq + 1));
+      flagsSeen.add(name);
+      if (valueFlags.has(name) || optionalValueFlags?.has(name)) {
+        values.set(name, tok.slice(eq + 1));
+      }
       i += 1;
       continue;
     }
     if (tok.startsWith("-") && tok !== "-") {
+      flagsSeen.add(tok);
       i += 1;
       continue;
     }
     positionals.push(tok);
     i += 1;
   }
-  return { values, positionals };
+  return { values, positionals, flagsSeen };
+}
+
+function findFirstPositionalIndex(
+  rest: string[],
+  valueFlags: ReadonlySet<string>,
+  optionalValueFlags?: ReadonlyMap<string, (value: string) => boolean>,
+): number {
+  let idx = 0;
+  while (idx < rest.length) {
+    const tok = rest[idx]!;
+    if (tok === "--") return -1;
+    if (tok.startsWith("-") && tok !== "-") {
+      const optionalPredicate = optionalValueFlags?.get(tok);
+      if (valueFlags.has(tok) && idx + 1 < rest.length && !rest[idx + 1]!.startsWith("-")) {
+        idx += 2;
+      } else if (
+        optionalPredicate &&
+        idx + 1 < rest.length &&
+        !rest[idx + 1]!.startsWith("-") &&
+        optionalPredicate(rest[idx + 1]!)
+      ) {
+        idx += 2;
+      } else {
+        idx += 1;
+      }
+      continue;
+    }
+    return idx;
+  }
+  return -1;
 }
 
 type TerminalArgs = Record<string, unknown> | undefined;
 
 function classifyClaude(words: string[], args: TerminalArgs): CliDelegationSpec | null {
   const rest = words.slice(1);
-  const tokens = new Set(rest);
-  for (const flag of VERSION_HELP_FLAGS) if (tokens.has(flag)) return null;
+  const preTokens = new Set(preDoubleDashTokens(rest));
+  for (const flag of VERSION_HELP_FLAGS) if (preTokens.has(flag)) return null;
 
-  const printMode = tokens.has("-p") || tokens.has("--print");
+  const printMode = preTokens.has("-p") || preTokens.has("--print");
   if (!printMode) {
     // 首个位置参数若是运维子命令（claude mcp list / claude update …）→ 非委派。
     // print 模式下位置参数是 prompt（`claude -p mcp` 是提示词），不做此判定。
-    let idx = 0;
-    while (idx < rest.length) {
-      const tok = rest[idx]!;
-      if (tok.startsWith("-")) {
-        idx += CLAUDE_VALUE_FLAGS.has(tok) && idx + 1 < rest.length ? 2 : 1;
-        continue;
-      }
-      if (CLAUDE_UTILITY_SUBCOMMANDS.has(tok)) return null;
-      break;
-    }
+    const firstIdx = findFirstPositionalIndex(rest, CLAUDE_VALUE_FLAGS);
+    if (firstIdx >= 0 && CLAUDE_UTILITY_SUBCOMMANDS.has(rest[firstIdx]!)) return null;
   }
 
-  const { values, positionals } = parseFlagWalk(rest, CLAUDE_VALUE_FLAGS);
-  const continueMode = tokens.has("-c") || tokens.has("--continue");
+  const { values, positionals, flagsSeen } = parseFlagWalk(rest, CLAUDE_VALUE_FLAGS);
+  const continueMode = flagsSeen.has("-c") || flagsSeen.has("--continue");
   const resumeId = values.get("--resume") ?? values.get("-r");
-  const resumeMode = continueMode || resumeId !== undefined || tokens.has("--resume") || tokens.has("-r");
+  const resumeMode = continueMode || resumeId !== undefined || flagsSeen.has("--resume") || flagsSeen.has("-r");
 
   const flags: Record<string, unknown> = {
     background: Boolean(args?.background),
@@ -307,6 +406,8 @@ function classifyClaude(words: string[], args: TerminalArgs): CliDelegationSpec 
   if (outputFormat) flags.output_format = outputFormat;
   const model = values.get("--model");
   if (model) flags.model = model;
+  const effort = values.get("--effort");
+  if (effort) flags.effort = effort;
   const maxTurns = values.get("--max-turns");
   if (maxTurns !== undefined) {
     const parsed = Number.parseInt(maxTurns, 10);
@@ -314,11 +415,11 @@ function classifyClaude(words: string[], args: TerminalArgs): CliDelegationSpec 
   }
   if (resumeId) flags.resume_session = resumeId;
   if (continueMode) flags.continue = true;
-  if (tokens.has("--include-partial-messages")) flags.include_partial_messages = true;
-  if (tokens.has("--verbose")) flags.verbose = true;
-  if (tokens.has("--dangerously-skip-permissions")) flags.dangerously_skip_permissions = true;
+  if (flagsSeen.has("--include-partial-messages")) flags.include_partial_messages = true;
+  if (flagsSeen.has("--verbose")) flags.verbose = true;
+  if (flagsSeen.has("--dangerously-skip-permissions")) flags.dangerously_skip_permissions = true;
 
-  const prompt = positionals[0] ?? "";
+  const prompt = positionals[0] === "-" ? "" : (positionals[0] ?? "");
   const mode = resumeMode ? "resume" : printMode ? "print" : "interactive";
   return {
     agent: "claude-code",
@@ -331,52 +432,155 @@ function classifyClaude(words: string[], args: TerminalArgs): CliDelegationSpec 
 
 function classifyCodex(words: string[], args: TerminalArgs): CliDelegationSpec | null {
   const rest = words.slice(1);
-  const tokens = new Set(rest);
-  for (const flag of VERSION_HELP_FLAGS) if (tokens.has(flag)) return null;
+  const preTokens = new Set(preDoubleDashTokens(rest));
+  for (const flag of VERSION_HELP_FLAGS) if (preTokens.has(flag)) return null;
 
   let subcommand = "";
   let subIndex = -1;
-  let idx = 0;
-  while (idx < rest.length) {
-    const tok = rest[idx]!;
-    if (tok.startsWith("-")) {
-      idx += CODEX_VALUE_FLAGS.has(tok) && idx + 1 < rest.length ? 2 : 1;
-      continue;
-    }
+  const firstIdx = findFirstPositionalIndex(rest, CODEX_VALUE_FLAGS);
+  if (firstIdx >= 0) {
+    const tok = rest[firstIdx]!;
     if (CODEX_UTILITY_SUBCOMMANDS.has(tok)) return null;
     if (CODEX_DELEGATION_SUBCOMMANDS.has(tok)) {
       subcommand = tok === "e" ? "exec" : tok;
-      subIndex = idx;
+      subIndex = firstIdx;
     }
-    break;
   }
 
   const scan = subIndex >= 0 ? [...rest.slice(0, subIndex), ...rest.slice(subIndex + 1)] : rest;
-  const { values, positionals } = parseFlagWalk(scan, CODEX_VALUE_FLAGS);
+  const { values, positionals, flagsSeen } = parseFlagWalk(scan, CODEX_VALUE_FLAGS);
 
   const flags: Record<string, unknown> = {
     background: Boolean(args?.background),
     pty: Boolean(args?.pty),
   };
-  if (tokens.has("--json")) flags.json = true;
-  if (tokens.has("--full-auto")) flags.full_auto = true;
-  if (tokens.has("--yolo") || tokens.has("--dangerously-bypass-approvals-and-sandbox")) flags.yolo = true;
+  if (flagsSeen.has("--json")) flags.json = true;
+  if (flagsSeen.has("--full-auto")) flags.full_auto = true;
+  if (flagsSeen.has("--yolo") || flagsSeen.has("--dangerously-bypass-approvals-and-sandbox")) flags.yolo = true;
   const sandbox = values.get("--sandbox") ?? values.get("-s");
   if (sandbox) flags.sandbox = sandbox;
   const model = values.get("--model") ?? values.get("-m");
   if (model) flags.model = model;
+  const effort = values.get("--effort");
+  if (effort) flags.effort = effort;
 
   const workdir = staticWorkdir(values.get("--cd") ?? values.get("-C"));
-  let prompt = positionals[0] ?? "";
+  let prompt = positionals[0] === "-" ? "" : (positionals[0] ?? "");
   const mode = subcommand || "interactive";
   if (mode === "resume") {
     if (positionals.length) {
       flags.resume_session = positionals[0];
-      prompt = positionals[1] ?? "";
+      prompt = positionals[1] === "-" ? "" : (positionals[1] ?? "");
     }
   }
   return {
     agent: "codex",
+    mode,
+    promptExcerpt: oneline(prompt, PROMPT_EXCERPT_CAP),
+    workdir,
+    flags,
+  };
+}
+
+function classifyDsh(words: string[], args: TerminalArgs): CliDelegationSpec | null {
+  const rest = words.slice(1);
+  const preList = preDoubleDashTokens(rest);
+  for (const tok of preList) {
+    if (VERSION_HELP_FLAGS.has(tok) || tok.startsWith("--dump-")) return null;
+  }
+
+  const firstIdx = findFirstPositionalIndex(rest, DSH_LAUNCHER_VALUE_FLAGS);
+  let headlessIndex = -1;
+  if (firstIdx >= 0) {
+    const firstPos = rest[firstIdx]!;
+    if (DSH_UTILITY_SUBCOMMANDS.has(firstPos)) return null;
+    if (firstPos === "headless") headlessIndex = firstIdx;
+  }
+
+  const scan = headlessIndex >= 0
+    ? [...rest.slice(0, headlessIndex), ...rest.slice(headlessIndex + 1)]
+    : rest;
+  const { values, positionals, flagsSeen } = parseFlagWalk(scan, DSH_VALUE_FLAGS);
+
+  const profile = values.get("--profile") ?? values.get("-p");
+  const fromDefault = values.get("--from-default-profile");
+  const isHeadless =
+    headlessIndex >= 0 || profile === "headless" || fromDefault === "headless";
+  if (!isHeadless) return null;
+
+  const resumeId = values.get("--session-id");
+  const flags: Record<string, unknown> = {
+    background: Boolean(args?.background),
+    pty: Boolean(args?.pty),
+  };
+  if (flagsSeen.has("--json")) flags.json = true;
+  if (profile) flags.profile = profile;
+  const model = values.get("--model") ?? values.get("-m");
+  if (model) flags.model = model;
+  const permissionMode = values.get("--permission-mode");
+  if (permissionMode) flags.permission_mode = permissionMode;
+  const approvalPolicy = values.get("--approval-policy");
+  if (approvalPolicy) flags.approval_policy = approvalPolicy;
+  if (resumeId) flags.resume_session = resumeId;
+
+  const workdir = staticWorkdir(values.get("--cwd") ?? values.get("-C") ?? values.get("--cd"));
+  const promptWords = positionals.length === 1 && positionals[0] === "-" ? [] : positionals;
+  const prompt = promptWords.join(" ");
+  const mode = resumeId ? "resume" : "headless";
+
+  return {
+    agent: "dsh",
+    mode,
+    promptExcerpt: oneline(prompt, PROMPT_EXCERPT_CAP),
+    workdir,
+    flags,
+  };
+}
+
+function classifyGemini(words: string[], args: TerminalArgs): CliDelegationSpec | null {
+  const rest = words.slice(1);
+  const preTokens = new Set(preDoubleDashTokens(rest));
+  for (const flag of VERSION_HELP_FLAGS) if (preTokens.has(flag)) return null;
+  for (const flag of GEMINI_EXCLUDED_FLAGS) if (preTokens.has(flag)) return null;
+
+  const { values, positionals, flagsSeen } = parseFlagWalk(
+    rest,
+    GEMINI_VALUE_FLAGS,
+    GEMINI_OPTIONAL_VALUE_FLAGS,
+  );
+  const printMode = flagsSeen.has("-p") || flagsSeen.has("--prompt");
+  if (!printMode) {
+    const firstIdx = findFirstPositionalIndex(rest, GEMINI_VALUE_FLAGS, GEMINI_OPTIONAL_VALUE_FLAGS);
+    if (firstIdx >= 0 && GEMINI_UTILITY_SUBCOMMANDS.has(rest[firstIdx]!)) return null;
+  }
+
+  const resumeId = values.get("--resume") ?? values.get("-r");
+  const resumeMode = resumeId !== undefined || flagsSeen.has("--resume") || flagsSeen.has("-r");
+
+  const flags: Record<string, unknown> = {
+    background: Boolean(args?.background),
+    pty: Boolean(args?.pty),
+  };
+  if (printMode) flags.print = true;
+  const model = values.get("--model") ?? values.get("-m");
+  if (model) flags.model = model;
+  const outputFormat = values.get("--output-format") ?? values.get("-o");
+  if (outputFormat) flags.output_format = outputFormat;
+  const approvalMode = values.get("--approval-mode");
+  if (approvalMode) flags.approval_mode = approvalMode;
+  if (flagsSeen.has("-y") || flagsSeen.has("--yolo") || approvalMode === "yolo") flags.yolo = true;
+  const sandboxVal = values.get("--sandbox");
+  if (sandboxVal) flags.sandbox = sandboxVal;
+  else if (flagsSeen.has("--sandbox") || flagsSeen.has("-s")) flags.sandbox = true;
+  if (resumeId) flags.resume_session = resumeId;
+
+  const rawPrompt = values.get("--prompt") ?? values.get("-p") ?? positionals[0] ?? "";
+  const prompt = rawPrompt === "-" ? "" : rawPrompt;
+  const mode = resumeMode ? "resume" : printMode || Boolean(prompt) ? "print" : "interactive";
+  const workdir = staticWorkdir(values.get("--cwd") ?? values.get("-C"));
+
+  return {
+    agent: "gemini",
     mode,
     promptExcerpt: oneline(prompt, PROMPT_EXCERPT_CAP),
     workdir,
@@ -402,6 +606,8 @@ function classifySegment(words: string[], args: TerminalArgs, depth: number): Cl
   }
   if (base === "claude") return classifyClaude(stripped, args);
   if (base === "codex") return classifyCodex(stripped, args);
+  if (base === "dsh") return classifyDsh(stripped, args);
+  if (base === "gemini") return classifyGemini(stripped, args);
   return null;
 }
 
@@ -424,13 +630,20 @@ function classifyCommand(command: string, args: TerminalArgs, depth = 0): CliDel
   return null;
 }
 
-/** 判定 terminal 命令是否为一次 Claude Code / Codex 委派；识别不到返回 null。 */
+/** 判定 terminal 命令是否为一次外部编程 Agent 委派；识别不到返回 null。 */
 export function classifyCliDelegation(
   command: string | undefined,
   args?: Record<string, unknown>,
 ): CliDelegationSpec | null {
   if (!command) return null;
-  if (!command.includes("claude") && !command.includes("codex")) return null;
+  if (
+    !command.includes("claude") &&
+    !command.includes("codex") &&
+    !command.includes("dsh") &&
+    !command.includes("gemini")
+  ) {
+    return null;
+  }
   return classifyCommand(command, args, 0);
 }
 
@@ -447,277 +660,4 @@ export function classifyFromContext(
   let command = context;
   for (const prefix of CONTEXT_PREFIXES) command = command.replace(prefix, "");
   return classifyCliDelegation(command.trim(), args);
-}
-
-// ── 输出归一化（镜像 Core parse_claude_stream_json_line / parse_codex_jsonl_line） ──
-
-const clip = (value: unknown, cap = EVENT_TEXT_CAP) => oneline(String(value ?? ""), cap);
-
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-
-function loadJsonLine(line: string): Record<string, unknown> | null {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith("{")) return null;
-  try {
-    return asRecord(JSON.parse(trimmed));
-  } catch {
-    return null;
-  }
-}
-
-const numOrUndef = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const strOrUndef = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-
-export function parseClaudeStreamJsonLine(line: string): CliDelegationSubEvent[] {
-  const obj = loadJsonLine(line);
-  if (!obj) return [];
-  const type = obj.type;
-  if (type === "system" && obj.subtype === "init") {
-    const sessionId = strOrUndef(obj.session_id);
-    const model = strOrUndef(obj.model);
-    const workdir = strOrUndef(obj.cwd) ?? strOrUndef(obj.workdir);
-    return [{
-      kind: "init",
-      ...(sessionId ? { sessionId } : {}),
-      ...(model ? { model } : {}),
-      ...(workdir ? { workdir } : {}),
-    }];
-  }
-  if (type === "assistant") {
-    const message = asRecord(obj.message);
-    const content = Array.isArray(message?.content) ? message.content : [];
-    const events: CliDelegationSubEvent[] = [];
-    const texts: string[] = [];
-    for (const part of content) {
-      const rec = asRecord(part);
-      if (!rec) continue;
-      if (rec.type === "tool_use") {
-        events.push({ kind: "tool_use", toolName: clip(rec.name, 80) });
-      } else if (rec.type === "text" && rec.text) {
-        texts.push(String(rec.text));
-      }
-    }
-    if (texts.length) events.push({ kind: "text", text: clip(texts.join("")) });
-    return events;
-  }
-  if (type === "result") {
-    const usage = asRecord(obj.usage);
-    return [{
-      kind: "result",
-      sessionId: strOrUndef(obj.session_id),
-      model: strOrUndef(obj.model),
-      workdir: strOrUndef(obj.cwd) ?? strOrUndef(obj.workdir),
-      numTurns: numOrUndef(obj.num_turns),
-      subtype: strOrUndef(obj.subtype),
-      isError: obj.is_error === true ? true : undefined,
-      inputTokens: numOrUndef(usage?.input_tokens),
-      outputTokens: numOrUndef(usage?.output_tokens),
-      cacheCreationInputTokens: numOrUndef(usage?.cache_creation_input_tokens),
-      cacheReadInputTokens: numOrUndef(usage?.cache_read_input_tokens),
-    }];
-  }
-  return [];
-}
-
-export function parseCodexJsonlLine(line: string): CliDelegationSubEvent[] {
-  const obj = loadJsonLine(line);
-  if (!obj) return [];
-
-  const msg = asRecord(obj.msg);
-  if (msg) {
-    const mtype = msg.type;
-    if (mtype === "session_configured") {
-      const sessionId = strOrUndef(msg.session_id);
-      const model = strOrUndef(msg.model);
-      const workdir = strOrUndef(msg.cwd) ?? strOrUndef(msg.workdir);
-      return [{
-        kind: "init",
-        ...(sessionId ? { sessionId } : {}),
-        ...(model ? { model } : {}),
-        ...(workdir ? { workdir } : {}),
-      }];
-    }
-    if (mtype === "agent_message" && msg.message) {
-      return [{ kind: "text", text: clip(msg.message) }];
-    }
-    if (mtype === "exec_command_begin") {
-      const cmd = Array.isArray(msg.command) ? msg.command.map(String).join(" ") : msg.command;
-      return [{ kind: "tool_use", toolName: "shell", text: clip(cmd) }];
-    }
-    if (mtype === "task_complete") {
-      return [{ kind: "result", text: clip(msg.last_agent_message) }];
-    }
-    return [];
-  }
-
-  const otype = obj.type;
-  if (otype === "thread.started") {
-    const sessionId = strOrUndef(obj.thread_id);
-    const model = strOrUndef(obj.model);
-    const workdir = strOrUndef(obj.cwd) ?? strOrUndef(obj.workdir);
-    return [{
-      kind: "init",
-      ...(sessionId ? { sessionId } : {}),
-      ...(model ? { model } : {}),
-      ...(workdir ? { workdir } : {}),
-    }];
-  }
-  if (otype === "item.completed") {
-    const item = asRecord(obj.item);
-    if (!item) return [];
-    const itype = item.type ?? item.item_type;
-    if (itype === "agent_message" && item.text) {
-      return [{ kind: "text", text: clip(item.text) }];
-    }
-    if (itype === "command_execution") {
-      return [{ kind: "tool_use", toolName: "shell", text: clip(item.command) }];
-    }
-    return [];
-  }
-  if (otype === "turn.completed") {
-    const usage = asRecord(obj.usage);
-    return [{
-      kind: "result",
-      inputTokens: numOrUndef(usage?.input_tokens),
-      outputTokens: numOrUndef(usage?.output_tokens),
-      cachedInputTokens: numOrUndef(usage?.cached_input_tokens),
-    }];
-  }
-  if (otype === "turn.failed") return [{ kind: "result", isError: true }];
-  if (otype === "error" && obj.message) {
-    return [{ kind: "text", text: clip(obj.message), isError: true }];
-  }
-  return [];
-}
-
-export function normalizeOutputLine(agent: CliDelegationAgent, line: string): CliDelegationSubEvent[] {
-  const events = agent === "claude-code" ? parseClaudeStreamJsonLine(line) : parseCodexJsonlLine(line);
-  if (events.length) return events;
-  if (!loadJsonLine(line) && clip(line)) return [{ kind: "raw", text: clip(line) }];
-  return [];
-}
-
-/** 把整段输出（前台结果 / 历史重载）解析为时间线子事件，cap 条数。 */
-export function timelineFromOutput(
-  agent: CliDelegationAgent,
-  output: string,
-  cap = 200,
-): CliDelegationSubEvent[] {
-  if (!output) return [];
-  const events: CliDelegationSubEvent[] = [];
-  for (const line of output.split("\n")) {
-    if (events.length >= cap) break;
-    events.push(...normalizeOutputLine(agent, line));
-  }
-  return events.slice(0, cap);
-}
-
-/** Core delegation.cli.output 事件里的归一化子事件是 snake_case，转成本地形态。 */
-export function subEventFromWire(raw: unknown): CliDelegationSubEvent | null {
-  const rec = asRecord(raw);
-  if (!rec) return null;
-  const kind = rec.kind;
-  if (kind !== "init" && kind !== "text" && kind !== "tool_use" && kind !== "result" && kind !== "raw") {
-    return null;
-  }
-  return {
-    kind,
-    text: strOrUndef(rec.text),
-    toolName: strOrUndef(rec.tool_name),
-    sessionId: strOrUndef(rec.session_id),
-    model: strOrUndef(rec.model),
-    workdir: strOrUndef(rec.workdir),
-    numTurns: numOrUndef(rec.num_turns),
-    subtype: strOrUndef(rec.subtype),
-    isError: rec.is_error === true ? true : undefined,
-    inputTokens: numOrUndef(rec.input_tokens),
-    outputTokens: numOrUndef(rec.output_tokens),
-    cachedInputTokens: numOrUndef(rec.cached_input_tokens),
-    cacheCreationInputTokens: numOrUndef(rec.cache_creation_input_tokens),
-    cacheReadInputTokens: numOrUndef(rec.cache_read_input_tokens),
-    totalTokens: numOrUndef(rec.total_tokens),
-  };
-}
-
-export function resultFromWire(raw: unknown): CliDelegationResult | undefined {
-  const rec = asRecord(raw);
-  if (!rec) return undefined;
-  const result: CliDelegationResult = {
-    sessionId: strOrUndef(rec.session_id),
-    model: strOrUndef(rec.model),
-    workdir: strOrUndef(rec.workdir),
-    numTurns: numOrUndef(rec.num_turns),
-    subtype: strOrUndef(rec.subtype),
-    isError: rec.is_error === true ? true : undefined,
-    text: strOrUndef(rec.text),
-    inputTokens: numOrUndef(rec.input_tokens),
-    outputTokens: numOrUndef(rec.output_tokens),
-    cachedInputTokens: numOrUndef(rec.cached_input_tokens),
-    cacheCreationInputTokens: numOrUndef(rec.cache_creation_input_tokens),
-    cacheReadInputTokens: numOrUndef(rec.cache_read_input_tokens),
-    totalTokens: numOrUndef(rec.total_tokens),
-  };
-  return Object.values(result).some((v) => v !== undefined) ? result : undefined;
-}
-
-export function extractClaudeResult(output: string): CliDelegationResult | undefined {
-  if (!output) return undefined;
-  const text = output.trim();
-  let lines = output.split("\n").slice(-400);
-  if (text.startsWith("{")) {
-    try {
-      const whole = asRecord(JSON.parse(text));
-      if (whole && (whole.type === "result" || "session_id" in whole)) {
-        lines = [JSON.stringify(whole)];
-      }
-    } catch {
-      // 不是单对象 JSON，继续按行扫描。
-    }
-  }
-  const result: CliDelegationResult = {};
-  for (const line of lines) {
-    for (const event of parseClaudeStreamJsonLine(line)) {
-      if (event.kind !== "init" && event.kind !== "result") continue;
-      const { kind: _kind, toolName: _toolName, ...fields } = event;
-      for (const [key, value] of Object.entries(fields)) {
-        if (value !== undefined) Object.assign(result, { [key]: value });
-      }
-    }
-  }
-  return Object.values(result).some((value) => value !== undefined) ? result : undefined;
-}
-
-export function extractCodexResult(output: string): CliDelegationResult | undefined {
-  if (!output) return undefined;
-  const result: CliDelegationResult = {};
-  for (const line of output.split("\n").slice(-400)) {
-    for (const event of parseCodexJsonlLine(line)) {
-      if (event.kind !== "init" && event.kind !== "result") continue;
-      const { kind: _kind, toolName: _toolName, ...fields } = event;
-      for (const [key, value] of Object.entries(fields)) {
-        if (value !== undefined) Object.assign(result, { [key]: value });
-      }
-    }
-  }
-
-  const humanFields: Array<[keyof CliDelegationResult, RegExp]> = [
-    ["workdir", /^workdir:\s*(.+?)\s*$/im],
-    ["model", /^model:\s*(.+?)\s*$/im],
-    ["sessionId", /^session id:\s*(\S+)\s*$/im],
-  ];
-  for (const [key, pattern] of humanFields) {
-    const match = output.match(pattern);
-    if (match?.[1]) Object.assign(result, { [key]: match[1].trim() });
-  }
-  const totalTokens = output.match(/^tokens used\s*\r?\n\s*([0-9][0-9,]*)\s*$/im)?.[1];
-  if (totalTokens) {
-    const parsed = Number.parseInt(totalTokens.replaceAll(",", ""), 10);
-    if (Number.isFinite(parsed)) result.totalTokens = parsed;
-  }
-  return Object.values(result).some((value) => value !== undefined) ? result : undefined;
-}
-
-export function extractResult(agent: CliDelegationAgent, output: string): CliDelegationResult | undefined {
-  return agent === "claude-code" ? extractClaudeResult(output) : extractCodexResult(output);
 }

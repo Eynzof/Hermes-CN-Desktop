@@ -326,4 +326,37 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(codeBodies[0]?.textContent).toContain("单行折叠样本也能正常渲染");
     expect(screen.getByText("已完成静态检查。")).toBeTruthy();
   });
+
+  it("renders dsh and gemini CLI delegations with matching brand icons and error summary", () => {
+    const { container } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[]}
+        cliDelegations={[
+          cliEntry({
+            id: "dsh-1",
+            agent: "dsh",
+            mode: "headless",
+            status: "completed",
+            promptExcerpt: "使用 DeepSeek Harness 补充单测",
+          }),
+          cliEntry({
+            id: "gem-1",
+            agent: "gemini",
+            mode: "print",
+            status: "failed",
+            promptExcerpt: "使用 Gemini CLI 审查鉴权模块",
+            errorText: "pty requires background=true in headless mode",
+          }),
+        ]}
+      />,
+    );
+
+    expect(container.textContent).toContain("外部编程 Agent · 2 个");
+    expect(container.textContent).toContain("DeepSeek Harness");
+    expect(container.textContent).toContain("Gemini CLI");
+    expect(container.textContent).toContain("pty requires background=true in headless mode");
+    expect(container.querySelector('[data-model-brand="deepseek"]')).toBeTruthy();
+    expect(container.querySelector('[data-model-brand="gemini"]')).toBeTruthy();
+  });
 });

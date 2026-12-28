@@ -11,7 +11,7 @@ import { presentError } from "@/lib/error-presentation";
 import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
 import { localizeKnownCoreBoundaryText } from "@/components/chat/adapter/system-boundary";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
-import { toolResultError } from "@/lib/tool-result";
+import { parseToolResultRecord, toolResultError } from "@/lib/tool-result";
 import type { ChatSessionRuntime, HermesToolPart, StreamStatus } from "./types";
 
 export const GENERIC_TURN_FAILURE_TEXT =
@@ -316,21 +316,36 @@ export function completeToolPart(
   const output =
     isPublishArtifact && payload.result !== undefined
       ? payload.result
-      : typeof payload.inline_diff === "string"
+      : typeof payload.inline_diff === "string" && payload.inline_diff
         ? payload.inline_diff
         : typeof payload.summary === "string"
           ? payload.summary
-          : tool.output;
+          : payload.result !== undefined
+            ? payload.result
+            : tool.output;
 
-  const errorText =
+  const parsedResult = parseToolResultRecord(payload.result);
+  const isErrorFlag = payload.is_error === true || payload.error === true;
+  const explicitError =
     typeof payload.error === "string" && payload.error.trim()
       ? payload.error
-      : toolResultError(payload.result);
+      : toolResultError(parsedResult ?? payload.result);
+  const errorText =
+    explicitError ??
+    (isErrorFlag
+      ? (typeof payload.result === "string" && payload.result.trim() && !parsedResult
+          ? payload.result.trim()
+          : typeof parsedResult?.exit_code === "number" && parsedResult.exit_code !== 0
+            ? `命令退出码 ${parsedResult.exit_code}`
+            : typeof payload.summary === "string" && payload.summary.trim()
+              ? payload.summary.trim()
+              : "工具执行失败")
+      : undefined);
 
   return {
     ...tool,
     ...(tool.input === undefined && payload.args !== undefined ? { input: payload.args } : {}),
-    state: errorText || payload.error === true ? "error" : "done",
+    state: errorText || isErrorFlag ? "error" : "done",
     output,
     errorText,
     completedAt,
