@@ -2,7 +2,7 @@ import { createStore } from "jotai";
 import { describe, expect, it } from "vitest";
 
 import { applyGatewayEventAtom } from "./chat";
-import { classifyCliDelegation } from "../lib/cli-delegation";
+import { classifyCliDelegation, tokenizeShellCommand } from "../lib/cli-delegation";
 import type { GatewayEvent } from "@hermes/protocol";
 
 import {
@@ -524,6 +524,21 @@ it("clears completed delegations only in the selected profile", () => {
 });
 
 describe("Windows CLI launchers", () => {
+  it.each([
+    "\\\\server\\share\\codex.cmd", "\\tools\\codex.cmd", "node_modules\\.bin\\codex.cmd",
+  ])("keeps unquoted Windows separators in %s and preserves prompt escapes", (path) => {
+    const command = path + ' exec "fix \\"it\\""';
+    expect(tokenizeShellCommand(command)).toEqual([path, "exec", 'fix "it"']);
+    expect(classifyCliDelegation(command)).toMatchObject({ agent: "codex", promptExcerpt: 'fix "it"' });
+    expect(classifyCliDelegation(path + " login")).toBeNull();
+  });
+
+  it("retains POSIX escaping for unquoted and quoted arguments", () => {
+    expect(tokenizeShellCommand('codex exec foo\\ bar\\|x \\"hi\\" "say \\"hi\\""')).toEqual([
+      "codex", "exec", "foo bar|x", '"hi"', 'say "hi"',
+    ]);
+  });
+
   it("keeps a launcher fallback live after a native delegation on the same unlabelled stream", () => {
     const store = createStore();
     const send = (event: GatewayEvent) => store.set(applyGatewayEventAtom, event, false, "work");

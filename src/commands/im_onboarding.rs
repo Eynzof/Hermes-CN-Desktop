@@ -1723,6 +1723,10 @@ fn apply_patch_from_input_with_existing(
     ) {
         merge_existing_platform_values(input.platform, &mut patch, existing_env);
     }
+    // Scanned and previously saved IDs must match the account filename too.
+    if let Some(id) = patch.get_mut("WEIXIN_ACCOUNT_ID") {
+        *id = id.trim().to_owned();
+    }
     validate_required(input.platform, &patch)?;
     Ok(patch)
 }
@@ -1927,8 +1931,10 @@ fn stage_weixin_account_store(
     hermes_home: &str,
     patch: &BTreeMap<String, String>,
 ) -> Result<(tempfile::TempPath, PathBuf), AppError> {
-    let account_id = patch.get("WEIXIN_ACCOUNT_ID").map_or("", String::as_str);
-    validate_path_segment(account_id, "WEIXIN_ACCOUNT_ID")?;
+    let account_id = validate_path_segment(
+        patch.get("WEIXIN_ACCOUNT_ID").map_or("", String::as_str),
+        "WEIXIN_ACCOUNT_ID",
+    )?;
     let token = patch
         .get("WEIXIN_TOKEN")
         .filter(|v| !v.trim().is_empty())
@@ -1948,21 +1954,34 @@ fn stage_weixin_account_store(
     Ok((tmp.into_temp_path(), account_path))
 }
 
-fn validate_path_segment(value: &str, label: &str) -> Result<(), AppError> {
+fn validate_path_segment<'a>(value: &'a str, label: &str) -> Result<&'a str, AppError> {
     let trimmed = value.trim();
+    // A profile may later be restored on Windows. Device names remain
+    // reserved with an extension, including the .json we append.
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        );
+
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || (cfg!(windows) && trimmed.contains([':', '*', '?', '"', '<', '>', '|']))
-        || trimmed.bytes().any(|b| b == 0)
+        || trimmed.chars().any(char::is_control)
+        || reserved
     {
-        return Err(AppError::InvalidRequest(format!(
-            "{label} cannot be used as a file name"
-        )));
+        return Err(AppError::InvalidRequest(format!("{label} 不能用作文件名")));
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 fn validate_managed_gateway_target(
@@ -2961,16 +2980,50 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn weixin_invalid_account_leaves_env_untouched() {
+    async fn assert_invalid_weixin_account(account: &str) {
         let tmp = TempDir::new().unwrap();
         let env = tmp.path().join(".env");
         fs::write(&env, "EXISTING=1\n").unwrap();
-        let err = save_weixin(tmp.path(), "team/demo").await.unwrap_err();
+        let err = save_weixin(tmp.path(), account).await.unwrap_err();
+        assert!(matches!(err, AppError::InvalidRequest(_)));
         assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
         assert!(!err.to_string().contains("test-new-token"));
         assert!(!tmp.path().join(".env.backups").exists());
+        assert!(!tmp.path().join("weixin").exists());
         assert_eq!(fs::read(&env).unwrap(), b"EXISTING=1\n");
+    }
+
+    #[tokio::test]
+    async fn weixin_invalid_account_leaves_env_untouched() {
+        for account in ["team/demo", "demo\x07", "demo\t1", "demo\x7f"] {
+            assert_invalid_weixin_account(account).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn weixin_rejects_reserved_device_names_before_backup() {
+        for account in [
+            "CON",
+            "nul",
+            "Aux.bot",
+            "prn.x.y",
+            " COM1 ",
+            "com9.wx",
+            "LPT1",
+            "lPt9.json",
+        ] {
+            assert_invalid_weixin_account(account).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn weixin_uses_the_trimmed_saved_account_for_both_files() {
+        let tmp = TempDir::new().unwrap();
+        let env = tmp.path().join(".env");
+        fs::write(&env, "WEIXIN_ACCOUNT_ID=  com10.test  \n").unwrap();
+        save_weixin(tmp.path(), "").await.unwrap();
+        assert!(tmp.path().join("weixin/accounts/com10.test.json").is_file());
+        assert_eq!(parse_env(&env).unwrap()["WEIXIN_ACCOUNT_ID"], "com10.test");
     }
 
     #[tokio::test]

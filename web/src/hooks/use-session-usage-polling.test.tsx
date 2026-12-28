@@ -89,6 +89,16 @@ describe("useSessionUsagePolling", () => {
     expect(composer()).toMatchObject({ used: 8000, max: 32000, estimated: false });
   });
 
+  it("discards a pre-compression measurement until a new measurement arrives", async () => {
+    const { result } = mount(async () => ({ context_used: 8000, context_max: 32000, compressions: 1 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const cold = { context_tokens: 0, context_length: null, compression_count: 2 };
+    act(() => result.current[1](SessionUsageResult.parse(normalizeCanonicalResult("session.stats", cold, {})), 1));
+    expect(result.current[0]).toMatchObject({ context_used: 0, compressions: 2 });
+    act(() => emit("session.usage", "gw-1", { usage: { context_used: 2000, compressions: 2 } }));
+    expect(result.current[0]?.context_used).toBe(2000);
+  });
+
   it("stops asking about a runtime Core reports as reaped and keeps the last figure", async () => {
     const getSessionUsage = vi.fn(async () => ({ needs_resume: true, session_id: "gw-1" }) as SessionUsageResult);
     const { result } = mount(getSessionUsage);

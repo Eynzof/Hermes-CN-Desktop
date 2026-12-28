@@ -261,6 +261,37 @@ describe("Canonical workspace", () => {
     ]);
   });
 
+  it.each(["none", "inline", "resume"])("uses the resumed logical owner of a rotated tip (conflict: %s)", async (conflict) => {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult("session.resume", "L", { revision: 42, execution_generation: 6 }, "other");
+    let writes = 0;
+    const { calls, request: send } = fakeRequest((method) => {
+      if (method === "session.active_list") return { sessions: [] };
+      if (method === "session.resume") return { session_id: " L ", revision: 7 + writes, execution_generation: 3 + writes };
+      if (++writes === 1 && conflict !== "none") {
+        throw new GatewayRpcError(4001, "revision_conflict",
+          conflict === "inline" ? { revision: 8, execution_generation: 4 } : undefined);
+      }
+      return { revision: 9, execution_generation: 5, cwd: "/real" };
+    });
+    const request: GatewayRequest = (method, params) => executeCanonicalRequest(method, params ?? {}, tracker, {
+      send, replayOpenRequests: vi.fn(), isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
+    });
+    await expect(moveStoredSessionWorkspace(request, { sessionKey: "T", profile: "work", cwd: "/dir" }))
+      .resolves.toMatchObject({ cwd: "/real" });
+    const resumeIds = calls.filter((c) => c.method === "session.resume").map((c) => c.params.session_id);
+    expect(resumeIds).toEqual(conflict === "resume" ? ["T", "L"] : ["T"]);
+    const mutations = calls.filter((c) => c.method === "session.mutate");
+    expect(mutations).toHaveLength(conflict === "none" ? 1 : 2);
+    mutations.forEach(({ params }, i) => expect(params).toMatchObject({
+      session_id: "L", profile: "work", operation: "workspace", payload: { cwd: "/dir" },
+      expected_revision: 7 + i, expected_generation: 3 + i,
+    }));
+    expect(tracker.getSession("T", "work")).toBeUndefined();
+    expect(tracker.getSession("L", "work")).toMatchObject({ revision: 9, executionGeneration: 5 });
+    expect(tracker.getSession("L", "other")?.revision).toBe(42);
+  });
+
   it("refuses to mutate a workspace without an execution generation after resume", async () => {
     const { request, calls } = canonicalWorkspace(null);
     await expect(changeSessionWorkingDirectory(request, { cwd: "/dir", runtimeSessionId: "s", profile: "team" }))

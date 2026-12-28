@@ -82,9 +82,10 @@ export function useSessionUsagePolling({
     }
     if (sessionKey) setLatest((previous) => {
       // A cold session.stats reply can carry routing but no measurement yet.
-      // Only reuse context from this exact conversation, never a prior tab.
+      // A new compaction invalidates measurements from the prior context.
       const prior = previous?.key === sessionKey ? previous.usage : undefined;
-      if (requestSeq !== undefined && !usage.context_used && prior?.context_used) {
+      if (requestSeq !== undefined && !usage.context_used && prior?.context_used &&
+          (usage.compressions ?? 0) <= (prior.compressions ?? 0)) {
         return { key: sessionKey, requestSeq, usage: {
           ...usage,
           context_used: prior.context_used,

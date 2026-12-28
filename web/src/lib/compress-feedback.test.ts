@@ -61,6 +61,27 @@ describe("Canonical manual compression", () => {
     expect(notice({ status: "preview", lines: [null, {}] })).toBe("上下文压缩预览（未更改对话）");
   });
 
+  it.each([
+    [{ aborted: true }, "失败"],
+    [{ aborted: true, blocked_by_data_policy: true }, "数据策略"],
+    [{ refused_would_grow: true }, "更大"],
+  ] as const)("explains a refused compression %j", (flags, reason) => {
+    const summary = { ...flags, noop: true, headline: "Compression skipped", note: "No messages were removed." };
+    const text = notice({ status: "noop", summary });
+    expect(text).toContain(reason);
+    expect(text).toContain(summary.headline);
+    expect(text).toContain(summary.note);
+    expect(text).not.toMatch(/无需压缩|已压缩上下文/);
+  });
+
+  it("shows the committed message and token deltas from a structured summary", () => {
+    const summary = { headline: "Compressed: 40 → 8 messages", token_line: "Approx request size: ~85,000 → ~12,000 tokens" };
+    const text = notice({ revision: 4, message_count: 8, summary }, "auth");
+    expect(text).toContain("已压缩上下文（聚焦：auth）");
+    expect(text).toContain(summary.headline);
+    expect(text).toContain(summary.token_line);
+  });
+
   it("recognizes noop with only a structured summary and a committed result without legacy counts", () => {
     expect(notice({ status: "noop", summary: { noop: true } })).toBe("上下文无需压缩。");
     expect(notice({ revision: 3, message_count: 2, summary: { noop: false } })).toBe("已压缩上下文。");
