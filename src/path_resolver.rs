@@ -465,10 +465,11 @@ impl PipeCapture {
 #[cfg(unix)]
 #[allow(dead_code)]
 fn kill_process_group(pid: u32) {
-    if pid != 0 {
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-        }
+    let Some(pgid) = crate::process::port_lock::process_group_kill_target(pid) else {
+        return;
+    };
+    unsafe {
+        libc::kill(pgid, libc::SIGKILL);
     }
 }
 
@@ -1212,5 +1213,15 @@ mod tests {
         assert!(runtime_path_stale());
         // Reset so other tests see a clean slate.
         mark_applied_to_runtime(&current);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_ignores_zero_one_and_out_of_range_pids() {
+        for pid in [0, 1, 0x8000_0000, u32::MAX] {
+            // Must return early without overflowing `-i32::MIN`, signaling
+            // group 0, broadcasting `-1`, or wrapping `u32::MAX` to PID 1.
+            kill_process_group(pid);
+        }
     }
 }

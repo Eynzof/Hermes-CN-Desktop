@@ -142,13 +142,33 @@ pub fn get_my_start_time() -> Option<u64> {
     get_process_start_time(std::process::id())
 }
 
+/// Convert a `u32` PID into a strictly positive POSIX `pid_t`.
+///
+/// Rejects `0` and values above `libc::pid_t::MAX` so callers never pass a
+/// wrapped negative value (such as `u32::MAX as pid_t == -1`) to `libc::kill`.
+#[cfg(unix)]
+pub(crate) fn positive_pid(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 0)
+}
+
+/// Convert a `u32` process-group leader PID into the negative `pid_t` target
+/// for `libc::kill(-pgid, sig)`.
+///
+/// Rejects `0`, `1` (whose negation `-1` broadcasts to every signalable process
+/// in POSIX `kill(2)`), and values above `libc::pid_t::MAX` (whose cast/negation
+/// would overflow `-i32::MIN` or wrap positive, e.g. `u32::MAX` → `+1`).
+#[cfg(unix)]
+pub(crate) fn process_group_kill_target(pid: u32) -> Option<libc::pid_t> {
+    positive_pid(pid).filter(|&pid| pid > 1).map(|pid| -pid)
+}
+
 /// Best-effort PID liveness check.
 #[cfg(unix)]
 pub fn pid_is_running(pid: u32) -> bool {
-    if pid == 0 {
+    let Some(pid) = positive_pid(pid) else {
         return false;
-    }
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    };
+    let rc = unsafe { libc::kill(pid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
@@ -750,6 +770,42 @@ mod tests {
         assert!(!pid_is_running(99999999)); // nonexistent
                                             // SYSTEM PID (4) — should not crash
         let _system = pid_is_running(4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_pid_guards_reject_zero_and_out_of_range_pids() {
+        for pid in [0, 0x8000_0000, u32::MAX] {
+            assert_eq!(positive_pid(pid), None);
+            assert_eq!(process_group_kill_target(pid), None);
+            assert!(!pid_is_running(pid));
+        }
+
+        // PID 1 is a valid positive PID for kill(1, 0), but must not negate to
+        // -1 (which broadcasts to every signalable process under POSIX kill(2)).
+        assert_eq!(positive_pid(1), Some(1));
+        assert_eq!(process_group_kill_target(1), None);
+
+        assert_eq!(positive_pid(2), Some(2));
+        assert_eq!(process_group_kill_target(2), Some(-2));
+        assert_eq!(positive_pid(i32::MAX as u32), Some(i32::MAX));
+        assert_eq!(process_group_kill_target(i32::MAX as u32), Some(-i32::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn corrupted_lock_file_with_overflow_pid_is_treated_as_stale() {
+        let dir = TempDir::new().unwrap();
+        let path = lock_file_path(50032, dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        for raw in [u32::MAX.to_string(), 0x8000_0000u32.to_string()] {
+            fs::write(&path, format!("{raw}\n")).unwrap();
+            assert!(
+                stale_lock_owner(&path),
+                "corrupted lock owner {raw} must be treated as stale"
+            );
+        }
     }
 
     // ── Bug 8: Lock file format compatibility ────────────────────────
