@@ -202,11 +202,17 @@ fn record_looks_like_gateway(record: &GatewayRuntimeRecord) -> bool {
 }
 
 #[cfg(unix)]
+fn positive_pid(pid: u32) -> Option<libc::pid_t> {
+    // POSIX kill(2) treats non-positive values as process groups or broadcasts.
+    i32::try_from(pid).ok().filter(|pid| *pid > 0)
+}
+
+#[cfg(unix)]
 fn pid_is_running(pid: u32) -> bool {
-    if pid == 0 {
+    let Some(pid) = positive_pid(pid) else {
         return false;
-    }
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    };
+    let rc = unsafe { libc::kill(pid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
@@ -650,8 +656,11 @@ pub fn unpark_profile(hermes_home: &str) -> Result<(), String> {
 
 #[cfg(unix)]
 pub(crate) fn terminate_pid_until(pid: u32, force: bool, _deadline: Instant) {
+    let Some(pid) = positive_pid(pid) else {
+        return;
+    };
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-    let _ = unsafe { libc::kill(pid as libc::pid_t, signal) };
+    let _ = unsafe { libc::kill(pid, signal) };
 }
 
 #[cfg(windows)]
@@ -856,8 +865,10 @@ mod tests {
         let runtime_dir = dir.path().join("gateway-runtime");
         let lock_dir = dir.path().join("locks");
         fs::create_dir_all(&home).expect("home");
+        // Block in the shell itself so stopping its PID cannot orphan a sleep child.
         let mut gateway = Command::new("/bin/sh")
-            .args(["-c", "sleep 30; true", "gateway", "restart", "--interrupt"])
+            .stdin(Stdio::piped())
+            .args(["-c", "read -r line", "gateway", "restart", "--interrupt"])
             .env("HERMES_HOME", &home)
             .env("HERMES_DESKTOP_MANAGED", "1")
             .process_group(0)
@@ -910,6 +921,17 @@ mod tests {
         assert!(report.stop_attempted);
         assert!(exited, "the app's gateway outlived the preflight");
         assert!(report.remaining_pids.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_only_accepts_positive_representable_pids() {
+        for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(positive_pid(pid), None);
+            assert!(!pid_is_running(pid));
+        }
+        assert_eq!(positive_pid(1), Some(1));
+        assert_eq!(positive_pid(i32::MAX as u32), Some(i32::MAX));
     }
 
     #[test]
@@ -1104,9 +1126,10 @@ mod tests {
 
         let fake_exe = runtime_root.join("versions/old/hermes");
         let mut child = Command::new("/bin/sh")
+            .stdin(Stdio::piped())
             .args([
                 "-c",
-                "sleep 15; true",
+                "read -r line",
                 &fake_exe.to_string_lossy(),
                 "gateway",
                 "run",
