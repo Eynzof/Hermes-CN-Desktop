@@ -461,9 +461,9 @@ export function HistoryRoute() {
   const handleArchive = useCallback(
     (session: SessionSummary) => {
       setOpenMenuId(null);
-      archiveSession.mutate(session.id);
+      archiveSession.mutate({ id: session.id, profile: session.profile ?? listProfile });
     },
-    [archiveSession],
+    [archiveSession, listProfile],
   );
 
   const handleExport = useCallback(
@@ -482,9 +482,9 @@ export function HistoryRoute() {
   const handleUnarchive = useCallback(
     (session: SessionSummary) => {
       setOpenMenuId(null);
-      unarchiveSession.mutate(session.id);
+      unarchiveSession.mutate({ id: session.id, profile: session.profile ?? listProfile });
     },
-    [unarchiveSession],
+    [unarchiveSession, listProfile],
   );
 
   const openDeleteDialog = useCallback((targets: SessionSummary[]) => {
@@ -817,7 +817,7 @@ export function HistoryRoute() {
           </div>
         ) : dayGroups.length === 0 ? (
           <div className={s.emptyState}>
-            {scopedSessions.length === 0
+            {!workspace && scopedSessions.length === 0
               ? archiveScope === "archived"
                 ? "没有已归档的对话"
                 : "还没有对话"

@@ -54,7 +54,7 @@ describe("ArchiveUndoToast", () => {
       rememberArchivedSession({
         sessionId: "sess-1",
         title: "架构评审",
-        profile: "default",
+        profile: "B",
         wasPinned: true,
         previousFolderId: "fld_research01",
       });
@@ -75,9 +75,9 @@ describe("ArchiveUndoToast", () => {
       await Promise.resolve();
     });
 
-    expect(unarchiveMutateAsync).toHaveBeenCalledWith("sess-1");
+    expect(unarchiveMutateAsync).toHaveBeenCalledWith({ id: "sess-1", profile: "B" });
     expect(pinSessionMock).toHaveBeenCalledWith("sess-1");
-    expect(assignSessionToFolderMock).toHaveBeenCalledWith("sess-1", "fld_research01", "default");
+    expect(assignSessionToFolderMock).toHaveBeenCalledWith("sess-1", "fld_research01", "B");
     expect(screen.queryByTestId("archive-undo-toast")).toBeNull();
   });
 

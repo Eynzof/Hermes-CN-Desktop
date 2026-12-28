@@ -747,15 +747,39 @@ async fn api_request_impl_inner(
         return Ok(json_result(status, status_text, body));
     }
 
-    // 2. Session archive intercept (local desktop-ui.sqlite only; in Remote mode pass through to remote)
-    if !is_remote {
-        if let Some((status, body)) =
-            session_archive::handle_archive_request(path, method, hermes_home)
-        {
-            let status_text = if status == 200 { "OK" } else { "Error" };
-            return Ok(json_result(status, status_text, body));
+    // Validate an absolute URL before allowing a local archive intercept.
+    let absolute = path
+        .strip_prefix("http://")
+        .or_else(|| path.strip_prefix("https://"));
+    if absolute.is_some() {
+        let base = url::Url::parse(api_base_url)?;
+        let target = url::Url::parse(path)?;
+        if target.origin() != base.origin() {
+            return Err(AppError::OriginViolation(
+                base.origin().ascii_serialization(),
+            ));
         }
     }
+
+    // 2. Resolve the local archive store once. Remote requests skip even the
+    // directory checks and are forwarded with their original selector.
+    let archive_filter = if is_remote {
+        None
+    } else {
+        // Url::parse collapses encoded dot segments. Keep the raw path for
+        // profile validation so an invalid selector cannot become unscoped.
+        let route = absolute.map_or(path.as_str(), |rest| {
+            &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
+        });
+        match session_archive::archive_route(route, method, hermes_home, hermes_home_base) {
+            session_archive::ArchiveRoute::Pass => None,
+            session_archive::ArchiveRoute::Filter(filter) => Some(filter),
+            session_archive::ArchiveRoute::Reply(status, body) => {
+                let status_text = if status == 200 { "OK" } else { "Error" };
+                return Ok(json_result(status, status_text, body));
+            }
+        }
+    };
 
     // 3. Cron run history intercept (desktop-local disk only; never read local disk in Remote mode)
     if url_p.starts_with("/__hermes_cron_runs/") {
@@ -802,15 +826,7 @@ async fn api_request_impl_inner(
     }
 
     // 5. Proxy to dashboard
-    let full_url = if path.starts_with("http://") || path.starts_with("https://") {
-        // Validate same origin
-        let base = url::Url::parse(api_base_url)?;
-        let target = url::Url::parse(path)?;
-        if target.origin() != base.origin() {
-            return Err(AppError::OriginViolation(
-                base.origin().ascii_serialization(),
-            ));
-        }
+    let full_url = if absolute.is_some() {
         path.to_string()
     } else {
         let base = api_base_url.trim_end_matches('/');
@@ -888,10 +904,9 @@ async fn api_request_impl_inner(
     let raw_body = res.text().await.unwrap_or_default();
 
     // 6. Post-process: filter archived sessions (local disk SQLite only; skip in Remote mode)
-    let body = if is_remote {
-        raw_body
-    } else {
-        session_archive::filter_archived_from_response(path, method, hermes_home, &raw_body)
+    let body = match archive_filter {
+        Some(filter) => session_archive::filter_archived_from_response(filter, &raw_body),
+        None => raw_body,
     };
 
     Ok(ApiRequestResult {

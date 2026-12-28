@@ -1,4 +1,5 @@
 import type { MouseEvent, ReactNode } from "react";
+import { sessionRowKey } from "@/lib/session-profile";
 import {
   SortableContext,
   verticalListSortingStrategy,
@@ -192,11 +193,11 @@ export function WorkbenchFolderRow({
                       >
                         {sessions.map((sess, index) => (
                           <SortableSessionItem
-                            key={`sort-fld:${folder.id}:${sess.id}`}
+                            key={`sort-fld:${folder.id}:${sessionRowKey(sess)}`}
                             session={sess}
                             groupKey={orderKey}
                             currentFolderId={folder.id}
-                            disabled={collapsed || Boolean(pendingArchiveIds?.has(sess.id))}
+                            disabled={collapsed || Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
                             dropIndicator={sessionDropIndicatorFor(
                               orderKey,
                               sess.id,

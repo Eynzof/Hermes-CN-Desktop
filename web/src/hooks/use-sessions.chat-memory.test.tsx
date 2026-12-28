@@ -21,7 +21,7 @@ vi.mock("@/lib/transport", () => ({
   deleteJSON: (...args: unknown[]) => mockTransport.deleteJSON(...args),
 }));
 
-import { useArchiveSession, useDeleteSession, useDeleteSessions } from "./use-sessions";
+import { useArchiveSession, useDeleteSession, useDeleteSessions, useUnarchiveSession } from "./use-sessions";
 
 describe("use-sessions remembered chat path cleanup", () => {
   let qc: QueryClient;
@@ -49,10 +49,37 @@ describe("use-sessions remembered chat path cleanup", () => {
 
     const { result } = renderHook(() => useArchiveSession({ recordUndoToast: false }), { wrapper });
     await act(async () => {
-      await result.current.mutateAsync("sess-arch");
+      await result.current.mutateAsync({ id: "sess-arch", profile: "default" });
     });
 
     expect(chatRailDestination("default", "/models")).toBe("/");
+  });
+
+  it.each([false, true])("rolls back only B when a mutation fails (archived=%s)", async (archived) => {
+    const key = (profile: string) => ["sessions", profile, 50, 0, "all"];
+    const search = (profile: string) => ["sessions-search", profile, "find"];
+    const before = { sessions: [{ id: "S", profile: "B", archived }], total: 1 };
+    const searchBefore = { results: [{ session_id: "S" }] };
+    qc.setQueryData(key("A"), { sessions: [{ id: "S", profile: "A" }], total: 1 });
+    qc.setQueryData(key("B"), before);
+    qc.setQueryData(search("A"), searchBefore);
+    qc.setQueryData(search("B"), searchBefore);
+    rememberChatPath("A", "/tasks/S?profile=B");
+    const send = archived ? mockTransport.deleteJSON : mockTransport.postJSON;
+    send.mockImplementationOnce(async () => {
+      qc.setQueryData(key("A"), { sessions: [{ id: "new" }], total: 1 });
+      qc.setQueryData(search("A"), { results: [{ session_id: "new" }] });
+      throw new Error("offline");
+    });
+    const { result } = renderHook(archived ? useUnarchiveSession : useArchiveSession, { wrapper });
+    await act(async () => {
+      await expect(result.current.mutateAsync({ id: "S", profile: "B" })).rejects.toThrow("offline");
+    });
+    expect(qc.getQueryData(key("B"))).toEqual(before);
+    expect(qc.getQueryData(search("B"))).toEqual(searchBefore);
+    expect(qc.getQueryData(key("A"))).toEqual({ sessions: [{ id: "new" }], total: 1 });
+    expect(qc.getQueryData(search("A"))).toEqual({ results: [{ session_id: "new" }] });
+    expect(chatRailDestination("A", "/models")).toBe("/tasks/S?profile=B");
   });
 
   it("clears the remembered chat path when deleting that session (single and batch)", async () => {

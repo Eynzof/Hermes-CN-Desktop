@@ -31,7 +31,7 @@ export function ArchiveUndoToast() {
 
   const restore = useCallback(
     async (target: ArchiveUndoEntry) => {
-      await unarchiveSession.mutateAsync(target.sessionId);
+      await unarchiveSession.mutateAsync({ id: target.sessionId, profile: target.profile ?? "default" });
       if (target.wasPinned) {
         pinSession(target.sessionId);
       }

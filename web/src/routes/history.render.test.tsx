@@ -119,6 +119,8 @@ describe("HistoryRoute 5-state semantic icons", () => {
     state.sessionsByProfile.default = [session("outside", "其他项目")];
     renderHistory("/history?workspace=%2Fempty");
     expect(screen.queryByText("其他项目")).toBeNull();
+    expect(screen.getByText("没有符合筛选条件的对话")).toBeTruthy();
+    expect(screen.queryByText("还没有对话")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /清除工作区筛选/ }));
     expect(screen.getByText("其他项目")).toBeTruthy();
   });

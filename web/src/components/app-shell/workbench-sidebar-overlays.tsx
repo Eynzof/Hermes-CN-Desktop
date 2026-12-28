@@ -51,7 +51,7 @@ export interface WorkbenchSidebarOverlaysProps {
   onClearBranchError: () => void;
   onBranchSession: (sess: SessionSummary) => void;
   onCopySessionId: (sess: SessionSummary) => void;
-  onUnarchiveSession: (sessionId: string) => void;
+  onUnarchiveSession: (session: SessionSummary) => void;
   onMoveSessionToFolder: (sess: SessionSummary, folderId: string | null) => void;
   onCloseSessionContextMenu: () => void;
   folderMenuAnchor: FolderRowMenuAnchor | null;
@@ -124,7 +124,7 @@ export function WorkbenchSidebarOverlays({
           onExport={() => void rowActions.handleExport(ctxSession)}
           onArchive={() => rowActions.handleArchive(ctxSession)}
           onUnarchive={
-            ctxSession.archived ? () => onUnarchiveSession(ctxSession.id) : undefined
+            ctxSession.archived ? () => onUnarchiveSession(ctxSession) : undefined
           }
           onDelete={() => rowActions.openDeleteDialog([ctxSession])}
           folderTargets={folderTargets}

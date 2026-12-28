@@ -10,7 +10,7 @@ import type { MessagesResponse, SessionSummary } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
-import { rememberArchivedSession, resetArchiveUndoHistory } from "@/stores/archive-undo";
+import { resetArchiveUndoHistory } from "@/stores/archive-undo";
 import { pinSession, unpinSessions } from "@/lib/session-ui-state";
 import {
   assignSessionToFolder,
@@ -74,7 +74,7 @@ vi.mock("@/hooks/use-sessions", () => ({
   },
   prefetchSessionMessages: state.prefetch,
   useArchiveSession: () => ({ mutate: state.archiveMutate }),
-  useUnarchiveSession: () => ({ mutateAsync: state.unarchiveMutateAsync }),
+  useUnarchiveSession: () => ({ mutate: state.unarchiveMutateAsync, mutateAsync: state.unarchiveMutateAsync }),
   useDeleteSessions: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/use-workspace-actions", () => ({
@@ -236,15 +236,6 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
 
   it("会话行移除常驻三点按钮，悬停仅显示一键归档；右键在光标处弹出完整菜单支持复制会话 ID 与移动到文件夹", async () => {
     const store = getDefaultStore();
-    state.unarchiveMutateAsync.mockResolvedValue({ ok: true });
-    state.archiveMutate.mockImplementation((sessionId: string) => {
-      const target = state.sessions.find((item) => item.id === sessionId);
-      rememberArchivedSession({
-        sessionId,
-        title: target?.title ?? sessionId,
-      });
-    });
-
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -490,7 +481,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     state.sessions = [
       row("s-fld", "双竖栏架构设计", "default", { model: "claude-opus-5-6", preview: "这是一段摘要" }),
       row("s-live", "正在构建发布产物", "default", { model: "deepseek-v4-flash" }),
-      row("s-arch", "已归档的旧方案", "default", { model: "gpt-5.4", archived: true }),
+      row("s-arch", "已归档的旧方案", "B", { model: "gpt-5.4", archived: true }),
     ];
     store.set(chatRuntimeBySessionAtom, {
       "s-live": { ...createEmptyChatRuntime(1), streamStatus: "streaming" },
@@ -526,6 +517,12 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     fireEvent.click(screen.getByRole("button", { name: "已归档" }));
     expect(screen.getByTestId("workbench-archived-banner")).toBeTruthy();
     expect(screen.getByTitle("已归档的旧方案")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消归档" }));
+    fireEvent.contextMenu(screen.getByTitle("已归档的旧方案"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "取消归档" }));
+    expect(state.unarchiveMutateAsync.mock.calls).toEqual([
+      [{ id: "s-arch", profile: "B" }], [{ id: "s-arch", profile: "B" }],
+    ]);
     fireEvent.click(screen.getByRole("button", { name: "返回全部" }));
     expect(screen.getByTitle("双竖栏架构设计")).toBeTruthy();
 
@@ -681,7 +678,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       const nowSec = Math.floor(Date.now() / 1000);
       state.sessions = [
         row("s-active", "当前正在阅读的对话", "default", { last_active: nowSec - 60 }),
-        row("s-peer-1", "待归档会话甲", "default", { last_active: nowSec - 120 }),
+        row("s-active", "待归档会话甲", "B", { last_active: nowSec - 120 }),
         row("s-peer-2", "待归档会话乙", "default", { last_active: nowSec - 180 }),
       ];
 
@@ -691,7 +688,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       });
 
       // 1. Archive active session via hover quick-archive button -> stays on /tasks/s-active & zero backend calls
-      const activeRow = container.querySelector('[data-session-id="s-active"]') as HTMLElement;
+      const activeRow = screen.getByRole("button", { name: "当前正在阅读的对话" });
       fireEvent.click(activeRow.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
       expect(state.archiveMutate).not.toHaveBeenCalled();
       expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
@@ -712,10 +709,12 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
       expect(state.archiveMutate).not.toHaveBeenCalled();
 
-      // 2. Archive s-peer-1 via right-click context menu, and s-peer-2 via quick-archive 2s later
-      const peer1Row = container.querySelector('[data-session-id="s-peer-1"]') as HTMLElement;
+      // 2. Archive B's copy of s-active via the context menu, then quick-archive s-peer-2.
+      const peer1Row = screen.getByRole("button", { name: "待归档会话甲" });
       fireEvent.contextMenu(peer1Row, { clientX: 120, clientY: 180 });
       fireEvent.click(screen.getByRole("menuitem", { name: "归档" }));
+      expect(screen.queryByRole("button", { name: "撤销归档「当前正在阅读的对话」" })).toBeNull();
+      expect(screen.getByRole("button", { name: "撤销归档「待归档会话甲」" })).toBeTruthy();
       expect(state.archiveMutate).not.toHaveBeenCalled();
 
       act(() => {
@@ -726,7 +725,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       fireEvent.click(peer2Row.querySelector('button[data-archive-action="true"]') as HTMLButtonElement);
       expect(container.querySelectorAll('[data-archive-undo-tray="true"]')).toHaveLength(2);
 
-      // Cancel s-peer-2 -> s-peer-1 keeps counting down unaffected
+      // Cancel s-peer-2 while B's countdown continues.
       fireEvent.click(
         container.querySelector(
           '[data-archive-session-id="s-peer-2"] button[data-archive-undo-btn="true"]',
@@ -734,22 +733,22 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       );
       expect(container.querySelectorAll('[data-archive-undo-tray="true"]')).toHaveLength(1);
 
-      // Advance remaining countdown -> s-peer-1 enters collapsing phase, still not committed yet
+      // B enters the collapsing phase before committing.
       act(() => {
         vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS - 2_000);
       });
       const collapsingTray = container.querySelector(
-        '[data-archive-undo-tray="true"][data-archive-session-id="s-peer-1"]',
+        '[data-archive-undo-tray="true"][data-archive-session-id="s-active"]',
       );
       expect(collapsingTray?.getAttribute("data-archive-phase")).toBe("collapsing");
       expect(state.archiveMutate).not.toHaveBeenCalled();
 
-      // Finish collapse -> s-peer-1 commits, s-peer-2 never commits, active session stays on /tasks/s-active
+      // Archiving B must leave the same id in the default profile open.
       act(() => {
         vi.advanceTimersByTime(ARCHIVE_COLLAPSE_MS);
       });
       expect(state.archiveMutate).toHaveBeenCalledTimes(1);
-      expect(state.archiveMutate).toHaveBeenCalledWith("s-peer-1");
+      expect(state.archiveMutate).toHaveBeenCalledWith({ id: "s-active", profile: "B" });
       expect(screen.getByTestId("location").textContent).toBe("/tasks/s-active");
 
       // 3. Archive active session and let full countdown + collapse expire -> commits & navigates away to /
@@ -758,7 +757,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
         vi.advanceTimersByTime(ARCHIVE_COUNTDOWN_MS + ARCHIVE_COLLAPSE_MS);
       });
       expect(state.archiveMutate).toHaveBeenCalledTimes(2);
-      expect(state.archiveMutate).toHaveBeenLastCalledWith("s-active");
+      expect(state.archiveMutate).toHaveBeenLastCalledWith({ id: "s-active", profile: "default" });
       expect(screen.getByTestId("location").textContent).toBe("/");
 
       // 4. Unmounting with an un-cancelled pending archive flushes once
@@ -766,7 +765,7 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
       expect(state.archiveMutate).toHaveBeenCalledTimes(2);
       unmount();
       expect(state.archiveMutate).toHaveBeenCalledTimes(3);
-      expect(state.archiveMutate).toHaveBeenLastCalledWith("s-peer-2");
+      expect(state.archiveMutate).toHaveBeenLastCalledWith({ id: "s-peer-2", profile: "default" });
     } finally {
       vi.useRealTimers();
     }
