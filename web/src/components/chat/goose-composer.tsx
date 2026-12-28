@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -72,6 +72,7 @@ import {
   ComposerAttachmentError,
   type ComposerAttachment,
   type ComposerContextUsage,
+  type ComposerDraftController,
   type ComposerMentionPickerProps,
   type ComposerModelPickerProps,
   type ComposerModelSelection,
@@ -116,6 +117,7 @@ import {
 import { downloadExternalImageFile } from "@/lib/transport";
 import { runtime } from "@/lib/runtime";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { RouteMismatchError } from "@/lib/session-route";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
 import { useComposerModelOptions } from "./use-composer-model-options";
@@ -203,6 +205,8 @@ interface GooseComposerProps {
    * the entire composer tree on every session switch.
    */
   draftScopeKey?: string;
+  /** Imperative handle for route-mismatch recovery to read live edited draft & clear accepted version cleanly (P1-7). */
+  draftControllerRef?: MutableRefObject<ComposerDraftController | null>;
 }
 
 function messageFromError(error: unknown): string {
@@ -298,6 +302,7 @@ export function GooseComposer({
   voiceProfile = null,
   transitionSessionId,
   draftScopeKey,
+  draftControllerRef,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -464,6 +469,7 @@ export function GooseComposer({
     loadOptions: modelPicker?.loadOptions,
     disabled: modelPickerDisabled,
     pickerOpen: modelOpen,
+    scopeKey: modelPicker?.profileScope ?? voiceProfile ?? undefined,
   });
   const submitText = selectedSkill
     ? buildSkillCommandText(selectedSkill.skill.name, value)
@@ -491,7 +497,13 @@ export function GooseComposer({
     return { ...modelOptions, model: undefined, provider: undefined };
   }, [modelOptions, sessionModelStatus]);
   const confirmingModel = sessionModelStatus === "confirming";
-  const submitLabel = confirmingModel ? "正在确认这个对话的模型…"
+  const switchingSessionModel = sessionModelStatus === "switching";
+  const routeBlocked =
+    switchingSessionModel ||
+    sessionModelStatus === "unknown" ||
+    sessionModelStatus === "failed";
+  const submitLabel = switchingSessionModel ? "正在切换模型…"
+    : confirmingModel ? "正在确认这个对话的模型…"
     : steerable ? "立即发送" : queueing ? "排队发送" : "发送消息";
   const savedDefault = modelPicker?.defaultSelection;
   const knownRoute = modelPicker?.selected
@@ -504,7 +516,7 @@ export function GooseComposer({
   const canSend =
     (submitText.length > 0 || availableAttachments.length > 0) &&
     !disabled && (!loading || Boolean(busySubmitMode)) && !queueHint &&
-    !hasProcessingAttachment && !routeProblem;
+    !hasProcessingAttachment && !routeProblem && !routeBlocked;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -632,6 +644,34 @@ export function GooseComposer({
   }, [attachments]);
 
   useEffect(() => {
+    if (!draftControllerRef) return;
+    draftControllerRef.current = {
+      readDraft: () => ({
+        text: valueRef.current,
+        attachments: [...attachmentsRef.current],
+        version: draftRevision.current,
+      }),
+      clearDraftIfVersion: (acceptedVersion: number) => {
+        if (draftRevision.current !== acceptedVersion) return;
+        valueRef.current = "";
+        setDraftValue("");
+        setSelectedSkill(null);
+        setSelectionStart(0);
+        setSelectionEnd(0);
+        setSubmitError("");
+        setAttachments((current) => {
+          current.forEach(revokeAttachmentPreview);
+          return [];
+        });
+        draftRevision.current += 1;
+      },
+    };
+    return () => {
+      draftControllerRef.current = null;
+    };
+  }, [draftControllerRef]);
+
+  useEffect(() => {
     selectedModelRef.current = modelPicker?.selected ?? null;
   }, [modelPicker?.selected]);
 
@@ -727,7 +767,11 @@ export function GooseComposer({
         existing.add(identity);
         additions.push(draft);
       }
-      return additions.length ? [...current, ...additions] : current;
+      if (additions.length) {
+        draftRevision.current += 1;
+        return [...current, ...additions];
+      }
+      return current;
     });
   }, []);
 
@@ -913,7 +957,10 @@ export function GooseComposer({
   const removeAttachment = (id: string) => {
     setAttachments((current) => {
       const target = current.find((item) => item.id === id);
-      if (target) revokeAttachmentPreview(target);
+      if (target) {
+        revokeAttachmentPreview(target);
+        draftRevision.current += 1;
+      }
       return current.filter((item) => item.id !== id);
     });
   };
@@ -930,6 +977,7 @@ export function GooseComposer({
   };
 
   const restoreAttachmentState = (error: unknown, submittedIds: ReadonlySet<string>) => {
+    const isRouteMismatch = error instanceof RouteMismatchError;
     const message = messageFromError(error);
     const failedId = error instanceof ComposerAttachmentError ? error.attachmentId : undefined;
     setAttachments((current) => current.map((item) => {
@@ -938,7 +986,8 @@ export function GooseComposer({
         ? { ...item, status: "error", error: message }
         : { ...item, status: "ready", error: undefined, progress: undefined };
     }));
-    setSubmitError(message);
+    // RouteMismatchBanner renders the inline 2-button recovery UI cleanly.
+    if (!isRouteMismatch) setSubmitError(message);
   };
 
   const updateAttachment: ComposerSubmitControls["updateAttachment"] = (id, patch) => {
@@ -1814,6 +1863,21 @@ export function GooseComposer({
                 reasoningPicker={integratedReasoningPicker}
               />
             ) : null}
+            {modelPicker?.pendingRoute ? (
+              <span
+                className={s.pill}
+                data-testid="composer-pending-route"
+                title={
+                  modelPicker.pendingRoute.state === "awaiting_confirm"
+                    ? `待确认切换为 ${modelPicker.pendingRoute.model}`
+                    : `下轮将切换为 ${modelPicker.pendingRoute.model}`
+                }
+              >
+                {modelPicker.pendingRoute.state === "awaiting_confirm"
+                  ? `待确认切换为 ${modelPicker.pendingRoute.model}`
+                  : `下轮将切换为 ${modelPicker.pendingRoute.model}`}
+              </span>
+            ) : null}
             {showMeta && (
               <>
                 <span className={s.pill}>本地模式</span>
@@ -1852,7 +1916,7 @@ export function GooseComposer({
                   : `${submitLabel}（${submitHint}）`)}
               >
                 <SendIcon />
-                <span>{confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
+                <span>{switchingSessionModel ? "切换中…" : confirmingModel ? "确认中…" : steerable ? "立即发送" : queueing ? "排队" : "发送"}</span>
               </button>
             )}
           </div>
@@ -1880,6 +1944,7 @@ export function GooseComposer({
           sessionModelStatus={sessionModelStatus}
           onRetrySessionModel={modelPicker?.onRetrySessionModel}
           selected={modelPicker?.selected}
+          pendingRoute={modelPicker?.pendingRoute}
           switchingModel={switchingModel}
           onSelectModel={(selection) => void selectModel(selection)}
           onSelectAndSetDefault={modelPicker?.onSelectAndSetDefault

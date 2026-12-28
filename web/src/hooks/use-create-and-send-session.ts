@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
 import { useNavigate } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
 import type {
@@ -7,29 +7,58 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import type { ReasoningEffort } from "@/lib/reasoning-effort";
-import { activeSessionIdAtom } from "@/stores/ui";
+import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
-import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { confirmSessionModel, ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { useOptionalConfirm } from "@/lib/use-confirm";
 import { awaitRoutePreload } from "@/lib/route-preload";
 import { sessionRoute } from "@/lib/session-profile";
+import {
+  effectiveRouteTargetOf,
+  expectedRouteTokenOf,
+  parseRouteView,
+  sameRouteTarget,
+} from "@/lib/session-route";
+import {
+  readSessionRouteFromStore,
+  setRouteMismatchAtom,
+} from "@/stores/session-route";
+
+const declineGuardedModel = async () => false;
 
 interface CreateAndSendOptions {
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
-  createSession?: (options?: { cwd?: string; reasoningEffort?: ReasoningEffort | null }) => Promise<string>;
+  createSession?: (options?: {
+    cwd?: string;
+    reasoningEffort?: ReasoningEffort | null;
+    profile?: string | null;
+  }) => Promise<string>;
   /** 在哪个档案里新建对话；不传是当前档案。 */
   profile?: string | null;
   /** Invoked synchronously right before switching route into the newly created session. */
   onBeforeOpen?: (sessionId: string, meta?: { title?: string }) => void;
 }
 
+function selectionsMatch(
+  route: { model?: string | null; provider?: string | null } | null | undefined,
+  desired: { model?: string | null; provider?: string | null } | null | undefined,
+): boolean {
+  if (!route?.model?.trim() || !desired?.model?.trim()) return true;
+  if (desired.provider?.trim() && route.provider?.trim()) {
+    return sameRouteTarget(route, desired);
+  }
+  return route.model.trim() === desired.model.trim();
+}
 
 export function useCreateAndSendSession() {
+  const store = useStore();
   const navigate = useNavigate();
   const gateway = useGateway();
   const submitPrompt = useSubmitRecoverablePrompt(gateway);
-  const { createSession, closeSession, setSessionTitle } = gateway;
+  const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
+  const { createSession, closeSession, setSessionModel, setSessionTitle, clearModelConfirmToken } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -39,12 +68,13 @@ export function useCreateAndSendSession() {
   ) => {
     const startedAt = performance.now();
     const workspacePath = payload.workspacePath?.trim() || undefined;
-    // Bake the composer's thinking-effort into session.create so the backend
-    // builds the first-turn agent with the user's effort instead of its
-    // medium default (lib/session-create.ts). The later config.set below
-    // remains as a hot-update for adopted draft sessions and live agents.
-    // Wait in parallel for in-flight DetailRoute/markdown preloads (capped at
-    // 250ms) so switching routes never flashes a Suspense loading blank.
+    const ownerProfile = options?.profile?.trim() || store.get(activeProfileAtom);
+
+    // H192 P0-6: NEVER bake an unconfirmed non-default model/provider into
+    // session.create (Core skips _selection_guard_refusal on session.create and
+    // exempts same-route mutations). Create the lazy default-profile session first,
+    // then run guarded confirmSessionModel -> session.mutate(model) BEFORE opening
+    // or submitting the first prompt.
     const [sessionId] = await Promise.all([
       (options?.createSession ?? createSession)({
         cwd: workspacePath,
@@ -58,39 +88,155 @@ export function useCreateAndSendSession() {
     ]);
     const createdMs = Math.round(performance.now() - startedAt);
     const title = titleFromPrompt(payload.text || payload.attachments[0]?.name || "");
-    if (payload.modelSelection?.model) {
-      rememberSessionModelOverride(sessionId, payload.modelSelection);
+    const desiredSelection = payload.modelSelection ?? options?.defaultModel ?? null;
+
+    let frozenRecord = readSessionRouteFromStore(store, ownerProfile, [sessionId]);
+    let frozenRoute = frozenRecord?.route ?? null;
+    const initialTarget = effectiveRouteTargetOf(frozenRoute);
+    const explicitSelection = payload.modelSelection?.model?.trim() ? payload.modelSelection : null;
+    const needsGuardedModelSwitch = Boolean(
+      explicitSelection &&
+        (!frozenRoute ||
+          Boolean(frozenRoute.pending) ||
+          !selectionsMatch(initialTarget, explicitSelection)),
+    );
+
+    if (needsGuardedModelSwitch && explicitSelection) {
+      try {
+        const switched = await confirmSessionModel(
+          (sid, model, provider, confirmed) =>
+            setSessionModel(sid, model, provider, confirmed, ownerProfile),
+          confirm,
+          sessionId,
+          explicitSelection.model,
+          explicitSelection.provider,
+          {
+            profile: ownerProfile,
+            onCancel: () => clearModelConfirmToken?.(sessionId, ownerProfile),
+          },
+        );
+        const wireRoute = parseRouteView(switched?.route);
+        if (wireRoute) {
+          frozenRoute = wireRoute;
+          frozenRecord = {
+            route: wireRoute,
+            fromWireRouteView: true,
+            origin: "rpc_mutate",
+            observedAt: Date.now(),
+            observedSeq: 0,
+          };
+        } else {
+          frozenRecord = readSessionRouteFromStore(store, ownerProfile, [sessionId]);
+          frozenRoute = frozenRecord?.route ?? null;
+        }
+      } catch (error) {
+        // User declined cost/data-policy confirmation or switch failed before sending:
+        // drop the empty session, keep the Home composer draft, and never open/send.
+        await closeSession(sessionId, ownerProfile).catch(() => {});
+        throw error;
+      }
     }
-    try {
-      await submitPrompt({
-        kind: "new", sessionId, defaultModel: options?.defaultModel,
-        open() {
-          options?.onBeforeOpen?.(sessionId, { title });
-          setActiveSessionId(sessionId);
-          navigate(sessionRoute(sessionId, options?.profile));
-          console.debug(`[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`);
+
+    const openSession = () => {
+      options?.onBeforeOpen?.(sessionId, { title });
+      setActiveSessionId(sessionId);
+      navigate(sessionRoute(sessionId, options?.profile));
+      console.debug(
+        `[new-session] opened after ${Math.round(performance.now() - startedAt)}ms (create ${createdMs}ms)`,
+      );
+    };
+
+    // H192 P0-4: Verify the effective authoritative wire target (pending ?? active,
+    // NOT only active route.model) matches what Home Composer displayed and is not
+    // awaiting confirmation. On any drift or injected pending mismatch, open with
+    // RouteMismatchBanner + preserved draft instead of sending on the wrong model.
+    const effectiveTarget = effectiveRouteTargetOf(frozenRoute);
+    const hasUnmatchedPending = Boolean(
+      frozenRoute?.pending &&
+        (!desiredSelection?.model || !selectionsMatch(effectiveTarget, desiredSelection)),
+    );
+    if (
+      frozenRecord?.fromWireRouteView &&
+      frozenRoute &&
+      (Boolean(effectiveTarget?.awaitingConfirm) ||
+        hasUnmatchedPending ||
+        (desiredSelection?.model && !selectionsMatch(effectiveTarget, desiredSelection)))
+    ) {
+      store.set(setRouteMismatchAtom, {
+        profile: ownerProfile,
+        sessionId,
+        expectedModel: desiredSelection?.model,
+        expectedProvider: desiredSelection?.provider,
+        actualRoute: frozenRoute,
+        draft: {
+          text: payload.text,
+          attachments: payload.attachments,
+          workspacePath: payload.workspacePath,
+          reasoningEffort: payload.reasoningEffort,
+          skillCommandNames: payload.skillCommandNames,
         },
-      }, payload, controls);
+        actionKind: "send",
+        createdAt: Date.now(),
+      });
+      openSession();
+      return sessionId;
+    }
+
+    if (explicitSelection) {
+      rememberSessionModelOverride(sessionId, explicitSelection);
+    }
+
+    const frozenExpectedRoute = frozenRecord?.fromWireRouteView
+      ? expectedRouteTokenOf(frozenRoute)
+      : undefined;
+
+    try {
+      // Strip modelSelection from payload so useSubmitRecoverablePrompt NEVER replays
+      // setSessionModel on initial send or on any subsequent retry (H192 P0-4).
+      const { modelSelection: _appliedSelection, ...sendPayload } = payload;
+      await submitPrompt(
+        {
+          kind: "new",
+          sessionId,
+          ownerProfile,
+          expectedRoute: frozenExpectedRoute,
+          expectedSelection: desiredSelection,
+          open: openSession,
+        },
+        sendPayload,
+        controls,
+      );
     } catch (error) {
-      // A pre-send failure before the chat opened (e.g. the profile switched):
-      // drop the empty session this call created; the composer keeps the draft.
-      if (error instanceof ModelSelectionCancelled) await closeSession(sessionId).catch(() => {});
+      if (error instanceof ModelSelectionCancelled) {
+        await closeSession(sessionId, ownerProfile).catch(() => {});
+      }
       throw error;
     }
 
     if (title) {
-      void setSessionTitle(sessionId, title).catch((titleError) => {
+      void setSessionTitle(sessionId, title, ownerProfile).catch((titleError) => {
         const fallbackTitle = titleWithSessionSuffix(title, sessionId);
         if (!fallbackTitle || fallbackTitle === title) {
           console.warn("Failed to set session title:", titleError);
           return;
         }
-        void setSessionTitle(sessionId, fallbackTitle).catch(() => {
+        void setSessionTitle(sessionId, fallbackTitle, ownerProfile).catch(() => {
           console.warn("Failed to set fallback session title:", titleError);
         });
       });
     }
 
     return sessionId;
-  }, [closeSession, createSession, submitPrompt, navigate, setActiveSessionId, setSessionTitle]);
+  }, [
+    clearModelConfirmToken,
+    closeSession,
+    confirm,
+    createSession,
+    navigate,
+    setActiveSessionId,
+    setSessionModel,
+    setSessionTitle,
+    store,
+    submitPrompt,
+  ]);
 }

@@ -235,8 +235,13 @@ export function MessageStatsFooter({
     inlineParts.push(`思考 ${formatTokens(stats.reasoningTokens)}`);
   }
   if (stats.tokPerSec !== undefined) inlineParts.push(`${formatTokPerSec(stats.tokPerSec)} tok/s`);
+  const hasPopoverMeta =
+    inlineParts.length > 0 ||
+    Boolean(stats.model) ||
+    Boolean(stats.executedRoute) ||
+    Boolean(stats.fallbackFrom);
 
-  if (inlineParts.length === 0) return null;
+  if (!hasPopoverMeta) return null;
 
   const risk = finishReasonRisk(stats.finishReason);
   // P2-2：TTFT / 耗时 / tokens / tok/s 默认不铺在每条回复下面，收进「统计」
@@ -281,6 +286,24 @@ export function MessageStatsFooter({
                 <>
                   <dt>模型</dt>
                   <dd className={s.messageStatsModel} title={stats.model}>{stats.model}</dd>
+                </>
+              ) : null}
+              {stats.executedRoute ? (
+                <>
+                  <dt>实际执行</dt>
+                  <dd className={s.messageStatsModel} title={`${stats.executedRoute.provider} / ${stats.executedRoute.model}`}>
+                    {stats.executedRoute.model}
+                    {stats.executedRoute.provider ? ` (${stats.executedRoute.provider})` : ""}
+                  </dd>
+                </>
+              ) : null}
+              {stats.fallbackFrom ? (
+                <>
+                  <dt>降级来源</dt>
+                  <dd className={s.messageStatsModel} data-risk="warn" title={`${stats.fallbackFrom.provider} / ${stats.fallbackFrom.model}`}>
+                    {stats.fallbackFrom.model}
+                    {stats.fallbackFrom.provider ? ` (${stats.fallbackFrom.provider})` : ""}
+                  </dd>
                 </>
               ) : null}
               {stats.tokensInput !== undefined ? (

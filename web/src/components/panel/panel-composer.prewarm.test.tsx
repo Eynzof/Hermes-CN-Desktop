@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   activeProfile: "default",
   connect: vi.fn(async () => {}),
-  createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string }) => Promise<string>>(),
+  createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string; model?: string; provider?: string }) => Promise<string>>(),
   closeSession: vi.fn(async (_sessionId: string) => {}),
   adoptCreatedSession: vi.fn((_sessionId: string) => {}),
   createAndSendSession: vi.fn<
@@ -85,6 +85,8 @@ vi.mock("@/lib/runtime", async (importOriginal) => {
 });
 
 import { PanelComposer } from "./panel-composer";
+import { forgetLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
+import { __clearRecordedPromptsForTests, getRecordedPromptForSession } from "@/lib/retry-last-prompt";
 import { __resetSessionProfilesForTests, advanceProfileSwitchGeneration } from "@/lib/session-profile";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { writeWorkspacePath } from "@/lib/workspaces";
@@ -112,6 +114,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  forgetLastUsedModel();
   __resetUiStoreForTests();
   delete window.__HERMES_RUNTIME__;
   delete (window as { hermesDesktop?: unknown }).hermesDesktop;
@@ -281,5 +284,68 @@ describe("PanelComposer prewarm workspace reuse", () => {
 
     const inputWork = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     expect(inputWork.value).toBe("");
+  });
+
+  it("never bakes unconfirmed non-default model/provider into prewarm session.create so Core confirmation guards run on send (H192 P0-6)", async () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createSession).toHaveBeenLastCalledWith({
+      cwd: undefined,
+      activate: false,
+      profile: undefined,
+    });
+
+    // Picking a non-default model MUST NOT recreate a draft with unconfirmed model/provider baked into session.create.
+    rememberLastUsedModel({ model: "qwen3:32b", provider: "custom:strata" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+    expect(mocks.closeSession).not.toHaveBeenCalled();
+
+    // Sending reuses the lazy default-profile draft and hands modelSelection to useCreateAndSendSession for guarded confirmSessionModel.
+    const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "use new model" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createAndSendSession.mock.calls[0]?.[0]).toMatchObject({
+      text: "use new model",
+      modelSelection: { model: "qwen3:32b", provider: "custom:strata" },
+    });
+    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-1");
+  });
+
+  it("P1-7: records Home first send under the active non-default chatProfile so first retry preserves attachments", async () => {
+    __clearRecordedPromptsForTests();
+    mocks.activeProfile = "work";
+    window.__HERMES_RUNTIME__ = {
+      ...(window.__HERMES_RUNTIME__ ?? {}),
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "work",
+    } as typeof window.__HERMES_RUNTIME__;
+    mocks.createAndSendSession.mockImplementationOnce(async (_payload, _controls, options) => {
+      const sid = options?.createSession ? await options.createSession() : "cold-work-1";
+      (options as { onBeforeOpen?: (id: string) => void } | undefined)?.onBeforeOpen?.(sid);
+      return sid;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "work first prompt" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
+    expect(getRecordedPromptForSession(["draft-1"], "work")?.text).toBe("work first prompt");
+    expect(getRecordedPromptForSession(["draft-1"], "default")).toBeUndefined();
   });
 });

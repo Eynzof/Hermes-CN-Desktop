@@ -134,4 +134,16 @@ describe("createDeltaCoalescer", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(["replay_epoch", "subscription_id", "profile", "admission_id"])(
+    "never merges text across different %s values on the same session and turn",
+    (key) => {
+      const { applied, coalescer } = setup();
+      for (const id of ["x", "y"]) {
+        coalescer.dispatch({ ...delta("same", id), turn_id: "same", [key]: id } as GatewayEvent);
+      }
+      coalescer.flush();
+      expect(applied.map((event) => event.payload)).toEqual([{ text: "x" }, { text: "y" }]);
+    },
+  );
 });

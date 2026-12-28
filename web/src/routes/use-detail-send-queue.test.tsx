@@ -1,0 +1,506 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { createStore, Provider } from "jotai";
+import type { PropsWithChildren } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueuePanel } from "@/components/composer/queue-panel";
+import {
+  __clearRecordedPromptsForTests,
+  getRecordedPromptForSession,
+  recordLastSubmittedPrompt,
+} from "@/lib/retry-last-prompt";
+import { RouteMismatchError } from "@/lib/session-route";
+import {
+  enqueueQueuedPrompt,
+  rebindQueuedPromptsRoute,
+  removeQueuedPrompt,
+} from "@/stores/composer-queue";
+import { promptNoticeKey, promptNoticesAtom } from "@/stores/prompt-recovery";
+import { useDetailSendQueue } from "./use-detail-send-queue";
+
+const QUEUE_KEY = "test-profile:sess-q";
+const trackedIds: string[] = [];
+
+function clearQueue() {
+  for (const id of trackedIds.splice(0)) {
+    removeQueuedPrompt(QUEUE_KEY, id);
+  }
+}
+
+beforeEach(() => {
+  clearQueue();
+});
+
+afterEach(() => {
+  clearQueue();
+  cleanup();
+});
+
+describe("useDetailSendQueue (H192 queue governance)", () => {
+  it("pauses auto-drain on external route drift and resumes only after explicit user confirmation", async () => {
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const redirectSession = vi.fn().mockResolvedValue("rejected");
+    const timelineRef = { current: vi.fn() };
+
+    const e1 = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "queued follow-up",
+        attachments: [],
+        ownerProfile: "test-profile",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "claude-sonnet-4-6",
+        routeProvider: "anthropic",
+      },
+      1000,
+    )!;
+    trackedIds.push(e1.id);
+
+    type Props = { busy: boolean; completions: number; token: string; model: string; provider: string };
+    const { result, rerender } = renderHook(
+      ({ busy, completions, token, model, provider }: Props) =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "test-profile",
+          runtimeSessionId: "gw-q",
+          runtimeIsBusy: busy,
+          normalCompletions: completions,
+          enabledSkillNames: [],
+          currentRouteToken: token,
+          currentRouteModel: model,
+          currentRouteProvider: provider,
+          submitPayload,
+          redirectSession,
+          timelineRef,
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      {
+        initialProps: {
+          busy: true,
+          completions: 0,
+          token: "rt1:11111111111111111111111111111111",
+          model: "claude-sonnet-4-6",
+          provider: "anthropic",
+        },
+      },
+    );
+
+    // External config change / other client changes route while turn settles.
+    rerender({
+      busy: false,
+      completions: 1,
+      token: "rt1:22222222222222222222222222222222",
+      model: "qwen3:32b",
+      provider: "custom:strata",
+    });
+
+    // Auto-drain MUST be paused and expose routeDriftHold.
+    expect(submitPayload).not.toHaveBeenCalled();
+    expect(result.current.routeDriftHold).toMatchObject({
+      currentModel: "qwen3:32b",
+      queuedModel: "claude-sonnet-4-6",
+    });
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // User clicks "continue with current model" -> rebinds route & drains with new token.
+    await act(async () => {
+      result.current.routeDriftHold?.onContinueWithCurrentRoute();
+    });
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(submitPayload).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "queued follow-up" }),
+      undefined,
+      expect.objectContaining({
+        queued: true,
+        expectedRoute: "rt1:22222222222222222222222222222222",
+      }),
+    );
+    expect(result.current.queuedPrompts).toHaveLength(0);
+  });
+
+  it("auto-drains cleanly when the user explicitly switched model in Composer and rebound the queue", async () => {
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const timelineRef = { current: null };
+
+    const e2 = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "rebound message",
+        attachments: [],
+        ownerProfile: "test-profile",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "old-model",
+        routeProvider: "openai",
+      },
+      2000,
+    )!;
+    trackedIds.push(e2.id);
+
+    type Props = { busy: boolean; completions: number; token: string; model: string; provider: string };
+    const { result, rerender } = renderHook(
+      ({ busy, completions, token, model, provider }: Props) =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "test-profile",
+          runtimeSessionId: "gw-q",
+          runtimeIsBusy: busy,
+          normalCompletions: completions,
+          enabledSkillNames: [],
+          currentRouteToken: token,
+          currentRouteModel: model,
+          currentRouteProvider: provider,
+          submitPayload,
+          redirectSession: vi.fn().mockResolvedValue("rejected"),
+          timelineRef,
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      {
+        initialProps: {
+          busy: true,
+          completions: 0,
+          token: "rt1:11111111111111111111111111111111",
+          model: "old-model",
+          provider: "openai",
+        },
+      },
+    );
+
+    // Explicit Composer switch rebinds queue entries to the new token.
+    act(() => {
+      rebindQueuedPromptsRoute(QUEUE_KEY, {
+        token: "rt1:99999999999999999999999999999999",
+        model: "new-model",
+        provider: "custom:strata",
+      });
+    });
+
+    await act(async () => {
+      rerender({
+        busy: false,
+        completions: 1,
+        token: "rt1:99999999999999999999999999999999",
+        model: "new-model",
+        provider: "custom:strata",
+      });
+    });
+
+    expect(result.current.routeDriftHold).toBeNull();
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(submitPayload).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "rebound message" }),
+      undefined,
+      expect.objectContaining({
+        queued: true,
+        expectedRoute: "rt1:99999999999999999999999999999999",
+      }),
+    );
+  });
+
+  it("surfaces non-mismatch drain errors visibly instead of swallowing them and keeps entry on RouteMismatchError", async () => {
+    const submitPayload = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("gateway unreachable"))
+      .mockRejectedValueOnce(
+        new RouteMismatchError({
+          expectedToken: "rt1:11111111111111111111111111111111",
+          actualModel: "actual-m",
+          actualProvider: "openai",
+          reason: "route_mismatch",
+          actualRoute: {
+            model: "actual-m",
+            provider: "openai",
+            source: "profile_default",
+            revision: 5,
+            token: "rt1:22222222222222222222222222222222",
+            pending: null,
+            conflict: null,
+          },
+        }),
+      );
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "queued item",
+        attachments: [],
+        ownerProfile: "test-profile",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "old-model",
+      },
+      3000,
+    )!;
+    trackedIds.push(entry.id);
+
+    const { result } = renderHook(() =>
+      useDetailSendQueue({
+        queueKey: QUEUE_KEY,
+        taskId: "sess-q",
+        ownerProfile: "test-profile",
+        runtimeSessionId: "gw-q",
+        runtimeIsBusy: false,
+        normalCompletions: 0,
+        enabledSkillNames: [],
+        currentRouteToken: "rt1:11111111111111111111111111111111",
+        currentRouteModel: "old-model",
+        submitPayload,
+        redirectSession: vi.fn().mockResolvedValue("rejected"),
+        timelineRef: { current: null },
+        onPrefillQueuedEntry: vi.fn(),
+      }),
+    );
+
+    // 1. Network error -> surfaced in drainError, entry kept.
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(result.current.drainError).toContain("队列发送失败");
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // 2. RouteMismatchError -> delegated to RouteMismatchBanner (no redundant drainError), entry kept.
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(result.current.drainError).toBeUndefined();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+  });
+
+  it("P1-5: holds pre-upgrade / unbound queue entries (missing routeToken) under route-guard-v1 instead of silently binding", async () => {
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const unbound = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "legacy queued message without routeToken",
+        attachments: [],
+        ownerProfile: "test-profile",
+        // routeToken intentionally omitted (pre-upgrade / persisted before route-guard-v1)
+      },
+      4000,
+    )!;
+    trackedIds.push(unbound.id);
+
+    const { result } = renderHook(() =>
+      useDetailSendQueue({
+        queueKey: QUEUE_KEY,
+        taskId: "sess-q",
+        ownerProfile: "test-profile",
+        runtimeSessionId: "gw-q",
+        runtimeIsBusy: false,
+        normalCompletions: 1,
+        enabledSkillNames: [],
+        supportsRouteGuard: true,
+        currentRouteToken: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        currentRouteModel: "qwen3:32b",
+        currentRouteProvider: "custom:strata",
+        submitPayload,
+        redirectSession: vi.fn().mockResolvedValue("rejected"),
+        timelineRef: { current: null },
+        onPrefillQueuedEntry: vi.fn(),
+      }),
+    );
+
+    // Auto-drain MUST hold and surface routeDriftHold.
+    expect(submitPayload).not.toHaveBeenCalled();
+    expect(result.current.routeDriftHold).not.toBeNull();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // Manual onQueueSendNow MUST also refuse silent binding while unbound.
+    await act(async () => {
+      result.current.onQueueSendNow(unbound.id);
+    });
+    expect(submitPayload).not.toHaveBeenCalled();
+    expect(result.current.drainError).toContain("尚未绑定当前会话模型");
+
+    // Only explicit user confirmation rebinds and drains with currentRouteToken.
+    await act(async () => {
+      result.current.routeDriftHold?.onContinueWithCurrentRoute();
+    });
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(submitPayload).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "legacy queued message without routeToken" }),
+      undefined,
+      expect.objectContaining({
+        queued: true,
+        queuedEntryId: unbound.id,
+        expectedRoute: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        onDelivered: expect.any(Function),
+      }),
+    );
+    expect(result.current.queuedPrompts).toHaveLength(0);
+  });
+
+  it("P0-5 & P1-5: passes ownerProfile on immediate steer, blocks steer & disables QueuePanel button while drifted/unbound, isolates retry-last-prompt by profile, and clears stale busy notices on settlement", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+
+    // 1. P0-5 retry-last-prompt isolation across equal session IDs in chief vs cfo.
+    __clearRecordedPromptsForTests();
+    recordLastSubmittedPrompt(
+      ["dup-sess"],
+      {
+        text: "cfo prompt",
+        attachments: [{ id: "cfo-a", kind: "file", name: "doc.md", source: "path", path: "/cfo/doc.md", status: "ready" }],
+      },
+      "cfo",
+    );
+    recordLastSubmittedPrompt(
+      ["dup-sess"],
+      {
+        text: "chief prompt",
+        attachments: [{ id: "chief-a", kind: "file", name: "plan.md", source: "path", path: "/chief/plan.md", status: "ready" }],
+      },
+      "chief",
+    );
+    expect(getRecordedPromptForSession(["dup-sess"], "chief")?.attachments[0]?.path).toBe("/chief/plan.md");
+    expect(getRecordedPromptForSession(["dup-sess"], "cfo")?.attachments[0]?.path).toBe("/cfo/doc.md");
+
+    // 2. Drifted/unbound busy queue entry blocks immediate steer AND disables QueuePanel sendNow button.
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "steer me safely",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-a",
+      },
+      5000,
+    )!;
+    trackedIds.push(entry.id);
+
+    // Seed a stale busy retry notice bound to entry.id (P1-5).
+    const noticeKey = promptNoticeKey("chief", "sess-q", "live-user-1");
+    store.set(promptNoticesAtom, {
+      [noticeKey]: {
+        profile: "chief",
+        sessionId: "sess-q",
+        queuedEntryId: entry.id,
+        messageId: "live-user-1",
+        text: "steer me safely",
+        status: "unsent",
+        reason: "session busy",
+        check: vi.fn(),
+        resend: vi.fn(),
+        refreshAfterTurn: vi.fn().mockResolvedValue(undefined),
+        observeHistory: vi.fn(),
+      },
+    });
+
+    type Props = { token: string; model: string };
+    const { result, rerender } = renderHook(
+      ({ token, model }: Props) =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "chief",
+          runtimeSessionId: "gw-chief",
+          runtimeIsBusy: true,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          supportsRouteGuard: true,
+          currentRouteToken: token,
+          currentRouteModel: model,
+          submitPayload,
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      {
+        initialProps: { token: "rt1:22222222222222222222222222222222", model: "model-b" },
+        wrapper,
+      },
+    );
+
+    // While drifted (entry has tok-1, current has tok-2): QueuePanel disables "立即发送" and steerQueuedEntry refuses to call redirectSession!
+    render(
+      <QueuePanel
+        entries={result.current.queuedPrompts}
+        busy
+        editingId={null}
+        routeDriftHold={result.current.routeDriftHold}
+        onSendNow={result.current.onQueueSendNow}
+        onEdit={result.current.onQueueEdit}
+        onDelete={result.current.onQueueDelete}
+      />,
+    );
+    expect((screen.getByRole("button", { name: "立即发送这条排队消息" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).not.toHaveBeenCalled();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // Once routes align, immediate steer passes explicit ownerProfile="chief" AND clears the stale busy notice (P0-5 & P1-5)!
+    rerender({ token: "rt1:11111111111111111111111111111111", model: "model-a" });
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).toHaveBeenCalledWith("gw-chief", "steer me safely", "chief");
+    expect(result.current.queuedPrompts).toHaveLength(0);
+    expect(store.get(promptNoticesAtom)[noticeKey]).toBeUndefined();
+  });
+
+  it("P1-5: blocks immediate steer (session.redirect) and disables QueuePanel sendNow when currentRouteToken is absent (awaiting_confirm)", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "blocked during awaiting_confirm",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-a",
+      },
+      6000,
+    )!;
+    trackedIds.push(entry.id);
+
+    const { result } = renderHook(
+      () =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "chief",
+          runtimeSessionId: "gw-chief",
+          runtimeIsBusy: true,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          supportsRouteGuard: true,
+          currentRouteToken: undefined, // awaiting_confirm clears expectedRouteToken
+          currentRouteModel: "expensive-b",
+          submitPayload: vi.fn().mockResolvedValue(undefined),
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.routeDriftHold).toMatchObject({ awaitingConfirm: true });
+    render(
+      <QueuePanel
+        entries={result.current.queuedPrompts}
+        busy
+        editingId={null}
+        routeDriftHold={result.current.routeDriftHold}
+        onSendNow={result.current.onQueueSendNow}
+        onEdit={result.current.onQueueEdit}
+        onDelete={result.current.onQueueDelete}
+      />,
+    );
+    expect((screen.getByRole("button", { name: "立即发送这条排队消息" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /改用 .* 继续发送/ })).toBeNull();
+
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).not.toHaveBeenCalled();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+    expect(result.current.drainError).toContain("尚未确认");
+  });
+});

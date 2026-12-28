@@ -3,8 +3,12 @@ import { AttachmentUploadResult } from "@hermes/protocol";
 import {
   CanonicalSessionTracker,
   normalizeCanonicalResult,
+  parseProviderModelValue,
+  ROUTE_GUARD_CAPABILITY,
   translateCanonicalRequest,
 } from "./gateway-canonical";
+import { buildGatewayModelConfigValue } from "./provider-id";
+import { extractRouteMismatch } from "./session-route";
 import { GatewayClient, GatewayRpcError } from "./gateway-client";
 import { fetchCronJobsAcrossProfiles } from "@/hooks/use-cron";
 import { __resetSessionProfilesForTests } from "./session-profile";
@@ -596,5 +600,318 @@ describe("gateway-canonical protocol adapter", () => {
     expect(fetchJobs).toHaveBeenCalledTimes(2);
     expect(jobs.map((j) => `${j.profile}:${j.id}`)).toEqual(["default:j-default", "work:j-work"]);
     expect(new GatewayRpcError(4001, "err", { revision: 2 }).data?.revision).toBe(2);
+  });
+
+  it("parses real buildGatewayModelConfigValue payloads and preserves colon model IDs (H192)", () => {
+    expect(
+      parseProviderModelValue(buildGatewayModelConfigValue("qwen3:32b", "custom:strata")),
+    ).toEqual({ model: "qwen3:32b", provider: "custom:strata" });
+    expect(
+      parseProviderModelValue(buildGatewayModelConfigValue("vendor/model:free", "openrouter")),
+    ).toEqual({ model: "vendor/model:free", provider: "openrouter" });
+    expect(
+      parseProviderModelValue(buildGatewayModelConfigValue("moa", "moa")),
+    ).toEqual({ model: "moa", provider: "moa" });
+    expect(parseProviderModelValue("qwen3:32b")).toEqual({ model: "qwen3:32b" });
+    expect(parseProviderModelValue("vendor/model:free")).toEqual({ model: "vendor/model:free" });
+    expect(parseProviderModelValue("mistral:latest")).toEqual({ model: "mistral:latest" });
+    expect(parseProviderModelValue("deepseek:deepseek-v4")).toEqual({
+      model: "deepseek-v4",
+      provider: "deepseek",
+    });
+
+    // Structured { model, provider } takes direct precedence without string flag encoding.
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteDescribe({
+      instance_id: "inst-h192",
+      profile_id: "/tmp/h",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+    expect(
+      translateCanonicalRequest(
+        "config.set",
+        {
+          session_id: "s-col",
+          key: "model",
+          model: "qwen3:32b",
+          provider: "custom:strata",
+          profile: "cfo",
+          confirm: "tok-confirm-123",
+        },
+        tracker,
+      ),
+    ).toEqual({
+      kind: "mutate",
+      sessionId: "s-col",
+      operation: "model",
+      payload: { model: "qwen3:32b", provider: "custom:strata", confirm: "tok-confirm-123" },
+      profile: "cfo",
+      needsGeneration: true,
+    });
+  });
+
+  it("normalizes canonical status:'deferred' to deferred:true while preserving authoritative route", () => {
+    const deferredRoute = {
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      source: "session_pick",
+      revision: 3,
+      token: "rt1:11111111111111111111111111111111",
+      pending: {
+        model: "qwen3:32b",
+        provider: "custom:strata",
+        token: "rt1:22222222222222222222222222222222",
+        state: "queued",
+      },
+      conflict: null,
+    };
+    const normalized = normalizeCanonicalResult(
+      "config.set",
+      {
+        session_id: "s1",
+        operation: "model",
+        status: "deferred",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+        route: deferredRoute,
+      },
+      { session_id: "s1", key: "model", model: "qwen3:32b", provider: "custom:strata" },
+    ) as Record<string, unknown>;
+
+    expect(normalized.deferred).toBe(true);
+    expect(normalized.status).toBe("deferred");
+    expect(normalized.route).toEqual(deferredRoute);
+  });
+
+  it("gates expected_route on route-guard-v1 capability across prompt.submit, prompt.replace_queued, and rewind", () => {
+    const withGuard = new CanonicalSessionTracker();
+    withGuard.noteDescribe({
+      instance_id: "inst-new",
+      profile_id: "/tmp/h",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+    expect(withGuard.hasCapability(ROUTE_GUARD_CAPABILITY)).toBe(true);
+
+    const withoutGuard = new CanonicalSessionTracker();
+    withoutGuard.noteDescribe({
+      instance_id: "inst-old",
+      profile_id: "/tmp/h",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1"],
+    });
+    expect(withoutGuard.hasCapability(ROUTE_GUARD_CAPABILITY)).toBe(false);
+
+    const token = "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    expect(
+      translateCanonicalRequest(
+        "prompt.submit",
+        { session_id: "s1", text: "hi", client_message_id: "sub-1", expected_route: token, profile: "cfo" },
+        withGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: { session_id: "s1", text: "hi", submission_id: "sub-1", expected_route: token, profile: "cfo" },
+    });
+    expect(
+      translateCanonicalRequest(
+        "prompt.submit",
+        { session_id: "s1", text: "hi", client_message_id: "sub-2", expected_route: token, profile: "cfo" },
+        withoutGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: { session_id: "s1", text: "hi", submission_id: "sub-2", profile: "cfo" },
+    });
+
+    expect(
+      translateCanonicalRequest(
+        "prompt.replace_queued",
+        { session_id: "s1", text: "updated", expected_route: token, profile: "cfo" },
+        withGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "prompt.replace_queued",
+      params: { session_id: "s1", text: "updated", expected_route: token, profile: "cfo" },
+    });
+    expect(
+      translateCanonicalRequest(
+        "prompt.replace_queued",
+        { session_id: "s1", text: "updated", expected_route: token, profile: "cfo" },
+        withoutGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "prompt.replace_queued",
+      params: { session_id: "s1", text: "updated", profile: "cfo" },
+    });
+
+    expect(
+      translateCanonicalRequest(
+        "session.mutate",
+        {
+          session_id: "s1",
+          operation: "rewind",
+          profile: "cfo",
+          payload: { target_message_id: 42, expected_route: token },
+        },
+        withGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "session.mutate",
+      params: {
+        session_id: "s1",
+        operation: "rewind",
+        profile: "cfo",
+        payload: { target_message_id: 42, expected_route: token },
+      },
+    });
+
+    expect(
+      translateCanonicalRequest(
+        "session.mutate",
+        {
+          session_id: "s1",
+          operation: "rewind",
+          profile: "cfo",
+          payload: { target_message_id: 42, expected_route: token },
+        },
+        withoutGuard,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "session.mutate",
+      params: {
+        session_id: "s1",
+        operation: "rewind",
+        profile: "cfo",
+        payload: { target_message_id: 42 },
+      },
+    });
+  });
+
+  it("preserves explicit profile across all RPCs after reconnect tracker.resetAll() and fails closed before describe renegotiation", () => {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteDescribe({
+      instance_id: "inst-1",
+      profile_id: "/tmp/h",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+    tracker.noteSessionResult("session.resume", "s-work", { revision: 2, execution_generation: 1 }, "work");
+    // Simulate WS reconnect clearing tracker session metadata & describe state.
+    tracker.resetAll();
+    expect(tracker.getSession("s-work", "work")).toBeUndefined();
+    expect(tracker.describeState).toBe("pending");
+
+    // Before runtime.describe resolves on the new socket, guarded writes MUST fail closed.
+    expect(() =>
+      translateCanonicalRequest(
+        "prompt.submit",
+        {
+          session_id: "s-work",
+          text: "before describe",
+          expected_route: "rt1:11111111111111111111111111111111",
+          profile: "work",
+        },
+        tracker,
+      ),
+    ).toThrow(/无法确认内核路由守卫能力/);
+
+    // Re-negotiate runtime.describe on the reconnected socket.
+    tracker.noteDescribe({
+      instance_id: "inst-1",
+      profile_id: "/tmp/h",
+      authority_epoch: 2,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+
+    expect(
+      translateCanonicalRequest(
+        "config.set",
+        { session_id: "s-work", key: "model", model: "qwen3:32b", provider: "custom:strata", profile: "work" },
+        tracker,
+      ),
+    ).toMatchObject({ kind: "mutate", profile: "work", operation: "model" });
+    expect(
+      translateCanonicalRequest(
+        "prompt.submit",
+        {
+          session_id: "s-work",
+          text: "after reconnect",
+          expected_route: "rt1:11111111111111111111111111111111",
+          profile: "work",
+        },
+        tracker,
+      ),
+    ).toMatchObject({
+      kind: "send",
+      method: "prompt.submit",
+      params: { profile: "work", expected_route: "rt1:11111111111111111111111111111111" },
+    });
+    expect(
+      translateCanonicalRequest(
+        "session.usage",
+        { session_id: "s-work", profile: "work" },
+        tracker,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "session.stats",
+      params: { session_id: "s-work", profile: "work" },
+    });
+  });
+
+  it("parses 4009 route_mismatch (both nested route and flat actual_*) and ignores legacy 4009 session busy", () => {
+    const withRoute = new GatewayRpcError(4009, "route_mismatch", {
+      reason: "route_mismatch",
+      admitted: false,
+      expected_route: "rt1:11111111111111111111111111111111",
+      actual_token: "rt1:22222222222222222222222222222222",
+      actual_model: "gpt-5.4",
+      actual_provider: "openai",
+      actual_source: "profile_default",
+      actual_revision: 7,
+      route: {
+        model: "gpt-5.4",
+        provider: "openai",
+        source: "profile_default",
+        revision: 7,
+        token: "rt1:22222222222222222222222222222222",
+        pending: null,
+        conflict: null,
+      },
+    });
+    const parsedFull = extractRouteMismatch(withRoute);
+    expect(parsedFull?.expectedToken).toBe("rt1:11111111111111111111111111111111");
+    expect(parsedFull?.actualRoute.model).toBe("gpt-5.4");
+    expect(parsedFull?.actualRoute.revision).toBe(7);
+
+    const flatOnly = new GatewayRpcError(4009, "route_mismatch", {
+      reason: "route_mismatch",
+      expected_route: "rt1:11111111111111111111111111111111",
+      actual_token: "rt1:33333333333333333333333333333333",
+      actual_model: "qwen3:32b",
+      actual_provider: "custom:strata",
+      actual_source: "session_pick",
+      actual_revision: 9,
+    });
+    const parsedFlat = extractRouteMismatch(flatOnly);
+    expect(parsedFlat?.actualRoute).toMatchObject({
+      model: "qwen3:32b",
+      provider: "custom:strata",
+      source: "session_pick",
+      revision: 9,
+      token: "rt1:33333333333333333333333333333333",
+    });
+
+    // Legacy 4009 session busy must NOT be misclassified as route_mismatch.
+    const legacyBusy = new GatewayRpcError(4009, "session busy", { reason: "session_busy" });
+    expect(extractRouteMismatch(legacyBusy)).toBeNull();
   });
 });

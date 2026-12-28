@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SessionMutateResult } from "./rollback";
 import {
   ActiveProfileResponse,
   ApprovalBoundary,
@@ -10,15 +11,22 @@ import {
   AudioSpeakResponse,
   AudioTranscriptionResponse,
   CommandsCatalogResult,
+  ConfigSetResult,
   ConfigUpdateRequest,
   CronJob,
   CronJobsResponse,
   CronRunDetail,
   CronRunsResponse,
   ElevenLabsVoicesResponse,
+  ExecutedRoute,
+  FallbackFrom,
   FsListResponse,
+  GatewayKnownEvent,
   GatewayMessageUsage,
   GatewayModelProvider,
+  PendingRouteView,
+  PromptSubmitParams,
+  RouteView,
   MemoryPendingActionResponse,
   MemoryPendingResponse,
   MemoryProviderConfigResponse,
@@ -35,7 +43,9 @@ import {
   ProfileSummary,
   SearchResponse,
   SessionBranchResult,
+  SessionDetail,
   SessionEditResult,
+  SessionInfo,
   SessionRegenerateResult,
   SessionResumeResult,
   SessionUndoResult,
@@ -1437,5 +1447,161 @@ describe("ConfigUpdateRequest schema", () => {
     ).toEqual({
       config: { model: "qwen", approval: { mode: "manual" } },
     });
+  });
+});
+
+describe("H192 route-guard-v1 protocol schemas", () => {
+  const sampleRoute = {
+    model: "qwen3:32b",
+    provider: "custom:strata",
+    provider_label: "Strata",
+    base_url: "http://127.0.0.1:8080/v1",
+    api_mode: "chat_completions",
+    source: "session_pick" as const,
+    revision: 7,
+    token: "rt1:abcdef0123456789abcdef0123456789",
+    pending: {
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      token: "rt1:11111111111111111111111111111111",
+      state: "queued" as const,
+    },
+    conflict: {
+      dropped_model: "old-model",
+      dropped_provider: "custom:deleted",
+      reason: "provider_not_routable",
+    },
+  };
+
+  it("parses RouteView, PendingRouteView, ExecutedRoute, FallbackFrom, and SessionInfo", () => {
+    expect(RouteView.parse(sampleRoute)).toMatchObject({
+      model: "qwen3:32b",
+      provider: "custom:strata",
+      source: "session_pick",
+      revision: 7,
+      token: sampleRoute.token,
+      pending: { model: "claude-sonnet-4-6", state: "queued" },
+      conflict: { dropped_model: "old-model", reason: "provider_not_routable" },
+    });
+    expect(PendingRouteView.parse(sampleRoute.pending)).toEqual(sampleRoute.pending);
+    expect(
+      ExecutedRoute.parse({
+        model: "fallback-mini",
+        provider: "openrouter",
+        base_url: null,
+        api_mode: "chat_completions",
+      }),
+    ).toEqual({
+      model: "fallback-mini",
+      provider: "openrouter",
+      base_url: undefined,
+      api_mode: "chat_completions",
+    });
+    expect(FallbackFrom.parse({ model: "qwen3:32b", provider: "custom:strata" })).toEqual({
+      model: "qwen3:32b",
+      provider: "custom:strata",
+    });
+    expect(SessionInfo.parse({ model: "qwen3:32b", provider: "custom:strata", route: sampleRoute }).route).toMatchObject({
+      token: sampleRoute.token,
+    });
+  });
+
+  it("accepts route/status/expected_route across SessionDetail, SessionCreateResult, SessionResumeResult, SessionUsageResult, ConfigSetResult, PromptSubmitParams", () => {
+    expect(
+      SessionDetail.parse({
+        id: "s1",
+        model: "qwen3:32b",
+        title: "H192",
+        started_at: 1,
+        ended_at: null,
+        message_count: 2,
+        input_tokens: 10,
+        output_tokens: 20,
+        estimated_cost_usd: null,
+        route: sampleRoute,
+      }).route?.token,
+    ).toBe(sampleRoute.token);
+    expect(SessionCreateResult.parse({ session_id: "s1", info: { route: sampleRoute } }).info?.route?.token).toBe(sampleRoute.token);
+    expect(SessionResumeResult.parse({ session_id: "s1", info: { route: sampleRoute } }).info?.route?.token).toBe(sampleRoute.token);
+    expect(SessionUsageResult.parse({ model: "qwen3:32b", route: sampleRoute }).route?.token).toBe(sampleRoute.token);
+    expect(
+      ConfigSetResult.parse({ key: "model", value: "qwen3:32b", status: "deferred", deferred: true, route: sampleRoute }),
+    ).toMatchObject({ status: "deferred", deferred: true, route: { token: sampleRoute.token } });
+    expect(
+      PromptSubmitParams.parse({ session_id: "s1", text: "hi", expected_route: sampleRoute.token }).expected_route,
+    ).toBe(sampleRoute.token);
+    expect(
+      SessionMutateResult.parse({ session_id: "s1", operation: "rewind", rewound_count: 4 }).rewound_count,
+    ).toBe(4);
+  });
+
+  it("parses route-guard-v1 GatewayKnownEvent variants strictly (not raw fallback) without injecting absent optional keys", () => {
+    const infoEv = GatewayKnownEvent.parse({
+      type: "session.info",
+      session_id: "s1",
+      payload: { route: sampleRoute },
+    });
+    expect(infoEv.type).toBe("session.info");
+    if (infoEv.type === "session.info") {
+      expect(infoEv.payload?.route?.token).toBe(sampleRoute.token);
+    }
+
+    const updatedEv = GatewayKnownEvent.parse({
+      type: "session.updated",
+      session_id: "s1",
+      payload: { operation: "model", status: "deferred", route: sampleRoute },
+    });
+    expect(updatedEv.type).toBe("session.updated");
+    if (updatedEv.type === "session.updated") {
+      expect(updatedEv.payload?.status).toBe("deferred");
+      expect(updatedEv.payload?.route?.pending?.token).toBe(sampleRoute.pending.token);
+    }
+
+    const completeEv = GatewayKnownEvent.parse({
+      type: "message.complete",
+      session_id: "s1",
+      payload: {
+        text: "ok",
+        executed_route: { model: "fallback-mini", provider: "openrouter" },
+        fallback_from: { model: "qwen3:32b", provider: "custom:strata" },
+      },
+    });
+    expect(completeEv.type).toBe("message.complete");
+    if (completeEv.type === "message.complete") {
+      expect(completeEv.payload?.executed_route).toEqual({
+        model: "fallback-mini",
+        provider: "openrouter",
+      });
+      expect(completeEv.payload?.fallback_from).toEqual({
+        model: "qwen3:32b",
+        provider: "custom:strata",
+      });
+    }
+
+    const plainComplete = GatewayKnownEvent.parse({
+      type: "message.complete",
+      session_id: "s1",
+      payload: { text: "plain" },
+    });
+    expect(plainComplete.payload).toEqual({ text: "plain" });
+
+    const failedEv = GatewayKnownEvent.parse({
+      type: "turn.failed",
+      session_id: "s1",
+      payload: {
+        code: 4009,
+        reason: "route_mismatch",
+        submission_id: "sub-claim-1",
+        admission_id: "adm-claim-1",
+        route: sampleRoute,
+      },
+    });
+    expect(failedEv.type).toBe("turn.failed");
+    if (failedEv.type === "turn.failed") {
+      expect(failedEv.payload?.code).toBe(4009);
+      expect(failedEv.payload?.reason).toBe("route_mismatch");
+      expect(failedEv.payload?.route?.token).toBe(sampleRoute.token);
+    }
+    expect(parseGatewayEvent({ type: "turn.failed", session_id: "s1", payload: { code: 4009, route: sampleRoute } }).type).toBe("turn.failed");
   });
 });

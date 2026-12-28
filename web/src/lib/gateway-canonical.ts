@@ -22,24 +22,36 @@
  * unit-tested directly against Core's canonical wire contracts.
  */
 
-export type CanonicalApprovalChoice = "once" | "deny" | "session" | "always";
+import {
+  CanonicalSessionTracker,
+  approvalChoices,
+  normalizeApprovalChoice,
+  normalizePromptPayload,
+  pendingPrompts,
+  promptRequestId,
+  type CanonicalApprovalChoice,
+  type CanonicalPromptMeta,
+  type CanonicalSessionMeta,
+} from "./gateway-canonical-tracker";
+import {
+  parseProviderModelValue,
+  resolveGuardedExpectedRoute,
+  ROUTE_GUARD_CAPABILITY,
+  type CanonicalDescribeState,
+} from "./gateway-model-parse";
 
-export interface CanonicalPromptMeta {
-  kind: "approval" | "clarify";
-  executionGeneration: number;
-  choices?: CanonicalApprovalChoice[];
-}
-
-export interface CanonicalSessionMeta {
-  executionGeneration?: number;
-  revision?: number;
-  subscriptionId?: string;
-  replayEpoch?: string;
-  lastSequence?: number;
-  profile?: string;
-  prompts: Map<string, CanonicalPromptMeta>;
-  confirmTokens: Map<string, string>;
-}
+export {
+  CanonicalSessionTracker,
+  ROUTE_GUARD_CAPABILITY,
+  approvalChoices,
+  normalizePromptPayload,
+  parseProviderModelValue,
+  promptRequestId,
+  type CanonicalApprovalChoice,
+  type CanonicalDescribeState,
+  type CanonicalPromptMeta,
+  type CanonicalSessionMeta,
+};
 
 export type CanonicalAction =
   | { kind: "passthrough" }
@@ -79,20 +91,6 @@ export function mimeFromAttachmentPath(filePath: string): string {
   return "application/octet-stream";
 }
 
-function parseProviderModelValue(raw: string): { model: string; provider?: string } {
-  const trimmed = raw.trim();
-  const colon = trimmed.indexOf(":");
-  if (colon > 0 && colon < trimmed.length - 1) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    // Avoid splitting URLs or model IDs without explicit provider prefix.
-    if (/^[a-z0-9][a-z0-9._-]*$/i.test(prefix) && rest && !rest.startsWith("//")) {
-      return { provider: prefix, model: rest };
-    }
-  }
-  return { model: trimmed };
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -107,262 +105,6 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** The authority's prompt_id wins over any legacy request_id on the same event. */
-export function promptRequestId(payload: Record<string, unknown>): string {
-  return asNonEmptyString(payload.prompt_id) ?? asNonEmptyString(payload.request_id) ?? "";
-}
-
-const PROMPT_EVENTS = new Set(["approval.request", "clarify.request", "approval.settled", "clarify.settled"]);
-
-/** Keep the legacy ID alias for event consumers such as notification deduplication. */
-export function normalizePromptPayload(type: unknown, raw: unknown): unknown {
-  if (typeof type !== "string" || !PROMPT_EVENTS.has(type)) return raw;
-  const payload = asRecord(raw);
-  const id = payload && asNonEmptyString(payload.prompt_id);
-  return id ? { ...payload, request_id: id } : raw;
-}
-
-function isApprovalChoice(choice: unknown): choice is CanonicalApprovalChoice {
-  return choice === "once" || choice === "deny" || choice === "session" || choice === "always";
-}
-
-export function approvalChoices(payload: Record<string, unknown>): CanonicalApprovalChoice[] | undefined {
-  return Array.isArray(payload.choices) ? payload.choices.filter(isApprovalChoice) : undefined;
-}
-
-function approvalChoice(input: unknown, offered?: CanonicalApprovalChoice[]): CanonicalApprovalChoice {
-  // Core approval/gate.py aliases all mean single-use. PendingControls checks
-  // membership *before* reaching that alias handling.
-  const choice = input === "approve" || input === "approved" || input === "allow" ? "once" : input;
-  if (!isApprovalChoice(choice) || (offered && !offered.includes(choice))) {
-    throw new Error("当前审批不支持此选项");
-  }
-  return choice;
-}
-
-function pendingPrompts(raw: unknown) {
-  if (!Array.isArray(raw)) return undefined;
-  return raw.flatMap((item) => {
-    const prompt = asRecord(item);
-    if (!prompt || (prompt.kind !== "approval" && prompt.kind !== "clarify")) return [];
-    const request_id = promptRequestId(prompt);
-    const execution_generation = asInt(prompt.execution_generation);
-    if (!request_id || execution_generation === undefined) return [];
-    return [{ ...prompt, kind: prompt.kind, request_id, execution_generation } as const];
-  });
-}
-
-export class CanonicalSessionTracker {
-  private _isCanonical = false;
-  private _capabilities: string[] = [];
-  private sessions = new Map<string, CanonicalSessionMeta>();
-  private readonly resuming = new Set<Record<string, unknown>[]>();
-
-  /** Core attaches the live stream before finishing the resume reply. Fold in
-   * only prompt changes after its snapshot, before the UI resets its runtime. */
-  async reconcileResume<T>(reply: Promise<T>): Promise<T> {
-    const events: Record<string, unknown>[] = [];
-    this.resuming.add(events);
-    try {
-      const result = await reply;
-      const snapshot = asRecord(result);
-      const last = asInt(snapshot?.last_sequence);
-      if (!events.length || !snapshot || last === undefined || !Array.isArray(snapshot.prompts)) return result;
-      const prompts = new Map<string, Record<string, unknown>>();
-      for (const raw of snapshot.prompts) {
-        const prompt = asRecord(raw);
-        if (prompt) prompts.set(promptRequestId(prompt), prompt);
-      }
-      for (const frame of events) {
-        if (frame.session_id !== snapshot.session_id || frame.replay_epoch !== snapshot.replay_epoch ||
-            (asInt(frame.seq) ?? asInt(frame.session_seq) ?? -1) <= last) continue;
-        const payload = asRecord(frame.payload);
-        if (!payload) continue;
-        const id = promptRequestId(payload);
-        if (frame.type === "approval.request" || frame.type === "clarify.request") {
-          prompts.set(id, payload);
-        } else {
-          const current = prompts.get(id);
-          if (current && frame.type === `${current.kind}.settled` &&
-              current.execution_generation === payload.execution_generation) prompts.delete(id);
-        }
-      }
-      return { ...result, prompts: [...prompts.values()] };
-    } finally {
-      this.resuming.delete(events);
-    }
-  }
-
-  get isCanonicalGateway(): boolean {
-    return this._isCanonical;
-  }
-
-  get capabilities(): readonly string[] {
-    return this._capabilities;
-  }
-
-  hasCapability(name: string): boolean {
-    return this._capabilities.includes(name);
-  }
-
-  private ensureSession(sessionId: string): CanonicalSessionMeta {
-    let meta = this.sessions.get(sessionId);
-    if (!meta) {
-      meta = { prompts: new Map(), confirmTokens: new Map() };
-      this.sessions.set(sessionId, meta);
-    }
-    return meta;
-  }
-
-  getSession(sessionId: string): CanonicalSessionMeta | undefined {
-    return this.sessions.get(sessionId);
-  }
-
-  noteDescribe(result: unknown): void {
-    const rec = asRecord(result);
-    if (!rec) return;
-    if (typeof rec.instance_id === "string" && typeof rec.authority_epoch === "number") {
-      this._isCanonical = true;
-      if (Array.isArray(rec.capabilities)) {
-        this._capabilities = rec.capabilities.filter((c): c is string => typeof c === "string");
-      }
-    }
-  }
-
-  noteNotCanonical(): void {
-    this._isCanonical = false;
-    this._capabilities = [];
-  }
-
-  noteSessionResult(
-    method: string,
-    sessionId: string | undefined,
-    result: unknown,
-    profile?: string,
-  ): void {
-    const rec = asRecord(result);
-    if (!rec) return;
-
-    const info = asRecord(rec.info);
-    if (
-      info?.desktop_protocol === "hermes-gateway-v1" ||
-      (typeof rec.execution_generation === "number" && typeof rec.subscription_id === "string")
-    ) {
-      this._isCanonical = true;
-    }
-
-    const sid = asNonEmptyString(rec.session_id) ?? asNonEmptyString(sessionId);
-    if (!sid) return;
-
-    const meta = this.ensureSession(sid);
-    if (profile) meta.profile = profile;
-
-    const gen = asInt(rec.execution_generation);
-    if (gen !== undefined) meta.executionGeneration = gen;
-    const rev = asInt(rec.revision);
-    if (rev !== undefined) meta.revision = rev;
-    const sub = asNonEmptyString(rec.subscription_id);
-    if (sub) meta.subscriptionId = sub;
-    const epoch = asNonEmptyString(rec.replay_epoch);
-    if (epoch) meta.replayEpoch = epoch;
-    const seq = asInt(rec.last_sequence);
-    if (seq !== undefined) meta.lastSequence = seq;
-
-    const prompts = pendingPrompts(rec.prompts);
-    if (prompts) {
-      // A snapshot is authoritative even when every prompt settled while offline.
-      if (method === "session.resume") meta.prompts.clear();
-      for (const prompt of prompts) {
-        meta.prompts.set(prompt.request_id, {
-          kind: prompt.kind,
-          executionGeneration: prompt.execution_generation,
-          ...(prompt.kind === "approval" ? { choices: approvalChoices(prompt) } : {}),
-        });
-      }
-    }
-
-    if (
-      method === "session.mutate" &&
-      (rec.confirm_required === true || rec.status === "confirmation_required")
-    ) {
-      const token = asNonEmptyString(rec.confirm);
-      if (token) meta.confirmTokens.set("model", token);
-    } else if (
-      method === "session.mutate" &&
-      rec.operation === "model" &&
-      !rec.confirm_required &&
-      rec.status !== "confirmation_required"
-    ) {
-      meta.confirmTokens.delete("model");
-    }
-
-    if (method === "session.detach" && rec.detached === true) {
-      meta.subscriptionId = undefined;
-    }
-  }
-
-  noteEvent(rawFrame: Record<string, unknown>): void {
-    const sid = asNonEmptyString(rawFrame.session_id);
-    if (!sid) return;
-    const meta = this.ensureSession(sid);
-
-    const seq = asInt(rawFrame.seq) ?? asInt(rawFrame.session_seq);
-    if (seq !== undefined) meta.lastSequence = seq;
-    const epoch = asNonEmptyString(rawFrame.replay_epoch);
-    if (epoch) meta.replayEpoch = epoch;
-
-    const payload = asRecord(rawFrame.payload);
-    const gen = asInt(rawFrame.execution_generation);
-    const eventType = asNonEmptyString(rawFrame.type);
-    if (eventType && PROMPT_EVENTS.has(eventType)) {
-      for (const events of this.resuming) events.push(rawFrame);
-    }
-    if (eventType === "approval.settled" || eventType === "clarify.settled") {
-      // A cleanup can refer to the previous generation. It must not move the
-      // session's generation fence back or remove a newer prompt with this ID.
-      if (!payload) return;
-      const id = promptRequestId(payload);
-      const prompt = meta.prompts.get(id);
-      const settledGen = asInt(payload.execution_generation) ?? gen;
-      if (prompt && eventType === `${prompt.kind}.settled` &&
-          (settledGen === undefined || prompt.executionGeneration === settledGen)) {
-        meta.prompts.delete(id);
-      }
-      return;
-    }
-    if (gen !== undefined) meta.executionGeneration = gen;
-    if (!payload) return;
-    const payloadGen = asInt(payload.execution_generation);
-    if (payloadGen !== undefined) meta.executionGeneration = payloadGen;
-    const payloadRev = asInt(payload.revision);
-    if (payloadRev !== undefined) meta.revision = payloadRev;
-
-    if (eventType === "approval.request" || eventType === "clarify.request") {
-      const promptId = promptRequestId(payload);
-      const effectiveGen = payloadGen ?? gen ?? meta.executionGeneration;
-      if (promptId && effectiveGen !== undefined) {
-        meta.prompts.set(promptId, {
-          kind: eventType === "approval.request" ? "approval" : "clarify",
-          executionGeneration: effectiveGen,
-          ...(eventType === "approval.request" ? { choices: approvalChoices(payload) } : {}),
-        });
-      }
-    }
-  }
-
-  resetSubscriptions(): void {
-    for (const meta of this.sessions.values()) {
-      meta.subscriptionId = undefined;
-    }
-  }
-
-  resetAll(): void {
-    this._isCanonical = false;
-    this._capabilities = [];
-    this.sessions.clear();
-  }
-}
-
 /**
  * Translate a client RPC request into canonical `hermes-gateway-v1` wire format.
  * Only called when `tracker.isCanonicalGateway` is true.
@@ -375,7 +117,10 @@ export function translateCanonicalRequest(
 ): CanonicalAction {
   const sessionId = asNonEmptyString(params.session_id);
   const profile = asNonEmptyString(params.profile);
-  const meta = sessionId ? tracker.getSession(sessionId) : undefined;
+  if (sessionId && !profile && tracker.hasAmbiguousProfile(sessionId)) {
+    throw new Error("存在同名跨档案会话，缺少明确的 profile 参数，已拒绝请求。");
+  }
+  const meta = sessionId ? tracker.getSession(sessionId, profile) : undefined;
   const effectiveProfile = profile ?? meta?.profile;
 
   switch (method) {
@@ -461,7 +206,47 @@ export function translateCanonicalRequest(
       ] as const) {
         if (params[passthroughKey] !== undefined) out[passthroughKey] = params[passthroughKey];
       }
+      const guardedRoute = resolveGuardedExpectedRoute(params.expected_route, {
+        describeState: tracker.describeState,
+        hasRouteGuard: tracker.hasCapability(ROUTE_GUARD_CAPABILITY),
+      });
+      if (guardedRoute) out.expected_route = guardedRoute;
       return { kind: "send", method: "prompt.submit", params: out };
+    }
+
+    case "prompt.replace_queued": {
+      const out: Record<string, unknown> = { ...params };
+      if (effectiveProfile && !asNonEmptyString(out.profile)) {
+        out.profile = effectiveProfile;
+      }
+      const guardedRoute = resolveGuardedExpectedRoute(out.expected_route, {
+        describeState: tracker.describeState,
+        hasRouteGuard: tracker.hasCapability(ROUTE_GUARD_CAPABILITY),
+      });
+      if (guardedRoute) out.expected_route = guardedRoute;
+      else delete out.expected_route;
+      return { kind: "send", method: "prompt.replace_queued", params: out };
+    }
+
+    case "session.mutate": {
+      const out: Record<string, unknown> = { ...params };
+      if (effectiveProfile && !asNonEmptyString(out.profile)) {
+        out.profile = effectiveProfile;
+      }
+      if (out.operation === "rewind") {
+        const payload = asRecord(out.payload) ?? {};
+        const guardedRoute = resolveGuardedExpectedRoute(payload.expected_route, {
+          describeState: tracker.describeState,
+          hasRouteGuard: tracker.hasCapability(ROUTE_GUARD_CAPABILITY),
+        });
+        if (guardedRoute) {
+          out.payload = { ...payload, expected_route: guardedRoute };
+        } else if ("expected_route" in payload) {
+          const { expected_route: _dropped, ...rest } = payload;
+          out.payload = rest;
+        }
+      }
+      return { kind: "send", method: "session.mutate", params: out };
     }
 
     case "session.interrupt": {
@@ -522,7 +307,7 @@ export function translateCanonicalRequest(
           execution_generation: gen,
           prompt_id: promptId,
           ...(method === "approval.respond"
-            ? { choice: approvalChoice(params.choice, promptMeta?.choices) }
+            ? { choice: normalizeApprovalChoice(params.choice, promptMeta?.choices) }
             : { answer: typeof params.answer === "string" ? params.answer : "" }),
           ...(effectiveProfile ? { profile: effectiveProfile } : {}),
         },
@@ -601,9 +386,14 @@ export function translateCanonicalRequest(
           needsGeneration: true,
         };
       }
-      // key === "model"
-      const rawValue = asNonEmptyString(params.value) ?? "";
-      const parsed = parseProviderModelValue(rawValue);
+      // key === "model": prefer structured { model, provider } directly; fall back to
+      // legacy string value parsing only when callers haven't passed structured fields.
+      const structuredModel = asNonEmptyString(params.model);
+      const structuredProvider = asNonEmptyString(params.provider);
+      const parsed = structuredModel
+        ? { model: structuredModel, provider: structuredProvider }
+        : parseProviderModelValue(asNonEmptyString(params.value) ?? "");
+      const effectiveProvider = structuredProvider ?? parsed.provider;
       const confirmToken =
         params.confirm_expensive_model === true
           ? asNonEmptyString(params.confirm) ?? meta?.confirmTokens.get("model")
@@ -614,7 +404,7 @@ export function translateCanonicalRequest(
         operation: "model",
         payload: {
           model: parsed.model,
-          ...(parsed.provider ? { provider: parsed.provider } : {}),
+          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
           ...(confirmToken ? { confirm: confirmToken } : {}),
         },
         profile: effectiveProfile,
@@ -676,8 +466,12 @@ export function normalizeCanonicalResult(
     return {
       ...rec,
       key: "model",
-      value: asNonEmptyString(rec.model) ?? asNonEmptyString(originalParams.value),
+      value:
+        asNonEmptyString(rec.model) ??
+        asNonEmptyString(originalParams.model) ??
+        asNonEmptyString(originalParams.value),
       ...(rec.status === "confirmation_required" ? { confirm_required: true } : {}),
+      ...(rec.status === "deferred" ? { deferred: true } : {}),
     };
   }
 

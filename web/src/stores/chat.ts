@@ -63,7 +63,8 @@ import {
 } from "./chat-runtime/parts";
 
 import {
-  bindReplyToTurn,
+  applyPromptReceipt,
+  attachSteerToAssistant,
   eventSeq,
   isUnboundPrompt,
   markActiveReplyIncomplete,
@@ -493,83 +494,6 @@ export const bindPromptReceiptAtom = atom(
   },
 );
 
-const hasVisibleAssistantOutput = (parts: readonly HermesMessagePart[]) =>
-  parts.some((p) => p.type === "tool" || p.type === "image" || p.type === "moa_reference" || (p.type === "text" && Boolean(p.text.trim())));
-
-function attachSteerToAssistant(
-  runtime: ChatSessionRuntime,
-  targetId: string,
-  userMessage: HermesUIMessage,
-  drop: readonly (HermesUIMessage | undefined)[],
-  now: number,
-): ChatSessionRuntime {
-  const cleaned = runtime.messages.filter((message) => !drop.includes(message));
-  const at = cleaned.findIndex((message) => message.id === targetId);
-  const target = at >= 0 ? cleaned[at] : undefined;
-  if (!target) return runtime;
-  const prev = at > 0 ? cleaned[at - 1] : undefined;
-  const text = looseComparableText(textFromParts(userMessage.parts));
-  const hasImages = userMessage.parts.some((p) => p.type === "image");
-  const dup = !hasImages && prev?.role === "user" && Boolean(text) && looseComparableText(textFromParts(prev.parts)) === text;
-  if (!hasVisibleAssistantOutput(target.parts) && target.metadata?.joinedMidway !== true) {
-    if (dup) return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
-    if (prev?.role !== "user") {
-      const turnId = target.metadata?.gatewayTurnId;
-      cleaned.splice(at, 0, turnId ? { ...userMessage, metadata: { ...userMessage.metadata, gatewayTurnId: turnId } } : userMessage);
-      return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
-    }
-  }
-  const parts: HermesMessagePart[] = userMessage.parts.flatMap((part) =>
-    part.type === "text" ? (part.text.trim() ? [{ type: "steer" as const, text: part.text.trim() }] : []) : [part]);
-  return updateMessage({ ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now }, target.id, (m) => ({
-    ...m, parts: [...withoutProgressParts(m.parts), ...parts],
-  }));
-}
-
-function applyPromptReceipt(runtime: ChatSessionRuntime, reply: HermesUIMessage, receipt: PromptReceipt): ChatSessionRuntime {
-  const at = runtime.messages.indexOf(reply);
-  const other = runtime.messages.slice(0, at).reverse().find((message) =>
-    message.role === "assistant" && message.status === "streaming" && message.metadata?.gatewayTurnId);
-
-  if (typeof receipt.turn_id === "string" && receipt.turn_id) {
-    const messageId = typeof receipt.message_id === "string" ? receipt.message_id : undefined;
-    return bindReplyToTurn(runtime, reply.id, receipt.turn_id, messageId);
-  }
-  if (receipt.status === "queued") {
-    return updateMessage(runtime, reply.id, (message) => ({
-      ...message, metadata: { ...message.metadata, promptQueued: true },
-    }));
-  }
-  if ((receipt.status === "steered" || receipt.status === "redirected") && other) {
-    const prompt = runtime.messages[at - 1];
-    if (prompt?.role !== "user") {
-      return { ...runtime, messages: runtime.messages.filter((m) => m !== reply), activeAssistantId: other.id };
-    }
-    return attachSteerToAssistant(runtime, other.id, prompt, [reply, prompt], runtime.updatedAt);
-  }
-  // 没有回执编号（子进程跑的回合）：事件里也不会有，按老办法认当前这条。
-  const adoptable = {
-    ...runtime,
-    messages: runtime.messages.map((message) => {
-      if (message.metadata?.clientMessageId !== reply.metadata?.clientMessageId) return message;
-      const { clientMessageId: _dropped, ...metadata } = message.metadata ?? {};
-      return { ...message, metadata };
-    }),
-  };
-  // 回执之前就到了的事件已经另开了一条，收回来。
-  if (!other || other.createdAt < reply.createdAt || other.id !== runtime.activeAssistantId) return adoptable;
-  const { gatewayTurnId, messageId } = other.metadata ?? {};
-  const moved = {
-    ...adoptable,
-    activeAssistantId: reply.id,
-    messages: adoptable.messages.flatMap((message) => {
-      if (message.id === other.id) return [];
-      return [message.id === reply.id ? { ...message, parts: other.parts } : message];
-    }),
-  };
-  return bindReplyToTurn(moved, reply.id, gatewayTurnId!, messageId);
-}
-
 /** 重连后没能补齐漏掉的事件：当前回复缺了一段，合并时以历史补全。 */
 export const markReplyIncompleteAtom = atom(null, (_get, set, sessionId: string) => {
   set(chatRuntimeBySessionAtom, (state) =>
@@ -808,7 +732,7 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
   })().catch(() => {});
 }
 
-export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) => {
+export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, preserveRoute = false) => {
   if (!event.session_id) return;
   const stop = get(stoppingTurnsAtom)[event.session_id];
   if (stop && (event.type === "message.complete" || event.type === "error" || (!stop.waiting && event.type === "message.start"))) {
@@ -825,7 +749,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent) 
     const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
       const next = reduceGatewayEvent(runtime, event);
       persistCompletedTurnStats(next, event);
-      return next;
+      return preserveRoute && next.route !== runtime.route ? { ...next, route: runtime.route } : next;
     });
     return updated === state
       ? state

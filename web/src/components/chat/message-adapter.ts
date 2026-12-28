@@ -15,6 +15,7 @@ import {
   extractImagePartsFromUnknown,
 } from "@/lib/message-images";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import { normalizeProcessNotificationText } from "./system-notifications";
 import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
@@ -192,7 +193,14 @@ function legacyMetadata(msg: SessionMessage): HermesMessageMetadata | undefined 
   if (identity.turn_open === true) metadata.turnOpen = true;
   if (typeof identity.display_kind === "string" && identity.display_kind) metadata.displayKind = identity.display_kind;
   const checkpoint = msg.display_metadata?.checkpoint ?? msg.checkpoint ?? undefined;
-  if (msg.display_metadata) metadata.displayMetadata = msg.display_metadata;
+  if (msg.display_metadata) {
+    metadata.displayMetadata = msg.display_metadata;
+    const dm = msg.display_metadata as Record<string, unknown>;
+    const executedRoute = parseExecutedRoute(dm.executed_route);
+    if (executedRoute) metadata.executedRoute = executedRoute;
+    const fallbackFrom = parseFallbackFrom(dm.fallback_from);
+    if (fallbackFrom) metadata.fallbackFrom = fallbackFrom;
+  }
   if (checkpoint?.hash) metadata.checkpoint = checkpoint;
   if (msg.compacted === true || msg.compacted === 1 || msg.active === false || msg.active === 0) {
     metadata.compacted = true;
@@ -609,6 +617,13 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
   if (typeof msg.metadata?.model === "string" && msg.metadata.model) {
     stats.model = msg.metadata.model;
   }
+  if (msg.metadata?.executedRoute) {
+    stats.executedRoute = msg.metadata.executedRoute;
+    if (!stats.model) stats.model = msg.metadata.executedRoute.model;
+  }
+  if (msg.metadata?.fallbackFrom) {
+    stats.fallbackFrom = msg.metadata.fallbackFrom;
+  }
   if (typeof msg.metadata?.finishReason === "string") {
     stats.finishReason = msg.metadata.finishReason;
   }
@@ -645,6 +660,8 @@ export function deriveAssistantStats(msg: HermesUIMessage): AssistantMessageStat
     stats.reasoningTokens !== undefined ||
     stats.apiCalls !== undefined ||
     stats.model !== undefined ||
+    stats.executedRoute !== undefined ||
+    stats.fallbackFrom !== undefined ||
     stats.costUsd !== undefined;
 
   return hasAny ? stats : undefined;
@@ -753,6 +770,8 @@ export function hermesUIMessageToChatMessage(
     ...(msg.metadata?.compressedSummary ? { compressedSummary: true } : {}),
     ...(noticeAction ? { noticeAction } : {}),
     ...(msg.metadata?.moa ? { moa: msg.metadata.moa } : {}),
+    ...(msg.metadata?.executedRoute ? { executedRoute: msg.metadata.executedRoute } : {}),
+    ...(msg.metadata?.fallbackFrom ? { fallbackFrom: msg.metadata.fallbackFrom } : {}),
   };
   if (msg.status !== "streaming") settledChatMessageCache.set(msg, result);
   return result;

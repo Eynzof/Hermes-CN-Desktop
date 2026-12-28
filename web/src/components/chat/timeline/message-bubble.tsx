@@ -521,6 +521,15 @@ export const MessageBubble = memo(function MessageBubble({
         {!isUser ? (
           <div className={s.assistantName}>
             <span>{assistantDisplayName}</span>
+            {message.fallbackFrom ? (
+              <span
+                className={b.fallbackBadge}
+                data-testid="message-fallback-badge"
+                title={`已由 ${message.fallbackFrom.provider ? `${message.fallbackFrom.provider}/` : ""}${message.fallbackFrom.model} 降级至 ${message.executedRoute?.provider ? `${message.executedRoute.provider}/` : ""}${message.executedRoute?.model ?? message.stats?.model ?? "备用模型"}`}
+              >
+                备用模型 {message.executedRoute?.model ?? message.stats?.model ?? "未知"}（原 {message.fallbackFrom.model}）
+              </span>
+            ) : null}
           </div>
         ) : null}
         <div

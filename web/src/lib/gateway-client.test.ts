@@ -33,8 +33,20 @@ class MockWebSocket {
 
   send(data: string) {
     this.all.push(data);
+    const frame = JSON.parse(data) as { id?: string; method?: string };
+    // 旧非规范内核不实现 runtime.describe，按 JSON-RPC -32601 回复。
+    if (frame.method === "runtime.describe" && frame.id) {
+      this.onmessage?.({
+        data: JSON.stringify({
+          jsonrpc: "2.0",
+          id: frame.id,
+          error: { code: -32601, message: "Method not found" },
+        }),
+      });
+      return;
+    }
     // 握手帧单独记，旧用例按「业务帧」数个数。
-    if (JSON.parse(data).method !== "client.capabilities") this.sent.push(data);
+    if (frame.method !== "client.capabilities") this.sent.push(data);
   }
 
   close(code?: number, reason?: string) {
@@ -178,8 +190,9 @@ describe("GatewayClient", () => {
     await connected;
 
     const request = client.request("prompt.submit", { session_id: "s1", text: "hi" });
-    await Promise.resolve();
-    expect(MockWebSocket.instances[0].sent).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(MockWebSocket.instances[0].sent).toHaveLength(1);
+    });
 
     client.close();
     await expect(request).rejects.toThrow("WebSocket closed");
@@ -1191,6 +1204,33 @@ describe("GatewayClient 服务端请求（新内核）", () => {
       deliver({ id: frame.id, result: { status: "resolved", prompt_id: id } });
       await reply;
     }
+    client.close();
+  });
+
+  it("同 ID 未绑定 epoch 暂存至对应 resume，混用其他订阅的帧不分发", async () => {
+    const { client, deliver, sent, events } = await connected();
+    const resume = async (profile: string) => {
+      const promise = client.request("session.resume", { session_id: "same", profile });
+      await Promise.resolve();
+      deliver({ id: sent().at(-1).id, result: {
+        session_id: "same", replay_epoch: "ep-" + profile, subscription_id: "sub-" + profile,
+        last_sequence: 2, execution_generation: 3,
+      } });
+      await promise;
+    };
+    await resume("chief");
+    const push = (epoch: string, subscription: string) => deliver({ method: "event", params: {
+      session_id: "same", type: "message.delta", replay_epoch: epoch, subscription_id: subscription,
+      session_seq: 3, payload: { text: subscription },
+    } });
+    push("ep-cfo", "sub-chief");
+    push("ep-cfo", "sub-cfo");
+    expect(events).toHaveLength(0);
+    expect(client.resolveEventProfile("same", "ep-cfo", "sub-chief")).toBeUndefined();
+    await resume("cfo");
+    expect(events.map((event) => event.payload.text)).toEqual(["sub-cfo"]);
+    expect(client.resolveEventProfile("same", "ep-cfo")).toBe("cfo");
+    expect(client.resolveEventProfile("same", "ep-chief")).toBe("chief");
     client.close();
   });
 

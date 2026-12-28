@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { GooseComposer } from "./goose-composer";
-import type { ComposerAttachment } from "./composer-types";
+import type { ComposerAttachment, ComposerDraftController } from "./composer-types";
 
 afterEach(cleanup);
 
@@ -147,4 +147,50 @@ it("never adds a delivery mode when idle", () => {
   render(<MemoryRouter><GooseComposer initial="你好" submitShortcut="enter" onSend={onSend} /></MemoryRouter>);
   fireEvent.keyDown(screen.getByRole("textbox", { name: "输入消息" }), { key: "Enter" });
   expect(onSend.mock.calls[0]![0]).not.toHaveProperty("deliveryMode");
+});
+
+it("P1-7: draftControllerRef reads live edited text/attachments and clearDraftIfVersion only clears matching draft version", () => {
+  const controllerRef: { current: ComposerDraftController | null } = { current: null };
+  const attachment: ComposerAttachment = {
+    id: "att-1",
+    source: "path",
+    path: "/work/spec.md",
+    name: "spec.md",
+    kind: "file",
+    status: "ready",
+  };
+  render(
+    <MemoryRouter>
+      <GooseComposer
+        initial="原始草稿"
+        initialNonce={1}
+        initialAttachments={[attachment]}
+        draftControllerRef={controllerRef}
+        onSend={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  const field = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "用户刚修改的草稿" } });
+  const snap1 = controllerRef.current!.readDraft();
+  expect(snap1.text).toBe("用户刚修改的草稿");
+  expect(snap1.attachments).toHaveLength(1);
+
+  // Removing the attachment advances draft version.
+  fireEvent.click(screen.getByRole("button", { name: "移除 spec.md" }));
+  const snap2 = controllerRef.current!.readDraft();
+  expect(snap2.attachments).toHaveLength(0);
+  expect(snap2.version).not.toBe(snap1.version);
+
+  // Stale version MUST NOT clear the user's newer draft!
+  act(() => {
+    controllerRef.current!.clearDraftIfVersion(snap1.version);
+  });
+  expect(field.value).toBe("用户刚修改的草稿");
+
+  // Matching version clears cleanly.
+  act(() => {
+    controllerRef.current!.clearDraftIfVersion(snap2.version);
+  });
+  expect(field.value).toBe("");
 });

@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { Provider } from "jotai";
+import { createStore, Provider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GatewayRpcError } from "@/lib/gateway-client";
 import { __resetAcceptedModelsForTests, ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { promptNoticesAtom } from "@/stores/prompt-recovery";
+import {
+  readRouteMismatch,
+  recordSessionRouteAtom,
+  routeMismatchByKeyAtom,
+} from "@/stores/session-route";
+import { activeProfileAtom } from "@/stores/ui";
 import { useCreateAndSendSession } from "./use-create-and-send-session";
 
 const gateway = vi.hoisted(() => ({
@@ -26,62 +34,286 @@ vi.mock("@/hooks/use-gateway", () => ({ useGateway: () => gateway }));
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/use-confirm", () => ({ useOptionalConfirm: () => ({ confirm }) }));
 
+const routeDefault = {
+  model: "default-m",
+  provider: "openai",
+  source: "profile_default" as const,
+  revision: 1,
+  token: "rt1:11111111111111111111111111111111",
+  pending: null,
+  conflict: null,
+};
+
+const routePro = {
+  model: "pro",
+  provider: "qa",
+  source: "session_pick" as const,
+  revision: 2,
+  token: "rt1:22222222222222222222222222222222",
+  pending: null,
+  conflict: null,
+};
+
+const routeOther = {
+  model: "model-b",
+  provider: "anthropic",
+  source: "session_pick" as const,
+  revision: 3,
+  token: "rt1:33333333333333333333333333333333",
+  pending: null,
+  conflict: null,
+};
+
+let store = createStore();
+
 beforeEach(() => {
   vi.clearAllMocks();
   __resetAcceptedModelsForTests();
-  gateway.createSession.mockResolvedValue("new-session");
+  store = createStore();
+  store.set(activeProfileAtom, "default");
+  gateway.createSession.mockImplementation(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: routeDefault,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
   gateway.closeSession.mockResolvedValue(undefined);
   gateway.sendPrompt.mockResolvedValue(undefined);
   gateway.setSessionTitle.mockResolvedValue("title");
 });
 afterEach(cleanup);
 const wrapper = ({ children }: PropsWithChildren) => (
-  <Provider><MemoryRouter>{children}</MemoryRouter></Provider>
+  <Provider store={store}><MemoryRouter>{children}</MemoryRouter></Provider>
 );
 const payload = { text: "保留这条草稿", attachments: [], modelSelection: { model: "pro", provider: "qa" } };
 
-it.each([true, false])("受保护模型：先打开会话显示首条消息，确认前不发送，接受=%s", async (accept) => {
+it.each([true, false])("受保护模型（P0-6）：session.create 不绕过守卫，先确认再打开/发送，接受=%s", async (accept) => {
   gateway.setSessionModel.mockImplementation(async (_id: string, _m: string, _p: string, confirmed?: boolean) =>
-    confirmed ? {} : { confirm_required: true, confirm_message: "价格说明" });
+    confirmed ? { route: routePro } : { confirm_required: true, confirm_message: "价格说明" });
   let answer!: (value: boolean) => void;
   confirm.mockImplementationOnce(() => new Promise<boolean>((done) => { answer = done; }));
+  const onBeforeOpen = vi.fn();
   const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
-  // 不等模型确认就返回：会话已打开、首条消息已显示。
-  let opened: unknown;
-  await act(async () => { opened = await result.current(payload, { updateAttachment: vi.fn() }); });
-  expect(opened).toBe("new-session");
-  expect(gateway.beginPrompt).toHaveBeenCalledTimes(1);
+
+  let sendPromise!: Promise<string>;
+  act(() => {
+    sendPromise = result.current(payload, { updateAttachment: vi.fn() }, { onBeforeOpen });
+  });
+
+  // session.create MUST NOT receive unconfirmed non-default model/provider.
+  await waitFor(() => expect(gateway.createSession).toHaveBeenCalledTimes(1));
+  expect(gateway.createSession.mock.calls[0]?.[0]).not.toHaveProperty("model");
+  expect(gateway.createSession.mock.calls[0]?.[0]).not.toHaveProperty("provider");
+
+  // Confirmation modal fires BEFORE session opens or sends.
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ body: "价格说明" })));
+  expect(onBeforeOpen).not.toHaveBeenCalled();
+  expect(gateway.beginPrompt).not.toHaveBeenCalled();
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
-  await act(async () => { answer(accept); });
+
   if (accept) {
-    await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(1));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    for (const call of gateway.setSessionModel.mock.calls.slice(1)) expect(call).toEqual(["new-session", "pro", "qa", true]);
-  } else {
-    await waitFor(() => expect(gateway.failPrompt).toHaveBeenCalledWith(
-      "new-session", expect.any(ModelSelectionCancelled), expect.any(Number)));
-    expect(gateway.sendPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(true);
+      expect(await sendPromise).toBe("new-session");
+    });
+    expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+    expect(gateway.sendPrompt).toHaveBeenCalledWith(
+      "new-session",
+      "保留这条草稿",
+      expect.objectContaining({ expectedRoute: routePro.token }),
+    );
     expect(gateway.closeSession).not.toHaveBeenCalled();
+    expect(gateway.setSessionModel).toHaveBeenNthCalledWith(1, "new-session", "pro", "qa", undefined, "default");
+    expect(gateway.setSessionModel).toHaveBeenNthCalledWith(2, "new-session", "pro", "qa", true, "default");
+  } else {
+    let rejected: unknown;
+    await act(async () => {
+      answer(false);
+      try {
+        await sendPromise;
+      } catch (err) {
+        rejected = err;
+      }
+    });
+    expect(rejected).toBeInstanceOf(ModelSelectionCancelled);
+    expect(onBeforeOpen).not.toHaveBeenCalled();
+    expect(gateway.sendPrompt).not.toHaveBeenCalled();
+    // Empty session is cleaned up so Home composer keeps the user's draft intact.
+    expect(gateway.closeSession).toHaveBeenCalledWith("new-session", "default");
   }
 });
 
-it("不等模型解析就切到新会话", async () => {
-  let resolveModel!: (value: object) => void;
-  gateway.setSessionModel.mockImplementation(() => new Promise((done) => { resolveModel = done; }));
+it("默认模型漂移（P0-4）：Home 展示默认 A 但 session.create 回执实际为 B 时，不静默发送并打开 RouteMismatchBanner", async () => {
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: routeOther,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+  const onBeforeOpen = vi.fn();
   const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
-  await act(async () => { await result.current(payload, { updateAttachment: vi.fn() }); });
-  expect(gateway.beginPrompt).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    await result.current(
+      { text: "按默认模型发", attachments: [] },
+      { updateAttachment: vi.fn() },
+      { defaultModel: { model: "default-m", provider: "openai" }, onBeforeOpen },
+    );
+  });
+
+  expect(onBeforeOpen).toHaveBeenCalledWith("new-session", expect.any(Object));
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
-  await act(async () => { resolveModel({}); });
-  await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(1));
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toMatchObject({
+    expectedModel: "default-m",
+    actualRoute: routeOther,
+    draft: { text: "按默认模型发" },
+  });
 });
 
-it("普通模型不弹确认，直接发送", async () => {
-  gateway.setSessionModel.mockResolvedValue({});
+it("首条发送冻结原始 token（不受 staging 期间 WS 漂移影响），且失败后切到 B 点重试转为 existing 语义、零反向 setSessionModel（P0-4）", async () => {
+  gateway.setSessionModel.mockResolvedValue({ route: routePro });
+  let drifted = false;
+  gateway.attachFile.mockImplementation(async () => {
+    if (!drifted) {
+      drifted = true;
+      // Simulate a live WS session.info pushing model-b mid-staging!
+      store.set(recordSessionRouteAtom, {
+        profile: "default",
+        sessionIds: ["new-session"],
+        route: routeOther,
+        fromWireRouteView: true,
+        origin: "ws_event",
+      });
+    }
+    return { attached: true, path: "/tmp/doc.md", name: "doc.md", display_name: "doc.md", size: 8 };
+  });
+  gateway.sendPrompt
+    .mockRejectedValueOnce(new GatewayRpcError(4009, "session busy", { reason: "session_busy" }))
+    .mockResolvedValueOnce(undefined);
+
   const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
-  await act(async () => { await result.current(payload, { updateAttachment: vi.fn() }); });
-  await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    await result.current(
+      {
+        text: "带附件首条",
+        attachments: [
+          { id: "att-1", kind: "file", name: "doc.md", source: "path", path: "/tmp/doc.md", status: "ready" },
+        ],
+        modelSelection: { model: "pro", provider: "qa" },
+      },
+      { updateAttachment: vi.fn() },
+    );
+  });
+
+  // 1. Initial send MUST use the frozen routePro token (NOT routeOther that arrived during staging!).
+  expect(gateway.sendPrompt).toHaveBeenNthCalledWith(
+    1,
+    "new-session",
+    expect.stringContaining("带附件首条"),
+    expect.objectContaining({ expectedRoute: routePro.token }),
+  );
+  // 2. First send failed -> recovery notice was recorded.
+  const notices = Object.values(store.get(promptNoticesAtom));
+  expect(notices).toHaveLength(1);
+  expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
+
+  // 3. User switched session to routeOther (already in store), then clicks Retry ->
+  // MUST freeze routeOther at click time (even if WS drifts to C mid-staging!) and issue ZERO reverse setSessionModel calls!
+  const routeC = {
+    model: "model-c",
+    provider: "google",
+    source: "session_pick" as const,
+    revision: 4,
+    token: "rt1:44444444444444444444444444444444",
+    pending: null,
+    conflict: null,
+  };
+  let driftedOnRetry = false;
+  gateway.attachFile.mockImplementation(async () => {
+    if (!driftedOnRetry) {
+      driftedOnRetry = true;
+      store.set(recordSessionRouteAtom, {
+        profile: "default",
+        sessionIds: ["new-session"],
+        route: routeC,
+        fromWireRouteView: true,
+        origin: "ws_event",
+      });
+    }
+    return { attached: true, path: "/tmp/doc.md", name: "doc.md", display_name: "doc.md", size: 8 };
+  });
+
+  await act(async () => {
+    notices[0]!.resend();
+  });
+  await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(2));
+  expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
+  // MUST send routeOther's token (frozen at retry click time), NOT routeC!
+  expect(gateway.sendPrompt).toHaveBeenNthCalledWith(
+    2,
+    "new-session",
+    expect.stringContaining("带附件首条"),
+    expect.objectContaining({ expectedRoute: routeOther.token }),
+  );
+});
+
+it("Home 草稿活跃 A + 排队 pending B（P0-4）：按 effectiveRouteTargetOf 校验并拦截，不静默发送 B", async () => {
+  const activeAWithPendingB = {
+    ...routeDefault,
+    pending: {
+      model: "model-b",
+      provider: "anthropic",
+      token: "rt1:99999999999999999999999999999999",
+      state: "queued" as const,
+    },
+  };
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: activeAWithPendingB,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(
+      { text: "应当拦截 pending B", attachments: [] },
+      { updateAttachment: vi.fn() },
+      { defaultModel: { model: "default-m", provider: "openai" } },
+    );
+  });
+
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toMatchObject({
+    expectedModel: "default-m",
+    actualRoute: activeAWithPendingB,
+  });
+});
+
+it("普通非默认模型不弹确认，完成单次切模型并带冻结 token 发送", async () => {
+  gateway.setSessionModel.mockResolvedValue({ route: routePro });
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(payload, { updateAttachment: vi.fn() });
+  });
   expect(confirm).not.toHaveBeenCalled();
+  expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
+  expect(gateway.sendPrompt).toHaveBeenCalledWith(
+    "new-session",
+    "保留这条草稿",
+    expect.objectContaining({ expectedRoute: routePro.token }),
+  );
   expect(gateway.closeSession).not.toHaveBeenCalled();
 });

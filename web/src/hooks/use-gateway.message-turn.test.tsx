@@ -11,10 +11,14 @@ import { pickedEffortsAtom } from "@/lib/reasoning-effort";
 import { rememberSessionMapping } from "@/lib/session-map";
 import { activeProfileAtom } from "@/stores/ui";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom, markSessionInterruptedAtom } from "@/stores/chat";
+import { readSessionRouteFromStore } from "@/stores/session-route";
 import { STOP_WAIT_MS, stoppingTurnsAtom } from "@/stores/stopping-turn";
 import { useGateway } from "./use-gateway";
 
-const gatewayRequest = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+const { gatewayRequest, mockFlags } = vi.hoisted(() => ({
+  gatewayRequest: vi.fn().mockResolvedValue({}),
+  mockFlags: { isCanonicalGateway: false, supportsRouteGuard: false },
+}));
 vi.mock("@/lib/gateway-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/gateway-client")>();
   return {
@@ -22,12 +26,19 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
     getGatewayClient: () => ({
       state: "idle", enableAutoReconnect: vi.fn(), disableAutoReconnect: vi.fn(),
       onState: () => () => {}, onAny: () => () => {}, on: () => () => {},
+      get isCanonicalGateway() { return mockFlags.isCanonicalGateway; },
+      get supportsRouteGuard() { return mockFlags.supportsRouteGuard; },
+      hasCapability: (name: string) => name === "route-guard-v1" && mockFlags.supportsRouteGuard,
       request: gatewayRequest,
     }),
   };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  mockFlags.isCanonicalGateway = false;
+  mockFlags.supportsRouteGuard = false;
+});
 const persistentId = "20260920_190620_42043f";
 const gatewayId = "gateway-resumed-profile";
 const profile = "legacy070-mac-profile";
@@ -472,5 +483,52 @@ describe("setSessionModel 幽灵模型竞态防护", () => {
       "config.set",
     ]);
     expect(res.warning).toBe("context limit adjusted");
+  });
+
+  it("Canonical 网关模式下切模型只发 1 次结构化 config.set（不双发、不发 image.detach）并同步权威 RouteView", async () => {
+    mockFlags.isCanonicalGateway = true;
+    mockFlags.supportsRouteGuard = true;
+    const { result, store } = setup();
+    const wireRoute = {
+      model: "qwen3:32b",
+      provider: "custom:strata",
+      source: "session_pick" as const,
+      revision: 8,
+      token: "rt1:88888888888888888888888888888888",
+      pending: null,
+      conflict: null,
+    };
+    gatewayRequest.mockReset().mockResolvedValueOnce({
+      key: "model",
+      value: "qwen3:32b",
+      confirm_required: false,
+      route: wireRoute,
+    });
+
+    const settled = await result.current.setSessionModel(
+      gatewayId,
+      "qwen3:32b",
+      "custom:strata",
+      true,
+      profile,
+    );
+
+    expect(settled.route).toEqual(wireRoute);
+    // Strictly ONE call — zero double-fire so canonical confirm tokens are never consumed twice.
+    expect(gatewayRequest.mock.calls).toHaveLength(1);
+    expect(gatewayRequest).toHaveBeenCalledWith(
+      "config.set",
+      expect.objectContaining({
+        session_id: gatewayId,
+        key: "model",
+        model: "qwen3:32b",
+        provider: "custom:strata",
+        confirm_expensive_model: true,
+        profile,
+      }),
+    );
+    const stored = readSessionRouteFromStore(store, profile, [gatewayId, persistentId]);
+    expect(stored?.route).toEqual(wireRoute);
+    expect(stored?.fromWireRouteView).toBe(true);
   });
 });

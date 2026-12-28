@@ -4,6 +4,7 @@ import type {
   ApprovalRuleProposal,
   HermesMessagePart,
   HermesUIMessage,
+  RouteView,
 } from "@hermes/protocol";
 import type { CanonicalApprovalChoice } from "@/lib/gateway-canonical";
 
@@ -129,6 +130,8 @@ export interface ChatSessionRuntime {
   pendingSecrets?: PendingSecretPrompt[];
   /** P0-2: Per-session restart-free YOLO toggle synced via session.info / session.resume / config.set("yolo"). */
   sessionYolo?: boolean;
+  /** H192: Latest authoritative server route synced from session.info / session.updated / session.resume. */
+  route?: RouteView;
   statusMessage: string;
   statusKind?: string;
   statusUpdatedAt?: number;
@@ -177,6 +180,7 @@ export type ChatRuntimeBySession = Record<string, ChatSessionRuntime>;
 export type HermesToolPart = Extract<HermesMessagePart, { type: "tool" }>;
 
 export interface PromptReceipt {
+  admission_id?: unknown;
   status?: unknown;
   turn_id?: unknown;
   message_id?: unknown;

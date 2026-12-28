@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSetAtom, useStore } from "jotai";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { resolveGatewayEventOwner } from "@/lib/gateway-runtime-route";
+import { extractRouteFromUsage } from "@/lib/session-route";
+import { currentRouteObservationSeq, recordSessionRouteAtom } from "@/stores/session-route";
 
 /**
  * Core (P-103) answers `session.usage` for a runtime it already detached or
@@ -18,9 +22,11 @@ export function usageNeedsResume(value: unknown): boolean {
 interface UseSessionUsagePollingParams {
   gatewaySessionId: string | undefined;
   restSessionId: string | undefined;
+  /** Conversation owner profile (isolates cross-profile Bot Chats from ambient activeProfile). */
+  ownerProfile?: string;
   /** Kept for callers; live usage now arrives as `session.usage` events. */
   runtimeIsBusy: boolean;
-  getSessionUsage: (sessionId: string) => Promise<SessionUsageResult>;
+  getSessionUsage: (sessionId: string, ownerProfile?: string | null) => Promise<SessionUsageResult>;
 }
 
 /**
@@ -38,53 +44,77 @@ interface UseSessionUsagePollingParams {
 export function useSessionUsagePolling({
   gatewaySessionId,
   restSessionId,
+  ownerProfile,
   getSessionUsage,
 }: UseSessionUsagePollingParams) {
+  const store = useStore();
   const queryClient = useQueryClient();
-  const profile = useActiveProfileName();
+  const activeProfile = useActiveProfileName();
+  const profile = ownerProfile?.trim() || activeProfile;
+  const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
   const id = restSessionId ?? gatewaySessionId;
   const sessionKey = id && JSON.stringify([profile, id]);
-  const [latest, setLatest] = useState<{ key: string; usage: SessionUsageResult } | null>(null);
+  const [latest, setLatest] = useState<{
+    key: string;
+    usage: SessionUsageResult;
+    requestSeq?: number;
+  } | null>(null);
   // Runtime ids the gateway said it no longer holds. A later send resumes the
   // conversation under a new runtime id, which is read normally.
   const goneRuntimeIds = useRef(new Set<string>());
 
-  const setSessionUsage = useCallback((usage: SessionUsageResult) => {
+  const setSessionUsage = useCallback((usage: SessionUsageResult, requestSeq?: number) => {
     if (usageNeedsResume(usage)) {
       const goneId = (usage as { session_id?: unknown }).session_id;
       if (typeof goneId === "string" && goneId) goneRuntimeIds.current.add(goneId);
       return;
     }
-    if (sessionKey) setLatest({ key: sessionKey, usage });
-  }, [sessionKey]);
+    const extracted = extractRouteFromUsage(usage);
+    if (extracted) {
+      recordSessionRoute({
+        profile,
+        sessionIds: [gatewaySessionId, restSessionId],
+        route: extracted.route,
+        fromWireRouteView: extracted.fromWireRouteView,
+        origin: "rpc_stats",
+        ...(requestSeq !== undefined ? { requestSeq } : {}),
+      });
+    }
+    if (sessionKey) setLatest({ key: sessionKey, usage, requestSeq });
+  }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey]);
   const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
+  const usageRequestSeq = latest && latest.key === sessionKey ? latest.requestSeq : undefined;
 
   const readUsage = useCallback(async (gatewayId: string) => {
     if (goneRuntimeIds.current.has(gatewayId)) return;
-    const usage = await getSessionUsage(gatewayId);
+    const requestSeq = currentRouteObservationSeq();
+    const usage = ownerProfile
+      ? await getSessionUsage(gatewayId, ownerProfile)
+      : await getSessionUsage(gatewayId);
     if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewayId);
-    setSessionUsage(usage);
-  }, [getSessionUsage, setSessionUsage]);
+    setSessionUsage(usage, requestSeq);
+  }, [getSessionUsage, ownerProfile, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     let cancelled = false;
     if (goneRuntimeIds.current.has(gatewaySessionId)) return;
-    getSessionUsage(gatewaySessionId)
+    const requestSeq = currentRouteObservationSeq();
+    (ownerProfile ? getSessionUsage(gatewaySessionId, ownerProfile) : getSessionUsage(gatewaySessionId))
       .then((usage) => {
         if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewaySessionId);
-        if (!cancelled) setSessionUsage(usage);
+        if (!cancelled) setSessionUsage(usage, requestSeq);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [gatewaySessionId, getSessionUsage, setSessionUsage]);
+  }, [gatewaySessionId, getSessionUsage, ownerProfile, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     return getGatewayClient().on("session.usage", (event) => {
-      if (event.session_id !== gatewaySessionId) return;
+      if (event.session_id !== gatewaySessionId || resolveGatewayEventOwner(event, store, profile) !== profile) return;
       const payload =
         event.payload && typeof event.payload === "object"
           ? (event.payload as Record<string, unknown>)
@@ -92,12 +122,12 @@ export function useSessionUsagePolling({
       const parsed = SessionUsageResult.safeParse(payload.usage);
       if (parsed.success) setSessionUsage(parsed.data);
     });
-  }, [gatewaySessionId, setSessionUsage]);
+  }, [gatewaySessionId, setSessionUsage, store, profile]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     return getGatewayClient().on("message.complete", (event) => {
-      if (event.session_id !== gatewaySessionId) return;
+      if (event.session_id !== gatewaySessionId || resolveGatewayEventOwner(event, store, profile) !== profile) return;
       const payload =
         event.payload && typeof event.payload === "object"
           ? (event.payload as Record<string, unknown>)
@@ -114,14 +144,15 @@ export function useSessionUsagePolling({
           queryKey: ["session-messages"],
           predicate: (q) => q.queryKey.includes(restSessionId),
         });
+        void queryClient.invalidateQueries({ queryKey: ["session"] });
         void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       }, 500);
     });
-  }, [gatewaySessionId, queryClient, readUsage, restSessionId, setSessionUsage]);
+  }, [gatewaySessionId, queryClient, readUsage, restSessionId, setSessionUsage, store, profile]);
 
   const refreshUsage = useCallback(async (gatewayId: string) => {
     try { await readUsage(gatewayId); }
     catch { /* A failed read leaves the model available for retry. */ }
   }, [readUsage]);
-  return [sessionUsage, setSessionUsage, refreshUsage] as const;
+  return [sessionUsage, setSessionUsage, refreshUsage, usageRequestSeq] as const;
 }

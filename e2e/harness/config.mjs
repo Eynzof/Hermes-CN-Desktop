@@ -43,6 +43,7 @@ export const FAKE_MODEL_HEALTH = `http://127.0.0.1:${FAKE_MODEL_PORT}/health`;
 // scrape is deterministic.
 export const DASHBOARD_TOKEN = process.env.E2E_DASHBOARD_TOKEN || "e2e-token";
 export const MODEL_ID = "fake-model";
+export const ROUTE_GUARD_G10 = process.env.H192_REQUIRE_ROUTE_GUARD === "1";
 
 // Minimal config.yaml that points Core's "custom" provider at the local fake
 // model and force-enables native vision routing (model.supports_vision short-
@@ -61,6 +62,16 @@ export function configYaml() {
     "memory:",
     "  memory_enabled: false",
     "  user_profile_enabled: false",
+    ...(ROUTE_GUARD_G10 ? [
+      "gateway:",
+      "  multiplex_profiles: true",
+      "  unmanaged_idle_exit_seconds: 3",
+      "dashboard:",
+      "  sessions: gateway",
+      "auxiliary:",
+      "  title_generation:",
+      "    enabled: false",
+    ] : []),
     "compression:",
     "  enabled: false",
     "",
@@ -78,7 +89,14 @@ export function coreEnv() {
     // v1.0 treats HERMES_DESKTOP=1 + session token as a Desktop pool backend
     // and keeps chats in-process. Without it the standalone dashboard relays
     // /api/ws to a sessions-only gateway, which the App never runs.
-    HERMES_DESKTOP: "1",
+    // G10 needs Core's real Session Authority via its dashboard relay.
+    HERMES_DESKTOP: ROUTE_GUARD_G10 ? "0" : "1",
+    // Profile creation/deletion may also manage CLI aliases in the user's home.
+    ...(ROUTE_GUARD_G10 ? {
+      HOME: RUNTIME_DIR,
+      USERPROFILE: RUNTIME_DIR,
+      HERMES_RUNTIME_DIR: resolve(RUNTIME_DIR, "core-runtime"),
+    } : {}),
     // Belt-and-suspenders: config.base_url already wins, but these guarantee the
     // OpenAI-compatible client targets the fake server even if provider
     // resolution is surprising.

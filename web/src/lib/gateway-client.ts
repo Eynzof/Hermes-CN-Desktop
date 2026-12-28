@@ -1,27 +1,27 @@
 import { invalidateAttachedSessions } from "./session-map";
-import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
-import { setExplicitProfileRouting } from "./session-profile";
-import { CanonicalSessionTracker, normalizeCanonicalResult, normalizePromptPayload } from "./gateway-canonical";
+import { launchProfile, setExplicitProfileRouting } from "./session-profile";
+import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, normalizeCanonicalResult } from "./gateway-canonical";
+import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeState } from "./gateway-model-parse";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
+import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
-import {
-  connectWebappWithTicket,
-  handleWebappUnauthenticatedResponse,
-} from "./webapp-auth";
+import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
 import {
-  METHOD_NOT_FOUND,
-  clarifyPayloadFromRequest,
-  expireEventForCancel,
-  isServerRequestFrame,
-  translateLegacyAnswer,
-  translateServerRequest,
-  type OpenServerRequest,
-  type ServerRequestFrame,
+  METHOD_NOT_FOUND, clarifyPayloadFromRequest, expireEventForCancel, isServerRequestFrame,
+  translateLegacyAnswer, translateServerRequest, type OpenServerRequest, type ServerRequestFrame,
 } from "./gateway-server-requests";
+import {
+  GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
+  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
+} from "./gateway-client-types";
 
-export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
+export {
+  GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
+  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
+};
 
 const DEFAULT_RPC_TIMEOUT_MS = 120_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -38,56 +38,6 @@ interface PendingRequest {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-}
-
-export interface GatewayDispatchObserver {
-  /** Checked at the socket write, including after a reconnect finishes. */
-  beforeSend(): void;
-  onDispatched(): void;
-  lateReceipt?: { signal: AbortSignal; acknowledge(): void };
-}
-
-export class GatewayRpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-    readonly data?: Record<string, unknown>,
-  ) {
-    super(message);
-  }
-}
-
-export interface GatewayRequestOptions {
-  dispatch?: GatewayDispatchObserver;
-  timeoutMs?: number;
-  connectTimeoutMs?: number;
-}
-
-export interface GatewayConnectOptions {
-  timeoutMs?: number;
-}
-
-// 与原生 WebSocket 构造签名一致的工厂。默认直接 new WebSocket;打包态 webview
-// 开不了 ws://127.0.0.1 时换成 Rust 中继 socket(gateway-relay-socket.ts),
-// 两条路径线协议完全相同,客户端其余逻辑无感。
-export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => WebSocket;
-
-const EVENT_IDENTITY_KEYS = ["turn_id", "message_id", "client_message_id", "session_seq"] as const;
-
-/**
- * 事件外层除了内容，还带着它属于哪个回合、哪条消息和序号。这些必须一起交给界面：
- * 丢了它们，界面就只能靠文字和时间去猜一条回复是不是已经显示过。
- */
-export function parseGatewayFrameParams(params: Record<string, unknown>): GatewayEvent {
-  const event = parseGatewayEvent({
-    type: params.type,
-    session_id: params.session_id,
-    payload: normalizePromptPayload(params.type, params.payload),
-  });
-  const identity = Object.fromEntries(
-    EVENT_IDENTITY_KEYS.flatMap((key) => (params[key] == null ? [] : [[key, params[key]]])),
-  );
-  return { ...event, ...identity } as GatewayEvent;
 }
 
 export class GatewayClient {
@@ -110,17 +60,30 @@ export class GatewayClient {
   /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
   private openServerRequests = new Map<string, OpenServerRequest>();
   /** 规范 `hermes-gateway-v1` Session Authority 协议状态与代次跟踪。 */
-  private readonly canonical = new CanonicalSessionTracker();
+  private readonly canonical = new CanonicalSessionTracker((params) => this.dispatchEventFrame(params));
   /**
    * 当前连接的网关是否接受 `client.capabilities {server_requests: true}`。
    * null = 还没答复；false = 旧内核（cn.27 没有这个方法）。只用于诊断，
    * 应答走哪套协议按 request_id 判断（见 gateway-server-requests.ts）。
    */
   private _serverRequests: boolean | null = null;
+  private describePromise: Promise<void> | null = null;
 
   get serverRequestsSupported(): boolean | null { return this._serverRequests; }
   get isCanonicalGateway(): boolean {
     return this.canonical.isCanonicalGateway || runtime.isNativeGateway();
+  }
+  hasCapability(name: string): boolean {
+    return this.canonical.hasCapability(name);
+  }
+  get supportsRouteGuard(): boolean {
+    return this.canonical.hasCapability(ROUTE_GUARD_CAPABILITY);
+  }
+  get describeState(): CanonicalDescribeState {
+    return this.canonical.describeState;
+  }
+  get confirmedWithoutRouteGuard(): boolean {
+    return this.canonical.confirmedWithoutRouteGuard;
   }
 
   private autoReconnect = false;
@@ -225,8 +188,9 @@ export class GatewayClient {
         // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
         // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
         this.advertiseCapabilities(ws);
-        // 规范原生网关下同步调用 runtime.describe 声明显式附件协议与能力清单。
-        if (runtime.isNativeGateway()) {
+        // 每条新 socket 建立时重置旧能力缓存；凡原生网关或已识别规范网关的连接立即协商 runtime.describe。
+        this.canonical.resetDescribeForNewSocket();
+        if (runtime.isNativeGateway() || this.canonical.isCanonicalGateway) {
           this.probeCanonicalRuntime(ws);
         }
         this.setState("open");
@@ -392,57 +356,43 @@ export class GatewayClient {
     }
   }
 
+  private handshakeHost(ws: WebSocket) {
+    return {
+      ws,
+      isCurrentSocket: () => this.ws === ws,
+      nextFrameId: () => `w${this.nextId++}`,
+      timeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
+      pending: this.pending,
+      onServerRequestsSupport: (supported: boolean | null) => {
+        this._serverRequests = supported;
+      },
+      canonical: this.canonical,
+    };
+  }
+
   private advertiseCapabilities(ws: WebSocket) {
-    this._serverRequests = null;
-    const id = `w${this.nextId++}`;
-    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
-    this.pending.set(id, {
-      resolve: () => { if (this.ws === ws) this._serverRequests = true; },
-      // 旧内核没有 client.capabilities：报错即旧协议，照旧用事件 + *.respond。
-      reject: () => { if (this.ws === ws) this._serverRequests = false; },
-      timer,
-    });
-    try {
-      ws.send(JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "client.capabilities",
-        params: { server_requests: true },
-      }));
-    } catch {
-      clearTimeout(timer);
-      this.pending.delete(id);
-    }
+    sendCapabilityAdvertisement(this.handshakeHost(ws));
   }
 
   private probeCanonicalRuntime(ws: WebSocket) {
-    const id = `w${this.nextId++}`;
-    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
-    this.pending.set(id, {
-      resolve: (result) => {
-        if (this.ws !== ws) return;
-        this.canonical.noteDescribe(result);
-        if (this.canonical.isCanonicalGateway) {
-          setExplicitProfileRouting(true);
-        }
-      },
-      // 旧版独立 dashboard 不提供 runtime.describe（-32601），保持 legacy 协议不变。
-      reject: () => {
-        if (this.ws !== ws) return;
-        this.canonical.noteNotCanonical();
-      },
-      timer,
+    const promise = sendCanonicalDescribeProbe(this.handshakeHost(ws), (settled) => {
+      if (this.describePromise === settled) this.describePromise = null;
     });
-    try {
-      ws.send(JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "runtime.describe",
-        params: {},
-      }));
-    } catch {
-      clearTimeout(timer);
-      this.pending.delete(id);
+    this.describePromise = promise;
+  }
+
+  private async ensureCanonicalDescribe(socket: WebSocket): Promise<void> {
+    if (this.describePromise) {
+      await this.describePromise;
+    }
+    if (
+      (this.canonical.describeState === "pending" || this.canonical.describeState === "failed") &&
+      this.ws === socket && socket.readyState === WebSocket.OPEN
+    ) {
+      this.probeCanonicalRuntime(socket);
+      if (this.describePromise) {
+        await this.describePromise;
+      }
     }
   }
 
@@ -534,14 +484,15 @@ export class GatewayClient {
     }
 
     if (frame.method === "event" && frame.params) {
-      if (frame.params.type === "request.cancel") {
-        this.handleRequestCancel(frame.params.payload, frame.params.session_id);
-      }
-      this.canonical.noteEvent(frame.params as Record<string, unknown>);
-      const ev = parseGatewayFrameParams(frame.params);
-      if (ev.type === "gateway.ready") this.noteReady(ev.payload);
-      this.emit(ev);
+      if (this.canonical.noteEvent(frame.params)) this.dispatchEventFrame(frame.params);
     }
+  }
+
+  private dispatchEventFrame(params: Record<string, unknown>) {
+    if (params.type === "request.cancel") this.handleRequestCancel(params.payload, params.session_id);
+    const ev = parseGatewayFrameParams(params);
+    if (ev.type === "gateway.ready") this.noteReady(ev.payload);
+    this.emit(ev);
   }
 
   /** Core 的事件约定版本；0 表示旧内核，不认识 client_message_id 和 since_seq。 */
@@ -580,20 +531,63 @@ export class GatewayClient {
       return (locked?.status === "expired" ? { ...locked, remaining: [] } : locked) as T;
     }
 
-    if (this.isCanonicalGateway) {
+    const connectTimeoutMs = typeof options === "number" ? undefined : options?.connectTimeoutMs;
+    const guardedWrite = isGuardedCanonicalWrite(method, rawParams);
+
+    // Even a confirmed -32601 belongs only to the socket that answered it.
+    // Never reconnect in send() after translating a guarded call for this peer.
+    let negotiatedSocket: WebSocket | undefined;
+    if (guardedWrite) {
+      await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+      if (typeof options === "object") options.dispatch?.beforeSend();
+      if (!this.ws) throw new Error("WebSocket not connected");
+      negotiatedSocket = this.ws;
+      await this.ensureCanonicalDescribe(negotiatedSocket);
+      const state = this.canonical.describeState;
+      if (this.ws !== negotiatedSocket || (state !== "resolved" && state !== "not_canonical")) {
+        throw new RouteUnconfirmedError("无法确认内核路由守卫能力，已阻止无保护写入，请重连后重试。");
+      }
+    } else if (!this.isCanonicalGateway && this.describePromise) {
+      await this.describePromise;
+    }
+
+    if (this.isCanonicalGateway && !(guardedWrite && this.canonical.describeState === "not_canonical")) {
       return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
-        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
+        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options, negotiatedSocket),
         replayOpenRequests: (res) => this.replayOpenRequests(res),
         isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
       });
     }
 
-    const result = await this.send<T>(method, params, options);
+    let legacyParams = params;
+    if (guardedWrite) {
+      const { expected_route: _dropped, ...rest } = rawParams;
+      if (method === "session.mutate" && rest.payload && typeof rest.payload === "object") {
+        const { expected_route: _token, ...payload } = rest.payload as Record<string, unknown>;
+        rest.payload = payload;
+      }
+      legacyParams = rest;
+    }
+    const initialOwner = method === "session.create" || method === "session.resume" ? launchProfile() : undefined;
+    const result = await this.send<T>(method, legacyParams, options, negotiatedSocket);
     const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
     const profile = typeof rawParams.profile === "string" ? rawParams.profile : undefined;
-    this.canonical.noteSessionResult(method, sid, result, profile);
+    const wasCanonical = this.canonical.isCanonicalGateway;
+    // A non-native socket may first identify the authority on this very
+    // receipt, before wireProfile() starts sending an explicit launch owner.
+    const unscoped = result && typeof result === "object" && "replay_epoch" in result ? initialOwner : undefined;
+    this.canonical.noteSessionResult(method, sid, result, profile ?? unscoped);
     if (this.canonical.isCanonicalGateway) {
       setExplicitProfileRouting(true);
+      // Non-native connection just identified as canonical via session.resume/create:
+      // immediately negotiate runtime.describe so subsequent writes enforce route-guard-v1.
+      if (
+        (!wasCanonical || this.canonical.describeState === "pending") &&
+        !this.describePromise &&
+        this.ws?.readyState === WebSocket.OPEN
+      ) {
+        this.probeCanonicalRuntime(this.ws);
+      }
     }
     if (method === "session.resume") {
       this.replayOpenRequests(result);
@@ -607,6 +601,7 @@ export class GatewayClient {
     method: string,
     params?: Record<string, unknown>,
     options?: GatewayRequestOptions | number,
+    negotiatedSocket?: WebSocket,
   ): Promise<T> {
     const timeoutMs =
       typeof options === "number"
@@ -617,10 +612,13 @@ export class GatewayClient {
         ? undefined
         : options?.connectTimeoutMs;
 
-    await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+    if (!negotiatedSocket) {
+      await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+    }
 
     const reply = new Promise<T>((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      const socket = negotiatedSocket ?? this.ws;
+      if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) {
         reject(new Error("WebSocket not connected"));
         return;
       }
@@ -638,7 +636,7 @@ export class GatewayClient {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       try {
         dispatch?.beforeSend();
-        this.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
         dispatch?.onDispatched();
       } catch (error) {
         clearTimeout(timer);
@@ -732,6 +730,16 @@ export class GatewayClient {
     this.connect().catch(() => {});
   }
 
+  resolveEventProfile(sessionId: string, replayEpoch?: string, subscriptionId?: string) {
+    return this.canonical.resolveProfileForEvent(sessionId, replayEpoch, subscriptionId);
+  }
+  hasAmbiguousProfile(sessionId: string) { return this.canonical.hasAmbiguousProfile(sessionId); }
+  isForeignEventForProfile(sessionId: string, mountedProfile: string | undefined, replayEpoch?: string, subscriptionId?: string) {
+    return this.canonical.isForeignEventForProfile(sessionId, mountedProfile, replayEpoch, subscriptionId);
+  }
+  clearModelConfirmToken(sessionId: string, profile?: string) {
+    this.canonical.clearConfirmToken(sessionId, "model", profile);
+  }
   close() {
     this.intentionalClose = true;
     this.canonical.resetAll();
@@ -751,28 +759,6 @@ export class GatewayClient {
     }
     this.setState("idle");
   }
-}
-
-// Public client surface used by call sites (use-gateway.ts / detail.tsx /
-// debug-install.ts) and by test doubles. The transport is always JSON-RPC
-// over WebSocket against the official /api/ws endpoint — only the socket
-// implementation may differ (native WebSocket vs Rust relay), behind
-// GatewaySocketFactory.
-export interface GatewayClientLike {
-  state: ConnectionState;
-  /** 事件序号属于哪个内核进程。 */
-  replayEpoch?: string;
-  /** 当前连接是否为规范 `hermes-gateway-v1` Session Authority。 */
-  readonly isCanonicalGateway?: boolean;
-  connect(options?: GatewayConnectOptions | number): Promise<void>;
-  request<T = unknown>(method: string, params?: Record<string, unknown>, options?: GatewayRequestOptions | number): Promise<T>;
-  on(type: string, cb: (ev: GatewayEvent) => void): () => void;
-  onAny(cb: (ev: GatewayEvent) => void): () => void;
-  onState(cb: (s: ConnectionState) => void): () => void;
-  enableAutoReconnect(): void;
-  disableAutoReconnect(): void;
-  forceReconnect(reason?: string): void;
-  close(): void;
 }
 
 let instance: GatewayClient | null = null;

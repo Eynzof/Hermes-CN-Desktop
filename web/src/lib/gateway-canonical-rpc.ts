@@ -116,10 +116,10 @@ async function executeCanonicalMutation(
       ...(action.profile ? { profile: action.profile } : {}),
     });
     tracker.noteSessionResult("session.resume", action.sessionId, snap, action.profile);
-    return tracker.getSession(action.sessionId);
+    return tracker.getSession(action.sessionId, action.profile);
   };
 
-  let meta = tracker.getSession(action.sessionId);
+  let meta = tracker.getSession(action.sessionId, action.profile);
   if (
     meta?.revision === undefined ||
     (action.needsGeneration && meta.executionGeneration === undefined)
@@ -175,7 +175,7 @@ async function executeCanonicalMutation(
             },
             action.profile,
           );
-          meta = tracker.getSession(action.sessionId);
+          meta = tracker.getSession(action.sessionId, action.profile);
         } else {
           meta = await hydrateFences();
         }

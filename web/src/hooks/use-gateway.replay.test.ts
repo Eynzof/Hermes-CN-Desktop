@@ -84,6 +84,19 @@ describe("断线重连补事件", () => {
     ]);
   });
 
+  it("普通打开同 ID 对话时，先提交快照再释放提前送达的流式内容", async () => {
+    client.request.mockImplementation(async () => {
+      for (const event of [frame(1, "message.start"), frame(2, "message.delta", { text: "early" }),
+        frame(3, "message.complete", { status: "complete" })]) {
+        client.any?.(parseGatewayFrameParams(event));
+      }
+      return resumeSnapshot([], { last_sequence: 3, running: false });
+    });
+    await act(async () => { await resumeSession("gw"); });
+    expect(texts()).toEqual(["early"]);
+    expect(store.get(chatRuntimeBySessionAtom).gw?.streamStatus).toBe("complete");
+  });
+
   it("重连时 prompts 快照取代旧卡，快照之后的结算优先，空列表清掉剩余卡片", async () => {
     emit(frame(1, "approval.request", { ...approval, request_id: "old", prompt_id: "old" }));
     client.request.mockImplementation(async () => {

@@ -10,12 +10,24 @@ export class ModelSelectionCancelled extends Error {
 
 type SetModel = (sessionId: string, model: string, provider?: string, confirmed?: boolean) => Promise<ConfigSetResult>;
 
+export interface ConfirmSessionModelOptions {
+  /** Profile owner scope so equal session IDs across profiles never share acceptance cache (P0-6). */
+  profile?: string | null;
+  /** Invoked when the user declines confirmation so cached canonical challenge tokens are invalidated (P0-6). */
+  onCancel?: () => void;
+}
+
 // Core re-asks for every unconfirmed config.set of a guarded model. Remember
-// what the user accepted for this gateway session so a later replay of the
-// same pick (send, retry, queued prompt) does not open the dialog again.
+// what the user accepted for this (profile, gatewaySession, model, provider)
+// tuple so a later replay in the same profile does not reopen the dialog, while
+// never leaking across profiles.
 const accepted = new Set<string>();
-const acceptedKey = (sessionId: string, model: string, provider?: string) =>
-  JSON.stringify([sessionId, model, provider ?? ""]);
+const acceptedKey = (
+  profile: string | null | undefined,
+  sessionId: string,
+  model: string,
+  provider?: string,
+) => JSON.stringify([profile?.trim() ?? "", sessionId, model, provider ?? ""]);
 
 /**
  * Applies a model pick to a gateway session, asking the user first when Core
@@ -29,11 +41,16 @@ export async function confirmSessionModel(
   sessionId: string,
   model: string,
   provider?: string,
+  options?: ConfirmSessionModelOptions,
 ): Promise<ConfigSetResult> {
-  const key = acceptedKey(sessionId, model, provider);
-  if (accepted.has(key)) return setModel(sessionId, model, provider, true);
-  const first = await setModel(sessionId, model, provider);
+  const key = acceptedKey(options?.profile, sessionId, model, provider);
+  const first = accepted.has(key)
+    ? await setModel(sessionId, model, provider, true)
+    : await setModel(sessionId, model, provider);
   if (!first.confirm_required) return first;
+  // A previously accepted model can ask for confirmation again when its
+  // canonical confirm token expires or was consumed — never paint it unapplied.
+  accepted.delete(key);
   const ok = await confirm({
     focusMessage: true,
     title: "确认使用所选模型",
@@ -41,7 +58,11 @@ export async function confirmSessionModel(
     confirmLabel: "使用此模型",
     cancelLabel: "取消",
   });
-  if (!ok) throw new ModelSelectionCancelled();
+  if (!ok) {
+    accepted.delete(key);
+    options?.onCancel?.();
+    throw new ModelSelectionCancelled();
+  }
   const result = await setModel(sessionId, model, provider, true);
   if (result.confirm_required) throw new Error(result.confirm_message || result.warning || "内核尚未确认模型切换");
   accepted.add(key);

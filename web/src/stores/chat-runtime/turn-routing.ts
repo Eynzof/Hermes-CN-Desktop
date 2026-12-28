@@ -1,5 +1,6 @@
 import type {
   GatewayEvent,
+  HermesMessagePart,
   HermesUIMessage,
 } from "@hermes/protocol";
 import { normalizeReasoningText } from "@/lib/reasoning-filter";
@@ -7,6 +8,7 @@ import type {
   ChatSessionRuntime,
   ClarificationQuestion,
   PendingClarification,
+  PromptReceipt,
 } from "./types";
 import {
   activeAssistantId,
@@ -50,14 +52,19 @@ export function eventTurnId(event: GatewayEvent, payload: Record<string, any>): 
   return typeof fromEnvelope === "string" && fromEnvelope ? fromEnvelope : undefined;
 }
 
-export function envelopeString(event: GatewayEvent, key: "message_id" | "client_message_id"): string | undefined {
+export function envelopeString(
+  event: GatewayEvent,
+  key: "message_id" | "client_message_id" | "submission_id" | "admission_id",
+): string | undefined {
   const value = (event as Record<string, unknown>)[key];
   return typeof value === "string" && value ? value : undefined;
 }
 
 export function eventSeq(event: GatewayEvent): number | undefined {
-  const value = (event as { session_seq?: unknown }).session_seq;
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  const rec = event as { session_seq?: unknown; seq?: unknown };
+  if (typeof rec.session_seq === "number" && Number.isFinite(rec.session_seq)) return rec.session_seq;
+  if (typeof rec.seq === "number" && Number.isFinite(rec.seq)) return rec.seq;
+  return undefined;
 }
 
 export function rememberSettledTurn(runtime: ChatSessionRuntime, turnId: string | undefined): string[] | undefined {
@@ -67,7 +74,13 @@ export function rememberSettledTurn(runtime: ChatSessionRuntime, turnId: string 
 
 /** 本机刚发出、还不知道编号的那条乐观回复。 */
 export function isUnboundPrompt(message: HermesUIMessage | undefined): message is HermesUIMessage {
-  return Boolean(message && message.status === "streaming" && message.metadata?.clientMessageId && !message.metadata.gatewayTurnId);
+  const meta = message?.metadata;
+  return Boolean(message?.status === "streaming" && (meta?.clientMessageId || meta?.admissionId) && !meta.gatewayTurnId);
+}
+
+function admissionConflict(message: HermesUIMessage | undefined, admissionId: string | undefined): boolean {
+  const known = message?.metadata?.admissionId;
+  return Boolean(known && admissionId && known !== admissionId);
 }
 
 export function bindReplyToTurn(
@@ -75,19 +88,21 @@ export function bindReplyToTurn(
   assistantId: string,
   turnId: string,
   messageId: string | undefined,
+  admissionId?: string,
 ): ChatSessionRuntime {
   const index = runtime.messages.findIndex((message) => message.id === assistantId);
-  if (index === -1) return runtime;
+  if (index === -1 || admissionConflict(runtime.messages[index], admissionId)) return runtime;
   return {
     ...runtime,
     messages: runtime.messages.map((message, at) => {
       const prompt = at === index - 1 && message.role === "user" && !message.metadata?.gatewayTurnId;
-      if (at !== index && !prompt) return message;
+      if ((at !== index && !prompt) || admissionConflict(message, admissionId)) return message;
       return {
         ...message,
         metadata: {
           ...message.metadata,
           gatewayTurnId: turnId,
+          ...(admissionId && !prompt ? { admissionId } : {}),
           ...(messageId && !prompt ? { messageId } : {}),
           promptQueued: undefined,
         },
@@ -109,20 +124,26 @@ export function routeToTurn(
   payload: Record<string, any>,
   sessionId: string,
   now: number,
-): ChatSessionRuntime {
+): ChatSessionRuntime | null {
   if (!SETTLED_TURN_STREAM_EVENTS.has(event.type)) return runtime;
   const turnId = eventTurnId(event, payload);
-  if (!turnId) return runtime;
+  const eventAdmissionId =
+    (typeof payload.admission_id === "string" && payload.admission_id) ||
+    envelopeString(event, "admission_id");
   const active = runtime.activeAssistantId
     ? runtime.messages.find((message) => message.id === runtime.activeAssistantId)
     : undefined;
-  if (active?.metadata?.gatewayTurnId === turnId) return runtime;
+  // Without a distinct turn to route to, a contradictory frame must not
+  // fall through to the reducer's active-assistant shortcut.
+  if (!turnId || active?.metadata?.gatewayTurnId === turnId) {
+    return admissionConflict(active, eventAdmissionId) ? null : runtime;
+  }
   const messageId = envelopeString(event, "message_id");
   const starts = event.type === "message.start";
 
   const known = runtime.messages.find((message) =>
     message.role === "assistant" && message.metadata?.gatewayTurnId === turnId);
-  if (known) return { ...runtime, activeAssistantId: known.id };
+  if (known) return admissionConflict(known, eventAdmissionId) ? null : { ...runtime, activeAssistantId: known.id };
 
   // 上一回合没等到结束事件的，不再显示「正在输出」。
   const closed = (list: HermesUIMessage[]) => list.map((message) =>
@@ -131,16 +152,28 @@ export function routeToTurn(
       : message);
 
   // 本机刚发出、还在等回合开始的那条。
-  const pending = isUnboundPrompt(active) ? active : runtime.messages.find(isUnboundPrompt);
+  const eventClientOrSubmissionId =
+    envelopeString(event, "client_message_id") ??
+    envelopeString(event, "submission_id") ??
+    (typeof payload.submission_id === "string" && payload.submission_id ? payload.submission_id : undefined);
+  const exact = eventAdmissionId && runtime.messages.find((message) =>
+    isUnboundPrompt(message) && message.metadata?.admissionId === eventAdmissionId);
+  const pending = exact || (isUnboundPrompt(active) ? active : runtime.messages.find(isUnboundPrompt));
   if (pending) {
-    const mine = pending.metadata?.clientMessageId === envelopeString(event, "client_message_id") ||
-      // Core 把这条消息排进了队列：上一回合结束后开始的下一个回合就是它。
-      (pending.metadata?.promptQueued === true && starts);
+    const meta = pending.metadata;
+    const mine = !admissionConflict(pending, eventAdmissionId) && (
+      (eventClientOrSubmissionId !== undefined && meta?.clientMessageId === eventClientOrSubmissionId) ||
+      (eventAdmissionId !== undefined && meta?.admissionId === eventAdmissionId) ||
+      (meta?.promptQueued === true && starts) ||
+      // A started receipt retires clientMessageId. Older cores omit admission_id on stream frames.
+      (!meta?.clientMessageId && pending === active)
+    );
     if (mine) {
-      return bindReplyToTurn({ ...runtime, messages: closed(runtime.messages), activeAssistantId: pending.id }, pending.id, turnId, messageId);
+      return bindReplyToTurn({ ...runtime, messages: closed(runtime.messages), activeAssistantId: pending.id },
+        pending.id, turnId, messageId, eventAdmissionId);
     }
-  } else if (active && !active.metadata?.gatewayTurnId) {
-    return bindReplyToTurn(runtime, active.id, turnId, messageId);
+  } else if (active && !active.metadata?.gatewayTurnId && !admissionConflict(active, eventAdmissionId)) {
+    return bindReplyToTurn(runtime, active.id, turnId, messageId, eventAdmissionId);
   }
 
   // 别的回合（后台进程通知等），单独一条，排在还没轮到的提问前面。
@@ -159,6 +192,7 @@ export function routeToTurn(
     metadata: {
       gatewayTurnId: turnId,
       ...(messageId ? { messageId } : {}),
+      ...(eventAdmissionId ? { admissionId: eventAdmissionId } : {}),
       ...(starts ? {} : { joinedMidway: true }),
     },
   });
@@ -381,5 +415,149 @@ export function receiveClarification(
       : [...cards, ...replacement],
     updatedAt: now,
   };
+}
+
+const hasVisibleAssistantOutput = (parts: readonly HermesMessagePart[]) =>
+  parts.some((p) => p.type === "tool" || p.type === "image" || p.type === "moa_reference" || (p.type === "text" && Boolean(p.text.trim())));
+
+export function attachSteerToAssistant(
+  runtime: ChatSessionRuntime,
+  targetId: string,
+  userMessage: HermesUIMessage,
+  drop: readonly (HermesUIMessage | undefined)[],
+  now: number,
+): ChatSessionRuntime {
+  const cleaned = runtime.messages.filter((message) => !drop.includes(message));
+  const at = cleaned.findIndex((message) => message.id === targetId);
+  const target = at >= 0 ? cleaned[at] : undefined;
+  if (!target) return runtime;
+  const prev = at > 0 ? cleaned[at - 1] : undefined;
+  const text = looseComparableText(textFromParts(userMessage.parts));
+  const hasImages = userMessage.parts.some((p) => p.type === "image");
+  const dup = !hasImages && prev?.role === "user" && Boolean(text) && looseComparableText(textFromParts(prev.parts)) === text;
+  if (!hasVisibleAssistantOutput(target.parts) && target.metadata?.joinedMidway !== true) {
+    if (dup) return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
+    if (prev?.role !== "user") {
+      const turnId = target.metadata?.gatewayTurnId;
+      cleaned.splice(at, 0, turnId ? { ...userMessage, metadata: { ...userMessage.metadata, gatewayTurnId: turnId } } : userMessage);
+      return { ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now };
+    }
+  }
+  const parts: HermesMessagePart[] = userMessage.parts.flatMap((part) =>
+    part.type === "text" ? (part.text.trim() ? [{ type: "steer" as const, text: part.text.trim() }] : []) : [part]);
+  return updateMessage({ ...runtime, messages: cleaned, activeAssistantId: target.id, updatedAt: now }, target.id, (m) => ({
+    ...m, parts: [...withoutProgressParts(m.parts), ...parts],
+  }));
+}
+
+export function applyPromptReceipt(
+  runtime: ChatSessionRuntime,
+  reply: HermesUIMessage,
+  receipt: PromptReceipt,
+): ChatSessionRuntime {
+  const at = runtime.messages.indexOf(reply);
+  const receiptAdmissionId = typeof receipt.admission_id === "string" && receipt.admission_id
+    ? receipt.admission_id
+    : undefined;
+  if (at < 0 || admissionConflict(reply, receiptAdmissionId)) return runtime;
+  const admissionId = receiptAdmissionId ?? reply.metadata?.admissionId;
+  const receiptTurnId =
+    typeof receipt.turn_id === "string" && receipt.turn_id
+      ? receipt.turn_id
+      : undefined;
+  const candidates = runtime.messages.slice(0, at).reverse().filter((message) =>
+    message.role === "assistant" && message.metadata?.gatewayTurnId && !admissionConflict(message, admissionId));
+  const other = candidates.find((message) => message.status === "streaming");
+  // H192 P1-1: If message.start/complete carrying receiptAdmissionId already arrived
+  // BEFORE a `queued` receipt, collapse it instead of marking reply as promptQueued!
+  const earlyAdmissionCandidate = admissionId
+    ? candidates.find((message) => message.metadata?.admissionId === admissionId)
+    : undefined;
+
+  if (receipt.status === "queued" && !earlyAdmissionCandidate) {
+    return updateMessage(runtime, reply.id, (message) => ({
+      ...message,
+      metadata: {
+        ...message.metadata,
+        promptQueued: true,
+        ...(receiptAdmissionId ? { admissionId: receiptAdmissionId } : {}),
+      },
+    }));
+  }
+  if ((receipt.status === "steered" || receipt.status === "redirected") && other) {
+    const prompt = runtime.messages[at - 1];
+    if (prompt?.role !== "user") {
+      return { ...runtime, messages: runtime.messages.filter((m) => m !== reply), activeAssistantId: other.id };
+    }
+    return attachSteerToAssistant(runtime, other.id, prompt, [reply, prompt], runtime.updatedAt);
+  }
+  // Canonical prompt.submit receipts often return only admission_id (aliased into
+  // turn_id by normalizeCanonicalResult), while message.start/delta/complete emit
+  // an independent turn_id. Only pre-bind gatewayTurnId when turn_id is distinct
+  // from admission_id; otherwise record admissionId and adopt the real turn_id.
+  if (receiptTurnId && receiptTurnId !== receiptAdmissionId) {
+    const messageId = typeof receipt.message_id === "string" ? receipt.message_id : undefined;
+    if (runtime.messages.some((m) => m.metadata?.gatewayTurnId === receiptTurnId && admissionConflict(m, admissionId))) {
+      return runtime;
+    }
+    return bindReplyToTurn(runtime, reply.id, receiptTurnId, messageId, admissionId);
+  }
+
+  // 没有独立 turn_id 回执（子进程回合或 canonical 仅返回 admission_id）：
+  // 去掉 clientMessageId 避免卡在 waitingPrompt，同时保留 admissionId 供后续关联。
+  const adoptable = {
+    ...runtime,
+    messages: runtime.messages.map((message) => {
+      if (message !== reply && (!reply.metadata?.clientMessageId ||
+          message.metadata?.clientMessageId !== reply.metadata.clientMessageId ||
+          admissionConflict(message, admissionId))) return message;
+      const { clientMessageId: _dropped, ...metadata } = message.metadata ?? {};
+      return {
+        ...message,
+        metadata: {
+          ...metadata,
+          ...(receiptAdmissionId ? { admissionId: receiptAdmissionId } : {}),
+        },
+      };
+    }),
+  };
+  // 回执之前就到了的事件（含已完成的快速回合）可能已经另开了一条，收回到原乐观气泡。
+  const candidate =
+    earlyAdmissionCandidate ??
+    (other && other.createdAt >= reply.createdAt && other.id === runtime.activeAssistantId
+      ? other
+      : candidates.find((message) => message.createdAt >= reply.createdAt && message.status === "complete"));
+  if (!candidate) return adoptable;
+  const { gatewayTurnId, messageId } = candidate.metadata ?? {};
+  const moved: ChatSessionRuntime = {
+    ...adoptable,
+    activeAssistantId: candidate.status === "complete" ? undefined : reply.id,
+    ...(candidate.status === "complete"
+      ? {
+          streamStatus: "complete" as const,
+          turnStartedAt: undefined,
+          turnFirstTokenAt: undefined,
+          turnJoinedMidway: undefined,
+        }
+      : {}),
+    messages: adoptable.messages.flatMap((message) => {
+      if (message.id === candidate.id) return [];
+      return [
+        message.id === reply.id
+          ? {
+              ...message,
+              status: candidate.status,
+              parts: candidate.parts,
+              metadata: {
+                ...message.metadata,
+                ...(candidate.metadata?.executedRoute ? { executedRoute: candidate.metadata.executedRoute } : {}),
+                ...(candidate.metadata?.fallbackFrom !== undefined ? { fallbackFrom: candidate.metadata.fallbackFrom } : {}),
+              },
+            }
+          : message,
+      ];
+    }),
+  };
+  return bindReplyToTurn(moved, reply.id, gatewayTurnId!, messageId, admissionId ?? candidate.metadata?.admissionId);
 }
 

@@ -1,12 +1,15 @@
 import type { MessagesResponse } from "@hermes/protocol";
 import { GatewayRpcError, type GatewayDispatchObserver } from "./gateway-client";
 import { humanizeGatewayError } from "./gateway-result";
+import { RouteMismatchError, RouteUnconfirmedError } from "./session-route";
 
 export interface PromptNotice {
   status: "unsent" | "uncertain" | "checking" | "retrying";
   reason: string;
   check(): void;
   resend(): void;
+  /** Invalidate this notice and abort any late receipt / resend action (H192 P1-6). */
+  dismiss?(): void;
 }
 
 interface PromptDeliveryActions {
@@ -15,11 +18,14 @@ interface PromptDeliveryActions {
   show(notice: PromptNotice | null): void;
   failed(error: Error): void;
   recovered(): void;
+  /** Optional hook notified once the initial non-retry attempt settles (resolves or fails). */
+  onInitialSettled?: (error?: unknown) => void;
 }
 
 const PREPARE_TIMEOUT_MS = 60_000;
 
 function rejectedBeforeAdmission(error: unknown): boolean {
+  if (error instanceof RouteMismatchError || error instanceof RouteUnconfirmedError) return true;
   return error instanceof GatewayRpcError && [-32602, -32601, 4001, 4009].includes(error.code);
 }
 
@@ -49,7 +55,14 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
 
   function show(status: PromptNotice["status"] | null) {
     notice = status;
-    actions.show(status && { status, reason, check, resend });
+    actions.show(status && { status, reason, check, resend, dismiss });
+  }
+
+  function dismiss() {
+    ++generation;
+    receipts.abort();
+    uncertainAttempt = false;
+    show(null);
   }
 
   // A matching history update can arrive while a manual check or a retry is preparing.
@@ -125,23 +138,40 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
         uncertainAttempt = false;
         show(null);
       }
+      if (!retry) actions.onInitialSettled?.();
     } catch (error) {
-      if (generation !== current) return;
+      if (generation !== current) {
+        if (!retry) actions.onInitialSettled?.(error);
+        return;
+      }
+      if (error instanceof RouteMismatchError) {
+        // Inline 2-button RouteMismatchBanner owns recovery; do not emit a
+        // generic failed/unsent notice or trigger any automatic resend.
+        show(null);
+        if (!retry) actions.onInitialSettled?.(error);
+        return;
+      }
       const failure = error instanceof Error ? error : new Error(String(error));
       reason = humanizeGatewayError(failure);
       uncertainAttempt ||= dispatched && !rejectedBeforeAdmission(error);
       if (uncertainAttempt) {
         const delivered = await reconcile();
-        if (generation !== current) return;
+        if (generation !== current) {
+          if (!retry) actions.onInitialSettled?.();
+          return;
+        }
         if (delivered) {
           confirmDelivery();
+          if (!retry) actions.onInitialSettled?.();
         } else {
           actions.failed(failure);
           show("uncertain");
+          if (!retry) actions.onInitialSettled?.(failure);
         }
       } else {
         actions.failed(failure);
         show("unsent");
+        if (!retry) actions.onInitialSettled?.(failure);
       }
     } finally {
       clearTimeout(timer);

@@ -151,10 +151,17 @@ export function PanelComposer() {
     };
   }, []);
   // Pre-warmed draft session (created by the effect below). Holds the backend
-  // session id + the cwd, resolved chatProfile, and switch generation it was
-  // built for, so a soft profile switch never reuses the previous profile's
-  // warm draft (#2).
-  const draftRef = useRef<{ id: string; cwd: string; profile: string; switchGen: number } | null>(null);
+  // session id + the cwd, resolved chatProfile, model/provider selection, and
+  // switch generation it was built for, so a soft profile switch or model pick
+  // change never reuses a mismatched warm draft.
+  const draftRef = useRef<{
+    id: string;
+    cwd: string;
+    profile: string;
+    switchGen: number;
+    model?: string;
+    provider?: string;
+  } | null>(null);
   // 占用分析要看的就是这个提前准备好的会话；它还在建时等它建完。
   const draftReadyRef = useRef<Promise<void>>(Promise.resolve());
   // 在占用分析里关掉技能、工具后加一，换一个按新设置准备的会话。
@@ -231,19 +238,13 @@ export function PanelComposer() {
     setPrefill(null);
   }, [prefill, setPrefill, activeProfile, profileSwitchGen]);
 
-  // Pre-warm: create a draft session as soon as the new-task composer mounts so
-  // the backend starts building the agent (tool/model/MCP discovery) while the
-  // user is still typing. The first prompt then only waits on the model, not a
-  // cold agent build — which is the bulk of the desktop-vs-CLI first-token gap.
-  // `activate: false` keeps it off-screen; send adopts it. An unused draft is
-  // closed on unmount / workspace change so it never holds an active-session
-  // slot. Any failure (e.g. the server's session-slot limit) just leaves
-  // draftRef null and send falls back to a normal cold create.
+  // Pre-warm: create a lazy default-profile draft session as soon as the new-task
+  // composer mounts so the backend pre-registers the session while the user types.
+  // Never bake unconfirmed non-default model/provider picks into session.create so
+  // Core's cost & data-policy confirmation guards always run via session.mutate(model) (H192 P0-6).
   const prewarmProfile = profileOverride ?? (isExplicitProfileRouting() ? chatProfile : undefined);
   useEffect(() => {
     if (!shouldPrewarmDraftSession(window.__HERMES_RUNTIME__?.connectionMode)) return;
-    // The composer sends `activeWorkspace`; a draft built for another folder or
-    // another profile (including after soft-switch) is thrown away on send (#2).
     const cwd = activeWorkspace || "";
     const capturedGen = profileSwitchGen;
     let cancelled = false;
@@ -251,12 +252,21 @@ export function PanelComposer() {
       try {
         await connect();
         if (cancelled || !isCurrentProfileGeneration(capturedGen)) return;
-        const id = await createSession({ cwd: cwd || undefined, activate: false, profile: prewarmProfile });
+        const id = await createSession({
+          cwd: cwd || undefined,
+          activate: false,
+          profile: prewarmProfile,
+        });
         if (cancelled || !isCurrentProfileGeneration(capturedGen)) {
           void closeSession(id).catch(() => {});
           return;
         }
-        draftRef.current = { id, cwd, profile: chatProfile, switchGen: capturedGen };
+        draftRef.current = {
+          id,
+          cwd,
+          profile: chatProfile,
+          switchGen: capturedGen,
+        };
       } catch {
         draftRef.current = null;
       }
@@ -375,17 +385,18 @@ export function PanelComposer() {
     try {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
+      const draftMatchesModel = draft !== null && draft.model === undefined && draft.provider === undefined;
       let options: { createSession: () => Promise<string> } | undefined;
       if (
         draft &&
         draft.cwd === requestedCwd &&
         draft.profile === chatProfile &&
         draft.switchGen === profileSwitchGen &&
+        draftMatchesModel &&
         isCurrentProfileGeneration(profileSwitchGen)
       ) {
-        // Reuse the pre-warmed draft — its agent has been building for this exact
-        // cwd. Claim it (null the ref so unmount cleanup won't close it) and
-        // adopt it as the live session, mirroring a normal create.
+        // Reuse the lazy default-profile pre-warmed draft; any explicit non-default
+        // model selection runs through guarded confirmSessionModel before first submit.
         draftRef.current = null;
         const draftId = draft.id;
         options = {
@@ -395,8 +406,6 @@ export function PanelComposer() {
           },
         };
       } else if (draft) {
-        // Workspace (or profile) changed since pre-warm → the warm agent is the wrong one.
-        // Release it and let createAndSendSession make a fresh (cold) session.
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }
@@ -407,7 +416,7 @@ export function PanelComposer() {
         profile: profileOverride,
         onBeforeOpen(sessionId, meta) {
           opened = true;
-          recordLastSubmittedPrompt([sessionId], payload);
+          recordLastSubmittedPrompt([sessionId], payload, chatProfile);
           const box =
             wrapperRef.current?.querySelector<HTMLElement>('[data-part="composer-box"]') ??
             wrapperRef.current;
@@ -538,6 +547,7 @@ export function PanelComposer() {
         modelPicker={{
           selected: selectedModel,
           defaultSelection: contextSelection,
+          profileScope: chatProfile,
           label: modelInfo?.model,
           loadOptions: () => getModelOptions(undefined, profileOverride),
           initialOptions: profileOverride ? null : modelOptionsCache ?? null,

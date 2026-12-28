@@ -32,7 +32,18 @@ class MockWebSocket {
   }
 
   send(data: string) {
-    if (JSON.parse(data).method !== "client.capabilities") this.sent.push(data);
+    const frame = JSON.parse(data) as { id?: string; method?: string };
+    if (frame.method === "runtime.describe" && frame.id) {
+      this.onmessage?.({
+        data: JSON.stringify({
+          jsonrpc: "2.0",
+          id: frame.id,
+          error: { code: -32601, message: "Method not found" },
+        }),
+      });
+      return;
+    }
+    if (frame.method !== "client.capabilities") this.sent.push(data);
   }
 
   close() {

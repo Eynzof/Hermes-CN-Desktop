@@ -30,11 +30,17 @@ function cloneAttachmentForRetry(attachment: ComposerAttachment): ComposerAttach
   };
 }
 
-function normalizeSessionKeys(keys: readonly (string | null | undefined)[]): string[] {
+function normalizeSessionKeys(
+  keys: readonly (string | null | undefined)[],
+  profile?: string | null,
+): string[] {
+  const scope = profile?.trim() ?? "";
   const unique: string[] = [];
   for (const raw of keys) {
     const trimmed = raw?.trim();
-    if (trimmed && !unique.includes(trimmed)) unique.push(trimmed);
+    if (!trimmed) continue;
+    const scoped = JSON.stringify([scope, trimmed]);
+    if (!unique.includes(scoped)) unique.push(scoped);
   }
   return unique;
 }
@@ -50,8 +56,9 @@ function pruneRecordedPrompts(): void {
 export function recordLastSubmittedPrompt(
   sessionKeys: readonly (string | null | undefined)[],
   payload: ComposerSubmitPayload,
+  profile?: string | null,
 ): void {
-  const keys = normalizeSessionKeys(sessionKeys);
+  const keys = normalizeSessionKeys(sessionKeys, profile);
   if (!keys.length) return;
   const record: RecordedPromptSubmission = {
     text: payload.text,
@@ -73,8 +80,9 @@ export function updateRecordedPromptAttachment(
   sessionKeys: readonly (string | null | undefined)[],
   attachmentId: string,
   patch: Partial<ComposerAttachment>,
+  profile?: string | null,
 ): void {
-  const keys = normalizeSessionKeys(sessionKeys);
+  const keys = normalizeSessionKeys(sessionKeys, profile);
   const visited = new Set<RecordedPromptSubmission>();
   for (const key of keys) {
     const record = recordedPrompts.get(key);
@@ -90,8 +98,9 @@ export function updateRecordedPromptAttachment(
 
 export function getRecordedPromptForSession(
   sessionKeys: readonly (string | null | undefined)[],
+  profile?: string | null,
 ): RecordedPromptSubmission | undefined {
-  for (const key of normalizeSessionKeys(sessionKeys)) {
+  for (const key of normalizeSessionKeys(sessionKeys, profile)) {
     const hit = recordedPrompts.get(key);
     if (hit) return hit;
   }

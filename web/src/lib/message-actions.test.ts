@@ -119,8 +119,12 @@ describe("planTimelineMessageActions", () => {
 
     const unpersisted: ChatMessage[] = [
       { id: "u-live", role: "user", createdAt: 1, text: "刚发的消息" },
+      { id: "a-live", role: "assistant", createdAt: 2, status: "complete", text: "刚生成的回复" },
     ];
-    expect(planTimelineMessageActions(unpersisted, DEFAULT_MESSAGE_ACTION_CAPABILITIES).get("u-live")?.canEdit).toBe(false);
+    const unpersistedPlans = planTimelineMessageActions(unpersisted, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+    expect(unpersistedPlans.get("u-live")?.canEdit).toBe(false);
+    // H192 P0-3: Unpersisted last assistant turn MUST NOT allow regenerate until preceding user has persisted rowId.
+    expect(unpersistedPlans.get("a-live")?.canRegenerate).toBe(false);
   });
 
   it("disables all mutating actions while busy or streaming and hides fork in bot chat", () => {

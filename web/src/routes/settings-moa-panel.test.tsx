@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoaConfigResponse, ModelOptionsResult } from "@hermes/protocol";
 import { __resetAcceptedModelsForTests } from "@/lib/confirm-session-model";
+import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
 import { activeSessionIdAtom } from "@/stores/ui";
 import { MoaPanel } from "./settings-moa-panel";
 
@@ -13,6 +14,7 @@ const mutateAsyncMock = vi.fn();
 const rememberLastUsedModelMock = vi.fn();
 const rememberSessionModelOverrideMock = vi.fn();
 const setSessionModelMock = vi.fn();
+const clearModelConfirmTokenMock = vi.fn();
 const confirmMock = vi.fn();
 const resolveGatewaySessionIdMock = vi.fn();
 const isGatewaySessionAttachedMock = vi.fn();
@@ -96,6 +98,7 @@ vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({
     connectionState: gatewayConnectionState,
     setSessionModel: (...args: unknown[]) => setSessionModelMock(...args),
+    clearModelConfirmToken: (...args: unknown[]) => clearModelConfirmTokenMock(...args),
   }),
 }));
 
@@ -109,10 +112,14 @@ vi.mock("@/lib/session-model-override", () => ({
   rememberSessionModelOverride: (...args: unknown[]) => rememberSessionModelOverrideMock(...args),
 }));
 
-vi.mock("@/lib/session-map", () => ({
-  resolveGatewaySessionId: (...args: unknown[]) => resolveGatewaySessionIdMock(...args),
-  isGatewaySessionAttached: (...args: unknown[]) => isGatewaySessionAttachedMock(...args),
-}));
+vi.mock("@/lib/session-map", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/session-map")>();
+  return {
+    ...actual,
+    resolveGatewaySessionId: (...args: unknown[]) => resolveGatewaySessionIdMock(...args),
+    isGatewaySessionAttached: (...args: unknown[]) => isGatewaySessionAttachedMock(...args),
+  };
+});
 
 vi.mock("@/hooks/use-moa-config", () => ({
   useMoaConfig: () => ({
@@ -159,11 +166,13 @@ describe("MoaPanel Master-Detail workbench", () => {
     rememberLastUsedModelMock.mockReset();
     rememberSessionModelOverrideMock.mockReset();
     setSessionModelMock.mockReset().mockResolvedValue({});
+    clearModelConfirmTokenMock.mockReset();
     confirmMock.mockReset().mockResolvedValue(true);
     resolveGatewaySessionIdMock.mockReset().mockReturnValue(undefined);
     isGatewaySessionAttachedMock.mockReset().mockReturnValue(false);
     gatewayConnectionState = "open";
     __resetAcceptedModelsForTests();
+    __resetSessionProfilesForTests();
     getDefaultStore().set(activeSessionIdAtom, null);
   });
 
@@ -329,7 +338,7 @@ describe("MoaPanel Master-Detail workbench", () => {
 
     const banner = await screen.findByTestId("moa-error-banner");
     expect(banner.textContent).toContain("gateway unreachable");
-    expect(setSessionModelMock).toHaveBeenCalledWith("gw-live", "review", "moa", undefined);
+    expect(setSessionModelMock).toHaveBeenCalledWith("gw-live", "review", "moa", undefined, "default");
     expect(rememberSessionModelOverrideMock).not.toHaveBeenCalled();
     expect(rememberLastUsedModelMock).not.toHaveBeenCalled();
     expect(navigateMock).not.toHaveBeenCalled();
@@ -358,7 +367,7 @@ describe("MoaPanel Master-Detail workbench", () => {
     // 2. User accepts confirmation -> re-sends confirmed=true -> writes override & navigates.
     fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/tasks/sess-guarded"));
-    expect(setSessionModelMock).toHaveBeenLastCalledWith("gw-guarded", "review", "moa", true);
+    expect(setSessionModelMock).toHaveBeenLastCalledWith("gw-guarded", "review", "moa", true, "default");
     expect(rememberSessionModelOverrideMock).toHaveBeenCalledWith("sess-guarded", {
       provider: "moa",
       model: "review",
@@ -369,5 +378,33 @@ describe("MoaPanel Master-Detail workbench", () => {
       model: "review",
       providerName: "Mixture of Agents",
     });
+  });
+
+  it("P0-B: aligns setSessionModel, confirmSessionModel, and onCancel clearModelConfirmToken to the session's true ownerProfile instead of activeProfile", async () => {
+    // Active profile in UI hook is "default", while the attached conversation belongs to "chief"!
+    getDefaultStore().set(activeSessionIdAtom, "sess-chief");
+    resolveGatewaySessionIdMock.mockReturnValue("gw-chief");
+    isGatewaySessionAttachedMock.mockReturnValue(true);
+    rememberSessionProfile("gw-chief", "chief");
+    rememberSessionProfile("sess-chief", "chief");
+
+    setSessionModelMock
+      .mockResolvedValueOnce({ confirm_required: true, confirm_message: "确认切换 chief 会话到 MoA？" })
+      .mockResolvedValueOnce({ confirm_required: true, confirm_message: "确认切换 chief 会话到 MoA？" })
+      .mockResolvedValueOnce({ confirm_required: false });
+    confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+    renderPanel("/models?preset=review#moa");
+
+    // 1. User cancels -> setSessionModel AND clearModelConfirmToken BOTH target "chief" (not "default")!
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+    await screen.findByTestId("moa-error-banner");
+    expect(setSessionModelMock).toHaveBeenCalledWith("gw-chief", "review", "moa", undefined, "chief");
+    expect(clearModelConfirmTokenMock).toHaveBeenCalledWith("gw-chief", "chief");
+
+    // 2. User accepts -> confirmed=true also targets "chief".
+    fireEvent.click(screen.getByTestId("moa-try-in-chat-btn"));
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith("/tasks/sess-chief"));
+    expect(setSessionModelMock).toHaveBeenLastCalledWith("gw-chief", "review", "moa", true, "chief");
   });
 });

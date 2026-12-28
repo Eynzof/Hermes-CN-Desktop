@@ -97,6 +97,12 @@ export function mergeMessageMetadata(
       ...(override?.timing ?? {}),
     };
   }
+  if (!metadata.executedRoute && (base?.executedRoute || override?.executedRoute)) {
+    metadata.executedRoute = override?.executedRoute ?? base?.executedRoute;
+  }
+  if (!metadata.fallbackFrom && (base?.fallbackFrom || override?.fallbackFrom)) {
+    metadata.fallbackFrom = override?.fallbackFrom ?? base?.fallbackFrom;
+  }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
