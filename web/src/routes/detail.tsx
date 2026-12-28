@@ -912,11 +912,8 @@ export function DetailRoute() {
       }
     }
     if (pendingClarification) {
-      const skip = requestClarifyRespond({
-        session_id: pendingClarification.sessionId,
-        request_id: pendingClarification.requestId,
-        answer: "",
-      }).then(() => removeClarification(pendingClarification));
+      const skip = requestClarifyRespond(pendingClarification, ownerProfile, "")
+        .then(() => removeClarification(pendingClarification));
       if (runtimeIsBusy) {
         // The queue already owns this draft. Leave the card available on error.
         void skip.catch((error) => console.error("Failed to skip pending clarification:", error));

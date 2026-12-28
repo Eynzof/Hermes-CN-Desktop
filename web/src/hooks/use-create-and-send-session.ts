@@ -6,7 +6,6 @@ import type {
   ComposerSubmitControls,
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
-import type { ReasoningEffort } from "@/lib/reasoning-effort";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
 import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
@@ -30,13 +29,12 @@ const declineGuardedModel = async () => false;
 
 interface CreateAndSendOptions {
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
-  createSession?: (options?: {
-    cwd?: string;
-    reasoningEffort?: ReasoningEffort | null;
-    profile?: string | null;
-  }) => Promise<string>;
+  /** An unclaimed, default-route draft from a legacy managed dashboard. */
+  draftSessionId?: string;
   /** 在哪个档案里新建对话；不传是当前档案。 */
   profile?: string | null;
+  /** Abort a late create or model confirmation if Home has gone away. */
+  isCurrent?: () => boolean;
   /** Invoked synchronously right before switching route into the newly created session. */
   onBeforeOpen?: (sessionId: string, meta?: { title?: string }) => void;
 }
@@ -58,7 +56,7 @@ export function useCreateAndSendSession() {
   const gateway = useGateway();
   const submitPrompt = useSubmitRecoverablePrompt(gateway);
   const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
-  const { createSession, closeSession, setSessionModel, setSessionTitle, clearModelConfirmToken } = gateway;
+  const { createSession, adoptCreatedSession, closeSession, setSessionModel, setSessionTitle, clearModelConfirmToken } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -68,7 +66,9 @@ export function useCreateAndSendSession() {
   ) => {
     const startedAt = performance.now();
     const workspacePath = payload.workspacePath?.trim() || undefined;
-    const ownerProfile = options?.profile?.trim() || store.get(activeProfileAtom);
+    const initialProfile = store.get(activeProfileAtom);
+    const ownerProfile = options?.profile?.trim() || initialProfile;
+    const isCurrent = () => store.get(activeProfileAtom) === initialProfile && (options?.isCurrent?.() ?? true);
 
     // H192 P0-6: NEVER bake an unconfirmed non-default model/provider into
     // session.create (Core skips _selection_guard_refusal on session.create and
@@ -76,8 +76,9 @@ export function useCreateAndSendSession() {
     // then run guarded confirmSessionModel -> session.mutate(model) BEFORE opening
     // or submitting the first prompt.
     const [sessionId] = await Promise.all([
-      (options?.createSession ?? createSession)({
+      options?.draftSessionId ?? createSession({
         cwd: workspacePath,
+        activate: false,
         ...(payload.reasoningEffort
           ? { reasoningEffort: payload.reasoningEffort }
           : {}),
@@ -101,12 +102,18 @@ export function useCreateAndSendSession() {
           !selectionsMatch(initialTarget, explicitSelection)),
     );
 
+    if (!isCurrent()) {
+      await closeSession(sessionId, ownerProfile).catch(() => {});
+      throw new ModelSelectionCancelled();
+    }
     if (needsGuardedModelSwitch && explicitSelection) {
       try {
         const switched = await confirmSessionModel(
-          (sid, model, provider, confirmed) =>
-            setSessionModel(sid, model, provider, confirmed, ownerProfile),
-          confirm,
+          (sid, model, provider, confirmed) => {
+            if (!isCurrent()) throw new ModelSelectionCancelled();
+            return setSessionModel(sid, model, provider, confirmed, ownerProfile);
+          },
+          (dialog) => isCurrent() ? confirm(dialog) : Promise.resolve(false),
           sessionId,
           explicitSelection.model,
           explicitSelection.provider,
@@ -115,6 +122,7 @@ export function useCreateAndSendSession() {
             onCancel: () => clearModelConfirmToken?.(sessionId, ownerProfile),
           },
         );
+        if (!isCurrent()) throw new ModelSelectionCancelled();
         const wireRoute = parseRouteView(switched?.route);
         if (wireRoute) {
           frozenRoute = wireRoute;
@@ -137,6 +145,7 @@ export function useCreateAndSendSession() {
       }
     }
 
+    adoptCreatedSession(sessionId);
     const openSession = () => {
       options?.onBeforeOpen?.(sessionId, { title });
       setActiveSessionId(sessionId);
@@ -228,6 +237,7 @@ export function useCreateAndSendSession() {
 
     return sessionId;
   }, [
+    adoptCreatedSession,
     clearModelConfirmToken,
     closeSession,
     confirm,

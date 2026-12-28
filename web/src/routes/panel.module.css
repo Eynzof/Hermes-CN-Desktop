@@ -109,3 +109,9 @@
 .belowComposer {
   position: relative;
 }
+
+.pageContent:has([data-departing]) .heroSlot,
+.pageContent:has([data-departing]) .belowComposer {
+  opacity: 0;
+  pointer-events: none;
+}

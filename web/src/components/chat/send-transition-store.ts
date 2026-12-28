@@ -298,6 +298,8 @@ export function recordComposerSendSnapshot(
   extra?: {
     textareaEl?: HTMLTextAreaElement | null;
     boxEl?: HTMLElement | null;
+    /** Continue a Home launch that started while the route was being verified. */
+    departureEl?: HTMLElement | null;
     heroEl?: HTMLElement | null;
     belowEl?: HTMLElement | null;
     optimisticTitle?: string;
@@ -351,11 +353,13 @@ export function recordComposerSendSnapshot(
       }
     : copiedRect;
 
+  const movingRect = extra?.departureEl?.getBoundingClientRect();
+  const departure = movingRect && isValidRect(movingRect) ? copyRect(movingRect) : null;
   pendingHomeBubbleDeparture = {
     sessionId: normalizedSessionId,
-    shellRect: launchShell,
-    shellRadius,
-    textOrigin,
+    shellRect: departure ?? launchShell,
+    shellRadius: departure ? parseBorderRadiusPx(extra?.departureEl ?? null, shellRadius) : shellRadius,
+    textOrigin: departure ? measureTextareaTextOrigin(null, departure) : textOrigin,
     recordedAt: now,
   };
 

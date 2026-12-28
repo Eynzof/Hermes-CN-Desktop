@@ -17,6 +17,7 @@ import { useCreateAndSendSession } from "./use-create-and-send-session";
 
 const gateway = vi.hoisted(() => ({
   createSession: vi.fn(),
+  adoptCreatedSession: vi.fn(),
   closeSession: vi.fn(),
   setSessionModel: vi.fn(),
   setSessionReasoningEffort: vi.fn(),
@@ -113,6 +114,7 @@ it.each([true, false])("受保护模型（P0-6）：session.create 不绕过守�
   await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ body: "价格说明" })));
   expect(onBeforeOpen).not.toHaveBeenCalled();
   expect(gateway.beginPrompt).not.toHaveBeenCalled();
+  expect(gateway.adoptCreatedSession).not.toHaveBeenCalled();
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
 
   if (accept) {
@@ -121,6 +123,7 @@ it.each([true, false])("受保护模型（P0-6）：session.create 不绕过守�
       expect(await sendPromise).toBe("new-session");
     });
     expect(onBeforeOpen).toHaveBeenCalledTimes(1);
+    expect(gateway.adoptCreatedSession).toHaveBeenCalledWith("new-session");
     expect(gateway.sendPrompt).toHaveBeenCalledWith(
       "new-session",
       "保留这条草稿",
@@ -316,4 +319,22 @@ it("普通非默认模型不弹确认，完成单次切模型并带冻结 token 
     expect.objectContaining({ expectedRoute: routePro.token }),
   );
   expect(gateway.closeSession).not.toHaveBeenCalled();
+});
+
+it("leaving Home during model resolution neither adopts the late session nor submits its draft", async () => {
+  let resolve!: (result: { route: typeof routePro }) => void;
+  gateway.setSessionModel.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  const onBeforeOpen = vi.fn();
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  let current = true;
+  const sending = result.current(payload, { updateAttachment: vi.fn() }, { onBeforeOpen, isCurrent: () => current });
+  await waitFor(() => expect(gateway.setSessionModel).toHaveBeenCalledOnce());
+  expect(gateway.createSession).toHaveBeenCalledWith(expect.objectContaining({ activate: false }));
+  current = false;
+  resolve({ route: routePro });
+  await expect(sending).rejects.toBeInstanceOf(ModelSelectionCancelled);
+  expect(onBeforeOpen).not.toHaveBeenCalled();
+  expect(gateway.adoptCreatedSession).not.toHaveBeenCalled();
+  expect(gateway.closeSession).toHaveBeenCalledWith("new-session", "default");
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
 });

@@ -47,12 +47,22 @@ afterEach(() => {
 });
 
 describe("ApprovalCard — Canonical choices", () => {
-  function renderRequest(payload: Record<string, unknown>) {
+  function renderRequest(payload: Record<string, unknown>, profile?: string) {
     const runtime = reduceGatewayEvent(createEmptyChatRuntime(1), parseGatewayEvent({
       type: "approval.request", session_id: "s", payload: { command: "echo ok", ...payload },
     }));
-    render(<Wrapper><ApprovalCard approval={runtime.pendingApprovals[0]} /></Wrapper>);
+    render(<Wrapper><ApprovalCard approval={runtime.pendingApprovals[0]} profile={profile} /></Wrapper>);
   }
+
+  it.each(["default", "work"])("binds the captured owner even without explicit choices (%s)", async (profile) => {
+    vi.spyOn(getGatewayClient(), "isCanonicalGateway", "get").mockReturnValue(true);
+    const request = vi.spyOn(getGatewayClient(), "request").mockResolvedValue({ status: "resolved" });
+    renderRequest({ prompt_id: "a", execution_generation: 8 }, profile);
+    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith("approval.respond", {
+      session_id: "s", request_id: "a", choice: "deny", execution_generation: 8, profile,
+    }));
+  });
 
   it.each([
     ["允许执行", "once"], ["拒绝", "deny"],

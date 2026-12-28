@@ -349,10 +349,12 @@ export function useGateway() {
         ...(profile ? { profile } : {}),
       });
       detachGatewaySession(sessionId);
-      if (gwSessionId === sessionId) setGwSessionId(null);
+      // Read after the detach completes. Capturing gwSessionId here also
+      // restarts Home's prewarm effect whenever a draft is adopted.
+      if (store.get(gwSessionIdAtom) === sessionId) setGwSessionId(null);
       void invalidateSessionListQueries(queryClient);
     },
-    [ensureSubscribed, gwSessionId, queryClient, setGwSessionId],
+    [ensureSubscribed, queryClient, setGwSessionId, store],
   );
 
   const beginPrompt = useCallback(

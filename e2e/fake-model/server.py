@@ -355,10 +355,16 @@ async def chat_completions(request: Request):
     tool_name = "terminal"
     last_user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
     user_text = _text_of(last_user.get("content")).strip()
+    # Detail prepends the session's workspace to follow-up prompts.
+    if user_text.startswith("[Hermes UI Workspace]") and "[/Hermes UI Workspace]" in user_text:
+        user_text = user_text.split("[/Hermes UI Workspace]", 1)[1].strip()
     after_tool = messages and messages[-1].get("role") == "tool"
     if user_text.startswith(IMAGE_GEN_MARKER) and not after_tool:
         tool_name = "image_generate"
         delegate_args = {"prompt": user_text[len(IMAGE_GEN_MARKER):].strip() or "a red square"}
+    elif user_text == "clarify-single-e2e" and not after_tool:
+        tool_name = "clarify"
+        delegate_args = {"questions": [{"question": "选择平台", "choices": ["Mac", "Windows"]}]}
     elif user_text == "clarify-batch-e2e" and not after_tool:
         tool_name = "clarify"
         delegate_args = {"questions": [
@@ -425,7 +431,7 @@ async def chat_completions(request: Request):
         reply = "IMAGE-GEN-E2E-DONE：" + _text_of(messages[-1].get("content"))[:400]
     elif after_tool and user_text in SERVER_REQUEST_TOOL_CALLS:
         reply = f"{user_text} result: " + _text_of(messages[-1].get("content"))[:600]
-    elif after_tool and user_text == "clarify-batch-e2e":
+    elif after_tool and user_text in ("clarify-single-e2e", "clarify-batch-e2e"):
         reply = "Clarify result: " + _text_of(messages[-1].get("content"))
     elif messages and messages[-1].get("role") == "tool":
         reply = "DELEGATION-E2E-DONE：外部编码代理已完成任务。"

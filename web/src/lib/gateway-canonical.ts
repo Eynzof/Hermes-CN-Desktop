@@ -171,6 +171,7 @@ export function translateCanonicalRequest(
         }
         out[key] = value;
       }
+      if (effectiveProfile) out.profile = effectiveProfile;
       if (out.omit_messages === undefined) out.omit_messages = true;
       return { kind: "send", method: "session.resume", params: out };
     }
@@ -294,11 +295,12 @@ export function translateCanonicalRequest(
       const promptId = promptRequestId(params);
       if (!promptId) throw new Error("缺少待处理请求的编号");
       const promptMeta = meta?.prompts.get(promptId);
-      const gen =
-        asInt(params.execution_generation) ??
-        promptMeta?.executionGeneration ??
-        meta?.executionGeneration ??
-        0;
+      // An answer belongs to this prompt, never to the session's latest turn.
+      const gen = asInt(params.execution_generation) ?? promptMeta?.executionGeneration;
+      if (gen === undefined || gen < 1 || (promptMeta &&
+        (method !== `${promptMeta.kind}.respond` || gen !== promptMeta.executionGeneration))) {
+        throw new Error("无法确认这张卡片所属的回合，请重新打开对话后再试。");
+      }
       return {
         kind: "send",
         method,
@@ -329,6 +331,11 @@ export function translateCanonicalRequest(
       }
       return { kind: "noop", result: { ok: true, closed: true } };
     }
+
+    case "session.stats":
+    case "session.context_inventory":
+    case "session.context_breakdown":
+      return { kind: "send", method, params: effectiveProfile ? { ...params, profile: effectiveProfile } : params };
 
     case "session.usage": {
       return {

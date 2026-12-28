@@ -185,6 +185,29 @@ describe("侧栏：已固定虚拟文件夹、零副作用拖拽与右键菜单"
     state.lastDndProps = null;
   });
 
+  it("不展示已关闭的 Home 空草稿，保留使用中、固定、分组和有内容的对话", () => {
+    const draft = (id: string, overrides: Partial<SessionSummary> = {}) =>
+      row(id, "", "default", {
+        source: "gui", title: null, message_count: 0, end_reason: "client_close",
+        is_active: false, ...overrides,
+      });
+    pinSession("local-pin");
+    const folder = createSessionFolder({ name: "任务", color: "violet", icon: "spark" })!;
+    assignSessionToFolder("local-filed", folder.id, "default");
+    state.sessions = [
+      draft("local-unused"), draft("local-pin"), draft("local-filed"), draft("local-open"),
+      draft("local-live", { is_active: true }), draft("local-title", { title: "保留" }),
+      draft("local-used", { message_count: 1 }), draft("local-error", { end_reason: "error" }),
+      draft("local-other", { source: "local" }), draft("local-branch", { parent_session_id: "parent" }),
+    ];
+    const { container } = renderSidebar({ initialPath: "/tasks/local-open" });
+    expect(container.querySelector('[data-session-id="local-unused"]')).toBeNull();
+    for (const { id } of state.sessions.slice(1)) {
+      expect(container.querySelector(`[data-session-id="${id}"]`), id).toBeTruthy();
+    }
+    expect(screen.getByTestId("workbench-live-pill")).toBeTruthy();
+  });
+
   it("别的档案的对话标上档案名，点开时带上 ?profile=，不切换当前档案", () => {
     state.sessions = [row("d1", "当前档案的对话", "default"), row("w1", "工作档案的对话", "work")];
     renderSidebar();

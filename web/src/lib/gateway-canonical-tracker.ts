@@ -50,11 +50,13 @@ const PROMPT_EVENTS = new Set([
 ]);
 
 /** Keep the legacy ID alias for event consumers such as notification deduplication. */
-export function normalizePromptPayload(type: unknown, raw: unknown): unknown {
+export function normalizePromptPayload(type: unknown, raw: unknown, frameGeneration?: unknown): unknown {
   if (typeof type !== "string" || !PROMPT_EVENTS.has(type)) return raw;
   const payload = asRecord(raw);
   const id = payload && asNonEmptyString(payload.prompt_id);
-  return id ? { ...payload, request_id: id } : raw;
+  if (!id || !payload) return raw;
+  const generation = asInt(payload.execution_generation) ?? asInt(frameGeneration);
+  return { ...payload, request_id: id, ...(generation !== undefined ? { execution_generation: generation } : {}) };
 }
 
 function isApprovalChoice(choice: unknown): choice is CanonicalApprovalChoice {
@@ -126,11 +128,12 @@ export class CanonicalSessionTracker {
         if (
           frame.session_id !== snapshot.session_id ||
           frame.replay_epoch !== snapshot.replay_epoch ||
-          (asInt(frame.seq) ?? asInt(frame.session_seq) ?? -1) <= last
+          (frame.subscription_id && frame.subscription_id !== snapshot.subscription_id) ||
+          (asInt(frame.session_seq) ?? asInt(frame.seq) ?? -1) <= last
         ) {
           continue;
         }
-        const payload = asRecord(frame.payload);
+        const payload = asRecord(normalizePromptPayload(frame.type, frame.payload, frame.execution_generation));
         if (!payload) continue;
         const id = promptRequestId(payload);
         if (frame.type === "approval.request" || frame.type === "clarify.request") {
@@ -334,8 +337,17 @@ export class CanonicalSessionTracker {
 
     const sid = asNonEmptyString(rec.session_id) ?? asNonEmptyString(sessionId);
     if (!sid) return;
+    const binding = method === "session.resume" || method === "session.create";
+    const epoch = asNonEmptyString(rec.replay_epoch);
     const effectiveProfile = asNonEmptyString(profile) ?? asNonEmptyString(rec.profile);
-
+    // Unscoped auxiliary results cannot establish ownership or shadow a known binding.
+    if (!binding && !effectiveProfile && !this.sessions.has(this.sessionKey(undefined, sid))) return;
+    if (binding && epoch && effectiveProfile) {
+      // Core gives each LiveSession a private epoch. Only retire the exact
+      // unscoped predecessor, never import its confirmation tokens.
+      const key = this.sessionKey(undefined, sid);
+      if (this.sessions.get(key)?.replayEpoch === epoch) this.sessions.delete(key);
+    }
     const meta = this.ensureSession(sid, effectiveProfile);
     if (effectiveProfile) meta.profile = effectiveProfile;
 
@@ -344,8 +356,6 @@ export class CanonicalSessionTracker {
     const rev = asInt(rec.revision);
     if (rev !== undefined) meta.revision = rev;
     const sub = asNonEmptyString(rec.subscription_id);
-    const epoch = asNonEmptyString(rec.replay_epoch);
-    const binding = method === "session.resume" || method === "session.create";
     if (binding && (epoch || sub)) {
       meta.subscriptionId = sub;
       meta.replayEpoch = epoch;
@@ -467,7 +477,7 @@ export class CanonicalSessionTracker {
 
     if (eventType === "approval.request" || eventType === "clarify.request") {
       const promptId = promptRequestId(payload);
-      const effectiveGen = payloadGen ?? gen ?? meta.executionGeneration;
+      const effectiveGen = payloadGen ?? gen;
       if (promptId && effectiveGen !== undefined) {
         meta.prompts.set(promptId, {
           kind: eventType === "approval.request" ? "approval" : "clarify",

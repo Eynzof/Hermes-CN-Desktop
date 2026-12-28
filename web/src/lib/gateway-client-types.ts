@@ -91,7 +91,7 @@ export function parseGatewayFrameParams(params: Record<string, unknown>): Gatewa
   const event = parseGatewayEvent({
     type: params.type,
     session_id: params.session_id,
-    payload: normalizePromptPayload(params.type, params.payload),
+    payload: normalizePromptPayload(params.type, params.payload, params.execution_generation),
   });
   const identity = Object.fromEntries(
     EVENT_IDENTITY_KEYS.flatMap((key) => (params[key] == null ? [] : [[key, params[key]]])),

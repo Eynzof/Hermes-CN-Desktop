@@ -17,6 +17,22 @@ export type WorkbenchSessionTypeFilter = "all" | "regular" | "bot";
 export const WORKBENCH_RECENT_LIMIT = 50;
 const COLLAPSED_PROJECTS_KEY = "hermes.workbench-collapsed-projects";
 
+/**
+ * Core persists unused GUI drafts after detach (old prewarm or a cancelled
+ * model selection). This is a display filter only. Never delete history
+ * based on message_count, which can also be zero after a rewind.
+ */
+export function isClosedHomeDraft(session: SessionSummary): boolean {
+  return (
+    session.source === "gui" && session.id.startsWith("local-") &&
+    session.end_reason === "client_close" && session.ended_at != null &&
+    !session.is_active && session.message_count === 0 &&
+    !session.title?.trim() && !session.preview?.trim() &&
+    !session.parent_session_id && !session.archived &&
+    !session.input_tokens && !session.output_tokens && !session.tool_call_count && !session.api_call_count
+  );
+}
+
 export function relTime(unixSec: number, now: Date): string {
   const diffMs = Math.max(0, now.getTime() - unixSec * 1000);
   if (diffMs < 60_000) return "刚刚";
