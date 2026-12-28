@@ -70,7 +70,7 @@ async function main() {
   }
 
   // 1. Clean, reproducible runtime dir.
-  rmSync(RUNTIME_DIR, { recursive: true, force: true });
+  rmSync(RUNTIME_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   mkdirSync(HERMES_HOME, { recursive: true });
   mkdirSync(UPLOAD_DIR, { recursive: true });
   writeFileSync(resolve(HERMES_HOME, "config.yaml"), configYaml());
