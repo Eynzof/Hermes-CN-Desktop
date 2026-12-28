@@ -346,7 +346,7 @@ mod native {
             }
             pipe.write_all(request.as_bytes())
                 .await
-                .map_err(|e| Error::Io(e.to_string()))?;
+                .map_err(Error::peer_io)?;
             const MAX_RESPONSE: u64 = 512 * 1024;
             let mut buf = Vec::new();
             // One handle per request. Drop the temporary reader (and pipe)
@@ -354,8 +354,8 @@ mod native {
             BufReader::new(pipe.take(MAX_RESPONSE + 2))
                 .read_until(b'\n', &mut buf)
                 .await
-                .map_err(|e| Error::Io(e.to_string()))?;
-            if buf.is_empty() && expected.is_some() {
+                .map_err(Error::peer_io)?;
+            if buf.is_empty() {
                 return Err(Error::Io("gateway closed the control pipe".into()));
             }
             if buf.pop() != Some(b'\n') || buf.len() as u64 > MAX_RESPONSE {

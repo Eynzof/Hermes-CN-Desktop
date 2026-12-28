@@ -895,6 +895,8 @@ mod tests {
                 assert_eq!(unsafe { libc::getsid(0) }, pid as i32);
             }
             assert!(std::env::var_os("HERMES_YOLO_MODE").is_none());
+            let reservation = fs::File::create(home.join("gateway.lock")).unwrap();
+            fs2::FileExt::lock_exclusive(&reservation).unwrap();
             let socket = home.join("gateway.sock");
             let listener = UnixListener::bind(&socket).unwrap();
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
@@ -915,6 +917,7 @@ mod tests {
                 .open(home.join("calls"))
                 .unwrap();
             let mut n = 0;
+            let mut draining = false;
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut line = String::new();
@@ -926,21 +929,54 @@ mod tests {
                 let force = req["params"]["force"] == true;
                 writeln!(calls, "{verb} {force}").unwrap();
                 n += 1;
+                if draining && verb == "session-ticket" {
+                    // Core revokes tickets before its control listener closes.
+                    writeln!(
+                        stream,
+                        "{}",
+                        json!({"protocol":1,"ok":false,"id":1,"error":"runtime_draining"})
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let busy = home.join("busy").exists();
+                let work = if busy {
+                    json!([{"kind":"approval"}])
+                } else {
+                    json!([])
+                };
                 let result = match verb {
                     "identify" => json!({
                         "pid":pid, "start_time":peer.start_time, "hermes_home":home,
                         "instance_id":"owner-1","runtime_protocol":1,"authority_epoch":1,
-                        "api_origin":url,"state":if n == 1 {"starting"} else {"ready"},
-                        "capabilities":["session-authority-v1"], "code_sha":null
+                        "api_origin":url,"state":if n == 1 {"starting"} else if draining {"draining"} else {"ready"},
+                        "capabilities":if draining {json!([])} else {json!(["session-authority-v1"])}, "code_sha":null
                     }),
                     "pause-for-update" if home.join("lost-ack").exists() => continue,
-                    "pause-for-update" => json!({"pid":pid, "pausing":true, "drain_timeout":0,
-                        "waiting_on": if home.join("busy").exists() {json!([{"kind":"approval"}])} else {json!([])}}),
+                    "pause-for-update" => {
+                        if !force && !busy && home.join("new-work").exists() {
+                            // Admission is still open between the ACK and Core's
+                            // final idle barrier. A new turn wins the race.
+                            fs::write(home.join("busy"), "").unwrap();
+                        } else if !draining && (force || !busy) {
+                            draining = true;
+                            let socket = socket.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(100));
+                                let _ = fs::remove_file(socket);
+                                std::thread::sleep(Duration::from_millis(180));
+                                std::process::exit(75);
+                            });
+                        }
+                        json!({"pid":pid, "pausing":true, "drain_timeout":0,"waiting_on":work})
+                    }
                     "cancel-update-pause" => json!({"pid":pid, "cancelled":true}),
                     "session-ticket" => {
                         json!({"instance_id":"owner-1","profile_id":home,"ticket":format!("ticket-{n}")})
                     }
-                    "active-work" => json!({"pid":pid,"active_work":[],"active_agents":0}),
+                    "active-work" => {
+                        json!({"pid":pid,"active_work":work,"active_agents":u8::from(busy)})
+                    }
                     other => panic!("unexpected verb {other}"),
                 };
                 writeln!(
@@ -949,10 +985,6 @@ mod tests {
                     json!({"protocol":1,"ok":true,"id":1,"result":result})
                 )
                 .unwrap();
-                if force {
-                    fs::remove_file(socket).unwrap();
-                    std::process::exit(75);
-                }
             }
         }
 
@@ -1043,6 +1075,156 @@ exec '{0}' --exact process::managed_gateway::tests::persistent::mock_core --noca
 
         #[tokio::test]
         #[serial]
+        async fn failed_shell_update_revives_only_the_detached_core_and_preserves_remote_ui() {
+            use crate::commands::{app_update, restart};
+            use crate::connection::ConnectionMode;
+            let fixture = Fixture::new("http://127.0.0.1:9120");
+            let state = AppState::new();
+            {
+                let mut inner = state.inner.lock().unwrap();
+                inner.connection_mode = ConnectionMode::Remote;
+                inner.api_base_url = "https://remote.example".into();
+                inner.dashboard_handle =
+                    Some(DashboardHandle::remote_oauth(inner.api_base_url.clone()));
+            }
+            let lock = LifecycleLock::acquire().await.unwrap();
+            let drained = restart::drain_detached(&state, &lock).await.unwrap();
+            assert!(!drained);
+            assert!(
+                app_update::recover_after_failure(&state, &lock, false, drained)
+                    .await
+                    .is_none()
+            );
+            assert!(!lock.home.join("spawns").exists());
+
+            let owner = ensure_locked(&lock, fixture.options()).await.unwrap();
+            let old = owner.handle.managed_gateway.as_ref().unwrap().peer.clone();
+            drop(owner);
+            let drained = restart::drain_detached(&state, &lock).await.unwrap();
+            assert!(drained && old.exited());
+            app_update::recover_after_failure(&state, &lock, false, drained)
+                .await
+                .unwrap()
+                .unwrap();
+            let live = lock.ready().await.unwrap().unwrap();
+            assert_ne!(live.peer, old);
+            assert_eq!(
+                fs::read_to_string(lock.home.join("spawns")).unwrap(),
+                "run\nrun\n"
+            );
+            {
+                let inner = state.inner.lock().unwrap();
+                assert_eq!(inner.connection_mode, ConnectionMode::Remote);
+                assert_eq!(inner.api_base_url, "https://remote.example");
+                assert!(!inner.dashboard_handle.as_ref().unwrap().is_managed());
+            }
+            assert!(restart::drain_detached(&state, &lock).await.unwrap());
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn legacy_rollback_is_allowed_but_local_update_still_requires_lifecycle_support() {
+            use crate::commands::runtime_manager::{replace_runtime, Replacement};
+            let fixture = Fixture::new("http://127.0.0.1:9120");
+            let previous = runtime::runtime_root().join("versions/previous");
+            fs::create_dir_all(&previous).unwrap();
+            let legacy = previous.join("hermes-agent-cn-runtime");
+            fs::write(&legacy, "#!/bin/sh\n[ \"$*\" = 'dashboard --help' ]\n").unwrap();
+            fs::set_permissions(&legacy, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut record = runtime::read_current_record().unwrap();
+            record.previous_runtime_version = Some("previous".into());
+            fs::write(
+                runtime::current_record_path_display(),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+            let owner = ensure_managed_backend(fixture.options()).await.unwrap();
+            let peer = owner.handle.managed_gateway.as_ref().unwrap().peer.clone();
+            let state = AppState::new();
+            state.inner.lock().unwrap().dashboard_handle = Some(owner.handle);
+            let lock = LifecycleLock::acquire().await.unwrap();
+            let target = runtime::stage_rollback().await.unwrap();
+            let update = Replacement::LocalSource(target.clone());
+            assert!(replace_runtime(&state, &lock, update, false).await.is_err());
+            assert!(peer.verify());
+            let result = replace_runtime(&state, &lock, Replacement::Rollback(target), false)
+                .await
+                .unwrap();
+            assert!(result.ok, "{:?}", result.error);
+            assert!(peer.exited());
+            assert_eq!(
+                runtime::read_current_record().unwrap().runtime_version,
+                "previous"
+            );
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn idle_cutover_allows_an_external_virtualenv_interpreter_to_exit_without_force() {
+            let (origin, requests) =
+                crate::kanban_exit::tests::fake_dashboard(|_| (503, "{}".into()));
+            let fixture = Fixture::new(&origin);
+            let mut record = runtime::read_current_record().unwrap();
+            let bin = PathBuf::from(&record.path).join("venv/bin");
+            fs::create_dir_all(&bin).unwrap();
+            let launcher = bin.join("hermes");
+            let interpreter = bin.join("python");
+            let exe = std::env::current_exe().unwrap();
+            std::os::unix::fs::symlink(&exe, &interpreter).unwrap();
+            let script = fs::read_to_string(&record.executable_path)
+                .unwrap()
+                .replace(exe.to_str().unwrap(), interpreter.to_str().unwrap());
+            fs::write(&launcher, script).unwrap();
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+            record.source = "local-source".into();
+            record.executable_path = launcher.display().to_string();
+            fs::write(
+                runtime::current_record_path_display(),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+            let owner = ensure_managed_backend(fixture.options()).await.unwrap();
+            let meta = owner.handle.managed_gateway.as_ref().unwrap();
+            assert!(meta.peer.verify_inside(&runtime::runtime_root()).is_err());
+            let lock = LifecycleLock::acquire().await.unwrap();
+            lifecycle::drain(&lock, meta, None).await.unwrap();
+            assert!(meta.peer.exited());
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !meta.planned_exit() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("cooperative exit must be reaped as 75");
+            let calls = fs::read_to_string(lock.home.join("calls")).unwrap();
+            assert!(calls.contains("pause-for-update false"));
+            assert!(!calls.contains("pause-for-update true"));
+            assert!(!calls.contains("session-ticket"));
+            assert!(requests.lock().unwrap().is_empty());
+            assert!(!lock.home.join(PLANNED_STOP_MARKER_FILENAME).exists());
+        }
+
+        #[tokio::test]
+        #[serial]
+        async fn new_work_after_idle_ack_keeps_the_pause_cancellable() {
+            let (origin, requests) =
+                crate::kanban_exit::tests::fake_dashboard(|_| (404, "{}".into()));
+            let fixture = Fixture::new(&origin);
+            let owner = ensure_managed_backend(fixture.options()).await.unwrap();
+            let meta = owner.handle.managed_gateway.as_ref().unwrap();
+            let lock = LifecycleLock::acquire().await.unwrap();
+            fs::write(lock.home.join("new-work"), "").unwrap();
+            assert!(lifecycle::drain(&lock, meta, None).await.is_err());
+            let calls = fs::read_to_string(lock.home.join("calls")).unwrap();
+            assert!(calls.contains("active-work"));
+            assert!(calls.contains("cancel-update-pause"));
+            assert!(!calls.contains("pause-for-update true"));
+            assert!(requests.lock().unwrap().is_empty());
+            assert!(meta.peer.verify());
+        }
+
+        #[tokio::test]
+        #[serial]
         async fn lost_pause_ack_and_failed_freeze_never_authorize_a_kill() {
             let (origin, requests) = crate::kanban_exit::tests::fake_dashboard(|line| {
                 if line.contains("/dispatch/freeze") {
@@ -1066,7 +1248,12 @@ exec '{0}' --exact process::managed_gateway::tests::persistent::mock_core --noca
             assert!(!home.join(PLANNED_STOP_MARKER_FILENAME).exists());
 
             fs::remove_file(home.join("lost-ack")).unwrap();
-            assert!(lifecycle::drain(&lock, meta, None).await.is_err());
+            fs::write(home.join("busy"), "").unwrap();
+            assert!(
+                lifecycle::drain_with(&lock, meta, |_| async { lifecycle::Decision::Force })
+                    .await
+                    .is_err()
+            );
             assert!(meta.peer.verify());
             let calls = fs::read_to_string(home.join("calls")).unwrap();
             assert!(!calls.contains("pause-for-update true"));
@@ -1204,8 +1391,12 @@ exec '{0}' --exact process::managed_gateway::tests::persistent::mock_core --noca
             assert_eq!(before, calls().matches("pause-for-update").count());
             assert!(meta.peer.verify());
 
-            fs::remove_file(home.join("busy")).unwrap();
-            lifecycle::drain(&lock, &meta, None).await.unwrap();
+            lifecycle::drain_with(&lock, &meta, |count| async move {
+                assert_eq!(count, Some(1));
+                lifecycle::Decision::Force
+            })
+            .await
+            .unwrap();
             assert!(meta.peer.exited());
             assert!(calls().contains("pause-for-update false"));
             assert!(calls().contains("pause-for-update true"));

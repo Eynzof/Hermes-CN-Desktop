@@ -189,6 +189,18 @@ pub enum GatewayControlError {
 }
 
 impl GatewayControlError {
+    pub(crate) fn peer_io(error: std::io::Error) -> Self {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+        if matches!(
+            error.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+        ) {
+            Self::Io("gateway closed the control connection".into())
+        } else {
+            Self::Io(error.to_string())
+        }
+    }
+
     /// True when the cached gateway owner is gone or out-of-sync and a single
     /// re-discovery may recover. Unsafe filesystem permissions are never stale.
     pub fn is_stale_error(&self) -> bool {
@@ -1333,7 +1345,7 @@ mod unix_socket {
         expected: Option<&super::super::process_util::Peer>,
     ) -> Result<(String, u32), GatewayControlError> {
         use super::super::gateway_control_windows::RefusedOwner;
-        let io = |e: std::io::Error| GatewayControlError::Io(e.to_string());
+        let io = GatewayControlError::peer_io;
         let home = posix_realpath(home).await?;
         private_node(&home, NodeKind::Home).await?;
         let path = resolve_control_socket(&home).await?;

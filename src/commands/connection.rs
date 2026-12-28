@@ -683,7 +683,9 @@ pub(crate) async fn detach_current_backend(state: &AppState) -> Result<(), AppEr
         .hermes_home
         .clone();
     restart::detach_dashboard(state, "未能确认旧版内核已经停止，连接模式未切换").await?;
-    crate::state::release_desktop_resources(&home);
+    // detach_dashboard closed GatewayLink and the Kanban stream. Terminals
+    // and power leases belong to Desktop, independent of its backend.
+    crate::state::checkpoint_ui_wal(&home);
     Ok(())
 }
 
@@ -1154,8 +1156,6 @@ pub(crate) async fn apply_managed(
         inner.dashboard_handle = Some(handle);
     }
 
-    let settings = crate::background::read_settings(&hermes_home);
-    crate::prevent_sleep::apply_policy(settings.sleep_policy());
     log::info!("Connection switched back to desktop managed runtime");
     crate::desktop_control::set_managed_runtime_desired_state(
         crate::desktop_control::ManagedRuntimeDesiredState::Running,

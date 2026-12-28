@@ -89,11 +89,9 @@ impl LifecycleLock {
     /// Covers the startup interval after Core claims its lock but before
     /// gateway.sock is bound, and teardown after it closes the listener.
     fn gateway_locked(&self) -> Result<bool, AppError> {
-        let path = self
-            .host
-            .parent()
-            .expect("host-state has a parent")
-            .join("gateway.lock");
+        // ProfileOwnership.reserve locks the profile home even when
+        // HERMES_GATEWAY_RUNTIME_DIR relocates gateway.pid.
+        let path = self.home.join("gateway.lock");
         match OpenOptions::new().read(true).write(true).open(path) {
             Ok(file) => Ok(!try_lock(&file)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -178,9 +176,23 @@ pub(crate) async fn probe(home: &Path) -> Result<Probe, AppError> {
                 return Ok(Probe::Absent)
             }
             Err(ControlError::Timeout(_)) => return Ok(Probe::InTransition),
+            Err(ControlError::Io(message))
+                if matches!(
+                    message.as_str(),
+                    "gateway closed the control pipe"
+                        | "gateway closed the control socket"
+                        | "gateway closed the control connection"
+                ) =>
+            {
+                return Ok(Probe::InTransition)
+            }
             Err(err) => return Err(control_error(err)),
         };
     decode_probe(home, value, pid)
+}
+
+fn matches_birth(peer: &Peer, value: &Value) -> bool {
+    value.is_null() || value.as_u64().is_some_and(|v| peer.matches_start_time(v))
 }
 
 fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppError> {
@@ -213,7 +225,7 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
     value["profile_id"] = Value::String(home_str);
     value["control_home"] = Value::Null;
     let peer = Peer::read(pid).ok_or(AppError::ProfileNotOwner)?;
-    if !value["start_time"].is_null() && value["start_time"] != peer.start_time {
+    if !matches_birth(&peer, &value["start_time"]) {
         return Err(AppError::ProfileNotOwner);
     }
     let endpoint: GatewayEndpoint =
@@ -232,7 +244,7 @@ pub(crate) fn write_record(path: &Path, value: &impl serde::Serialize) -> Result
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Decision {
+pub(super) enum Decision {
     Wait,
     Cancel,
     Force,
@@ -271,11 +283,7 @@ async fn ask(app: Option<&tauri::AppHandle>, count: Option<usize>) -> Decision {
     }
 }
 
-async fn checked_request(
-    meta: &ManagedGatewayMeta,
-    verb: &str,
-    params: Value,
-) -> Result<Value, ControlError> {
+async fn checked_identity(meta: &ManagedGatewayMeta) -> Result<Value, ControlError> {
     let peer = &meta.peer;
     let (identity, _) = lifecycle_request(
         &meta.gateway_home,
@@ -290,7 +298,7 @@ async fn checked_request(
         || identity
             .get("sessions_only")
             .is_some_and(|value| value != false)
-        || (!identity["start_time"].is_null() && identity["start_time"] != peer.start_time)
+        || !matches_birth(peer, &identity["start_time"])
         || identity["hermes_home"]
             .as_str()
             .and_then(|p| Path::new(p).canonicalize().ok())
@@ -298,11 +306,20 @@ async fn checked_request(
     {
         return Err(ControlError::StaleOwner("gateway identity changed".into()));
     }
+    Ok(identity)
+}
+
+async fn checked_request(
+    meta: &ManagedGatewayMeta,
+    verb: &str,
+    params: Value,
+) -> Result<Value, ControlError> {
+    checked_identity(meta).await?;
     lifecycle_request(
         &meta.gateway_home,
         verb,
         params,
-        Some(peer),
+        Some(&meta.peer),
         CONTROL_TIMEOUT,
     )
     .await
@@ -336,16 +353,38 @@ pub(crate) async fn drain(
     meta: &ManagedGatewayMeta,
     app: Option<&tauri::AppHandle>,
 ) -> Result<(), AppError> {
+    drain_with(lock, meta, |count| ask(app, count)).await
+}
+
+pub(super) async fn drain_with<F: std::future::Future<Output = Decision>>(
+    lock: &LifecycleLock,
+    meta: &ManagedGatewayMeta,
+    choose: impl Fn(Option<usize>) -> F,
+) -> Result<(), AppError> {
     let mut pending = PendingPause {
         lock,
         meta,
         armed: true,
     };
-    let result = wait_for_idle(meta, app).await;
+    let result = wait_for_idle(meta, choose).await;
     pending.armed = false;
     match result {
         Ok(Stop::Exited) => {}
-        Ok(Stop::Commit { force }) => committed(lock, meta, force).await?,
+        Ok(Stop::Draining) => {
+            // Core has closed admission and may already have revoked tickets
+            // and torn down HTTP. Its interpreter may live outside our root.
+            // wait_then_escalate checks containment only AFTER the grace period.
+            let peer = meta.peer.clone();
+            let guard = lock.clone();
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                peer.wait_then_escalate(&runtime::runtime_root(), MARKER_GRACE)
+            })
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            .map_err(AppError::RuntimeUnavailable)?;
+        }
+        Ok(Stop::Force) => force_stop(lock, meta).await?,
         Err(error) => {
             if !meta.peer.exited() {
                 recover_freeze(lock, meta).await;
@@ -358,7 +397,8 @@ pub(crate) async fn drain(
 
 enum Stop {
     Exited,
-    Commit { force: bool },
+    Draining,
+    Force,
 }
 
 // The IPC request can also be abandoned while an idle prompt is displayed.
@@ -383,9 +423,9 @@ impl Drop for PendingPause<'_> {
     }
 }
 
-async fn wait_for_idle(
+async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
     meta: &ManagedGatewayMeta,
-    app: Option<&tauri::AppHandle>,
+    choose: impl Fn(Option<usize>) -> F,
 ) -> Result<Stop, AppError> {
     if meta.peer.exited() {
         return Ok(Stop::Exited);
@@ -396,12 +436,8 @@ async fn wait_for_idle(
         let failure = match checked_request(meta, "pause-for-update", json!({"force":false})).await
         {
             Ok(reply) if reply["pausing"] == true || reply["already_stopping"] == true => {
-                // Core can also say already_stopping if its event loop has
-                // not replied. An empty list then needs a live idle check.
                 if let Some(work) = reply["waiting_on"].as_array() {
-                    if !work.is_empty() || reply["pausing"] == true || idle(meta).await {
-                        break work.len();
-                    }
+                    break work.len();
                 }
                 AppError::DashboardProbe("无法核实网关待处理任务".into())
             }
@@ -417,16 +453,20 @@ async fn wait_for_idle(
             let _ = cancel(meta).await;
             return Err(dashboard::app_exiting_error());
         }
-        match ask(app, None).await {
+        match choose(None).await {
             Decision::Wait => tokio::time::sleep(Duration::from_secs(2)).await,
-            Decision::Force => return Ok(Stop::Commit { force: true }),
+            Decision::Force => return Ok(Stop::Force),
             Decision::Cancel => {
                 let _ = cancel(meta).await;
                 return Err(failure);
             }
         }
     };
+    // An empty waiting_on is only a snapshot. Core settles ingress and
+    // checks for new work before its idle cutover. Stay in the same pause
+    // while it reports ready so cancel can still restore an adopted restart.
     let mut prompt_after = Instant::now();
+    let mut idle_since = Instant::now();
     loop {
         if meta.peer.exited() {
             return Ok(Stop::Exited);
@@ -435,40 +475,70 @@ async fn wait_for_idle(
             cancel(meta).await?;
             return Err(dashboard::app_exiting_error());
         }
-        if pending == 0 {
-            // Core may already be in final teardown. A cooperative pause may
-            // finish without a second request, including a planned exit 75.
-            return Ok(Stop::Commit { force: false });
+        let now = Instant::now();
+        if pending > 0 {
+            idle_since = now;
         }
-        if Instant::now() >= prompt_after {
-            match ask(app, Some(pending)).await {
+        if now >= prompt_after && (pending > 0 || idle_since.elapsed() >= MARKER_GRACE) {
+            match choose((pending > 0).then_some(pending)).await {
                 Decision::Cancel => {
                     cancel(meta).await?;
                     return Err(AppError::RuntimeUnavailable("已取消停止内核".into()));
                 }
-                Decision::Force => return Ok(Stop::Commit { force: true }),
+                Decision::Force => return Ok(Stop::Force),
                 Decision::Wait => prompt_after = Instant::now() + Duration::from_secs(15),
             }
         }
-        tokio::time::sleep(Duration::from_millis(750)).await;
-        match checked_request(meta, "active-work", json!({})).await {
-            Ok(work) => {
-                let Some(units) = work["active_work"].as_array() else {
-                    cancel(meta).await?;
-                    return Err(AppError::DashboardProbe("无法核实网关活动".into()));
-                };
-                pending = units
-                    .len()
-                    .max(work["active_agents"].as_u64().unwrap_or(0) as usize);
-            }
+        if pending > 0 {
+            tokio::time::sleep(Duration::from_millis(750)).await;
+        }
+        match pause_progress(meta).await {
+            Ok(None) => return Ok(Stop::Draining),
+            Ok(Some(count)) => pending = count,
             Err(_) if meta.peer.exited() => return Ok(Stop::Exited),
-            Err(e) if unavailable(&e) => continue,
+            // The listener can disappear before the process exits. A lost
+            // response alone never commits a stop or permits escalation.
+            Err(e) if unavailable(&e) => {}
             Err(e) => {
                 let _ = cancel(meta).await;
                 return Err(control_error(e));
             }
         }
+        if pending == 0 {
+            tokio::time::sleep(POLL).await;
+        }
     }
+}
+
+/// None means Core has committed the stop. A restart_wait descriptor
+/// still accepts responses to open prompts and must remain cancellable.
+async fn pause_progress(meta: &ManagedGatewayMeta) -> Result<Option<usize>, ControlError> {
+    let identity = checked_identity(meta).await?;
+    match identity["state"].as_str() {
+        Some("draining") if identity["drain_reason"] != "restart_wait" => return Ok(None),
+        Some("ready" | "draining") => {}
+        _ => {
+            return Err(ControlError::Protocol(
+                "unexpected gateway state during pause".into(),
+            ))
+        }
+    }
+    let (work, _) = lifecycle_request(
+        &meta.gateway_home,
+        "active-work",
+        json!({}),
+        Some(&meta.peer),
+        CONTROL_TIMEOUT,
+    )
+    .await?;
+    let units = work["active_work"]
+        .as_array()
+        .ok_or_else(|| ControlError::Protocol("missing active_work".into()))?;
+    Ok(Some(
+        units
+            .len()
+            .max(work["active_agents"].as_u64().unwrap_or(0) as usize),
+    ))
 }
 
 const FREEZE: &str = "managed-kanban-freeze.json";
@@ -503,11 +573,7 @@ fn recover_freeze_blocking(lock: &LifecycleLock, meta: &ManagedGatewayMeta) {
     }
 }
 
-async fn committed(
-    lock: &LifecycleLock,
-    meta: &ManagedGatewayMeta,
-    force: bool,
-) -> Result<(), AppError> {
+async fn force_stop(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
     let meta = meta.clone();
     let guard = lock.clone();
     // Keep the file lock and the unfreeze obligation alive even if the caller
@@ -525,7 +591,7 @@ async fn committed(
             &freeze,
             &json!({"instance_id":meta.instance_id,"peer":meta.peer}),
         )?;
-        let outcome = stop_committed(&rt, &meta, force);
+        let outcome = stop_committed(&rt, &meta);
         if outcome.is_ok() || meta.peer.exited() {
             let _ = fs::remove_file(freeze);
             crate::gateway_watchdog::stop_kanban_workers_until(
@@ -542,11 +608,7 @@ async fn committed(
     .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
-fn stop_committed(
-    rt: &tokio::runtime::Handle,
-    meta: &ManagedGatewayMeta,
-    force: bool,
-) -> Result<(), AppError> {
+fn stop_committed(rt: &tokio::runtime::Handle, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
     let api = &meta.native_client.endpoint().api_origin;
     let freeze = managed_gateway::freeze_and_reclaim_kanban_before_stop_until(
         api,
@@ -556,14 +618,7 @@ fn stop_committed(
     if meta.peer.exited() {
         return Ok(());
     }
-    if freeze.freeze_supported
-        && !freeze.freeze_confirmed_drained
-        && (freeze.in_flight.is_some()
-            || (!force
-                && rt
-                    .block_on(checked_request(meta, "active-work", json!({})))
-                    .is_ok()))
-    {
+    if freeze.freeze_supported && !freeze.freeze_confirmed_drained && freeze.in_flight.is_some() {
         return Err(AppError::RuntimeUnavailable(
             "无法确认看板派发已暂停，已取消停止内核".into(),
         ));
@@ -593,9 +648,8 @@ fn stop_committed(
     if freeze.freeze_supported && !freeze.freeze_confirmed_drained {
         log::warn!("Kanban freeze unavailable during committed teardown, checking process exit");
     }
-    let grace = if force { FORCE_GRACE } else { MARKER_GRACE };
     meta.peer
-        .wait_then_escalate(&root, grace)
+        .wait_then_escalate(&root, FORCE_GRACE)
         .map_err(AppError::RuntimeUnavailable)
 }
 
@@ -617,7 +671,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn lifecycle_transactions_serialize_and_keep_the_lock_inode() {
+        dashboard::reset_app_exiting_for_tests();
         let tmp = tempfile::tempdir().unwrap();
         let host = tmp.path().join("host-state");
         let home = tmp.path().join("home");
@@ -635,7 +691,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&competitor.stdout)
         );
-        let second = LifecycleLock::at(home, host.clone());
+        let second = LifecycleLock::at(home.clone(), host.clone());
         tokio::pin!(second);
         assert!(
             tokio::time::timeout(Duration::from_millis(130), &mut second)
@@ -648,11 +704,71 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let core = File::create(tmp.path().join("gateway.lock")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let core = File::create(home.join("gateway.lock")).unwrap();
         core.lock_exclusive().unwrap();
         assert!(next.gateway_locked().unwrap());
+        assert!(next.confirm_stopped().await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(75), next.ready())
+                .await
+                .is_err()
+        );
         drop(core);
         assert!(!next.gateway_locked().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn initial_identify_retries_an_empty_pipe_reply() {
+        use crate::process::gateway_control_windows::windows_pipe_name;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(windows_pipe_name(home.to_str().unwrap()))
+            .unwrap();
+        let close = async move {
+            server.connect().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(server)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(request.contains("identify"));
+        };
+        let (reply, ()) = tokio::join!(probe(&home), close);
+        assert!(matches!(reply, Ok(Probe::InTransition)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_retries_eof_but_rejects_unsafe_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::AsyncBufReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let socket = home.join("gateway.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let close = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            tokio::io::BufReader::new(stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(request.contains("identify"));
+        };
+        let (reply, ()) = tokio::join!(probe(&home), close);
+        assert!(matches!(reply, Ok(Probe::InTransition)));
+        drop(listener);
+        fs::remove_file(&socket).unwrap();
+        fs::write(socket, b"not a socket").unwrap();
+        assert!(probe(&home).await.is_err());
     }
 
     #[test]
@@ -681,12 +797,15 @@ mod tests {
             ("api_origin", json!("http://evil.example")),
             ("runtime_protocol", json!(2)),
             ("capabilities", json!([])),
-            ("start_time", json!(peer.start_time + 1)),
+            ("start_time", json!(peer.start_time + 2)),
+            ("start_time", json!("bad")),
         ] {
             let mut invalid = reply.clone();
             invalid[field] = value;
             assert!(decode_probe(dir.path(), invalid, pid).is_err(), "{field}");
         }
+        reply["start_time"] = json!(peer.start_time + 1);
+        assert_eq!(decode_probe(dir.path(), reply, pid).is_ok(), cfg!(windows));
         for (owner, code) in [
             (
                 super::super::gateway_control_windows::RefusedOwner::GatewayElevated,

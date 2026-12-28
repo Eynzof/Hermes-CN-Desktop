@@ -1131,23 +1131,54 @@ pub(crate) async fn run_install(
         .lock()
         .map(|s| s.dashboard_handle.as_ref().is_some_and(|h| h.is_managed()))
         .unwrap_or(false);
-    let mut result = perform_install(app, state, expected, &lock).await;
-    let stopped = state
-        .inner
-        .lock()
-        .map(|s| s.dashboard_handle.is_none())
-        .unwrap_or(false);
-    if !result.ok && was_running && stopped {
-        let recovery = super::runtime_manager::resume_current(state, &lock).await;
-        let detail = result.error.take().unwrap_or_default();
-        result.error = Some(match recovery {
-            Ok(()) => format!("{detail}；原内核已重新启动"),
-            Err(error) => format!("{detail}；原内核恢复失败：{error}"),
-        });
+    let mut drained_managed = false;
+    let mut result = perform_install(app, state, expected, &lock, &mut drained_managed).await;
+    if !result.ok {
+        if let Some(recovery) =
+            recover_after_failure(state, &lock, was_running, drained_managed).await
+        {
+            let detail = result.error.take().unwrap_or_default();
+            result.error = Some(match recovery {
+                Ok(()) => format!("{detail}；原内核已重新启动"),
+                Err(error) => format!("{detail}；原内核恢复失败：{error}"),
+            });
+        }
     }
     drop(restart_guard);
     clear_in_flight(state);
     result
+}
+
+/// Restore only what this installation stopped. A local/remote UI can
+/// coexist with a detached managed gateway and must keep its own connection.
+pub(crate) async fn recover_after_failure(
+    state: &AppState,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    was_running: bool,
+    drained_managed: bool,
+) -> Option<Result<(), AppError>> {
+    if was_running {
+        if state.inner.lock().ok()?.dashboard_handle.is_some() {
+            return None;
+        }
+        return Some(super::runtime_manager::resume_current(state, lock).await);
+    }
+    if !drained_managed {
+        return None;
+    }
+    let (host, port) = super::restart::host_and_port();
+    let options = super::restart::managed_options(&host, port, &lock.home.to_string_lossy());
+    Some(
+        crate::process::managed_gateway::ensure_locked(lock, options)
+            .await
+            .and_then(|backend| {
+                if backend.handle.is_detached() {
+                    Ok(())
+                } else {
+                    Err(AppError::RuntimeUnavailable("无法恢复后台常驻内核".into()))
+                }
+            }),
+    )
 }
 
 async fn perform_install(
@@ -1155,6 +1186,7 @@ async fn perform_install(
     state: &State<'_, AppState>,
     expected: Option<&ShellCandidate>,
     lock: &crate::process::lifecycle::LifecycleLock,
+    drained_managed: &mut bool,
 ) -> AppUpdateInstallResult {
     emit_progress(app, "check", 2, "安装前重新确认灰度授权…", None, false);
     let (updater, config) = match build_updater(app) {
@@ -1220,9 +1252,10 @@ async fn perform_install(
     );
     // The verified package is already staged. Keep the filesystem lock
     // through installer handoff, including when the UI is in remote mode.
-    if let Err(error) = super::restart::drain_detached(state, lock).await {
-        return install_failure(error.to_string());
-    }
+    *drained_managed = match super::restart::drain_detached(state, lock).await {
+        Ok(drained) => drained,
+        Err(error) => return install_failure(error.to_string()),
+    };
     if let Err(error) = stop_owned_runtime(state).await {
         return install_failure(error);
     }

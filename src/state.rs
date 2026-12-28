@@ -422,10 +422,7 @@ pub struct AppState {
     pub inner: Mutex<AppStateInner>,
 }
 
-pub(crate) fn release_desktop_resources(home: &str) {
-    crate::commands::kanban_events::shutdown();
-    crate::commands::terminal::shutdown();
-    crate::prevent_sleep::release_all();
+pub(crate) fn checkpoint_ui_wal(home: &str) {
     let home = home.to_owned();
     let (done, wait) = std::sync::mpsc::channel();
     if std::thread::Builder::new()
@@ -454,7 +451,10 @@ impl AppState {
                 inner.hermes_home.clone(),
             )
         };
-        release_desktop_resources(&snapshot.2);
+        crate::commands::kanban_events::shutdown();
+        crate::commands::terminal::shutdown();
+        crate::prevent_sleep::release_all();
+        checkpoint_ui_wal(&snapshot.2);
         snapshot
     }
 

@@ -310,7 +310,7 @@ async fn run_hot_update(
         let result = super::runtime_manager::replace_runtime(
             state,
             lock,
-            super::runtime_manager::Replacement::Record(candidate),
+            super::runtime_manager::Replacement::LocalSource(candidate),
             true,
         )
         .await

@@ -649,7 +649,7 @@ async fn rollback_locked(
     let result = runtime_manager::replace_runtime(
         state,
         lock,
-        runtime_manager::Replacement::Record(target),
+        runtime_manager::Replacement::Rollback(target),
         running,
     )
     .await

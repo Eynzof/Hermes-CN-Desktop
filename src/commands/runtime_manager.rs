@@ -200,7 +200,8 @@ pub(crate) async fn install_update(
 /// staging strategy. Only publication and re-ensuring the service are shared.
 pub(crate) enum Replacement {
     Install(runtime::StagedRuntime),
-    Record(runtime::RuntimeInstallRecord),
+    LocalSource(runtime::RuntimeInstallRecord),
+    Rollback(runtime::RuntimeInstallRecord),
 }
 
 pub(crate) async fn replace_runtime(
@@ -210,8 +211,11 @@ pub(crate) async fn replace_runtime(
     start: bool,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
     let executable = match &candidate {
-        Replacement::Install(staged) => staged.executable(),
-        Replacement::Record(record) => PathBuf::from(&record.executable_path),
+        Replacement::Install(staged) => Some(staged.executable()),
+        Replacement::LocalSource(record) => Some(PathBuf::from(&record.executable_path)),
+        // stage_rollback validated containment, compatibility and the smoke
+        // command. Pre-lifecycle releases still use the legacy dashboard.
+        Replacement::Rollback(_) => None,
     };
     let (detached, running) = {
         let inner = state.inner.lock()?;
@@ -226,13 +230,17 @@ pub(crate) async fn replace_runtime(
                 .is_some_and(|h| h.is_managed()),
         )
     };
-    if detached || (!running && lock.ready().await?.is_some()) {
-        crate::process::managed_gateway::validate_candidate(&executable).await?;
+    if let Some(executable) = executable {
+        if detached || (!running && lock.ready().await?.is_some()) {
+            crate::process::managed_gateway::validate_candidate(&executable).await?;
+        }
     }
     stop_managed_backend(state, lock).await?;
     let mut result = match candidate {
         Replacement::Install(staged) => staged.publish(),
-        Replacement::Record(record) => runtime::publish_record(record),
+        Replacement::LocalSource(record) | Replacement::Rollback(record) => {
+            runtime::publish_record(record)
+        }
     };
     if (result.ok && start) || (!result.ok && running) {
         if let Err(err) = resume_current(state, lock).await {
@@ -1080,7 +1088,7 @@ pub async fn runtime_rollback(
         Ok(target) => target,
         Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
     };
-    let result = replace_runtime(&state, &lock, Replacement::Record(target), true).await?;
+    let result = replace_runtime(&state, &lock, Replacement::Rollback(target), true).await?;
     if result.ok {
         desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     }

@@ -27,12 +27,20 @@ impl Peer {
         })
     }
 
+    /// Python's psutil rounds a floating-point epoch to centiseconds on
+    /// Windows. Keep Linux /proc ticks and macOS process births exact.
+    pub fn matches_start_time(&self, recorded: u64) -> bool {
+        self.start_time.abs_diff(recorded) <= u64::from(cfg!(windows))
+    }
+
     pub fn verify(&self) -> bool {
-        Self::read(self.pid).as_ref() == Some(self)
+        Self::read(self.pid).is_some_and(|live| {
+            self.matches_start_time(live.start_time) && live.executable_path == self.executable_path
+        })
     }
 
     pub fn exited(&self) -> bool {
-        if birth(self.pid).is_some_and(|now| now != self.start_time) {
+        if birth(self.pid).is_some_and(|now| !self.matches_start_time(now)) {
             return true;
         }
         #[cfg(unix)]
@@ -218,7 +226,8 @@ fn birth(pid: u32) -> Option<u64> {
         return None;
     }
     let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
-    Some((ticks.checked_sub(116444736000000000)? as f64 / 100000.).round_ties_even() as u64)
+    let epoch_seconds = ticks.checked_sub(116444736000000000)? as f64 / 10_000_000.;
+    Some((epoch_seconds * 100.).round_ties_even() as u64)
 }
 
 #[cfg(windows)]
@@ -279,7 +288,9 @@ mod tests {
             peer.executable_path,
             std::env::current_exe().unwrap().canonicalize().unwrap()
         );
-        peer.start_time += 1;
+        assert_eq!(peer.matches_start_time(peer.start_time + 1), cfg!(windows));
+        assert_eq!(peer.matches_start_time(peer.start_time - 1), cfg!(windows));
+        peer.start_time += 2;
         assert!(!peer.verify());
         assert!(peer.exited());
     }

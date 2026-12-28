@@ -35,6 +35,10 @@ Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.IO.Pipes;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -78,6 +82,92 @@ public static class HermesInstallFile {
         if (!QueryFullProcessImageName(process, 0, buffer, ref n))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         return FinalPath(buffer.ToString()).StartsWith(FinalPath(root) + "\\", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerSessionId(SafePipeHandle pipe, out uint session);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int returned);
+
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
+    static string TokenUser(IntPtr process, out bool elevated) {
+        IntPtr token;
+        if (!OpenProcessToken(process, 8, out token)) // TOKEN_QUERY
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            int value, size;
+            if (!GetTokenInformation(token, 20, out value, 4, out size) || size != 4) // TokenElevation
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            elevated = value != 0;
+            using (var identity = new WindowsIdentity(token)) { return identity.User.Value; }
+        } finally { CloseHandle(token); }
+    }
+
+    // Match gateway.control_socket.windows_pipe_name. NamedPipeClientStream
+    // supplies the local \\.\pipe\ prefix itself.
+    public static string GatewayPipeName(string finalHome) {
+        string home = finalHome.Replace('/', '\\').ToLowerInvariant();
+        if (home.StartsWith(@"\\?\unc\", StringComparison.Ordinal)) home = @"\\" + home.Substring(8);
+        else if (home.StartsWith(@"\\?\", StringComparison.Ordinal)) home = home.Substring(4);
+        using (var sha = SHA256.Create()) {
+            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(home));
+            return "hermes-gateway-" + BitConverter.ToString(hash, 0, 8).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    // Only an unavailable listener permits the marker fallback. Refusal,
+    // identity mismatch and all failures on a connected pipe abort the action.
+    public static bool TryPauseGateway(Process gateway, string finalHome, out string reply) {
+        reply = null;
+        using (var self = Process.GetCurrentProcess())
+        using (var pipe = new NamedPipeClientStream(".", GatewayPipeName(finalHome), PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification)) {
+            bool ownElevated, serverElevated;
+            string user = TokenUser(self.Handle, out ownElevated);
+            string serverUser = TokenUser(gateway.Handle, out serverElevated);
+            if (user != serverUser || (!ownElevated && serverElevated) || self.SessionId != gateway.SessionId)
+                throw new UnauthorizedAccessException("Gateway user, elevation or session mismatch");
+            try { pipe.Connect(1500); }
+            catch (TimeoutException) { return false; }
+            catch (FileNotFoundException) { return false; }
+            uint pid, session;
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid != gateway.Id ||
+                !GetNamedPipeServerSessionId(pipe.SafePipeHandle, out session) || session != self.SessionId ||
+                gateway.HasExited)
+                throw new UnauthorizedAccessException("Unverified gateway pipe server");
+
+            byte[] request = Encoding.UTF8.GetBytes(
+                "{\"protocol\":1,\"id\":1,\"verb\":\"pause-for-update\",\"params\":{\"force\":true}}\n");
+            if (!pipe.WriteAsync(request, 0, request.Length).Wait(2000))
+                throw new TimeoutException("Gateway pipe write timed out");
+            // Core's pause handler may wait five seconds for the event loop.
+            var timer = Stopwatch.StartNew();
+            byte[] buffer = new byte[512 * 1024 + 1];
+            int used = 0;
+            while (used < buffer.Length) {
+                int left = 7000 - (int)timer.ElapsedMilliseconds;
+                if (left <= 0) throw new TimeoutException("Gateway pause timed out");
+                var read = pipe.ReadAsync(buffer, used, buffer.Length - used);
+                if (!read.Wait(left)) throw new TimeoutException("Gateway pause timed out");
+                if (read.Result == 0) throw new EndOfStreamException("Incomplete gateway pause reply");
+                int newline = Array.IndexOf(buffer, (byte)10, used, read.Result);
+                used += read.Result;
+                if (newline < 0) continue;
+                if (newline != used - 1) throw new InvalidDataException("Multiple gateway replies");
+                reply = new UTF8Encoding(false, true).GetString(buffer, 0, newline);
+                return true;
+            }
+            throw new InvalidDataException("Oversized gateway pause reply");
+        }
     }
 
     public static void CheckDeleteAccess(string path) {
@@ -147,8 +237,8 @@ function Send-GracefulQuitSignal($installRoot) {
     return $written
 }
 
-function Test-GatewayLocked($runtime) {
-    $file = Join-Path $runtime 'gateway.lock'
+function Test-GatewayLocked($gatewayHome) {
+    $file = Join-Path $gatewayHome 'gateway.lock'
     if (-not (Test-Path -LiteralPath $file)) { return $false }
     $stream = [IO.File]::Open($file, 'Open', 'ReadWrite', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
     try {
@@ -159,39 +249,79 @@ function Test-GatewayLocked($runtime) {
     } finally { $stream.Dispose() }
 }
 
+function Read-GatewayRecord($recordPath) {
+    # The lock owner's O_RDWR handle remains open throughout shutdown.
+    $file = [IO.File]::Open($recordPath, 'Open', 'Read', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        if ($file.Length -ge 1048576) { throw 'Invalid gateway record length' }
+        $reader = [IO.StreamReader]::new($file, [Text.UTF8Encoding]::new($false, $true))
+        try { $record = $reader.ReadToEnd() | ConvertFrom-Json }
+        finally { $reader.Dispose() }
+    } finally { $file.Dispose() }
+    if ($record.kind -cne 'hermes-gateway' -or $record.purpose -or
+        ($record.pid -isnot [int] -and $record.pid -isnot [long]) -or $record.pid -le 1 -or
+        ($record.start_time -isnot [int] -and $record.start_time -isnot [long]) -or $record.start_time -le 0 -or
+        [string]::IsNullOrWhiteSpace($record.hermes_home)) {
+        throw 'Missing or invalid gateway identity'
+    }
+    return $record
+}
+
 function Stop-ManagedGateway($dir) {
     $gatewayHome = Join-Path $dir 'hermes-home'
     $runtime = Join-Path $dir 'gateway-runtime'
     $hostState = Join-Path $runtime 'host-state'
     $null = [IO.Directory]::CreateDirectory($hostState)
     $lock = [IO.File]::Open((Join-Path $hostState 'lifecycle.lock'), 'OpenOrCreate', 'ReadWrite', [IO.FileShare]::ReadWrite)
+    $gateway = $null
     try {
         # Overlaps Rust's whole-file LockFileEx. A competing lifecycle
         # operation causes installation to abort before any cleanup.
         $lock.Lock(0, 1)
         $pidFile = Join-Path $runtime 'gateway.pid'
-        $locked = Test-GatewayLocked $runtime
-        if (-not (Test-Path -LiteralPath $pidFile)) {
-            if (-not $locked) { return }
-            $pidFile = Join-Path $runtime 'gateway.lock'
-        }
-        $record = [IO.File]::ReadAllText($pidFile) | ConvertFrom-Json
-        if ($record.kind -ne 'hermes-gateway' -or [long]$record.pid -le 1 -or [long]$record.start_time -le 0) {
-            throw 'Missing or invalid gateway identity'
-        }
-        try { $gateway = [Diagnostics.Process]::GetProcessById([int]$record.pid) }
-        catch [ArgumentException] {
-            if (Test-GatewayLocked $runtime) { throw 'Unknown gateway lock owner' }
-            return
-        }
+        $locked = Test-GatewayLocked $gatewayHome
         try {
+            $claim = if ($locked) { Read-GatewayRecord (Join-Path $gatewayHome 'gateway.lock') }
+            if (Test-Path -LiteralPath $pidFile) { $record = Read-GatewayRecord $pidFile }
+            elseif ($locked) { $record = $claim }
+            else {
+                if (Test-GatewayLocked $gatewayHome) { throw 'Gateway starting during check' }
+                return
+            }
+            $gateway = [Diagnostics.Process]::GetProcessById([int]$record.pid)
             $handle = $gateway.Handle
-            $birth = [Math]::Round(($gateway.StartTime.ToUniversalTime().ToFileTimeUtc() - 116444736000000000L) / 100000.0)
-            if ($birth -ne [long]$record.start_time -or -not [HermesInstallFile]::ImageUnder($handle, $dir) -or
-                [HermesInstallFile]::FinalPath($record.hermes_home) -ne [HermesInstallFile]::FinalPath($gatewayHome) -or
-                [HermesInstallFile]::FinalPath($gatewayHome) -ne ([HermesInstallFile]::FinalPath($dir) + '\hermes-home')) {
+            $finalHome = [HermesInstallFile]::FinalPath($gatewayHome)
+            $seconds = ($gateway.StartTime.ToUniversalTime().ToFileTimeUtc() - 116444736000000000L) / 10000000.0
+            $birth = [Math]::Round($seconds * 100.0)
+            if ([Math]::Abs($birth - [long]$record.start_time) -gt 1 -or
+                -not [HermesInstallFile]::ImageUnder($handle, $dir) -or
+                [HermesInstallFile]::FinalPath($record.hermes_home) -ne $finalHome -or
+                $finalHome -ne ([HermesInstallFile]::FinalPath($dir) + '\hermes-home') -or
+                ($locked -and ($claim.pid -ne $gateway.Id -or
+                    [Math]::Abs($birth - [long]$claim.start_time) -gt 1 -or
+                    [HermesInstallFile]::FinalPath($claim.hermes_home) -ne $finalHome))) {
                 throw 'Gateway PID, birth, home or image mismatch'
             }
+        } catch {
+            # An unlocked, stale PID record may contain a recycled PID or
+            # invalid JSON. Never let it block an upgrade or signal that PID.
+            if ($locked -or (Test-GatewayLocked $gatewayHome)) { throw }
+            return
+        }
+
+        [string]$line = ''
+        if ([HermesInstallFile]::TryPauseGateway($gateway, $finalHome, [ref]$line)) {
+            $ack = $line | ConvertFrom-Json
+            if ($ack.protocol -ne 1 -or $ack.id -ne 1 -or $ack.ok -ne $true -or
+                $ack.result.pid -ne $gateway.Id -or $ack.result.force -ne $true -or
+                ($ack.result.pausing -ne $true -and $ack.result.already_stopping -ne $true)) {
+                throw 'Unconfirmed gateway pause'
+            }
+            $waitMs = 35000
+        } else {
+            # No listener. Allow the marker watcher, cron drain and teardown
+            # their full budgets before refusing to touch the installation.
+            $waitMs = 50000
             $marker = Join-Path $gatewayHome '.gateway-planned-stop.json'
             $payload = @{
                 target_pid = $gateway.Id
@@ -205,10 +335,13 @@ function Stop-ManagedGateway($dir) {
                 if ([IO.File]::Exists($marker)) { [IO.File]::Replace($tmp, $marker, $null) }
                 else { [IO.File]::Move($tmp, $marker) }
             } finally { [IO.File]::Delete($tmp) }
-            if (-not $gateway.WaitForExit(35000)) { throw 'Managed gateway drain timed out' }
-        } finally { $gateway.Dispose() }
-        if (Test-GatewayLocked $runtime) { throw 'Another gateway is active' }
-    } finally { $lock.Dispose() }
+        }
+        if (-not $gateway.WaitForExit($waitMs)) { throw 'Managed gateway drain timed out' }
+        if (Test-GatewayLocked $gatewayHome) { throw 'Another gateway is active' }
+    } finally {
+        if ($null -ne $gateway) { $gateway.Dispose() }
+        $lock.Dispose()
+    }
 }
 
 try {

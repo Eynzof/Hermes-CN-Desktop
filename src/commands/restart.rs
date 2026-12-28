@@ -90,12 +90,15 @@ impl Drop for RestartGuard<'_> {
 /// Drain before invalidating GatewayLink: outstanding work and approval
 /// prompts remain reachable during the cancellable idle wait. A mode switch
 /// may have dropped the UI handle while the managed gateway stayed alive.
-pub(crate) async fn drain_detached(state: &AppState, lock: &LifecycleLock) -> Result<(), AppError> {
+pub(crate) async fn drain_detached(
+    state: &AppState,
+    lock: &LifecycleLock,
+) -> Result<bool, AppError> {
     let meta = {
         let inner = state.inner.lock()?;
         let handle = inner.dashboard_handle.as_ref();
         if handle.is_some_and(|h| h.ownership == crate::state::BackendOwnership::LegacyOwnedChild) {
-            return Ok(());
+            return Ok(false);
         }
         handle.and_then(|h| h.managed_gateway.clone())
     };
@@ -106,9 +109,11 @@ pub(crate) async fn drain_detached(state: &AppState, lock: &LifecycleLock) -> Re
             .and_then(|b| b.handle.managed_gateway.clone()),
     };
     if let Some(meta) = meta {
+        let was_alive = !meta.peer.exited();
         lifecycle::drain(lock, &meta, state.desktop.get()).await?;
+        return Ok(was_alive);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) async fn stop_current_dashboard(
@@ -296,6 +301,22 @@ pub(crate) async fn resume_locked(
     }
 }
 
+pub(crate) fn managed_options(
+    host: &str,
+    port: u16,
+    hermes_home: &str,
+) -> dashboard::EnsureDashboardOptions {
+    dashboard::EnsureDashboardOptions {
+        host: host.to_string(),
+        port,
+        hermes_home: hermes_home.to_string(),
+        allow_external_agent: dashboard::external_agent_allowed(),
+        allow_port_fallback: true,
+        connection_mode: crate::connection::ConnectionMode::Managed,
+        remote_base_url: None,
+    }
+}
+
 /// Spawn a dashboard for `hermes_home`, fetch a fresh session token, and adopt
 /// the resulting connection into AppState. Returns the connection tuple on
 /// success. The session token is process-local and rotates on every restart.
@@ -306,19 +327,8 @@ pub(crate) async fn spawn_and_adopt(
     port: u16,
     hermes_home: &str,
 ) -> Result<(String, String, Option<String>), AppError> {
-    let backend = managed_gateway::ensure_locked(
-        lock,
-        dashboard::EnsureDashboardOptions {
-            host: host.to_string(),
-            port,
-            hermes_home: hermes_home.to_string(),
-            allow_external_agent: dashboard::external_agent_allowed(),
-            allow_port_fallback: true,
-            connection_mode: crate::connection::ConnectionMode::Managed,
-            remote_base_url: None,
-        },
-    )
-    .await?;
+    let backend =
+        managed_gateway::ensure_locked(lock, managed_options(host, port, hermes_home)).await?;
     let handle = backend.handle;
     let native_gateway = backend.native_gateway;
 
