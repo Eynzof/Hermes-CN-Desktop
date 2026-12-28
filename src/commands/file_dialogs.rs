@@ -206,6 +206,15 @@ fn validate_external_url(raw: &str) -> AppResult<String> {
                 ));
             }
         }
+        "x-apple.systempreferences" => {
+            let allowed = parsed.path() == "com.apple.settings.PrivacySecurity.extension"
+                && parsed.query() == Some("Privacy_LocalNetwork");
+            if !allowed {
+                return Err(AppError::InvalidRequest(
+                    "不支持打开此系统设置链接".to_string(),
+                ));
+            }
+        }
         scheme => {
             return Err(AppError::InvalidRequest(format!(
                 "不支持打开此链接协议：{scheme}"
@@ -313,6 +322,13 @@ mod tests {
             .unwrap(),
             "obsidian://open?vault=Hermes&file=Twitter%20%E6%97%B6%E9%97%B4%E7%BA%BF"
         );
+        assert_eq!(
+            validate_external_url(
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork"
+            )
+            .unwrap(),
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork"
+        );
     }
 
     #[test]
@@ -326,6 +342,8 @@ mod tests {
             "ftp://example.com/file",
             "mailto:",
             "obsidian:open",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
         ] {
             assert!(
                 matches!(validate_external_url(raw), Err(AppError::InvalidRequest(_))),

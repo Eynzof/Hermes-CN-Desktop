@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "jotai";
 import { hydratePersistedUiAtoms, telemetryEnabledAtom } from "@/stores/ui";
 import { fetchExternalJSON } from "./transport";
@@ -6,11 +6,13 @@ import {
   buildTokenUsageTelemetryPayload,
   buildTelemetryPayload,
   isPingDue,
+  isTelemetryEnabled,
   PING_INTERVAL_MS,
   reportPromoClick,
   sendTelemetryPingIfDue,
   sendTokenUsageTelemetryIfDue,
   TELEMETRY_ENABLED_KEY,
+  TELEMETRY_PRIVACY_URL,
   TOKEN_USAGE_LAST_REPORTED_KEY,
   TELEMETRY_SCHEMA_VERSION,
   clearTelemetryLocalState,
@@ -20,7 +22,9 @@ import {
 const TURN = { scope: "delta" };
 import {
   getUiTurnStatsWindow,
+  initUiStore,
   readUiValue,
+  reloadUiStore,
   writeUiValue,
   __resetUiStoreForTests,
   type UiTurnStats,
@@ -384,5 +388,165 @@ describe("settings toggle", () => {
     const store = createStore();
     hydratePersistedUiAtoms(store);
     expect(store.get(telemetryEnabledAtom)).toBe(true);
+  });
+});
+
+describe("P0-1 telemetry privacy contracts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("unifies TELEMETRY_PRIVACY_URL to hermesagent.org.cn/privacy", () => {
+    expect(TELEMETRY_PRIVACY_URL).toBe("https://hermesagent.org.cn/privacy");
+  });
+
+  it("blocks ping, token usage, and promo clicks while guideState is pending", async () => {
+    vi.stubGlobal("window", {
+      __HERMES_RUNTIME__: { guideState: "pending", backendReady: true },
+    });
+    const now = Date.UTC(2026, 11, 28, 12);
+    mockedGetTurnStatsWindow.mockResolvedValue([
+      { id: "r1", sessionId: "s1", model: "gpt-5", provider: "openai", tokensTotal: 10, metadata: { turnUsage: TURN } },
+    ]);
+
+    expect(await sendTelemetryPingIfDue(now)).toBe(false);
+    expect(await sendTokenUsageTelemetryIfDue(now)).toBe(false);
+    reportPromoClick("deepseek");
+
+    expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed to false when UI store snapshot fails to read from disk", async () => {
+    vi.stubGlobal("window", {
+      hermesDesktop: {
+        uiStoreSnapshot: vi.fn().mockRejectedValue(new Error("sqlite IO error")),
+      },
+    });
+    await reloadUiStore();
+
+    expect(isTelemetryEnabled()).toBe(false);
+    expect(await sendTelemetryPingIfDue(Date.UTC(2026, 11, 28, 12))).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed to false before initUiStore completes", async () => {
+    __resetUiStoreForTests({}, { initialized: false, readable: false });
+    expect(isTelemetryEnabled()).toBe(false);
+    expect(await sendTelemetryPingIfDue(Date.UTC(2026, 11, 28, 12))).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
+
+    // Once ui-store initializes cleanly with no opt-out, telemetry becomes enabled.
+    vi.stubGlobal("window", {
+      hermesDesktop: {
+        uiStoreSnapshot: vi.fn().mockResolvedValue({ kv: {} }),
+      },
+    });
+    await initUiStore();
+    expect(isTelemetryEnabled()).toBe(true);
+  });
+
+  it("advances usage cursor on re-enable so disabled-window turns are never backfilled", async () => {
+    const store = createStore();
+    const tDisable = Date.UTC(2026, 11, 27, 10, 0, 0);
+    const tReenable = Date.UTC(2026, 11, 28, 10, 0, 0);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(tDisable);
+      store.set(telemetryEnabledAtom, false);
+
+      // Simulate re-enabling telemetry 24h later.
+      vi.setSystemTime(tReenable);
+      store.set(telemetryEnabledAtom, true);
+
+      expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 0)).toBe(tReenable);
+
+      mockedGetTurnStatsWindow.mockResolvedValue([
+        { id: "disabled-turn", sessionId: "s1", model: "gpt-5", provider: "openai", tokensTotal: 50, metadata: { turnUsage: TURN } },
+      ]);
+
+      // 1 hour after re-enabling: not yet due, must not backfill disabled 24h.
+      expect(await sendTokenUsageTelemetryIfDue(tReenable + 3_600_000)).toBe(false);
+      expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+
+      // 24 hours after re-enabling: queries strictly from tReenable, never before.
+      expect(await sendTokenUsageTelemetryIfDue(tReenable + PING_INTERVAL_MS)).toBe(true);
+      expect(mockedGetTurnStatsWindow).toHaveBeenCalledWith({
+        sinceMs: tReenable,
+        limit: 20_000,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-checks telemetry toggle after async turn-stats read and aborts send if disabled in-flight", async () => {
+    const store = createStore();
+    let resolveRows!: (rows: UiTurnStats[]) => void;
+    mockedGetTurnStatsWindow.mockReturnValue(
+      new Promise<UiTurnStats[]>((resolve) => {
+        resolveRows = resolve;
+      }),
+    );
+
+    const now = PING_INTERVAL_MS + 10_000_000;
+    const pending = sendTokenUsageTelemetryIfDue(now);
+    // User disables telemetry while SQLite read is in flight.
+    store.set(telemetryEnabledAtom, false);
+    resolveRows([
+      { id: "row-1", sessionId: "s1", model: "gpt-5", provider: "openai", tokensTotal: 20, metadata: { turnUsage: TURN } },
+    ]);
+
+    expect(await pending).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps telemetryEnabledAtom false across profile switch when reloadUiStore returns global opt-out", async () => {
+    const globalPrefs: Record<string, unknown> = {};
+    const profileDbs: Record<string, Record<string, unknown>> = {
+      default: {},
+      work: {},
+    };
+    const runtimeObj = { currentProfile: "default" };
+    vi.stubGlobal("window", {
+      __HERMES_RUNTIME__: runtimeObj,
+      hermesDesktop: {
+        uiStoreSnapshot: vi.fn(async () => ({
+          kv: { ...profileDbs[runtimeObj.currentProfile], ...globalPrefs },
+        })),
+        uiStoreSetKv: vi.fn(async ({ key, value }: { key: string; value: unknown }) => {
+          if (key.startsWith("hermes.telemetry-")) globalPrefs[key] = value;
+          else profileDbs[runtimeObj.currentProfile]![key] = value;
+          return true;
+        }),
+        uiStoreRemoveKv: vi.fn(async ({ key }: { key: string }) => {
+          if (key.startsWith("hermes.telemetry-")) delete globalPrefs[key];
+          else delete profileDbs[runtimeObj.currentProfile]![key];
+          return true;
+        }),
+      },
+    });
+
+    await reloadUiStore();
+    const store = createStore();
+    const unsub = store.sub(telemetryEnabledAtom, () => {});
+    try {
+      expect(store.get(telemetryEnabledAtom)).toBe(true);
+      store.set(telemetryEnabledAtom, false);
+      expect(store.get(telemetryEnabledAtom)).toBe(false);
+
+      // Switch to brand-new `work` profile whose own DB has zero keys.
+      runtimeObj.currentProfile = "work";
+      await reloadUiStore();
+
+      expect(store.get(telemetryEnabledAtom)).toBe(false);
+      expect(isTelemetryEnabled()).toBe(false);
+      expect(await sendTelemetryPingIfDue(Date.UTC(2026, 11, 28, 12))).toBe(false);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
   });
 });

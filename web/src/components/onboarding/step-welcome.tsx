@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { useAtom } from "jotai";
 import {
   AiMemoryIcon,
   CtrlArrowRightIcon,
@@ -9,6 +11,10 @@ import {
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
+import { openExternalUrl } from "@/lib/external-links";
+import { isTelemetryEnabled, TELEMETRY_ENABLED_KEY, TELEMETRY_PRIVACY_URL } from "@/lib/telemetry";
+import { isUiStoreReady, readUiValue } from "@/lib/ui-store";
+import { telemetryEnabledAtom } from "@/stores/ui";
 import { IM_PLATFORM_PILLS } from "./onboarding-presets";
 import s from "./onboarding.module.css";
 
@@ -27,6 +33,16 @@ export function StepWelcome({
   onOpenExternalConnection,
   onOpenCommunity,
 }: StepWelcomeProps) {
+  const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
+
+  // 首次引导第 1 步将默认态即时落盘（读盘异常时不覆盖 fail-closed 状态）。
+  useEffect(() => {
+    if (replay || !isUiStoreReady()) return;
+    if (readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined) === undefined) {
+      setTelemetryEnabled(isTelemetryEnabled());
+    }
+  }, [replay, setTelemetryEnabled]);
+
   return (
     <div className={s.welcomeWrap} data-testid="onboarding-step-welcome">
       <div className={s.welcomeHero}>
@@ -56,12 +72,12 @@ export function StepWelcome({
               </div>
             </div>
             <p className={s.valueDesc}>
-              直接读写你选定的本地工作区文件夹、整理资料并执行任务；生成的网页、报告、图表与幻灯片自动存入「产物库」，随时打开独立预览。
+              在指定的默认工作目录内读写本地文件、整理资料并执行任务，高风险命令与改写操作受审批模式控制；生成的网页、报告、图表与幻灯片自动存入「产物库」，随时打开独立预览。
             </p>
             <div className={s.tagRow}>
               <span className={s.tag}>读写本地文件</span>
               <span className={s.tag}>产物库实时预览</span>
-              <span className={s.tag}>工作区安全可控</span>
+              <span className={s.tag}>高风险操作审批</span>
             </div>
           </article>
 
@@ -151,6 +167,28 @@ export function StepWelcome({
               ? "本地引擎已在后台自动就绪 · 全程无需任何命令行操作"
               : "正在准备本地引擎，你可以先浏览功能…"}
           </span>
+        </div>
+
+        <div className={s.telemetryBar} data-testid="onboarding-telemetry-notice">
+          <label className={s.telemetryToggleLabel}>
+            <input
+              type="checkbox"
+              className={s.telemetryCheckbox}
+              data-testid="onboarding-telemetry-toggle"
+              checked={telemetryEnabled}
+              onChange={(event) => setTelemetryEnabled(event.target.checked)}
+            />
+            <span className={s.telemetryText}>
+              允许匿名使用统计（仅记录版本、系统类型、语言与聚合用量，不上报对话内容、文件或密钥，可随时在「高级 → 偏好设置 → 安全与隐私」修改）。
+            </span>
+          </label>
+          <button
+            type="button"
+            className={s.inlineLinkBtn}
+            onClick={() => void openExternalUrl(TELEMETRY_PRIVACY_URL)}
+          >
+            隐私说明
+          </button>
         </div>
       </div>
 

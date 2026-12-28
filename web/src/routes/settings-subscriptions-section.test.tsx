@@ -80,6 +80,7 @@ vi.mock("@/hooks/use-oauth-providers", () => ({
   }),
   useDisconnectOAuth: () => ({
     mutate: mockDisconnectMutate,
+    mutateAsync: mockDisconnectMutate,
     isPending: false,
   }),
   useStartOAuthLogin: () => ({
@@ -344,5 +345,48 @@ describe("SubscriptionsSection & 方案 A 静默本地发现", () => {
 
     renderSubscriptions();
     expect(await screen.findByText("这个账号暂无可用模型")).toBeTruthy();
+  });
+
+  it("shows honest warning when revoking Google AI Ultra returns revoked: false", async () => {
+    mockLocalSubscriptionsDiscover.mockResolvedValue({
+      generatedAtMs: Date.now(),
+      managedLocalMode: true,
+      tools: [],
+    });
+    mockDisconnectMutate.mockResolvedValue({
+      ok: true,
+      provider: "google-ai-ultra",
+      mode: "disconnect",
+      revoked: false,
+      revoke_error: "offline",
+      connections_url: "https://myaccount.google.com/connections",
+    });
+    mockOAuthProviders.current = [
+      {
+        id: "google-ai-ultra",
+        name: "Google AI Ultra",
+        flow: "pkce",
+        split_sign_out: true,
+        disconnectable: true,
+        status: {
+          logged_in: true,
+          account_email: "ultra@example.com",
+          has_refresh_token: true,
+        },
+      },
+    ];
+
+    renderSubscriptions();
+    fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
+    const confirmBtn = screen.getAllByRole("button", { name: "撤销授权" }).at(-1)!;
+    fireEvent.click(confirmBtn);
+
+    expect(
+      await screen.findByText(/已清除本地登录，但远端授权未能吊销，请联网后或在服务商后台手动撤销/),
+    ).toBeTruthy();
+    expect(mockDisconnectMutate).toHaveBeenCalledWith({
+      providerId: "google-ai-ultra",
+      mode: "disconnect",
+    });
   });
 });

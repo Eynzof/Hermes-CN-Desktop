@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { presentError } from "./error-presentation";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("presentError", () => {
   it.each([
@@ -75,5 +79,49 @@ describe("presentError", () => {
 
   it("falls back to a generic message and keeps the original text", () => {
     expect(presentError("something odd")).toMatchObject({ title: "这次回复出错了", detail: "something odd", retryable: true });
+  });
+
+  it("points missing-credentials hint to the H177 配置 → 模型 menu path", () => {
+    const shown = presentError("launch_credentials_unavailable: No API key configured for provider");
+    expect(shown.hint).toContain("配置 → 模型");
+    expect(shown.hint).not.toContain("设置 → 模型");
+  });
+
+  it("detects macOS desktop Errno 65 / No route to host and provides local network permission guidance and settings action", () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "tauri" } });
+
+    for (const raw of [
+      "Connection error: [Errno 65] No route to host",
+      "httpx.ConnectError: [Errno 65] No route to host",
+      "connect EHOSTUNREACH 192.168.50.2:11434",
+      "tcp connect error: No route to host (os error 65)",
+      "Failed to connect to http://192.168.1.20:11434/v1: Operation not permitted",
+    ]) {
+      const shown = presentError(raw);
+      expect(shown.hint).toContain("系统设置 → 隐私与安全性 → 本地网络");
+      expect(shown.hint).toContain("Hermes Agent CN Desktop");
+      expect(shown.hint).toContain("重启");
+      expect(shown.retryable).toBe(true);
+      expect((shown as { action?: { label: string; url: string } }).action).toEqual(
+        expect.objectContaining({
+          label: "打开本地网络设置",
+          url: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+        }),
+      );
+    }
+  });
+
+  it("does not attach macOS local network settings action on Windows or Web mode", () => {
+    vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "tauri" } });
+    const winShown = presentError("Connection error: [Errno 65] No route to host");
+    expect((winShown as { action?: unknown }).action).toBeUndefined();
+    expect(winShown.title).toBe("连不上模型服务");
+
+    vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "web" } });
+    const webShown = presentError("Connection error: [Errno 65] No route to host");
+    expect((webShown as { action?: unknown }).action).toBeUndefined();
   });
 });

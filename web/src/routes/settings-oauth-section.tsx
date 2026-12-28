@@ -15,14 +15,21 @@ import {
 import { useConfirm } from "@/lib/use-confirm";
 import { CopyButton } from "@/components/ui/copy-button";
 import { openExternalUrl } from "@/lib/external-links";
+import {
+  buildOAuthDisconnectConfirm,
+  formatOAuthDisconnectError,
+  formatOAuthDisconnectFeedback,
+  supportsSplitOAuthSignOut,
+  type OAuthDisconnectFeedback,
+  type OAuthDisconnectMode,
+} from "@/lib/oauth-disconnect";
 import { runtime } from "@/lib/runtime";
 import {
   canDisconnectOAuthProvider,
   canStartInAppOAuth,
   isInheritedOAuth,
 } from "@/lib/subscription-providers";
-import { Badge, Button, ButtonGroup, Dialog, Input, LoadingState } from "@hermes/shared-ui";
-import settings from "./settings.module.css";
+import { Alert, Badge, Button, ButtonGroup, Dialog, Input, LoadingState } from "@hermes/shared-ui";
 import s from "./settings-oauth-section.module.css";
 
 function formatExpiry(raw: string | number | null | undefined): string | null {
@@ -135,6 +142,7 @@ export function OAuthProvidersSection({
   );
   const disconnect = useDisconnectOAuth();
   const [loginProvider, setLoginProvider] = useState<OAuthProvider | null>(null);
+  const [disconnectFeedback, setDisconnectFeedback] = useState<OAuthDisconnectFeedback | null>(null);
   const { confirm } = useConfirm();
 
   const connectedCount = useMemo(
@@ -143,15 +151,26 @@ export function OAuthProvidersSection({
   );
 
   const handleDisconnect = useCallback(
-    async (provider: OAuthProvider) => {
+    async (provider: OAuthProvider, requestedMode?: OAuthDisconnectMode) => {
+      const spec = buildOAuthDisconnectConfirm(provider, provider.name, requestedMode);
       const confirmed = await confirm({
-        title: "退出登录",
-        body: `确定退出 ${provider.name} 的登录吗？退出后需要重新登录才能使用它的模型。`,
-        confirmLabel: "退出登录",
-        danger: true,
+        title: spec.title,
+        body: spec.body,
+        confirmLabel: spec.confirmLabel,
+        danger: spec.danger,
       });
       if (!confirmed) return;
-      disconnect.mutate(provider.id);
+      setDisconnectFeedback(null);
+      const payload = spec.mode ? { providerId: provider.id, mode: spec.mode } : provider.id;
+      try {
+        const res = typeof disconnect.mutateAsync === "function"
+          ? await disconnect.mutateAsync(payload)
+          : (disconnect.mutate(payload), undefined);
+        const feedback = formatOAuthDisconnectFeedback(provider, provider.name, spec.mode, res);
+        if (feedback) setDisconnectFeedback(feedback);
+      } catch (cause) {
+        setDisconnectFeedback(formatOAuthDisconnectError(provider.name, cause));
+      }
     },
     [confirm, disconnect],
   );
@@ -189,11 +208,43 @@ export function OAuthProvidersSection({
         <ButtonGroup><Button variant="outline" onClick={() => void refetch()}>刷新</Button></ButtonGroup>
       </div>}
 
+      {disconnectFeedback && (
+        <div className={s.feedbackBanner}>
+          <Alert
+            tone={disconnectFeedback.tone}
+            size="sm"
+            title={disconnectFeedback.title}
+            actions={
+              <ButtonGroup>
+                {disconnectFeedback.connectionsUrl && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void openExternalUrl(disconnectFeedback.connectionsUrl!)}
+                  >
+                    {disconnectFeedback.connectionsLabel || "前往服务商后台"} ↗
+                  </Button>
+                )}
+                <Button variant="plain" size="sm" onClick={() => setDisconnectFeedback(null)}>
+                  知道了
+                </Button>
+              </ButtonGroup>
+            }
+          >
+            <p className={s.feedbackText}>
+              {disconnectFeedback.message}
+              {disconnectFeedback.detail ? `（${disconnectFeedback.detail}）` : ""}
+            </p>
+          </Alert>
+        </div>
+      )}
+
       {providers.map((provider) => {
         const needsLogin = reauthenticate && provider.id === onlyProvider;
         const status = needsLogin ? "expired" : badgeStatus(provider);
         const canLogin = (needsLogin || !provider.status.logged_in) && canStartInAppOAuth(provider);
         const canDisconnect = canDisconnectOAuthProvider(provider);
+        const splitSignOut = supportsSplitOAuthSignOut(provider);
         const inherited = isInheritedOAuth(provider);
         const expiry = formatProviderExpiry(provider);
         const accountEmail = provider.status.account_email || provider.status.email;
@@ -224,16 +275,34 @@ export function OAuthProvidersSection({
                   复制命令
                 </CopyButton>
               )}
-              {canDisconnect && (
+              {canDisconnect && splitSignOut ? (
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={disconnect.isPending}
+                    onClick={() => void handleDisconnect(provider, "sign_out")}
+                  >
+                    {provider.sign_out_label?.trim() || "退出登录"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    tone="danger"
+                    disabled={disconnect.isPending}
+                    onClick={() => void handleDisconnect(provider, "disconnect")}
+                  >
+                    {provider.disconnect_label?.trim() || "撤销授权"}
+                  </Button>
+                </>
+              ) : canDisconnect ? (
                 <Button
                   variant="outline"
                   tone="danger"
                   disabled={disconnect.isPending}
-                  onClick={() => handleDisconnect(provider)}
+                  onClick={() => void handleDisconnect(provider)}
                 >
                   退出登录
                 </Button>
-              )}
+              ) : null}
               {provider.docs_url && (
                 <Button variant="outline" onClick={() => void openExternalUrl(provider.docs_url!)}>
                   文档 ↗

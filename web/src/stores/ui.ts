@@ -1,8 +1,9 @@
 import { atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
+import * as uiStore from "@/lib/ui-store";
 import { readUiValue, removeUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
-import { clearTelemetryLocalState } from "@/lib/telemetry";
+import { setTelemetryEnabledPreference } from "@/lib/telemetry";
 import { DISCRETE_WHEEL_SMOOTH_KEY } from "@/lib/discrete-wheel-smoother";
 import { themeAtom } from "@hermes/shared-ui";
 import { blobAvatarImageUrl, blobBackground, blobIdOf } from "@/lib/bots/blob-avatars";
@@ -337,20 +338,34 @@ export const discreteWheelSmoothAtom = atom(
   },
 );
 
-// 使用统计开关（默认开启）。发送端在 lib/telemetry.ts 直接读 ui-store，
-// 这个 atom 只服务设置页 UI。key 与 lib/telemetry.ts 的 TELEMETRY_ENABLED_KEY 一致。
+// 使用统计开关（跨档案全局持久化，读盘失败时 fail-closed 为 false）。
+// key 与 lib/telemetry.ts 的 TELEMETRY_ENABLED_KEY 一致；模块顶层不直接调用
+// lib/telemetry.ts，避免与 transport.ts 形成循环依赖。
 const TELEMETRY_ENABLED_UI_KEY = "hermes.telemetry-enabled";
+
+function isUiStoreAvailable(): boolean {
+  return Object.prototype.hasOwnProperty.call(uiStore, "isUiStoreReady")
+    ? uiStore.isUiStoreReady()
+    : true;
+}
+
+function readTelemetryEnabledFromStore(): boolean {
+  const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_UI_KEY, undefined);
+  if (typeof explicit === "boolean") return explicit;
+  if (!isUiStoreAvailable()) return false;
+  return explicit !== false;
+}
+
 const telemetryEnabledBaseAtom = persistedUiBaseAtom<boolean>(
-  () => readUiValue<unknown>(TELEMETRY_ENABLED_UI_KEY, true) !== false,
+  readTelemetryEnabledFromStore,
   TELEMETRY_ENABLED_UI_KEY,
 );
 export const telemetryEnabledAtom = atom(
   (get) => get(telemetryEnabledBaseAtom),
   (_get, set, next: boolean) => {
-    set(telemetryEnabledBaseAtom, next);
-    writeUiValue(TELEMETRY_ENABLED_UI_KEY, next);
-    // 关闭时清掉本地的统计 id 和待发状态；再打开会重新生成新的 id。
-    if (!next) clearTelemetryLocalState();
+    const enabled = next === true;
+    setTelemetryEnabledPreference(enabled);
+    set(telemetryEnabledBaseAtom, enabled);
   },
 );
 
@@ -528,13 +543,10 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     }
   }
 
-  // 7. Telemetry enabled
-  const telemetry = readUiValue<unknown>(TELEMETRY_ENABLED_UI_KEY, undefined);
-  if (telemetry !== undefined) {
-    const enabled = telemetry !== false;
-    if (store.get(telemetryEnabledBaseAtom) !== enabled) {
-      store.set(telemetryEnabledBaseAtom as any, enabled);
-    }
+  // 7. Telemetry enabled (always stay aligned with fail-closed ui-store state)
+  const telemetryEnabled = readTelemetryEnabledFromStore();
+  if (store.get(telemetryEnabledBaseAtom) !== telemetryEnabled) {
+    store.set(telemetryEnabledBaseAtom as any, telemetryEnabled);
   }
 
   // 9. Composer submit shortcut

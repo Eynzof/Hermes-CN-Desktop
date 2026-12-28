@@ -1,6 +1,6 @@
 // 使用统计。上报到落地站的 Cloudflare Worker（POST /api/telemetry →
-// Workers Analytics Engine，境外），默认开启，可在首次运行的说明卡片或
-// 「设置 → 常规 → 使用统计」关闭（hermes.telemetry-enabled）。
+// Workers Analytics Engine，境外），默认开启，可在首次引导第 1 步或
+// 「高级 → 偏好设置 → 安全与隐私」关闭（hermes.telemetry-enabled）。
 //
 // 上报内容（schema_version 2）：
 //   - 公共字段：schema_version、按月轮换的随机 id（不是设备指纹，每月换一次，
@@ -15,12 +15,13 @@
 import { fetchExternalJSON } from "./transport";
 import {
   getUiTurnStatsWindow,
+  isUiStoreReady,
   readUiValue,
   removeUiValue,
   writeUiValue,
   type UiTurnStats,
 } from "./ui-store";
-import { detectHostOS } from "./runtime";
+import { detectHostOS, runtime } from "./runtime";
 import { DESKTOP_VERSION } from "./build-info";
 import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog";
 import { normalizeModelName, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
@@ -31,7 +32,7 @@ const DEFAULT_TELEMETRY_URL = "https://desktop.hermesagent.org.cn/api/telemetry"
 export const TELEMETRY_SCHEMA_VERSION = 2;
 
 export const TELEMETRY_ENABLED_KEY = "hermes.telemetry-enabled";
-export const TELEMETRY_PRIVACY_URL = "https://desktop.hermesagent.org.cn/privacy";
+export const TELEMETRY_PRIVACY_URL = "https://hermesagent.org.cn/privacy";
 /**
  * 设置页「使用统计」的一句话说明。安装条款 legal/EULA.zh-CN.txt 里的「使用统计」
  * 段落用同样的说法，改这里要同步改那边。
@@ -93,7 +94,39 @@ function telemetryUrl(): string {
 }
 
 export function isTelemetryEnabled(): boolean {
-  return readUiValue<unknown>(TELEMETRY_ENABLED_KEY, true) !== false;
+  const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
+  if (typeof explicit === "boolean") return explicit;
+  // 读盘失败或存储尚未就绪时 fail-closed，绝不默认上报。
+  if (!isUiStoreReady()) return false;
+  return explicit !== false;
+}
+
+function isTelemetryGuideBlocked(): boolean {
+  return runtime.getGuideState() === "pending";
+}
+
+/**
+ * 重新开启使用统计时将 token 用量游标推进到当前时刻，
+ * 避免下次上报按 now - 24h 回读关闭期间产生的本地 ui_turn_stats。
+ */
+export function advanceTelemetryUsageCursor(now = Date.now()): void {
+  writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
+}
+
+/**
+ * 写入使用统计开关并维护本地遥测状态：
+ * - 关闭时清理本地统计 ID 与待发状态；
+ * - 从关闭状态重新开启时推进游标到当前时刻，禁止补报关闭期 24h 数据。
+ */
+export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): void {
+  const enabled = next === true;
+  const wasExplicitlyDisabled = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined) === false;
+  writeUiValue(TELEMETRY_ENABLED_KEY, enabled);
+  if (!enabled) {
+    clearTelemetryLocalState();
+  } else if (wasExplicitlyDisabled) {
+    advanceTelemetryUsageCursor(now);
+  }
 }
 
 function randomId(): string {
@@ -294,7 +327,7 @@ async function post(payload: TelemetryPayload): Promise<void> {
 
 /** 启动 / 每 24h 一次的 ping。失败静默，绝不影响主流程。 */
 export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean> {
-  if (!isTelemetryEnabled()) return false;
+  if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
   if (!isPingDue(readUiValue<unknown>(LAST_PING_KEY, 0), now)) return false;
   // 先落时间戳再发送：失败也等下个周期重试，避免异常时高频打点。
   writeUiValue(LAST_PING_KEY, now);
@@ -309,21 +342,29 @@ export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean>
 let tokenUsageTelemetryInFlight: Promise<boolean> | null = null;
 
 async function sendTokenUsageTelemetry(now: number): Promise<boolean> {
-  if (!isTelemetryEnabled()) return false;
+  if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
   const lastReportedAt = numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
   if (!isPingDue(lastReportedAt, now)) return false;
 
   const periodStartMs = lastReportedAt ?? Math.max(0, now - PING_INTERVAL_MS);
   try {
     const rows = await getUiTurnStatsWindow({ sinceMs: periodStartMs, limit: 20_000 });
+    // 异步读取期间用户可能关闭了开关或重开推进了游标，发送前必须二次复核。
+    if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
+    const currentCursor = numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
+    if (currentCursor !== null && currentCursor > periodStartMs) return false;
+
     const payload = buildTokenUsageTelemetryPayload(rows, {
       deviceId: telemetryMonthlyId(now),
       periodStartMs,
       periodEndMs: now,
     });
     if (!payload) return false;
+    if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
     await post(payload);
-    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
+    if (isTelemetryEnabled()) {
+      writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
+    }
     return true;
   } catch {
     return false;
@@ -341,6 +382,6 @@ export async function sendTokenUsageTelemetryIfDue(now = Date.now()): Promise<bo
 
 /** 「前往官网」点击事件（fire-and-forget），用于评估各服务商推广位转化。 */
 export function reportPromoClick(providerId: string): void {
-  if (!isTelemetryEnabled() || !providerId) return;
+  if (isTelemetryGuideBlocked() || !isTelemetryEnabled() || !providerId) return;
   void post(buildTelemetryPayload("promo_click", telemetryMonthlyId(), providerId)).catch(() => {});
 }

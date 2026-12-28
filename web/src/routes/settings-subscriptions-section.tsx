@@ -19,6 +19,14 @@ import { useLocalSubscriptionsDiscovery } from "@/hooks/use-local-subscriptions"
 import { useDisconnectOAuth, useOAuthProviders } from "@/hooks/use-oauth-providers";
 import { openExternalUrl } from "@/lib/external-links";
 import {
+  buildOAuthDisconnectConfirm,
+  formatOAuthDisconnectError,
+  formatOAuthDisconnectFeedback,
+  supportsSplitOAuthSignOut,
+  type OAuthDisconnectFeedback,
+  type OAuthDisconnectMode,
+} from "@/lib/oauth-disconnect";
+import {
   canDisconnectOAuthProvider,
   canStartInAppOAuth,
   filterActionableLocalTools,
@@ -70,6 +78,7 @@ export function SubscriptionsSection() {
   const { confirm } = useConfirm();
 
   const [loginProvider, setLoginProvider] = useState<OAuthProvider | null>(null);
+  const [disconnectFeedback, setDisconnectFeedback] = useState<OAuthDisconnectFeedback | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>(() => readDismissedToolIds());
   const [externalOpen, setExternalOpen] = useState(false);
   const [redetecting, setRedetecting] = useState(false);
@@ -132,19 +141,27 @@ export function SubscriptionsSection() {
   );
 
   const handleDisconnect = useCallback(
-    async (provider: OAuthProvider, mode?: "sign_out" | "disconnect") => {
+    async (provider: OAuthProvider, mode?: OAuthDisconnectMode) => {
       const display = getSubscriptionDisplayMeta(provider);
-      const isRevoke = mode === "disconnect";
+      const spec = buildOAuthDisconnectConfirm(provider, display.title, mode);
       const confirmed = await confirm({
-        title: isRevoke ? "撤销订阅授权" : "退出订阅登录",
-        body: isRevoke
-          ? `确定撤销 ${display.title} 的全部授权吗？这会清除当前档案中该订阅的凭据并断开所有已登录账号。`
-          : `确定退出 ${display.title} 的登录吗？退出后需要重新授权才能继续使用该订阅下的模型。`,
-        confirmLabel: isRevoke ? "撤销授权" : "退出登录",
-        danger: true,
+        title: spec.title,
+        body: spec.body,
+        confirmLabel: spec.confirmLabel,
+        danger: spec.danger,
       });
       if (!confirmed) return;
-      disconnect.mutate(mode ? { providerId: provider.id, mode } : provider.id);
+      setDisconnectFeedback(null);
+      const payload = spec.mode ? { providerId: provider.id, mode: spec.mode } : provider.id;
+      try {
+        const res = typeof disconnect.mutateAsync === "function"
+          ? await disconnect.mutateAsync(payload)
+          : (disconnect.mutate(payload), undefined);
+        const feedback = formatOAuthDisconnectFeedback(provider, display.title, spec.mode, res);
+        if (feedback) setDisconnectFeedback(feedback);
+      } catch (cause) {
+        setDisconnectFeedback(formatOAuthDisconnectError(display.title, cause));
+      }
     },
     [confirm, disconnect],
   );
@@ -256,7 +273,7 @@ export function SubscriptionsSection() {
                 {expired ? "重新登录" : "登录"}
               </Button>
             )}
-            {canDisconnect && provider.split_sign_out ? (
+            {canDisconnect && supportsSplitOAuthSignOut(provider) ? (
               <>
                 <Button
                   variant="outline"
@@ -264,7 +281,7 @@ export function SubscriptionsSection() {
                   disabled={disconnect.isPending}
                   onClick={() => void handleDisconnect(provider, "sign_out")}
                 >
-                  退出登录
+                  {provider.sign_out_label?.trim() || "退出登录"}
                 </Button>
                 <Button
                   variant="outline"
@@ -273,7 +290,7 @@ export function SubscriptionsSection() {
                   disabled={disconnect.isPending}
                   onClick={() => void handleDisconnect(provider, "disconnect")}
                 >
-                  撤销授权
+                  {provider.disconnect_label?.trim() || "撤销授权"}
                 </Button>
               </>
             ) : canDisconnect ? (
@@ -372,6 +389,35 @@ export function SubscriptionsSection() {
           actions={<Button variant="outline" size="sm" onClick={() => void refetch()}>重试</Button>}
         >
           <p>{error instanceof Error ? error.message : String(error)}</p>
+        </Alert>
+      )}
+
+      {disconnectFeedback && (
+        <Alert
+          tone={disconnectFeedback.tone}
+          title={disconnectFeedback.title}
+          layout="inline"
+          actions={
+            <ButtonGroup>
+              {disconnectFeedback.connectionsUrl && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void openExternalUrl(disconnectFeedback.connectionsUrl!)}
+                >
+                  {disconnectFeedback.connectionsLabel || "前往服务商后台"} ↗
+                </Button>
+              )}
+              <Button variant="plain" size="sm" onClick={() => setDisconnectFeedback(null)}>
+                知道了
+              </Button>
+            </ButtonGroup>
+          }
+        >
+          <p>
+            {disconnectFeedback.message}
+            {disconnectFeedback.detail ? `（${disconnectFeedback.detail}）` : ""}
+          </p>
         </Alert>
       )}
 

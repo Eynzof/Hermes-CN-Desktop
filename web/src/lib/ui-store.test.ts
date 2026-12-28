@@ -241,29 +241,40 @@ describe("initUiStore", () => {
       expect(readUiValue("theme", "light")).toBe("light");
     });
 
-    it("handles corrupted localStorage gracefully", async () => {
+    it("handles corrupted localStorage gracefully and marks store not ready", async () => {
       removeBridge();
       localStorage.setItem(BACKUP_KEY, "{invalid json");
 
-      const { initUiStore, readUiValue } = await loadUiStore();
+      const { initUiStore, isUiStoreReady, readUiValue } = await loadUiStore();
       await initUiStore();
 
-      // Should fall back to empty cache, return fallback
+      // Should fall back to empty cache, return fallback, and report unhealthy for fail-closed callers
       expect(readUiValue("theme", "default")).toBe("default");
+      expect(isUiStoreReady()).toBe(false);
     });
 
-    it("handles non-object JSON in localStorage gracefully", async () => {
+    it("handles non-object JSON in localStorage gracefully and marks store not ready", async () => {
       removeBridge();
       localStorage.setItem(BACKUP_KEY, JSON.stringify("just a string"));
 
-      const { initUiStore, readUiValue } = await loadUiStore();
+      const { initUiStore, isUiStoreReady, readUiValue } = await loadUiStore();
       await initUiStore();
 
       expect(readUiValue("theme", "default")).toBe("default");
+      expect(isUiStoreReady()).toBe(false);
     });
   });
 
   describe("Tauri mode (with native bridge)", () => {
+    it("marks store not ready when bridge uiStoreSnapshot rejects", async () => {
+      const bridge = installBridge();
+      bridge.uiStoreSnapshot.mockRejectedValueOnce(new Error("disk error"));
+
+      const { initUiStore, isUiStoreReady } = await loadUiStore();
+      await initUiStore();
+
+      expect(isUiStoreReady()).toBe(false);
+    });
     it("loads from the native bridge snapshot", async () => {
       const bridge = installBridge(fakeBridge({ kv: { theme: "dracula" } }));
 

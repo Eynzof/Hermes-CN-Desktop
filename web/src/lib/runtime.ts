@@ -711,6 +711,7 @@ export function applyHostOSToDOM(os: HostOS = detectHostOS()): void {
 
 export const runtime = {
   get platform(): RuntimePlatform {
+    if (typeof window === "undefined") return "web";
     if (window.__HERMES_RUNTIME__?.platform) return window.__HERMES_RUNTIME__.platform;
     if (window.__TAURI_INTERNALS__) return "tauri";
     return "web";
@@ -745,6 +746,7 @@ export const runtime = {
   },
 
   getGuideState(): import("@hermes/protocol").GuideState {
+    if (typeof window === "undefined") return "completed";
     return window.__HERMES_RUNTIME__?.guideState ?? "completed";
   },
 

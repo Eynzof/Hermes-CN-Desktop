@@ -1,5 +1,18 @@
 // P0-3 / P0-04：把内核 / 模型服务的原始错误翻译成用户能照着做的中文。
 // 原文不丢：放在「详情」里，方便反馈问题。
+import {
+  isMacOsLocalNetworkChatError,
+  MACOS_LOCAL_NETWORK_CHAT_HINT,
+  MACOS_LOCAL_NETWORK_CHAT_TITLE,
+  MACOS_LOCAL_NETWORK_SETTINGS_URL,
+} from "./local-network-hint";
+import type { HostOS } from "./runtime";
+
+export interface ErrorPresentationAction {
+  kind: "open_macos_local_network_settings";
+  label: string;
+  url: string;
+}
 
 export interface ErrorPresentation {
   /** 一句话：发生了什么。 */
@@ -10,6 +23,14 @@ export interface ErrorPresentation {
   detail?: string;
   /** 重试有没有意义（配置类错误重试也没用）。 */
   retryable: boolean;
+  /** 可选引导动作（例如 macOS 本地网络系统设置跳转）。 */
+  action?: ErrorPresentationAction;
+}
+
+export interface PresentErrorOptions {
+  os?: HostOS;
+  isDesktop?: boolean;
+  baseUrl?: string | null;
 }
 
 interface Rule {
@@ -41,7 +62,7 @@ const RULES: Rule[] = [
   {
     test: /no api key configured|missing api key|launch_credentials_unavailable/i,
     title: "尚未配置模型服务的访问凭证",
-    hint: "请前往「设置 → 模型」填写该服务商的 API Key，或重新登录订阅账号后再试。",
+    hint: "请前往「配置 → 模型」填写该服务商的 API Key，或在「账号订阅」重新登录订阅账号后再试。",
     retryable: false,
   },
   {
@@ -59,7 +80,7 @@ const RULES: Rule[] = [
   {
     test: /\b401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication|api key not valid|鉴权失败|密钥无效/i,
     title: "模型服务拒绝了 API Key",
-    hint: "请到「模型」设置里检查这个服务商的 API Key 是否正确、是否过期。",
+    hint: "请前往「配置 → 模型」检查该服务商的 API Key 是否正确、是否过期。",
     retryable: false,
   },
   {
@@ -147,7 +168,7 @@ const RULES: Rule[] = [
     retryable: true,
   },
   {
-    test: /econnrefused|econnreset|enotfound|connection (refused|reset|error|aborted)|network|failed to fetch|getaddrinfo|ssl|certificate|连接失败|无法连接/i,
+    test: /econnrefused|econnreset|enotfound|ehostunreach|no route to host|errno\s*65\b|os error 65\b|connection (refused|reset|error|aborted)|network|failed to fetch|getaddrinfo|ssl|certificate|连接失败|无法连接/i,
     title: "连不上模型服务",
     hint: "检查网络、代理设置和服务地址，然后重试。",
     retryable: true,
@@ -166,8 +187,24 @@ const RULES: Rule[] = [
   },
 ];
 
-export function presentError(raw: string | undefined | null): ErrorPresentation {
+export function presentError(
+  raw: string | undefined | null,
+  options?: PresentErrorOptions,
+): ErrorPresentation {
   const text = (raw ?? "").trim();
+  if (isMacOsLocalNetworkChatError(text, options)) {
+    return {
+      title: MACOS_LOCAL_NETWORK_CHAT_TITLE,
+      hint: MACOS_LOCAL_NETWORK_CHAT_HINT,
+      detail: text || undefined,
+      retryable: true,
+      action: {
+        kind: "open_macos_local_network_settings",
+        label: "打开本地网络设置",
+        url: MACOS_LOCAL_NETWORK_SETTINGS_URL,
+      },
+    };
+  }
   const rule = RULES.find((candidate) => candidate.test.test(text));
   if (rule) {
     return { title: rule.title, hint: rule.hint, detail: text || undefined, retryable: rule.retryable };

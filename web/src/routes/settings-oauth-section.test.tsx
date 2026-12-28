@@ -626,4 +626,81 @@ describe("OAuthProvidersSection PKCE loopback flow", () => {
     expect(screen.queryByText("已连接")).toBeNull();
     expect(screen.queryByText(/自动续期/)).toBeNull();
   });
+
+  it("separates sign_out (local) vs disconnect (remote revoke) with explicit mode and surfaces revoked=false warning", async () => {
+    let loggedIn = true;
+    transportFetch.mockImplementation(async (path: string) => {
+      if (path === "/api/providers/oauth") {
+        return {
+          providers: [
+            {
+              ...makePkceProvider(loggedIn, loggedIn ? { account_email: "ultra@example.com" } : {}),
+              split_sign_out: true,
+              disconnectable: true,
+              connections_url: "https://myaccount.google.com/connections",
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    transportDelete.mockImplementation(async (path: string) => {
+      loggedIn = false;
+      if (path.includes("mode=sign_out")) {
+        return { ok: true, provider: "google-ai-ultra", mode: "sign_out", revoked: false };
+      }
+      return {
+        ok: true,
+        provider: "google-ai-ultra",
+        mode: "disconnect",
+        revoked: false,
+        revoke_error: "network offline",
+        connections_url: "https://myaccount.google.com/connections",
+      };
+    });
+
+    // 1. Clicking 退出登录 sends explicit mode=sign_out (never bare DELETE that revokes all accounts).
+    const first = renderSection();
+    await flush();
+    expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "撤销授权" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await flush();
+    const confirmSignOut = screen.getAllByRole("button", { name: "退出登录" }).at(-1)!;
+    fireEvent.click(confirmSignOut);
+    await flush();
+
+    expect(transportDelete).toHaveBeenCalledWith(
+      "/api/providers/oauth/google-ai-ultra?mode=sign_out",
+      undefined,
+    );
+    expect(screen.queryByText(/远端授权未能吊销/)).toBeNull();
+
+    // 2. Clicking 撤销授权 sends mode=disconnect and surfaces honest warning when revoked=false.
+    first.unmount();
+    loggedIn = true;
+    transportDelete.mockClear();
+
+    renderSection();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "撤销授权" }));
+    await flush();
+    const confirmRevoke = screen.getAllByRole("button", { name: "撤销授权" }).at(-1)!;
+    fireEvent.click(confirmRevoke);
+    await flush();
+
+    expect(transportDelete).toHaveBeenCalledWith(
+      "/api/providers/oauth/google-ai-ultra?mode=disconnect",
+      undefined,
+    );
+    expect(
+      screen.getByText(/已清除本地登录，但远端授权未能吊销，请联网后或在服务商后台手动撤销/),
+    ).toBeTruthy();
+
+    const manageBtn = screen.getByRole("button", { name: /前往服务商后台|打开服务商授权管理/ });
+    fireEvent.click(manageBtn);
+    expect(openExternalUrl).toHaveBeenCalledWith("https://myaccount.google.com/connections");
+  });
 });

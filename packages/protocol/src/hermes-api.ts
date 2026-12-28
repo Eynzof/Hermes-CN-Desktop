@@ -1395,6 +1395,12 @@ export const OAuthProvider = z.object({
   disconnect_hint: z.string().nullable().optional(),
   disconnect_command: z.string().nullable().optional(),
   split_sign_out: z.boolean().optional(),
+  connections_url: z.string().nullable().optional(),
+  connections_label: z.string().nullable().optional(),
+  sign_out_label: z.string().nullable().optional(),
+  sign_out_confirm: z.string().nullable().optional(),
+  disconnect_label: z.string().nullable().optional(),
+  disconnect_confirm: z.string().nullable().optional(),
   completion: z.string().nullable().optional(),
   route_slugs: z.array(z.string()).optional(),
   status: OAuthProviderStatus,
@@ -1461,6 +1467,9 @@ export const OAuthDisconnectResponse = z.object({
   provider: z.string(),
   mode: z.string().nullable().optional(),
   revoked: z.boolean().optional(),
+  revoke_error: z.string().nullable().optional(),
+  connections_url: z.string().nullable().optional(),
+  removed_subs: z.array(z.string()).optional(),
   message: z.string().nullable().optional(),
 }).passthrough();
 export type OAuthDisconnectResponse = z.infer<typeof OAuthDisconnectResponse>;

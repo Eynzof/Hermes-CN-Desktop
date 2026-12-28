@@ -2,7 +2,6 @@ import {
   ChatSearchIcon,
   CtrlArrowLeftIcon,
   CtrlArrowRightIcon,
-  CtrlCheckIcon,
   DocFileIcon,
   DocFolderOpenIcon,
   ImQrScanIcon,
@@ -80,17 +79,13 @@ export function StepQuickTour({
               <DocFolderOpenIcon size={12} />
               <span>工作区 · Q4 复盘资料</span>
             </span>
-            <span className={s.previewAuthorized}>
-              <CtrlCheckIcon size={12} />
-              <span>已授权</span>
-            </span>
           </div>
           <div className={s.tourCardTitle}>
             <span className={s.tourNum}>2</span>
             <h2>选工作区改本地文件</h2>
           </div>
           <p className={s.tourCardDesc}>
-            在输入框点「工作区」指定目录，AI 只在你选中的文件夹内读写修改，其他目录完全隔离。
+            在输入框点「工作区」指定助手的默认工作目录，便于直接定位项目文件；高风险命令与改写操作由审批模式控制。
           </p>
         </article>
 
