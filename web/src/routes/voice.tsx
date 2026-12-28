@@ -654,10 +654,12 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       }
       const testSeconds = Math.min(5, Math.max(1, Math.trunc(activeDraft.maxRecordingSeconds || 5)));
       setFeedback({ tone: "info", message: `请开始说话，试录将在 ${testSeconds} 秒后自动停止并识别。` });
+      const recorder = micRecorderRef.current;
       sttRecordingRef.current = true;
-      await micRecorderRef.current.start();
+      await recorder.start();
       if (!isScopeActive(startGen)) {
-        cancelActiveStt();
+        sttRecordingRef.current = false;
+        recorder.cancel();
         return;
       }
       await new Promise<void>((resolve) => {
@@ -672,7 +674,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         cancelActiveStt();
         return;
       }
-      const recording = await micRecorderRef.current.stop();
+      const recording = await recorder.stop();
       sttRecordingRef.current = false;
       if (!isScopeActive(startGen)) return;
       if (!recording?.audio) throw new Error("没有录到声音，请再试一次。");

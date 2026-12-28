@@ -414,11 +414,64 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     await waitFor(() => expect(micMocks.start).toHaveBeenCalledTimes(1));
 
     unmount();
+    // Unmount cleanup fired before getUserMedia resolved; clear that earlier no-op count
+    // and assert cancel() is invoked unconditionally AFTER delayed start() resolves!
+    micMocks.cancel.mockClear();
     await act(async () => {
       resolveStart();
       await Promise.resolve();
     });
-    expect(micMocks.cancel).toHaveBeenCalled();
+    expect(micMocks.cancel).toHaveBeenCalledTimes(1);
+    expect(micMocks.stop).not.toHaveBeenCalled();
+  });
+
+  it("unconditionally cancels delayed getUserMedia recorder when soft-switching A->B before start() resolves (R4 P1)", async () => {
+    let resolveStart!: () => void;
+    micMocks.start.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveStart = resolve; }),
+    );
+
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["config", "profile-a"], {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    qc.setQueryData(["config", "profile-b"], {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "profile-a"], {});
+    qc.setQueryData(["env", "profile-b"], {});
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <VoiceRoute />
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试识别" }));
+    await waitFor(() => expect(micMocks.start).toHaveBeenCalledTimes(1));
+
+    // Switch A -> B while getUserMedia is pending (cleanup runs and resets sttRecordingRef=false).
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      store.set(activeProfileAtom, "profile-b");
+    });
+    micMocks.cancel.mockClear();
+
+    // Delayed getUserMedia resolves after switch — must STILL invoke recorder.cancel() to stop live tracks!
+    await act(async () => {
+      resolveStart();
+      await Promise.resolve();
+    });
+    expect(micMocks.cancel).toHaveBeenCalledTimes(1);
     expect(micMocks.stop).not.toHaveBeenCalled();
   });
 
