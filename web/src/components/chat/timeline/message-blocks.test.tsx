@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createStore, Provider } from "jotai";
+import type { GatewayEvent } from "@hermes/protocol";
+import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import type { ChatMessage } from "../chat-types";
 import {
   LONG_THINKING_THRESHOLD_S,
@@ -328,5 +331,70 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(button.disabled).toBe(false);
     expect(button.textContent).toBe("立即重试");
     expect(screen.getByRole("status").textContent).toContain("立即重试失败");
+  });
+});
+
+describe("CLI delegation scope", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  function setup() {
+    const store = createStore();
+    const emit = (session_id: string, profile: string, kind: string, data: Record<string, unknown>) => {
+      store.set(routeCliDelegationGatewayEventAtom, {
+        type: `delegation.cli.${kind}`, session_id, profile, payload: { delegation_id: "shared", ...data },
+      } as GatewayEvent);
+    };
+    const pane = (sessionId: string, profile: string, name = "terminal") => {
+      const message: ChatMessage = {
+        id: "a", role: "assistant", createdAt: 1, status: "complete",
+        blocks: [{ type: "tool", tool: { name, tool_id: "shared", status: "done", startedAt: 1 } }],
+      };
+      return <Provider store={store}><MessageBlocks
+        message={message} streaming={false} sessionId={sessionId} profile={profile}
+      /></Provider>;
+    };
+    return { emit, pane };
+  }
+
+  it.each([["s2", "work"], ["s1", "other"]])("isolates running and completed cards from %s / %s", async (sid, owner) => {
+    const { emit, pane } = setup();
+    emit("s1", "work", "started", { agent: "dsh", command_redacted: "dsh headless first" });
+    emit(sid, owner, "started", { agent: "gemini", command_redacted: "gemini -p second" });
+    emit(sid, owner, "output", { chunk: "second output" });
+    emit("s1", "work", "output", { chunk: "first output" });
+    const { container, rerender } = render(pane("s1", "work"));
+    expect(container.textContent).toContain("DeepSeek Harness");
+    expect(container.textContent).toContain("first output");
+    rerender(pane(sid, owner));
+    expect(container.textContent).toContain("Gemini CLI");
+    expect(container.textContent).toContain("second output");
+
+    act(() => emit(sid, owner, "completed", { status: "failed" }));
+    rerender(pane("s1", "work"));
+    expect(container.querySelector('[data-agent="dsh"][data-status="running"]')).toBeTruthy();
+    act(() => emit("s1", "work", "completed", { status: "completed" }));
+    rerender(pane(sid, owner));
+    expect(container.querySelector('[data-agent="gemini"][data-status="failed"]')).toBeTruthy();
+    rerender(pane("s1", "work"));
+    expect(container.querySelector('[data-agent="dsh"][data-status="completed"]')).toBeTruthy();
+    const header = screen.getByText("DeepSeek Harness").closest("button")!;
+    if (header.dataset.open === "false") fireEvent.click(header);
+    fireEvent.click(screen.getByText("查看原始输出"));
+    expect(container.textContent).toContain("first output");
+    expect(container.textContent).not.toMatch(/Gemini CLI|second output/);
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await act(async () => { fireEvent.click(screen.getByText("复制命令")); });
+    expect(writeText).toHaveBeenCalledWith("dsh headless first");
+  });
+
+  it("never upgrades a non-terminal tool with the same id", () => {
+    const { emit, pane } = setup();
+    emit("s1", "work", "started", { agent: "codex", command_redacted: "codex exec test" });
+    const { container } = render(pane("s1", "work", "read_file"));
+    expect(container.querySelector("[data-agent]")).toBeNull();
   });
 });

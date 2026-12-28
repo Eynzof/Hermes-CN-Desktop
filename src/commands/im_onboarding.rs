@@ -853,14 +853,11 @@ fn write_env_patch(
     if !out.is_empty() {
         out.push('\n');
     }
-    let tmp = path.with_extension(format!("env.tmp.{}", now_ms()));
-    fs::write(&tmp, out)?;
-    fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(out.as_bytes())?;
+    tmp.into_temp_path()
+        .persist(path)
+        .map_err(|err| err.error)?;
     Ok(backup)
 }
 
@@ -1726,6 +1723,10 @@ fn apply_patch_from_input_with_existing(
     ) {
         merge_existing_platform_values(input.platform, &mut patch, existing_env);
     }
+    // Scanned and previously saved IDs must match the account filename too.
+    if let Some(id) = patch.get_mut("WEIXIN_ACCOUNT_ID") {
+        *id = id.trim().to_owned();
+    }
     validate_required(input.platform, &patch)?;
     Ok(patch)
 }
@@ -1926,20 +1927,18 @@ fn validate_required(
     Ok(())
 }
 
-fn write_weixin_account_store(
+fn stage_weixin_account_store(
     hermes_home: &str,
     patch: &BTreeMap<String, String>,
-) -> Result<(), AppError> {
-    let Some(account_id) = patch
-        .get("WEIXIN_ACCOUNT_ID")
+) -> Result<(tempfile::TempPath, PathBuf), AppError> {
+    let account_id = validate_path_segment(
+        patch.get("WEIXIN_ACCOUNT_ID").map_or("", String::as_str),
+        "WEIXIN_ACCOUNT_ID",
+    )?;
+    let token = patch
+        .get("WEIXIN_TOKEN")
         .filter(|v| !v.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    validate_path_segment(account_id, "WEIXIN_ACCOUNT_ID")?;
-    let Some(token) = patch.get("WEIXIN_TOKEN").filter(|v| !v.trim().is_empty()) else {
-        return Ok(());
-    };
+        .ok_or_else(|| AppError::InvalidRequest("请填写 WEIXIN_TOKEN".into()))?;
     let account_dir = Path::new(hermes_home).join("weixin").join("accounts");
     fs::create_dir_all(&account_dir)?;
     let account_path = account_dir.join(format!("{}.json", account_id));
@@ -1949,34 +1948,40 @@ fn write_weixin_account_store(
         "user_id": patch.get("WEIXIN_HOME_CHANNEL").cloned().unwrap_or_default(),
         "saved_at": now_ms().to_string(),
     });
-    let tmp = account_path.with_extension(format!("json.tmp.{}", now_ms()));
-    fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&payload).unwrap_or_default(),
-    )?;
-    fs::rename(&tmp, &account_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&account_path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    let mut tmp = tempfile::NamedTempFile::new_in(&account_dir)?;
+    serde_json::to_writer_pretty(&mut tmp, &payload)
+        .map_err(|_| AppError::FileError("无法写入微信账号文件".into()))?;
+    Ok((tmp.into_temp_path(), account_path))
 }
 
-fn validate_path_segment(value: &str, label: &str) -> Result<(), AppError> {
+fn validate_path_segment<'a>(value: &'a str, label: &str) -> Result<&'a str, AppError> {
     let trimmed = value.trim();
+    // A profile may later be restored on Windows. Device names remain
+    // reserved with an extension, including the .json we append.
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        );
+
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
-        || trimmed.bytes().any(|b| b == 0)
+        || (cfg!(windows) && trimmed.contains([':', '*', '?', '"', '<', '>', '|']))
+        || trimmed.chars().any(char::is_control)
+        || reserved
     {
-        return Err(AppError::InvalidRequest(format!(
-            "{label} cannot be used as a file name"
-        )));
+        return Err(AppError::InvalidRequest(format!("{label} 不能用作文件名")));
     }
-    Ok(())
+    Ok(trimmed)
 }
 
 fn validate_managed_gateway_target(
@@ -2407,12 +2412,28 @@ where
         }
     }
 
+    // Serialize the two publishes with other onboarding saves so a rollback
+    // cannot undo another platform's concurrent .env update.
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _save = SAVE.lock()?;
     ensure_local_onboarding_mode(current_mode()?)?;
     ensure_same_home(expected_home, &current_home()?)?;
     ensure_flow_matches_home(input.flow_id.as_deref(), &current_home()?)?;
+    let account = (input.platform == ImPlatform::Weixin)
+        .then(|| stage_weixin_account_store(hermes_home, &patch))
+        .transpose()?;
     let backup = write_env_patch(&path, input.platform, &patch)?;
-    if input.platform == ImPlatform::Weixin {
-        write_weixin_account_store(hermes_home, &patch)?;
+    if let Some((pending, target)) = account {
+        if pending.persist(target).is_err() {
+            match &backup {
+                Some(original) => fs::rename(original, &path),
+                None => fs::remove_file(&path),
+            }
+            .map_err(|_| {
+                AppError::FileError("微信账号保存失败，无法还原 .env，请检查档案目录权限".into())
+            })?;
+            return Err(AppError::FileError("微信账号保存失败，已还原 .env".into()));
+        }
     }
     Ok((path, backup, patch))
 }
@@ -2941,6 +2962,116 @@ mod tests {
         assert!(!parsed.contains_key("A"));
     }
 
+    async fn save_weixin(home: &Path, account_id: &str) -> Result<(), AppError> {
+        let home = home.to_str().unwrap();
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: Some(ImManualCredentials {
+                account_id: Some(account_id.into()),
+                token: Some("test-new-token".into()),
+                ..Default::default()
+            }),
+            settings: BTreeMap::new(),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home.into()),
+        };
+        verify_and_apply_env_patch(&input, home, "", None, || Ok(home.into())).await?;
+        Ok(())
+    }
+
+    async fn assert_invalid_weixin_account(account: &str) {
+        let tmp = TempDir::new().unwrap();
+        let env = tmp.path().join(".env");
+        fs::write(&env, "EXISTING=1\n").unwrap();
+        let err = save_weixin(tmp.path(), account).await.unwrap_err();
+        assert!(matches!(err, AppError::InvalidRequest(_)));
+        assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
+        assert!(!err.to_string().contains("test-new-token"));
+        assert!(!tmp.path().join(".env.backups").exists());
+        assert!(!tmp.path().join("weixin").exists());
+        assert_eq!(fs::read(&env).unwrap(), b"EXISTING=1\n");
+    }
+
+    #[tokio::test]
+    async fn weixin_invalid_account_leaves_env_untouched() {
+        for account in ["team/demo", "demo\x07", "demo\t1", "demo\x7f"] {
+            assert_invalid_weixin_account(account).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn weixin_rejects_reserved_device_names_before_backup() {
+        for account in [
+            "CON",
+            "nul",
+            "Aux.bot",
+            "prn.x.y",
+            " COM1 ",
+            "com9.wx",
+            "LPT1",
+            "lPt9.json",
+        ] {
+            assert_invalid_weixin_account(account).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn weixin_uses_the_trimmed_saved_account_for_both_files() {
+        let tmp = TempDir::new().unwrap();
+        let env = tmp.path().join(".env");
+        fs::write(&env, "WEIXIN_ACCOUNT_ID=  com10.test  \n").unwrap();
+        save_weixin(tmp.path(), "").await.unwrap();
+        assert!(tmp.path().join("weixin/accounts/com10.test.json").is_file());
+        assert_eq!(parse_env(&env).unwrap()["WEIXIN_ACCOUNT_ID"], "com10.test");
+    }
+
+    #[tokio::test]
+    async fn weixin_failed_account_save_restores_or_removes_env() {
+        for existing in [true, false] {
+            for block_directory in [true, false] {
+                let tmp = TempDir::new().unwrap();
+                let env = tmp.path().join(".env");
+                let original = b"# keep\r\nWEIXIN_TOKEN=test-old-token";
+                if existing {
+                    fs::write(&env, original).unwrap();
+                }
+                let accounts = tmp.path().join("weixin/accounts");
+                fs::create_dir_all(accounts.parent().unwrap()).unwrap();
+                if block_directory {
+                    fs::write(&accounts, b"blocked").unwrap();
+                } else {
+                    // Force the final rename to fail even on machines running as root.
+                    fs::create_dir_all(accounts.join("demo.json")).unwrap();
+                }
+                let err = save_weixin(tmp.path(), "demo").await.unwrap_err();
+                assert!(!err.to_string().contains("test-new-token"));
+                assert!(!err.to_string().contains("test-old-token"));
+                if existing {
+                    assert!(fs::read(&env).unwrap() == original);
+                } else {
+                    assert!(!env.exists());
+                }
+                if !block_directory {
+                    assert_eq!(fs::read_dir(accounts).unwrap().count(), 1);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn weixin_success_publishes_both_files() {
+        let tmp = TempDir::new().unwrap();
+        save_weixin(tmp.path(), "demo").await.unwrap();
+        let env = parse_env(&tmp.path().join(".env")).unwrap();
+        let account: Value = serde_json::from_slice(
+            &fs::read(tmp.path().join("weixin/accounts/demo.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(env["WEIXIN_ACCOUNT_ID"], "demo");
+        assert_eq!(account["token"], env["WEIXIN_TOKEN"]);
+    }
+
     #[test]
     fn weixin_account_store_rejects_path_segments() {
         let dir = TempDir::new().unwrap();
@@ -2948,7 +3079,7 @@ mod tests {
             ("WEIXIN_ACCOUNT_ID".to_string(), "../escape".to_string()),
             ("WEIXIN_TOKEN".to_string(), "secret".to_string()),
         ]);
-        let err = write_weixin_account_store(dir.path().to_str().unwrap(), &patch).unwrap_err();
+        let err = stage_weixin_account_store(dir.path().to_str().unwrap(), &patch).unwrap_err();
         assert!(err.to_string().contains("WEIXIN_ACCOUNT_ID"));
     }
 

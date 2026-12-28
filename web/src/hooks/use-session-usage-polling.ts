@@ -80,7 +80,21 @@ export function useSessionUsagePolling({
         ...(requestSeq !== undefined ? { requestSeq } : {}),
       });
     }
-    if (sessionKey) setLatest({ key: sessionKey, usage, requestSeq });
+    if (sessionKey) setLatest((previous) => {
+      // A cold session.stats reply can carry routing but no measurement yet.
+      // A new compaction invalidates measurements from the prior context.
+      const prior = previous?.key === sessionKey ? previous.usage : undefined;
+      if (requestSeq !== undefined && !usage.context_used && prior?.context_used &&
+          (usage.compressions ?? 0) <= (prior.compressions ?? 0)) {
+        return { key: sessionKey, requestSeq, usage: {
+          ...usage,
+          context_used: prior.context_used,
+          context_max: usage.context_max || prior.context_max,
+          compressions: usage.compressions ?? prior.compressions,
+        } };
+      }
+      return { key: sessionKey, usage, requestSeq };
+    });
   }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey]);
   const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
   const usageRequestSeq = latest && latest.key === sessionKey ? latest.requestSeq : undefined;

@@ -112,17 +112,21 @@ async function executeCanonicalMutation(
   tracker: CanonicalSessionTracker,
   bridge: CanonicalRpcBridge,
 ): Promise<unknown> {
+  let resolvedId = action.sessionId;
   const hydrateFences = async () => {
     const snap = await bridge.send<Record<string, unknown>>("session.resume", {
-      session_id: action.sessionId,
+      session_id: resolvedId,
       omit_messages: true,
       ...(action.profile ? { profile: action.profile } : {}),
     });
-    tracker.noteSessionResult("session.resume", action.sessionId, snap, action.profile);
-    return tracker.getSession(action.sessionId, action.profile);
+    // A rotated or reset transcript tip resumes as its logical owner. Both
+    // the fences and every subsequent mutation belong to that owner.
+    if (typeof snap?.session_id === "string") resolvedId = snap.session_id.trim() || resolvedId;
+    tracker.noteSessionResult("session.resume", resolvedId, snap, action.profile);
+    return tracker.getSession(resolvedId, action.profile);
   };
 
-  let meta = tracker.getSession(action.sessionId, action.profile);
+  let meta = tracker.getSession(resolvedId, action.profile);
   if (
     meta?.revision === undefined ||
     (action.needsGeneration && meta.executionGeneration === undefined)
@@ -136,10 +140,13 @@ async function executeCanonicalMutation(
       : `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (action.operation === "workspace" && (meta?.revision === undefined || meta.executionGeneration === undefined)) {
+      throw new Error("无法确认当前对话的状态，请重新打开对话后再更改工作目录。");
+    }
     const expectedRevision = meta?.revision ?? 0;
     const expectedGeneration = meta?.executionGeneration;
     const mutateParams: Record<string, unknown> = {
-      session_id: action.sessionId,
+      session_id: resolvedId,
       request_id: makeRequestId(),
       expected_revision: expectedRevision,
       ...(action.needsGeneration && expectedGeneration !== undefined
@@ -152,7 +159,7 @@ async function executeCanonicalMutation(
 
     try {
       const raw = await bridge.send<unknown>("session.mutate", mutateParams);
-      tracker.noteSessionResult("session.mutate", action.sessionId, raw, action.profile);
+      tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile);
       return raw;
     } catch (error) {
       const isFenceConflict =
@@ -170,15 +177,15 @@ async function executeCanonicalMutation(
         if (freshRev !== undefined && (!action.needsGeneration || freshGen !== undefined)) {
           tracker.noteSessionResult(
             "session.mutate",
-            action.sessionId,
+            resolvedId,
             {
-              session_id: action.sessionId,
+              session_id: resolvedId,
               revision: freshRev,
               ...(freshGen !== undefined ? { execution_generation: freshGen } : {}),
             },
             action.profile,
           );
-          meta = tracker.getSession(action.sessionId, action.profile);
+          meta = tracker.getSession(resolvedId, action.profile);
         } else {
           meta = await hydrateFences();
         }

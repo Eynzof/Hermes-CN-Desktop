@@ -138,14 +138,21 @@ const staticWorkdir = (value: unknown): string | null => {
   return text && !text.includes("$") && !text.includes("`") ? text : null;
 };
 
+const CLI_NAME = /^(claude|codex|dsh|gemini)(?:\.(?:cmd|exe))?$/i;
+
 const basename = (token: string) => {
   const parts = token.trim().split(/[\\/]/);
-  return parts[parts.length - 1] ?? token;
+  const name = parts[parts.length - 1] ?? token;
+  const cli = CLI_NAME.exec(name);
+  return cli ? cli[1]!.toLowerCase() : name;
 };
 
 /** POSIX-ish 分词：单双引号、反斜杠转义，`|&;()<>` 连续串作为独立 token。 */
 export function tokenizeShellCommand(command: string): string[] {
   const tokens: string[] = [];
+  // Match an entire unquoted path at a token boundary. UNC, root-relative
+  // and relative paths all need their separators before POSIX unescaping.
+  const windowsPath = /[^\s"'|&;()<>]*\\([^\\\s"'|&;()<>]+)(?=$|[\s|&;()<>])/y;
   let current = "";
   let hasCurrent = false;
   const push = () => {
@@ -159,6 +166,15 @@ export function tokenizeShellCommand(command: string): string[] {
   const n = command.length;
   while (i < n) {
     const ch = command[i]!;
+    if (!hasCurrent) {
+      windowsPath.lastIndex = i;
+      const path = windowsPath.exec(command);
+      if (path && CLI_NAME.test(path[1]!)) {
+        tokens.push(path[0]);
+        i = windowsPath.lastIndex;
+        continue;
+      }
+    }
     if (ch === "'") {
       const end = command.indexOf("'", i + 1);
       if (end < 0) {
@@ -191,7 +207,8 @@ export function tokenizeShellCommand(command: string): string[] {
       i = j < n ? j + 1 : n;
       continue;
     }
-    if (ch === "\\" && i + 1 < n) {
+    // Unquoted Windows paths use backslashes as directory separators.
+    if (ch === "\\" && i + 1 < n && !/^(?:[a-z]:|\.{1,2})(?:\\|$)/i.test(current)) {
       current += command[i + 1]!;
       hasCurrent = true;
       i += 2;
@@ -634,15 +651,7 @@ export function classifyCliDelegation(
   command: string | undefined,
   args?: Record<string, unknown>,
 ): CliDelegationSpec | null {
-  if (!command) return null;
-  if (
-    !command.includes("claude") &&
-    !command.includes("codex") &&
-    !command.includes("dsh") &&
-    !command.includes("gemini")
-  ) {
-    return null;
-  }
+  if (!command || !/claude|codex|dsh|gemini/i.test(command)) return null;
   return classifyCommand(command, args, 0);
 }
 
