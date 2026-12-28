@@ -5,6 +5,46 @@
   word-break: normal;
 }
 
+.markdownSegment {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.markdownBlock {
+  min-width: 0;
+}
+
+.markdownBlock + .markdownBlock {
+  margin-top: 8px;
+}
+
+.markdownBlock + .markdownBlock :where(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 4px;
+}
+
+.blockRoot {
+  display: contents;
+}
+
+.markdownBlock[data-stream-enter="true"] {
+  animation: streamBlockIn var(--h-duration-fast, 120ms) var(--h-ease-standard, ease-out) both;
+}
+
+@keyframes streamBlockIn {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdownBlock[data-stream-enter="true"] {
+    animation: none;
+  }
+}
+
 /* 基础 Markdown 排版（用 :where 保持 0 特异性，允许 messageText 等外层按需覆盖）。
    保证 TeammateCard、群聊、看板、定时任务、更新日志等所有 <MarkdownText /> 入口
    都能正确渲染标题、列表、表格横向滚动与代码块，不再退化为无样式标签。 */
