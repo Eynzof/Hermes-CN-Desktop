@@ -73,7 +73,8 @@ function CapacityBar({
 }
 
 export function MemoryRoute() {
-  return runtime.isRemote() ? <RemoteMemoryRoute /> : <LocalMemoryRoute />;
+  const profile = useActiveProfileName();
+  return runtime.isRemote() ? <RemoteMemoryRoute /> : <LocalMemoryRoute key={profile} profile={profile} />;
 }
 
 function RemoteMemoryRoute() {
@@ -139,11 +140,10 @@ function RemoteMemoryRoute() {
   );
 }
 
-function LocalMemoryRoute() {
-  const profile = useActiveProfileName();
+function LocalMemoryRoute({ profile }: { profile: string }) {
   const memoryQuery = useMemory();
-  const { data: config } = useConfig();
-  const patchConfig = usePatchConfig();
+  const { data: config } = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
   const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
   const userProfileWriteEnabled = config?.memory?.user_profile_enabled !== false;
   const pendingSummary = useMemoryPendingSummary();
@@ -163,13 +163,11 @@ function LocalMemoryRoute() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editContent, setEditContent] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
-  const [userContent, setUserContent] = useState("");
+  const data = memoryQuery.data;
+  const [userContent, setUserContent] = useState(() => data?.user.content ?? "");
   const [userDirty, setUserDirty] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
-  const syncedProfileRef = useRef(profile);
   const savedFlashTimerRef = useRef<number | null>(null);
-
-  const data = memoryQuery.data;
 
   useEffect(() => {
     return () => {
@@ -180,31 +178,9 @@ function LocalMemoryRoute() {
   }, []);
 
   useEffect(() => {
-    if (syncedProfileRef.current !== profile) {
-      syncedProfileRef.current = profile;
-      if (savedFlashTimerRef.current !== null) {
-        window.clearTimeout(savedFlashTimerRef.current);
-        savedFlashTimerRef.current = null;
-      }
-      setShowAdd(false);
-      setLimitEditorOpen(false);
-      setNewEntry("");
-      setEditingIndex(null);
-      setEditContent("");
-      setConfirmDelete(null);
-      setUserDirty(false);
-      setSavedFlash(false);
-      setUserContent(data?.user.content ?? "");
-      addEntry.reset();
-      updateEntry.reset();
-      removeEntry.reset();
-      saveUser.reset();
-      patchConfig.reset();
-      return;
-    }
     if (!data || userDirty) return;
     setUserContent(data.user.content);
-  }, [data, profile, userDirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, userDirty]);
 
   const isLoading = memoryQuery.isLoading;
   const error =

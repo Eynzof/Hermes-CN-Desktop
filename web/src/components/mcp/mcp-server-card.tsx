@@ -90,7 +90,7 @@ export function McpServerCard({
       </div>
 
       <div className={s.cardActions}>
-        {!isPluginManaged && server.transport === "http" && server.auth !== "header" && (
+        {server.transport === "http" && server.auth !== "header" && (
           oauth.authorizing ? (
             <Button size="sm" variant="outline" onClick={() => void oauth.cancel()}>取消授权</Button>
           ) : (
@@ -99,7 +99,7 @@ export function McpServerCard({
             </Button>
           )
         )}
-        {!isPluginManaged && server.auth === "oauth" && !oauth.busy && (
+        {server.auth === "oauth" && !oauth.busy && (
           <Button size="sm" variant="outline" onClick={() => void confirm({
             title: "退出 MCP 登录", body: "会清除本机保存的登录信息，并停用这个服务。", confirmLabel: "退出登录", danger: true,
           }).then(ok => { if (ok) void oauth.logout(); })}>退出登录</Button>
@@ -109,10 +109,8 @@ export function McpServerCard({
           size="sm"
           tone={server.enabled ? "success" : "neutral"}
           loading={toggling}
-          disabled={isPluginManaged}
-          title={isPluginManaged ? `${pluginHint}，无法在此启停` : undefined}
           leadingIcon={toggling ? undefined : <SysPowerIcon size={16} />}
-          onClick={isPluginManaged ? undefined : onToggle}
+          onClick={onToggle}
         >
           {server.enabled ? "停用" : "启用"}
         </Button>

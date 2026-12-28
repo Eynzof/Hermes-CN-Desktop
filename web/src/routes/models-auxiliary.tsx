@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
@@ -13,7 +14,11 @@ import {
   AUXILIARY_TASK_BY_ID,
   buildOwnedAuxiliaryResetPatch,
   describeAuxiliarySlot,
+  getAuxiliarySlot,
+  hasNonEmptyExtraBody,
 } from "@/lib/auxiliary-config";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import type { AuxiliaryTaskId } from "./settings-models-constants";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
@@ -31,21 +36,37 @@ function ownedTaskFromLocation(search: string, hash: string): AuxiliaryTaskId | 
 }
 
 export function ModelsAuxiliaryRoute() {
-  const navigate = useNavigate();
   const profile = useActiveProfileName();
+  return <ModelsAuxiliaryRouteInner key={profile} profile={profile} />;
+}
+
+function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
+  const navigate = useNavigate();
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
   const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
-  const { data: config, isLoading } = useConfig();
-  const patchConfig = usePatchConfig();
+  const { data: config, isLoading } = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
 
   const [selectedTask, setSelectedTask] = useState<AuxiliaryTaskId>(
     () => ownedTaskFromLocation(search, hash) ?? AUXILIARY_OWNED_TASKS[0].id,
   );
   const [resetFeedback, setResetFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
-
-  useEffect(() => {
-    setResetFeedback(null);
-  }, [profile]);
 
   useEffect(() => {
     const target = ownedTaskFromLocation(search, hash);
@@ -68,20 +89,37 @@ export function ModelsAuxiliaryRoute() {
 
   const handleResetOwned = async () => {
     setResetFeedback(null);
+    const startGen = getProfileSwitchGeneration();
+    const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter((task) =>
+      hasNonEmptyExtraBody(getAuxiliarySlot(config, task.id).extra_body),
+    );
+    const extraBodyTaskIds = new Set<string>(tasksWithExtraBody.map((task) => task.id));
     try {
       // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body.
       const basePatch = buildOwnedAuxiliaryResetPatch();
       const auxiliary = Object.fromEntries(
         Object.entries(basePatch.auxiliary as Record<string, Record<string, unknown>>).map(
-          ([taskId, slot]) => [taskId, { ...slot, api_key: "", extra_body: {} }],
+          ([taskId, slot]) => [
+            taskId,
+            { ...slot, api_key: "", extra_body: extraBodyTaskIds.has(taskId) ? "" : {} },
+          ],
         ),
       );
       await patchConfig.mutateAsync({ auxiliary });
+      if (!isScopeActive(startGen)) return;
+      if (tasksWithExtraBody.length > 0) {
+        const restoreEmptyExtraBody = Object.fromEntries(
+          tasksWithExtraBody.map((task) => [task.id, { extra_body: {} }]),
+        );
+        await patchConfig.mutateAsync({ auxiliary: restoreEmptyExtraBody });
+        if (!isScopeActive(startGen)) return;
+      }
       setResetFeedback({
         tone: "ok",
         text: `已将本页 ${AUXILIARY_OWNED_TASKS.length} 项后台辅助任务全部重置为自动（不影响视觉与上下文压缩）。`,
       });
     } catch (err) {
+      if (!isScopeActive(startGen)) return;
       setResetFeedback({
         tone: "err",
         text: err instanceof Error ? err.message : "重置失败",

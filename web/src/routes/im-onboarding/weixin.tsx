@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChatSaveIcon,
   ImQrScanIcon,
@@ -61,6 +61,24 @@ const DEFAULT_WEIXIN_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
 
 export function WeixinRoute() {
   const activeProfile = useActiveProfileName();
+  const [homeEpoch, setHomeEpoch] = useState(0);
+  const trackedRef = useRef<{ profile: string; home?: string }>({ profile: activeProfile });
+  if (trackedRef.current.profile !== activeProfile) {
+    trackedRef.current = { profile: activeProfile, home: undefined };
+  }
+  const onObservedHome = useCallback((home: string | undefined) => {
+    if (!home) return;
+    if (trackedRef.current.home && trackedRef.current.home !== home) {
+      trackedRef.current.home = home;
+      setHomeEpoch((n) => n + 1);
+    } else if (!trackedRef.current.home) {
+      trackedRef.current.home = home;
+    }
+  }, []);
+  return <WeixinRouteInner key={`${activeProfile}:${homeEpoch}`} onObservedHome={onObservedHome} />;
+}
+
+function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("weixin");
   const statusQuery = useStatus();
@@ -88,47 +106,17 @@ export function WeixinRoute() {
   const qrAnchorRef = useRef<HTMLDivElement>(null);
   const flowHomeRef = useRef<string | undefined>(undefined);
   const pollInFlightRef = useRef(false);
-  const prevActiveProfileRef = useRef(activeProfile);
-  const prevObservedHomeRef = useRef<string | undefined>(stateQuery.data?.hermesHome);
-  const scopeGenRef = useRef(0);
-
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const observedHome = stateQuery.data?.hermesHome;
-  useEffect(() => {
-    const profileSwitched = prevActiveProfileRef.current !== activeProfile;
-    const homeSwitched = Boolean(
-      observedHome &&
-      prevObservedHomeRef.current &&
-      prevObservedHomeRef.current !== observedHome,
-    );
-    prevActiveProfileRef.current = activeProfile;
-    if (profileSwitched) {
-      prevObservedHomeRef.current = undefined;
-    } else if (observedHome) {
-      prevObservedHomeRef.current = observedHome;
-    }
-    if (!profileSwitched && !homeSwitched) return;
-    scopeGenRef.current += 1;
-    flowHomeRef.current = undefined;
-    pollInFlightRef.current = false;
-    setDmPolicy("pairing");
-    setAllowedUsers("");
-    setHomeChannel("");
-    setShowAdvanced(false);
-    setAccountId("");
-    setToken("");
-    setBaseUrl(DEFAULT_WEIXIN_BASE_URL);
-    setBaseUrlEdited(false);
-    setCdnBaseUrl(DEFAULT_WEIXIN_CDN_BASE_URL);
-    setCdnBaseUrlEdited(false);
-    setFlow(null);
-    setPollResult(null);
-    setResult(null);
-    setDiagnosticError(null);
-    begin.reset();
-    poll.reset();
-    apply.reset();
-    testPlatform.reset();
-  }, [activeProfile, observedHome]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    onObservedHome(observedHome);
+  }, [observedHome, onObservedHome]);
   const configured = stateQuery.data?.configured ?? {};
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
@@ -141,7 +129,6 @@ export function WeixinRoute() {
   const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
-    const gen = scopeGenRef.current;
     begin.reset();
     poll.reset();
     testPlatform.reset();
@@ -154,7 +141,7 @@ export function WeixinRoute() {
     const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "weixin" }, {
       onSuccess: (next) => {
-        if (scopeGenRef.current !== gen) return;
+        if (!mountedRef.current) return;
         flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
@@ -166,13 +153,12 @@ export function WeixinRoute() {
   const pollOnce = () => {
     const flowId = flow?.flowId;
     if (!flowId || pollInFlightRef.current) return;
-    const gen = scopeGenRef.current;
     pollInFlightRef.current = true;
     poll.mutate(
       { platform: "weixin", flowId },
       {
         onSuccess: (next) => {
-          if (scopeGenRef.current === gen) setPollResult(next);
+          if (mountedRef.current) setPollResult(next);
         },
         onSettled: () => {
           pollInFlightRef.current = false;
@@ -184,14 +170,13 @@ export function WeixinRoute() {
     const flowId = flow?.flowId;
     if (!flowId || pollResult?.status === "confirmed" || pollResult?.status === "expired") return;
 
-    const gen = scopeGenRef.current;
     let active = true;
     const stop = startSerialPolling(async () => {
       if (pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       try {
         const next = await poll.mutateAsync({ platform: "weixin", flowId });
-        if (active && scopeGenRef.current === gen) setPollResult(next);
+        if (active && mountedRef.current) setPollResult(next);
       } finally {
         pollInFlightRef.current = false;
       }
@@ -242,7 +227,6 @@ export function WeixinRoute() {
     return patch;
   };
   const save = () => {
-    const gen = scopeGenRef.current;
     const useSavedCredentials = !canApplyQr && !canApplyManual && canApplySaved;
     apply.mutate({
       platform: "weixin",
@@ -253,7 +237,7 @@ export function WeixinRoute() {
       expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
     }, {
       onSuccess: (next) => {
-        if (scopeGenRef.current === gen) setResult(next);
+        if (mountedRef.current) setResult(next);
       },
     });
   };

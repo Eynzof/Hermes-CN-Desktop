@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { useLayoutEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider as JotaiProvider } from "jotai";
+import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -173,10 +174,9 @@ describe("LocalMemoryRoute profile isolation & delete/edit guards (T1-1 / T1-8)"
     expect(await screen.findByText(/没有找到这条记忆/)).toBeTruthy();
   });
 
-  it("resets userDirty, editing, and confirmDelete when activeProfile switches", async () => {
-    let currentLabel = "A";
+  it("resets userDirty, editing, and confirmDelete on first commit (before passive useEffect) when activeProfile switches under warm cache", async () => {
     window.hermesDesktop = {
-      readMemory: vi.fn(async () => memoryFixture(currentLabel)),
+      readMemory: vi.fn(async () => memoryFixture("B")),
       removeMemoryEntry: vi.fn(async () => true),
       updateMemoryEntry: vi.fn(async () => ({ success: true })),
       addMemoryEntry: vi.fn(async () => ({ success: true })),
@@ -185,16 +185,35 @@ describe("LocalMemoryRoute profile isolation & delete/edit guards (T1-1 / T1-8)"
 
     const store = createStore();
     store.set(activeProfileAtom, "profile-a");
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    // Pre-warm both profiles in cache so Profile B renders synchronously on first commit.
+    qc.setQueryData(["memory", "profile-a"], memoryFixture("A"));
+    qc.setQueryData(["memory", "profile-b"], memoryFixture("B"));
+
+    const layoutValuesOnProfileB: string[] = [];
+    function LayoutCommitObserver({ getRoot }: { getRoot: () => HTMLElement }) {
+      const active = useAtomValue(activeProfileAtom);
+      useLayoutEffect(() => {
+        if (active === "profile-b") {
+          const area = getRoot().querySelector("textarea") as HTMLTextAreaElement | null;
+          layoutValuesOnProfileB.push(area?.value ?? "");
+        }
+      }, [active, getRoot]);
+      return null;
+    }
+
+    let rootEl!: HTMLElement;
+    const { container } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter initialEntries={["/memory?tab=profile"]}>
             <MemoryRoute />
+            <LayoutCommitObserver getRoot={() => rootEl} />
           </MemoryRouter>
         </QueryClientProvider>
       </JotaiProvider>,
     );
+    rootEl = container;
 
     const profileArea = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
     expect(profileArea.value).toBe("USER PROFILE OF A");
@@ -202,14 +221,13 @@ describe("LocalMemoryRoute profile isolation & delete/edit guards (T1-1 / T1-8)"
     expect(profileArea.value).toBe("DIRTY DRAFT FROM PROFILE A");
 
     // Soft-switch to profile B.
-    currentLabel = "B";
     await act(async () => {
       store.set(activeProfileAtom, "profile-b");
     });
 
-    await waitFor(() => {
-      const nextArea = screen.getByRole("textbox") as HTMLTextAreaElement;
-      expect(nextArea.value).toBe("USER PROFILE OF B");
-    });
+    // First committed frame (observed inside useLayoutEffect before passive useEffect) must ALREADY show Profile B!
+    expect(layoutValuesOnProfileB.length).toBeGreaterThan(0);
+    expect(layoutValuesOnProfileB[0]).toBe("USER PROFILE OF B");
+    expect(layoutValuesOnProfileB[0]).not.toContain("DIRTY DRAFT FROM PROFILE A");
   });
 });

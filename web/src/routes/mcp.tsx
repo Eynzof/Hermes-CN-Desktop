@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import { Button, LoadingState } from "@hermes/shared-ui";
 import { CtrlPlusIcon, ImGatewayIcon, ImRefreshIcon } from "@hermes/icons";
@@ -13,6 +14,8 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { McpAddDialog, McpDeleteDialog, McpServerCard } from "@/components/mcp";
 import { errText } from "@/components/mcp/parse";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
 import s from "./mcp.module.css";
 
@@ -24,7 +27,27 @@ type Notice = { tone: "ok" | "warn" | "err"; text: string };
 
 export function McpRoute() {
   const profile = useActiveProfileName();
-  const profileRef = useRef(profile);
+  return <McpRouteInner key={profile} profile={profile} />;
+}
+
+function McpRouteInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
   const serversQuery = useMcpServersFull();
   const setEnabled = useSetMcpEnabled();
   const testMut = useTestMcpServer();
@@ -35,17 +58,6 @@ export function McpRoute() {
   const [testingName, setTestingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
-
-  useEffect(() => {
-    if (profileRef.current === profile) return;
-    profileRef.current = profile;
-    setEditor(null);
-    setNotice(null);
-    setTestResults({});
-    setTestingName(null);
-    setTogglingName(null);
-    setReloading(false);
-  }, [profile]);
 
   const servers = serversQuery.data ?? [];
   // 从占用分析跳过来：滚到那个服务并标出来。
@@ -69,11 +81,11 @@ export function McpRoute() {
 
   // 增删改后调用官方 reload.mcp 让改动即时生效；失败不阻断操作，仅降级提示。
   const runReload = useCallback(async (okText: string) => {
-    const ownerProfile = profileRef.current;
+    const startGen = getProfileSwitchGeneration();
     setReloading(true);
     try {
-      const r = await reloadMcp(ownerProfile);
-      if (profileRef.current !== ownerProfile) return;
+      const r = await reloadMcp(profile);
+      if (!isScopeActive(startGen)) return;
       // 正常返回 { status: "reloaded" }；若服务端开了确认门则返回
       // confirm_required（理论上 confirm:true 已跳过）。其余已解析的返回都按成功处理。
       if (r?.status === "confirm_required") {
@@ -85,55 +97,55 @@ export function McpRoute() {
         setNotice({ tone: "ok", text: okText });
       }
     } catch {
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setNotice({
         tone: "warn",
         text: "配置已保存，但没能立即生效，重启内核或开始新对话后会生效。",
       });
     } finally {
-      if (profileRef.current === ownerProfile) setReloading(false);
+      if (isScopeActive(startGen)) setReloading(false);
     }
-  }, []);
+  }, [isScopeActive, profile]);
 
   const handleToggle = (server: McpServer) => {
-    const ownerProfile = profile;
+    const startGen = getProfileSwitchGeneration();
     const next = !server.enabled;
     setTogglingName(server.name);
     setEnabled.mutate(
       { name: server.name, enabled: next },
       {
         onSuccess: () => {
-          if (profileRef.current !== ownerProfile) return;
+          if (!isScopeActive(startGen)) return;
           void runReload(`已${next ? "启用" : "停用"} ${server.name}`);
         },
         onError: (err) => {
-          if (profileRef.current !== ownerProfile) return;
+          if (!isScopeActive(startGen)) return;
           setNotice({ tone: "err", text: errText(err) });
         },
         onSettled: () => {
-          if (profileRef.current === ownerProfile) setTogglingName(null);
+          if (isScopeActive(startGen)) setTogglingName(null);
         },
       },
     );
   };
 
   const handleTest = (server: McpServer) => {
-    const ownerProfile = profile;
+    const startGen = getProfileSwitchGeneration();
     setTestingName(server.name);
     testMut.mutate(server.name, {
       onSuccess: (res) => {
-        if (profileRef.current !== ownerProfile) return;
+        if (!isScopeActive(startGen)) return;
         setTestResults((prev) => ({ ...prev, [server.name]: res }));
         if (!res.ok) setNotice({ tone: "err", text: `${server.name}：${res.error ?? "连接失败"}` });
       },
       onError: (err) => {
-        if (profileRef.current !== ownerProfile) return;
+        if (!isScopeActive(startGen)) return;
         const error = errText(err);
         setTestResults((prev) => ({ ...prev, [server.name]: { ok: false, error, tools: [] } }));
         setNotice({ tone: "err", text: error });
       },
       onSettled: () => {
-        if (profileRef.current === ownerProfile) setTestingName(null);
+        if (isScopeActive(startGen)) setTestingName(null);
       },
     });
   };

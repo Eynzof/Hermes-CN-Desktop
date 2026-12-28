@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider as JotaiProvider } from "jotai";
+import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { activeProfileAtom } from "@/stores/ui";
@@ -15,11 +16,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/use-env", async () => {
-  const { useAtomValue } = await import("jotai");
+  const { useAtomValue: readAtom } = await import("jotai");
   const { activeProfileAtom: profileAtom } = await import("@/stores/ui");
   return {
-    useEnvVars: () => {
-      const profile = useAtomValue(profileAtom);
+    useEnvVars: (profileOverride?: string | null) => {
+      const active = readAtom(profileAtom);
+      const profile = profileOverride?.trim() || active;
       return {
         data: mocks.envByProfile[profile] ?? {},
         isLoading: false,
@@ -71,20 +73,44 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("EnvVarsSection profile switch isolation (T1-1)", () => {
-  it("immediately clears revealed plaintext secret, edit draft, and delete confirmation on profile switch", async () => {
+describe("EnvVarsSection profile switch isolation (T1-1 / P0-2)", () => {
+  it("clears revealed plaintext secret, edit draft, and Copy button on first commit (inside useLayoutEffect before passive useEffect)", async () => {
     mocks.revealEnv.mockResolvedValueOnce({ value: "sk-secret-from-profile-A" });
     const store = createStore();
     store.set(activeProfileAtom, "profile-a");
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    render(
+    const firstCommitSnapshotsOnB: Array<{ text: string; inputs: string[]; hasCopyBtn: boolean }> = [];
+    let rootEl!: HTMLElement;
+    function LayoutCommitObserver() {
+      const active = useAtomValue(activeProfileAtom);
+      useLayoutEffect(() => {
+        if (active === "profile-b") {
+          const inputs = Array.from(rootEl.querySelectorAll("input")).map(
+            (el) => (el as HTMLInputElement).value,
+          );
+          const hasCopyBtn = Array.from(rootEl.querySelectorAll("button")).some(
+            (btn) => btn.textContent?.trim() === "复制",
+          );
+          firstCommitSnapshotsOnB.push({
+            text: rootEl.textContent ?? "",
+            inputs,
+            hasCopyBtn,
+          });
+        }
+      }, [active]);
+      return null;
+    }
+
+    const { container } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
           <EnvVarsSection />
+          <LayoutCommitObserver />
         </QueryClientProvider>
       </JotaiProvider>,
     );
+    rootEl = container;
 
     // Reveal plaintext secret on profile A.
     fireEvent.click(screen.getByRole("button", { name: "查看" }));
@@ -101,13 +127,14 @@ describe("EnvVarsSection profile switch isolation (T1-1)", () => {
       store.set(activeProfileAtom, "profile-b");
     });
 
-    // Profile A's plaintext secret and edit input must be gone immediately.
-    await waitFor(() => {
-      expect(screen.queryByText("sk-secret-from-profile-A")).toBeNull();
-    });
-    expect(screen.getByText("sk-***BBBB")).toBeTruthy();
+    // First committed frame of Profile B (captured inside useLayoutEffect before passive useEffect)
+    // must contain ZERO Profile A plaintext secret, ZERO edit draft, and ZERO Copy button.
+    expect(firstCommitSnapshotsOnB.length).toBeGreaterThan(0);
+    expect(firstCommitSnapshotsOnB[0]!.text).not.toContain("sk-secret-from-profile-A");
+    expect(firstCommitSnapshotsOnB[0]!.text).toContain("sk-***BBBB");
+    expect(firstCommitSnapshotsOnB[0]!.inputs.join("|")).not.toContain("draft-secret-a");
+    expect(firstCommitSnapshotsOnB[0]!.hasCopyBtn).toBe(false);
     expect(screen.queryByLabelText("编辑 OPENAI_API_KEY")).toBeNull();
-    expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
   });
 
   it("drops in-flight reveal response from profile A after switching to profile B", async () => {

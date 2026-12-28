@@ -58,6 +58,7 @@ export const StatusResponse = z.object({
   restart_drain_timeout: z.number().nullable().optional(),
   auth_required: z.boolean().optional(),
   auth_providers: z.unknown().optional(),
+  config_unset: z.array(z.string()).optional(),
   capabilities: z
     .object({
       artifacts: z.boolean().optional(),
@@ -649,6 +650,7 @@ export type ConfigResponse = z.infer<typeof ConfigResponse>;
 
 export const ConfigUpdateRequest = z.object({
   config: z.record(z.unknown()),
+  unset: z.array(z.array(z.string())).optional(),
 });
 export type ConfigUpdateRequest = z.infer<typeof ConfigUpdateRequest>;
 

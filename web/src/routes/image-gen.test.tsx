@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImageGenRoute } from "./image-gen";
@@ -7,6 +7,9 @@ import { ImageGenRoute } from "./image-gen";
 const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   providers: [] as Array<Record<string, unknown>>,
+  refetchToolset: vi.fn(),
+  toolsetFetching: false,
+  modelsFetching: false,
   selectProvider: vi.fn(),
   selectModel: vi.fn(),
   patchConfig: vi.fn(),
@@ -34,8 +37,9 @@ vi.mock("@/hooks/use-toolset-config", () => ({
   useToolsetConfig: () => ({
     data: { name: "image_gen", has_category: true, providers: mocks.providers },
     isLoading: false,
+    isFetching: mocks.toolsetFetching,
     isError: false,
-    refetch: vi.fn(),
+    refetch: mocks.refetchToolset,
   }),
   useToolsetModels: (_name: string, provider: string | undefined, enabled: boolean) => ({
     data: enabled && provider
@@ -48,6 +52,7 @@ vi.mock("@/hooks/use-toolset-config", () => ({
         }
       : undefined,
     isLoading: false,
+    isFetching: mocks.modelsFetching,
   }),
   useSelectToolsetProvider: () => ({ mutateAsync: mocks.selectProvider, isPending: false }),
   useSelectToolsetModel: () => ({ mutateAsync: mocks.selectModel, isPending: false }),
@@ -60,6 +65,9 @@ beforeEach(() => {
     { name: "FAL.ai", badge: "Paid", tag: "", env_vars: [{ key: "FAL_KEY", is_set: false }], is_active: false, status: "needs_key" },
     { name: "Krea", badge: "Paid", tag: "", env_vars: [{ key: "KREA_API_KEY", is_set: false }], is_active: false, status: "needs_key" },
   ];
+  mocks.toolsetFetching = false;
+  mocks.modelsFetching = false;
+  mocks.refetchToolset.mockReset().mockResolvedValue({});
   mocks.selectProvider.mockReset().mockResolvedValue({ ok: true });
   mocks.selectModel.mockReset().mockResolvedValue({ ok: true });
   mocks.patchConfig.mockReset().mockResolvedValue({ ok: true });
@@ -110,5 +118,54 @@ describe("ImageGenRoute specialized backend activation (T1-7)", () => {
     await waitFor(() =>
       expect(mocks.selectModel).toHaveBeenCalledWith({ model: "fal-ai/flux-2", provider: "FAL.ai" }),
     );
+  });
+
+  it("locks provider and model controls while switching FAL -> Krea until provider save and catalog refetch settle (P1-6)", async () => {
+    mocks.config = { image_gen: { provider: "fal" } };
+    mocks.providers[0].is_active = true;
+
+    let resolveProviderSwitch!: (val: { ok: boolean }) => void;
+    let resolveRefetch!: (val: unknown) => void;
+    mocks.selectProvider.mockImplementationOnce(
+      () => new Promise<{ ok: boolean }>((resolve) => { resolveProviderSwitch = resolve; }),
+    );
+    mocks.refetchToolset.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRefetch = resolve; }),
+    );
+
+    render(
+      <MemoryRouter>
+        <ImageGenRoute />
+      </MemoryRouter>,
+    );
+
+    const kreaBtn = screen.getByTitle("Krea").closest("button") as HTMLButtonElement;
+    const falBtn = screen.getByTitle("FAL.ai").closest("button") as HTMLButtonElement;
+    expect(screen.getByTitle("fal-ai/flux-2")).toBeTruthy();
+
+    // Start switching from FAL -> Krea.
+    fireEvent.click(kreaBtn);
+    await waitFor(() => expect(mocks.selectProvider).toHaveBeenCalledWith({ provider: "Krea" }));
+
+    // While selectProvider is pending, provider buttons are locked and stale FAL model catalog is hidden/blocked.
+    expect(kreaBtn.disabled).toBe(true);
+    expect(falBtn.disabled).toBe(true);
+    expect(screen.queryByTitle("fal-ai/flux-2")).toBeNull();
+    expect(mocks.selectModel).not.toHaveBeenCalled();
+
+    // Even after selectProvider resolves, controls remain locked until imageToolset.refetch() settles!
+    await act(async () => {
+      resolveProviderSwitch({ ok: true });
+      await Promise.resolve();
+    });
+    expect(kreaBtn.disabled).toBe(true);
+    expect(mocks.selectModel).not.toHaveBeenCalled();
+
+    // Once refetch finishes, controls unlock cleanly.
+    await act(async () => {
+      resolveRefetch({});
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(kreaBtn.disabled).toBe(false));
   });
 });

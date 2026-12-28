@@ -8,6 +8,7 @@ import { McpServerCard } from "./mcp-server-card";
 
 const mocks = vi.hoisted(() => ({
   addMutate: vi.fn(),
+  oauthAuthorize: vi.fn().mockResolvedValue(false),
 }));
 
 vi.mock("@/hooks/use-mcp", () => ({
@@ -19,7 +20,7 @@ vi.mock("@/hooks/use-mcp-oauth", () => ({
     busy: false,
     authorizing: false,
     message: "",
-    authorize: vi.fn().mockResolvedValue(false),
+    authorize: mocks.oauthAuthorize,
     cancel: vi.fn(),
     logout: vi.fn(),
   }),
@@ -27,6 +28,7 @@ vi.mock("@/hooks/use-mcp-oauth", () => ({
 
 beforeEach(() => {
   mocks.addMutate.mockReset();
+  mocks.oauthAuthorize.mockReset().mockResolvedValue(false);
 });
 
 afterEach(() => {
@@ -81,15 +83,15 @@ describe("McpAddDialog transport-aware env handling (T1-7)", () => {
   });
 });
 
-describe("McpServerCard plugin-sourced MCP guard (T1-7)", () => {
-  it("disables delete and toggle buttons with plugin hint to avoid Core 409", () => {
+describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8)", () => {
+  it("disables only delete with plugin hint while keeping OAuth authorize and enable/disable toggle operational", () => {
     const onDelete = vi.fn();
     const onToggle = vi.fn();
     const onTest = vi.fn();
     const pluginServer: McpServer = {
-      name: "bundled-tools",
-      transport: "stdio",
-      command: "node",
+      name: "bundled-http-tools",
+      transport: "http",
+      url: "https://plugin.example/mcp",
       args: [],
       env: {},
       enabled: true,
@@ -114,15 +116,22 @@ describe("McpServerCard plugin-sourced MCP guard (T1-7)", () => {
     expect(screen.getByText("插件 · acme-plugin")).toBeTruthy();
     expect(screen.getByText(/由插件「acme-plugin」提供/)).toBeTruthy();
 
+    // Only Delete is disabled (Core returns 409 for plugin-sourced MCP delete).
     const deleteBtn = screen.getByRole("button", { name: /无法删除/ }) as HTMLButtonElement;
     expect(deleteBtn.disabled).toBe(true);
     fireEvent.click(deleteBtn);
     expect(onDelete).not.toHaveBeenCalled();
 
+    // Core natively supports HTTP OAuth authorization and enabled toggle for plugin MCP servers.
+    const oauthBtn = screen.getByRole("button", { name: "OAuth 授权" }) as HTMLButtonElement;
+    expect(oauthBtn.disabled).toBe(false);
+    fireEvent.click(oauthBtn);
+    expect(mocks.oauthAuthorize).toHaveBeenCalledTimes(1);
+
     const toggleBtn = screen.getByRole("button", { name: "停用" }) as HTMLButtonElement;
-    expect(toggleBtn.disabled).toBe(true);
+    expect(toggleBtn.disabled).toBe(false);
     fireEvent.click(toggleBtn);
-    expect(onToggle).not.toHaveBeenCalled();
+    expect(onToggle).toHaveBeenCalledTimes(1);
 
     // Test button remains clickable for plugin-managed servers.
     const testBtn = screen.getByRole("button", { name: "测试连接" }) as HTMLButtonElement;

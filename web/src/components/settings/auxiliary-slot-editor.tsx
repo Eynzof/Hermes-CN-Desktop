@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { Alert, Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -10,8 +11,12 @@ import {
   buildAuxiliarySlotPatch,
   getAuxiliaryModelOptions,
   getAuxiliarySlot,
+  hasNonEmptyExtraBody,
+  hasRemovedExtraBodyKeys,
   isLikelyVisionCapable,
 } from "@/lib/auxiliary-config";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { ModelCombobox } from "@/components/settings/model-combobox";
 import type { AuxiliaryTaskForm, AuxiliaryTaskId } from "@/routes/settings-models-constants";
 import s from "./capability-hub.module.css";
@@ -23,15 +28,36 @@ export interface AuxiliarySlotEditorProps {
   onSaved?: () => void;
 }
 
-export function AuxiliarySlotEditor({
+export function AuxiliarySlotEditor(props: AuxiliarySlotEditorProps) {
+  const profile = useActiveProfileName();
+  return <AuxiliarySlotEditorInner key={`${profile}:${props.taskId}`} profile={profile} {...props} />;
+}
+
+function AuxiliarySlotEditorInner({
+  profile,
   taskId,
   saveLabel = "保存设置",
   showResetButton = true,
   onSaved,
-}: AuxiliarySlotEditorProps) {
-  const profile = useActiveProfileName();
-  const { data: config } = useConfig();
-  const patchConfig = usePatchConfig();
+}: AuxiliarySlotEditorProps & { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+  const { data: config } = useConfig(true, profile);
+  const patchConfig = usePatchConfig(profile);
   const { catalog } = useProviderCatalog();
 
   const allProviders = useMemo(() => {
@@ -49,19 +75,10 @@ export function AuxiliarySlotEditor({
     setForm(savedForm);
   }, [savedForm]);
 
-  useEffect(() => {
-    setError("");
-    setSaved(false);
-  }, [profile, taskId]);
-
   const def = AUXILIARY_TASK_BY_ID[taskId];
   const existingSlot = getAuxiliarySlot(config, taskId);
   const hasInlineKey = Boolean(existingSlot.api_key);
-  const hasExtraBody = Boolean(
-    existingSlot.extra_body &&
-    typeof existingSlot.extra_body === "object" &&
-    Object.keys(existingSlot.extra_body).length > 0,
-  );
+  const hasExtraBody = hasNonEmptyExtraBody(existingSlot.extra_body);
   const isAuto = form.provider === "auto";
   const canReset = !isAuto || hasInlineKey || Boolean(existingSlot.base_url) || hasExtraBody;
   const modelOptions = getAuxiliaryModelOptions(form.provider, allProviders, form.model);
@@ -82,23 +99,35 @@ export function AuxiliarySlotEditor({
       setError(validationError ?? "参数校验失败");
       return;
     }
+    const startGen = getProfileSwitchGeneration();
     const nextProvider = form.provider.trim() || "auto";
-    const finalPatch = nextProvider === "auto"
+    const baseSlot: Record<string, unknown> = nextProvider === "auto"
       ? {
-          auxiliary: {
-            [taskId]: {
-              ...patch.auxiliary[taskId],
-              provider: "auto",
-              model: "",
-              base_url: "",
-              api_key: "",
-              extra_body: {},
-            },
-          },
+          ...patch.auxiliary[taskId],
+          provider: "auto",
+          model: "",
+          base_url: "",
+          api_key: "",
+          extra_body: {},
         }
-      : patch;
+      : patch.auxiliary[taskId];
+    const nextExtraBody = (baseSlot.extra_body && typeof baseSlot.extra_body === "object" && !Array.isArray(baseSlot.extra_body))
+      ? (baseSlot.extra_body as Record<string, unknown>)
+      : {};
+    const needsDictReset = hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
     try {
-      await patchConfig.mutateAsync(finalPatch);
+      if (needsDictReset) {
+        await patchConfig.mutateAsync({
+          auxiliary: { [taskId]: { ...baseSlot, extra_body: "" } },
+        });
+        if (!isScopeActive(startGen)) return;
+        await patchConfig.mutateAsync({
+          auxiliary: { [taskId]: { extra_body: nextExtraBody } },
+        });
+      } else {
+        await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
+      }
+      if (!isScopeActive(startGen)) return;
       setForm((prev) => ({
         ...prev,
         apiKey: "",
@@ -107,6 +136,7 @@ export function AuxiliarySlotEditor({
       setSaved(true);
       onSaved?.();
     } catch (err) {
+      if (!isScopeActive(startGen)) return;
       setError(err instanceof Error ? err.message : String(err || "保存失败"));
     }
   };
@@ -114,23 +144,27 @@ export function AuxiliarySlotEditor({
   const handleReset = async () => {
     setError("");
     setSaved(false);
+    const startGen = getProfileSwitchGeneration();
+    const resetSlot = {
+      provider: "auto",
+      model: "",
+      base_url: "",
+      api_key: "",
+      extra_body: hasExtraBody ? "" : {},
+      timeout: null,
+      ...(taskId === "vision" ? { download_timeout: null } : {}),
+    };
     try {
-      await patchConfig.mutateAsync({
-        auxiliary: {
-          [taskId]: {
-            provider: "auto",
-            model: "",
-            base_url: "",
-            api_key: "",
-            extra_body: {},
-            timeout: null,
-            ...(taskId === "vision" ? { download_timeout: null } : {}),
-          },
-        },
-      });
+      await patchConfig.mutateAsync({ auxiliary: { [taskId]: resetSlot } });
+      if (!isScopeActive(startGen)) return;
+      if (hasExtraBody) {
+        await patchConfig.mutateAsync({ auxiliary: { [taskId]: { extra_body: {} } } });
+        if (!isScopeActive(startGen)) return;
+      }
       setSaved(true);
       onSaved?.();
     } catch (err) {
+      if (!isScopeActive(startGen)) return;
       setError(err instanceof Error ? err.message : String(err || "重置失败"));
     }
   };

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { Button, Input, LoadingState, Select } from "@hermes/shared-ui";
 import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
@@ -6,6 +7,8 @@ import { useConfig, useConfigSchema, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { describeAuxiliarySlot } from "@/lib/auxiliary-config";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import { SectionShell } from "./section-shell";
 import s from "@/components/settings/capability-hub.module.css";
 
@@ -13,10 +16,31 @@ const DEFAULT_PROTECT_LAST_N = 20;
 
 export function ModelsContextRoute() {
   const profile = useActiveProfileName();
+  return <ModelsContextRouteInner key={profile} profile={profile} />;
+}
+
+function ModelsContextRouteInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
   const { sub, counts } = useModelsHubMeta();
-  const { data: config, isLoading } = useConfig();
+  const { data: config, isLoading } = useConfig(true, profile);
   const { data: schema } = useConfigSchema();
-  const patchConfig = usePatchConfig();
+  const patchConfig = usePatchConfig(profile);
 
   const savedEngine =
     typeof config?.context?.engine === "string" && config.context.engine.trim()
@@ -43,10 +67,6 @@ export function ModelsContextRoute() {
     setProtectLastN(savedProtectLastN);
   }, [savedEngine, savedProtectLastN, savedThresholdPct]);
 
-  useEffect(() => {
-    setFeedback(null);
-  }, [profile]);
-
   const schemaEngineOptions = schema?.fields?.["context.engine"]?.options;
   const engineOptions = Array.from(
     new Set(["builtin", ...(schemaEngineOptions ?? []), engine].filter(Boolean)),
@@ -65,6 +85,7 @@ export function ModelsContextRoute() {
       return;
     }
     const clampedPct = Math.min(95, Math.max(20, Math.round(thresholdPct)));
+    const startGen = getProfileSwitchGeneration();
     try {
       await patchConfig.mutateAsync({
         context: { engine },
@@ -73,8 +94,10 @@ export function ModelsContextRoute() {
           protect_last_n: parsedProtect,
         },
       });
+      if (!isScopeActive(startGen)) return;
       setFeedback({ tone: "ok", text: "上下文压缩策略已保存。" });
     } catch (err) {
+      if (!isScopeActive(startGen)) return;
       setFeedback({ tone: "err", text: err instanceof Error ? err.message : "保存失败" });
     }
   };

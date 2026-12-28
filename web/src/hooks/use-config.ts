@@ -13,8 +13,13 @@ import {
   MutationOkResponse,
 } from "@hermes/protocol";
 
-export function buildConfigUpdateRequest(config: Record<string, any>): ConfigUpdateRequest {
-  return ConfigUpdateRequest.parse({ config });
+export function buildConfigUpdateRequest(
+  config: Record<string, any>,
+  unset?: string[][],
+): ConfigUpdateRequest {
+  return ConfigUpdateRequest.parse(
+    unset && unset.length > 0 ? { config, unset } : { config },
+  );
 }
 
 /** `profileOverride` 读别的档案的配置（新对话发给别的档案时用）；不传是当前档案，和以前一样。 */

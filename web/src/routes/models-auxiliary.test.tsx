@@ -10,6 +10,21 @@ const mocks = vi.hoisted(() => ({
   patchConfig: vi.fn(),
 }));
 
+/** Exact replica of Core `hermes_cli/config.py:_deep_merge` (replace_keys={"providers"}). */
+function coreDeepMerge(base: Record<string, any>, override: Record<string, any>): Record<string, any> {
+  const result: Record<string, any> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const overDict = Boolean(result[key] && typeof result[key] === "object" && !Array.isArray(result[key]));
+    const valIsDict = Boolean(value && typeof value === "object" && !Array.isArray(value));
+    if (overDict && valIsDict) {
+      result[key] = coreDeepMerge(result[key], value);
+    } else if (!(overDict && value === null)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => "default" }));
 vi.mock("@/hooks/use-config", () => ({
   useConfig: () => ({ data: mocks.config, isLoading: false }),
@@ -52,7 +67,7 @@ beforeEach(() => {
         model: "deepseek-v4-flash",
         base_url: "https://custom.example/v1",
         api_key: "sk-inline-secret",
-        extra_body: { temperature: 0.2 },
+        extra_body: { provider: { sort: "price" }, temperature: 0.2 },
       },
     },
   };
@@ -65,65 +80,70 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9)", () => {
-  it("clears inline api_key and extra_body on reset and when saving provider=auto, and preserves saved banner across refetch", async () => {
+describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
+  it("wipes nested extra_body keys through Core _deep_merge on reset and auto-save, and preserves saved banner across refetch", async () => {
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
+      persisted = coreDeepMerge(persisted, patch);
+      return { ok: true };
+    });
+
     const view = render(<AuxiliarySlotEditor taskId="title_generation" />);
 
-    // Reset button explicitly clears api_key and extra_body.
+    // Reset button wipes nested extra_body.provider.sort via two-step merge-safe clear.
     fireEvent.click(screen.getByRole("button", { name: "改回自动" }));
-    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
-    expect(mocks.patchConfig).toHaveBeenCalledWith({
-      auxiliary: {
-        title_generation: {
-          provider: "auto",
-          model: "",
-          base_url: "",
-          api_key: "",
-          extra_body: {},
-          timeout: null,
-        },
-      },
-    });
-    expect(await screen.findByText(/✓ 已保存 标题生成 配置/)).toBeTruthy();
-
-    // Simulate post-save config refetch arriving with fresh config object.
-    mocks.config = {
-      auxiliary: {
-        title_generation: { provider: "auto", model: "", base_url: "", api_key: "", extra_body: {} },
-      },
-    };
-    view.rerender(<AuxiliarySlotEditor taskId="title_generation" />);
-    // Saved confirmation must NOT vanish on refetch!
-    expect(screen.getByText(/✓ 已保存 标题生成 配置/)).toBeTruthy();
-
-    // Switching dropdown back to auto and clicking Save also explicitly clears api_key and extra_body.
-    cleanup();
-    mocks.patchConfig.mockClear();
-    mocks.config = {
-      auxiliary: {
-        title_generation: {
-          provider: "deepseek",
-          model: "deepseek-v4-flash",
-          api_key: "sk-inline-secret",
-          extra_body: { temperature: 0.2 },
-        },
-      },
-    };
-    render(<AuxiliarySlotEditor taskId="title_generation" />);
-    fireEvent.change(screen.getByLabelText("标题生成服务商"), { target: { value: "auto" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
-    expect(mocks.patchConfig.mock.calls[0][0].auxiliary.title_generation).toMatchObject({
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
+    expect(persisted.auxiliary.title_generation).toMatchObject({
       provider: "auto",
       model: "",
       base_url: "",
       api_key: "",
       extra_body: {},
     });
+    expect(persisted.auxiliary.title_generation.extra_body).toEqual({});
+    expect(await screen.findByText(/✓ 已保存 标题生成 配置/)).toBeTruthy();
+
+    // Simulate post-save config refetch arriving with fresh config object.
+    mocks.config = structuredClone(persisted);
+    view.rerender(<AuxiliarySlotEditor taskId="title_generation" />);
+    // Saved confirmation must NOT vanish on refetch!
+    expect(screen.getByText(/✓ 已保存 标题生成 配置/)).toBeTruthy();
+
+    // Switching dropdown back to auto and clicking Save also wipes nested extra_body.provider.sort.
+    cleanup();
+    mocks.config = {
+      auxiliary: {
+        title_generation: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          api_key: "sk-inline-secret",
+          extra_body: { provider: { sort: "price" } },
+        },
+      },
+    };
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockClear();
+
+    render(<AuxiliarySlotEditor taskId="title_generation" />);
+    fireEvent.change(screen.getByLabelText("标题生成服务商"), { target: { value: "auto" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
+    expect(persisted.auxiliary.title_generation).toMatchObject({
+      provider: "auto",
+      model: "",
+      base_url: "",
+      api_key: "",
+      extra_body: {},
+    });
+    expect(persisted.auxiliary.title_generation.extra_body).toEqual({});
   });
 
-  it("hides deprecated web_extract & skills_hub slots and renders reset errors with error alert styling", async () => {
-    mocks.patchConfig.mockRejectedValueOnce(new Error("写入配置失败"));
+  it("batch-resets owned slots wiping nested extra_body keys, hides deprecated slots, and shows reset errors with error alert styling", async () => {
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
+      persisted = coreDeepMerge(persisted, patch);
+      return { ok: true };
+    });
 
     render(
       <MemoryRouter>
@@ -136,7 +156,14 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9)", () => {
     expect(screen.queryByText("技能中心")).toBeNull();
     expect(screen.getByText(/后台辅助任务（7 项）/)).toBeTruthy();
 
+    // Batch reset wipes nested extra_body.provider.sort through Core _deep_merge.
+    fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
+    expect(persisted.auxiliary.title_generation.extra_body).toEqual({});
+    expect(persisted.auxiliary.title_generation.api_key).toBe("");
+
     // Reset failure must use role="alert" + feedbackErr styling (not green feedbackOk).
+    mocks.patchConfig.mockRejectedValueOnce(new Error("写入配置失败"));
     fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("写入配置失败");

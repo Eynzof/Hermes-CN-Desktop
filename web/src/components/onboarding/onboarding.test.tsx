@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   probeChatCompletions: vi.fn(),
   probeAnthropic: vi.fn(),
   probeGemini: vi.fn(),
+  fetchJSON: vi.fn(),
   useOAuthProviders: vi.fn((_enabled?: boolean) => ({ data: [] as Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }>, isLoading: false })),
   oauthExcludeProviders: undefined as readonly string[] | undefined,
   localDiscovery: {
@@ -113,10 +114,19 @@ vi.mock("@/routes/settings-connection-section", () => ({
   ),
 }));
 
-vi.mock("@/lib/provider-probe", () => ({
-  probeChatCompletionsProvider: mocks.probeChatCompletions,
-  probeAnthropicMessagesProvider: mocks.probeAnthropic,
-  probeGeminiProvider: mocks.probeGemini,
+vi.mock("@/lib/provider-probe", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-probe")>();
+  return {
+    ...actual,
+    probeChatCompletionsProvider: mocks.probeChatCompletions,
+    probeAnthropicMessagesProvider: mocks.probeAnthropic,
+    probeGeminiProvider: mocks.probeGemini,
+  };
+});
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  fetchJSON: (...args: unknown[]) => mocks.fetchJSON(...args),
 }));
 
 function wrap(node: React.ReactNode, initialEntry = "/guide") {
@@ -148,6 +158,7 @@ beforeEach(() => {
   mocks.probeChatCompletions.mockReset();
   mocks.probeAnthropic.mockReset();
   mocks.probeGemini.mockReset();
+  mocks.fetchJSON.mockReset().mockRejectedValue(new Error("unmocked fetchJSON"));
   mocks.setRuntimeModel.mockClear();
   mocks.createSession.mockClear();
   mocks.setSessionTitle.mockClear();
@@ -515,6 +526,109 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "sk-replay-test" } });
     fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
     expect(await screen.findByText(/本地引擎正在完成最后准备/)).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("Step 2 lets a newly completed Codex OAuth login override an earlier Alibaba Coding Plan click, blocks empty OAuth recommended models (xai-oauth), and redacts reflected probe keys (P1-4 / P1-5)", async () => {
+    // 1. P1-4: non-401 probe error echoing .env secret must NEVER leak the key into DOM.
+    mocks.envVars = { DEEPSEEK_API_KEY: { is_set: true, redacted_value: "sk-***env" } };
+    mocks.revealEnv.mockResolvedValueOnce({ value: "sk-onboarding-secret-echo" });
+    mocks.probeProvider.mockResolvedValueOnce({
+      ok: false,
+      latency_ms: 90,
+      model_count: 0,
+      sample_models: [],
+      status_code: 500,
+      error: "upstream rejected token sk-onboarding-secret-echo unexpectedly",
+      error_kind: "http",
+    });
+
+    const onSaved = vi.fn();
+    let oauthData: Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }> = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: false } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: false } },
+    ];
+    mocks.useOAuthProviders.mockImplementation((enabled?: boolean) => ({
+      data: enabled ? oauthData : [],
+      isLoading: false,
+    }));
+    mocks.envVars.DASHSCOPE_CODING_API_KEY = { is_set: true, redacted_value: "sk-***ali" };
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+    expect(await screen.findByText(/\[REDACTED\]/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("sk-onboarding-secret-echo");
+
+    // 2. P1-5a: click saved Alibaba Coding Plan FIRST, then complete Codex OAuth login — Save must persist Codex!
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+    fireEvent.click(screen.getByRole("button", { name: /通义百炼 Coding Plan/ }));
+
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: false } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "gpt-6.3-astra" });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "openai-codex", default: "gpt-6.3-astra" }),
+      }),
+    );
+
+    // 3. P1-5b: completing xai-oauth when recommended-default returns empty model must fail validation and never save empty model.default!
+    onSaved.mockClear();
+    mocks.saveConfig.mockClear();
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+      { id: "xai-oauth", name: "xAI OAuth", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "" });
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>
+          <StepModelSetup
+            backendReady={true}
+            replay={false}
+            onBack={vi.fn()}
+            onSkip={vi.fn()}
+            onSaved={onSaved}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    expect(await screen.findByText(/未能获取「xAI OAuth」的可用默认模型/)).toBeTruthy();
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
   });
 

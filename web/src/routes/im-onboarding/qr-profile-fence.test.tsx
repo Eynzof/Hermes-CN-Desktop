@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider } from "jotai";
+import { createStore, Provider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import type { ImOnboardingBeginResult, ImOnboardingPollResult } from "@hermes/protocol";
 import { activeProfileAtom } from "@/stores/ui";
@@ -231,7 +232,7 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     expect(imOnboardingApply).not.toHaveBeenCalled();
   });
 
-  it("Weixin & Feishu: resets manual credentials and draft inputs when activeProfile switches", async () => {
+  it("Weixin & Feishu: clears manual credentials and draft inputs on first commit (before passive useEffect) when activeProfile switches", async () => {
     window.hermesDesktop = {
       imOnboardingState: vi.fn(async () => ({
         platform: "weixin",
@@ -246,19 +247,50 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
       backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
     } as unknown as typeof window.hermesDesktop;
 
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["im-onboarding", "weixin", "default"], {
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/profile-a",
+      envPath: "/fake/profile-a/.env",
+      configured: {},
+    });
+    qc.setQueryData(["im-onboarding", "weixin", "work"], {
+      platform: "weixin",
+      currentProfile: "work",
+      hermesHome: "/fake/profile-b",
+      envPath: "/fake/profile-b/.env",
+      configured: {},
+    });
     const store = createStore();
     store.set(activeProfileAtom, "default");
+
+    const layoutSnapshotsOnWork: string[] = [];
+    let rootEl!: HTMLElement;
+    function LayoutCommitObserver() {
+      const active = useAtomValue(activeProfileAtom);
+      useLayoutEffect(() => {
+        if (active === "work") {
+          const inputValues = Array.from(rootEl.querySelectorAll("input"))
+            .map((el) => (el as HTMLInputElement).value)
+            .join("|");
+          layoutSnapshotsOnWork.push(`${rootEl.textContent ?? ""}::${inputValues}`);
+        }
+      }, [active]);
+      return null;
+    }
 
     const { container } = render(
       <Provider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter>
             <WeixinRoute />
+            <LayoutCommitObserver />
           </MemoryRouter>
         </QueryClientProvider>
       </Provider>,
     );
+    rootEl = container;
 
     // Open Weixin advanced manual fields and enter Profile A credentials.
     fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
@@ -272,6 +304,11 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     await act(async () => {
       store.set(activeProfileAtom, "work");
     });
+
+    // First committed frame of work profile must contain ZERO Profile A credentials/drafts.
+    expect(layoutSnapshotsOnWork.length).toBeGreaterThan(0);
+    expect(layoutSnapshotsOnWork[0]).not.toContain("wx-account-a");
+    expect(layoutSnapshotsOnWork[0]).not.toContain("wx-token-a");
 
     // Re-open advanced panel on Profile B: manual credentials must be cleared.
     fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));

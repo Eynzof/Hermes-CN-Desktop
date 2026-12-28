@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
+import { useLayoutEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createStore, Provider as JotaiProvider } from "jotai";
+import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { BUILTIN_PROVIDER_CATALOG } from "@/lib/provider-catalog";
+import { advanceProfileSwitchGeneration, __resetSessionProfilesForTests } from "@/lib/session-profile";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { activeProfileAtom } from "@/stores/ui";
 import { ModelsSection } from "./settings-models-section";
@@ -16,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   modelInfo: { model: "gemini-4-neon", provider: "gemini", effective_context_length: 1_000_000 },
   saveConfigMutate: vi.fn(),
   saveConfigMutateAsync: vi.fn(),
+  setEnvMutateAsync: vi.fn(),
   revealEnv: vi.fn(),
   probeProvider: vi.fn(),
   probeGemini: vi.fn(),
@@ -36,7 +39,7 @@ vi.mock("@/hooks/use-config", () => ({
 
 vi.mock("@/hooks/use-env", () => ({
   useEnvVars: () => ({ data: mocks.envVars, isLoading: false, isError: false, refetch: vi.fn() }),
-  useSetEnv: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
+  useSetEnv: () => ({ mutate: vi.fn(), mutateAsync: mocks.setEnvMutateAsync }),
   useDeleteEnv: () => ({ mutate: vi.fn() }),
   useRevealEnv: () => ({ mutateAsync: mocks.revealEnv }),
 }));
@@ -68,11 +71,15 @@ vi.mock("@/hooks/use-moa-config", () => ({ useMoaConfig: () => ({}) }));
 vi.mock("@/components/onboarding/local-discovery-card", () => ({ LocalDiscoveryCard: () => null }));
 vi.mock("./settings-oauth-section", () => ({ OAuthProvidersSection: () => null }));
 
-vi.mock("@/lib/provider-probe", () => ({
-  probeGeminiProvider: (...args: unknown[]) => mocks.probeGemini(...args),
-  probeAnthropicMessagesProvider: (...args: unknown[]) => mocks.probeAnthropic(...args),
-  probeChatCompletionsProvider: (...args: unknown[]) => mocks.probeChatCompletions(...args),
-}));
+vi.mock("@/lib/provider-probe", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/provider-probe")>();
+  return {
+    ...actual,
+    probeGeminiProvider: (...args: unknown[]) => mocks.probeGemini(...args),
+    probeAnthropicMessagesProvider: (...args: unknown[]) => mocks.probeAnthropic(...args),
+    probeChatCompletionsProvider: (...args: unknown[]) => mocks.probeChatCompletions(...args),
+  };
+});
 
 vi.mock("@/lib/transport", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/transport")>(),
@@ -112,8 +119,10 @@ beforeEach(() => {
   mocks.envVars = {};
   mocks.modelInfo = { model: "gemini-4-neon", provider: "gemini", effective_context_length: 1_000_000 };
   mocks.saveConfigMutate.mockReset();
-  mocks.saveConfigMutateAsync.mockReset();
+  mocks.saveConfigMutateAsync.mockReset().mockResolvedValue({ ok: true });
+  mocks.setEnvMutateAsync.mockReset().mockResolvedValue({ ok: true });
   mocks.revealEnv.mockReset();
+  __resetSessionProfilesForTests();
   mocks.probeProvider.mockReset();
   mocks.probeGemini.mockReset().mockResolvedValue({
     ok: true,
@@ -223,7 +232,34 @@ describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-
 
     const store = createStore();
     store.set(activeProfileAtom, "work");
-    renderModels(store);
+
+    const layoutInputsOnPersonal: string[] = [];
+    let rootEl!: HTMLElement;
+    function LayoutCommitObserver() {
+      const active = useAtomValue(activeProfileAtom);
+      useLayoutEffect(() => {
+        if (active === "personal") {
+          const input = rootEl.querySelector('input[aria-label="COMPSHARE_API_KEY"]') as HTMLInputElement | null;
+          layoutInputsOnPersonal.push(input?.value ?? "");
+        }
+      }, [active]);
+      return null;
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/models"]}>
+            <ConfirmProvider>
+              <ModelsSection />
+              <LayoutCommitObserver />
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    rootEl = container;
 
     await waitFor(() => {
       expect(mocks.fetchJSON).toHaveBeenCalledWith(
@@ -240,8 +276,93 @@ describe("ModelsSection .env probe, modal errors & profile isolation (T1-1 / T1-
       store.set(activeProfileAtom, "personal");
     });
 
-    await waitFor(() => {
-      expect((screen.getByLabelText("COMPSHARE_API_KEY") as HTMLInputElement).value).toBe("");
+    // First committed frame of personal profile (inside useLayoutEffect before passive useEffect)
+    // must already be empty with ZERO work-profile draft leakage.
+    expect(layoutInputsOnPersonal.length).toBeGreaterThan(0);
+    expect(layoutInputsOnPersonal[0]).toBe("");
+  });
+
+  it("aborts follow-up saveConfig when activeProfile switches while setEnv is still pending (P0-1)", async () => {
+    let resolveSetEnv!: (val: { ok: boolean }) => void;
+    mocks.setEnvMutateAsync.mockImplementationOnce(
+      () => new Promise<{ ok: boolean }>((resolve) => { resolveSetEnv = resolve; }),
+    );
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    renderModels(store);
+
+    fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), { target: { value: "AIza-profile-a-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(mocks.setEnvMutateAsync).toHaveBeenCalledTimes(1));
+
+    // Switch to Profile B while Profile A's setEnv is pending.
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      store.set(activeProfileAtom, "profile-b");
     });
+    await act(async () => {
+      resolveSetEnv({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Profile A's config write must be aborted — never leaked into Profile B.
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("redacts reflected .env API keys from 401 probe errors before rendering to DOM (P1-4)", async () => {
+    mocks.envVars = {
+      GEMINI_API_KEY: makeEnv("AIza***demo"),
+    };
+    mocks.revealEnv.mockResolvedValueOnce({ value: "AIza-super-secret-env-key" });
+    mocks.probeGemini.mockResolvedValueOnce({
+      ok: false,
+      latency_ms: 45,
+      model_count: 0,
+      sample_models: [],
+      status_code: 401,
+      error: "HTTP 401: invalid api key AIza-super-secret-env-key for generativelanguage",
+      error_kind: "auth",
+    });
+
+    renderModels();
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+
+    expect(await screen.findByText(/\[REDACTED\]/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("AIza-super-secret-env-key");
+  });
+
+  it("disables probing with old .env credential after modifying Gemini Base URL until a new API Key is entered (P2-9)", async () => {
+    mocks.envVars = {
+      GEMINI_API_KEY: makeEnv("AIza***demo"),
+    };
+    renderModels();
+
+    const probeBtn = screen.getByRole("button", { name: "测试连接" }) as HTMLButtonElement;
+    expect(probeBtn.disabled).toBe(false);
+
+    // Edit Base URL to a custom endpoint without entering a new API Key.
+    fireEvent.change(screen.getByLabelText("Base URL"), {
+      target: { value: "https://custom-gemini-proxy.example/v1beta" },
+    });
+    expect(probeBtn.disabled).toBe(true);
+    fireEvent.click(probeBtn);
+    expect(mocks.revealEnv).not.toHaveBeenCalled();
+    expect(mocks.probeGemini).not.toHaveBeenCalled();
+
+    // Entering a new API Key for the modified Base URL re-enables probing with the new key only.
+    fireEvent.change(screen.getByLabelText("GEMINI_API_KEY"), {
+      target: { value: "AIza-new-endpoint-key" },
+    });
+    expect(probeBtn.disabled).toBe(false);
+    fireEvent.click(probeBtn);
+    await waitFor(() => expect(mocks.probeGemini).toHaveBeenCalledTimes(1));
+    expect(mocks.revealEnv).not.toHaveBeenCalled();
+    expect(mocks.probeGemini).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "AIza-new-endpoint-key",
+        baseUrl: "https://custom-gemini-proxy.example/v1beta",
+      }),
+    );
   });
 });

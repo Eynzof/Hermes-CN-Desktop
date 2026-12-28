@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "jotai";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { SHARED_KEY_DEPENDENTS } from "@/components/settings/toolset-shared";
@@ -6,17 +7,39 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { useDeleteEnv, useEnvVars, useRevealEnv, useSetEnv } from "@/hooks/use-env";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { translateEnvCategory, translateEnvVar } from "@/lib/env-translations";
+import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { activeProfileAtom } from "@/stores/ui";
 import s from "@/components/settings/capability-hub.module.css";
 
 const CATEGORY_ORDER = ["provider", "tool", "messaging", "setting", "service"] as const;
 
 export function EnvVarsSection() {
   const profile = useActiveProfileName();
-  const profileRef = useRef(profile);
-  const { data: envVars, isLoading, isError, error, refetch } = useEnvVars();
-  const setEnv = useSetEnv();
-  const deleteEnv = useDeleteEnv();
-  const revealEnv = useRevealEnv();
+  return <EnvVarsSectionInner key={profile} profile={profile} />;
+}
+
+function EnvVarsSectionInner({ profile }: { profile: string }) {
+  const store = useStore();
+  const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isScopeActive = useCallback(
+    (startGen: number) =>
+      mountedRef.current &&
+      isCurrentProfileGeneration(startGen) &&
+      store.get(activeProfileAtom) === initialStoreProfileRef.current,
+    [store],
+  );
+
+  const { data: envVars, isLoading, isError, error, refetch } = useEnvVars(profile);
+  const setEnv = useSetEnv(profile);
+  const deleteEnv = useDeleteEnv(profile);
+  const revealEnv = useRevealEnv(profile);
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -26,17 +49,6 @@ export function EnvVarsSection() {
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
-
-  useEffect(() => {
-    if (profileRef.current === profile) return;
-    profileRef.current = profile;
-    setRevealed({});
-    setEditingKey(null);
-    setEditValue("");
-    setConfirmDeleteKey(null);
-    setActionError("");
-    setActionSaved("");
-  }, [profile]);
 
   const entries = useMemo(() => {
     const raw = Object.entries(envVars ?? {});
@@ -95,12 +107,12 @@ export function EnvVarsSection() {
       setActionError("请输入要保存的环境变量值。");
       return;
     }
-    const ownerProfile = profile;
+    const startGen = getProfileSwitchGeneration();
     setActionError("");
     setActionSaved("");
     try {
       await setEnv.mutateAsync({ key, value });
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setEditingKey(null);
       setEditValue("");
       setRevealed((prev) => {
@@ -110,18 +122,18 @@ export function EnvVarsSection() {
       });
       setActionSaved(`已保存 ${key}`);
     } catch (err) {
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setActionError(err instanceof Error ? err.message : "保存失败");
     }
   };
 
   const handleDelete = async (key: string) => {
-    const ownerProfile = profile;
+    const startGen = getProfileSwitchGeneration();
     setActionError("");
     setActionSaved("");
     try {
       await deleteEnv.mutateAsync(key);
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setConfirmDeleteKey(null);
       setRevealed((prev) => {
         const next = { ...prev };
@@ -130,7 +142,7 @@ export function EnvVarsSection() {
       });
       setActionSaved(`已删除 ${key}`);
     } catch (err) {
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setActionError(err instanceof Error ? err.message : "删除失败");
     }
   };
@@ -144,14 +156,14 @@ export function EnvVarsSection() {
       });
       return;
     }
-    const ownerProfile = profile;
+    const startGen = getProfileSwitchGeneration();
     setActionError("");
     try {
       const res = await revealEnv.mutateAsync(key);
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setRevealed((prev) => ({ ...prev, [key]: res.value }));
     } catch (err) {
-      if (profileRef.current !== ownerProfile) return;
+      if (!isScopeActive(startGen)) return;
       setActionError(err instanceof Error ? err.message : "读取明文失败");
     }
   };
