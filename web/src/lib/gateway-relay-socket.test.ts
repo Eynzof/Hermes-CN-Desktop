@@ -41,6 +41,7 @@ afterEach(() => {
   ipc.handlers.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("GatewayRelaySocket", () => {
@@ -99,8 +100,12 @@ describe("GatewayRelaySocket", () => {
     [{ code: 4403, reason: "denied" }, 4403, "denied"],
     [{ code: "4401", message: "invalid ticket" }, 4401, "invalid ticket"],
   ] as const)("delivers IPC rejection %j through GatewayClient without a generic error short circuit", async (error, code, reason) => {
+    vi.useFakeTimers();
+    const resume = vi.fn();
+    Object.assign(window, { hermesDesktop: { onSystemResume: resume } });
     ipc.invoke.mockRejectedValueOnce(error);
     const client = new GatewayClient();
+    client.enableAutoReconnect();
     const auth = vi.fn();
     const disconnected = vi.fn();
     client.on("gateway.auth_required", auth);
@@ -108,12 +113,30 @@ describe("GatewayRelaySocket", () => {
     await expect(client.connect()).rejects.toThrow("WebSocket closed");
     expect(auth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payload: { code, reason } }));
     expect(disconnected).toHaveBeenCalledOnce();
+    resume.mock.calls[0]![0]();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "gateway_ws_open")).toHaveLength(1);
     expect(ipc.handlers.size).toBe(0);
     client.close();
   });
 
+  it("delivers a structured auth error on send as a single 4401 close without onerror", async () => {
+    ipc.invoke.mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ code: "auth_session_expired", message: "expired" });
+    const socket = new GatewayRelaySocket(url);
+    socket.onerror = vi.fn();
+    socket.onclose = vi.fn();
+    socket.onopen = () => socket.send("one");
+    await vi.waitFor(() => expect(socket.onclose).toHaveBeenCalledOnce());
+    expect(socket.onerror).not.toHaveBeenCalled();
+    expect(socket.onclose).toHaveBeenCalledWith({ code: 4401, reason: "expired" });
+    expect(ipc.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "gateway_ws_open", "gateway_ws_send", "gateway_ws_close",
+    ]);
+  });
+
   it("closes once after a failed send even if onerror calls close, clearing remaining frames", async () => {
-    ipc.invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce({ code: 4401, reason: "expired" });
+    ipc.invoke.mockResolvedValueOnce(undefined).mockRejectedValueOnce({ code: 1011, reason: "broken" });
     const socket = new GatewayRelaySocket(url);
     socket.onerror = vi.fn(() => socket.close());
     socket.onclose = vi.fn();
@@ -121,7 +144,7 @@ describe("GatewayRelaySocket", () => {
     socket.send("two");
     await vi.waitFor(() => expect(socket.onclose).toHaveBeenCalledOnce());
     expect(socket.onerror).toHaveBeenCalledOnce();
-    expect(socket.onclose).toHaveBeenCalledWith({ code: 4401, reason: "expired" });
+    expect(socket.onclose).toHaveBeenCalledWith({ code: 1011, reason: "broken" });
     expect(sent()).toEqual(["one"]);
     expect(ipc.handlers.size).toBe(0);
   });

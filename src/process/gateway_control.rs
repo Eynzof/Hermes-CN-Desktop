@@ -1684,7 +1684,11 @@ impl NativeGatewayClient {
             ));
         };
 
-        let mut guard = self.bridge.lock().await;
+        // Serialize mints, but never leave a partially read NDJSON stream in
+        // the cache. Cancellation at any await drops the leased child (kill_on_drop).
+        let mut guard = tokio::time::timeout_at(deadline.into(), self.bridge.lock())
+            .await
+            .map_err(|_| GatewayControlError::Timeout("waiting for ticket bridge".into()))?;
         for attempt in 0..2 {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
@@ -1692,7 +1696,9 @@ impl NativeGatewayClient {
                     "gateway ticket bridge deadline exhausted".to_string(),
                 ));
             }
-            if guard.is_none() {
+            let mut bridge = if let Some(cached) = guard.take() {
+                cached
+            } else {
                 let spawned = GatewayTicketsBridge::spawn(
                     program,
                     &self.cli_base_args,
@@ -1706,23 +1712,26 @@ impl NativeGatewayClient {
                         "gateway instance changed during ticket bridge reconnect".to_string(),
                     ));
                 }
-                *guard = Some(spawned);
-            }
+                spawned
+            };
             let mint_remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if mint_remaining.is_zero() {
                 return Err(GatewayControlError::Timeout(
                     "gateway ticket bridge deadline exhausted before mint".to_string(),
                 ));
             }
-            let bridge = guard.as_mut().expect("bridge initialized above");
             match bridge.mint(purpose, profile, mint_remaining).await {
-                Ok(ticket) => return Ok(ticket),
-                Err(error) if attempt == 0 && error.is_stale_error() => {
-                    if let Some(old) = guard.take() {
-                        old.shutdown_bounded(deadline).await;
+                Ok(ticket) => {
+                    // mint verified the request id and a non-empty ticket.
+                    *guard = Some(bridge);
+                    return Ok(ticket);
+                }
+                Err(error) => {
+                    bridge.shutdown_bounded(deadline).await;
+                    if attempt != 0 || !error.is_stale_error() {
+                        return Err(error);
                     }
                 }
-                Err(error) => return Err(error),
             }
         }
         Err(GatewayControlError::StaleOwner(
@@ -2585,6 +2594,126 @@ exit 2
         .unwrap();
         assert!(m3.supports_managed_gateway_v1());
         assert!(m3.supports_webapp_basic_auth_v1());
+    }
+
+    #[cfg(unix)]
+    fn test_bridge(dir: &tempfile::TempDir, replies: &str) -> NativeGatewayClient {
+        let endpoint = sample_endpoint(&dir.path().to_string_lossy());
+        let hello = serde_json::json!({"type":"hello", "protocol":1, "endpoint":endpoint});
+        let script = dir.path().join("tickets.sh");
+        std::fs::write(
+            &script,
+            format!("printf '%s\\n' '{hello}'\nread -r first || exit 1\n{replies}\n"),
+        )
+        .unwrap();
+        NativeGatewayClient::new(
+            endpoint,
+            Some("/bin/sh".into()),
+            vec![script.to_string_lossy().into_owned()],
+            vec![(
+                "MARKER".into(),
+                dir.path().join("request").to_string_lossy().into_owned(),
+            )],
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_in_flight_mint_discards_the_leased_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_bridge(
+            &dir,
+            r#"
+            echo '{"id":1,"ok":true,"ticket":"fresh"}'
+            read -r second || exit 1
+            echo "$second" > "$MARKER"
+            read -r third
+        "#,
+        );
+        let mint = || {
+            client.mint_via_bridge_until(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Instant::now() + Duration::from_secs(5),
+            )
+        };
+        assert_eq!(mint().await.unwrap(), "fresh");
+        assert!(client.bridge.lock().await.is_some());
+        // The child is blocked after processing request 2. Drop that future
+        // while waiting for the reply, with time left on the mint deadline.
+        tokio::select! {
+            result = mint() => panic!("second mint unexpectedly completed: {result:?}"),
+            _ = async {
+                while !dir.path().join("request").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        assert!(client.bridge.lock().await.is_none());
+        assert_eq!(mint().await.unwrap(), "fresh");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ticket_cache_discards_mismatched_refused_and_second_stale_replies() {
+        for (kind, reply) in [
+            ("mismatch", r#"echo '{"id":2,"ok":true,"ticket":"wrong"}'"#),
+            ("refused", r#"echo '{"id":1,"ok":false}'"#),
+            ("stale", r#"echo attempt >> "$MARKER"; exit 0"#),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let client = test_bridge(&dir, reply);
+            let error = client
+                .mint_via_bridge_until(
+                    GatewayTicketPurpose::NativeHttp,
+                    None,
+                    std::time::Instant::now() + Duration::from_secs(5),
+                )
+                .await
+                .unwrap_err();
+            match kind {
+                "mismatch" => assert!(matches!(error, GatewayControlError::Protocol(_))),
+                "refused" => assert!(matches!(error, GatewayControlError::TicketRefused { .. })),
+                _ => {
+                    assert!(matches!(error, GatewayControlError::StaleOwner(_)));
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join("request"))
+                            .unwrap()
+                            .lines()
+                            .count(),
+                        2
+                    );
+                }
+            }
+            assert!(client.bridge.lock().await.is_none(), "{kind}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timed_out_mint_leaves_no_cached_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_bridge(
+            &dir,
+            r#"
+            echo '{"id":1,"ok":true,"ticket":"fresh"}'
+            read -r second
+            read -r third
+        "#,
+        );
+        let mint = |timeout| {
+            client.mint_via_bridge_until(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Instant::now() + timeout,
+            )
+        };
+        assert_eq!(mint(Duration::from_secs(5)).await.unwrap(), "fresh");
+        assert!(matches!(
+            mint(Duration::from_millis(100)).await,
+            Err(GatewayControlError::Timeout(_))
+        ));
+        assert!(client.bridge.lock().await.is_none());
     }
 
     #[cfg(unix)]

@@ -1,0 +1,389 @@
+// @vitest-environment jsdom
+import { QueryClient } from "@tanstack/react-query";
+import { createStore } from "jotai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayClient } from "./gateway-client";
+import {
+  __resetGatewayRuntimeForTests,
+  acquireGatewayRuntime,
+  reattachActiveSessionAfterReconnect,
+  resumeMountedSession,
+  resyncActiveSessionAfterHidden,
+} from "./gateway-runtime";
+import { runtime } from "./runtime";
+import { isGatewaySessionAttached, rememberSessionMapping } from "./session-map";
+import { __resetSessionProfilesForTests, rememberSessionProfile, setExplicitProfileRouting } from "./session-profile";
+import { chatRuntimeBySessionAtom, createEmptyChatRuntime, gwSessionIdAtom } from "@/stores/chat";
+import { mountedSessionOwnerAtom } from "@/stores/session-route";
+import { activeSessionIdAtom } from "@/stores/ui";
+
+const gateway = vi.hoisted(() => ({ client: null as GatewayClient | null }));
+vi.mock("./gateway-client", async (original) => ({
+  ...await original<typeof import("./gateway-client")>(),
+  getGatewayClient: () => gateway.client,
+}));
+
+afterEach(() => {
+  __resetGatewayRuntimeForTests();
+  gateway.client?.close();
+  gateway.client = null;
+  __resetSessionProfilesForTests();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+interface Call {
+  id: string;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+// Drive the actual canonical tracker, RPC adapter, event coalescer and reducer.
+// Only the socket is synthetic. Keep replies pending to exercise overlap.
+async function openGateway(beforeOpen?: (store: ReturnType<typeof createStore>) => void, alreadyOpen = false) {
+  vi.spyOn(runtime, "isNativeGateway").mockReturnValue(true);
+  setExplicitProfileRouting(true);
+  const store = createStore();
+  store.set(gwSessionIdAtom, null);
+  store.set(activeSessionIdAtom, null);
+  const calls: Call[] = [];
+  const frame = (body: object) => socket.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", ...body }) });
+  const reply = (call: Call, result: object) => frame({ id: call.id, result });
+  const socket = {
+    readyState: WebSocket.OPEN,
+    onopen: null as (() => void) | null,
+    onclose: null as ((event: { code: number }) => void) | null,
+    onmessage: null as ((e: { data: string }) => void) | null,
+    close: vi.fn(),
+    send(text: string) {
+      const call = JSON.parse(text) as Call;
+      if (call.method === "client.capabilities") return reply(call, { ok: true });
+      if (call.method === "runtime.describe") {
+        return reply(call, { instance_id: "gateway", authority_epoch: 1, capabilities: [] });
+      }
+      calls.push(call);
+    },
+  };
+  const client = new GatewayClient(() => socket as unknown as WebSocket);
+  gateway.client = client;
+  const queries = new QueryClient();
+  const invalidate = vi.spyOn(queries, "invalidateQueries");
+  if (!alreadyOpen) acquireGatewayRuntime(store, queries);
+  beforeOpen?.(store);
+  const connecting = client.connect();
+  socket.onopen!();
+  await connecting;
+  if (alreadyOpen) acquireGatewayRuntime(store, queries);
+  const event = (params: object) => frame({ method: "event", params });
+  const bind = async (sid: string, owner: string, epoch: string) => {
+    const binding = client.request("session.resume", { session_id: sid, profile: owner });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    reply(calls.shift()!, { session_id: sid, replay_epoch: epoch, subscription_id: "sub-" + epoch });
+    await binding;
+  };
+  const gap = (sid: string, epoch: string) =>
+    event({ type: "session.replay_gap", session_id: sid, payload: { replay_epoch: epoch, latest_seq: 99 } });
+  return { store, client, calls, reply, invalidate, socket, event, bind, gap, queries };
+}
+
+describe("gateway session recovery", () => {
+  it.each(["payload", "envelope"])("resubscribes only the matching profile after replay_gap (%s) without reusing its cursor", async (source) => {
+    const { store, client, calls, reply, event, invalidate, socket } = await openGateway();
+    const sid = "shared";
+    for (const profile of ["chief", "cfo"]) {
+      const binding = client.request("session.resume", { session_id: sid, profile });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      reply(calls.shift()!, {
+        session_id: sid, replay_epoch: profile, subscription_id: "sub-" + profile, last_sequence: 90,
+      });
+      await binding;
+    }
+    store.set(mountedSessionOwnerAtom, { profile: "chief", sessionIds: [sid] });
+    store.set(gwSessionIdAtom, sid);
+    rememberSessionMapping(sid, sid);
+    const gap = (epoch: string) => event({
+      type: "session.replay_gap", session_id: sid,
+      ...(source === "envelope" ? { replay_epoch: epoch } : {}),
+      payload: { latest_seq: 999, ...(source === "payload" ? { replay_epoch: epoch } : {}) },
+    });
+    event({ type: "message.start", session_id: sid, seq: 91, replay_epoch: "chief", payload: {} });
+    gap("cfo");
+    expect(store.get(chatRuntimeBySessionAtom)[sid]?.lastEventSeq).toBe(91);
+    expect(isGatewaySessionAttached(sid)).toBe(true);
+    gap("chief");
+    const partial = store.get(chatRuntimeBySessionAtom)[sid];
+    expect(partial?.lastEventSeq).toBeUndefined();
+    expect(partial?.messages.at(-1)?.metadata?.joinedMidway).toBe(true);
+    expect(isGatewaySessionAttached(sid)).toBe(false);
+    expect(client.resolveEventProfile(sid, "chief")).toBeUndefined();
+    expect(client.resolveEventProfile(sid, "cfo")).toBe("cfo");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({
+      method: "session.resume", params: { session_id: sid, profile: "chief", omit_messages: true },
+    });
+    expect(calls[0]!.params).not.toHaveProperty("since_seq");
+    // A new-epoch event can beat the resume receipt. It must survive the old watermark.
+    event({ type: "message.delta", session_id: sid, replay_epoch: "fresh", seq: 2, payload: { text: "continued" } });
+    reply(calls[0]!, {
+      session_id: sid, subscription_id: "new-sub", replay_epoch: "fresh", last_sequence: 1,
+      running: true, prompts: [],
+    });
+    await vi.waitFor(() => expect(isGatewaySessionAttached(sid)).toBe(true));
+    event({ type: "message.complete", session_id: sid, replay_epoch: "fresh", seq: 3, payload: { status: "complete" } });
+    const resumed = store.get(chatRuntimeBySessionAtom)[sid];
+    expect(resumed?.lastEventSeq).toBe(3);
+    expect(resumed?.messages.at(-1)?.parts).toContainEqual({ type: "text", text: "continued" });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session-messages", "chief", sid], exact: true });
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(client.state).toBe("open");
+  });
+
+  it.each([false, true])("preserves the verified owner of an unmounted active gap across colliding session IDs (stale registry = %s)", async (staleRegistry) => {
+    const { store, client, bind, gap, calls, reply } = await openGateway();
+    const sid = "unmounted-shared";
+    await bind(sid, "work", "a");
+    await bind(sid, "personal", "b");
+    store.set(gwSessionIdAtom, sid);
+    rememberSessionMapping(sid, "stored-work", staleRegistry ? "work" : undefined);
+    if (staleRegistry) rememberSessionProfile(sid, "personal");
+    expect(store.get(mountedSessionOwnerAtom)).toBeNull();
+    expect(client.resolveEventProfile(sid)).toBeUndefined();
+    gap(sid, "a");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({
+      method: "session.resume", params: { session_id: "stored-work", profile: "work" },
+    });
+    reply(calls[0]!, {
+      session_id: sid, stored_session_id: "stored-work", profile: "work", replay_epoch: "c", subscription_id: "new",
+    });
+    await vi.waitFor(() => expect(isGatewaySessionAttached(sid)).toBe(true));
+    expect(store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile).toBe("work");
+    expect(client.resolveEventProfile(sid, "b")).toBe("personal");
+  });
+
+  it("discards a held gap from an older epoch without invalidating the new subscription", async () => {
+    const { store, client, bind, gap, calls, reply, queries } = await openGateway();
+    const sid = "old-gap";
+    await bind(sid, "work", "before");
+    store.set(gwSessionIdAtom, sid);
+    rememberSessionProfile(sid, "work");
+    const opening = resumeMountedSession(store, queries, sid, "work");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    gap(sid, "before");
+    reply(calls[0]!, { session_id: sid, replay_epoch: "after", subscription_id: "fresh" });
+    await opening;
+    expect(isGatewaySessionAttached(sid)).toBe(true);
+    expect(client.resolveEventProfile(sid, "after", "fresh")).toBe("work");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reissues a same-epoch gap after an ordinary open has left resumeFlights", async () => {
+    const { store, bind, gap, calls, reply, queries } = await openGateway();
+    const sid = "open-gap";
+    await bind(sid, "work", "epoch");
+    const opening = resumeMountedSession(store, queries, sid, "work");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    gap(sid, "epoch");
+    reply(calls[0]!, { session_id: sid, replay_epoch: "epoch", subscription_id: "old" });
+    await opening;
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]?.params).toMatchObject({ session_id: sid, profile: "work" });
+    reply(calls[1]!, { session_id: sid, replay_epoch: "epoch", subscription_id: "new" });
+    await vi.waitFor(() => expect(isGatewaySessionAttached(sid)).toBe(true));
+  });
+
+  it.each([false, true])("coalesces gap bursts and caps consecutive recovery with backoff (background = %s)", async (background) => {
+    const { store, bind, gap, calls, reply, event, invalidate } = await openGateway();
+    const sid = "burst";
+    await bind(sid, "work", "epoch");
+    const selected = background ? "other" : sid;
+    store.set(gwSessionIdAtom, selected);
+    if (background) store.set(mountedSessionOwnerAtom, { profile: "personal", sessionIds: ["other"] });
+    event({ type: "message.start", session_id: sid, replay_epoch: "epoch", seq: 4, payload: {} });
+    vi.useFakeTimers();
+    gap(sid, "epoch");
+    for (const [index, delay] of [0, 250, 500].entries()) {
+      if (delay) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(calls).toHaveLength(index);
+      }
+      await vi.advanceTimersByTimeAsync(delay ? 1 : 0);
+      expect(calls).toHaveLength(index + 1);
+      expect(calls[index]).toMatchObject({ method: "session.resume", params: { profile: "work", session_id: sid } });
+      for (let n = 0; n < 5; n++) gap(sid, "epoch");
+      expect(calls).toHaveLength(index + 1);
+      reply(calls[index]!, { session_id: sid, replay_epoch: "epoch", subscription_id: "s-" + index, running: true });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveLength(3);
+    expect(store.get(gwSessionIdAtom)).toBe(selected);
+    expect(isGatewaySessionAttached(sid)).toBe(false);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session-messages", "work", sid] });
+  });
+
+  it("bounds consecutive gaps just after each receipt and merges duplicate gaps during backoff", async () => {
+    const { store, bind, calls, gap, reply } = await openGateway();
+    const sid = "post-receipt";
+    await bind(sid, "work", "epoch");
+    store.set(gwSessionIdAtom, sid);
+    vi.useFakeTimers();
+    for (const [index, delay] of [0, 250, 500].entries()) {
+      gap(sid, "epoch");
+      if (delay) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(calls).toHaveLength(index);
+        gap(sid, "epoch");
+      }
+      await vi.advanceTimersByTimeAsync(delay ? 1 : 0);
+      expect(calls).toHaveLength(index + 1);
+      reply(calls[index]!, { session_id: sid, replay_epoch: "epoch", subscription_id: "new-" + index });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isGatewaySessionAttached(sid)).toBe(true);
+    }
+    gap(sid, "epoch");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(3);
+    // An explicit foreground resync must still be able to recover.
+    const resync = resyncActiveSessionAfterHidden("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(4);
+    reply(calls[3]!, { session_id: sid, replay_epoch: "new", subscription_id: "resynced" });
+    await resync;
+    expect(isGatewaySessionAttached(sid)).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    gap(sid, "new");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(5);
+    reply(calls[4]!, { session_id: sid, replay_epoch: "new", subscription_id: "after-quiet" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isGatewaySessionAttached(sid)).toBe(true);
+  });
+
+  it("cancels a queued gap retry after the socket generation changes", async () => {
+    const { store, client, bind, gap, calls, reply, socket } = await openGateway();
+    const sid = "retry-cancel";
+    await bind(sid, "work", "epoch");
+    store.set(gwSessionIdAtom, sid);
+    vi.useFakeTimers();
+    gap(sid, "epoch");
+    await vi.advanceTimersByTimeAsync(0);
+    gap(sid, "epoch");
+    reply(calls[0]!, { session_id: sid, replay_epoch: "epoch", subscription_id: "old" });
+    await vi.advanceTimersByTimeAsync(0);
+    client.close();
+    const pending = client.connect();
+    socket.onopen!();
+    await pending;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("drains overlapping visibility and reconnect triggers once against the latest session after failure", async () => {
+    const { client, store } = await openGateway();
+    store.set(gwSessionIdAtom, "first");
+    let reject!: (error: Error) => void;
+    const request = vi.spyOn(client, "request")
+      .mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }))
+      .mockResolvedValue({ session_id: "latest" });
+    const first = reattachActiveSessionAfterReconnect();
+    const visible = resyncActiveSessionAfterHidden("visible");
+    store.set(gwSessionIdAtom, "latest");
+    const reopened = reattachActiveSessionAfterReconnect();
+    expect(request).toHaveBeenCalledTimes(1);
+    reject(new Error("old socket went away"));
+    await Promise.all([first, visible, reopened]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]![1]).toMatchObject({ session_id: "latest" });
+    expect(store.get(gwSessionIdAtom)).toBe("latest");
+  });
+
+  it("uses a rotated gap epoch only to request a fresh binding for the sole verified owner", async () => {
+    const { store, client, calls, reply, event } = await openGateway();
+    const sid = "rotated";
+    const first = client.request("session.resume", { session_id: sid, profile: "work" });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    reply(calls.shift()!, { session_id: sid, replay_epoch: "old", subscription_id: "sub" });
+    await first;
+    store.set(gwSessionIdAtom, sid);
+    // The verified binding may be the only owner hint before UI persistence.
+    event({ type: "session.replay_gap", session_id: sid, payload: { replay_epoch: "rotated", latest_seq: 2 } });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: "session.resume", params: { session_id: sid, profile: "work" } });
+    expect(client.resolveEventProfile(sid, "rotated")).toBeUndefined();
+    reply(calls[0]!, { session_id: sid, replay_epoch: "authoritative", subscription_id: "next" });
+    await vi.waitFor(() => expect(client.resolveEventProfile(sid, "authoritative")).toBe("work"));
+  });
+
+  it("keeps the gap signal when a resume already holds a full queue of live frames", async () => {
+    const { store, client, calls, reply, event } = await openGateway();
+    const sid = "overflow";
+    store.set(gwSessionIdAtom, sid);
+    rememberSessionProfile(sid, "work");
+    const first = client.request("session.resume", { session_id: sid, profile: "work" });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const binding = { session_id: sid, replay_epoch: "ep", subscription_id: "sub" };
+    reply(calls.shift()!, binding);
+    await first;
+    const pending = reattachActiveSessionAfterReconnect();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    for (let seq = 1; seq <= 2_001; seq++) {
+      event({ type: "message.delta", session_id: sid, session_seq: seq, replay_epoch: "ep", payload: { text: "." } });
+    }
+    event({ type: "session.replay_gap", session_id: sid, payload: { replay_epoch: "ep", latest_seq: 2_002 } });
+    reply(calls.shift()!, binding);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.method).toBe("session.resume");
+    reply(calls.shift()!, { ...binding, subscription_id: "new" });
+    await pending;
+    expect(calls).toEqual([]);
+    expect(client.resolveEventProfile(sid, "ep", "new")).toBe("work");
+  });
+
+  it("rebinds a streaming background session without replacing the foreground chat", async () => {
+    const { store, client, calls, reply, event } = await openGateway();
+    const sid = "background";
+    store.set(gwSessionIdAtom, "foreground");
+    rememberSessionProfile(sid, "work");
+    rememberSessionMapping(sid, sid);
+    const first = client.request("session.resume", { session_id: sid, profile: "work" });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    reply(calls.shift()!, { session_id: sid, replay_epoch: "a", subscription_id: "old" });
+    await first;
+    event({ type: "message.start", session_id: sid, replay_epoch: "a", seq: 11, payload: {} });
+    event({ type: "session.replay_gap", session_id: sid, payload: { replay_epoch: "a", latest_seq: 30 } });
+    expect(isGatewaySessionAttached(sid)).toBe(false);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: "session.resume", params: { session_id: sid, profile: "work" } });
+    reply(calls[0]!, { session_id: sid, replay_epoch: "b", subscription_id: "new", running: true });
+    await vi.waitFor(() => expect(isGatewaySessionAttached(sid)).toBe(true));
+    expect(store.get(gwSessionIdAtom)).toBe("foreground");
+    event({ type: "message.complete", session_id: sid, replay_epoch: "b", seq: 2, payload: { status: "complete" } });
+    expect(store.get(chatRuntimeBySessionAtom)[sid]?.streamStatus).toBe("complete");
+  });
+
+  it("keeps auth suspension when foreground resync runs after 4401", async () => {
+    const { client, socket } = await openGateway();
+    socket.onclose!({ code: 4401 });
+    const force = vi.spyOn(client, "forceReconnect");
+    await resyncActiveSessionAfterHidden("visible");
+    expect(force).not.toHaveBeenCalled();
+    expect(client.state).toBe("closed");
+  });
+
+  it.each([true, false])("restores a cold-start alias and owner (socket already open = %s)", async (alreadyOpen) => {
+    const { calls, store, reply } = await openGateway((store) => {
+      rememberSessionMapping("cold-gw", "cold-persistent");
+      rememberSessionProfile("cold-gw", "work");
+      store.set(activeSessionIdAtom, "cold-persistent");
+      store.set(chatRuntimeBySessionAtom, { "cold-gw": createEmptyChatRuntime() });
+    }, alreadyOpen);
+    expect(store.get(gwSessionIdAtom)).toBe("cold-gw");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({
+      method: "session.resume", params: { session_id: "cold-persistent", profile: "work" },
+    });
+    reply(calls[0]!, { session_id: "fresh-gw", stored_session_id: "cold-persistent" });
+    await vi.waitFor(() => expect(store.get(gwSessionIdAtom)).toBe("fresh-gw"));
+  });
+});

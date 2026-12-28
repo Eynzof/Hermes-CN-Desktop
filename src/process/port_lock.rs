@@ -151,6 +151,12 @@ pub(crate) fn positive_pid(pid: u32) -> Option<libc::pid_t> {
     libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 0)
 }
 
+/// PID 1 is a valid probe target, but never a process we may terminate.
+#[cfg(unix)]
+pub(crate) fn process_kill_target(pid: u32) -> Option<libc::pid_t> {
+    positive_pid(pid).filter(|&pid| pid > 1)
+}
+
 /// Convert a `u32` process-group leader PID into the negative `pid_t` target
 /// for `libc::kill(-pgid, sig)`.
 ///
@@ -159,7 +165,7 @@ pub(crate) fn positive_pid(pid: u32) -> Option<libc::pid_t> {
 /// would overflow `-i32::MIN` or wrap positive, e.g. `u32::MAX` → `+1`).
 #[cfg(unix)]
 pub(crate) fn process_group_kill_target(pid: u32) -> Option<libc::pid_t> {
-    positive_pid(pid).filter(|&pid| pid > 1).map(|pid| -pid)
+    process_kill_target(pid).map(|pid| -pid)
 }
 
 /// Best-effort PID liveness check.
@@ -790,6 +796,20 @@ mod tests {
         assert_eq!(process_group_kill_target(2), Some(-2));
         assert_eq!(positive_pid(i32::MAX as u32), Some(i32::MAX));
         assert_eq!(process_group_kill_target(i32::MAX as u32), Some(-i32::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destructive_targets_exclude_init_for_individual_and_group_signals() {
+        assert_eq!(positive_pid(1), Some(1));
+        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(process_kill_target(pid), None);
+            assert_eq!(process_group_kill_target(pid), None);
+        }
+        for pid in [2, i32::MAX] {
+            assert_eq!(process_kill_target(pid as u32), Some(pid));
+            assert_eq!(process_group_kill_target(pid as u32), Some(-pid));
+        }
     }
 
     #[cfg(unix)]

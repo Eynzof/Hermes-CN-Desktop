@@ -210,7 +210,7 @@ struct WsClosedPayload {
 fn begin_relay(state: &AppState, handle: GatewayWsHandle) -> Result<(), AppError> {
     let mut inner = state.inner.lock()?;
     if let Some(prev) = inner.gateway_ws.replace(handle) {
-        prev.abort.store(true, Ordering::Relaxed);
+        prev.abort.store(true, Ordering::Release);
         prev.notify.notify_waiters();
     }
     Ok(())
@@ -220,7 +220,7 @@ fn close_relay(state: &AppState, connection_id: &str) -> Result<(), AppError> {
     let mut inner = state.inner.lock()?;
     if let Some(handle) = inner.gateway_ws.as_ref() {
         if handle.connection_id == connection_id {
-            handle.abort.store(true, Ordering::Relaxed);
+            handle.abort.store(true, Ordering::Release);
             handle.notify.notify_waiters();
             inner.gateway_ws = None;
         }
@@ -543,7 +543,14 @@ pub async fn gateway_ws_open(
         result = connect_gateway_stream(&app, &state) => result,
     };
     let stream = match connected {
-        Ok(stream) => stream,
+        // Replacement can race the successful dial after select polled cancellation.
+        Ok(stream) => {
+            if abort.load(Ordering::Acquire) {
+                drop(stream);
+                return Err(AppError::GatewayWs("relay closed".into()));
+            }
+            stream
+        }
         Err(err) => {
             close_relay(&state, &connection_id)?;
             return Err(err);
@@ -568,11 +575,12 @@ pub async fn gateway_ws_open(
             let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                if abort_w.load(Ordering::Relaxed) {
+                let cancelled = notify_w.notified();
+                if abort_w.load(Ordering::Acquire) {
                     break;
                 }
                 tokio::select! {
-                    _ = notify_w.notified() => break,
+                    _ = cancelled => break,
                     _ = keepalive.tick() => {
                         // Empty payload; uvicorn just needs the frame to keep the
                         // socket alive (and the send flushes any pending pong).
@@ -605,7 +613,8 @@ pub async fn gateway_ws_open(
             let mut close_code: Option<u16> = None;
             let mut batcher = RelayFrameBatcher::new();
             loop {
-                if abort_r.load(Ordering::Relaxed) {
+                let cancelled = notify_r.notified();
+                if abort_r.load(Ordering::Acquire) {
                     break;
                 }
                 let flush_deadline = batcher.next_flush_deadline();
@@ -617,7 +626,7 @@ pub async fn gateway_ws_open(
                 };
                 tokio::pin!(flush_sleep);
                 tokio::select! {
-                    _ = notify_r.notified() => break,
+                    _ = cancelled => break,
                     _ = &mut flush_sleep => {
                         if let Some(frames) = batcher.flush(Instant::now()) {
                             emit_relay_frames(&app_r, &cid, frames);
@@ -660,7 +669,7 @@ pub async fn gateway_ws_open(
                 emit_relay_frames(&app_r, &cid, frames);
             }
             // Wake the writer so it closes the socket too.
-            abort_r.store(true, Ordering::Relaxed);
+            abort_r.store(true, Ordering::Release);
             notify_r.notify_waiters();
             // Drop the handle if it is still ours (a newer open may have replaced it).
             if let Ok(mut inner) = app_r.state::<AppState>().inner.lock() {
@@ -908,6 +917,7 @@ mod tests {
             notify: Arc::new(Notify::new()),
         };
         let old = handle("old");
+        let aborted = old.abort.clone();
         let notify = old.notify.clone();
         let cancelled = notify.notified();
         begin_relay(&state, old).unwrap();
@@ -915,6 +925,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), cancelled)
             .await
             .unwrap();
+        assert!(aborted.load(Ordering::Acquire));
         close_relay(&state, "old").unwrap();
         assert_eq!(
             state

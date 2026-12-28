@@ -3,7 +3,7 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::process::dashboard::{build_gateway_url, fetch_session_token};
-use crate::state::AppState;
+use crate::state::{AppState, AppStateInner};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,25 +178,17 @@ pub struct RefreshGatewayResult {
 pub async fn refresh_gateway_url(
     state: State<'_, AppState>,
 ) -> Result<RefreshGatewayResult, AppError> {
-    let (api_base_url, current_token, mode) = {
-        let inner = state.inner.lock()?;
-        (
-            inner.api_base_url.clone(),
-            inner.session_token.clone(),
-            inner.connection_mode,
-        )
-    };
+    refresh_gateway_url_for_state(&state).await
+}
 
-    // Remote tokens are static (Settings or env), never rotated by a local
-    // dashboard restart — return the current connection unchanged instead of
-    // scraping the remote's HTML for a token it doesn't embed.
-    if mode == crate::connection::ConnectionMode::Remote {
+async fn refresh_gateway_url_for_state(state: &AppState) -> Result<RefreshGatewayResult, AppError> {
+    let (api_base_url, current_token) = {
         let inner = state.inner.lock()?;
-        return Ok(RefreshGatewayResult {
-            gateway_url: inner.gateway_url.clone(),
-            session_token: inner.session_token.clone(),
-        });
-    }
+        if let Some(current) = fixed_gateway_url(&inner) {
+            return Ok(current);
+        }
+        (inner.api_base_url.clone(), inner.session_token.clone())
+    };
 
     let env_token = std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
         .ok()
@@ -212,18 +204,47 @@ pub async fn refresh_gateway_url(
         None => fetch_session_token(&api_base_url).await.or(current_token),
     };
 
-    let fresh_url = build_gateway_url(&api_base_url, fresh_token.as_deref());
+    let mut inner = state.inner.lock()?;
+    Ok(finish_gateway_refresh(
+        &mut inner,
+        &api_base_url,
+        fresh_token,
+    ))
+}
 
-    {
-        let mut inner = state.inner.lock()?;
-        inner.gateway_url = fresh_url.clone();
-        inner.session_token = fresh_token.clone();
+// Native connections use one-shot tickets. Remote tokens are static. Check
+// again after fetching because a switch can happen even at the same origin.
+fn fixed_gateway_url(inner: &AppStateInner) -> Option<RefreshGatewayResult> {
+    if let Some(native) = &inner.native_gateway {
+        return Some(RefreshGatewayResult {
+            gateway_url: build_gateway_url(&native.endpoint().api_origin, None),
+            session_token: None,
+        });
     }
-
-    Ok(RefreshGatewayResult {
-        gateway_url: fresh_url,
-        session_token: fresh_token,
+    (inner.connection_mode == crate::connection::ConnectionMode::Remote).then(|| {
+        RefreshGatewayResult {
+            gateway_url: inner.gateway_url.clone(),
+            session_token: inner.session_token.clone(),
+        }
     })
+}
+
+fn finish_gateway_refresh(
+    inner: &mut AppStateInner,
+    requested_url: &str,
+    token: Option<String>,
+) -> RefreshGatewayResult {
+    if let Some(current) = fixed_gateway_url(inner) {
+        return current;
+    }
+    if inner.api_base_url == requested_url {
+        inner.gateway_url = build_gateway_url(requested_url, token.as_deref());
+        inner.session_token = token;
+    }
+    RefreshGatewayResult {
+        gateway_url: inner.gateway_url.clone(),
+        session_token: inner.session_token.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +254,54 @@ mod reported_phase_tests {
     use crate::desktop_control::ManagedRuntimeDesiredState;
     use crate::gateway_watchdog::Phase;
     use pretty_assertions::assert_eq;
+
+    fn native_client(
+        origin: &str,
+    ) -> std::sync::Arc<crate::process::gateway_control::NativeGatewayClient> {
+        use crate::process::gateway_control::{GatewayEndpoint, NativeGatewayClient};
+        let endpoint: GatewayEndpoint = serde_json::from_value(serde_json::json!({
+            "profile_id": "default", "instance_id": "test", "runtime_protocol": 1,
+            "api_origin": origin, "capabilities": ["session-authority-v1"]
+        }))
+        .unwrap();
+        std::sync::Arc::new(NativeGatewayClient::new(endpoint, None, vec![], vec![]))
+    }
+
+    #[test]
+    fn late_dashboard_refresh_cannot_return_tokens_after_a_native_switch() {
+        let state = crate::state::AppState::default();
+        let mut inner = state.inner.lock().unwrap();
+        let origin = "http://127.0.0.1:9120";
+        inner.api_base_url = origin.into();
+        inner.gateway_url = super::build_gateway_url(origin, Some("legacy"));
+        inner.session_token = Some("legacy".into());
+        inner.native_gateway = Some(native_client(origin));
+        let result = super::finish_gateway_refresh(&mut inner, origin, Some("late".into()));
+        assert_eq!(result.gateway_url, "ws://127.0.0.1:9120/api/ws");
+        assert_eq!(result.session_token, None);
+        assert_eq!(inner.session_token.as_deref(), Some("legacy"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn native_gateway_refresh_skips_html_and_never_returns_a_legacy_token() {
+        let server = wiremock::MockServer::start().await;
+        let state = crate::state::AppState::default();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.gateway_url = super::build_gateway_url(&server.uri(), None);
+            inner.session_token = Some("legacy".into());
+            inner.native_gateway = Some(native_client(&server.uri()));
+        }
+        let result = super::refresh_gateway_url_for_state(&state).await.unwrap();
+        assert_eq!(
+            result.gateway_url,
+            format!("ws://{}/api/ws", server.address())
+        );
+        assert_eq!(result.session_token, None);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     #[test]
     fn off_with_bot_profiles_is_starting_until_the_watchdog_decides() {

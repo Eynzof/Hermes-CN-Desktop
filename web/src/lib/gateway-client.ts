@@ -7,6 +7,7 @@ import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeS
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
+import { createGatewaySocket } from "./gateway-socket-path";
 import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState } from "./version-check";
 import {
@@ -98,6 +99,7 @@ export class GatewayClient {
   private cleanupWakeListeners: (() => void) | null = null;
 
   get state() { return this._state; }
+  get isAuthSuspended() { return this.authSuspended; }
 
   private setState(s: ConnectionState) {
     if (this._state === s) return;
@@ -749,6 +751,7 @@ export class GatewayClient {
     return this.canonical.resolveProfileForEvent(sessionId, replayEpoch, subscriptionId);
   }
   hasAmbiguousProfile(sessionId: string) { return this.canonical.hasAmbiguousProfile(sessionId); }
+  invalidateSessionReplay(sessionId: string, profile: string) { this.canonical.invalidateSessionReplay(sessionId, profile); }
   isForeignEventForProfile(sessionId: string, mountedProfile: string | undefined, replayEpoch?: string, subscriptionId?: string) {
     return this.canonical.isForeignEventForProfile(sessionId, mountedProfile, replayEpoch, subscriptionId);
   }
@@ -778,11 +781,6 @@ export class GatewayClient {
 }
 
 let instance: GatewayClient | null = null;
-
-// The socket factory picks native webview WebSocket vs Rust relay (and flips
-// automatically when a packaged webview blocks ws:// from tauri://); the
-// protocol layer above is identical either way. See gateway-socket-path.ts.
-import { createGatewaySocket } from "./gateway-socket-path";
 
 export function getGatewayClient(): GatewayClientLike {
   if (instance) return instance;

@@ -206,12 +206,13 @@ export function extractRouteFromUpdatedEvent(
   if (status === "refused") {
     const fallbackModel = nonEmpty(payload.model) ?? existing?.model;
     const fallbackProvider = nonEmpty(payload.provider) ?? existing?.provider ?? "";
-    const route = existing && existing.model === fallbackModel
+    const reusedExisting = existing != null && existing.model === fallbackModel;
+    const route = reusedExisting
       ? { ...existing, pending: null }
       : synthesizeLegacyRouteView({ model: fallbackModel, provider: fallbackProvider });
     return {
       route: route ?? undefined,
-      fromWireRouteView: Boolean(existing?.token && route === existing),
+      fromWireRouteView: reusedExisting && Boolean(existing.token),
       deferredRefused,
     };
   }
@@ -229,12 +230,13 @@ export function extractRouteFromUpdatedEvent(
           state: "awaiting_confirm",
         }
       : existing?.pending ?? null;
-    const route = existing && existing.model === committedModel
+    const reusedExisting = existing != null && existing.model === committedModel;
+    const route = reusedExisting
       ? { ...existing, pending }
       : synthesizeLegacyRouteView({ model: committedModel, provider: committedProvider, pending });
     return {
       route: route ?? undefined,
-      fromWireRouteView: Boolean(existing?.token),
+      fromWireRouteView: reusedExisting && Boolean(existing.token),
       deferredAwaitingConfirm,
     };
   }

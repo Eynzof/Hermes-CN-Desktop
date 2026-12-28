@@ -310,6 +310,30 @@ describe("GatewayClient", () => {
     expect(MockWebSocket.instances.length).toBeGreaterThan(1);
   });
 
+  it("clears 4401 suspension on a successful direct dial and retries a later transient close", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    client.enableAutoReconnect();
+    const initial = client.connect();
+    MockWebSocket.instances[0].open();
+    await initial;
+    MockWebSocket.instances[0].close(4401, "expired");
+    expect(client.isAuthSuspended).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+
+    // An explicit successful connect can follow re-auth without forceReconnect.
+    const login = client.connect();
+    expect(client.isAuthSuspended).toBe(true);
+    MockWebSocket.instances[1].open();
+    await login;
+    expect(client.isAuthSuspended).toBe(false);
+    MockWebSocket.instances[1].close(1006);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    client.close();
+  });
+
   it("keeps normal backoff on a non-auth (1006-like) close", async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0);

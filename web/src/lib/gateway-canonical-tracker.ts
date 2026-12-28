@@ -37,6 +37,12 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** Core puts the overflow epoch inside payload, unlike normal live frames. */
+export function eventReplayEpoch(frame: Record<string, unknown>): string | undefined {
+  return asNonEmptyString(frame.replay_epoch) ??
+    (frame.type === "session.replay_gap" ? asNonEmptyString(asRecord(frame.payload)?.replay_epoch) : undefined);
+}
+
 /** The authority's prompt_id wins over any legacy request_id on the same event. */
 export function promptRequestId(payload: Record<string, unknown>): string {
   return asNonEmptyString(payload.prompt_id) ?? asNonEmptyString(payload.request_id) ?? "";
@@ -263,6 +269,16 @@ export class CanonicalSessionTracker {
     return Boolean(cleanEpoch || cleanSub || this.hasAmbiguousProfile(sessionId));
   }
 
+  /** Invalidate only after the runtime has verified and routed the gap using
+   * the old binding. A gap itself is never proof of a new subscription. */
+  invalidateSessionReplay(sessionId: string, profile: string): void {
+    const meta = this.getSession(sessionId, profile);
+    if (!meta) return;
+    meta.lastSequence = undefined;
+    meta.replayEpoch = undefined;
+    meta.subscriptionId = undefined;
+  }
+
   /** Invalidate a cached confirmation challenge token on user cancel (H192 P0-6). */
   clearConfirmToken(sessionId: string, operation = "model", profile?: string): void {
     const meta = this.getSession(sessionId, profile);
@@ -412,7 +428,7 @@ export class CanonicalSessionTracker {
 
   private matchesIdentity(entry: CanonicalSessionMeta, frame: Record<string, unknown>): boolean {
     const profile = asNonEmptyString(frame.profile) ?? asNonEmptyString(asRecord(frame.payload)?.profile);
-    const epoch = asNonEmptyString(frame.replay_epoch);
+    const epoch = eventReplayEpoch(frame);
     const sub = asNonEmptyString(frame.subscription_id);
     return (!profile || entry.profile === profile) && (!epoch || entry.replayEpoch === epoch) &&
       (!sub || entry.subscriptionId === sub);
@@ -430,10 +446,17 @@ export class CanonicalSessionTracker {
     }
     const payload = asRecord(rawFrame.payload);
     const frameProfile = asNonEmptyString(rawFrame.profile) ?? asNonEmptyString(payload?.profile);
-    const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
+    const frameEpoch = eventReplayEpoch(rawFrame);
     const frameSub = asNonEmptyString(rawFrame.subscription_id);
     const matches = this.matchingEntries(sid).filter((meta) => this.matchesIdentity(meta, rawFrame));
     let meta = matches.length === 1 ? matches[0] : undefined;
+    // Ring eviction can rotate the epoch before overflow is reported. A
+    // gap may ask the sole owner to revalidate, but cannot bind the new
+    // epoch, route other frames or disambiguate colliding profile IDs.
+    if (!meta && eventType === "session.replay_gap" && frameEpoch && !frameSub) {
+      const owner = this.resolveProfileForEvent(sid);
+      if (owner && (!frameProfile || frameProfile === owner)) return true;
+    }
     if (!meta && (frameEpoch || frameSub)) {
       if (this.earlyFrames.length >= 2_000) this.earlyFrames.shift();
       this.earlyFrames.push(rawFrame);
@@ -448,6 +471,8 @@ export class CanonicalSessionTracker {
   private recordFrame(meta: CanonicalSessionMeta, rawFrame: Record<string, unknown>): void {
     const eventType = asNonEmptyString(rawFrame.type);
     const payload = asRecord(rawFrame.payload);
+    // latest_seq is the server's head, not a sequence the viewer received.
+    if (eventType === "session.replay_gap") return;
     const seq = asInt(rawFrame.session_seq) ?? asInt(rawFrame.seq);
     if (seq !== undefined && seq >= (meta.lastSequence ?? 0)) meta.lastSequence = seq;
     // Never invent or overwrite meta.replayEpoch from an incoming event frame:

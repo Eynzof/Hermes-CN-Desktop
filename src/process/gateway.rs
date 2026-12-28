@@ -11,6 +11,8 @@ use fs2::FileExt;
 use serde_json::Value;
 
 use crate::process::gateway_stop::{stop_gateways, Target};
+#[cfg(unix)]
+use crate::process::port_lock::{pid_is_running, process_kill_target};
 use crate::process::runtime::RuntimeInstallRecord;
 
 const GATEWAY_PID_FILE: &str = "gateway.pid";
@@ -199,21 +201,6 @@ fn record_looks_like_gateway(record: &GatewayRuntimeRecord) -> bool {
         return false;
     }
     command_line_looks_like_gateway(&record.argv.join(" "))
-}
-
-#[cfg(unix)]
-fn positive_pid(pid: u32) -> Option<libc::pid_t> {
-    // POSIX kill(2) treats non-positive values as process groups or broadcasts.
-    i32::try_from(pid).ok().filter(|pid| *pid > 0)
-}
-
-#[cfg(unix)]
-fn pid_is_running(pid: u32) -> bool {
-    let Some(pid) = positive_pid(pid) else {
-        return false;
-    };
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(windows)]
@@ -656,7 +643,7 @@ pub fn unpark_profile(hermes_home: &str) -> Result<(), String> {
 
 #[cfg(unix)]
 pub(crate) fn terminate_pid_until(pid: u32, force: bool, _deadline: Instant) {
-    let Some(pid) = positive_pid(pid) else {
+    let Some(pid) = process_kill_target(pid) else {
         return;
     };
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
@@ -926,6 +913,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn kill_only_accepts_positive_representable_pids() {
+        use crate::process::port_lock::positive_pid;
+
         for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
             assert_eq!(positive_pid(pid), None);
             assert!(!pid_is_running(pid));

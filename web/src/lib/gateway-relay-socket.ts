@@ -18,6 +18,10 @@
 // Every event is tagged with connectionId so a stale relay from a previous
 // connection can never deliver into this socket.
 
+import { invokeCommand, safeUnlisten, type TauriIpcError } from "./tauri-bridge-parts/ipc-helpers";
+
+const AUTH_EXPIRED_PREFIX = "AUTH_SESSION_EXPIRED";
+
 interface RelayMessagePayload {
   connectionId: string;
   data: string;
@@ -45,41 +49,23 @@ interface RelayClose {
 // IPC rejects with AppErrorIpc { code, kind, message }, older shells with a
 // string. Peer Close events already carry the numeric WebSocket code.
 function relayClose(error: unknown): RelayClose {
-  const payload = error && typeof error === "object"
-    ? error as { code?: unknown; message?: unknown; reason?: unknown }
+  // invokeCommand normalizes string AppError codes but preserves numeric
+  // WebSocket close codes and reason fields on the original rejection.
+  const original = (error as TauriIpcError | undefined)?.raw ?? error;
+  const payload = original && typeof original === "object"
+    ? original as { code?: unknown; message?: unknown; reason?: unknown }
     : {};
   const reason = [payload.reason, payload.message, error].find(
     (value): value is string => typeof value === "string",
   ) ?? "Gateway relay failed";
   const raw = typeof payload.code === "string" ? payload.code.toLowerCase() : payload.code;
   const code = typeof raw === "number" ? raw
-    : raw === "4401" || raw === "auth_session_expired" || reason.includes("AUTH_SESSION_EXPIRED") ? 4401
+    : raw === "4401" || raw === "auth_session_expired" || reason.includes(AUTH_EXPIRED_PREFIX) ? 4401
     : raw === "4403" || raw === "origin_violation" ? 4403 : undefined;
   return { code, reason };
 }
 
 type UnlistenFn = () => void;
-type TauriInvokeFn = typeof import("@tauri-apps/api/core").invoke;
-
-let cachedInvoke: TauriInvokeFn | null = null;
-let invokePromise: Promise<TauriInvokeFn> | null = null;
-
-function getTauriInvoke(): Promise<TauriInvokeFn> {
-  if (cachedInvoke) return Promise.resolve(cachedInvoke);
-  if (!invokePromise) {
-    invokePromise = import("@tauri-apps/api/core").then(
-      ({ invoke }) => {
-        cachedInvoke = invoke;
-        return invoke;
-      },
-      (error) => {
-        invokePromise = null;
-        throw error;
-      },
-    );
-  }
-  return invokePromise;
-}
 
 function nextConnectionId(): string {
   try {
@@ -125,10 +111,7 @@ export class GatewayRelaySocket {
 
   private async open(): Promise<void> {
     try {
-      const [invoke, { listen }] = await Promise.all([
-        getTauriInvoke(),
-        import("@tauri-apps/api/event"),
-      ]);
+      const { listen } = await import("@tauri-apps/api/event");
 
       if (this.readyState !== GatewayRelaySocket.CONNECTING) return;
       this.unlistenMessage = await listen<RelayMessagePayload>("gateway-ws-message", ({ payload }) => {
@@ -144,7 +127,7 @@ export class GatewayRelaySocket {
       if (this.readyState !== GatewayRelaySocket.CONNECTING) return;
 
       this.opening = true;
-      await invoke("gateway_ws_open", { input: { connectionId: this.connectionId } });
+      await invokeCommand<void>("gateway_ws_open", { input: { connectionId: this.connectionId } });
       if (this.readyState !== GatewayRelaySocket.CONNECTING) {
         this.closeRelay();
         return;
@@ -175,13 +158,13 @@ export class GatewayRelaySocket {
   }
 
   private async flush() {
-    if (this.writing || !cachedInvoke) return;
+    if (this.writing) return;
     this.writing = true;
     try {
       // Serialize IPC calls so a later send cannot overtake a queued frame.
       while (this.readyState === GatewayRelaySocket.OPEN && this.outgoing.length) {
         const data = this.outgoing.shift()!;
-        await cachedInvoke("gateway_ws_send", { input: { connectionId: this.connectionId, data } });
+        await invokeCommand<void>("gateway_ws_send", { input: { connectionId: this.connectionId, data } });
       }
     } catch (error) {
       if (this.readyState === GatewayRelaySocket.OPEN) this.closeRelay();
@@ -192,7 +175,7 @@ export class GatewayRelaySocket {
   }
 
   private closeRelay() {
-    void cachedInvoke?.("gateway_ws_close", { input: { connectionId: this.connectionId } }).catch(() => {});
+    void invokeCommand<void>("gateway_ws_close", { input: { connectionId: this.connectionId } }).catch(() => {});
   }
 
   close(): void {
@@ -207,16 +190,18 @@ export class GatewayRelaySocket {
     this.outgoing.length = this.incoming.length = 0;
     this.detachListeners();
     try {
-      if (failed) this.onerror?.(event);
+      // onerror detaches the current socket. Auth failures must reach onclose
+      // with their code intact to suspend automatic reconnect.
+      if (failed && event.code !== 4401 && event.code !== 4403) this.onerror?.(event);
     } finally {
       this.onclose?.(event);
     }
   }
 
   private detachListeners(): void {
-    this.unlistenMessage?.();
-    this.unlistenBatch?.();
-    this.unlistenClosed?.();
+    safeUnlisten(this.unlistenMessage);
+    safeUnlisten(this.unlistenBatch);
+    safeUnlisten(this.unlistenClosed);
     this.unlistenMessage = null;
     this.unlistenBatch = null;
     this.unlistenClosed = null;
