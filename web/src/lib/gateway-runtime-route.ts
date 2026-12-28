@@ -1,7 +1,8 @@
+import { sessionOwnerKey } from "./connection-scope";
 import type { GatewayEvent } from "@hermes/protocol";
 import type { getDefaultStore } from "jotai";
 import { getGatewayClient } from "@/lib/gateway-client";
-import { eventReplayEpoch } from "@/lib/gateway-canonical-tracker";
+import { eventReplayEpoch } from "@hermes/gateway-client";
 import { resolvePersistentSessionId, sessionAttachment } from "@/lib/session-map";
 import { attachedSessionOwner, launchProfile } from "@/lib/session-profile";
 import {
@@ -24,7 +25,7 @@ export type RouteRuntimeStore = ReturnType<typeof getDefaultStore>;
 const routeResumeWatermark = new Map<string, { seq: number; replayEpoch?: string }>();
 
 function watermarkKey(profile: string, sessionId: string): string {
-  return JSON.stringify([profile, sessionId]);
+  return sessionOwnerKey(profile, sessionId);
 }
 
 export function recordRouteResumeWatermark(

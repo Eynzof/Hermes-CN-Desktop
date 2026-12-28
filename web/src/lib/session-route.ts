@@ -8,7 +8,7 @@ import {
 } from "@hermes/protocol";
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import { GatewayRpcError } from "@/lib/gateway-client";
-import { RouteUnconfirmedError } from "@/lib/gateway-model-parse";
+import { RouteUnconfirmedError } from "@hermes/gateway-client";
 import { storedSessionModel } from "@/lib/session-model-override";
 
 export { RouteUnconfirmedError };

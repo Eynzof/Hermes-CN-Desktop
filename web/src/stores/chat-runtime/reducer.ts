@@ -5,8 +5,8 @@ import {
   type GatewayEvent,
   type HermesMessagePart,
 } from "@hermes/protocol";
-import { approvalChoices, promptRequestId } from "@/lib/gateway-canonical";
-import { asGeneration } from "@/lib/gateway-reconnect";
+import { approvalChoices, promptRequestId } from "@hermes/gateway-client";
+import { asGeneration } from "@hermes/gateway-client";
 import { matchesActiveProgress } from "./resume-turn";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import {

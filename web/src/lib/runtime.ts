@@ -516,6 +516,7 @@ declare global {
       currentProfile?: string;
       /** "managed" for desktop-owned runtime, "local"/"remote" for attached backends. */
       connectionMode?: ConnectionMode;
+      principal?: string;
       backendReady?: boolean;
       /** True while the managed dashboard is intentionally restarting (profile switch, update, etc.). */
       backendRestarting?: boolean;

@@ -1,18 +1,22 @@
 import { invalidateAttachedSessions } from "./session-map";
 import type { GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
-import { launchProfile, setExplicitProfileRouting } from "./session-profile";
-import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, normalizeCanonicalResult } from "./gateway-canonical";
-import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeState } from "./gateway-model-parse";
-import { executeCanonicalRequest } from "./gateway-canonical-rpc";
-import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
+import { isSharedSessionId, launchProfile, setExplicitProfileRouting } from "./session-profile";
+import {
+  CanonicalSessionEngine, JsonRpcGatewayError, ROUTE_GUARD_CAPABILITY, RouteUnconfirmedError, SessionBindings,
+  executeSessionAction, isGuardedCanonicalWrite, normalizeCanonicalResult, ownerKey,
+  type CanonicalDescribeState, type Envelope, type Frame, type Operation, type SessionOwner, type WantedSessions,
+} from "@hermes/gateway-client";
+import { gatewayAuthority } from "./connection-scope";
+import { SessionOutbox, operationForWrite } from "./session-outbox";
+import { readSessionHistory } from "./session-history";
 import { installGatewayWakeListeners } from "./gateway-wake";
 import { openGatewaySocket } from "./gateway-transport";
 import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState } from "./version-check";
 import {
-  METHOD_NOT_FOUND, clarifyPayloadFromRequest, expireEventForCancel, isServerRequestFrame,
-  translateLegacyAnswer, translateServerRequest, type OpenServerRequest, type ServerRequestFrame,
+  METHOD_NOT_FOUND, ServerRequestCards, legacyRequests,
+  translateLegacyAnswer, translateServerRequest, type ServerRequestFrame,
 } from "./gateway-server-requests";
 import {
   GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
@@ -33,13 +37,6 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 15_000;
 const RECONNECT_EXP_CAP = 4;
-const RECONNECT_MAX_ATTEMPTS = Infinity;
-
-interface PendingRequest {
-  resolve: (v: unknown) => void;
-  reject: (e: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
 
 export class GatewayClient {
   private readonly socketFactory: GatewaySocketFactory;
@@ -54,23 +51,60 @@ export class GatewayClient {
   private stateListeners = new Set<(s: ConnectionState) => void>();
   private typedListeners = new Map<string, Set<(ev: GatewayEvent) => void>>();
   private anyListeners = new Set<(ev: GatewayEvent) => void>();
-  private pending = new Map<string, PendingRequest>();
-  private nextId = 1;
-  private lateReceipts = new EventTarget();
+  private engine?: CanonicalSessionEngine;
+  private wanted: WantedSessions = new Map();
+  private readonly delivery = new SessionOutbox((owner, reason) => {
+    this.emit({ type: "gateway.outbox_paused", payload: { owner, reason } });
+  });
+  hasSubmissionReceipt(id: string, profile: string, submission: string) {
+    return this.delivery.hasReceipt(this.canonical.owner(id, profile), submission);
+  }
+
+  async submitOperation(operation: Operation, options?: GatewayRequestOptions | number) {
+    const socket = this.ws;
+    if (!socket || !this.engine) throw new Error("WebSocket not connected");
+    await this.ensureCanonicalDescribe(socket);
+    if (socket !== this.ws) throw new Error("Stale session generation");
+    this.delivery.verifyWrite(this.canonical, operation);
+    return this.delivery.outbox.enqueue(operation, (method, params) => {
+      this.delivery.verifyWrite(this.canonical, operation);
+      return this.send<Frame>(method, params, options, socket);
+    }, typeof options === "object" ? () => options.dispatch?.beforeSend() : undefined);
+  }
+
+  private restoreOutbox(socket: GatewaySocket, receiptsOnly = false) {
+    if (!this.isCanonicalGateway || this.describeState !== "resolved") return;
+    const engine = this.engine;
+    if (!engine) return;
+    void this.delivery.restore(this.canonical, async (row: Envelope) => {
+      if (socket !== this.ws) throw new Error("Stale session generation");
+      if (!row.admission_id) {
+        this.delivery.verifyWrite(this.canonical, row);
+        const snapshot = await engine.resume(row.owner, { automatic: true });
+        if (snapshot.session_id !== row.owner.session_id) throw new Error("Session owner changed");
+      }
+      await this.delivery.outbox.recover(row, (method, params) => {
+        if (method !== "prompt.receipt") this.delivery.verifyWrite(this.canonical, row);
+        return this.send<Frame>(method, params, undefined, socket);
+      });
+    }, receiptsOnly).catch(() => {
+      if (this.ws === socket) this.emit({ type: "gateway.outbox_unavailable", payload: {} });
+    });
+  }
+  hasWantedSession(id: string, profile: string) {
+    return this.wanted.has(ownerKey(this.canonical.owner(id, profile)));
+  }
   private abortConnect: ((reason?: string, state?: ConnectionState) => void) | null = null;
   /** 服务端请求（新内核）：按 id 记着还没答完的，撤回和断线回放都按它对。 */
-  private openServerRequests = new Map<string, OpenServerRequest>();
+  private readonly openServerRequests = new ServerRequestCards(event => this.emit(event));
   /** 规范 `hermes-gateway-v1` Session Authority 协议状态与代次跟踪。 */
-  private readonly canonical = new CanonicalSessionTracker((params) => this.dispatchEventFrame(params));
-  /**
-   * 当前连接的网关是否接受 `client.capabilities {server_requests: true}`。
-   * null = 还没答复；false = 旧内核（cn.27 没有这个方法）。只用于诊断，
-   * 应答走哪套协议按 request_id 判断（见 gateway-server-requests.ts）。
-   */
-  private _serverRequests: boolean | null = null;
+  private canonical = this.newBindings();
+  private newBindings() {
+    return new SessionBindings(params => this.engine?.ingest(params), gatewayAuthority());
+  }
   private describePromise: Promise<void> | null = null;
+  get serverRequestsSupported(): boolean | null { return this.engine?.serverRequestsSupported ?? null; }
 
-  get serverRequestsSupported(): boolean | null { return this._serverRequests; }
   get isCanonicalGateway(): boolean {
     return this.canonical.isCanonicalGateway || runtime.isNativeGateway();
   }
@@ -119,8 +153,8 @@ export class GatewayClient {
   }
 
   connect(options?: GatewayConnectOptions | number): Promise<void> {
-    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
+    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     this.intentionalClose = false;
     this.cancelReconnect();
     const webapp = runtime.isGatewayWebapp();
@@ -176,8 +210,8 @@ export class GatewayClient {
   }
 
   private connectVerified(options?: GatewayConnectOptions | number, protocols?: string[]): Promise<void> {
-    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
+    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
 
     const connectTimeoutMs =
       typeof options === "number"
@@ -211,14 +245,7 @@ export class GatewayClient {
         this.cancelReconnect();
         this.reconnectAttempts = 0;
         this.authSuspended = false;
-        // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
-        // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
-        this.advertiseCapabilities(ws);
-        // 每条新 socket 建立时重置旧能力缓存；凡原生网关或已识别规范网关的连接立即协商 runtime.describe。
-        this.canonical.resetDescribeForNewSocket();
-        if (runtime.isNativeGateway() || this.canonical.isCanonicalGateway) {
-          this.probeCanonicalRuntime(ws);
-        }
+        if (runtime.isNativeGateway() || this.canonical.isCanonicalGateway) this.probeCanonicalRuntime(ws);
         this.setState("open");
         resolve();
       };
@@ -233,9 +260,12 @@ export class GatewayClient {
         settleConnectError(new Error(reason), state);
       };
 
-      // Hard version-compatibility gate: refuse to open a WebSocket against an
-      // unchecked or incompatible backend. The cached state is invalidated by
-      // runtime reconnect / profile-switch helpers in runtime.ts.
+      // Retire the previous channel before even constructing a new link.
+      if (this.ws) {
+        this.ws = null;
+        this.rejectPending("WebSocket closed");
+        this.emitDisconnect();
+      }
       try {
         assertCompatible();
         ws = this.socketFactory(runtime.getGatewayUrl(), protocols);
@@ -247,9 +277,6 @@ export class GatewayClient {
         reject(e instanceof Error ? e : new Error(String(e)));
         return;
       }
-      // A CLOSING socket can be replaced before onclose runs. Its callbacks
-      // are ignored after replacement, so retire its subscriptions here too.
-      if (this.ws && this.ws !== ws) this.emitDisconnect();
       this.ws = ws;
       this.abortConnect = abortConnect;
 
@@ -257,25 +284,44 @@ export class GatewayClient {
         if (!isCurrentSocket()) return;
         if (settled) return;
         this.ws = null;
+        this.rejectPending("WebSocket connection timeout");
         try { ws.close(); } catch {}
         settleConnectError(new Error("WebSocket connection timeout"), "error");
         this.scheduleReconnect();
       }, connectTimeoutMs);
 
-      ws.onopen = settleOpen;
+      ws.onopen = () => {
+        if (!isCurrentSocket() || settled) return;
+        const scope = gatewayAuthority();
+        if (scope.backend_id !== this.canonical.authority.backend_id || scope.principal !== this.canonical.authority.principal) {
+          this.canonical = this.newBindings();
+          this.wanted.clear();
+        }
+        this.canonical.resetDescribeForNewSocket();
+        this.engine = new CanonicalSessionEngine(this.canonical, this.wanted, {
+          send: text => ws.send(text),
+          ready: settleOpen,
+          ambiguous: isSharedSessionId,
+          rest: readSessionHistory,
+          event: frame => this.dispatchEventFrame(frame),
+          restored: (owner, result) => this.emit({ type: "gateway.restored", payload: { owner, result } }),
+          failed: (owner, error) => this.emit({ type: "gateway.recovery_failed", payload: { owner, error } }),
+          request: (question, owner) => this.handleServerRequest(question, owner),
+          redial: () => { if (isCurrentSocket()) this.forceReconnect("liveness"); },
+        });
+      };
 
       ws.onclose = (ev?: { code?: number; reason?: string; origin?: string }) => {
         if (!isCurrentSocket()) return;
 
         this.ws = null;
 
-        if (!settled) {
-          settleConnectError(new Error("WebSocket closed"), "closed");
-        } else {
-          this.setState("closed");
-        }
-
+        if (ev?.code === 1009 || ev?.origin === "spool_overflow") this.engine?.invalidateAll();
         this.rejectPending(ev?.origin === "spool_overflow" || ev?.origin === "ipc_timeout" ? "unknown_delivery" : "WebSocket closed");
+        const wasReady = settled;
+        if (ev?.code === 4401 || ev?.code === 4403) this.authSuspended = true;
+        if (!settled) settleConnectError(new Error("WebSocket closed"), "closed");
+        else this.setState("closed");
 
         // 4401 = credentials rejected, 4403 = host/origin rejected. Neither is
         // fixed by reconnecting — suppress the loop and surface an auth event
@@ -297,7 +343,8 @@ export class GatewayClient {
 
         if (!this.intentionalClose) {
           this.emitDisconnect();
-          this.scheduleReconnect();
+          if (ev?.origin && this.autoReconnect && wasReady) this.connect().catch(() => {});
+          else this.scheduleReconnect();
         }
       };
 
@@ -306,12 +353,12 @@ export class GatewayClient {
         // the peer code/reason. Leave the socket current for that dispatch.
         if (!isCurrentSocket() || ws.readyState === WebSocket.CLOSED) return;
         this.ws = null;
+        this.rejectPending("WebSocket connection failed");
         if (!settled) {
           settleConnectError(new Error("WebSocket connection failed"), "error");
         } else {
           this.setState("error");
         }
-        this.rejectPending("WebSocket connection failed");
         try { ws.close(); } catch {}
         if (!this.intentionalClose) {
           this.emitDisconnect();
@@ -322,7 +369,7 @@ export class GatewayClient {
       ws.onmessage = (ev: { data: string }) => {
         if (!isCurrentSocket()) return;
         try {
-          this.handleFrame(JSON.parse(ev.data));
+          this.engine?.handleFrame(ev.data);
         } catch (error) {
           this.emit({
             type: "gateway.protocol_error",
@@ -342,11 +389,10 @@ export class GatewayClient {
   }
 
   private rejectPending(message: string) {
-    this.pending.forEach(({ reject, timer }) => {
-      clearTimeout(timer);
-      reject(new Error(message));
-    });
-    this.pending.clear();
+    this.engine?.detach(new Error(message));
+    this.engine = undefined;
+    this.describePromise = null;
+    this.openServerRequests.clear();
   }
 
   private emitDisconnect() {
@@ -364,7 +410,6 @@ export class GatewayClient {
     // explicit forceReconnect after the user re-authenticates.
     if (this.authSuspended) return;
     if (this.reconnectTimer) return;
-    if (this.reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) return;
 
     const delay = Math.min(
       RECONNECT_BASE_DELAY_MS * Math.pow(2, Math.min(this.reconnectAttempts, RECONNECT_EXP_CAP)),
@@ -390,27 +435,20 @@ export class GatewayClient {
     }
   }
 
-  private handshakeHost(ws: GatewaySocket) {
-    return {
-      ws,
-      isCurrentSocket: () => this.ws === ws,
-      nextFrameId: () => `w${this.nextId++}`,
-      timeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
-      pending: this.pending,
-      onServerRequestsSupport: (supported: boolean | null) => {
-        this._serverRequests = supported;
-      },
-      canonical: this.canonical,
-    };
-  }
-
-  private advertiseCapabilities(ws: GatewaySocket) {
-    sendCapabilityAdvertisement(this.handshakeHost(ws));
-  }
-
   private probeCanonicalRuntime(ws: GatewaySocket) {
-    const promise = sendCanonicalDescribeProbe(this.handshakeHost(ws), (settled) => {
-      if (this.describePromise === settled) this.describePromise = null;
+    const promise = this.send("runtime.describe", {}, DEFAULT_CONNECT_TIMEOUT_MS, ws).then(result => {
+      if (this.ws !== ws) return;
+      this.canonical.noteDescribe(result);
+      if (this.canonical.isCanonicalGateway) {
+        setExplicitProfileRouting(true);
+        this.restoreOutbox(ws);
+      }
+    }, error => {
+      if (this.ws !== ws) return;
+      if (error instanceof GatewayRpcError && error.code === METHOD_NOT_FOUND) this.canonical.noteNotCanonical();
+      else this.canonical.noteDescribeFailed();
+    }).finally(() => {
+      if (this.describePromise === promise) this.describePromise = null;
     });
     this.describePromise = promise;
   }
@@ -430,103 +468,30 @@ export class GatewayClient {
     }
   }
 
-  private sendFrame(frame: Record<string, unknown>): boolean {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try {
-      ws.send(JSON.stringify({ jsonrpc: "2.0", ...frame }));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private handleServerRequest(request: ServerRequestFrame) {
+  private handleServerRequest(request: ServerRequestFrame, owner?: SessionOwner) {
     const translated = translateServerRequest(request);
-    if (!translated) {
-      this.sendFrame({
-        id: request.id,
-        error: { code: METHOD_NOT_FOUND, message: `Hermes CN Desktop 不处理 ${request.method}` },
-      });
-      return;
-    }
-    this.openServerRequests.set(request.id, translated.open);
-    this.emit(translated.event);
+    if (!translated) return false;
+    this.openServerRequests.remember(translated.open, owner);
+    const meta = owner && this.canonical.getSession(owner.session_id, owner.profile_id);
+    this.emit({ ...translated.event, ...(owner ? { profile: owner.profile_id, replay_epoch: meta?.replayEpoch,
+      subscription_id: meta?.subscriptionId } : {}) });
+    return true;
   }
 
-  /** 新协议的 response 帧。没连上时抛错，卡片保留、用户可重试（服务端请求在重连后仍有效）。 */
-  private respondServerRequest(id: string, result: Record<string, unknown>) {
-    if (!this.sendFrame({ id, result })) throw new Error("WebSocket not connected");
-    this.openServerRequests.delete(id);
-  }
-
-  /** `session.resume` 的 open_requests：断线期间没答完的服务端请求，原样重新交给界面。 */
-  private replayOpenRequests(result: unknown) {
-    if (!result || typeof result !== "object") return;
-    const record = result as Record<string, unknown>;
-    const entries = Array.isArray(record.open_requests) ? record.open_requests : [];
-    const requests = entries.filter(isServerRequestFrame);
-    if (!requests.length) return;
-    // 界面恢复提问卡片读的是 pending_clarify；新内核不再给这个字段，从回放里补上。
-    const clarify = requests.find((request) => request.method === "clarify");
-    if (clarify && record.pending_clarify == null) {
-      record.pending_clarify = clarifyPayloadFromRequest(clarify.id, clarify.params ?? {});
-    }
-    // resume 的调用方拿到结果后会先重置该会话的运行时，回放要排在那之后。
-    setTimeout(() => requests.forEach((request) => this.handleServerRequest(request)), 0);
-  }
-
-  private handleRequestCancel(payload: unknown, sessionId: unknown) {
-    if (!payload || typeof payload !== "object") return;
-    const { id, method } = payload as { id?: unknown; method?: unknown };
-    if (typeof id !== "string") return;
-    const open = this.openServerRequests.get(id);
-    this.openServerRequests.delete(id);
-    const expire = expireEventForCancel(open, {
-      id,
-      method: typeof method === "string" ? method : "",
-      sessionId: typeof sessionId === "string" ? sessionId : "",
-    });
-    if (expire) this.emit(expire);
-  }
-
-  private handleFrame(frame: any) {
-    if (isServerRequestFrame(frame)) {
-      this.handleServerRequest(frame);
-      return;
-    }
-
-    if (frame.id != null && this.pending.has(String(frame.id))) {
-      const p = this.pending.get(String(frame.id))!;
-      this.pending.delete(String(frame.id));
-      clearTimeout(p.timer);
-      if (frame.error) {
-        const data =
-          frame.error.data && typeof frame.error.data === "object" && !Array.isArray(frame.error.data)
-            ? (frame.error.data as Record<string, unknown>)
-            : undefined;
-        p.reject(new GatewayRpcError(frame.error.code, frame.error.message ?? `RPC error ${frame.error.code}`, data));
-      } else {
-        p.resolve(frame.result);
-      }
-      return;
-    }
-
-    if (frame.id != null && !frame.error && "result" in frame) {
-      this.lateReceipts.dispatchEvent(new Event(String(frame.id)));
-      return;
-    }
-
-    if (frame.method === "event" && frame.params) {
-      if (this.canonical.noteEvent(frame.params)) this.dispatchEventFrame(frame.params);
-    }
+  private replayLegacy(result: unknown) {
+    const engine = this.engine;
+    const entries = legacyRequests(result);
+    if (entries.length) setTimeout(() => {
+      if (engine === this.engine) for (const request of entries) this.handleServerRequest(request);
+    }, 0);
   }
 
   private dispatchEventFrame(params: Record<string, unknown>) {
-    if (params.type === "request.cancel") this.handleRequestCancel(params.payload, params.session_id);
+    if (params.type === "request.cancel") this.openServerRequests.cancel(params);
     const ev = parseGatewayFrameParams(params);
     if (ev.type === "gateway.ready") this.noteReady(ev.payload);
     this.emit(ev);
+    if ((ev.type === "message.complete" || ev.type === "turn.failed") && this.ws) this.restoreOutbox(this.ws, true);
   }
 
   /** Core 的事件约定版本；0 表示旧内核，不认识 client_message_id 和 since_seq。 */
@@ -556,11 +521,15 @@ export class GatewayClient {
     const answer = translateLegacyAnswer(method, rawParams);
     if (answer?.kind === "respond") {
       await this.connect();
-      this.respondServerRequest(answer.id, answer.result);
+      if (!this.engine || !this.socketOpen) throw new Error("WebSocket not connected");
+      this.engine.respond(answer.id, answer.result, rawParams);
+      this.openServerRequests.delete(answer.id);
       return answer.reply as T;
     }
     if (answer?.kind === "lock") {
-      const locked = await this.send<{ status?: string; remaining?: unknown }>("clarify.lock", answer.params, options);
+      if (!this.engine || !this.socketOpen) throw new Error("WebSocket not connected");
+      this.engine.assertAnswer(String(rawParams.request_id), rawParams);
+      const locked = await this.send<{ status?: string; remaining?: unknown }>("clarify.lock", answer.params, options, this.ws!);
       // expired：这次提问已结束（超时 / 被撤回），卡片直接收起。
       return (locked?.status === "expired" ? { ...locked, remaining: [] } : locked) as T;
     }
@@ -587,11 +556,46 @@ export class GatewayClient {
     }
 
     if (this.isCanonicalGateway && !(guardedWrite && this.canonical.describeState === "not_canonical")) {
-      return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
-        send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options, negotiatedSocket),
-        replayOpenRequests: (res) => this.replayOpenRequests(res),
+      if (!this.engine || this.connectPromise) await this.connect();
+      const engine = this.engine;
+      if (!engine || (negotiatedSocket && negotiatedSocket !== this.ws)) throw new Error("WebSocket not connected");
+      const sid = String(rawParams.session_id ?? "");
+      if (sid && !rawParams.profile && this.canonical.hasAmbiguousProfile(sid)) throw new Error("缺少明确的 profile 参数");
+      const profile = String(rawParams.profile || this.canonical.getSession(sid)?.profile || launchProfile());
+      if (method === "session.resume" && sid) {
+        const { since_seq, since_session_id, epoch, ...params } = rawParams;
+        return engine.resume(this.canonical.owner(sid, profile), {
+          from: typeof since_seq === "number" ? since_seq : undefined,
+          epoch: this.canonical.getSession(sid, profile)?.replayEpoch ?? (typeof epoch === "string" ? epoch : undefined),
+          params,
+        }).catch(asGatewayError) as Promise<T>;
+      }
+      const result = await executeSessionAction<T>(method, rawParams, this.canonical, {
+        send: <R>(rpcMethod: string, rpcParams: Frame = {}) => {
+          if (rpcMethod === "prompt.submit" || (rpcMethod === "session.mutate" &&
+              (rpcParams.operation === "rewind" || rpcParams.operation === "branch"))) {
+            const owner = this.canonical.owner(sid, profile);
+            return this.submitOperation(operationForWrite(owner, this.canonical, rpcMethod, rpcParams), options) as Promise<R>;
+          }
+          if (rpcMethod === "session.resume") {
+            return engine.resume(this.canonical.owner(sid, profile), { params: rpcParams }) as Promise<R>;
+          }
+          return this.send<R>(rpcMethod, rpcParams, options, this.ws!);
+        },
+        replayOpenRequests: (res) => this.replayLegacy(res),
         isRpcError: (err): err is GatewayRpcError => err instanceof GatewayRpcError,
       });
+      if (engine !== this.engine) throw new Error("Stale session generation");
+      const record = result as Frame;
+      if (method === "session.create" && record?.session_id) {
+        engine.remember(this.canonical.owner(String(record.session_id), profile), record);
+      }
+      if (method === "session.close" || method === "session.detach") this.wanted.delete(ownerKey(this.canonical.owner(sid, profile)));
+      if (method === "prompt.submit") {
+        const cursor = this.wanted.get(ownerKey(this.canonical.owner(sid, profile)));
+        if (cursor) cursor.working = record?.status === "started" || record?.status === "queued";
+      }
+      return result;
     }
 
     let legacyParams = params;
@@ -613,6 +617,10 @@ export class GatewayClient {
     const unscoped = result && typeof result === "object" && "replay_epoch" in result ? initialOwner : undefined;
     this.canonical.noteSessionResult(method, sid, result, profile ?? unscoped);
     if (this.canonical.isCanonicalGateway) {
+      const record = result as Frame;
+      if (record?.session_id && (method === "session.resume" || method === "session.create")) {
+        this.engine?.remember(this.canonical.owner(String(record.session_id), profile ?? unscoped ?? launchProfile()), record);
+      }
       setExplicitProfileRouting(true);
       // Non-native connection just identified as canonical via session.resume/create:
       // immediately negotiate runtime.describe so subsequent writes enforce route-guard-v1.
@@ -625,7 +633,7 @@ export class GatewayClient {
       }
     }
     if (method === "session.resume") {
-      this.replayOpenRequests(result);
+      this.replayLegacy(result);
       // This first resume may itself have identified the authority.
       if (this.canonical.isCanonicalGateway) return normalizeCanonicalResult(method, result, rawParams) as T;
     }
@@ -651,34 +659,12 @@ export class GatewayClient {
       await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
     }
 
-    const reply = new Promise<T>((resolve, reject) => {
-      const socket = negotiatedSocket ?? this.ws;
-      if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN) {
-        reject(new Error("WebSocket not connected"));
-        return;
-      }
-      const id = `w${this.nextId++}`;
-      const dispatch = typeof options === "object" ? options.dispatch : undefined;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        const receipt = dispatch?.lateReceipt;
-        if (receipt && !receipt.signal.aborted) {
-          this.lateReceipts.addEventListener(id, receipt.acknowledge, { once: true, signal: receipt.signal });
-        }
-        reject(new Error(`RPC timeout: ${method}`));
-      }, timeoutMs);
-
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
-      try {
-        dispatch?.beforeSend();
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
-        dispatch?.onDispatched();
-      } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    const socket = negotiatedSocket ?? this.ws;
+    if (!socket || socket !== this.ws || socket.readyState !== WebSocket.OPEN || !this.engine) {
+      throw new Error("WebSocket not connected");
+    }
+    const dispatch = typeof options === "object" ? options.dispatch : undefined;
+    const reply = this.engine.request<T>(method, params ?? {}, timeoutMs, dispatch).catch(asGatewayError);
     return method === "session.resume" ? this.canonical.reconcileResume(reply) : reply;
   }
 
@@ -700,8 +686,6 @@ export class GatewayClient {
     return () => this.stateListeners.delete(cb);
   }
 
-  // 主动触发一次"假定连接已死"路径：tear down 当前 ws / 在飞 connect，
-  // 重置 backoff，立刻重连。给 powerMonitor.on('resume') 这种外部信号用。
   forceReconnect(reason = "manual"): void {
     // An explicit reconnect (e.g. after re-login) clears the auth-suspend gate.
     this.authSuspended = false;
@@ -725,15 +709,14 @@ export class GatewayClient {
   private handleWake(_reason: string, forceful: boolean, manual = false): void {
     if (!manual && (!this.autoReconnect || this.intentionalClose || this.authSuspended)) return;
 
-    // forceful=false 是 "提示" 路径（visibility/online）——已经 OPEN 的连接
-    // 没必要 tear down。对齐官方桌面端，不主动发 synthetic ping；
-    // 半开 socket 由下一次 RPC timeout / WebSocket close-error 兜住，
-    // 不至于让窗口每次切回前台都闪 "连接已断开"。
-    if (!forceful && this.ws?.readyState === WebSocket.OPEN) {
+    if (!manual && this.ws?.readyState === WebSocket.OPEN) {
+      const engine = this.engine;
+      if ("checkStatus" in this.ws) void this.ws.checkStatus().then(open => { if (open) void engine?.probe(); });
+      else void engine?.probe();
       return;
     }
+    if (!manual && !forceful && this.connectPromise) return;
 
-    // 强行抛弃当前 socket / 在飞的 connect promise——OS 唤醒后它们都不可信。
     this.cancelReconnect();
     this.reconnectAttempts = 0;
 
@@ -742,8 +725,6 @@ export class GatewayClient {
       this.emitDisconnect();
     }
 
-    // 立即重连——不走 scheduleReconnect 的 backoff（已经被重置但还有 1s base
-    // delay），因为唤醒事件就是"现在"。
     this.connect().catch(() => {});
   }
 
@@ -774,11 +755,19 @@ export class GatewayClient {
   close() {
     this.intentionalClose = true;
     this.canonical.resetAll();
+    this.wanted.clear();
     invalidateAttachedSessions();
     this.cancelReconnect();
     this.removeWakeListeners();
     this.detachSocket("WebSocket closed", "idle");
   }
+}
+
+function asGatewayError(error: unknown): never {
+  if (error instanceof JsonRpcGatewayError) {
+    throw new GatewayRpcError(error.code ?? -32603, error.message, error.data as Frame | undefined);
+  }
+  throw error;
 }
 
 let instance: GatewayClient | null = null;

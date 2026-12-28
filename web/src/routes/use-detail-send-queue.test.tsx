@@ -384,7 +384,6 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
         check: vi.fn(),
         resend: vi.fn(),
         refreshAfterTurn: vi.fn().mockResolvedValue(undefined),
-        observeHistory: vi.fn(),
       },
     });
 

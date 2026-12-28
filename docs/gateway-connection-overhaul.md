@@ -7,6 +7,15 @@
 - Rust 最多保留 2048 帧和 8 MiB，空队列可单独接收一帧至 16 MiB。超限会关闭当前连接，未决 RPC 以 `unknown_delivery` 结束，由客户端重新连接。对端返回 4401 或 4403 时暂停自动重连。
 - 浏览器和 LAN Webapp 通过 `BrowserWsTransport` 直连。Webapp 先签发单次票据，将其放进握手子协议。
 
+## 会话恢复与发件箱
+
+桌面端和 LAN Webapp 共用 `packages/gateway-client`。每次拨号都建立独立的 `CanonicalSessionEngine` 和 `JsonRpcRequestChannel`。Core 的源文件、MIT 许可证和版本标记在 `src/core`，`provenance.test.mjs` 校验去掉前两行标记后的原文摘要。
+
+- 游标按后端、身份、档案、会话和回放代次隔离。`client.hello` 仅回放，最多提交 256 个无歧义的会话，参数预算为 128 KiB。重名会话和旧服务端按档案执行 `session.events.since`。每个订阅都需要同连接的 `session.resume` 回执。
+- 帧序号不连续、代次变化或窗口过期时，先取省略消息的快照，分页读取历史，再校验会话、权限代次、执行代次、修订号和回放代次。历史最多取 128 页、32 MiB，校验失败最多重读两次。快照期间的新增帧必须连续覆盖第二次回执。重名会话的服务端提问需等各档案返回 `open_requests` 并确认唯一归属。
+- 系统唤醒时先检查原生连接状态。已关闭或溢出时直接重连，其余情况按 Core 策略探测 `gateway.ping`。超时为 5 秒，存在运行中的会话时隔 3 秒复查一次。
+- 提交前将完整请求写入 `runtime_root()/desktop-outbox.sqlite` 或 IndexedDB，按会话归属和提交 ID 去重，保留 7 天。浏览器同一会话只允许持有租约的标签页发送。编辑和重新生成按分支、回退、提交的顺序持久化回执。取得接纳 ID 后只查询回执。路由和修订冲突需要重新确认，执行结果未知时暂停后续提交。
+
 以下保留早期从 SSE 迁移到 WebSocket 的设计与验证记录。
 
 ## 1. 背景与根因(调研结论)
@@ -70,7 +79,7 @@
 
 ### C1 docs — 本文档重写为 WS-only 决策版
 ### C2 fix — 断线重连后重发 `session.resume` 恢复在途回合
-- 自 v2 cherry-pick `4d2b1a5` + `9c1aeed`:`gateway-reconnect.ts`(纯函数 reattach)、
+- 自 v2 cherry-pick `4d2b1a5` + `9c1aeed`:`session-snapshot.ts`(纯函数 reattach)、
   `markStreamsReconnectingAtom`(瞬态「重连中」,保留在途消息)、`use-gateway.ts` 桥接 + `needsResumeOnReopen`。
 - WS-only 下的语义修正:`gateway.disconnected` 是**客户端合成事件**,每次非主动 socket 关闭都会发——
   门控退化为「除首连外每次 reopen 都 resume」,正确;重写原「#177 宽限窗」注释。
@@ -147,7 +156,7 @@
 
 桌面端(本仓库):
 - `web/src/lib/gateway-client.ts` — WS 客户端(协议层 + 内置重连编排;C3 激活为唯一传输)
-- `web/src/lib/gateway-reconnect.ts` — 重连后 `session.resume`(C2 引入)
+- `packages/gateway-client/src/session-snapshot.ts` — 重连后 `session.resume`(C2 引入)
 - `web/src/lib/gateway-transport.ts` — 桌面端与浏览器传输入口
 - `src/gateway_link.rs` 和 `src/process/ws_dialer.rs` — 桌面端连接与拨号
 - `web/src/hooks/use-gateway.ts` — 网关桥接(单例;resume-on-reopen 门控落点)

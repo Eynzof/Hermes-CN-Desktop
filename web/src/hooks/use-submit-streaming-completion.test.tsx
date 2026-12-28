@@ -4,15 +4,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeCanonicalResult } from "@/lib/gateway-canonical";
+import { normalizeCanonicalResult } from "@hermes/gateway-client";
 import { applyGatewayEventAtom, chatRuntimeBySessionAtom } from "@/stores/chat";
 import { recordSessionRouteAtom } from "@/stores/session-route";
 import { activeProfileAtom } from "@/stores/ui";
 import { useGateway } from "./use-gateway";
 import { useSubmitRecoverablePrompt } from "./use-submit-recoverable-prompt";
 
-const { gatewayRequest } = vi.hoisted(() => ({
+const { gatewayRequest, submitOperation } = vi.hoisted(() => ({
   gatewayRequest: vi.fn(),
+  submitOperation: vi.fn(),
+}));
+
+vi.mock("@/lib/session-mutations", async (original) => ({
+  ...await original<typeof import("@/lib/session-mutations")>(),
+  fetchSessionMutationSnapshot: async () => ({ exists: true, runtime_revision: 3, runtime_generation: 4 }),
 }));
 
 vi.mock("@/lib/gateway-client", async (importOriginal) => {
@@ -31,7 +37,7 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
       onState: () => () => {},
       onAny: () => () => {},
       on: () => () => {},
-      request: gatewayRequest,
+      request: gatewayRequest, submitOperation,
     }),
   };
 });
@@ -356,4 +362,45 @@ describe("end-to-end streaming turn completion with independent admission_id and
       metadata: { gatewayTurnId: "turn-X" }, status: "complete", parts: [{ type: "text", text: "reply for X" }],
     });
   });
+});
+
+
+describe("revision-fenced rewrite turn identity", () => {
+  it.each(["edit", "regenerate"] as const)("keeps one assistant for %s with distinct admission and turn", async op => {
+    const { store, result } = setup();
+    submitOperation.mockResolvedValueOnce({ client_message_id: "input", admission_id: "A", status: "started" });
+    const common = { profile: "chief", submissionId: "input", expectedRoute: routeA.token };
+    await act(async () => {
+      const gw = result.current.gateway;
+      if (op === "edit") await gw.editSessionMessage("gw-s1", { ...common, rowId: 15, text: "new", keepOriginal: true });
+      else await gw.regenerateSessionMessage("gw-s1", { ...common, targetRowId: 15, targetText: "new" });
+    });
+    expect(submitOperation).toHaveBeenCalledWith(expect.objectContaining({
+      op, submission_id: "input", rewind_request_id: expect.any(String), target_message_id: 15,
+      expected_generation: 4, expected_revision: 3, frozen_payload: { text: "new", expected_route: routeA.token, attachments: [] },
+    }));
+    const assistants = () => store.get(chatRuntimeBySessionAtom)["gw-s1"]!.messages.filter(m => m.role === "assistant");
+    expect(assistants()[0].metadata?.gatewayTurnId).toBeUndefined();
+    act(() => {
+      for (const type of ["message.start", "message.delta", "message.complete"]) {
+        store.set(applyGatewayEventAtom, { type, session_id: "gw-s1", admission_id: "A", turn_id: "T",
+          payload: type === "message.start" ? {} : { text: "reply", status: "complete" } } as never);
+      }
+    });
+    expect(assistants()).toHaveLength(1);
+    expect(assistants()[0]).toMatchObject({ status: "complete", metadata: { gatewayTurnId: "T", admissionId: "A" } });
+  });
+});
+
+it("settles an optimistic send if the idempotent reply already reports terminal", async () => {
+  const { store, result } = setup();
+  gatewayRequest.mockImplementation(async method => method === "prompt.submit"
+    ? { status: "terminal", admission_id: "A" } : {});
+  await act(async () => {
+    await result.current.gateway.sendPrompt("gw-s1", "already done", { submissionId: "stable" });
+  });
+  const runtime = store.get(chatRuntimeBySessionAtom)["gw-s1"]!;
+  expect(runtime.activeAssistantId).toBeUndefined();
+  expect(runtime.streamStatus).toBe("idle");
+  expect(runtime.settledTurn).toMatchObject({ admissionId: "A", inputId: "stable" });
 });

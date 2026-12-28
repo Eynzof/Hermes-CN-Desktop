@@ -7,8 +7,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { vi, it, expect, afterEach } from "vitest";
 import { MessagesResponse, type GatewayEvent } from "@hermes/protocol";
 import { queryClient as qc } from "@/lib/query-client";
-import { CanonicalSessionTracker } from "@/lib/gateway-canonical-tracker";
-import { executeCanonicalRequest, type CanonicalRpcBridge } from "@/lib/gateway-canonical-rpc";
+import { SessionBindings } from "@hermes/gateway-client";
+import { executeSessionAction, type SessionRpcBridge } from "@hermes/gateway-client";
 import { useGateway, reattachActiveSessionAfterReconnect } from "@/hooks/use-gateway";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { parseGatewayFrameParams } from "@/lib/gateway-client";
@@ -82,7 +82,7 @@ function setup(receipt = "queued", early = false, short = false) {
   const store = createStore();
   store.set(activeProfileAtom, owner);
   setExplicitProfileRouting(true);
-  const tracker = new CanonicalSessionTracker();
+  const tracker = new SessionBindings();
   tracker.noteDescribe({ instance_id: "test", authority_epoch: 3, capabilities: ["route-guard-v1"] });
   let seq = 0, admitted = false, input = "";
   let deliver: (event: GatewayEvent) => void = () => {};
@@ -136,7 +136,7 @@ function setup(receipt = "queued", early = false, short = false) {
     }
     return {};
   });
-  const bridge = { send, isRpcError: () => false, replayOpenRequests: () => {} } as unknown as CanonicalRpcBridge;
+  const bridge = { send, isRpcError: () => false, replayOpenRequests: () => {} } as unknown as SessionRpcBridge;
   const listen = () => () => {};
   wire.client = {
     state: "open", isCanonicalGateway: true, supportsRouteGuard: true, hasCapability: tracker.hasCapability.bind(tracker),
@@ -150,7 +150,7 @@ function setup(receipt = "queued", early = false, short = false) {
         options.dispatch?.beforeSend();
         options.dispatch?.onDispatched();
       }
-      return executeCanonicalRequest(method, params, tracker, bridge);
+      return executeSessionAction(method, params, tracker, bridge);
     },
   };
   const wrapper = ({ children }: { children: ReactNode }) => (

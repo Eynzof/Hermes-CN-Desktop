@@ -34,8 +34,7 @@ export function installGatewayWakeListeners(
     }, WAKE_WATCHDOG_INTERVAL_MS);
   }
 
-  // visibility / online 是"提示"级信号——用户 alt-tab 切回前台或网络恢复时触发，
-  // OS 没睡过觉，已有 socket 通常仍然健康，仅在 ws 当前不是 OPEN 时走重连（forceful=false）。
+  // 可见性和网络恢复都只触发探测，断开的连接直接重拨。
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     boundOnlineHandler = () => onWake("online", false);
     window.addEventListener("online", boundOnlineHandler);

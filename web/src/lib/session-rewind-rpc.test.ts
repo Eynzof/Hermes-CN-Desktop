@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import type { MessagesResponse } from "@hermes/protocol";
@@ -26,7 +27,7 @@ const refreshedMessages: MessagesResponse = {
 };
 
 describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
-  it("falls back from session.undo (-32601) to canonical session.mutate(rewind) with revision retry", async () => {
+  it("falls back from session.undo (-32601) to canonical session.mutate(rewind) and stops for confirmation on revision conflict", async () => {
     const request = vi
       .fn()
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.undo"))
@@ -43,20 +44,19 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .mockResolvedValueOnce({ session_id: "sess-1", exists: true, runtime_revision: 4, runtime_generation: 2 })
       .mockResolvedValueOnce({ session_id: "sess-1", exists: true, runtime_revision: 5, runtime_generation: 2 });
 
-    const result = await requestResilientUndo(
+    await expect(requestResilientUndo(
       "gw-1",
       { turns: 1, intent: "undo", targetRowId: 203, targetText: "第二轮提问", persistentSessionId: "sess-1" },
       { request, fetchSnapshot, newRequestId: () => "req-fixed" },
-    );
-
-    expect(result.removed).toBe(2);
-    expect(result.text).toBe("第二轮提问");
+    )).rejects.toThrow("revision_conflict");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(fetchSnapshot).toHaveBeenCalledOnce();
     expect(request).toHaveBeenCalledWith(
       "session.mutate",
       {
         session_id: "gw-1",
         request_id: "req-fixed",
-        expected_revision: 5,
+        expected_revision: 4,
         expected_generation: 2,
         operation: "rewind",
         payload: { target_message_id: 203 },
@@ -123,7 +123,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect(result.original?.stored_session_id).toBe("orig-branch");
     expect(request).toHaveBeenLastCalledWith(
       "prompt.submit",
-      { session_id: "gw-1", text: "重发内容", submission_id: "req-1" },
+      { session_id: "gw-1", text: "重发内容", submission_id: "req-1", profile: "default", attachments: [] },
       { timeoutMs: 120_000 },
     );
   });
@@ -220,6 +220,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "编辑重发",
+        attachments: [],
         submission_id: "req-edit",
         expected_route: token,
         profile: "cfo",
@@ -311,6 +312,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "第二轮提问",
+        attachments: [],
         submission_id: "req-regen",
         expected_route: token,
         profile: "chief",
@@ -499,6 +501,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
         {
           session_id: "gw-1",
           text: "编辑后内容",
+          attachments: [],
           submission_id: "sub-post-2",
           expected_route: newToken,
           profile: "cfo",

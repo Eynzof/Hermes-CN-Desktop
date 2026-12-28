@@ -29,6 +29,7 @@ class MockWebSocket {
   open() {
     this.readyState = MockWebSocket.OPEN;
     this.onopen?.();
+    this.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) });
   }
 
   send(data: string) {
@@ -116,7 +117,7 @@ describe("GatewayClient 在窗口隐藏、计时器节流时（F-19）", () => {
     client.close();
   });
 
-  it("对照：没有原生唤醒信号（浏览器）时看门狗会触发，报的是 connection lost 并立即重连，和现场不符", async () => {
+  it("对照：没有原生唤醒信号（浏览器）时看门狗会触发，报的是 connection lost 并探测失败后重连，和现场不符", async () => {
     stubWindow();
     const client = await openClient();
     const submit = client.request("prompt.submit", { session_id: "s1", text: "hi" });
@@ -126,6 +127,7 @@ describe("GatewayClient 在窗口隐藏、计时器节流时（F-19）", () => {
     );
 
     await throttledMinute();
+    await vi.advanceTimersByTimeAsync(5_000);
 
     expect(await outcome).toBe("WebSocket connection lost");
     expect(MockWebSocket.instances[0]!.closed).toBe(true);

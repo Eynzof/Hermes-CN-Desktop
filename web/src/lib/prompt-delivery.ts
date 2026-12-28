@@ -1,4 +1,3 @@
-import type { MessagesResponse } from "@hermes/protocol";
 import { GatewayRpcError, type GatewayDispatchObserver } from "./gateway-client";
 import { humanizeGatewayError } from "./gateway-result";
 import { RouteMismatchError, RouteUnconfirmedError } from "./session-route";
@@ -29,23 +28,6 @@ function rejectedBeforeAdmission(error: unknown): boolean {
   return error instanceof GatewayRpcError && [-32602, -32601, 4001, 4009].includes(error.code);
 }
 
-type DeliveryRow = Pick<MessagesResponse["messages"][number], "id" | "role" | "content" | "session_id"> & { display_kind?: unknown };
-
-export function hasPromptReceipt(
-  rows: readonly DeliveryRow[],
-  sessionId: string,
-  boundary: number | null | undefined,
-  sentPrompts: ReadonlySet<string>,
-): boolean {
-  // null is the known start of a newly created session; undefined means no trustworthy boundary.
-  if (boundary === undefined) return false;
-  const index = boundary === null ? -1 : rows.findIndex((row) => row.session_id === sessionId && row.id === boundary);
-  if (boundary !== null && index < 0) return false;
-  const first = rows.slice(index + 1).find((row) => row.session_id === sessionId && row.role === "user" &&
-    row.display_kind !== "model_switch" && row.display_kind !== "hidden");
-  return first?.content != null && sentPrompts.has(first.content);
-}
-
 export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => void {
   const receipts = new AbortController();
   let generation = 0;
@@ -65,7 +47,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
     show(null);
   }
 
-  // A matching history update can arrive while a manual check or a retry is preparing.
+  // A correlated RPC receipt can arrive while a manual check or a retry is preparing.
   function confirmDelivery() {
     if (!uncertainAttempt) return;
     ++generation;
@@ -79,7 +61,7 @@ export function submitRecoverablePrompt(actions: PromptDeliveryActions): () => v
     try {
       return await actions.wasDelivered();
     } catch {
-      // A failed history read gives no evidence about delivery.
+      // A failed receipt read gives no evidence about delivery.
       return false;
     }
   }

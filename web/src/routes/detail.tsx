@@ -316,11 +316,6 @@ export function DetailRoute() {
     }, delay));
     return () => timers.forEach(window.clearTimeout);
   }, [deliveryNotices, runtime.streamStatus]);
-  useEffect(() => {
-    if (restSessionId && messagesData) {
-      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
-    }
-  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions(50, 0, { profile: ownerProfile });
   const sessionData = session;
   const { agents } = useAgents();

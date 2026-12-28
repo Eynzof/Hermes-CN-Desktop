@@ -1,22 +1,3 @@
-/**
- * Reconnect-driven session re-attach.
- *
- * The desktop gateway (Hermes dashboard) has NO socket-level replay/resume and
- * NO server-side event buffer: when the event stream drops (laptop sleep/wake,
- * dashboard restart, flaky network) the backend session keeps running but is
- * orphaned from the dead transport and gets reaped after a grace window.
- * Recovery is purely application-level — after the transport reconnects we must
- * re-issue `session.resume` so the server re-pins the live turn to the new
- * socket and the remaining deltas stream onto the SAME assistant message.
- *
- * Without this, a mid-turn drop loses the reply (the classic "回复要切走再切回来
- * 才看得见" / frozen "连接已断开" symptom). This mirrors the official desktop's
- * use-gateway-boot + use-session-actions behavior.
- *
- * Kept as a pure, dependency-injected function so it is unit-testable without
- * the jotai store / gateway-client singletons. See
- * docs/gateway-connection-overhaul.md (C2).
- */
 export interface ReconnectResumeResult {
   session_id: string;
   resumed?: string;

@@ -41,6 +41,7 @@ Hermes-CN-Desktop/
 │   │   └── lib/gateway-transport.ts    桌面端 GatewayLink 与浏览器 WebSocket 的入口
 │   └── vite.config.ts
 ├── packages/
+│   ├── gateway-client/        共享会话引擎、Core 协议、回放与持久化发件箱
 │   ├── protocol/              Zod schemas（hermes-api.ts）、IPC 类型、会话日志解析
 │   └── shared-ui/             设计 token（tokens/*.css）、components/composites/hooks
 ├── e2e/                       Playwright E2E（真实 web → 真实 Core 后端 → 本地 fake model）
@@ -164,7 +165,7 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 ### Gateway transport
 
 唯一传输是 JSON-RPC over WebSocket（官方 `/api/ws`），与 Core 官方桌面端架构一致；SSE+POST 旧路径（P-009）已删。
-`gateway-client.ts` 负责协议层与重连编排：1→15s 指数退避、唤醒/online/visibility 触发、重连后 `session.resume`；**对齐官方桌面端不主动发 synthetic ping**，半开连接靠 close/error + RPC 超时 + Rust 原生休眠唤醒事件（`system_resume.rs`）兜底。桌面端使用 `TauriLinkSocket`。Rust 通过 `gateway-link-wake` 提示可读，前端调用 `gateway_link_poll` 按序拉取并确认处理进度。浏览器、LAN Webapp 和 Vite 浏览器开发环境使用 `BrowserWsTransport`。详见 `docs/gateway-connection-overhaul.md`。
+`gateway-client.ts` 负责拨号和 1→15s 退避。桌面端与 Webapp 共用 `packages/gateway-client` 的会话引擎和持久化发件箱。每代连接独立协商、回放并执行 `session.resume`。唤醒、online、visibility 恢复时按 Core 策略探测 `gateway.ping`，原生连接已关闭或溢出时直接重连。桌面端使用 `TauriLinkSocket`。Rust 通过 `gateway-link-wake` 提示可读，前端调用 `gateway_link_poll` 按序拉取并确认处理进度。浏览器、LAN Webapp 和 Vite 浏览器开发环境使用 `BrowserWsTransport`。详见 `docs/gateway-connection-overhaul.md`。
 
 ## 不要做的事
 

@@ -1,0 +1,119 @@
+/**
+ * Canonical `hermes-gateway-v1` Session Authority RPC execution helpers.
+ *
+ * Extracted from `gateway-client.ts` to keep transport/lifecycle separate from
+ * canonical replay and revision-fenced writes. Conflicts require explicit user confirmation.
+ */
+
+import { recoverSession, resumeResult } from "./recovery";
+import {
+  translateCanonicalRequest,
+  normalizeCanonicalResult,
+  type CanonicalAction,
+  type SessionBindings,
+} from "./session-actions";
+
+export interface CanonicalRpcErrorLike {
+  readonly code?: number;
+  readonly message: string;
+  readonly data?: Record<string, unknown>;
+}
+
+export interface SessionRpcBridge {
+  send<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
+  replayOpenRequests(result: unknown): void;
+  isRpcError(error: unknown): error is CanonicalRpcErrorLike;
+}
+
+export async function executeSessionAction<T>(
+  method: string,
+  rawParams: Record<string, unknown>,
+  tracker: SessionBindings,
+  bridge: SessionRpcBridge,
+): Promise<T> {
+  const action = translateCanonicalRequest(method, rawParams, tracker);
+  const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
+  const profile = typeof rawParams.profile === "string" ? rawParams.profile : undefined;
+
+  switch (action.kind) {
+    case "noop":
+      return action.result as T;
+
+    case "resume-with-replay": {
+      const owner = tracker.owner(action.sessionId, action.profile ?? "default");
+      const recovered = await recoverSession({
+        cursor: { owner, applied: action.lastSequence, epoch: action.replayEpoch },
+        send: bridge.send, held: [], overflowed: () => false,
+      });
+      const raw = resumeResult(recovered);
+      tracker.noteSessionResult(method, sid, raw, owner.profile_id);
+      bridge.replayOpenRequests(raw);
+      return normalizeCanonicalResult(method, raw, rawParams) as T;
+    }
+    case "mutate": {
+      const raw = await executeCanonicalMutation(action, tracker, bridge);
+      return normalizeCanonicalResult(method, raw, rawParams) as T;
+    }
+
+    case "send": {
+      const raw = await bridge.send<unknown>(action.method, action.params);
+      // Translation may have supplied a verified owner (e.g. usage → stats).
+      // Recording against rawParams would create an empty, unscoped twin.
+      const owner = typeof action.params.profile === "string" ? action.params.profile : profile;
+      tracker.noteSessionResult(action.method, sid, raw, owner);
+      if (action.method === "session.resume") bridge.replayOpenRequests(raw);
+      return normalizeCanonicalResult(method, raw, rawParams) as T;
+    }
+
+    case "passthrough": {
+      const raw = await bridge.send<unknown>(method, rawParams);
+      tracker.noteSessionResult(method, sid, raw, profile);
+      if (method === "session.resume") bridge.replayOpenRequests(raw);
+      return normalizeCanonicalResult(method, raw, rawParams) as T;
+    }
+  }
+}
+
+async function executeCanonicalMutation(
+  action: Extract<CanonicalAction, { kind: "mutate" }>,
+  tracker: SessionBindings,
+  bridge: SessionRpcBridge,
+): Promise<unknown> {
+  const hydrateFences = async () => {
+    const snap = await bridge.send<Record<string, unknown>>("session.resume", {
+      session_id: action.sessionId,
+      omit_messages: true,
+      ...(action.profile ? { profile: action.profile } : {}),
+    });
+    tracker.noteSessionResult("session.resume", action.sessionId, snap, action.profile);
+    return tracker.getSession(action.sessionId, action.profile);
+  };
+
+  let meta = tracker.getSession(action.sessionId, action.profile);
+  if (
+    meta?.revision === undefined ||
+    (action.needsGeneration && meta.executionGeneration === undefined)
+  ) {
+    meta = await hydrateFences();
+  }
+
+  const makeRequestId = () =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+  const raw = await bridge.send("session.mutate", {
+    session_id: action.sessionId,
+    request_id: makeRequestId(),
+    expected_revision: meta?.revision ?? 0,
+    ...(action.needsGeneration ? { expected_generation: meta?.executionGeneration } : {}),
+    operation: action.operation,
+    payload: action.payload,
+    ...(action.profile ? { profile: action.profile } : {}),
+  });
+  tracker.noteSessionResult("session.mutate", action.sessionId, raw, action.profile);
+  return raw;
+}

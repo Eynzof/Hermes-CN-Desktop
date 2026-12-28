@@ -73,8 +73,8 @@ it("Canonical 令牌过期后，已接受过的模型再次返回 confirm_requir
 });
 
 it("P0-6: 受保护模型确认缓存按 profile 隔离，且取消时立即作废旧 challenge token", async () => {
-  const { CanonicalSessionTracker, translateCanonicalRequest } = await import("./gateway-canonical");
-  const tracker = new CanonicalSessionTracker();
+  const { SessionBindings, translateCanonicalRequest } = await import("@hermes/gateway-client");
+  const tracker = new SessionBindings();
   tracker.noteDescribe({
     instance_id: "inst-p06",
     profile_id: "/tmp/h",

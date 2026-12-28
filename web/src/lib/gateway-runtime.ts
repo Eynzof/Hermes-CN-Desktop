@@ -10,14 +10,16 @@ import {
   activeAdmissions,
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
-} from "@/lib/gateway-reconnect";
+} from "@hermes/gateway-client";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import {
   attachmentGeneration, detachGatewaySession, rememberSessionMapping, resolveGatewaySessionId,
   resolvePersistentSessionId, sessionAttachment,
 } from "@/lib/session-map";
-import { eventReplayEpoch } from "@/lib/gateway-canonical-tracker";
-import { sessionStorageKey } from "@/lib/connection-scope";
+import { isServerRequestFrame, translateServerRequest } from "./gateway-server-requests";
+import { historyFromSnapshot } from "./session-history";
+import { eventReplayEpoch, type SessionOwner, type Frame } from "@hermes/gateway-client";
+import { sessionOwnerKey } from "@/lib/connection-scope";
 import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
 import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
@@ -37,6 +39,7 @@ import { SessionResumeResult } from "@hermes/protocol";
 import { mountedSessionOwnerAtom, recordSessionRouteAtom } from "@/stores/session-route";
 import {
   applyGatewayEventAtom,
+  appendNoticeAtom,
   chatRuntimeBySessionAtom,
   eventSeq,
   gwConnectionAtom,
@@ -121,8 +124,9 @@ function applyGatewayEventAndSync(
     // The socket stays open when Core drops a slow consumer's subscription.
     const id = resolvePersistentSessionId(sid) ?? sid;
     const client = getGatewayClient();
-    client.invalidateSessionReplay?.(sid, owner);
     detachGatewaySession(sid, owner);
+    if (client.hasWantedSession?.(sid, owner)) return;
+    client.invalidateSessionReplay?.(sid, owner);
     if (client.state === "open" && (store.get(gwSessionIdAtom) === sid ||
         isTurnInFlight(store.get(chatRuntimeBySessionAtom)[sid]?.streamStatus))) {
       void requestReattach({ store, queryClient }, { sid, owner, id });
@@ -159,20 +163,20 @@ function applyGatewayEventAndSync(
 function holdEvents(
   sessionId: string,
   ownerProfile: string,
-): (targetSessionId?: string, resumedReplayEpoch?: string) => void {
+): (targetSessionId?: string, resumedReplayEpoch?: string, committed?: boolean) => void {
   const generation = attachmentGeneration();
-  const key = JSON.stringify([generation, ownerProfile, sessionId]);
+  const key = JSON.stringify([generation, sessionOwnerKey(ownerProfile, sessionId)]);
   const buffer = heldEvents.get(key) ?? { events: [], overflowed: false, readers: 0 };
   buffer.readers++;
   heldEvents.set(key, buffer);
   let released = false;
-  return (targetSessionId?: string, resumedReplayEpoch?: string) => {
+  return (targetSessionId?: string, resumedReplayEpoch?: string, committed?: boolean) => {
     if (released) return;
     released = true;
     buffer.readers--;
     if (buffer.readers > 0 || heldEvents.get(key) !== buffer) return;
     heldEvents.delete(key);
-    if (generation !== attachmentGeneration()) return;
+    if (!committed || generation !== attachmentGeneration()) return;
     const { store, queryClient } = primaryLease(runtimeBridge);
     const activeId = targetSessionId || sessionId;
     const bound = mountedOwner(store, activeId, sessionId);
@@ -203,7 +207,7 @@ function holdEvents(
 }
 
 function flightKey(id: string, profile: string): string {
-  return JSON.stringify([attachmentGeneration(), getProfileSwitchGeneration(), profile, sessionStorageKey(id)]);
+  return JSON.stringify([attachmentGeneration(), getProfileSwitchGeneration(), sessionOwnerKey(profile, id)]);
 }
 
 /** Join a pending resume before using its route. Otherwise, only the current
@@ -213,7 +217,7 @@ export function attachedSession(store: JotaiStore, id: string, owner: string): s
   const client = getGatewayClient();
   if (client.state !== "open" || client.socketOpen === false) return undefined;
   return resolveGatewaySessionId(id, gatewayId => {
-    const binding = sessionAttachment(gatewayId);
+    const binding = sessionAttachment(gatewayId, owner);
     if (binding?.owner !== owner || binding.persistentId !== id) return false;
     if (!client.isCanonicalGateway) return true;
     return Boolean(binding.subscriptionId &&
@@ -239,7 +243,7 @@ function applyMissedEvents(
     // events from the new replay epoch are released so lower sequence numbers
     // are not dropped against the pre-reset high-water mark (#4).
     store.set(rebaseEventSeqAtom, { sessionId, lastEventSeq: nextSeq });
-    return;
+    if (!Array.isArray(replay.events) || !replay.events.length) return;
   }
   const usable =
     replay &&
@@ -337,7 +341,7 @@ export function resumeMountedSession(
 
 async function performResume(
   lease: GatewayRuntimeLease, id: string, owner: string, current: () => boolean, reconnectFrom?: string,
-  background = false,
+  background = false, recovered?: Frame,
 ): Promise<SessionResumeResult> {
   const { store, queryClient } = lease;
   const mounted = store.get(mountedSessionOwnerAtom);
@@ -357,6 +361,11 @@ async function performResume(
   let historyKey = client.isCanonicalGateway ? ["session-messages", owner, id] : ["session-messages"];
   const validate = () => {
     const live = store.get(mountedSessionOwnerAtom);
+    if (recovered) {
+      const bound = live?.sessionIds.includes(id) ? live.profile : store.get(chatRuntimeBySessionAtom)[previous]?.ownerProfile;
+      if (!current() || (bound && bound !== owner)) throw new Error("当前对话已切换");
+      return;
+    }
     if (background) {
       const turn = store.get(chatRuntimeBySessionAtom)[previous];
       if (!current() || turn?.ownerProfile !== owner || !isTurnInFlight(turn.streamStatus) ||
@@ -377,7 +386,7 @@ async function performResume(
       resolveOwner: () => owner,
       resume: async () => {
         const profile = wireProfile(owner);
-        const raw = await client.request("session.resume", {
+        const raw = recovered ?? await client.request("session.resume", {
           session_id: id,
           ...(profile ? { profile } : {}),
           ...(lastSeq === undefined ? {} : {
@@ -399,6 +408,8 @@ async function performResume(
         if (!result) throw new Error("未收到对话快照");
         if (client.isCanonicalGateway) historyKey = ["session-messages", owner, persistentId];
         const replay = result.replay as ReplayResult | undefined;
+        const paged = replay?.reset && Array.isArray(result.messages) && result.messages_omitted === false;
+        const history = paged ? historyFromSnapshot(persistentId, owner, result.messages as Frame[]) : undefined;
         const route = extractRouteFromSessionPayload(result);
         const yolo = result.info?.yolo ?? result.yolo;
         const existing = store.get(chatRuntimeBySessionAtom)[gatewayId];
@@ -421,7 +432,13 @@ async function performResume(
             fromWireRouteView: route.fromWireRouteView, origin: "rpc_resume",
           });
         }
-        if (replay || (reconnectFrom && lastSeq !== undefined)) {
+        if (history) {
+          void queryClient.cancelQueries({ queryKey: historyKey, exact: true });
+          queryClient.setQueryData(historyKey, history);
+          store.set(resetChatSessionAtom, gatewayId);
+          refreshHistory = false;
+        }
+        if (!paged && (replay || (reconnectFrom && lastSeq !== undefined))) {
           applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
         const running = result.running === true;
@@ -429,6 +446,9 @@ async function performResume(
         store.set(applyGatewayEventAtom, {
           type: "session.info", session_id: gatewayId,
           payload: {
+            ...(typeof result.queue_held === "boolean" ? { queue_held: result.queue_held } : {}),
+            ...(Array.isArray(result.pending) ? { pending: result.pending } : {}),
+            ...(result.partial ? { partial: true } : {}),
             ...(hasActiveTurn ? {
               running, turn_started_at: result.turn_started_at, pending: result.pending,
               execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
@@ -440,8 +460,18 @@ async function performResume(
         }, false, owner);
         // Admit the new generation first. Otherwise the previous Stop gate
         // rejects its approval and clarification requests as late frames.
-        store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts);
-        if (hasActiveTurn && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
+        const openCards = Array.isArray(result.open_requests) ? result.open_requests.flatMap(request => {
+          if (!isServerRequestFrame(request) || request.params?.session_id !== gatewayId) return [];
+          const card = translateServerRequest(request);
+          return card ? [card.event] : [];
+        }) : [];
+        store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts, openCards);
+        if (paged) applyMissedEvents(gatewayId, replay, result.last_sequence);
+        if (Array.isArray(result.pending) && result.pending.some(item => item?.status === "unknown")) {
+          store.set(appendNoticeAtom, { sessionId: gatewayId, level: "warning",
+            text: "本轮执行结果未知，后续消息已暂停。请先核对会话记录。" });
+        }
+        if (!paged && hasActiveTurn && (!sameOwner || existing?.interrupted || !isTurnInFlight(existing?.streamStatus))) {
           historyKey = ["session-messages", owner, persistentId];
           refreshHistory = true;
         }
@@ -465,8 +495,8 @@ async function performResume(
     return snapshot;
   } finally {
     const epoch = committed && typeof snapshot?.replay_epoch === "string" ? snapshot.replay_epoch : undefined;
-    release(snapshot?.session_id, epoch);
-    releasePersistent?.(snapshot?.session_id, epoch);
+    release(snapshot?.session_id, epoch, committed);
+    releasePersistent?.(snapshot?.session_id, epoch, committed);
     if (current()) {
       if (refreshHistory) {
         void queryClient.invalidateQueries({ queryKey: historyKey, ...(historyKey.length > 1 ? { exact: true } : {}) });
@@ -476,50 +506,22 @@ async function performResume(
   }
 }
 
-interface ReplayGap {
-  sid: string;
-  id: string;
-  owner: string;
-}
-
+interface ReplayGap { sid: string; id: string; owner: string }
 type ReattachTrigger = "active" | ReplayGap;
-interface ReattachQueue { pending?: ReattachTrigger; waitingFor?: ReplayGap }
-interface GapBudget { attempts: number; finishedAt: number }
+interface ReattachQueue { pending?: ReattachTrigger }
 let reattachQueues = new WeakMap<JotaiStore, Map<string, ReattachQueue>>();
-let gapBudgets = new WeakMap<JotaiStore, Map<string, GapBudget>>();
-const GAP_RETRY_DELAYS_MS = [0, 250, 500];
-const GAP_QUIET_MS = 5_000;
-
-// A gap just after the receipt belongs to the same burst as one held during
-// resume. Expire idle counters on the next gap, without keeping timers alive.
-function gapBudget(store: JotaiStore, gap: ReplayGap): GapBudget {
-  let budgets = gapBudgets.get(store);
-  if (!budgets) {
-    budgets = new Map();
-    gapBudgets.set(store, budgets);
-  }
-  const now = Date.now();
-  for (const [key, entry] of budgets) {
-    if (now - entry.finishedAt >= GAP_QUIET_MS) budgets.delete(key);
-  }
-  const key = flightKey(gap.sid, gap.owner);
-  const budget = budgets.get(key) ?? { attempts: 0, finishedAt: now };
-  budgets.set(key, budget);
-  return budget;
-}
 
 export function reattachActiveSessionAfterReconnect(): Promise<void> {
   return requestReattach(primaryLease(runtimeBridge), "active");
 }
 
-/** Coalesce foreground wake/reconnect triggers. Background streams have
- * independent queues so a busy session cannot delay another owner. */
+// Visibility and legacy reconnect hints may overlap. The canonical engine
+// handles live gaps and its own per-owner retry budget inside the link.
 async function requestReattach({ store, queryClient }: GatewayRuntimeLease, trigger: ReattachTrigger) {
   const bridge = runtimeBridge;
   const generation = attachmentGeneration();
   const profileGeneration = getProfileSwitchGeneration();
-  const background = trigger !== "active" && store.get(gwSessionIdAtom) !== trigger.sid;
-  const key = JSON.stringify([generation, profileGeneration, background ? [trigger.owner, trigger.sid] : "active"]);
+  const key = JSON.stringify([generation, profileGeneration, trigger]);
   let queues = reattachQueues.get(store);
   if (!queues) {
     queues = new Map();
@@ -527,52 +529,22 @@ async function requestReattach({ store, queryClient }: GatewayRuntimeLease, trig
   }
   const running = queues.get(key);
   if (running) {
-    // During backoff the coming RPC already covers this gap.
-    if (trigger !== "active" && running.waitingFor?.sid === trigger.sid &&
-        running.waitingFor.owner === trigger.owner) return;
-    // A visibility hint must not replace a verified gap owner's identity.
-    const pending = running.pending;
-    if (trigger !== "active" || !pending || pending === "active" || pending.sid !== store.get(gwSessionIdAtom)) {
-      running.pending = trigger;
-    }
+    running.pending = trigger;
     return;
   }
-
   const queue: ReattachQueue = { pending: trigger };
   queues.set(key, queue);
   const current = () => bridge === runtimeBridge && generation === attachmentGeneration() &&
     profileGeneration === getProfileSwitchGeneration() && getGatewayClient().state === "open";
   try {
     while (queue.pending && current()) {
-      const next: ReattachTrigger = queue.pending;
       queue.pending = undefined;
-      const gap = next === "active" ? undefined : next;
+      const gap = trigger === "active" ? undefined : trigger;
       const sid = gap?.sid ?? store.get(gwSessionIdAtom);
       if (!sid) break;
       const id = gap?.id ?? resolvePersistentSessionId(sid) ?? sid;
       const owner = gap?.owner ?? mountedOwner(store, sid, id);
-      const budget = gap && gapBudget(store, gap);
-      if (gap && budget) {
-        queue.waitingFor = gap;
-        // A buffered gap can be released inside performResume's finally.
-        // Wait for that transaction to leave resumeFlights before resubscribing.
-        const flight = resumeFlights.get(store)?.get(flightKey(id, gap.owner));
-        if (flight) await flight.catch(() => {});
-        const delay = GAP_RETRY_DELAYS_MS[budget.attempts];
-        if (delay === undefined) {
-          queue.waitingFor = undefined;
-          // Stay detached and incomplete. A later foreground sync can retry.
-          void queryClient.invalidateQueries({ queryKey: ["session-messages", gap.owner, id] });
-          continue;
-        }
-        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        queue.waitingFor = undefined;
-        if (!current() || (!background && store.get(gwSessionIdAtom) !== sid) ||
-            store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile !== gap.owner ||
-            sessionAttachment(sid)?.owner === gap.owner) continue;
-        budget.attempts++;
-        budget.finishedAt = Infinity;
-      }
+      const background = store.get(gwSessionIdAtom) !== sid;
       try {
         await resumeMountedSession(store, queryClient, id, owner, sid, background);
       } catch (error) {
@@ -581,8 +553,6 @@ async function requestReattach({ store, queryClient }: GatewayRuntimeLease, trig
         if (current() && stillOwned && isDefinitiveMissingSessionError(error)) {
           for (const sessionId of new Set([sid, id])) store.set(terminateSessionStreamAtom, sessionId);
         }
-      } finally {
-        if (budget) budget.finishedAt = Date.now();
       }
     }
   } finally {
@@ -655,15 +625,45 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
       }
       if (needsResumeOnReopen) {
         needsResumeOnReopen = false;
-        void reattachActiveSessionAfterReconnect();
+        const sid = store.get(gwSessionIdAtom);
+        if (!sid || !client.hasWantedSession?.(sid, mountedOwner(store, sid) ?? store.get(activeProfileAtom))) {
+          void reattachActiveSessionAfterReconnect();
+        }
       }
     }
   });
 
   bridge.unsubscribeAny = client.onAny((event) => {
+    if (event.type === "gateway.restored" || event.type === "gateway.recovery_failed" || event.type === "gateway.outbox_paused") {
+      const { owner, result, reason } = event.payload as { owner: SessionOwner; result: Frame; reason: string };
+      const { session_id: sid, profile_id: profile } = owner;
+      const lease = primaryLease(bridge);
+      const { store, queryClient } = lease;
+      const bound = store.get(mountedSessionOwnerAtom)?.sessionIds.includes(sid)
+        ? store.get(mountedSessionOwnerAtom)?.profile : store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile;
+      if (bound && bound !== profile) return;
+      if (event.type === "gateway.outbox_paused") {
+        if (reason !== "refused") store.set(appendNoticeAtom, { sessionId: sid, level: "warning",
+          text: reason === "unknown" ? "本轮执行结果未知，后续消息已暂停。请先核对会话记录。" :
+            "对话或模型已变更。发送已暂停，请核对后重新确认。" });
+        return;
+      }
+      const fail = () => {
+        store.set(markReplyIncompleteAtom, sid);
+        detachGatewaySession(sid, profile);
+        void queryClient.invalidateQueries({ queryKey: ["session-messages", profile, sid] });
+      };
+      if (event.type === "gateway.recovery_failed") return fail();
+      const generation = attachmentGeneration();
+      const current = () => generation === attachmentGeneration() && runtimeBridge === bridge;
+      coalescer.flush();
+      void performResume(lease, sid, profile, current, sid, store.get(gwSessionIdAtom) !== sid, result)
+        .catch(() => { if (current()) fail(); });
+      return;
+    }
     const owner = resolveGatewayEventOwner(event, primaryLease(bridge).store);
     if (event.session_id && !owner) return;
-    const held = event.session_id && heldEvents.get(JSON.stringify([attachmentGeneration(), owner, event.session_id]));
+    const held = event.session_id && heldEvents.get(JSON.stringify([attachmentGeneration(), sessionOwnerKey(owner!, event.session_id)]));
     if (held) {
       if (event.type === "session.replay_gap") {
         held.replayGap = event;
@@ -766,5 +766,4 @@ export function __resetGatewayRuntimeForTests(): void {
   __resetRouteResumeWatermarksForTests();
   resumeFlights = new WeakMap();
   reattachQueues = new WeakMap();
-  gapBudgets = new WeakMap();
 }

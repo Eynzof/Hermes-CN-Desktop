@@ -1,21 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { AttachmentUploadResult } from "@hermes/protocol";
 import {
-  CanonicalSessionTracker,
+  SessionBindings,
   normalizeCanonicalResult,
   parseProviderModelValue,
   ROUTE_GUARD_CAPABILITY,
   translateCanonicalRequest,
-} from "./gateway-canonical";
+} from "@hermes/gateway-client";
 import { buildGatewayModelConfigValue } from "./provider-id";
 import { extractRouteMismatch } from "./session-route";
 import { GatewayClient, GatewayRpcError } from "./gateway-client";
 import { fetchCronJobsAcrossProfiles } from "@/hooks/use-cron";
 import { __resetSessionProfilesForTests } from "./session-profile";
 
-describe("gateway-canonical protocol adapter", () => {
+describe("session action adapter", () => {
   it("translates session.create, prompt.submit, interrupt, redirect, approval, clarify, close, usage, title, compress, and model/reasoning picks", () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-1",
       profile_id: "/tmp/hermes",
@@ -244,7 +244,7 @@ describe("gateway-canonical protocol adapter", () => {
     ["approve", "once"], ["allow", "once"], ["once", "once"],
     ["deny", "deny"], ["session", "session"], ["always", "always"],
   ])("maps %s to %s using the approval's own generation", (choice, expected) => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteEvent({
       type: "approval.request", session_id: "s",
       payload: { prompt_id: "a", execution_generation: 7, choices: ["once", "deny", "session", "always"] },
@@ -259,7 +259,7 @@ describe("gateway-canonical protocol adapter", () => {
   });
 
   it("refuses unknown decisions and scopes the prompt did not offer", () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteEvent({
       type: "approval.request", session_id: "s",
       payload: { prompt_id: "limited", execution_generation: 7, choices: ["once", "deny"] },
@@ -272,7 +272,7 @@ describe("gateway-canonical protocol adapter", () => {
   });
 
   it("drops settled prompt metadata by kind and generation and replaces it on resume", () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     const approval = { kind: "approval", prompt_id: "a", execution_generation: 7, choices: ["once", "deny"] };
     const clarify = { kind: "clarify", prompt_id: "c", execution_generation: 7, question: "Q?", choices: [] };
     tracker.noteSessionResult("session.resume", "s", { execution_generation: 7, prompts: [approval, clarify] });
@@ -305,7 +305,8 @@ describe("gateway-canonical protocol adapter", () => {
       { session_id: "s1", client_message_id: "cm-7" },
     ) as Record<string, unknown>;
     expect(submitNormalized.client_message_id).toBe("cm-7");
-    expect(submitNormalized.turn_id).toBe("adm-1");
+    expect(submitNormalized.turn_id).toBeUndefined();
+    expect(submitNormalized.admission_id).toBe("adm-1");
 
     const parsedUpload = AttachmentUploadResult.parse({
       ok: true,
@@ -315,7 +316,7 @@ describe("gateway-canonical protocol adapter", () => {
     expect(parsedUpload.filename).toBe("web-abc-report.pdf");
   });
 
-  it("executes canonical reconnect replay and mutation conflict retry end-to-end over GatewayClient", async () => {
+  it("executes canonical reconnect replay and halts on mutation conflict end-to-end over GatewayClient", async () => {
     __resetSessionProfilesForTests();
     (globalThis as { window?: unknown }).window = {
       location: { href: "http://127.0.0.1:9120/", protocol: "http:" },
@@ -361,7 +362,7 @@ describe("gateway-canonical protocol adapter", () => {
           if (frame.method === "session.events.since") {
             return reply({
               result: {
-                events: [{ type: "message.delta", session_id: "s1", seq: 6, payload: { text: "hi" } }],
+                events: [{ type: "message.delta", session_id: "s1", seq: 6, replay_epoch: "ep-1", payload: { text: "hi" } }],
                 latest_seq: 6,
                 last_sequence: 5,
                 epoch: "ep-1",
@@ -408,7 +409,7 @@ describe("gateway-canonical protocol adapter", () => {
         },
         close: () => {},
       };
-      queueMicrotask(() => socket.onopen?.());
+      queueMicrotask(() => { socket.onopen?.(); socket.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) }); });
       return socket as unknown as WebSocket;
     });
 
@@ -424,23 +425,18 @@ describe("gateway-canonical protocol adapter", () => {
     });
     expect(sent.some((f) => f.method === "session.events.since")).toBe(true);
     const resumeCall = sent.find((f) => f.method === "session.resume");
-    expect(resumeCall?.params).toEqual({ session_id: "s1", omit_messages: true });
+    expect(resumeCall?.params).toEqual({ session_id: "s1", profile: "default", omit_messages: true });
     expect((resumed.replay as { events: unknown[] }).events).toHaveLength(1);
 
-    const renamed = await client.request<{ title?: string }>("session.title", {
-      session_id: "s1",
-      title: "Renamed",
-    });
-    expect(renamed.title).toBe("Renamed");
-    expect(mutateCalls).toBe(2);
-    const secondMutate = sent.filter((f) => f.method === "session.mutate")[1];
-    expect(secondMutate?.params.expected_revision).toBe(5);
+    await expect(client.request("session.title", { session_id: "s1", title: "Renamed" }))
+      .rejects.toThrow("revision_conflict");
+    expect(mutateCalls).toBe(1);
     client.close();
     delete (globalThis as { window?: unknown }).window;
   });
 
   it("prefers per-session replayEpoch over process epoch and requests full snapshot on reset/truncated", async () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-2",
       profile_id: "/tmp/hermes",
@@ -473,10 +469,10 @@ describe("gateway-canonical protocol adapter", () => {
       replayEpoch: "session-epoch-42",
     });
 
-    // When session.events.since returns reset/snapshot_required, session.resume must NOT set omit_messages: true.
+    // A reset is followed by bounded pages under a fresh subscription fence.
     const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
-    const { executeCanonicalRequest } = await import("./gateway-canonical-rpc");
-    const resumed = await executeCanonicalRequest<Record<string, unknown>>(
+    const { executeSessionAction } = await import("@hermes/gateway-client");
+    const resumed = await executeSessionAction<Record<string, unknown>>(
       "session.resume",
       { session_id: "s-replay", since_seq: 9, epoch: "process-epoch-999" },
       tracker,
@@ -486,7 +482,9 @@ describe("gateway-canonical protocol adapter", () => {
           if (method === "session.events.since") {
             return { session_id: "s-replay", events: [], reset: true, truncated: false } as T;
           }
+          if (method === "session.transcript") return { session_id: "s-replay", rows: [], next_cursor: null } as T;
           return {
+            last_sequence: 0,
             session_id: "s-replay",
             stored_session_id: "s-replay",
             messages: [{ role: "assistant", content: "recovered" }],
@@ -512,7 +510,7 @@ describe("gateway-canonical protocol adapter", () => {
       method: "session.resume",
       params: {
         session_id: "s-replay",
-        omit_messages: false,
+        omit_messages: true,
         profile: "work",
       },
     });
@@ -558,7 +556,7 @@ describe("gateway-canonical protocol adapter", () => {
       { path: "/tmp/work/uploads/paste-1.png", mime: "image/png" },
     ]);
 
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-3",
       profile_id: "/tmp/hermes",
@@ -621,7 +619,7 @@ describe("gateway-canonical protocol adapter", () => {
     });
 
     // Structured { model, provider } takes direct precedence without string flag encoding.
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-h192",
       profile_id: "/tmp/h",
@@ -685,7 +683,7 @@ describe("gateway-canonical protocol adapter", () => {
   });
 
   it("gates expected_route on route-guard-v1 capability across prompt.submit, prompt.replace_queued, and rewind", () => {
-    const withGuard = new CanonicalSessionTracker();
+    const withGuard = new SessionBindings();
     withGuard.noteDescribe({
       instance_id: "inst-new",
       profile_id: "/tmp/h",
@@ -694,7 +692,7 @@ describe("gateway-canonical protocol adapter", () => {
     });
     expect(withGuard.hasCapability(ROUTE_GUARD_CAPABILITY)).toBe(true);
 
-    const withoutGuard = new CanonicalSessionTracker();
+    const withoutGuard = new SessionBindings();
     withoutGuard.noteDescribe({
       instance_id: "inst-old",
       profile_id: "/tmp/h",
@@ -713,7 +711,7 @@ describe("gateway-canonical protocol adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", submission_id: "sub-1", expected_route: token, profile: "cfo" },
+      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-1", expected_route: token, profile: "cfo" },
     });
     expect(
       translateCanonicalRequest(
@@ -724,7 +722,7 @@ describe("gateway-canonical protocol adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", submission_id: "sub-2", profile: "cfo" },
+      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-2", profile: "cfo" },
     });
 
     expect(
@@ -796,7 +794,7 @@ describe("gateway-canonical protocol adapter", () => {
   });
 
   it("preserves explicit profile across all RPCs after reconnect tracker.resetAll() and fails closed before describe renegotiation", () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-1",
       profile_id: "/tmp/h",

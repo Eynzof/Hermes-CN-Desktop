@@ -1,6 +1,6 @@
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
-import { normalizePromptPayload } from "./gateway-canonical";
-import type { CanonicalDescribeState } from "./gateway-model-parse";
+import { normalizePromptPayload } from "@hermes/gateway-client";
+import type { CanonicalDescribeState } from "@hermes/gateway-client";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
 
@@ -52,7 +52,9 @@ export interface GatewayClientLike {
   readonly confirmedWithoutRouteGuard?: boolean;
   /** 根据 Core 事件帧的 `(session_id, replay_epoch, subscription_id)` 映射唯一可信 `ownerProfile`（P1-2）。 */
   resolveEventProfile?(sessionId: string, replayEpoch?: string, subscriptionId?: string): string | undefined;
-  /** 同 sessionId 是否存在多个档案绑定（禁止无作用域猜测，P1-2）。 */
+  hasSubmissionReceipt?(id: string, profile: string, submission: string): boolean;
+  submitOperation?(operation: import("@hermes/gateway-client").Operation): Promise<Record<string, unknown>>;
+  hasWantedSession?(id: string, profile: string): boolean;
   hasAmbiguousProfile?(sessionId: string): boolean;
   invalidateSessionReplay?(sessionId: string, profile: string): void;
   /** 判断事件帧的 replay_epoch/subscription_id 是否与当前挂载档案订阅冲突（P0-A）。 */

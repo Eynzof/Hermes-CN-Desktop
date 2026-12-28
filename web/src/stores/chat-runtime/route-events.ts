@@ -40,6 +40,12 @@ export function reduceSessionInfoEvent(
   if (routeInfo?.route) {
     withYolo = { ...withYolo, route: routeInfo.route, updatedAt: now };
   }
+  if (typeof payload.queue_held === "boolean" || Array.isArray(payload.pending)) {
+    withYolo = { ...withYolo,
+      ...(typeof payload.queue_held === "boolean" ? { queueHeld: payload.queue_held } : {}),
+      ...(Array.isArray(payload.pending) ? { pendingAdmissions: payload.pending } : {}),
+    };
+  }
   const joined = joinRunningTurn(withYolo, sessionId, payload, now);
   if (joined !== withYolo) return joined;
   if (payload.running === false) {

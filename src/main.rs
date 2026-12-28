@@ -1362,6 +1362,7 @@ fn main() {
             commands::soul_store::soul_store_read,
             commands::soul_store::soul_store_write,
             commands::soul_store::soul_store_remove,
+            commands::ui_store::desktop_outbox,
             commands::ui_store::ui_store_snapshot,
             commands::ui_store::ui_store_set_kv,
             commands::ui_store::ui_store_remove_kv,

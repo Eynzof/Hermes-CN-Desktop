@@ -1,3 +1,6 @@
+import { DurableOutbox, IndexedOutbox, type Operation } from "@hermes/gateway-client";
+import { gatewayAuthority } from "./connection-scope";
+import { launchProfile } from "./session-profile";
 import {
   SessionBranchResult,
   SessionEditResult,
@@ -50,11 +53,6 @@ export function isStaleRowIdError(error: unknown): boolean {
   );
 }
 
-/** True when canonical `session.mutate` reported stale revision/generation fences. */
-function isFenceConflictError(error: unknown): boolean {
-  return /revision_conflict|stale_generation/i.test(errorText(error));
-}
-
 export interface CanonicalMutateDeps {
   request?: <T = unknown>(method: string, params?: Record<string, unknown>, opts?: { timeoutMs?: number }) => Promise<T>;
   fetchSnapshot?: (persistentId: string, profile?: string | null) => Promise<SessionMutationSnapshot>;
@@ -64,7 +62,7 @@ export interface CanonicalMutateDeps {
 /**
  * Execute canonical `session.mutate` (`operation: "rewind" | "branch"`) using
  * fresh revision/generation fences from `GET /api/sessions/{id}/mutation-snapshot`.
- * Retries once on `revision_conflict` / `stale_generation`.
+ * A changed fence invalidates the user’s confirmation.
  */
 export async function callCanonicalSessionMutate(
   sessionId: string,
@@ -86,34 +84,19 @@ export async function callCanonicalSessionMutate(
     ((id, prof) => fetchSessionMutationSnapshot(id, undefined, prof));
   const nextId = opts?.deps?.newRequestId ?? randomRequestId;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const snapshot = await fetchSnap(persistentId, profile);
-    if (!snapshot.exists) {
-      throw new Error("未找到当前会话记录，请刷新后重试");
-    }
-    try {
-      const raw = await request(
-        "session.mutate",
-        {
-          session_id: sessionId,
-          request_id: nextId(),
-          expected_revision: snapshot.runtime_revision,
-          ...(typeof snapshot.runtime_generation === "number"
-            ? { expected_generation: snapshot.runtime_generation }
-            : {}),
-          operation,
-          payload,
-          ...(wiredProfile ? { profile: wiredProfile } : {}),
-        },
-        { timeoutMs: 60_000 },
-      );
-      return parseGatewayResult(SessionMutateResult, raw, "session.mutate");
-    } catch (error) {
-      if (attempt === 0 && isFenceConflictError(error)) continue;
-      throw error;
-    }
+  const snapshot = await fetchSnap(persistentId, profile);
+  if (!snapshot.exists || snapshot.runtime_generation == null) {
+    throw new Error("未找到当前会话记录，请刷新后重试");
   }
-  throw new Error("对话状态已变更，请重试");
+  const raw = await request("session.mutate", {
+    session_id: sessionId,
+    request_id: nextId(),
+    expected_revision: snapshot.runtime_revision,
+    expected_generation: snapshot.runtime_generation,
+    operation, payload,
+    ...(wiredProfile ? { profile: wiredProfile } : {}),
+  }, { timeoutMs: 60_000 });
+  return parseGatewayResult(SessionMutateResult, raw, "session.mutate");
 }
 
 export interface StaleRowMatchHint {
@@ -196,7 +179,7 @@ export interface ResilientUndoParams {
   intent?: "undo" | "retry";
   /** Durable user row id for canonical `session.mutate(operation="rewind")` fallback. */
   targetRowId?: number;
-  /** Original prompt text for stale-rowId reload matching if canonical rewind needs retry. */
+  /** Text for composer prefill after a confirmed rewind. */
   targetText?: string;
   targetUserOrdinal?: number;
   expectedRoute?: string;
@@ -206,8 +189,7 @@ export interface ResilientUndoParams {
 
 /**
  * Run `session.undo`, seamlessly falling back to canonical `session.mutate(operation="rewind")`
- * when the connected gateway is canonical-only (`-32601` on `session.undo`), with 1-time stale
- * `rowId` reload retry.
+ * when the connected gateway is canonical-only (`-32601` on `session.undo`).
  */
 export async function requestResilientUndo(
   sessionId: string,
@@ -221,6 +203,9 @@ export async function requestResilientUndo(
   const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
   const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
 
+  if (!deps?.request && getGatewayClient().isCanonicalGateway && params.targetRowId !== undefined) {
+    return executeCanonicalRewind(sessionId, params.targetRowId, params, deps);
+  }
   try {
     const raw = await request(
       "session.undo",
@@ -237,11 +222,11 @@ export async function requestResilientUndo(
     if (!isGatewayMethodNotFound(error) || params.targetRowId === undefined) {
       throw error;
     }
-    return await executeCanonicalRewindWithRetry(sessionId, params.targetRowId, params, deps);
+    return await executeCanonicalRewind(sessionId, params.targetRowId, params, deps);
   }
 }
 
-async function executeCanonicalRewindWithRetry(
+async function executeCanonicalRewind(
   sessionId: string,
   rowId: number,
   params: Pick<
@@ -264,28 +249,8 @@ async function executeCanonicalRewindWithRetry(
       { persistentSessionId: params.persistentSessionId, profile: params.profile, deps },
     );
 
-  let receipt: SessionMutateResult;
-  try {
-    receipt = await runRewind(rowId);
-  } catch (error) {
-    if (!isStaleRowIdError(error)) throw error;
-    const freshRowId = await reloadFreshRowId(
-      sessionId,
-      {
-        role: "user",
-        previousRowId: rowId,
-        matchText: params.targetText,
-        sameRoleOrdinal: params.targetUserOrdinal,
-      },
-      {
-        persistentSessionId: params.persistentSessionId,
-        profile: params.profile,
-        loadMessages: deps?.loadMessages,
-      },
-    );
-    if (freshRowId === null) throw error;
-    receipt = await runRewind(freshRowId);
-  }
+  // Never relocate a destructive target by text after the user confirmed a row.
+  const receipt = await runRewind(rowId);
 
   const targetContent =
     typeof receipt.target_message?.content === "string"
@@ -331,6 +296,48 @@ export class PostRewindSubmitError extends Error {
   }
 }
 
+/** Persist the whole intent, including the later submission, before the first mutation. */
+async function rewrite(
+  op: "edit" | "regenerate", sessionId: string, persistentId: string, profile: string | undefined,
+  text: string, rowId: number, params: ResilientEditParams | ResilientRegenerateParams, deps?: CanonicalMutateDeps,
+) {
+  const owner = { ...gatewayAuthority(), session_id: sessionId, profile_id: profile ?? launchProfile() };
+  const snapshot = await (deps?.fetchSnapshot ?? ((id, prof) => fetchSessionMutationSnapshot(id, undefined, prof)))(
+    persistentId, owner.profile_id);
+  if (!snapshot.exists || snapshot.runtime_generation == null) throw new Error("会话已变更，请刷新后重新确认。");
+  const next = deps?.newRequestId ?? randomRequestId;
+  const submission_id = params.submissionId?.trim() || next();
+  const token = params.expectedRoute?.trim();
+  const operation: Operation = {
+    owner, op, submission_id,
+    expected_revision: snapshot.runtime_revision,
+    expected_generation: snapshot.runtime_generation,
+    ...(!params.skipRewind ? { target_message_id: rowId, rewind_request_id: next() } : {}),
+    ...(!params.skipRewind && "keepOriginal" in params && params.keepOriginal ? {
+      branch_request_id: next(), branch_payload: params.branchName ? { title: params.branchName } : {},
+    } : {}),
+    frozen_payload: { text, attachments: [], ...(token ? { expected_route: token } : {}) },
+  };
+  try {
+    if (deps?.request) {
+      const send = deps.request;
+      return await new DurableOutbox(new IndexedOutbox()).enqueue(operation,
+        (method, payload) => send(method, payload, { timeoutMs: method === "session.mutate" ? 60_000 : 120_000 }));
+    }
+    const gateway = getGatewayClient();
+    if (!gateway.submitOperation) throw new Error("无法连接会话发件箱");
+    return await gateway.submitOperation(operation);
+  } catch (error) {
+    const failure = error as { rewindConfirmed?: boolean; originalBranch?: Record<string, unknown> };
+    if (!failure.rewindConfirmed && !params.skipRewind) throw error;
+    const branch = failure.originalBranch;
+    throw new PostRewindSubmitError({
+      cause: error, submissionId: submission_id, submittedText: text,
+      ...(branch ? { originalBranch: { stored_session_id: String(branch.branched_session_id) } } : {}),
+    });
+  }
+}
+
 export interface ResilientEditParams {
   rowId: number;
   text: string;
@@ -367,46 +374,10 @@ export async function requestResilientEdit(
   const wiredProfile = wireProfile(
     explicitProfile || sessionProfileOf(persistentId) || sessionProfileOf(sessionId),
   );
-  const expectedRoute = params.expectedRoute?.trim() || undefined;
-  const nextId = deps?.newRequestId ?? randomRequestId;
-
-  const submitCanonicalText = async (
-    originalBranch?: { stored_session_id?: string | null; title?: string | null },
-  ): Promise<SessionEditResult> => {
-    const submissionId = params.submissionId?.trim() || nextId();
-    try {
-      const submitReceipt = (await request(
-        "prompt.submit",
-        {
-          session_id: sessionId,
-          text: params.text,
-          submission_id: submissionId,
-          ...(wiredProfile ? { profile: wiredProfile } : {}),
-          ...(expectedRoute ? { expected_route: expectedRoute } : {}),
-        },
-        { timeoutMs: 120_000 },
-      )) as Record<string, unknown> | null;
-
-      return SessionEditResult.parse({
-        edited: true,
-        ...(originalBranch ? { original: originalBranch } : {}),
-        status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
-        turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
-        message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
-      });
-    } catch (submitErr) {
-      throw new PostRewindSubmitError({
-        cause: submitErr,
-        submittedText: params.text,
-        submissionId,
-        originalBranch,
-      });
-    }
-  };
-
-  if (params.skipRewind) {
-    return await submitCanonicalText();
-  }
+  const edit = async () => SessionEditResult.parse({
+    edited: true, ...await rewrite("edit", sessionId, persistentId, wiredProfile, params.text, params.rowId, params, deps),
+  });
+  if (params.skipRewind || (!deps?.request && getGatewayClient().isCanonicalGateway)) return edit();
 
   const callEdit = async (targetRowId: number): Promise<SessionEditResult> => {
     const raw = await request(
@@ -452,38 +423,7 @@ export async function requestResilientEdit(
       throw error;
     }
 
-    // Canonical fallback: optionally branch original, then guarded rewind to rowId, then guarded submit.
-    let originalBranch: { stored_session_id?: string | null; title?: string | null } | undefined;
-    if (params.keepOriginal) {
-      const branchReceipt = await callCanonicalSessionMutate(
-        sessionId,
-        "branch",
-        params.branchName ? { title: params.branchName } : {},
-        { persistentSessionId: params.persistentSessionId, profile: params.profile, deps },
-      );
-      if (branchReceipt.branched_session_id) {
-        originalBranch = {
-          stored_session_id: branchReceipt.branched_session_id,
-          title: branchReceipt.title ?? params.branchName ?? null,
-        };
-      }
-    }
-
-    await executeCanonicalRewindWithRetry(
-      sessionId,
-      params.rowId,
-      {
-        turns: 1,
-        targetText: params.originalText,
-        targetUserOrdinal: params.userOrdinal,
-        expectedRoute,
-        persistentSessionId: params.persistentSessionId,
-        profile: params.profile,
-      },
-      deps,
-    );
-
-    return await submitCanonicalText(originalBranch);
+    return edit();
   }
 }
 
@@ -579,77 +519,15 @@ export async function requestResilientRegenerate(
   const wiredProfile = wireProfile(
     explicitProfile || sessionProfileOf(persistentId) || sessionProfileOf(sessionId),
   );
-  const expectedRoute = params.expectedRoute?.trim() || undefined;
-  const nextId = deps?.newRequestId ?? randomRequestId;
-
-  const submitCanonicalPrompt = async (
-    text: string,
-    removed: number,
-  ): Promise<SessionRegenerateResult> => {
-    const submissionId = params.submissionId?.trim() || nextId();
-    try {
-      const submitReceipt = (await request(
-        "prompt.submit",
-        {
-          session_id: sessionId,
-          text,
-          submission_id: submissionId,
-          ...(wiredProfile ? { profile: wiredProfile } : {}),
-          ...(expectedRoute ? { expected_route: expectedRoute } : {}),
-        },
-        { timeoutMs: 120_000 },
-      )) as Record<string, unknown> | null;
-
-      return SessionRegenerateResult.parse({
-        regenerated: true,
-        removed,
-        text,
-        status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
-        turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
-        message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
-        client_message_id:
-          typeof submitReceipt?.client_message_id === "string"
-            ? submitReceipt.client_message_id
-            : undefined,
-      });
-    } catch (submitErr) {
-      throw new PostRewindSubmitError({
-        cause: submitErr,
-        submittedText: text,
-        submissionId,
-      });
-    }
+  const runCanonicalRegenerate = async () => {
+    const target = params.skipRewind
+      ? { text: params.targetText?.trim(), rowId: 0 }
+      : await resolveLatestUserRowForRegenerate(sessionId, params, deps?.loadMessages);
+    if (!target.text) throw new Error("缺少待重发的提问文本，无法继续重新生成");
+    const result = await rewrite("regenerate", sessionId, persistentId, wiredProfile, target.text, target.rowId, params, deps);
+    return SessionRegenerateResult.parse({ regenerated: true, removed: 0, text: target.text, ...result });
   };
-
-  if (params.skipRewind) {
-    const cleanText = params.targetText?.trim();
-    if (!cleanText) {
-      throw new Error("缺少待重发的提问文本，无法继续重新生成");
-    }
-    return await submitCanonicalPrompt(cleanText, 0);
-  }
-
-  const runCanonicalRegenerate = async (): Promise<SessionRegenerateResult> => {
-    const target = await resolveLatestUserRowForRegenerate(sessionId, params, deps?.loadMessages);
-    const rewound = await executeCanonicalRewindWithRetry(
-      sessionId,
-      target.rowId,
-      {
-        turns: 1,
-        targetText: target.text,
-        targetUserOrdinal: params.userOrdinal,
-        expectedRoute,
-        persistentSessionId: params.persistentSessionId,
-        profile: params.profile,
-      },
-      deps,
-    );
-    return await submitCanonicalPrompt(target.text, rewound.removed);
-  };
-
-  if (isCanonical) {
-    return await runCanonicalRegenerate();
-  }
+  if (params.skipRewind || isCanonical) return runCanonicalRegenerate();
 
   try {
     const raw = await request(
@@ -713,6 +591,29 @@ export async function requestResilientBranch(
     return parseGatewayResult(SessionBranchResult, raw, "session.branch");
   };
 
+  const branch = async () => {
+    const receipt = await callCanonicalSessionMutate(
+      sessionId,
+      "branch",
+      {
+        ...(params?.name ? { title: params.name } : {}),
+        ...(params?.throughRowId !== undefined ? { through_message_id: params.throughRowId } : {}),
+      },
+      { persistentSessionId: params?.persistentSessionId, profile: params?.profile, deps },
+    );
+    const childId = receipt.branched_session_id?.trim();
+    if (!childId) {
+      throw new Error("分叉未返回新会话 ID，请重试");
+    }
+    return SessionBranchResult.parse({
+      session_id: childId,
+      stored_session_id: childId,
+      title: receipt.title ?? params?.name ?? "分叉对话",
+      parent: sessionId,
+    });
+  };
+  if (!deps?.request && getGatewayClient().isCanonicalGateway) return branch();
+
   try {
     return await callBranch(params?.throughRowId);
   } catch (error) {
@@ -741,24 +642,6 @@ export async function requestResilientBranch(
       throw error;
     }
 
-    const receipt = await callCanonicalSessionMutate(
-      sessionId,
-      "branch",
-      {
-        ...(params?.name ? { title: params.name } : {}),
-        ...(params?.throughRowId !== undefined ? { through_message_id: params.throughRowId } : {}),
-      },
-      { persistentSessionId: params?.persistentSessionId, profile: params?.profile, deps },
-    );
-    const childId = receipt.branched_session_id?.trim();
-    if (!childId) {
-      throw new Error("分叉未返回新会话 ID，请重试");
-    }
-    return SessionBranchResult.parse({
-      session_id: childId,
-      stored_session_id: childId,
-      title: receipt.title ?? params?.name ?? "分叉对话",
-      parent: sessionId,
-    });
+    return branch();
   }
 }

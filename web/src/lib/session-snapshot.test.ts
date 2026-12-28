@@ -3,7 +3,7 @@ import {
   isDefinitiveMissingSessionError,
   reattachAfterReconnect,
   type ReattachAfterReconnectDeps,
-} from "./gateway-reconnect";
+} from "@hermes/gateway-client";
 
 function makeDeps(overrides: Partial<ReattachAfterReconnectDeps> = {}): {
   deps: ReattachAfterReconnectDeps;

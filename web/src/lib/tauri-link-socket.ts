@@ -92,12 +92,41 @@ export class TauriLinkSocket {
       this.linkId = link.linkId;
       if (this.readyState !== TauriLinkSocket.CONNECTING) return this.release();
       if (link.closed) return this.finish(link.closed);
+      if (link.overflowed) return this.overflow();
       this.readyState = TauriLinkSocket.OPEN;
       this.onopen?.();
       void this.flush();
       this.wake();
     } catch (error) {
       this.fail(error);
+    }
+  }
+
+  private overflow() {
+    this.finish({ linkId: this.linkId, origin: "spool_overflow", reason: "unknown_delivery",
+      terminalAuth: false, retryable: true, code: 1009 });
+  }
+
+  /** A classified terminal link needs no liveness RPC. A clean close may
+   * still carry a tail: let drain reduce it before releasing the link. */
+  async checkStatus(): Promise<boolean> {
+    try {
+      const status = await bounded(invokeCommand<LinkStatus>("gateway_link_status", { linkId: this.linkId }));
+      if (this.readyState !== TauriLinkSocket.OPEN || status.linkId !== this.linkId) return false;
+      if (status.overflowed) {
+        if (status.closed) this.finish(status.closed);
+        else this.overflow();
+        return false;
+      }
+      if (status.closed) {
+        if (status.latestIdx === this.ackIdx) this.finish(status.closed);
+        else this.wake();
+        return false;
+      }
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
     }
   }
 
@@ -135,12 +164,7 @@ export class TauriLinkSocket {
         if (page.linkId !== this.linkId || page.oldestIdx !== this.ackIdx + 1) {
           throw new Error("Gateway poll cursor mismatch");
         }
-        if (page.overflowed) {
-          return this.finish(page.closed ?? {
-            linkId: this.linkId, origin: "spool_overflow", reason: "unknown_delivery",
-            terminalAuth: false, retryable: true, code: 1009,
-          });
-        }
+        if (page.overflowed) return page.closed ? this.finish(page.closed) : this.overflow();
         for (const frame of page.frames) {
           if (frame.idx !== this.ackIdx + 1) throw new Error("Gateway frame gap");
           this.onmessage?.({ data: frame.data });

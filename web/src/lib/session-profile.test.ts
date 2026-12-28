@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProfileAtom } from "@/stores/ui";
 import { __resetUiStoreForTests, readUiValue } from "./ui-store";
 import { invalidateAttachedSessions, rememberSessionMapping, resolvePersistentSessionId } from "./session-map";
-import { reattachAfterReconnect } from "./gateway-reconnect";
+import { reattachAfterReconnect } from "@hermes/gateway-client";
 import {
   __resetSessionProfilesForTests,
   advanceProfileSwitchGeneration,

@@ -1,7 +1,8 @@
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GatewayClient } from "./gateway-client";
-import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, translateCanonicalRequest } from "./gateway-canonical";
-import { RouteUnconfirmedError } from "./gateway-model-parse";
+import { SessionBindings, ROUTE_GUARD_CAPABILITY, translateCanonicalRequest } from "@hermes/gateway-client";
+import { RouteUnconfirmedError } from "@hermes/gateway-client";
 import {
   __resetSessionProfilesForTests,
   rememberSessionProfile,
@@ -18,6 +19,7 @@ vi.mock("./gateway-client", async (importOriginal) => {
 });
 
 function setFakeWindow(nativeGateway: boolean) {
+  vi.stubGlobal('indexedDB', new IDBFactory());
   (globalThis as { window?: unknown }).window = {
     location: { href: "http://127.0.0.1:18799/", protocol: "http:" },
     __HERMES_RUNTIME__: {
@@ -60,13 +62,14 @@ function createFakeWsFactory(
         socket.readyState = 3;
       },
     };
-    queueMicrotask(() => socket.onopen?.());
+    queueMicrotask(() => { socket.onopen?.(); socket.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) }); });
     return socket as unknown as WebSocket;
   };
   return { sent, factory };
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   mockGatewayClient.current = null;
   __resetSessionProfilesForTests();
   delete (globalThis as { window?: unknown }).window;
@@ -288,13 +291,13 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
     client.close();
   });
 
-  it("P0-5: isolates same sessionId across profiles in CanonicalSessionTracker and prefers explicit ownerProfile over global registry", async () => {
+  it("P0-5: isolates same sessionId across profiles in SessionBindings and prefers explicit ownerProfile over global registry", async () => {
     setExplicitProfileRouting(true);
     rememberSessionProfile("dup-1", "chief");
     // Registering same ID under cfo makes global registry point to cfo.
     rememberSessionProfile("dup-1", "cfo");
 
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteDescribe({
       instance_id: "inst-iso",
       profile_id: "/tmp/h",
@@ -388,7 +391,8 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
       await requestSetSessionModel("dup-1", "qwen3:32b", "custom:strata", undefined, "chief");
       await requestAttachFile("dup-1", "/tmp/a.txt", undefined, undefined, "chief");
     } finally {
-      mockGatewayClient.current = null;
+      vi.unstubAllGlobals();
+  mockGatewayClient.current = null;
     }
 
     expect(wireCalls).toEqual([
@@ -482,7 +486,7 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
     nnClient.close();
 
     // Case D (P1-2): Explicit profile getSession NEVER falls back to unscoped session, and resolveProfileForEvent uses replay_epoch.
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.resume", "s-same", { subscription_id: "sub-unscoped", replay_epoch: "ep-unscoped" });
     expect(tracker.getSession("s-same", "chief")).toBeUndefined();
     tracker.noteSessionResult("session.resume", "s-same", { subscription_id: "sub-chief", replay_epoch: "ep-chief" }, "chief");
@@ -495,7 +499,7 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
 
   it("P0-A & P1-8: noteEvent refuses to overwrite sole binding replayEpoch with foreign epoch, malformed non-string capabilities fail closed, and unrecognized non-native pending describe blocks first tokenless guarded write", async () => {
     // 1. P0-A: Sole binding ("chief", "dup-1", replayEpoch="ep-chief") MUST NOT be overwritten by early foreign frame ("ep-cfo").
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult(
       "session.resume",
       "dup-1",
@@ -591,6 +595,8 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
           describe = () => reply({ result: {
             instance_id: "new", authority_epoch: 2, capabilities: [ROUTE_GUARD_CAPABILITY],
           } });
+        } else if (frame.method === "session.mutate") {
+          reply({ result: { session_id: "sid", operation: "rewind", revision: 2 } });
         } else reply({ result: {} });
       });
       let first: WebSocket | undefined;
@@ -607,7 +613,7 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
       });
       const write = client.request(method, {
         session_id: "sid",
-        ...(rewind ? { operation: "rewind", payload: { expected_route: token } }
+        ...(rewind ? { operation: "rewind", request_id: "rw", expected_revision: 1, expected_generation: 0, payload: { target_message_id: 1, expected_route: token } }
           : { text: "new", expected_route: token }),
       });
       await vi.waitFor(() => expect(fresh.sent.map((f) => f.method)).toContain("runtime.describe"));

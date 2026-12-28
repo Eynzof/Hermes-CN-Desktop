@@ -11,6 +11,7 @@
     "test:unit": "vitest run"
   },
   "dependencies": {
+    "@hermes/gateway-client": "workspace:*",
     "zod": "^3.24.0"
   },
   "devDependencies": {

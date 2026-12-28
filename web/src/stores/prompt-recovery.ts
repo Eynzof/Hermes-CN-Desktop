@@ -1,5 +1,4 @@
 import { atom, type getDefaultStore } from "jotai";
-import type { MessagesResponse } from "@hermes/protocol";
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import type { PromptNotice } from "@/lib/prompt-delivery";
 
@@ -13,7 +12,6 @@ export interface SessionPromptNotice extends PromptNotice {
   /** Recovery flow group ID so successful banner recovery clears earlier busy notices (P1-6). */
   recoveryGroupId?: string;
   refreshAfterTurn(): Promise<void>;
-  observeHistory(id: string, history: MessagesResponse): void;
 }
 
 export const promptNoticesAtom = atom<Record<string, SessionPromptNotice>>({});

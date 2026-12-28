@@ -28,7 +28,7 @@ vi.mock("@/lib/gateway-client", async (original) => ({
 }));
 
 import { parseGatewayFrameParams } from "@/lib/gateway-client";
-import { normalizeCanonicalResult } from "@/lib/gateway-canonical";
+import { normalizeCanonicalResult } from "@hermes/gateway-client";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Provider } from "jotai";

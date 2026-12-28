@@ -156,7 +156,7 @@ describe("TauriLinkSocket", () => {
     const client = new GatewayClient(factory);
     const protocolError = vi.fn();
     client.on("gateway.protocol_error", protocolError);
-    await client.connect();
+    await expect(client.connect()).rejects.toThrow("WebSocket closed");
     expect(factory.mock.results[0]?.value).toBeInstanceOf(TauriLinkSocket);
     await vi.waitFor(() => expect(client.state).toBe("closed"));
     expect(protocolError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -232,7 +232,7 @@ describe("TauriLinkSocket", () => {
     const auth = vi.fn();
     client.on("gateway.auth_required", auth);
     client.enableAutoReconnect();
-    await client.connect();
+    await expect(client.connect()).rejects.toThrow("WebSocket closed");
     await vi.waitFor(() => expect(client.isAuthSuspended).toBe(true));
     resume.mock.calls[0]![0]();
     await vi.advanceTimersByTimeAsync(30_000);
@@ -257,12 +257,39 @@ describe("TauriLinkSocket", () => {
     client.close();
   });
 
+  it.each(["closed", "overflowed"])("short-circuits the wake probe when the link status is %s", async condition => {
+    let id = 0;
+    ipc.invoke.mockImplementation((command, args) => {
+      if (command === "gateway_link_open") return status(++id);
+      if (command === "gateway_link_poll") return page(args.ackIdx, args.ackIdx ? [] :
+        [JSON.stringify({ method: "event", params: { type: "gateway.ready" } })], id);
+      if (command === "gateway_link_status") return {
+        ...status(id), latestIdx: 1, overflowed: condition === "overflowed",
+        closed: condition === "closed" ? { linkId: id, code: 1006, origin: "peer", retryable: true } : null,
+      };
+    });
+    const resume = vi.fn();
+    Object.assign(window, { hermesDesktop: { onSystemResume: resume } });
+    const client = new GatewayClient();
+    client.enableAutoReconnect();
+    try {
+      await client.connect();
+      resume.mock.calls[0]![0]();
+      await vi.waitFor(() => expect(id).toBe(2));
+      expect(calls("gateway_link_status")).toHaveLength(1);
+      expect(calls("gateway_link_send").some(args => JSON.parse(args.data).method === "gateway.ping")).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
   it("rejects all uncertain RPCs on overflow and redials with a fresh link and cursor", async () => {
     vi.useFakeTimers();
     let id = 0, overflow = false;
     ipc.invoke.mockImplementation((command, args) => {
       if (command === "gateway_link_open") return status(++id);
       if (command === "gateway_link_poll") {
+        if (!args.ackIdx) return page(0, [JSON.stringify({ method: "event", params: { type: "gateway.ready" } })], id);
         const result = page(args.ackIdx, [], id);
         if (overflow && id === 1) return { ...result, overflowed: true,
           closed: { linkId: id, code: 1009, origin: "spool_overflow", reason: "unknown_delivery", terminalAuth: false, retryable: true } };
@@ -284,7 +311,7 @@ describe("TauriLinkSocket", () => {
     await vi.advanceTimersByTimeAsync(1_300);
     expect(id).toBe(2);
     expect(client.socketOpen).toBe(true);
-    expect(calls("gateway_link_poll").at(-1)).toMatchObject({ linkId: 2, ackIdx: 0 });
+    expect(calls("gateway_link_poll").at(-1)).toMatchObject({ linkId: 2, ackIdx: 1 });
     client.close();
   });
 });

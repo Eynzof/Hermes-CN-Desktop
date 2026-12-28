@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CanonicalSessionTracker, translateCanonicalRequest } from "./gateway-canonical";
-import { executeCanonicalRequest, type CanonicalRpcBridge } from "./gateway-canonical-rpc";
+import { SessionBindings, translateCanonicalRequest } from "@hermes/gateway-client";
+import { executeSessionAction, type SessionRpcBridge } from "@hermes/gateway-client";
 import { parseGatewayFrameParams } from "./gateway-client-types";
 
 const sid = "shared";
@@ -10,16 +10,16 @@ const frame = { type: "clarify.request", session_id: sid, replay_epoch: "ep", se
 
 describe("canonical prompt identity", () => {
   it.each(["default", "work"])("keeps a translated read receipt on its wire owner (%s)", async (profile) => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.create", undefined, binding, profile);
     expect(tracker.noteEvent(frame)).toBe(true);
     const send = vi.fn().mockResolvedValue({ usage: {}, revision: 4 });
-    const bridge: CanonicalRpcBridge = { send, replayOpenRequests() {}, isRpcError: (e): e is Error => e instanceof Error };
-    await executeCanonicalRequest("session.usage", { session_id: sid }, tracker, bridge);
+    const bridge: SessionRpcBridge = { send, replayOpenRequests() {}, isRpcError: (e): e is Error => e instanceof Error };
+    await executeSessionAction("session.usage", { session_id: sid }, tracker, bridge);
     expect(send).toHaveBeenCalledWith("session.stats", { session_id: sid, profile });
     expect(tracker.getSession(sid)).toBe(tracker.getSession(sid, profile));
     expect(tracker.getSession(sid, profile)?.revision).toBe(4);
-    await executeCanonicalRequest("session.context_inventory", { session_id: sid, item: "tools" }, tracker, bridge);
+    await executeSessionAction("session.context_inventory", { session_id: sid, item: "tools" }, tracker, bridge);
     expect(send).toHaveBeenLastCalledWith("session.context_inventory", { session_id: sid, item: "tools", profile });
     expect(translateCanonicalRequest("clarify.respond", {
       session_id: sid, request_id: "ask", answer: "A",
@@ -27,7 +27,7 @@ describe("canonical prompt identity", () => {
   });
 
   it("a verified owner supersedes the unscoped binding only for the same replay epoch", () => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.create", undefined, binding);
     tracker.noteSessionResult("session.resume", sid, { ...binding, subscription_id: "current" }, "default");
     expect(tracker.noteEvent(frame)).toBe(true);
@@ -45,7 +45,7 @@ describe("canonical prompt identity", () => {
 
   it("keeps an early frame's envelope generation through resume and UI dispatch", async () => {
     const release = vi.fn();
-    const tracker = new CanonicalSessionTracker(release);
+    const tracker = new SessionBindings(release);
     const resume = tracker.reconcileResume(Promise.resolve({ ...binding, last_sequence: 2, prompts: [] }));
     const { execution_generation, ...payload } = prompt;
     const event = { ...frame, payload, execution_generation };
@@ -59,7 +59,7 @@ describe("canonical prompt identity", () => {
   });
 
   it.each(["approval.respond", "clarify.respond"])("never guesses a generation for %s", (method) => {
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.create", undefined, binding, "default");
     const params = { session_id: sid, profile: "default", request_id: "absent", choice: "once", answer: "A" };
     expect(() => translateCanonicalRequest(method, params, tracker)).toThrow();

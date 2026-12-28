@@ -132,7 +132,7 @@ describe("CN Webapp surface auth & WS subprotocols", () => {
         onerror: null as null | (() => void),
         onmessage: null as null | ((ev: { data: string }) => void),
       };
-      queueMicrotask(() => fakeWs.onopen?.());
+      queueMicrotask(() => { fakeWs.onopen?.(); fakeWs.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) }); });
       return fakeWs as unknown as WebSocket;
     });
 
@@ -176,7 +176,7 @@ describe("CN Webapp surface auth & WS subprotocols", () => {
           onerror: null as null | (() => void),
           onmessage: null as null | ((ev: { data: string }) => void),
         };
-        queueMicrotask(() => fakeWs.onopen?.());
+        queueMicrotask(() => { fakeWs.onopen?.(); fakeWs.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) }); });
         return fakeWs as unknown as WebSocket;
       });
       client.enableAutoReconnect();
@@ -226,7 +226,7 @@ describe("CN Webapp surface auth & WS subprotocols", () => {
         onmessage: null as null | ((ev: { data: string }) => void),
       };
       activeWs = fakeWs;
-      queueMicrotask(() => fakeWs.onopen?.());
+      queueMicrotask(() => { fakeWs.onopen?.(); fakeWs.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) }); });
       return fakeWs as unknown as WebSocket;
     });
 

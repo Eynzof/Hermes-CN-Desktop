@@ -41,6 +41,7 @@ Hermes-CN-Desktop/
 │   │   └── lib/gateway-transport.ts    桌面端 GatewayLink 与浏览器 WebSocket 的入口
 │   └── vite.config.ts
 ├── packages/
+│   ├── gateway-client/        共享会话引擎、Core 协议、回放与持久化发件箱
 │   ├── protocol/              Zod schemas（hermes-api.ts）、IPC 类型、会话日志解析
 │   └── shared-ui/             设计 token（tokens/*.css）、components/composites/hooks
 ├── e2e/                       Playwright E2E（真实 web → 真实 Core 后端 → 本地 fake model）
