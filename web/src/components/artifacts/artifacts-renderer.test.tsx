@@ -16,6 +16,7 @@ import { sanitizeSvgMarkup, SvgRenderer } from "./svg-renderer";
 import { FilesRenderer } from "./files-renderer";
 import { LinkRenderer } from "./link-renderer";
 import { MarkdownRendererView } from "./markdown-renderer-view";
+import { PdfRenderer } from "./pdf-renderer";
 import { ArtifactRenderer } from "./artifact-renderer";
 
 vi.mock("@/lib/transport", async (importOriginal) => {
@@ -210,6 +211,119 @@ describe("SlidesRenderer navigation, speaker notes, and fullscreen presentation"
     expect(screen.getByTestId("slides-page-counter").textContent).toBe("2 / 2");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(root.getAttribute("data-fullscreen")).toBeNull();
+  });
+
+  it("prints slides via a non-null window without noopener/noreferrer and clears popup.opener", () => {
+    vi.useFakeTimers();
+    try {
+      const writeLog: string[] = [];
+      let openerAtWrite: unknown = "unset";
+      const fakePopup = {
+        opener: window as unknown,
+        document: {
+          open: vi.fn(),
+          write: vi.fn((html: string) => {
+            openerAtWrite = fakePopup.opener;
+            writeLog.push(html);
+          }),
+          close: vi.fn(),
+        },
+        focus: vi.fn(),
+        print: vi.fn(),
+      };
+      const openSpy = vi
+        .spyOn(window, "open")
+        .mockReturnValue(fakePopup as unknown as Window);
+      const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+      renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} />);
+      fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+      expect(openSpy).toHaveBeenCalledWith("", "_blank");
+      expect(fakePopup.opener).toBeNull();
+      expect(openerAtWrite).toBeNull();
+      expect(fakePopup.document.open).toHaveBeenCalledTimes(1);
+      expect(fakePopup.document.write).toHaveBeenCalledTimes(1);
+      expect(writeLog[0]).toContain("产品演示封面");
+      expect(fakePopup.document.close).toHaveBeenCalledTimes(1);
+      expect(fakePopup.focus).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(250);
+      expect(fakePopup.print).toHaveBeenCalledTimes(1);
+      expect(hostPrintSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to a hidden print iframe instead of host window.print when popup is blocked", () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      const hostPrintSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+      const framePrintSpy = vi.fn();
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === "iframe") {
+          const fakeFrameDoc = {
+            open: vi.fn(),
+            write: vi.fn(),
+            close: vi.fn(),
+          };
+          Object.defineProperty(el, "contentWindow", {
+            value: {
+              document: fakeFrameDoc,
+              focus: vi.fn(),
+              print: framePrintSpy,
+              addEventListener: vi.fn(),
+            },
+            configurable: true,
+          });
+          Object.defineProperty(el, "contentDocument", {
+            value: fakeFrameDoc,
+            configurable: true,
+          });
+        }
+        return el;
+      }) as typeof document.createElement);
+
+      renderWithProviders(<SlidesRenderer title="演示文稿" markdown={sampleDeck} />);
+      fireEvent.click(screen.getByRole("button", { name: /打印 PDF/ }));
+
+      vi.advanceTimersByTime(250);
+      expect(framePrintSpy).toHaveBeenCalledTimes(1);
+      expect(hostPrintSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("PdfRenderer system open gating", () => {
+  it("hides 系统打开 when sandboxInfo is unavailable (Webapp mode)", () => {
+    renderWithProviders(
+      <PdfRenderer
+        title="研究报告"
+        streamUrl="/api/artifacts/report/versions/1/files/report.pdf"
+        sandboxInfo={null}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
+    expect(screen.getByTestId("artifact-pdf-iframe")).toBeTruthy();
+  });
+
+  it("shows 系统打开 when desktop sandboxInfo and sandbox URL are available", () => {
+    renderWithProviders(
+      <PdfRenderer
+        title="研究报告"
+        streamUrl="http://127.0.0.1:45678/p/0123456789abcdef0123456789abcdef/a/report/v/1/report.pdf"
+        sandboxInfo={SAMPLE_SANDBOX}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /系统打开/ })).toBeTruthy();
   });
 });
 
@@ -446,5 +560,90 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: /预览/ }).getAttribute("aria-selected")).toBe("true");
     });
+  });
+
+  it("uses the selected version's files list on older multi-file versions instead of current_files", async () => {
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      return {
+        slug: "multi-page",
+        version: path.includes("/versions/1/") ? 1 : 2,
+        path: "index.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Demo</h1>",
+        sha256: "sha",
+      };
+    });
+
+    const multiFileArtifact: ArtifactDetail = {
+      slug: "multi-page",
+      title: "多文件页面",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "index.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 2,
+      version_count: 2,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-27T10:00:00Z",
+      versions: [
+        {
+          version: 1,
+          label: "v1",
+          entry_file: "legacy.html",
+          file_count: 2,
+          size_bytes: 32,
+          sha256: "sha1",
+          created_at: "2026-12-26T10:00:00Z",
+          files: [
+            { path: "legacy.html", mime_type: "text/html", size_bytes: 16, sha256: "s1" },
+            { path: "legacy.css", mime_type: "text/css", size_bytes: 16, sha256: "s2" },
+          ],
+        },
+        {
+          version: 2,
+          label: "v2",
+          entry_file: "index.html",
+          file_count: 2,
+          size_bytes: 64,
+          sha256: "sha2",
+          created_at: "2026-12-27T10:00:00Z",
+        },
+      ],
+      current_files: [
+        { path: "index.html", mime_type: "text/html", size_bytes: 32, sha256: "s3" },
+        { path: "v2-only.js", mime_type: "application/javascript", size_bytes: 32, sha256: "s4" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiFileArtifact} />);
+
+    // Current version v2 shows current_files
+    expect(screen.getByRole("button", { name: "v2-only.js" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "v2-only.js" }));
+
+    // Switch to v1: should show v1's files, hide v2-only.js, and request legacy.html (not v2-only.js)
+    fireEvent.change(screen.getByLabelText("切换产物版本"), { target: { value: "1" } });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "legacy.html" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "legacy.css" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: "v2-only.js" })).toBeNull();
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=v2-only.js"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/versions/1/content?path=legacy.html"))).toBe(true);
   });
 });

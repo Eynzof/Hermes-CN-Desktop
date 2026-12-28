@@ -1,6 +1,8 @@
 import { DocDownloadIcon, DocFolderOpenIcon, NavExternalIcon } from "@hermes/icons";
+import type { ArtifactSandboxInfo } from "@hermes/protocol";
 import {
   hasRevealInFileManagerBridge,
+  isSafeBrowserArtifactUrl,
   openArtifactUrlInBrowser,
   revealArtifactInFileManager,
 } from "@/hooks/use-artifacts";
@@ -10,6 +12,7 @@ export interface PdfRendererProps {
   title: string;
   streamUrl: string | null;
   filePath?: string | null;
+  sandboxInfo?: ArtifactSandboxInfo | null;
   onSaveAs?: () => void;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
 }
@@ -18,10 +21,12 @@ export function PdfRenderer({
   title,
   streamUrl,
   filePath,
+  sandboxInfo,
   onSaveAs,
   onNotice,
 }: PdfRendererProps) {
   const canReveal = Boolean(filePath && hasRevealInFileManagerBridge());
+  const canOpenSystem = Boolean(streamUrl && sandboxInfo && isSafeBrowserArtifactUrl(streamUrl));
 
   const handleOpenSystem = async () => {
     if (!streamUrl) return;
@@ -54,7 +59,7 @@ export function PdfRenderer({
               另存为
             </button>
           ) : null}
-          {streamUrl ? (
+          {canOpenSystem ? (
             <button
               type="button"
               className={s.actionBtn}

@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { getDefaultStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { activeProfileAtom } from "@/stores/ui";
+import {
+  __resetSessionProfilesForTests,
+  advanceProfileSwitchGeneration,
+} from "@/lib/session-profile";
 import { ArtifactSandboxOfflineSetting } from "./artifact-sandbox-setting";
 
 function renderSetting() {
@@ -15,6 +21,8 @@ function renderSetting() {
 
 afterEach(() => {
   cleanup();
+  getDefaultStore().set(activeProfileAtom, "default");
+  __resetSessionProfilesForTests();
   delete window.hermesDesktop;
   vi.clearAllMocks();
 });
@@ -110,5 +118,42 @@ describe("ArtifactSandboxOfflineSetting", () => {
       expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
       expect(onRadio.getAttribute("aria-checked")).toBe("true");
     });
+  });
+
+  it("re-fetches sandbox offline state immediately on profile switch instead of serving stale 60s cache", async () => {
+    const infoMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        baseUrl: "http://127.0.0.1:45678",
+        nonce: "0123456789abcdef0123456789abcdef",
+        pureOffline: false,
+      })
+      .mockResolvedValueOnce({
+        baseUrl: "http://127.0.0.1:45678",
+        nonce: "0123456789abcdef0123456789abcdef",
+        pureOffline: true,
+      });
+
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: infoMock,
+      setArtifactSandboxOffline: vi.fn(),
+    };
+
+    renderSetting();
+
+    await waitFor(() => {
+      expect(screen.getByText("已关闭 · 白名单静态 CDN")).toBeTruthy();
+    });
+    expect(infoMock).toHaveBeenCalledTimes(1);
+
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+
+    await waitFor(() => {
+      expect(screen.getByText("已开启 · 零外链纯离线")).toBeTruthy();
+    });
+    expect(infoMock).toHaveBeenCalledTimes(2);
   });
 });

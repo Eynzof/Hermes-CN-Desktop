@@ -13,6 +13,7 @@ import {
 } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
 import {
+  Alert,
   Button,
   Dialog,
   Input as UiInput,
@@ -161,8 +162,14 @@ export function SkillsRoute() {
   const [copySourceName, setCopySourceName] = useState("");
   const [copyName, setCopyName] = useState("");
   const [copyValidationError, setCopyValidationError] = useState("");
-  const [userActionMessage, setUserActionMessage] = useState("");
+  const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const selectedFromQuery = searchParams.get("skill");
+
+  useEffect(() => {
+    setToggleError(null);
+    setUserActionMessage(null);
+  }, [scope]);
 
   const effectiveSkills = useMemo(
     () =>
@@ -207,22 +214,28 @@ export function SkillsRoute() {
   };
 
   const openUserSkillsDirectory = async () => {
-    setUserActionMessage("");
+    setUserActionMessage(null);
     if (!userSkillsPath) {
-      setUserActionMessage("还没读到当前档案的目录，请刷新后重试。");
+      setUserActionMessage({ tone: "error", text: "还没读到当前档案的目录，请刷新后重试。" });
       return;
     }
     if (!window.hermesDesktop?.openWorkspacePath) {
-      setUserActionMessage("网页版无法打开本机目录，请在桌面端操作。");
+      setUserActionMessage({ tone: "error", text: "网页版无法打开本机目录，请在桌面端操作。" });
       return;
     }
     try {
       const result = await window.hermesDesktop.openWorkspacePath({ path: userSkillsPath });
       if (!result.ok) {
-        setUserActionMessage(result.body || result.statusText || "没能打开技能目录。");
+        setUserActionMessage({
+          tone: "error",
+          text: result.body || result.statusText || "没能打开技能目录。",
+        });
       }
     } catch (error) {
-      setUserActionMessage(error instanceof Error ? error.message : "没能打开技能目录。");
+      setUserActionMessage({
+        tone: "error",
+        text: error instanceof Error ? error.message : "没能打开技能目录。",
+      });
     }
   };
 
@@ -254,7 +267,10 @@ export function SkillsRoute() {
       setSearch("");
       setTab("user");
       setCopyDialogOpen(false);
-      setUserActionMessage(`已创建 ${name}，可以打开目录继续编辑。`);
+      setUserActionMessage({
+        tone: "ok",
+        text: `已创建 ${name}，可以打开目录继续编辑。`,
+      });
     } catch {
       // Mutation state renders the backend's validated error below.
     }
@@ -262,13 +278,47 @@ export function SkillsRoute() {
 
   useEffect(() => {
     if (!selectedFromQuery || !skills?.length) return;
+    if (urlProfile && urlProfile !== active && scope !== urlProfile) return;
     const target = skills.find((sk) => sk.name === selectedFromQuery);
     if (!target) return;
     setTab(isUserSkill(target) ? "user" : "builtin");
     setFilter("all");
     setSearch("");
     setSelectedName(target.name);
-  }, [selectedFromQuery, skills]);
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("skill")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("skill");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [active, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
+
+  const effectiveToggleError =
+    toggleError ??
+    (toggleSkill.isError
+      ? toggleSkill.error instanceof Error
+        ? toggleSkill.error.message
+        : "切换技能状态失败。"
+      : null);
+
+  const handleToggleSkill = (sk: SkillInfo) => {
+    if (isRequiredCoreSkill(sk, essential) || toggleSkill.isPending) return;
+    setToggleError(null);
+    toggleSkill.mutate(
+      { name: sk.name, enabled: !sk.enabled },
+      {
+        onError: (err) => {
+          const msg = err instanceof Error ? err.message : String(err || "未知错误");
+          setToggleError(
+            `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`,
+          );
+        },
+      },
+    );
+  };
 
   // 过滤 + 搜索
   const filtered = useMemo(() => {
@@ -369,6 +419,7 @@ export function SkillsRoute() {
         onValueChange={(nextTab) => {
           setTab(nextTab);
           setSelectedName(null);
+          if (nextTab !== "user") setUserActionMessage(null);
         }}
         end={tabActions}
       />
@@ -383,6 +434,65 @@ export function SkillsRoute() {
         </div>
       )}
 
+      {effectiveToggleError && (tab === "builtin" || tab === "user") && (
+        <div className={s.scopeRail}>
+          <Alert
+            tone="error"
+            size="sm"
+            layout="inline"
+            actions={(
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setToggleError(null);
+                  toggleSkill.reset?.();
+                }}
+              >
+                关闭
+              </Button>
+            )}
+          >
+            {effectiveToggleError}
+          </Alert>
+        </div>
+      )}
+
+      {tab === "user" && user.length > 0 && userActionMessage && (
+        <div className={s.scopeRail}>
+          <Alert
+            tone={userActionMessage.tone}
+            size="sm"
+            layout="inline"
+            actions={(
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                {userActionMessage.tone === "ok" && Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void openUserSkillsDirectory()}
+                  >
+                    打开技能目录
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setUserActionMessage(null)}
+                >
+                  关闭
+                </Button>
+              </div>
+            )}
+          >
+            {userActionMessage.text}
+          </Alert>
+        </div>
+      )}
+
       {/* 主体 */}
       {tab === "market" ? (
         <SkillMarket />
@@ -391,14 +501,26 @@ export function SkillsRoute() {
       ) : isLoading ? (
         <LoadingState variant="page" label="正在加载技能…" />
       ) : isError ? (
-        <div className={s.statePane}>
-          技能加载失败：{error instanceof Error ? error.message : "未知错误"}
+        <div className={s.statePane} role="alert">
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span>技能加载失败：{error instanceof Error ? error.message : "未知错误"}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isFetching}
+              loading={isFetching}
+              onClick={() => void refetch()}
+            >
+              重试
+            </Button>
+          </div>
         </div>
       ) : tab === "user" && user.length === 0 ? (
         <UserEmptyState
           canCopy={builtin.length > 0}
           canOpen={Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath)}
-          message={userActionMessage}
+          message={userActionMessage?.text ?? ""}
           onCopy={openCopyDialog}
           onOpen={() => void openUserSkillsDirectory()}
         />
@@ -493,12 +615,10 @@ export function SkillsRoute() {
                           skill={sk}
                           active={selected?.name === sk.name}
                           onSelect={() => setSelectedName(sk.name)}
-                          onToggle={() => {
-                            if (required) return;
-                            toggleSkill.mutate({ name: sk.name, enabled: !sk.enabled });
-                          }}
+                          onToggle={() => handleToggleSkill(sk)}
                           showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
                           essential={required}
+                          pending={toggleSkill.isPending}
                         />
                       );
                     })}
@@ -529,10 +649,8 @@ export function SkillsRoute() {
               setLang={setLang}
               profileOverride={scope}
               essential={isRequiredCoreSkill(selected, essential)}
-              onToggle={() => {
-                if (isRequiredCoreSkill(selected, essential)) return;
-                toggleSkill.mutate({ name: selected.name, enabled: !selected.enabled });
-              }}
+              pending={toggleSkill.isPending}
+              onToggle={() => handleToggleSkill(selected)}
             />
           ) : (
             <section className={s.detail}>

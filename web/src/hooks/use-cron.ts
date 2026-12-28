@@ -68,14 +68,27 @@ export async function fetchCronJobsAcrossProfiles(
 
   const seen = new Set<string>();
   const merged: CronJob[] = [];
+  let fulfilledCount = 0;
+  let hasError = false;
+  let firstError: unknown;
   for (const outcome of settled) {
-    if (outcome.status !== "fulfilled") continue;
+    if (outcome.status !== "fulfilled") {
+      if (!hasError) {
+        hasError = true;
+        firstError = outcome.reason;
+      }
+      continue;
+    }
+    fulfilledCount += 1;
     for (const job of outcome.value) {
       const key = `${cronJobProfile(job)}:${job.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(job);
     }
+  }
+  if (fulfilledCount === 0 && hasError) {
+    throw firstError instanceof Error ? firstError : new Error(String(firstError || "加载定时任务失败"));
   }
   return merged;
 }

@@ -135,6 +135,7 @@ export function ConnectionSection({
   const [authProviders, setAuthProviders] = useState<AuthProviderInfo[]>([]);
   const [identity, setIdentity] = useState<AuthIdentity | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [pwUser, setPwUser] = useState("");
   const [pwPass, setPwPass] = useState("");
   const [testing, setTesting] = useState(false);
@@ -267,12 +268,21 @@ export function ConnectionSection({
   };
 
   const handleLogout = async (): Promise<void> => {
-    if (!desktop?.connectionOauthLogout) return;
+    if (!desktop?.connectionOauthLogout || loggingOut) return;
+    setLoggingOut(true);
+    setMessage(null);
     try {
       await desktop.connectionOauthLogout(trimmedRemoteUrl);
-    } catch {}
-    setIdentity(null);
-    setMessage({ tone: "ok", text: "已退出登录" });
+      setIdentity(null);
+      setMessage({ tone: "ok", text: "已退出登录" });
+    } catch (error) {
+      setMessage({
+        tone: "error",
+        text: `退出登录失败：${error instanceof Error ? error.message : String(error || "未知错误")}`,
+      });
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   const remoteReady = gated
@@ -588,7 +598,13 @@ export function ConnectionSection({
               </div>
               <div className={s.rowRight} style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
                 {identityLabel ? (
-                  <Button type="button" variant="outline" onClick={() => void handleLogout()} disabled={disabled}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleLogout()}
+                    disabled={disabled || loggingOut}
+                    loading={loggingOut}
+                  >
                     退出登录
                   </Button>
                 ) : (

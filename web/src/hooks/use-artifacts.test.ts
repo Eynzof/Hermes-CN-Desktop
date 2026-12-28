@@ -3,6 +3,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
+import { activeProfileAtom } from "@/stores/ui";
+import {
+  __resetSessionProfilesForTests,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { ARTIFACT_CATEGORY_TABS, countForCategory, resolveArtifactFileUrl } from "@/components/artifacts/artifact-meta";
 
 const wsState = vi.hoisted(() => ({
   listeners: new Set<(ev: GatewayEvent) => void>(),
@@ -17,19 +23,40 @@ vi.mock("@/lib/gateway-client", () => ({
   }),
 }));
 
+vi.mock("@/lib/transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/transport")>();
+  return {
+    ...actual,
+    fetchJSON: vi.fn(),
+    postJSON: vi.fn(),
+    patchJSON: vi.fn(),
+    deleteJSON: vi.fn(),
+  };
+});
+
+import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import {
   activeArtifactSelectionAtom,
   artifactKeys,
+  deleteArtifact,
   encodeUtf8ToBase64,
+  getArtifactContent,
+  getArtifactDetail,
+  getArtifactVersions,
+  listArtifacts,
   openArtifactUrlInBrowser,
+  reindexArtifacts,
   retainArtifactWsSync,
 } from "./use-artifacts";
 
 afterEach(() => {
   wsState.listeners.clear();
   getDefaultStore().set(activeArtifactSelectionAtom, null);
+  getDefaultStore().set(activeProfileAtom, "default");
+  __resetSessionProfilesForTests();
   delete window.hermesDesktop;
   vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
 
 describe("use-artifacts WS sync and browser bridge fallback", () => {
@@ -105,5 +132,67 @@ describe("use-artifacts WS sync and browser bridge fallback", () => {
       Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0)),
     );
     expect(decoded).toBe("# 你好 Hermes 产物");
+  });
+});
+
+describe("artifact profile routing, category counts, and sandbox cache invalidation", () => {
+  it("appends wireProfile(profile) across list/detail/versions/content/delete/reindex and non-sandbox file URLs", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "work");
+
+    vi.mocked(fetchJSON).mockResolvedValue({} as never);
+    vi.mocked(deleteJSON).mockResolvedValue({ deleted: true, slug: "demo" } as never);
+    vi.mocked(postJSON).mockResolvedValue({
+      scanned_sessions: 1,
+      indexed_artifacts: 1,
+      duration_ms: 10,
+    } as never);
+
+    await listArtifacts({ limit: 20 });
+    await getArtifactDetail("demo");
+    await getArtifactVersions("demo");
+    await getArtifactContent("demo", 2, "index.html");
+    await deleteArtifact("demo");
+    await reindexArtifacts({ full: true });
+
+    expect(vi.mocked(fetchJSON).mock.calls[0]?.[0]).toBe("/api/artifacts?limit=20&offset=0&profile=work");
+    expect(vi.mocked(fetchJSON).mock.calls[1]?.[0]).toBe("/api/artifacts/demo?profile=work");
+    expect(vi.mocked(fetchJSON).mock.calls[2]?.[0]).toBe("/api/artifacts/demo/versions?profile=work");
+    expect(vi.mocked(fetchJSON).mock.calls[3]?.[0]).toBe(
+      "/api/artifacts/demo/versions/2/content?path=index.html&profile=work",
+    );
+    expect(vi.mocked(deleteJSON).mock.calls[0]?.[0]).toBe("/api/artifacts/demo?profile=work");
+    expect(vi.mocked(postJSON).mock.calls[0]?.[0]).toBe("/api/artifacts/reindex?profile=work");
+
+    const fileUrl = resolveArtifactFileUrl(null, {
+      slug: "demo",
+      version: 2,
+      path: "docs/report.pdf",
+    });
+    expect(fileUrl).toBe("/api/artifacts/demo/versions/2/files/docs/report.pdf?profile=work");
+
+    const crossProfileUrl = resolveArtifactFileUrl(null, {
+      slug: "demo",
+      version: 2,
+      path: "docs/report.pdf",
+      profile: "research",
+    });
+    expect(crossProfileUrl).toBe(
+      "/api/artifacts/demo/versions/2/files/docs/report.pdf?profile=research",
+    );
+  });
+
+  it("computes the 'all' category badge from counts_by_kind sum rather than filtered total", () => {
+    const allTab = ARTIFACT_CATEGORY_TABS.find((tab) => tab.id === "all")!;
+    const slidesTab = ARTIFACT_CATEGORY_TABS.find((tab) => tab.id === "slides")!;
+    const docsTab = ARTIFACT_CATEGORY_TABS.find((tab) => tab.id === "markdown")!;
+
+    const countsByKind = { slides: 2, markdown: 18 };
+    // Filtered list for slides returns total=2 while counts_by_kind spans all kinds.
+    expect(countForCategory(allTab, countsByKind, 2)).toBe(20);
+    expect(countForCategory(slidesTab, countsByKind, 2)).toBe(2);
+    expect(countForCategory(docsTab, countsByKind, 2)).toBe(18);
+    expect(countForCategory(allTab, undefined, 7)).toBe(7);
+    expect(countForCategory(allTab, {}, 0)).toBe(0);
   });
 });

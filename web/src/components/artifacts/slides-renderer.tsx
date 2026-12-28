@@ -115,12 +115,19 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
   const handlePrintPdf = () => {
     const themeMsg = buildArtifactThemeMessage(config.theme);
     const html = buildStandaloneSlidesHtml(title, deck, themeMsg);
-    const popup = window.open("", "_blank", "noopener,noreferrer");
+    // Do NOT pass "noopener,noreferrer" to window.open: per HTML spec it always returns null,
+    // which would prevent writing the standalone slides document. Sever opener explicitly instead.
+    const popup = window.open("", "_blank");
     if (popup && popup.document) {
+      try {
+        popup.opener = null;
+      } catch {
+        // Some WebViews expose opener as non-writable; ignore safely.
+      }
       popup.document.open();
       popup.document.write(html);
       popup.document.close();
-      popup.focus();
+      popup.focus?.();
       window.setTimeout(() => {
         try {
           popup.print();
@@ -128,6 +135,46 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
       }, 200);
       return;
     }
+
+    // Fallback when popups are blocked (e.g. Tauri WKWebView/WebView2): print via a temporary hidden iframe
+    // so only the slide deck is printed rather than the full desktop application shell.
+    if (typeof document !== "undefined" && document.body) {
+      const iframe = document.createElement("iframe");
+      iframe.setAttribute("aria-hidden", "true");
+      iframe.style.position = "fixed";
+      iframe.style.width = "0";
+      iframe.style.height = "0";
+      iframe.style.border = "0";
+      iframe.style.opacity = "0";
+      iframe.style.pointerEvents = "none";
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        iframe.remove();
+      };
+      document.body.appendChild(iframe);
+      const frameWin = iframe.contentWindow;
+      const frameDoc = iframe.contentDocument ?? frameWin?.document;
+      if (frameWin && frameDoc) {
+        frameDoc.open();
+        frameDoc.write(html);
+        frameDoc.close();
+        frameWin.addEventListener?.("afterprint", cleanup, { once: true });
+        window.setTimeout(() => {
+          try {
+            frameWin.focus?.();
+            frameWin.print?.();
+          } catch {
+            cleanup();
+          }
+        }, 200);
+        window.setTimeout(cleanup, 60_000);
+        return;
+      }
+      cleanup();
+    }
+
     if (typeof window.print === "function") {
       window.print();
     }

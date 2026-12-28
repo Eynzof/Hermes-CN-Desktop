@@ -442,7 +442,7 @@ export function CronRoute() {
   const showEmptyPrimary = jobs.length === 0 && !showCreate && !selectedJob;
 
   return (
-    <SectionShell title="定时任务" sub={`${jobs.length} 个任务 · ${activeCount} 个运行中${errorCount ? ` · ${errorCount} 个出错` : ""}`}>
+    <SectionShell title="定时任务" sub={jobsQuery.isError ? "加载定时任务失败" : `${jobs.length} 个任务 · ${activeCount} 个运行中${errorCount ? ` · ${errorCount} 个出错` : ""}`}>
       <div className={s.pageGrid}>
         <aside className={s.listPane} aria-label="定时任务列表">
           <div className={s.panelHeader}>
@@ -477,7 +477,12 @@ export function CronRoute() {
 
           {jobsQuery.isLoading ? <LoadingState variant="block" label="正在加载定时任务…" /> : null}
           {jobsQuery.isError ? (
-            <div className={s.errorState}>加载定时任务失败：{actionError(jobsQuery.error)}</div>
+            <div className={s.errorState} role="alert">
+              <div>加载定时任务失败：{actionError(jobsQuery.error)}</div>
+              <Button variant="outline" size="sm" disabled={jobsQuery.isFetching} onClick={() => void jobsQuery.refetch()} style={{ marginTop: 8 }}>
+                {jobsQuery.isFetching ? "重试中…" : "重试"}
+              </Button>
+            </div>
           ) : null}
           {!jobsQuery.isLoading && !jobsQuery.isError && filteredJobs.length === 0 ? (
             <div className={s.empty}>没有匹配的定时任务。</div>

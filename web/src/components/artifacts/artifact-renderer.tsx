@@ -12,7 +12,12 @@ import {
   UiEyeIcon,
 } from "@hermes/icons";
 import { LoadingState, useTheme } from "@hermes/shared-ui";
-import type { ArtifactDetail, ArtifactKind, ArtifactVersionSummary } from "@hermes/protocol";
+import type {
+  ArtifactDetail,
+  ArtifactFileEntry,
+  ArtifactKind,
+  ArtifactVersionSummary,
+} from "@hermes/protocol";
 import {
   encodeUtf8ToBase64,
   hasRevealInFileManagerBridge,
@@ -95,6 +100,33 @@ function formatVersionOption(v: ArtifactVersionSummary): string {
   return v.label ? `v${v.version} · ${v.label}` : `v${v.version}`;
 }
 
+function extractVersionFiles(versionMeta: ArtifactVersionSummary | null): ArtifactFileEntry[] | null {
+  if (!versionMeta) return null;
+  const raw = (versionMeta as ArtifactVersionSummary & { files?: unknown }).files;
+  if (!Array.isArray(raw)) return null;
+  return raw.filter(
+    (entry): entry is ArtifactFileEntry =>
+      Boolean(entry) &&
+      typeof entry === "object" &&
+      typeof (entry as ArtifactFileEntry).path === "string",
+  );
+}
+
+function resolveVersionFiles(
+  artifact: ArtifactDetail | null | undefined,
+  activeVersion: number,
+  activeVersionMeta: ArtifactVersionSummary | null,
+): ArtifactFileEntry[] {
+  const versionFiles = extractVersionFiles(activeVersionMeta);
+  if (versionFiles !== null) {
+    return versionFiles;
+  }
+  if (artifact && activeVersion === artifact.current_version) {
+    return artifact.current_files ?? [];
+  }
+  return [];
+}
+
 export function ArtifactRenderer({
   artifact,
   inlineDraft,
@@ -123,14 +155,25 @@ export function ArtifactRenderer({
   };
 
   const slug = artifact?.slug ?? null;
+  const artifactProfile = artifact?.profile?.trim() || undefined;
   const kind: ArtifactKind = artifact?.kind ?? inlineDraft?.kind ?? "code";
   const title = artifact?.title ?? inlineDraft?.title ?? "未命名产物";
-  const entryFile = artifact?.entry_file ?? inlineDraft?.entryFile ?? "artifact.txt";
+  const versions = artifact?.versions ?? [];
   const activeVersion =
     controlledVersion ?? internalVersion ?? artifact?.current_version ?? 1;
-  const activePath = selectedFile ?? entryFile;
-  const versions = artifact?.versions ?? [];
-  const currentFiles = artifact?.current_files ?? [];
+  const activeVersionMeta = useMemo(
+    () => versions.find((v) => v.version === activeVersion) ?? null,
+    [versions, activeVersion],
+  );
+  const entryFile =
+    activeVersionMeta?.entry_file ?? artifact?.entry_file ?? inlineDraft?.entryFile ?? "artifact.txt";
+  const activeFiles = useMemo(
+    () => resolveVersionFiles(artifact, activeVersion, activeVersionMeta),
+    [artifact, activeVersion, activeVersionMeta],
+  );
+  const effectiveSelectedFile =
+    selectedFile && activeFiles.some((file) => file.path === selectedFile) ? selectedFile : null;
+  const activePath = effectiveSelectedFile ?? entryFile;
 
   // Reset view tab, selected sub-file, version override, and notice whenever switching artifacts.
   useEffect(() => {
@@ -139,6 +182,11 @@ export function ArtifactRenderer({
     setInternalVersion(null);
     setNotice(null);
   }, [slug, inlineDraft?.id]);
+
+  // Reset selected sub-file whenever switching versions so removed/new files cannot trigger 404.
+  useEffect(() => {
+    setSelectedFile(null);
+  }, [activeVersion]);
 
   const sandboxQuery = useArtifactSandboxInfo(
     Boolean(slug) && (kind === "page" || kind === "pdf" || kind === "image"),
@@ -154,6 +202,7 @@ export function ArtifactRenderer({
 
   const contentQuery = useArtifactContent(slug, activeVersion, activePath, {
     enabled: needsContent,
+    profile: artifactProfile,
   });
 
   const textContent = useMemo(() => {
@@ -175,11 +224,12 @@ export function ArtifactRenderer({
         path: activePath,
         mode: resolveArtifactThemeMode(config.theme),
         theme: config.theme,
+        profile: artifactProfile,
       });
     } catch {
       return null;
     }
-  }, [activePath, activeVersion, config.theme, sandboxInfo, slug]);
+  }, [activePath, activeVersion, artifactProfile, config.theme, sandboxInfo, slug]);
 
   const imageSrc = useMemo(() => {
     if (kind !== "image") return "";
@@ -193,7 +243,7 @@ export function ArtifactRenderer({
   const canToggleSource = canToggleArtifactSourceView(kind);
   const effectiveView: ArtifactViewMode =
     kind === "code" ? "source" : canToggleSource ? view : "preview";
-  const showFilePicker = currentFiles.length > 1 && (effectiveView === "source" || kind === "page");
+  const showFilePicker = activeFiles.length > 1 && (effectiveView === "source" || kind === "page");
   const canRevealLocal = Boolean(artifact?.file_path && hasRevealInFileManagerBridge());
   const browserUrl =
     kind === "link"
@@ -262,7 +312,7 @@ export function ArtifactRenderer({
 
       if (slug) {
         const { getArtifactContent } = await import("@/hooks/use-artifacts");
-        const fetched = await getArtifactContent(slug, activeVersion, activePath);
+        const fetched = await getArtifactContent(slug, activeVersion, activePath, artifactProfile);
         const base64 =
           fetched.encoding === "base64"
             ? fetched.content
@@ -343,6 +393,7 @@ export function ArtifactRenderer({
               value={activeVersion}
               onChange={(event) => {
                 const next = Number(event.target.value);
+                setSelectedFile(null);
                 setInternalVersion(next);
                 onVersionChange?.(next);
               }}
@@ -424,7 +475,7 @@ export function ArtifactRenderer({
 
       {showFilePicker ? (
         <div className={s.fileStrip} role="navigation" aria-label="多文件选择">
-          {currentFiles.map((file) => (
+          {activeFiles.map((file) => (
             <button
               key={file.path}
               type="button"
@@ -513,6 +564,7 @@ export function ArtifactRenderer({
               title={title}
               streamUrl={streamUrl}
               filePath={artifact?.file_path}
+              sandboxInfo={sandboxInfo}
               onSaveAs={() => void handleSaveAs()}
               onNotice={pushNotice}
             />
@@ -523,7 +575,7 @@ export function ArtifactRenderer({
               icon={artifact?.icon}
               filePath={artifact?.file_path}
               assetJsonContent={activePath === "asset.json" ? textContent : null}
-              files={currentFiles}
+              files={activeFiles}
               onInspectFile={(relPath) => {
                 setSelectedFile(relPath);
                 setView("source");
