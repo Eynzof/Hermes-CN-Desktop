@@ -133,6 +133,7 @@
   ${EndIf}
   !insertmacro RemoveHermesBundledResource "bundled-runtime"
   !insertmacro RemoveHermesBundledResource "dashboard"
+  !insertmacro RemoveHermesBundledResource "webapp-dist"
   !insertmacro RemoveHermesBundledResource "bundled-skills"
   !insertmacro RemoveHermesBundledResource "bundled-plugins"
   !insertmacro WipeHermesUserDataIfConfirmed
