@@ -144,20 +144,34 @@ jobs:
       # Fast browserless gate first — fails in seconds if the backend loop broke.
       - name: Protocol smoke
         if: steps.dedupe.outputs.skip != 'true'
+        env:
+          E2E_RUNTIME_DIR: /tmp/e2e-protocol-smoke
+          E2E_FAKE_MODEL_PORT: "18099"
+          E2E_DASHBOARD_PORT: "19120"
         run: |
-          nohup node e2e/harness/start-backend.mjs > /tmp/e2e-backend.log 2>&1 &
+          cleanup() {
+            if [ -n "${BACKEND_PID:-}" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+              kill -TERM "$BACKEND_PID" 2>/dev/null || true
+              for _ in $(seq 1 20); do
+                kill -0 "$BACKEND_PID" 2>/dev/null || break
+                sleep 0.5
+              done
+              kill -KILL "$BACKEND_PID" 2>/dev/null || true
+            fi
+            for port in 18099 19120; do
+              pid=$(ss -ltnp 2>/dev/null | grep ":$port " | grep -oP 'pid=\K[0-9]+' | head -1)
+              [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+            done
+          }
+          trap cleanup EXIT
+          node e2e/harness/start-backend.mjs > /tmp/e2e-backend.log 2>&1 &
+          BACKEND_PID=$!
           for _ in $(seq 1 120); do
             grep -q BACKEND_READY /tmp/e2e-backend.log && break
             grep -qiE "failed to start|exited unexpectedly" /tmp/e2e-backend.log && { cat /tmp/e2e-backend.log; exit 1; }
             sleep 1
           done
           node e2e/harness/protocol-smoke.mjs
-          # Free the ports so Playwright can start its own backend.
-          for port in 8099 9120; do
-            pid=$(ss -ltnp 2>/dev/null | grep ":$port " | grep -oP 'pid=\K[0-9]+' | head -1)
-            [ -n "$pid" ] && kill "$pid" || true
-          done
-          sleep 2
 
       - name: Playwright E2E
         if: steps.dedupe.outputs.skip != 'true'
