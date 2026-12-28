@@ -1160,6 +1160,60 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     client.close();
   });
 
+  it("首次 resume 识别 Canonical 并按最新 prompt_id、generation 应答，保留旧协议", async () => {
+    const { client, deliver, sent, events } = await connected();
+    const legacy = { session_id: "s1", request_id: "old", choice: "approve" };
+    const before = client.request("approval.respond", legacy);
+    await Promise.resolve();
+    expect(sent().at(-1).params).toEqual(legacy);
+    deliver({ id: sent().at(-1).id, result: { resolved: 1 } });
+    await before;
+
+    const resumed = client.request("session.resume", { session_id: "s1" });
+    await Promise.resolve();
+    const prompt = { kind: "approval", prompt_id: "a", execution_generation: 7, choices: ["once", "deny"] };
+    deliver({ id: sent().at(-1).id, result: {
+      session_id: "s1", prompts: [prompt], execution_generation: 7, info: { desktop_protocol: "hermes-gateway-v1" },
+    } });
+    expect(await resumed).toMatchObject({ pending_prompts: [{ ...prompt, request_id: "a" }] });
+    const event = { kind: "clarify", prompt_id: "c", execution_generation: 7, question: "Q?", choices: [] };
+    deliver({ method: "event", params: { type: "clarify.request", session_id: "s1", payload: event } });
+    expect(events.at(-1)?.payload).toEqual({ ...event, request_id: "c" });
+    for (const [method, id, input, expected] of [
+      ["approval.respond", "a", { choice: "approve" }, { choice: "once" }],
+      ["clarify.respond", "c", { answer: "A" }, { answer: "A" }],
+    ] as const) {
+      const reply = client.request(method, { session_id: "s1", request_id: id, ...input });
+      await Promise.resolve();
+      const frame = sent().at(-1);
+      expect(frame.method).toBe(method);
+      expect(frame.params).toEqual({ session_id: "s1", prompt_id: id, execution_generation: 7, ...expected });
+      deliver({ id: frame.id, result: { status: "resolved", prompt_id: id } });
+      await reply;
+    }
+    client.close();
+  });
+
+  it("resume 返回前已到达的同代新事件覆盖旧快照，不复活已结算卡片", async () => {
+    const { client, deliver, sent } = await connected();
+    const resumed = client.request<Record<string, unknown>>("session.resume", { session_id: "s1" });
+    await Promise.resolve();
+    const a = { kind: "approval", prompt_id: "a", execution_generation: 7, choices: ["once", "deny"] };
+    const c = { kind: "clarify", prompt_id: "c", execution_generation: 7, question: "Q?", choices: [] };
+    const push = (seq: number, type: string, payload: unknown, replay_epoch = "ep") =>
+      deliver({ method: "event", params: { type, session_id: "s1", seq, session_seq: seq, replay_epoch, payload } });
+    push(10, "approval.request", { ...a, prompt_id: "old-epoch" }, "other");
+    push(2, "approval.request", { ...a, prompt_id: "old" });
+    push(4, "approval.settled", { prompt_id: "a", execution_generation: 7 });
+    push(5, "clarify.request", c);
+    deliver({ id: sent().at(-1).id, result: {
+      session_id: "s1", prompts: [a], execution_generation: 7, info: { desktop_protocol: "hermes-gateway-v1" },
+      replay_epoch: "ep", last_sequence: 3,
+    } });
+    expect((await resumed).pending_prompts).toEqual([{ ...c, request_id: "c" }]);
+    client.close();
+  });
+
   it("session.resume 的 open_requests 重新交给界面，并补上 pending_clarify", async () => {
     vi.useFakeTimers();
     const { client, deliver, sent, events } = await connected();

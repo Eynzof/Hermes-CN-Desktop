@@ -26,7 +26,7 @@ import {
   markStreamsReconnectingAtom,
   rebaseEventSeqAtom,
   resetChatSessionAtom,
-  restorePendingClarificationAtom,
+  restorePendingPromptsAtom,
   terminateAllStreamsAtom,
   terminateSessionStreamAtom,
 } from "@/stores/chat";
@@ -240,6 +240,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   let replay: ReplayResult | undefined;
   let resumedLastSeq: number | undefined;
   let resumedYolo: boolean | undefined;
+  let pendingPrompts: unknown;
   let failedSessionIds: string[] = [];
   let release: (targetSessionId?: string) => void = () => {};
   try {
@@ -277,6 +278,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
           ),
         );
         replay = (result as { replay?: ReplayResult }).replay;
+        pendingPrompts = result.pending_prompts;
         resumedLastSeq = typeof result.last_sequence === "number" ? result.last_sequence : undefined;
         resumedYolo =
           typeof result.info?.yolo === "boolean"
@@ -295,6 +297,8 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         if (replay?.reset === true || replay?.truncated === true) {
           void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
         }
+        // Apply the snapshot before releasing newer live settlements.
+        store.set(restorePendingPromptsAtom, gatewaySessionId, pendingClarify, pendingPrompts);
         release(gatewaySessionId);
         if (turnStartedAt !== undefined || resumedYolo !== undefined) {
           store.set(applyGatewayEventAtom, {
@@ -306,7 +310,6 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
             },
           });
         }
-        store.set(restorePendingClarificationAtom, gatewaySessionId, pendingClarify);
       },
       onTurnNotRunning: (previousGatewaySessionId, gatewaySessionId) => {
         void settleTurnEndedWhileDetached([previousGatewaySessionId, gatewaySessionId]);

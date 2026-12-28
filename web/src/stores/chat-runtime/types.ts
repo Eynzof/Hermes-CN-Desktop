@@ -5,6 +5,7 @@ import type {
   HermesMessagePart,
   HermesUIMessage,
 } from "@hermes/protocol";
+import type { CanonicalApprovalChoice } from "@/lib/gateway-canonical";
 
 export interface ToolEntry {
   tool_id: string;
@@ -50,6 +51,8 @@ export type AssistantTurnBlock =
 
 export interface PendingApproval {
   requestId: string;
+  executionGeneration?: number;
+  choices?: CanonicalApprovalChoice[];
   sessionId: string;
   command: string;
   reason?: string;
@@ -87,6 +90,7 @@ export interface ClarificationQuestion {
 
 export interface PendingClarification {
   requestId: string;
+  executionGeneration?: number;
   sessionId: string;
   question: string;
   choices: string[];

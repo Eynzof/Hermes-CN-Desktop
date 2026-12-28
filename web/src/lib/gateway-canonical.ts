@@ -22,9 +22,12 @@
  * unit-tested directly against Core's canonical wire contracts.
  */
 
+export type CanonicalApprovalChoice = "once" | "deny" | "session" | "always";
+
 export interface CanonicalPromptMeta {
   kind: "approval" | "clarify";
   executionGeneration: number;
+  choices?: CanonicalApprovalChoice[];
 }
 
 export interface CanonicalSessionMeta {
@@ -104,10 +107,91 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** The authority's prompt_id wins over any legacy request_id on the same event. */
+export function promptRequestId(payload: Record<string, unknown>): string {
+  return asNonEmptyString(payload.prompt_id) ?? asNonEmptyString(payload.request_id) ?? "";
+}
+
+const PROMPT_EVENTS = new Set(["approval.request", "clarify.request", "approval.settled", "clarify.settled"]);
+
+/** Keep the legacy ID alias for event consumers such as notification deduplication. */
+export function normalizePromptPayload(type: unknown, raw: unknown): unknown {
+  if (typeof type !== "string" || !PROMPT_EVENTS.has(type)) return raw;
+  const payload = asRecord(raw);
+  const id = payload && asNonEmptyString(payload.prompt_id);
+  return id ? { ...payload, request_id: id } : raw;
+}
+
+function isApprovalChoice(choice: unknown): choice is CanonicalApprovalChoice {
+  return choice === "once" || choice === "deny" || choice === "session" || choice === "always";
+}
+
+export function approvalChoices(payload: Record<string, unknown>): CanonicalApprovalChoice[] | undefined {
+  return Array.isArray(payload.choices) ? payload.choices.filter(isApprovalChoice) : undefined;
+}
+
+function approvalChoice(input: unknown, offered?: CanonicalApprovalChoice[]): CanonicalApprovalChoice {
+  // Core approval/gate.py aliases all mean single-use. PendingControls checks
+  // membership *before* reaching that alias handling.
+  const choice = input === "approve" || input === "approved" || input === "allow" ? "once" : input;
+  if (!isApprovalChoice(choice) || (offered && !offered.includes(choice))) {
+    throw new Error("当前审批不支持此选项");
+  }
+  return choice;
+}
+
+function pendingPrompts(raw: unknown) {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((item) => {
+    const prompt = asRecord(item);
+    if (!prompt || (prompt.kind !== "approval" && prompt.kind !== "clarify")) return [];
+    const request_id = promptRequestId(prompt);
+    const execution_generation = asInt(prompt.execution_generation);
+    if (!request_id || execution_generation === undefined) return [];
+    return [{ ...prompt, kind: prompt.kind, request_id, execution_generation } as const];
+  });
+}
+
 export class CanonicalSessionTracker {
   private _isCanonical = false;
   private _capabilities: string[] = [];
   private sessions = new Map<string, CanonicalSessionMeta>();
+  private readonly resuming = new Set<Record<string, unknown>[]>();
+
+  /** Core attaches the live stream before finishing the resume reply. Fold in
+   * only prompt changes after its snapshot, before the UI resets its runtime. */
+  async reconcileResume<T>(reply: Promise<T>): Promise<T> {
+    const events: Record<string, unknown>[] = [];
+    this.resuming.add(events);
+    try {
+      const result = await reply;
+      const snapshot = asRecord(result);
+      const last = asInt(snapshot?.last_sequence);
+      if (!events.length || !snapshot || last === undefined || !Array.isArray(snapshot.prompts)) return result;
+      const prompts = new Map<string, Record<string, unknown>>();
+      for (const raw of snapshot.prompts) {
+        const prompt = asRecord(raw);
+        if (prompt) prompts.set(promptRequestId(prompt), prompt);
+      }
+      for (const frame of events) {
+        if (frame.session_id !== snapshot.session_id || frame.replay_epoch !== snapshot.replay_epoch ||
+            (asInt(frame.seq) ?? asInt(frame.session_seq) ?? -1) <= last) continue;
+        const payload = asRecord(frame.payload);
+        if (!payload) continue;
+        const id = promptRequestId(payload);
+        if (frame.type === "approval.request" || frame.type === "clarify.request") {
+          prompts.set(id, payload);
+        } else {
+          const current = prompts.get(id);
+          if (current && frame.type === `${current.kind}.settled` &&
+              current.execution_generation === payload.execution_generation) prompts.delete(id);
+        }
+      }
+      return { ...result, prompts: [...prompts.values()] };
+    } finally {
+      this.resuming.delete(events);
+    }
+  }
 
   get isCanonicalGateway(): boolean {
     return this._isCanonical;
@@ -184,19 +268,16 @@ export class CanonicalSessionTracker {
     const seq = asInt(rec.last_sequence);
     if (seq !== undefined) meta.lastSequence = seq;
 
-    if (Array.isArray(rec.prompts)) {
-      for (const item of rec.prompts) {
-        const prompt = asRecord(item);
-        const promptId = asNonEmptyString(prompt?.prompt_id);
-        const kind = prompt?.kind;
-        const promptGen = asInt(prompt?.execution_generation);
-        if (
-          promptId &&
-          (kind === "approval" || kind === "clarify") &&
-          promptGen !== undefined
-        ) {
-          meta.prompts.set(promptId, { kind, executionGeneration: promptGen });
-        }
+    const prompts = pendingPrompts(rec.prompts);
+    if (prompts) {
+      // A snapshot is authoritative even when every prompt settled while offline.
+      if (method === "session.resume") meta.prompts.clear();
+      for (const prompt of prompts) {
+        meta.prompts.set(prompt.request_id, {
+          kind: prompt.kind,
+          executionGeneration: prompt.execution_generation,
+          ...(prompt.kind === "approval" ? { choices: approvalChoices(prompt) } : {}),
+        });
       }
     }
 
@@ -225,29 +306,45 @@ export class CanonicalSessionTracker {
     if (!sid) return;
     const meta = this.ensureSession(sid);
 
-    const gen = asInt(rawFrame.execution_generation);
-    if (gen !== undefined) meta.executionGeneration = gen;
     const seq = asInt(rawFrame.seq) ?? asInt(rawFrame.session_seq);
     if (seq !== undefined) meta.lastSequence = seq;
     const epoch = asNonEmptyString(rawFrame.replay_epoch);
     if (epoch) meta.replayEpoch = epoch;
 
     const payload = asRecord(rawFrame.payload);
+    const gen = asInt(rawFrame.execution_generation);
+    const eventType = asNonEmptyString(rawFrame.type);
+    if (eventType && PROMPT_EVENTS.has(eventType)) {
+      for (const events of this.resuming) events.push(rawFrame);
+    }
+    if (eventType === "approval.settled" || eventType === "clarify.settled") {
+      // A cleanup can refer to the previous generation. It must not move the
+      // session's generation fence back or remove a newer prompt with this ID.
+      if (!payload) return;
+      const id = promptRequestId(payload);
+      const prompt = meta.prompts.get(id);
+      const settledGen = asInt(payload.execution_generation) ?? gen;
+      if (prompt && eventType === `${prompt.kind}.settled` &&
+          (settledGen === undefined || prompt.executionGeneration === settledGen)) {
+        meta.prompts.delete(id);
+      }
+      return;
+    }
+    if (gen !== undefined) meta.executionGeneration = gen;
     if (!payload) return;
     const payloadGen = asInt(payload.execution_generation);
     if (payloadGen !== undefined) meta.executionGeneration = payloadGen;
     const payloadRev = asInt(payload.revision);
     if (payloadRev !== undefined) meta.revision = payloadRev;
 
-    const eventType = asNonEmptyString(rawFrame.type);
     if (eventType === "approval.request" || eventType === "clarify.request") {
-      const promptId =
-        asNonEmptyString(payload.prompt_id) ?? asNonEmptyString(payload.request_id);
+      const promptId = promptRequestId(payload);
       const effectiveGen = payloadGen ?? gen ?? meta.executionGeneration;
       if (promptId && effectiveGen !== undefined) {
         meta.prompts.set(promptId, {
           kind: eventType === "approval.request" ? "approval" : "clarify",
           executionGeneration: effectiveGen,
+          ...(eventType === "approval.request" ? { choices: approvalChoices(payload) } : {}),
         });
       }
     }
@@ -407,32 +504,11 @@ export function translateCanonicalRequest(
       };
     }
 
-    case "approval.respond": {
-      const promptId =
-        asNonEmptyString(params.prompt_id) ?? asNonEmptyString(params.request_id) ?? "";
-      const promptMeta = promptId ? meta?.prompts.get(promptId) : undefined;
-      const gen =
-        asInt(params.execution_generation) ??
-        promptMeta?.executionGeneration ??
-        meta?.executionGeneration ??
-        0;
-      return {
-        kind: "send",
-        method: "approval.respond",
-        params: {
-          session_id: params.session_id,
-          execution_generation: gen,
-          prompt_id: promptId,
-          choice: params.choice,
-          ...(effectiveProfile ? { profile: effectiveProfile } : {}),
-        },
-      };
-    }
-
+    case "approval.respond":
     case "clarify.respond": {
-      const promptId =
-        asNonEmptyString(params.prompt_id) ?? asNonEmptyString(params.request_id) ?? "";
-      const promptMeta = promptId ? meta?.prompts.get(promptId) : undefined;
+      const promptId = promptRequestId(params);
+      if (!promptId) throw new Error("缺少待处理请求的编号");
+      const promptMeta = meta?.prompts.get(promptId);
       const gen =
         asInt(params.execution_generation) ??
         promptMeta?.executionGeneration ??
@@ -440,12 +516,14 @@ export function translateCanonicalRequest(
         0;
       return {
         kind: "send",
-        method: "clarify.respond",
+        method,
         params: {
           session_id: params.session_id,
           execution_generation: gen,
           prompt_id: promptId,
-          answer: typeof params.answer === "string" ? params.answer : "",
+          ...(method === "approval.respond"
+            ? { choice: approvalChoice(params.choice, promptMeta?.choices) }
+            : { answer: typeof params.answer === "string" ? params.answer : "" }),
           ...(effectiveProfile ? { profile: effectiveProfile } : {}),
         },
       };
@@ -576,24 +654,12 @@ export function normalizeCanonicalResult(
 
   if (originalMethod === "session.resume") {
     const stored = asNonEmptyString(rec.stored_session_id) ?? asNonEmptyString(rec.session_id);
-    const prompts = Array.isArray(rec.prompts) ? rec.prompts : [];
-    let pendingClarify = rec.pending_clarify;
-    if (pendingClarify == null) {
-      const clarify = prompts
-        .map(asRecord)
-        .find((item) => item?.kind === "clarify" && typeof item.prompt_id === "string");
-      if (clarify) {
-        pendingClarify = {
-          request_id: clarify.prompt_id,
-          question: clarify.question ?? "",
-          choices: Array.isArray(clarify.choices) ? clarify.choices : [],
-          multi_select: clarify.multi_select === true,
-        };
-      }
-    }
+    const prompts = pendingPrompts(rec.prompts);
+    const pendingClarify = rec.pending_clarify ?? prompts?.find((item) => item.kind === "clarify");
     return {
       ...rec,
       ...(stored && !rec.resumed ? { resumed: stored } : {}),
+      ...(prompts && { pending_prompts: prompts }),
       ...(pendingClarify !== undefined ? { pending_clarify: pendingClarify } : {}),
     };
   }

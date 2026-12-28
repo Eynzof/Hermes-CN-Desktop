@@ -5,6 +5,7 @@ import {
   type GatewayEvent,
   type HermesMessagePart,
 } from "@hermes/protocol";
+import { approvalChoices, promptRequestId } from "@/lib/gateway-canonical";
 import {
   localizeProviderWaitNotice,
   normalizeCliThinkingProgress,
@@ -72,7 +73,6 @@ import {
   eventTurnId,
   isUnboundPrompt,
   noteEventSeq,
-  promptRequestId,
   receiveClarification,
   reduceAfterSettledTurn,
   rememberSettledTurn,
@@ -122,6 +122,30 @@ export function reduceGatewayEvent(
   return { ...next, lastActivityAt: now };
 }
 
+/** Core prompts[] is the complete live queue at the resume watermark. The
+ * separate open_requests channel can still have a batch clarification. */
+export function restoreCanonicalPrompts(
+  runtime: ChatSessionRuntime,
+  sessionId: string,
+  prompts: unknown[],
+  pendingClarify: unknown,
+): ChatSessionRuntime {
+  let next: ChatSessionRuntime = {
+    ...runtime,
+    pendingApprovals: runtime.pendingApprovals.filter(card => card.expired),
+    pendingClarifications: [],
+  };
+  for (const prompt of prompts) {
+    if (!prompt || typeof prompt !== "object" || !("kind" in prompt)) continue;
+    if (prompt.kind !== "approval" && prompt.kind !== "clarify") continue;
+    next = reduceGatewayEvent(next, { type: `${prompt.kind}.request`, session_id: sessionId, payload: prompt });
+  }
+  if (pendingClarify && typeof pendingClarify === "object" && !("prompt_id" in pendingClarify)) {
+    next = reduceGatewayEvent(next, { type: "clarify.request", session_id: sessionId, payload: pendingClarify });
+  }
+  return next;
+}
+
 function reduceGatewayEventInner(
   incoming: ChatSessionRuntime,
   event: GatewayEvent,
@@ -131,7 +155,8 @@ function reduceGatewayEventInner(
   const payload = payloadOf(event);
   const sessionId = sessionIdFor(runtime, event);
 
-  if (runtime.interrupted) {
+  // A stopped turn can still have an approval on screen until Core settles it.
+  if (runtime.interrupted && event.type !== "approval.settled" && event.type !== "clarify.settled") {
     if (event.type === "message.start") {
       // 新回合开始即解除屏蔽，远程发起的回合和 busy 重试都依赖这里恢复渲染
       return reduceGatewayEvent({ ...runtime, interrupted: undefined }, event, now);
@@ -574,31 +599,27 @@ function reduceGatewayEventInner(
       return receiveClarification(runtime, { ...payload, request_id: requestId }, sessionId, now);
     }
     case "clarify.expire":
-      return { ...runtime, pendingClarifications: (runtime.pendingClarifications ?? []).filter((r) => r.requestId !== payload.request_id) };
-
-    case "approval.expire": {
-      const requestId = payload.request_id;
-      return {
-        ...runtime,
-        pendingApprovals: runtime.pendingApprovals.flatMap((item) => {
-          if (item.requestId !== requestId) return [item];
-          if (item.ruleProposal && item.ruleProposal.pattern_keys.length > 0) {
-            return [{ ...item, expired: true }];
-          }
-          return [];
-        }),
-        updatedAt: now,
-      };
-    }
-
+    case "clarify.settled":
+    case "approval.expire":
     case "approval.settled": {
-      const requestId = payload.request_id ?? payload.prompt_id;
+      const requestId = promptRequestId(payload);
+      if (!requestId) return runtime;
+      const generation = payload.execution_generation;
+      const matches = (card: { requestId: string; executionGeneration?: number }) =>
+        card.requestId === requestId && (generation === undefined || card.executionGeneration === undefined ||
+          card.executionGeneration === generation);
+      if (event.type === "clarify.expire" || event.type === "clarify.settled") {
+        const cards = runtime.pendingClarifications ?? [];
+        if (!cards.some(matches)) return runtime;
+        return { ...runtime, pendingClarifications: cards.filter(card => !matches(card)), updatedAt: now };
+      }
+      if (!runtime.pendingApprovals.some(matches)) return runtime;
       const outcome = typeof payload.outcome === "string" ? payload.outcome.trim().toLowerCase() : "";
-      const timedOut = outcome === "timeout" || outcome === "expired";
+      const timedOut = event.type === "approval.expire" || outcome === "timeout" || outcome === "expired";
       return {
         ...runtime,
         pendingApprovals: runtime.pendingApprovals.flatMap((item) => {
-          if (item.requestId !== requestId) return [item];
+          if (!matches(item)) return [item];
           if (timedOut && item.ruleProposal && item.ruleProposal.pattern_keys.length > 0) {
             return [{ ...item, expired: true }];
           }
@@ -610,7 +631,7 @@ function reduceGatewayEventInner(
 
     case "sudo.request":
     case "secret.request": {
-      const requestId = promptRequestId(payload);
+      const requestId = typeof payload.request_id === "string" ? payload.request_id : "";
       if (!requestId) return runtime;
       const kind = event.type === "sudo.request" ? "sudo" : "secret";
       const prompt: PendingSecretPrompt = {
@@ -638,7 +659,11 @@ function reduceGatewayEventInner(
       };
 
     case "approval.request": {
-      const requestId = String(payload.request_id ?? `approval-${now}`);
+      const requestId = promptRequestId(payload);
+      if (!requestId) return runtime;
+      const generation = payload.execution_generation;
+      const choices = Number.isInteger(generation) && typeof payload.prompt_id === "string" && payload.prompt_id.trim()
+        ? approvalChoices(payload) : undefined;
       const parsedFileDiff = payload.file_diff ? ApprovalFileDiff.safeParse(payload.file_diff) : null;
       const parsedBoundary = payload.boundary ? ApprovalBoundary.safeParse(payload.boundary) : null;
       const parsedRuleProposal = payload.rule_proposal ? ApprovalRuleProposal.safeParse(payload.rule_proposal) : null;
@@ -647,6 +672,8 @@ function reduceGatewayEventInner(
       const approval: PendingApproval = {
         requestId,
         sessionId,
+        ...(Number.isInteger(generation) ? { executionGeneration: generation } : {}),
+        ...(choices ? { choices } : {}),
         command: String(payload.command ?? payload.description ?? "有操作需要你确认"),
         reason:
           typeof payload.reason === "string"

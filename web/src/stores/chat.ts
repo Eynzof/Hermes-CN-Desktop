@@ -70,7 +70,7 @@ import {
   nextClarificationIndex,
   rebaseSessionEventSeq,
 } from "./chat-runtime/turn-routing";
-import { reduceGatewayEvent } from "./chat-runtime/reducer";
+import { reduceGatewayEvent, restoreCanonicalPrompts } from "./chat-runtime/reducer";
 
 export {
   createEmptyChatRuntime,
@@ -1022,7 +1022,13 @@ export const setSessionYoloAtom = atom(
   },
 );
 
-// A resumed session returns a snapshot instead of replaying clarify.request.
+export const restorePendingPromptsAtom = atom(null, (_get, set, sessionId: string, pending: unknown, prompts: unknown) => {
+  if (!Array.isArray(prompts)) return set(restorePendingClarificationAtom, sessionId, pending);
+  set(chatRuntimeBySessionAtom, state => updateSessionRuntime(state, sessionId, runtime =>
+    restoreCanonicalPrompts(runtime, sessionId, prompts, pending)));
+});
+
+// Legacy resume carries only the oldest clarification.
 export const restorePendingClarificationAtom = atom(null, (_get, set, sessionId: string, pending: unknown) => {
   set(chatRuntimeBySessionAtom, (state) => updateSessionRuntime(state, sessionId, (runtime) => {
     const cards = runtime.pendingClarifications ?? [];
