@@ -401,13 +401,30 @@ describe("useSmoothStreamingText", () => {
       expect(flags.slice(0, snapped)).toBe("🇨🇳".repeat(snapped / 4));
     }
 
-    // Long ZWJ grapheme chain (`"\u{1F469}\u200d".repeat(30) + "💻!"` = 93 UTF-16 code units).
-    const longZwj = `${"\u{1F469}\u200d".repeat(30)}💻!`;
-    const firstClusterEnd = snapRevealBoundary(longZwj, 0, 12);
-    expect(longZwj.slice(0, firstClusterEnd)).toBe(`${"\u{1F469}\u200d".repeat(30)}💻`);
-    expect(longZwj.slice(0, firstClusterEnd).endsWith("\u200d")).toBe(false);
-    const secondEnd = snapRevealBoundary(longZwj, firstClusterEnd, firstClusterEnd + 1);
-    expect(secondEnd).toBe(longZwj.length);
+    // Long ZWJ grapheme chain (`"\u{1F469}\u200d".repeat(60) + "💻!"` = 183 UTF-16 code units).
+    // Every single candidate offset 1..182 must snap cleanly to 182 (0 torn ZWJ/surrogate cuts).
+    const longZwj60 = `${"\u{1F469}\u200d".repeat(60)}💻!`;
+    expect(longZwj60.length).toBe(183);
+    for (let target = 1; target <= 182; target += 1) {
+      const snapped = snapRevealBoundary(longZwj60, 0, target);
+      expect(snapped).toBe(182);
+      const slice = longZwj60.slice(0, snapped);
+      expect(hasLoneSurrogate(slice)).toBe(false);
+      expect(slice.endsWith("\u200d")).toBe(false);
+    }
+    expect(snapRevealBoundary(longZwj60, 182, 183)).toBe(183);
+
+    // Mounting directly with the 183-unit ZWJ burst must also keep the full cluster intact on frame 0.
+    const raf = installManualRaf();
+    stubReducedMotion(false);
+    const { result } = renderHook(() => useSmoothStreamingText(longZwj60, true));
+    expect(result.current).toBe(`${"\u{1F469}\u200d".repeat(60)}💻`);
+    expect(hasLoneSurrogate(result.current)).toBe(false);
+    expect(result.current.endsWith("\u200d")).toBe(false);
+    act(() => {
+      raf.step(16.67);
+    });
+    expect(result.current).toBe(longZwj60);
   });
 
   it("keeps short Markdown constructs atomic including nested and escaped link parentheses (P2-2)", () => {

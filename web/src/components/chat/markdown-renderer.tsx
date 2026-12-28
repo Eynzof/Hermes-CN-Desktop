@@ -1,7 +1,9 @@
 import { cjk } from "@streamdown/cjk";
 import { createMathPlugin } from "@streamdown/math";
 import {
+  cloneElement,
   createContext,
+  createElement,
   isValidElement,
   memo,
   useContext,
@@ -13,6 +15,7 @@ import {
   type CSSProperties,
   type ComponentProps,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
@@ -550,20 +553,96 @@ function MarkdownParagraph({
   return <p {...props}>{children}</p>;
 }
 
+function createContentAwareTag<K extends "ol" | "ul" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "thead" | "tbody" | "tr" | "th" | "td" | "sup" | "sub">(
+  tag: K,
+  streamdownName: string,
+) {
+  return function ContentAwareMarkdownTag({
+    children,
+    node: _node,
+    ...props
+  }: ComponentProps<K> & { node?: unknown }) {
+    return createElement(tag, { ...props, "data-streamdown": streamdownName }, children);
+  };
+}
+
+const MarkdownOl = createContentAwareTag("ol", "ordered-list");
+
+function MarkdownTable({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"table"> & { node?: unknown }) {
+  return (
+    <div data-streamdown="table-wrapper">
+      <div>
+        <table {...props} data-streamdown="table">
+          {children}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function isEmptyFootnoteItem(node: ReactNode): boolean {
+  if (!isValidElement(node)) return false;
+  let hasContent = false;
+  let hasBackref = false;
+  const visit = (value: ReactNode): void => {
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (!child) continue;
+      if (typeof child === "string") {
+        if (child.trim() !== "") hasContent = true;
+      } else if (isValidElement(child)) {
+        const p = child.props as { children?: ReactNode; "data-footnote-backref"?: unknown };
+        if (p["data-footnote-backref"] !== undefined) hasBackref = true;
+        else if (p.children !== undefined) visit(p.children);
+        else hasContent = true;
+      }
+    }
+  };
+  visit((node.props as { children?: ReactNode }).children);
+  return hasBackref && !hasContent;
+}
+
+function MarkdownSection({
+  children,
+  node: _node,
+  ...props
+}: ComponentProps<"section"> & { node?: unknown; "data-footnotes"?: unknown }) {
+  if (!("data-footnotes" in props)) return <section {...props}>{children}</section>;
+  const filtered = Array.isArray(children)
+    ? children.map((item) => {
+        if (!isValidElement(item) || item.type !== MarkdownOl) return item;
+        const raw = (item.props as { children?: ReactNode }).children;
+        const items = (Array.isArray(raw) ? raw : [raw]).filter((e) => !isEmptyFootnoteItem(e));
+        return items.length === 0 ? null : cloneElement(item, undefined, ...items);
+      })
+    : children;
+  const keep = Array.isArray(filtered) ? filtered.some((x) => x !== null) : filtered !== null;
+  return keep ? <section {...props}>{filtered}</section> : null;
+}
+
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
 ];
 
+// Override Streamdown's position-only memo containers so late-arriving reference
+// links and growing footnotes update in place across all block/table/list types.
 const streamdownComponents = {
-  a: MarkdownAnchor,
-  img: MarkdownImage,
-  mark: MarkdownMark,
-  p: MarkdownParagraph,
-  small: MarkdownSmall,
-  span: MarkdownSpan,
-  strong: MarkdownStrong,
-  time: MarkdownTime,
+  a: MarkdownAnchor, blockquote: createContentAwareTag("blockquote", "blockquote"),
+  h1: createContentAwareTag("h1", "heading-1"), h2: createContentAwareTag("h2", "heading-2"),
+  h3: createContentAwareTag("h3", "heading-3"), h4: createContentAwareTag("h4", "heading-4"),
+  h5: createContentAwareTag("h5", "heading-5"), h6: createContentAwareTag("h6", "heading-6"),
+  img: MarkdownImage, li: createContentAwareTag("li", "list-item"), mark: MarkdownMark,
+  ol: MarkdownOl, p: MarkdownParagraph, section: MarkdownSection, small: MarkdownSmall,
+  span: MarkdownSpan, strong: MarkdownStrong, sub: createContentAwareTag("sub", "subscript"),
+  sup: createContentAwareTag("sup", "superscript"), table: MarkdownTable,
+  tbody: createContentAwareTag("tbody", "table-body"), td: createContentAwareTag("td", "table-cell"),
+  th: createContentAwareTag("th", "table-header-cell"), thead: createContentAwareTag("thead", "table-header"),
+  time: MarkdownTime, tr: createContentAwareTag("tr", "table-row"),
+  ul: createContentAwareTag("ul", "unordered-list"),
 };
 
 interface MarkdownBlockProps {

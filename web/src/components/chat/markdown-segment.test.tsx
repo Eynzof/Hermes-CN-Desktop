@@ -125,6 +125,77 @@ describe("H203 incremental streaming blocks & O(N) TeX math normalization", () =
     expect(resolvedLink?.getAttribute("href")).toBe("https://example.org/");
   });
 
+  it("updates incrementally growing footnotes and list/heading/blockquote/table reference links identically to fresh mount (R2 P1-1)", () => {
+    // 1. Chinese footnote growing `he` -> `hello` -> completed.
+    const cjkPartial = "foo[^脚注]\n\nextra\n\n[^脚注]:\n    he";
+    const cjkFull = `${cjkPartial}llo`;
+    const cjkLive = render(<MarkdownText text={cjkPartial} streaming />);
+    expect(cjkLive.container.textContent).toContain("he");
+    cjkLive.rerender(<MarkdownText text={cjkFull} streaming />);
+    expect(cjkLive.container.textContent).toContain("hello");
+    cjkLive.rerender(<MarkdownText text={cjkFull} streaming={false} />);
+    const cjkFresh = render(<MarkdownText text={cjkFull} streaming={false} />);
+    expect(cjkLive.container.innerHTML).toBe(cjkFresh.container.innerHTML);
+    cjkLive.unmount();
+    cjkFresh.unmount();
+
+    // 2. ASCII footnote growing `he` -> `hello` -> completed.
+    const asciiPartial = "foo[^1]\n\nextra\n\n[^1]:\n    he";
+    const asciiFull = `${asciiPartial}llo`;
+    const asciiLive = render(<MarkdownText text={asciiPartial} streaming />);
+    asciiLive.rerender(<MarkdownText text={asciiFull} streaming />);
+    asciiLive.rerender(<MarkdownText text={asciiFull} streaming={false} />);
+    const asciiFresh = render(<MarkdownText text={asciiFull} streaming={false} />);
+    expect(asciiLive.container.innerHTML).toBe(asciiFresh.container.innerHTML);
+    asciiLive.unmount();
+    asciiFresh.unmount();
+
+    // 3. List reference link growing URL `https://example.org` -> `/path` -> completed.
+    const listPartial = "- [open][doc]\n\n[doc]: https://example.org";
+    const listFull = `${listPartial}/path`;
+    const listLive = render(<MarkdownText text={listPartial} streaming />);
+    expect(listLive.container.querySelector("a")?.getAttribute("href")).toBe("https://example.org/");
+    listLive.rerender(<MarkdownText text={listFull} streaming />);
+    expect(listLive.container.querySelector("a")?.getAttribute("href")).toBe(
+      "https://example.org/path",
+    );
+    listLive.rerender(<MarkdownText text={listFull} streaming={false} />);
+    const listFresh = render(<MarkdownText text={listFull} streaming={false} />);
+    expect(listLive.container.innerHTML).toBe(listFresh.container.innerHTML);
+    listLive.unmount();
+    listFresh.unmount();
+
+    // 4. Late-arriving definition inside heading, blockquote, and table.
+    const containersBefore = "## [open][doc]\n\n> [open][doc]\n\n| Col |\n| --- |\n| [open][doc] |";
+    const containersAfter = `${containersBefore}\n\n[doc]: https://example.org/late`;
+    const containersLive = render(<MarkdownText text={containersBefore} streaming />);
+    containersLive.rerender(<MarkdownText text={containersAfter} streaming />);
+    containersLive.rerender(<MarkdownText text={containersAfter} streaming={false} />);
+    const containersFresh = render(<MarkdownText text={containersAfter} streaming={false} />);
+    expect(containersLive.container.querySelectorAll('a[href="https://example.org/late"]')).toHaveLength(3);
+    expect(containersLive.container.innerHTML).toBe(containersFresh.container.innerHTML);
+  });
+
+  it("matches fence container prefix and <4 relative indent so > ~~~ or 4-space ~~~ inside a top-level fence never closes it early (R2 P1-2)", () => {
+    const bqInsideTopFence = "~~~md\n> ~~~\n\\(literal\\)\n~~~\n\nAfter \\(outside\\)";
+    const bqOut = normalizeTexMathDelimiters(bqInsideTopFence);
+    expect(bqOut).toBe("~~~md\n> ~~~\n\\(literal\\)\n~~~\n\nAfter $outside$");
+
+    const indentedInsideTopFence = "~~~md\n    ~~~\n\\(literal\\)\n~~~\n\nAfter \\(outside\\)";
+    const indentedOut = normalizeTexMathDelimiters(indentedInsideTopFence);
+    expect(indentedOut).toBe("~~~md\n    ~~~\n\\(literal\\)\n~~~\n\nAfter $outside$");
+
+    // Top-level unclosed fence containing `> ~~~` must remain unclosed for tail repair.
+    const unclosedWithBq = "~~~md\n> ~~~\n**inside";
+    expect(repairStreamingTail(unclosedWithBq)).toBe(unclosedWithBq);
+
+    // Exiting a blockquote closes a blockquote-nested fence cleanly.
+    const bqFenceExit = "> ~~~md\n> \\(literal\\)\n\nAfter \\(outside\\)";
+    expect(normalizeTexMathDelimiters(bqFenceExit)).toBe(
+      "> ~~~md\n> \\(literal\\)\n\nAfter $outside$",
+    );
+  });
+
   it("normalizes LaTeX delimiters in strict O(N) time including 16k backslash stress input (P1-4)", () => {
     const sample = [
       "行内公式 \\(a^2 + b^2 = c^2\\) 与块公式：",

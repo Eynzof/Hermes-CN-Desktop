@@ -9,14 +9,20 @@ const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
 interface ActiveFence {
   marker: "`" | "~";
   length: number;
+  blockquoteDepth: number;
+  baseIndent: number;
 }
 
-interface FenceMatch {
-  kind: "open" | "close";
-  marker: "`" | "~";
-  length: number;
-  lineEnd: number;
+interface LineContainerState {
+  listContentIndent: number;
+  listBqDepth: number;
 }
+
+type FenceStepResult =
+  | { action: "none" }
+  | { action: "exited-container" }
+  | { action: "inside"; nextPos: number }
+  | { action: "consumed"; nextFence: ActiveFence | null; nextPos: number };
 
 function countCharRun(text: string, index: number, ch: string): number {
   let length = 0;
@@ -38,108 +44,144 @@ function isHorizontalWhitespace(ch: string | undefined): boolean {
 function isWordCharAt(text: string, index: number): boolean {
   if (index < 0 || index >= text.length) return false;
   const code = text.charCodeAt(index);
-  // Fast path for ASCII letters/digits/underscore.
   if (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95
-  ) {
-    return true;
-  }
+    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) || code === 95
+  ) return true;
   if (code < 0x80) return false;
-  // Handle UTF-16 surrogate pairs cleanly.
-  if (code >= 0xdc00 && code <= 0xdfff && index > 0) {
-    const cp = text.codePointAt(index - 1);
-    return cp !== undefined && WORD_CHAR_RE.test(String.fromCodePoint(cp));
-  }
-  const cp = text.codePointAt(index);
+  const cp = text.codePointAt(code >= 0xdc00 && code <= 0xdfff && index > 0 ? index - 1 : index);
   return cp !== undefined && WORD_CHAR_RE.test(String.fromCodePoint(cp));
 }
 
-function skipBlockquotePrefixes(text: string, from: number): number {
-  const len = text.length;
-  let i = from;
+function parseLinePrefix(text: string, lineStart: number) {
+  const lineEnd = findLineEnd(text, lineStart);
+  let i = lineStart;
+  let blockquoteDepth = 0;
   for (;;) {
-    let spaces = 0;
-    while (i < len && spaces < 3 && isHorizontalWhitespace(text[i])) {
-      i += 1;
-      spaces += 1;
+    let p = i;
+    let cols = 0;
+    while (p < lineEnd && cols < 3 && isHorizontalWhitespace(text[p])) {
+      cols += text[p] === "\t" ? 4 - (cols % 4) : 1;
+      p += 1;
     }
-    if (i < len && text[i] === ">") {
-      i += 1;
-      if (i < len && isHorizontalWhitespace(text[i])) i += 1;
+    if (cols < 4 && p < lineEnd && text[p] === ">") {
+      blockquoteDepth += 1;
+      p += 1;
+      if (p < lineEnd && text[p] === " ") p += 1;
+      i = p;
       continue;
     }
-    return i;
+    break;
   }
+  let indentCols = 0;
+  while (i < lineEnd && isHorizontalWhitespace(text[i])) {
+    indentCols += text[i] === "\t" ? 4 - (indentCols % 4) : 1;
+    i += 1;
+  }
+  return { blockquoteDepth, indentCols, contentPos: i, lineEnd, isBlank: i === lineEnd || text[i] === "\r" };
 }
 
 /**
- * Skip optional blockquote prefixes (`> `) and list markers (`- `, `* `, `+ `,
- * `1. `, `1) `) plus horizontal indentation on a line start to recognize fenced
- * code blocks both at top-level and nested inside lists/blockquotes.
+ * CommonMark container-aware fenced-code-block line stepper: closing fences
+ * must match the opening blockquote depth and stay within `< 4` spaces of the
+ * opening container's base indent; list items track content indent so nested
+ * fences work while top-level 4-space indented code blocks never open fences.
  */
-function matchFenceLine(
+function stepFenceAtLineStart(
   text: string,
   lineStart: number,
   activeFence: ActiveFence | null,
-): FenceMatch | null {
-  const len = text.length;
-  let i = skipBlockquotePrefixes(text, lineStart);
-
-  // Allow any horizontal indentation for list-nested fences (e.g. `  ```ts` or `    ```ts`).
-  while (i < len && isHorizontalWhitespace(text[i])) i += 1;
-
-  // On an opening fence line, also allow a list item marker right before the fence
-  // (e.g. `- ```ts` or `1. ```ts`).
-  if (!activeFence && i < len) {
-    const ch = text[i]!;
-    if ((ch === "-" || ch === "*" || ch === "+") && isHorizontalWhitespace(text[i + 1])) {
-      i += 2;
-      while (i < len && isHorizontalWhitespace(text[i])) i += 1;
-    } else if (ch >= "0" && ch <= "9") {
-      let digits = i;
-      while (digits < len && digits - i < 9 && text[digits]! >= "0" && text[digits]! <= "9") {
-        digits += 1;
-      }
-      if (
-        digits < len &&
-        (text[digits] === "." || text[digits] === ")") &&
-        isHorizontalWhitespace(text[digits + 1])
-      ) {
-        i = digits + 2;
-        while (i < len && isHorizontalWhitespace(text[i])) i += 1;
-      }
-    }
-  }
-
-  if (i >= len) return null;
-  const marker = text[i];
-  if (marker !== "`" && marker !== "~") return null;
-
-  const run = countCharRun(text, i, marker);
-  if (run < 3) return null;
-
-  const lineEnd = findLineEnd(text, i + run);
+  container: LineContainerState,
+): FenceStepResult {
+  const prefix = parseLinePrefix(text, lineStart);
+  const nextLinePos = prefix.lineEnd < text.length ? prefix.lineEnd + 1 : text.length;
 
   if (activeFence) {
-    if (marker !== activeFence.marker || run < activeFence.length) return null;
-    for (let j = i + run; j < lineEnd; j += 1) {
-      if (!isHorizontalWhitespace(text[j]) && text[j] !== "\r") return null;
+    if (prefix.blockquoteDepth < activeFence.blockquoteDepth) {
+      container.listContentIndent = 0;
+      return { action: "exited-container" };
     }
-    return { kind: "close", marker, length: run, lineEnd };
+    const relIndent = prefix.indentCols - activeFence.baseIndent;
+    if (
+      prefix.blockquoteDepth === activeFence.blockquoteDepth &&
+      relIndent >= 0 &&
+      relIndent <= 3 &&
+      prefix.contentPos < prefix.lineEnd &&
+      text[prefix.contentPos] === activeFence.marker
+    ) {
+      const run = countCharRun(text, prefix.contentPos, activeFence.marker);
+      if (run >= activeFence.length) {
+        let clean = true;
+        for (let j = prefix.contentPos + run; j < prefix.lineEnd; j += 1) {
+          if (!isHorizontalWhitespace(text[j]) && text[j] !== "\r") { clean = false; break; }
+        }
+        if (clean) return { action: "consumed", nextFence: null, nextPos: nextLinePos };
+      }
+    }
+    return { action: "inside", nextPos: nextLinePos };
   }
 
-  // CommonMark: backtick fence info strings cannot contain backticks
-  // (distinguishes inline ```code``` from an opening fence).
+  if (prefix.isBlank) return { action: "none" };
+  if (
+    container.listContentIndent > 0 &&
+    (prefix.blockquoteDepth !== container.listBqDepth || prefix.indentCols < container.listContentIndent)
+  ) {
+    container.listContentIndent = 0;
+  }
+
+  let baseIndent =
+    container.listContentIndent > 0 && prefix.blockquoteDepth === container.listBqDepth
+      ? container.listContentIndent
+      : 0;
+  let pos = prefix.contentPos;
+  let col = prefix.indentCols;
+
+  if (col - baseIndent <= 3 && pos < prefix.lineEnd) {
+    const ch = text[pos]!;
+    let markerEnd = -1;
+    if ((ch === "-" || ch === "*" || ch === "+") && isHorizontalWhitespace(text[pos + 1])) {
+      markerEnd = pos + 1;
+    } else if (ch >= "0" && ch <= "9") {
+      let digits = pos;
+      while (digits < prefix.lineEnd && digits - pos < 9 && text[digits]! >= "0" && text[digits]! <= "9") digits += 1;
+      if (digits < prefix.lineEnd && (text[digits] === "." || text[digits] === ")") && isHorizontalWhitespace(text[digits + 1])) {
+        markerEnd = digits + 1;
+      }
+    }
+    if (markerEnd !== -1) {
+      let afterCol = col + (markerEnd - pos);
+      let afterPos = markerEnd;
+      let spaceCols = 0;
+      while (afterPos < prefix.lineEnd && isHorizontalWhitespace(text[afterPos])) {
+        const step = text[afterPos] === "\t" ? 4 - (afterCol % 4) : 1;
+        afterCol += step;
+        spaceCols += step;
+        afterPos += 1;
+      }
+      const contentCol = spaceCols > 4 ? col + (markerEnd - pos) + 1 : afterCol;
+      container.listContentIndent = contentCol;
+      container.listBqDepth = prefix.blockquoteDepth;
+      baseIndent = contentCol;
+      pos = afterPos;
+      col = afterCol;
+    }
+  }
+
+  if (col - baseIndent < 0 || col - baseIndent > 3 || pos >= prefix.lineEnd) return { action: "none" };
+  const marker = text[pos];
+  if (marker !== "`" && marker !== "~") return { action: "none" };
+  const run = countCharRun(text, pos, marker);
+  if (run < 3) return { action: "none" };
   if (marker === "`") {
-    for (let j = i + run; j < lineEnd; j += 1) {
-      if (text[j] === "`") return null;
+    for (let j = pos + run; j < prefix.lineEnd; j += 1) {
+      if (text[j] === "`") return { action: "none" };
     }
   }
-
-  return { kind: "open", marker, length: run, lineEnd };
+  return {
+    action: "consumed",
+    nextFence: { marker, length: run, blockquoteDepth: prefix.blockquoteDepth, baseIndent },
+    nextPos: nextLinePos,
+  };
 }
 
 function isThematicBreakLine(text: string, lineStart: number): boolean {
@@ -194,6 +236,7 @@ export function normalizeTexMathDelimiters(text: string): string {
   let flushStart = 0;
   let index = 0;
   let fence: ActiveFence | null = null;
+  const container: LineContainerState = { listContentIndent: 0, listBqDepth: 0 };
   let inlineTicks = 0;
   let atLineStart = true;
   let trailingSlashes = 0;
@@ -202,13 +245,14 @@ export function normalizeTexMathDelimiters(text: string): string {
 
   while (index < text.length) {
     if (atLineStart && inlineTicks === 0) {
-      const fenceMatch = matchFenceLine(text, index, fence);
-      if (fenceMatch) {
-        fence =
-          fenceMatch.kind === "open"
-            ? { marker: fenceMatch.marker, length: fenceMatch.length }
-            : null;
-        index = fenceMatch.lineEnd < text.length ? fenceMatch.lineEnd + 1 : text.length;
+      const step = stepFenceAtLineStart(text, index, fence, container);
+      if (step.action === "exited-container") {
+        fence = null;
+        continue;
+      }
+      if (step.action === "consumed" || step.action === "inside") {
+        if (step.action === "consumed") fence = step.nextFence;
+        index = step.nextPos;
         atLineStart = true;
         trailingSlashes = 0;
         continue;
@@ -223,14 +267,6 @@ export function normalizeTexMathDelimiters(text: string): string {
       continue;
     }
     atLineStart = false;
-
-    if (fence) {
-      const lineEnd = findLineEnd(text, index);
-      index = lineEnd < text.length ? lineEnd + 1 : text.length;
-      atLineStart = true;
-      trailingSlashes = 0;
-      continue;
-    }
 
     if (ch === "`") {
       const runLen = countCharRun(text, index, "`");
@@ -333,6 +369,7 @@ export function repairStreamingTail(raw: string): string {
   let addedBackslashes = 0;
 
   let fence: ActiveFence | null = null;
+  const container: LineContainerState = { listContentIndent: 0, listBqDepth: 0 };
   let inlineTicks = 0;
   let displayMathOpen = false;
   let boldOpen = false;
@@ -356,13 +393,14 @@ export function repairStreamingTail(raw: string): string {
   let i = 0;
   while (i < raw.length) {
     if (atLineStart && inlineTicks === 0 && !displayMathOpen) {
-      const fenceMatch = matchFenceLine(raw, i, fence);
-      if (fenceMatch) {
-        fence =
-          fenceMatch.kind === "open"
-            ? { marker: fenceMatch.marker, length: fenceMatch.length }
-            : null;
-        i = fenceMatch.lineEnd < raw.length ? fenceMatch.lineEnd + 1 : raw.length;
+      const step = stepFenceAtLineStart(raw, i, fence, container);
+      if (step.action === "exited-container") {
+        fence = null;
+        continue;
+      }
+      if (step.action === "consumed" || step.action === "inside") {
+        if (step.action === "consumed") fence = step.nextFence;
+        i = step.nextPos;
         resetLineLink();
         continue;
       }
@@ -382,14 +420,6 @@ export function repairStreamingTail(raw: string): string {
       continue;
     }
     atLineStart = false;
-
-    if (fence) {
-      const lineEnd = findLineEnd(raw, i);
-      i = lineEnd < raw.length ? lineEnd + 1 : raw.length;
-      atLineStart = true;
-      escaped = false;
-      continue;
-    }
 
     if (inlineTicks > 0) {
       if (ch === "`") {
@@ -597,6 +627,7 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
   if (!text.includes("[")) return false;
 
   let fence: ActiveFence | null = null;
+  const container: LineContainerState = { listContentIndent: 0, listBqDepth: 0 };
   let inlineTicks = 0;
   let escaped = false;
   let lineStart = 0;
@@ -624,13 +655,14 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
   let i = 0;
   while (i < text.length) {
     if (atLineStart && inlineTicks === 0) {
-      const fenceMatch = matchFenceLine(text, i, fence);
-      if (fenceMatch) {
-        fence =
-          fenceMatch.kind === "open"
-            ? { marker: fenceMatch.marker, length: fenceMatch.length }
-            : null;
-        resetRefLine(fenceMatch.lineEnd < text.length ? fenceMatch.lineEnd + 1 : text.length);
+      const step = stepFenceAtLineStart(text, i, fence, container);
+      if (step.action === "exited-container") {
+        fence = null;
+        continue;
+      }
+      if (step.action === "consumed" || step.action === "inside") {
+        if (step.action === "consumed") fence = step.nextFence;
+        resetRefLine(step.nextPos);
         continue;
       }
     }
@@ -638,12 +670,6 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
     const ch = text[i]!;
     if (ch === "\n") {
       resetRefLine(i + 1);
-      continue;
-    }
-
-    if (fence) {
-      const lineEnd = findLineEnd(text, i);
-      resetRefLine(lineEnd < text.length ? lineEnd + 1 : text.length);
       continue;
     }
 
@@ -661,12 +687,13 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
     }
 
     if (atLineStart) {
-      const nextPos = skipBlockquotePrefixes(text, i);
+      const prefix = parseLinePrefix(text, i);
       atLineStart = false;
-      if (nextPos > i) {
-        i = nextPos;
+      if (prefix.indentCols <= 3 && prefix.contentPos > i) {
+        i = prefix.contentPos;
         continue;
       }
+      if (prefix.indentCols > 3) seenNonDefPrefix = true;
     }
 
     if (escaped) {
@@ -714,28 +741,15 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
     expectRefLabel = false;
 
     if (ch === "]") {
-      if (inSecondBracket) {
-        // Completed full `[text][label]` or collapsed `[label][]` reference link.
-        return true;
-      }
+      if (inSecondBracket) return true;
       if (bracketStart !== -1) {
         const innerLen = i - bracketStart - 1;
         const next = text[i + 1];
         if (innerLen > 0) {
-          // 1. Single-line, multiline (`[id]:\n  url`), non-ASCII (`[^脚注]:\n  hello`),
-          //    or streaming partial (`[id]:`) reference/footnote definition.
-          if (bracketAtDefStart && next === ":") {
+          if (bracketAtDefStart && next === ":") return true;
+          if (bracketIsFootnote && innerLen >= 2 && !hasWhitespaceBetween(text, bracketStart + 2, i)) {
             return true;
           }
-          // 2. Footnote reference (`[^1]`, `[^脚注]`, etc.).
-          if (
-            bracketIsFootnote &&
-            innerLen >= 2 &&
-            !hasWhitespaceBetween(text, bracketStart + 2, i)
-          ) {
-            return true;
-          }
-          // 3. Full/collapsed reference link opening (`[open][doc]` or `[open][]`).
           if (!bracketPrevIsWord && next === "[") {
             expectRefLabel = true;
             bracketStart = -1;
@@ -743,8 +757,6 @@ export function hasReferenceOrFootnoteConstruct(text: string): boolean {
             i += 1;
             continue;
           }
-          // 4. Shortcut reference link (`[doc]` followed by non-`(` / non-`[`,
-          //    excluding GFM task list checkboxes `- [x]` and identifier indexing `a[0]`).
           if (
             !bracketPrevIsWord &&
             !isTaskListCheckbox(text, lineStart, bracketStart, i) &&

@@ -133,7 +133,18 @@ function alignToGraphemeBoundary(text: string, target: number): number {
 
   let lookahead = 32;
   for (;;) {
-    const winEnd = Math.min(text.length, target + lookahead);
+    let winEnd = Math.min(text.length, target + lookahead);
+    // Never terminate the segmenter slice between a UTF-16 high and low surrogate:
+    // an unpaired trailing high surrogate breaks UAX #29 GB11 ZWJ chains and creates
+    // a spurious cluster boundary right before the lone surrogate (P1-3).
+    if (
+      winEnd < text.length &&
+      isHighSurrogate(text.charCodeAt(winEnd - 1)) &&
+      isLowSurrogate(text.charCodeAt(winEnd))
+    ) {
+      winEnd += 1;
+    }
+
     const slice = text.slice(winStart, winEnd);
     const relTarget = target - winStart;
 
@@ -142,7 +153,12 @@ function alignToGraphemeBoundary(text: string, target: number): number {
       const segEnd = seg.index + seg.segment.length;
       if (segEnd >= relTarget) {
         const absEnd = winStart + segEnd;
-        if (absEnd < winEnd || winEnd === text.length) {
+        const closedInsideWindow =
+          winEnd === text.length ||
+          (absEnd < winEnd &&
+            text.charCodeAt(absEnd - 1) !== 0x200d &&
+            (isGuaranteedGraphemeBreakBefore(text, absEnd) || winEnd - absEnd >= 4));
+        if (closedInsideWindow) {
           resolved = Math.min(text.length, absEnd);
         }
         break;
