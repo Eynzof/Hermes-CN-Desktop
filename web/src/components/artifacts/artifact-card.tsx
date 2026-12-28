@@ -19,7 +19,7 @@ import {
   type ActiveArtifactSelection,
 } from "@/hooks/use-artifacts";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { resolveSessionIdAliases } from "@/lib/session-map";
+import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
 import { sessionProfileOf, useSessionProfilesVersion } from "@/lib/session-profile";
 import { ARTIFACT_KIND_LABELS } from "./artifact-meta";
 import type { DetectedArtifactBlock } from "./artifact-detection";
@@ -35,7 +35,7 @@ export interface ArtifactChatContextValue {
   openArtifact: (selection: ActiveArtifactSelection) => void;
 }
 
-function extractTaskRouteSessionId(pathname: string): string | null {
+export function extractTaskRouteSessionId(pathname: string): string | null {
   const match = pathname.match(/^\/tasks\/([^/?#]+)/);
   if (!match?.[1]) return null;
   try {
@@ -45,7 +45,7 @@ function extractTaskRouteSessionId(pathname: string): string | null {
   }
 }
 
-function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
+export function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
   if (routeId === sessionId) return true;
   const sessionAliases = new Set<string>(
     resolveSessionIdAliases(sessionId, { includeExpired: true }),
@@ -55,7 +55,20 @@ function sessionMatchesRouteId(routeId: string, sessionId: string): boolean {
   );
 }
 
-function useSessionOwnership(
+function readWindowRouteLocation(): { pathname: string; search: string } {
+  if (typeof window === "undefined") return { pathname: "", search: "" };
+  const hash = window.location.hash;
+  if (hash.startsWith("#/")) {
+    const raw = hash.slice(1);
+    const q = raw.indexOf("?");
+    return q >= 0
+      ? { pathname: raw.slice(0, q), search: raw.slice(q) }
+      : { pathname: raw, search: "" };
+  }
+  return { pathname: window.location.pathname, search: window.location.search };
+}
+
+export function useSessionOwnership(
   sessionId: string | undefined,
   explicitProfile?: string | null,
 ): { ownerProfile: string; resolved: boolean } {
@@ -69,19 +82,20 @@ function useSessionOwnership(
     if (explicit) return { ownerProfile: explicit, resolved: true };
 
     const recorded = sessionId ? sessionProfileOf(sessionId) : undefined;
-    const routeSessionId = loc ? extractTaskRouteSessionId(loc.pathname) : null;
-    const routeProfile = loc
-      ? new URLSearchParams(loc.search).get("profile")?.trim() || null
+    const routeLoc = loc ?? readWindowRouteLocation();
+    const routeSessionId = extractTaskRouteSessionId(routeLoc.pathname);
+    const routeProfile = routeLoc.search
+      ? new URLSearchParams(routeLoc.search).get("profile")?.trim() || null
       : null;
 
     if (routeSessionId && sessionId) {
-      if (sessionMatchesRouteId(routeSessionId, sessionId)) {
-        return { ownerProfile: routeProfile || recorded || activeProfile, resolved: true };
+      if (!sessionMatchesRouteId(routeSessionId, sessionId)) {
+        // Router URL still points to another session during a one-click session switch:
+        // defer queries and auto-POST even if `sessionId` is already cached in the registry
+        // (e.g. a shared ID present in both `work` and `default`), until route aligns.
+        return { ownerProfile: activeProfile, resolved: false };
       }
-      // Route pathname still points to another session during a cached session transition:
-      // only trust the session registry; if not yet recorded, defer auto-POST until resolved.
-      if (recorded) return { ownerProfile: recorded, resolved: true };
-      return { ownerProfile: activeProfile, resolved: false };
+      return { ownerProfile: routeProfile || recorded || activeProfile, resolved: true };
     }
     return { ownerProfile: recorded || activeProfile, resolved: true };
   }, [activeProfile, explicitProfile, loc, profilesVersion, sessionId]);
@@ -230,9 +244,12 @@ export function ArtifactCard({ artifact, streaming = false }: ArtifactCardProps)
       return;
     }
     const slug = persistedSlug ?? (persistKey ? persistedSlugByKey.get(persistKey) ?? null : null);
+    const persistentSessionId =
+      resolvePersistentSessionId(chatCtx.sessionId) ?? chatCtx.sessionId ?? null;
     chatCtx.openArtifact({
       slug,
       profile: ownerProfile,
+      sessionId: persistentSessionId,
       view: artifact.kind === "code" ? "source" : "preview",
       inlineDraft: {
         id: artifact.contentHash,

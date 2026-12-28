@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import {
   AiSkillsIcon,
   DocBundleIcon,
@@ -12,12 +12,14 @@ import {
 } from "@hermes/icons";
 import type { ArtifactFileEntry } from "@hermes/protocol";
 import {
+  ArtifactOwnerProfileContext,
   encodeUtf8ToBase64,
   getArtifactContent,
   hasRevealInFileManagerBridge,
   revealArtifactInFileManager,
   saveArtifactExportFile,
 } from "@/hooks/use-artifacts";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { formatBytes } from "@/lib/preview-rail";
 import s from "./artifacts.module.css";
 
@@ -102,6 +104,8 @@ export function parseAssetManifest(rawJson: string | null | undefined, fallbackI
 export interface FilesRendererProps {
   slug: string;
   version: number;
+  /** Immutable owner profile for downloading files from the right profile. */
+  profile?: string | null;
   icon?: string | null;
   filePath?: string | null;
   assetJsonContent?: string | null;
@@ -113,6 +117,7 @@ export interface FilesRendererProps {
 export function FilesRenderer({
   slug,
   version,
+  profile,
   icon,
   filePath,
   assetJsonContent,
@@ -120,6 +125,9 @@ export function FilesRenderer({
   onInspectFile,
   onNotice,
 }: FilesRendererProps) {
+  const activeProfile = useActiveProfileName();
+  const ctxProfile = useContext(ArtifactOwnerProfileContext);
+  const ownerProfile = profile?.trim() || ctxProfile?.trim() || activeProfile;
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
   const manifest = useMemo(
     () => parseAssetManifest(assetJsonContent, icon),
@@ -143,7 +151,7 @@ export function FilesRenderer({
   const handleDownload = async (file: ArtifactFileEntry) => {
     setDownloadingPath(file.path);
     try {
-      const res = await getArtifactContent(slug, version, file.path);
+      const res = await getArtifactContent(slug, version, file.path, ownerProfile);
       const base64 = res.encoding === "base64" ? res.content : encodeUtf8ToBase64(res.content);
       const name = file.path.split("/").pop() || "artifact";
       const saved = await saveArtifactExportFile(name, base64, res.mime_type);

@@ -404,9 +404,69 @@ describe("PublishedArtifactCard in MessageBubble", () => {
     expect(openArtifact).toHaveBeenCalledTimes(1);
     expect(openArtifact).toHaveBeenCalledWith({
       slug: "q4-revenue-report",
+      profile: "default",
+      sessionId: "sess-1",
       version: 2,
       view: "preview",
       selectedFile: "report.md",
+    });
+  });
+
+  it("attaches resolved cross-profile owner and sessionId when clicking PublishedArtifactCard", () => {
+    const openArtifact = vi.fn();
+    const store = createStore();
+    const now = Date.now();
+    const message: ChatMessage = {
+      id: "assistant-work",
+      role: "assistant",
+      createdAt: now,
+      status: "complete",
+      text: "已发布工作档文档。",
+      blocks: [
+        {
+          type: "tool",
+          tool: {
+            tool_id: "tool-pub-work",
+            name: "publish_artifact",
+            status: "done",
+            startedAt: now,
+            completedAt: now + 100,
+            summary: JSON.stringify({
+              success: true,
+              created: true,
+              slug: "work-brief",
+              title: "工作简报",
+              kind: "markdown",
+              current_version: 2,
+              entry_file: "brief.md",
+              file_count: 1,
+              size_bytes: 512,
+            }),
+          },
+        },
+      ],
+    };
+
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/tasks/sess-work?profile=work"]}>
+          <ArtifactChatContext.Provider
+            value={{ sessionId: "sess-work", openArtifact }}
+          >
+            <MessageBubble message={message} messageIndex={0} />
+          </ArtifactChatContext.Provider>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("published-artifact-card"));
+    expect(openArtifact).toHaveBeenCalledWith({
+      slug: "work-brief",
+      profile: "work",
+      sessionId: "sess-work",
+      version: 2,
+      view: "preview",
+      selectedFile: "brief.md",
     });
   });
 

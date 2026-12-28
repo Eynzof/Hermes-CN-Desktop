@@ -645,6 +645,7 @@ export function ArtifactRenderer({
             <LazyFilesRenderer
               slug={slug}
               version={activeVersion}
+              profile={ownerProfile}
               icon={artifact?.icon}
               filePath={artifact?.file_path}
               assetJsonContent={activePath === "asset.json" ? textContent : null}

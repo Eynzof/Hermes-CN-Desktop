@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, getDefaultStore, Provider as JotaiProvider } from "jotai";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
 import {
@@ -842,16 +842,13 @@ describe("PreviewRail artifacts tab", () => {
     expect(iframe.getAttribute("srcdoc")).toContain("WORK ONLY");
   });
 
-  it("carries ?profile=work&slug= into 「在产物库中查看」 and does not leak previous session URL ?profile= on switch", async () => {
+  it("carries ?profile=work&slug= into 「在产物库中查看」, defers shared-ID transition until route aligns, and never leaks stale B v2 on session switch", async () => {
     setExplicitProfileRouting(true);
     getDefaultStore().set(activeProfileAtom, "default");
     rememberSessionProfile("sess-work-link", "work");
-    rememberSessionProfile("sess-default-cached", "default");
-
-    function LocationSpy() {
-      const loc = useLocation();
-      return <div data-testid="rail-loc">{`${loc.pathname}${loc.search}`}</div>;
-    }
+    // Shared session ID cached in BOTH default and work, with "work" most recently used.
+    rememberSessionProfile("sess-shared-b", "default");
+    rememberSessionProfile("sess-shared-b", "work");
 
     const requestedPaths: string[] = [];
     vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
@@ -869,25 +866,27 @@ describe("PreviewRail artifacts tab", () => {
         };
       }
       if (path.startsWith("/api/artifacts?")) {
+        const isSharedB = path.includes("session_id=sess-shared-b");
+        const slug = isSharedB ? "doc-b" : "same";
         return {
           items: [
             {
-              slug: "same",
-              title: "工作档产物",
+              slug,
+              title: isSharedB ? "会话 B 文档" : "工作档产物",
               kind: "markdown",
               source: "published",
               icon: "doc",
               summary: null,
               project: null,
-              session_id: "sess-work-link",
-              session_title: "工作会话",
-              profile: "work",
+              session_id: isSharedB ? "sess-shared-b" : "sess-work-link",
+              session_title: isSharedB ? "共享会话 B" : "工作会话",
+              profile: isSharedB ? "default" : "work",
               entry_file: "doc.md",
               file_path: null,
               url: null,
               language: null,
-              current_version: 1,
-              version_count: 1,
+              current_version: isSharedB ? 3 : 1,
+              version_count: isSharedB ? 3 : 1,
               size_bytes: 32,
               file_count: 1,
               created_at: "2026-12-28T10:00:00Z",
@@ -898,6 +897,42 @@ describe("PreviewRail artifacts tab", () => {
           projects: [],
           counts_by_kind: { markdown: 1 },
           indexed_at: null,
+        };
+      }
+      if (path.startsWith("/api/artifacts/doc-b/versions/3/content")) {
+        return { slug: "doc-b", version: 3, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# B v3", sha256: "b3" };
+      }
+      if (path.startsWith("/api/artifacts/doc-b/versions/2/content")) {
+        return { slug: "doc-b", version: 2, path: "doc.md", mime_type: "text/markdown", size_bytes: 16, encoding: "utf-8", content: "# B v2 STALE", sha256: "b2" };
+      }
+      if (path.startsWith("/api/artifacts/doc-b")) {
+        return {
+          slug: "doc-b",
+          title: "会话 B 文档",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: null,
+          project: null,
+          session_id: "sess-shared-b",
+          session_title: "共享会话 B",
+          profile: "default",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 3,
+          version_count: 3,
+          size_bytes: 32,
+          file_count: 1,
+          created_at: "2026-12-28T10:00:00Z",
+          updated_at: "2026-12-28T10:00:00Z",
+          versions: [
+            { version: 1, label: "v1", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b1", created_at: "2026-12-28T10:00:00Z" },
+            { version: 2, label: "v2", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b2", created_at: "2026-12-28T10:00:00Z" },
+            { version: 3, label: "v3", entry_file: "doc.md", file_count: 1, size_bytes: 16, sha256: "b3", created_at: "2026-12-28T10:00:00Z" },
+          ],
+          current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 16, sha256: "b3" }],
         };
       }
       if (path.startsWith("/api/artifacts/same/versions/1/content")) {
@@ -936,20 +971,44 @@ describe("PreviewRail artifacts tab", () => {
     store.set(activeProfileAtom, "default");
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
+    function RailHarness({ sessionId }: { sessionId: string }) {
+      const loc = useLocation();
+      const navigate = useNavigate();
+      return (
+        <>
+          <div data-testid="rail-loc">{`${loc.pathname}${loc.search}`}</div>
+          <button
+            type="button"
+            data-testid="nav-default-b"
+            onClick={() => navigate("/tasks/sess-shared-b?profile=default")}
+          >
+            nav-default-b
+          </button>
+          <button
+            type="button"
+            data-testid="nav-work-link"
+            onClick={() => navigate("/tasks/sess-work-link?profile=work")}
+          >
+            nav-work-link
+          </button>
+          <ConfirmProvider>
+            <PreviewRail
+              sessionId={sessionId}
+              workspaceRoot=""
+              active="artifacts"
+              onSelect={vi.fn()}
+              onClose={vi.fn()}
+            />
+          </ConfirmProvider>
+        </>
+      );
+    }
+
     const { rerender } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
-            <LocationSpy />
-            <ConfirmProvider>
-              <PreviewRail
-                sessionId="sess-work-link"
-                workspaceRoot=""
-                active="artifacts"
-                onSelect={vi.fn()}
-                onClose={vi.fn()}
-              />
-            </ConfirmProvider>
+            <RailHarness sessionId="sess-work-link" />
           </MemoryRouter>
         </QueryClientProvider>
       </JotaiProvider>,
@@ -959,72 +1018,46 @@ describe("PreviewRail artifacts tab", () => {
       expect(requestedPaths.some((p) => p === "/api/artifacts/same?profile=work")).toBe(true);
     });
 
-    // While URL is STILL /tasks/sess-work-link?profile=work:
-    // 1) Switching to an unrecorded cached session defers artifact queries (never leaks ?profile=work).
-    requestedPaths.length = 0;
-    rerender(
-      <JotaiProvider store={store}>
-        <QueryClientProvider client={qc}>
-          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
-            <LocationSpy />
-            <ConfirmProvider>
-              <PreviewRail
-                sessionId="sess-unrecorded"
-                workspaceRoot=""
-                active="artifacts"
-                onSelect={vi.fn()}
-                onClose={vi.fn()}
-              />
-            </ConfirmProvider>
-          </MemoryRouter>
-        </QueryClientProvider>
-      </JotaiProvider>,
-    );
-    await new Promise((r) => window.setTimeout(r, 20));
-    expect(requestedPaths.some((p) => p.includes("session_id=sess-unrecorded"))).toBe(false);
-
-    // 2) Switching to a recorded default cached session while URL STILL points to /tasks/sess-work-link?profile=work
-    // queries profile=default (never profile=work).
-    requestedPaths.length = 0;
-    rerender(
-      <JotaiProvider store={store}>
-        <QueryClientProvider client={qc}>
-          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
-            <LocationSpy />
-            <ConfirmProvider>
-              <PreviewRail
-                sessionId="sess-default-cached"
-                workspaceRoot=""
-                active="artifacts"
-                onSelect={vi.fn()}
-                onClose={vi.fn()}
-              />
-            </ConfirmProvider>
-          </MemoryRouter>
-        </QueryClientProvider>
-      </JotaiProvider>,
-    );
-
-    await waitFor(() => {
-      expect(requestedPaths.some((p) => p.includes("session_id=sess-default-cached") && p.includes("profile=default"))).toBe(true);
+    // Seed a legacy/unscoped stale selection `{ slug: "doc-b", version: 2 }` (simulating P1-4)
+    // while still on sess-work-link, then switch to shared session B before router updates!
+    store.set(activeArtifactSelectionAtom, {
+      slug: "doc-b",
+      version: 2,
+      view: "preview",
     });
-    expect(requestedPaths.some((p) => p.includes("session_id=sess-default-cached") && p.includes("profile=work"))).toBe(false);
+
+    // 1) Switch to shared session B while URL STILL points to /tasks/sess-work-link?profile=work:
+    // must defer list/detail completely (ZERO requests to profile=work or doc-b v2!).
+    requestedPaths.length = 0;
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
+            <RailHarness sessionId="sess-shared-b" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await new Promise((r) => window.setTimeout(r, 25));
+    expect(requestedPaths.some((p) => p.includes("sess-shared-b") && p.includes("profile=work"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/doc-b/versions/2/"))).toBe(false);
+
+    // 2) Router commits /tasks/sess-shared-b?profile=default -> queries ONLY default and doc-b v3 (never v2!).
+    fireEvent.click(screen.getByTestId("nav-default-b"));
+    await waitFor(() => {
+      expect(requestedPaths.some((p) => p.includes("session_id=sess-shared-b") && p.includes("profile=default"))).toBe(true);
+      expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/3/content") && p.includes("profile=default"))).toBe(true);
+    });
+    expect(requestedPaths.some((p) => p.includes("session_id=sess-shared-b") && p.includes("profile=work"))).toBe(false);
+    expect(requestedPaths.some((p) => p.includes("/api/artifacts/doc-b/versions/2/content"))).toBe(false);
 
     // 3) Returning to sess-work-link and clicking "在产物库中查看" preserves ?profile=work&slug=same.
+    fireEvent.click(screen.getByTestId("nav-work-link"));
     rerender(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter initialEntries={["/tasks/sess-work-link?profile=work"]}>
-            <LocationSpy />
-            <ConfirmProvider>
-              <PreviewRail
-                sessionId="sess-work-link"
-                workspaceRoot=""
-                active="artifacts"
-                onSelect={vi.fn()}
-                onClose={vi.fn()}
-              />
-            </ConfirmProvider>
+            <RailHarness sessionId="sess-work-link" />
           </MemoryRouter>
         </QueryClientProvider>
       </JotaiProvider>,

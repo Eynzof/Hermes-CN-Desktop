@@ -30,6 +30,7 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
 import {
   isCurrentProfileGeneration,
+  isExplicitProfileRouting,
   launchProfile,
   sessionProfileOf,
   useProfileSwitchGeneration,
@@ -63,6 +64,8 @@ export interface ActiveArtifactSelection {
   slug: string | null;
   /** Immutable owner profile of the artifact/session (prevents cross-profile drift). */
   profile?: string | null;
+  /** Persistent session ID that originated this selection (prevents cross-session stale version leaks). */
+  sessionId?: string | null;
   /** Selected version number (`null` / `undefined` means latest `current_version`). */
   version?: number | null;
   /** Active view tab inside the unified renderer. */
@@ -395,7 +398,7 @@ export function retainArtifactWsSync(queryClient: QueryClient): () => void {
           const currentProfile = current?.profile?.trim() || current?.inlineDraft?.profile?.trim() || null;
           const profileMatches = deletedProfile
             ? !currentProfile || currentProfile === deletedProfile
-            : !currentProfile || currentProfile === launchProfile();
+            : !isExplicitProfileRouting() && (!currentProfile || currentProfile === launchProfile());
           if (current?.slug === deletedSlug && profileMatches) {
             store.set(activeArtifactSelectionAtom, null);
           }
@@ -430,7 +433,10 @@ export interface ArtifactCapabilities {
   needsKernelUpgrade: boolean;
 }
 
-export function useArtifactCapabilities(profileOverride?: string | null): ArtifactCapabilities {
+export function useArtifactCapabilities(
+  profileOverride?: string | null,
+  enabled = true,
+): ArtifactCapabilities {
   const activeProfile = useActiveProfileName();
   const ctxProfile = useContext(ArtifactOwnerProfileContext);
   const profile = profileOverride?.trim() || ctxProfile?.trim() || activeProfile;
@@ -442,6 +448,7 @@ export function useArtifactCapabilities(profileOverride?: string | null): Artifa
   // Fallback probe when `/api/status` does not explicitly advertise `capabilities.artifacts`.
   // Wait for `/api/status` to finish loading first so new kernels never issue a redundant probe.
   const shouldProbe =
+    enabled &&
     runtime.isBackendReady() &&
     !statusQuery.isLoading &&
     declaredArtifacts !== true &&

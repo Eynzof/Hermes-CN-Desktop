@@ -510,7 +510,11 @@ export function ArtifactsLibrary() {
                         data-active={selectedSlug === item.slug ? "true" : undefined}
                         onClick={() => selectArtifact(item.slug)}
                       >
-                        <ArtifactThumbnail item={item} sandboxInfo={sandboxInfo} />
+                        <ArtifactThumbnail
+                          item={item}
+                          profile={libraryProfile}
+                          sandboxInfo={sandboxInfo}
+                        />
 
                         <div className={s.cardBody}>
                           <div className={s.cardHead}>

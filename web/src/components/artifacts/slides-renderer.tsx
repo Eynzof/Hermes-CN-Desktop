@@ -149,50 +149,58 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
     } catch {
       popup = null;
     }
-    if (popup && popup.document) {
-      let openerCleared = false;
-      try {
-        popup.opener = null;
-        openerCleared = popup.opener === null;
-      } catch {
-        openerCleared = false;
-      }
-      if (!openerCleared) {
-        try {
-          popup.close?.();
-        } catch {}
-        onNotice?.("error", "无法安全隔离幻灯片打印窗口，请点击「导出 HTML」后在浏览器打印 PDF。");
-        return;
-      }
-
+    if (popup) {
       let popupClosed = false;
       const closePopup = () => {
         if (popupClosed) return;
         popupClosed = true;
         try {
-          popup.close?.();
+          popup?.close?.();
         } catch {}
       };
 
+      let popupDoc: Document | null = null;
       try {
-        popup.document.open();
-        popup.document.write(html);
-        popup.document.close();
-        popup.addEventListener?.("afterprint", closePopup, { once: true });
-        popup.focus?.();
-        window.setTimeout(() => {
-          try {
-            popup.print();
-          } catch {
-            closePopup();
-            onNotice?.("error", "幻灯片打印失败，请点击「导出 HTML」后在浏览器打印 PDF。");
-          }
-        }, 200);
+        popupDoc = popup.document ?? null;
       } catch {
-        closePopup();
-        onNotice?.("error", "无法写入幻灯片打印文档，请点击「导出 HTML」后在浏览器打印 PDF。");
+        popupDoc = null;
       }
-      return;
+
+      if (popupDoc) {
+        let openerCleared = false;
+        try {
+          popup.opener = null;
+          openerCleared = popup.opener === null;
+        } catch {
+          openerCleared = false;
+        }
+        if (!openerCleared) {
+          closePopup();
+          onNotice?.("error", "无法安全隔离幻灯片打印窗口，请点击「导出 HTML」后在浏览器打印 PDF。");
+          return;
+        }
+
+        try {
+          popupDoc.open();
+          popupDoc.write(html);
+          popupDoc.close();
+          popup.addEventListener?.("afterprint", closePopup, { once: true });
+          popup.focus?.();
+          window.setTimeout(() => {
+            try {
+              popup?.print();
+            } catch {
+              closePopup();
+              onNotice?.("error", "幻灯片打印失败，请点击「导出 HTML」后在浏览器打印 PDF。");
+            }
+          }, 200);
+        } catch {
+          closePopup();
+          onNotice?.("error", "无法写入幻灯片打印文档，请点击「导出 HTML」后在浏览器打印 PDF。");
+        }
+        return;
+      }
+      closePopup();
     }
 
     // Popup blocked in browser: print via a temporary hidden iframe so only slides are printed
@@ -218,8 +226,15 @@ export function SlidesRenderer({ title, markdown, onNotice }: SlidesRendererProp
         iframe.remove();
       };
       document.body.appendChild(iframe);
-      const frameWin = iframe.contentWindow;
-      const frameDoc = iframe.contentDocument ?? frameWin?.document;
+      let frameWin: Window | null = null;
+      let frameDoc: Document | null = null;
+      try {
+        frameWin = iframe.contentWindow;
+        frameDoc = iframe.contentDocument ?? frameWin?.document ?? null;
+      } catch {
+        frameWin = null;
+        frameDoc = null;
+      }
       if (frameWin && frameDoc && typeof frameWin.print === "function") {
         try {
           frameDoc.open();

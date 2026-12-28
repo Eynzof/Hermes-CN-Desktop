@@ -228,4 +228,49 @@ describe("artifact profile routing, category counts, and sandbox cache invalidat
     expect(countForCategory(allTab, undefined, 7)).toBe(7);
     expect(countForCategory(allTab, {}, 0)).toBe(0);
   });
+
+  it("never clears selection on unscoped WS artifact.deleted when multi-profile routing is active", () => {
+    setExplicitProfileRouting(true);
+    const store = getDefaultStore();
+    store.set(activeProfileAtom, "default");
+    store.set(activeArtifactSelectionAtom, {
+      slug: "same",
+      profile: "default",
+      view: "preview",
+    });
+
+    const qc = new QueryClient();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const release = retainArtifactWsSync(qc);
+
+    // Unscoped delete (missing profile) under multi-profile routing must NOT clear active selection.
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "artifact.deleted",
+        payload: { slug: "same" },
+      } as unknown as GatewayEvent);
+    }
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: artifactKeys.all });
+    expect(store.get(activeArtifactSelectionAtom)?.slug).toBe("same");
+
+    // Scoped delete for another profile must NOT clear default selection.
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "artifact.deleted",
+        payload: { slug: "same", profile: "copy" },
+      } as unknown as GatewayEvent);
+    }
+    expect(store.get(activeArtifactSelectionAtom)?.slug).toBe("same");
+
+    // Scoped delete with matching profile clears selection.
+    for (const listener of wsState.listeners) {
+      listener({
+        type: "artifact.deleted",
+        payload: { slug: "same", profile: "default" },
+      } as unknown as GatewayEvent);
+    }
+    expect(store.get(activeArtifactSelectionAtom)).toBeNull();
+
+    release();
+  });
 });

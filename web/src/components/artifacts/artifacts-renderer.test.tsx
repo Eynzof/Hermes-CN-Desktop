@@ -978,4 +978,116 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
       );
     });
   });
+
+  it("downloads bundle files using ownerProfile when activeProfile differs (P1-2)", async () => {
+    setExplicitProfileRouting(true);
+    const saveExportMock = vi.fn().mockResolvedValue("/tmp/report.txt");
+    window.hermesDesktop = {
+      saveArtifactExport: saveExportMock,
+    } as unknown as typeof window.hermesDesktop;
+
+    const requestedPaths: string[] = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.includes("path=asset.json")) {
+        return {
+          slug: "work-bundle",
+          version: 1,
+          path: "asset.json",
+          mime_type: "application/json",
+          size_bytes: 20,
+          encoding: "utf-8",
+          content: JSON.stringify({ category: "document", description: "工作档案资产" }),
+          sha256: "asset-sha",
+        };
+      }
+      if (path.includes("path=report.txt") && path.includes("profile=work")) {
+        return {
+          slug: "work-bundle",
+          version: 1,
+          path: "report.txt",
+          mime_type: "text/plain",
+          size_bytes: 12,
+          encoding: "utf-8",
+          content: "WORK CONTENT",
+          sha256: "work-txt",
+        };
+      }
+      return {
+        slug: "work-bundle",
+        version: 1,
+        path: "report.txt",
+        mime_type: "text/plain",
+        size_bytes: 15,
+        encoding: "utf-8",
+        content: "DEFAULT CONTENT",
+        sha256: "def-txt",
+      };
+    });
+
+    const bundleDetail: ArtifactDetail = {
+      slug: "work-bundle",
+      title: "工作档多文件包",
+      kind: "files",
+      source: "published",
+      icon: "document",
+      summary: null,
+      project: null,
+      session_id: "sess-work",
+      session_title: "工作会话",
+      profile: "default", // simulate stale/cloned manifest profile
+      entry_file: "asset.json",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 64,
+      file_count: 2,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+      versions: [
+        { version: 1, label: "v1", entry_file: "asset.json", file_count: 2, size_bytes: 64, sha256: "v1", created_at: "2026-12-28T00:00:00Z" },
+      ],
+      current_files: [
+        { path: "asset.json", mime_type: "application/json", size_bytes: 20, sha256: "a1" },
+        { path: "report.txt", mime_type: "text/plain", size_bytes: 12, sha256: "r1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={bundleDetail} profile="work" />);
+
+    await screen.findByTestId("artifact-files-renderer");
+    const downloadBtns = screen.getAllByRole("button", { name: "下载" });
+    fireEvent.click(downloadBtns[1]!);
+
+    await waitFor(() => {
+      expect(saveExportMock).toHaveBeenCalledTimes(1);
+    });
+    expect(requestedPaths.some((p) => p === "/api/artifacts/work-bundle/versions/1/content?path=report.txt&profile=work")).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("path=report.txt") && p.includes("profile=default"))).toBe(false);
+    expect(saveExportMock.mock.calls[0]?.[0]).toBe("report.txt");
+    expect(atob(String(saveExportMock.mock.calls[0]?.[1] ?? ""))).toBe("WORK CONTENT");
+  });
+
+  it("closes popup and degrades cleanly without unhandled rejection when popup.document getter throws (P2)", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "local", backendReady: true };
+    const closeSpy = vi.fn();
+    const throwingPopup = {
+      close: closeSpy,
+      get document() {
+        throw new DOMException("Blocked a frame with origin", "SecurityError");
+      },
+    };
+    vi.spyOn(window, "open").mockReturnValue(throwingPopup as unknown as Window);
+    const onNotice = vi.fn();
+
+    renderWithProviders(
+      <SlidesRenderer title="隔离测试" markdown={"# 封面\n\n---\n\n## 第二页"} onNotice={onNotice} />,
+    );
+
+    const printBtn = screen.getByRole("button", { name: "打印 PDF" });
+    expect(() => fireEvent.click(printBtn)).not.toThrow();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
 });
