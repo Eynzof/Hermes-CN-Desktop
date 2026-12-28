@@ -29,7 +29,7 @@ import {
   resolveModelBrand,
   SysWarnIcon,
 } from "@hermes/icons";
-import type { ModelOptionsResult } from "@hermes/protocol";
+import type { ModelOptionsResult, PendingRouteView } from "@hermes/protocol";
 import { getProviderEntry } from "@/lib/provider-catalog";
 import {
   modelUsageKey,
@@ -95,6 +95,7 @@ const sessionModelLabels = {
   loading: "正在读取这个对话的模型…",
   failed: "读取对话模型失败",
   confirming: "正在确认这个对话的模型…",
+  switching: "正在切换模型…",
   unknown: "无法确认模型",
   unrecorded: "这个对话没有记录模型",
 };
@@ -156,6 +157,7 @@ interface ModelPickerViewProps {
   failedProvider?: string;
   modelOptions: ModelOptionsResult | null;
   selected?: ComposerModelSelection | null;
+  pendingRoute?: PendingRouteView | null;
   switchingModel: boolean;
   onSelectModel: (selection: ComposerModelSelection) => void;
   onSelectAndSetDefault?: (selection: ComposerModelSelection) => void;
@@ -185,6 +187,7 @@ function ModelPickerBody({
   failedProvider,
   modelOptions,
   selected,
+  pendingRoute,
   switchingModel,
   onConfigureProvider,
   onSelectModel,
@@ -657,6 +660,13 @@ function ModelPickerBody({
           </strong>
           {(sessionModelStatus === "failed" || sessionModelStatus === "unknown") && <button type="button" onClick={onRetrySessionModel}>重新读取对话模型</button>}
           {currentSelection?.provider && <span>{isMoaProvider(currentProviderSlug) ? "多模型协作（MoA）" : currentSelection.provider}</span>}
+          {pendingRoute && (
+            <span data-testid="model-picker-pending-route">
+              {pendingRoute.state === "awaiting_confirm"
+                ? `待确认切换为 ${pendingRoute.model}`
+                : `下轮将切换为 ${pendingRoute.model}`}
+            </span>
+          )}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
         <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>

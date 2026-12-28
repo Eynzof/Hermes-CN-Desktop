@@ -161,3 +161,39 @@
   font-size: 12px;
   color: var(--h-text-2);
 }
+
+.errorNotice {
+  padding: 0 12px 8px;
+  font-size: 12px;
+  color: var(--h-color-danger-fg);
+}
+
+.driftBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.driftAction {
+  height: var(--h-button-height-sm);
+  padding: 0 8px;
+  border: 1px solid var(--h-color-warning-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.driftAction:hover {
+  background: var(--h-bg-soft);
+}

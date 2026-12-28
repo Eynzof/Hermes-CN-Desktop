@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionUsageResult } from "@hermes/protocol";
+import { readSessionRouteFromStore } from "@/stores/session-route";
 import { useSessionUsagePolling, usageNeedsResume } from "./use-session-usage-polling";
 
 type Listener = (event: { type: string; session_id?: string; payload?: unknown }) => void;
@@ -96,5 +98,61 @@ describe("useSessionUsagePolling", () => {
     expect(usageNeedsResume({ needs_resume: true })).toBe(true);
     expect(usageNeedsResume({ context_used: 1 })).toBe(false);
     expect(usageNeedsResume(null)).toBe(false);
+  });
+
+  it("isolates usage and recorded RouteView by ownerProfile and invalidates ['session'] on message.complete (H192)", async () => {
+    const store = createStore();
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const cfoRoute = {
+      model: "qwen3:32b",
+      provider: "custom:strata",
+      source: "session_pick" as const,
+      revision: 3,
+      token: "rt1:33333333333333333333333333333333",
+      pending: null,
+      conflict: null,
+    };
+    const getSessionUsage = vi.fn(async (_id: string, owner?: string | null): Promise<SessionUsageResult> => ({
+      context_used: owner === "cfo" ? 500 : 10,
+      model: owner === "cfo" ? "qwen3:32b" : "default-model",
+      route: owner === "cfo" ? cfoRoute : undefined,
+    }));
+
+    const scopedWrapper = ({ children }: PropsWithChildren) => (
+      <Provider store={store}>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ ownerProfile }: { ownerProfile: string }) =>
+        useSessionUsagePolling({
+          gatewaySessionId: "gw-shared",
+          restSessionId: "rest-shared",
+          ownerProfile,
+          runtimeIsBusy: false,
+          getSessionUsage,
+        }),
+      { wrapper: scopedWrapper, initialProps: { ownerProfile: "cfo" } },
+    );
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getSessionUsage).toHaveBeenCalledWith("gw-shared", "cfo");
+    expect(result.current[0]).toMatchObject({ context_used: 500 });
+    expect(readSessionRouteFromStore(store, "cfo", ["gw-shared", "rest-shared"])?.route).toEqual(cfoRoute);
+    expect(readSessionRouteFromStore(store, "default", ["gw-shared", "rest-shared"])).toBeNull();
+
+    // Switching ownerProfile on the same session ID must not show cfo's cached usage.
+    rerender({ ownerProfile: "chief" });
+    expect(result.current[0]).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getSessionUsage).toHaveBeenLastCalledWith("gw-shared", "chief");
+    expect(result.current[0]).toMatchObject({ context_used: 10 });
+
+    // message.complete invalidates ["session"] alongside ["session-messages"] and ["sessions"].
+    act(() => emit("message.complete", "gw-shared", { usage: { context_used: 20 } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["session"] });
   });
 });

@@ -10,17 +10,22 @@ import {
   ProviderModelsListResult,
   ProviderProbeResult,
   SessionCompressResult,
+  SessionRedirectResult,
+  SessionRetryNowResult,
+  SessionTitleResult,
   SessionUsageResult,
+  SessionYoloConfigResult,
   SlashCompletionResult,
   SlashExecResult,
   SubagentInterruptResult,
   SubagentSteerResult,
 } from "@hermes/protocol";
 import { MODEL_OPTIONS_SLUG_FILTER } from "@/lib/cn-provider-slugs";
-import { getGatewayClient } from "@/lib/gateway-client";
+import { GatewayRpcError, getGatewayClient } from "@/lib/gateway-client";
 import { parseGatewayResult } from "@/lib/gateway-result";
 import { ensureGatewayRuntime } from "@/lib/gateway-runtime";
 import { getCachedModelOptions } from "@/lib/model-options-cache";
+import { buildGatewayModelConfigValue } from "@/lib/provider-id";
 import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
 
 /**
@@ -32,9 +37,12 @@ import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
  * typed, schema-validated protocol surface.
  */
 
-export async function requestSessionUsage(sessionId: string): Promise<SessionUsageResult> {
+export async function requestSessionUsage(
+  sessionId: string,
+  ownerProfile?: string | null,
+): Promise<SessionUsageResult> {
   ensureGatewayRuntime();
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SessionUsageResult,
     await getGatewayClient().request("session.usage", {
@@ -336,15 +344,176 @@ export async function requestAgentBuildStart(sessionId: string, profile?: string
 export async function requestConfigSet(params: {
   session_id?: string;
   key: string;
-  value: string;
+  value?: string;
+  model?: string;
+  provider?: string;
+  profile?: string | null;
+  confirm?: string;
   confirm_expensive_model?: boolean;
 }): Promise<ConfigSetResult> {
   ensureGatewayRuntime();
+  const wiredProfile = params.session_id
+    ? sessionWireProfile(params.session_id, params.profile ?? undefined)
+    : wireProfile(params.profile);
+  const { profile: _rawProfile, ...rest } = params;
   return parseGatewayResult(
     ConfigSetResult,
-    await getGatewayClient().request("config.set", params),
+    await getGatewayClient().request("config.set", {
+      ...rest,
+      ...(wiredProfile ? { profile: wiredProfile } : {}),
+    }),
     "config.set",
   );
+}
+
+/**
+ * Switch a session's model.
+ * - Canonical `hermes-gateway-v1`: sends ONE structured `{ model, provider, profile, confirm }`
+ *   mutation (no `"<model> --provider <p>"` string encoding, no double-fire).
+ * - Legacy standalone `tui_gateway`: preserves the `image.detach` + repeat `config.set`
+ *   guard against cold-agent build races (P-095).
+ */
+export async function requestSetSessionModel(
+  sessionId: string,
+  model: string,
+  provider?: string,
+  confirmed = false,
+  ownerProfile?: string | null,
+): Promise<ConfigSetResult> {
+  ensureGatewayRuntime();
+  if (getGatewayClient().isCanonicalGateway) {
+    return await requestConfigSet({
+      session_id: sessionId,
+      key: "model",
+      model,
+      ...(provider ? { provider } : {}),
+      ...(ownerProfile ? { profile: ownerProfile } : {}),
+      ...(confirmed ? { confirm_expensive_model: true } : {}),
+    });
+  }
+  const value = buildGatewayModelConfigValue(model, provider);
+  const pick = {
+    session_id: sessionId,
+    key: "model",
+    value,
+    ...(ownerProfile ? { profile: ownerProfile } : {}),
+    ...(confirmed ? { confirm_expensive_model: true } : {}),
+  };
+  const first = await requestConfigSet(pick);
+  let result = first;
+  if (!first.confirm_required && !first.deferred) {
+    await requestAgentBuildStart(sessionId, ownerProfile ?? undefined);
+    result = await requestConfigSet(pick);
+    if (result.deferred === false) {
+      const queued = result;
+      result = await requestConfigSet(pick).catch((error: { code?: unknown } | undefined) => {
+        if (error?.code !== 5032) throw error;
+        return queued;
+      });
+    }
+    result = { ...result, warning: result.warning || first.warning };
+  }
+  return result;
+}
+
+export async function requestSessionTitle(
+  sessionId: string,
+  title?: string,
+): Promise<SessionTitleResult> {
+  ensureGatewayRuntime();
+  const profile = sessionWireProfile(sessionId);
+  return parseGatewayResult(
+    SessionTitleResult,
+    await getGatewayClient().request("session.title", {
+      session_id: sessionId,
+      ...(title ? { title } : {}),
+      ...(profile ? { profile } : {}),
+    }),
+    "session.title",
+  );
+}
+
+export async function requestGetSessionYolo(
+  sessionId: string,
+  profile?: string | null,
+): Promise<SessionYoloConfigResult> {
+  ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile ?? undefined);
+  return parseGatewayResult(
+    SessionYoloConfigResult,
+    await getGatewayClient().request("config.get", {
+      session_id: sessionId,
+      key: "yolo",
+      ...(wired ? { profile: wired } : {}),
+    }),
+    "config.get",
+  );
+}
+
+export async function requestSetSessionYolo(
+  sessionId: string,
+  enabled?: boolean,
+  profile?: string | null,
+): Promise<SessionYoloConfigResult> {
+  ensureGatewayRuntime();
+  const wired = sessionWireProfile(sessionId, profile ?? undefined);
+  return parseGatewayResult(
+    SessionYoloConfigResult,
+    await getGatewayClient().request("config.set", {
+      session_id: sessionId,
+      key: "yolo",
+      ...(enabled !== undefined ? { value: enabled ? "1" : "0" } : {}),
+      ...(wired ? { profile: wired } : {}),
+    }),
+    "config.set",
+  );
+}
+
+export async function requestRetryNowSession(
+  gatewaySessionId: string,
+): Promise<{ ok: boolean; woke: boolean; unsupported?: boolean }> {
+  ensureGatewayRuntime();
+  try {
+    const profile = sessionWireProfile(gatewaySessionId);
+    const raw = await getGatewayClient().request(
+      "session.retry_now",
+      { session_id: gatewaySessionId, ...(profile ? { profile } : {}) },
+      { timeoutMs: 10_000 },
+    );
+    const parsed = parseGatewayResult(SessionRetryNowResult, raw, "session.retry_now");
+    return { ok: parsed.ok, woke: parsed.woke };
+  } catch (error) {
+    const isUnsupported =
+      (error instanceof GatewayRpcError && error.code === -32601) ||
+      /unknown method|method not found|-32601/i.test(
+        error instanceof Error ? error.message : String(error),
+      );
+    if (isUnsupported) return { ok: false, woke: false, unsupported: true };
+    console.warn("session.retry_now failed:", error);
+    return { ok: false, woke: false };
+  }
+}
+
+export async function requestRedirectSession(
+  gatewaySessionId: string,
+  text: string,
+): Promise<"redirected" | "queued" | "rejected"> {
+  ensureGatewayRuntime();
+  try {
+    const profile = sessionWireProfile(gatewaySessionId);
+    return parseGatewayResult(
+      SessionRedirectResult,
+      await getGatewayClient().request(
+        "session.redirect",
+        { session_id: gatewaySessionId, text, ...(profile ? { profile } : {}) },
+        { timeoutMs: 10_000 },
+      ),
+      "session.redirect",
+    ).status;
+  } catch (error) {
+    console.warn("session.redirect failed; keeping the prompt queued:", error);
+    return "rejected";
+  }
 }
 
 export async function requestSubagentSteer(

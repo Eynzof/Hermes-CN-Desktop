@@ -123,6 +123,10 @@ export const SessionMutateResult = z
   .object({
     session_id: z.string(),
     operation: z.string(),
+    status: z.string().nullish(),
+    model: z.string().nullish(),
+    provider: z.string().nullish(),
+    route: z.record(z.unknown()).nullish(),
     revision: z.number().nullish(),
     branched_session_id: z.string().nullish(),
     title: z.string().nullish(),

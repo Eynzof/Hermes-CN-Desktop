@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSetAtom } from "jotai";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { extractRouteFromUsage } from "@/lib/session-route";
+import { recordSessionRouteAtom } from "@/stores/session-route";
 
 /**
  * Core (P-103) answers `session.usage` for a runtime it already detached or
@@ -18,9 +21,11 @@ export function usageNeedsResume(value: unknown): boolean {
 interface UseSessionUsagePollingParams {
   gatewaySessionId: string | undefined;
   restSessionId: string | undefined;
+  /** Conversation owner profile (isolates cross-profile Bot Chats from ambient activeProfile). */
+  ownerProfile?: string;
   /** Kept for callers; live usage now arrives as `session.usage` events. */
   runtimeIsBusy: boolean;
-  getSessionUsage: (sessionId: string) => Promise<SessionUsageResult>;
+  getSessionUsage: (sessionId: string, ownerProfile?: string | null) => Promise<SessionUsageResult>;
 }
 
 /**
@@ -38,10 +43,13 @@ interface UseSessionUsagePollingParams {
 export function useSessionUsagePolling({
   gatewaySessionId,
   restSessionId,
+  ownerProfile,
   getSessionUsage,
 }: UseSessionUsagePollingParams) {
   const queryClient = useQueryClient();
-  const profile = useActiveProfileName();
+  const activeProfile = useActiveProfileName();
+  const profile = ownerProfile?.trim() || activeProfile;
+  const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
   const id = restSessionId ?? gatewaySessionId;
   const sessionKey = id && JSON.stringify([profile, id]);
   const [latest, setLatest] = useState<{ key: string; usage: SessionUsageResult } | null>(null);
@@ -55,22 +63,34 @@ export function useSessionUsagePolling({
       if (typeof goneId === "string" && goneId) goneRuntimeIds.current.add(goneId);
       return;
     }
+    const extracted = extractRouteFromUsage(usage);
+    if (extracted) {
+      recordSessionRoute({
+        profile,
+        sessionIds: [gatewaySessionId, restSessionId],
+        route: extracted.route,
+        fromWireRouteView: extracted.fromWireRouteView,
+        origin: "rpc_stats",
+      });
+    }
     if (sessionKey) setLatest({ key: sessionKey, usage });
-  }, [sessionKey]);
+  }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey]);
   const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
 
   const readUsage = useCallback(async (gatewayId: string) => {
     if (goneRuntimeIds.current.has(gatewayId)) return;
-    const usage = await getSessionUsage(gatewayId);
+    const usage = ownerProfile
+      ? await getSessionUsage(gatewayId, ownerProfile)
+      : await getSessionUsage(gatewayId);
     if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewayId);
     setSessionUsage(usage);
-  }, [getSessionUsage, setSessionUsage]);
+  }, [getSessionUsage, ownerProfile, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     let cancelled = false;
     if (goneRuntimeIds.current.has(gatewaySessionId)) return;
-    getSessionUsage(gatewaySessionId)
+    (ownerProfile ? getSessionUsage(gatewaySessionId, ownerProfile) : getSessionUsage(gatewaySessionId))
       .then((usage) => {
         if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewaySessionId);
         if (!cancelled) setSessionUsage(usage);
@@ -79,7 +99,7 @@ export function useSessionUsagePolling({
     return () => {
       cancelled = true;
     };
-  }, [gatewaySessionId, getSessionUsage, setSessionUsage]);
+  }, [gatewaySessionId, getSessionUsage, ownerProfile, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
@@ -114,6 +134,7 @@ export function useSessionUsagePolling({
           queryKey: ["session-messages"],
           predicate: (q) => q.queryKey.includes(restSessionId),
         });
+        void queryClient.invalidateQueries({ queryKey: ["session"] });
         void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       }, 500);
     });

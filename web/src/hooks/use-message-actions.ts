@@ -9,12 +9,15 @@ import type {
   SessionsResponse,
 } from "@hermes/protocol";
 import type { ChatMessage } from "@/components/chat/chat-types";
+import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import type {
   RewindConfirmDecision,
   RewindConfirmRequest,
 } from "@/components/chat/rewind-confirm-dialog";
 import { appendNoticeAtom } from "@/stores/chat";
+import { recordSessionRouteAtom, setRouteMismatchAtom } from "@/stores/session-route";
 import { activeSessionIdAtom } from "@/stores/ui";
+import { extractRouteMismatch } from "@/lib/session-route";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import type { useGateway } from "@/hooks/use-gateway";
@@ -48,6 +51,8 @@ export interface UseMessageActionsOptions {
   taskId?: string;
   restSessionId?: string;
   ownerProfile?: string;
+  expectedRouteToken?: string;
+  currentModelSelection?: ComposerModelSelection | null;
   sessionSummary?: SessionSummary;
   workspacePath?: string;
   messages: readonly ChatMessage[];
@@ -81,6 +86,8 @@ export function useMessageActions({
   taskId,
   restSessionId,
   ownerProfile,
+  expectedRouteToken,
+  currentModelSelection,
   sessionSummary,
   workspacePath,
   messages,
@@ -95,6 +102,8 @@ export function useMessageActions({
   const confirm = useOptionalConfirm()?.confirm;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
+  const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
+  const setRouteMismatch = useSetAtom(setRouteMismatchAtom);
   const [capabilities, setCapabilities] = useAtom(messageActionCapabilitiesAtom);
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
   // Keep latest messages in a ref so action handlers stay referentially stable
@@ -241,6 +250,7 @@ export function useMessageActions({
           keepOriginal,
           originalText: message.text,
           userOrdinal: plan.userOrdinal,
+          expectedRoute: expectedRouteToken,
           persistentSessionId: restSessionId,
           profile: ownerProfile,
         });
@@ -268,7 +278,34 @@ export function useMessageActions({
         }
         return true;
       } catch (error) {
-        if (isMethodUnsupportedError(error)) {
+        const mismatch = extractRouteMismatch(error);
+        if (mismatch) {
+          const profile = ownerProfile ?? launchProfile();
+          recordSessionRoute({
+            profile,
+            sessionIds: [sessionId, restSessionId, taskId],
+            route: mismatch.actualRoute,
+            fromWireRouteView: Boolean(mismatch.actualRoute.token),
+            origin: "route_mismatch",
+          });
+          setRouteMismatch({
+            profile,
+            sessionId: restSessionId ?? taskId ?? sessionId,
+            expectedModel: currentModelSelection?.model,
+            expectedProvider: currentModelSelection?.provider,
+            expectedToken: mismatch.expectedToken ?? expectedRouteToken,
+            actualRoute: mismatch.actualRoute,
+            actionKind: "edit",
+            editParams: {
+              rowId: message.rowId,
+              text: cleanText,
+              keepOriginal,
+              originalText: message.text,
+              userOrdinal: plan.userOrdinal,
+            },
+            createdAt: Date.now(),
+          });
+        } else if (isMethodUnsupportedError(error)) {
           degradeCapability("edit", sessionId || taskId || "", "编辑重发");
         } else {
           appendNotice({
@@ -286,13 +323,17 @@ export function useMessageActions({
       appendNotice,
       askConfirmation,
       busyMessageId,
+      currentModelSelection,
       degradeCapability,
       ensureGatewaySession,
+      expectedRouteToken,
       gateway,
       onBeforeMutate,
       ownerProfile,
+      recordSessionRoute,
       restSessionId,
       restoreBoundCheckpointFirst,
+      setRouteMismatch,
       taskId,
     ],
   );
@@ -332,13 +373,21 @@ export function useMessageActions({
         }
 
         if (plan.regenerateIsLastTurn) {
-          await gateway.regenerateSessionMessage(sessionId);
+          await gateway.regenerateSessionMessage(sessionId, {
+            targetRowId: plan.regenerateSourceUser?.rowId,
+            targetText: plan.regenerateSourceUser?.text,
+            userOrdinal: plan.userOrdinal,
+            expectedRoute: expectedRouteToken,
+            persistentSessionId: restSessionId,
+            profile: ownerProfile,
+          });
         } else if (plan.regenerateSourceUser?.rowId !== undefined && plan.regenerateSourceUser.text?.trim()) {
           await gateway.editSessionMessage(sessionId, {
             rowId: plan.regenerateSourceUser.rowId,
             text: plan.regenerateSourceUser.text.trim(),
             originalText: plan.regenerateSourceUser.text,
             userOrdinal: plan.userOrdinal,
+            expectedRoute: expectedRouteToken,
             persistentSessionId: restSessionId,
             profile: ownerProfile,
           });
@@ -363,7 +412,33 @@ export function useMessageActions({
         }
         return true;
       } catch (error) {
-        if (isMethodUnsupportedError(error)) {
+        const mismatch = extractRouteMismatch(error);
+        if (mismatch) {
+          const profile = ownerProfile ?? launchProfile();
+          recordSessionRoute({
+            profile,
+            sessionIds: [sessionId, restSessionId, taskId],
+            route: mismatch.actualRoute,
+            fromWireRouteView: Boolean(mismatch.actualRoute.token),
+            origin: "route_mismatch",
+          });
+          setRouteMismatch({
+            profile,
+            sessionId: restSessionId ?? taskId ?? sessionId,
+            expectedModel: currentModelSelection?.model,
+            expectedProvider: currentModelSelection?.provider,
+            expectedToken: mismatch.expectedToken ?? expectedRouteToken,
+            actualRoute: mismatch.actualRoute,
+            actionKind: "regenerate",
+            regenerateParams: {
+              targetRowId: plan.regenerateSourceUser?.rowId,
+              targetText: plan.regenerateSourceUser?.text,
+              userOrdinal: plan.userOrdinal,
+              isLastTurn: plan.regenerateIsLastTurn,
+            },
+            createdAt: Date.now(),
+          });
+        } else if (isMethodUnsupportedError(error)) {
           degradeCapability(
             plan.regenerateIsLastTurn ? "regenerate" : "edit",
             sessionId || taskId || "",
@@ -385,13 +460,17 @@ export function useMessageActions({
       appendNotice,
       askConfirmation,
       busyMessageId,
+      currentModelSelection,
       degradeCapability,
       ensureGatewaySession,
+      expectedRouteToken,
       gateway,
       onBeforeMutate,
       ownerProfile,
+      recordSessionRoute,
       restSessionId,
       restoreBoundCheckpointFirst,
+      setRouteMismatch,
       taskId,
     ],
   );

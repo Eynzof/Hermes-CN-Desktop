@@ -14,8 +14,12 @@ export interface SessionPromptNotice extends PromptNotice {
 
 export const promptNoticesAtom = atom<Record<string, SessionPromptNotice>>({});
 
-// A replay or queued message can temporarily use a different model from the current composer.
+// Profile-scoped key for replay model metadata (kept ownerProfile-isolated).
 export const replayModelBySessionAtom = atom<Record<string, ComposerModelSelection>>({});
+
+export function replayModelKey(profile: string, sessionId: string): string {
+  return JSON.stringify([profile, sessionId]);
+}
 
 export function promptNoticeKey(profile: string, sessionId: string, messageId: string): string {
   return JSON.stringify([profile, sessionId, messageId]);

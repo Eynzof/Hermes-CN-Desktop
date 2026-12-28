@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/chat/composer-types";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+import { RouteMismatchError } from "@/lib/session-route";
 import {
   canSteerQueuedEntry,
+  rebindQueuedPromptsRoute,
   removeQueuedPrompt,
   shouldAutoDrainOnSettle,
   useQueuedPrompts,
@@ -16,10 +19,16 @@ interface UseDetailSendQueueArgs {
   runtimeIsBusy: boolean;
   normalCompletions: number;
   enabledSkillNames: string[];
+  /** Current authoritative RouteView token rendered in Composer. */
+  currentRouteToken?: string;
+  /** Current authoritative model rendered in Composer. */
+  currentRouteModel?: string;
+  /** Current authoritative provider rendered in Composer. */
+  currentRouteProvider?: string;
   submitPayload: (
     payload: ComposerSubmitPayload,
     updateAttachment?: undefined,
-    delivery?: { queued?: boolean },
+    delivery?: { queued?: boolean; queuedEntryId?: string; expectedRoute?: string },
   ) => Promise<void>;
   redirectSession: (sessionId: string, text: string) => Promise<"queued" | "redirected" | "rejected">;
   timelineRef: MutableRefObject<(() => void) | null>;
@@ -34,6 +43,9 @@ export function useDetailSendQueue({
   runtimeIsBusy,
   normalCompletions,
   enabledSkillNames,
+  currentRouteToken,
+  currentRouteModel,
+  currentRouteProvider,
   submitPayload,
   redirectSession,
   timelineRef,
@@ -43,28 +55,89 @@ export function useDetailSendQueue({
   const drainingRef = useRef(false);
   const previousTurnRef = useRef({ queueKey, taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
+  const [drainError, setDrainError] = useState<string | undefined>(undefined);
 
-  const drainEntry = useCallback(async (entry: QueuedPromptEntry, onAccepted?: () => void) => {
+  // If the session route drifted externally (profile edit, another client, deferred pick refused),
+  // pause auto-drain and ask the user explicitly before sending queued entries on the new route.
+  const headEntry = queuedPrompts[0];
+  const hasExternalRouteDrift = Boolean(
+    headEntry?.routeToken &&
+      currentRouteToken &&
+      headEntry.routeToken !== currentRouteToken,
+  );
+
+  const drainEntry = useCallback(async (
+    entry: QueuedPromptEntry,
+    onAccepted?: () => void,
+    expectedRouteOverride?: string,
+  ) => {
     if (!taskId || !queueKey || drainingRef.current) return;
     // Guard against cross-profile auto-drain when equal session IDs exist in multiple profiles.
     if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
     drainingRef.current = true;
+    setDrainError(undefined);
     try {
-      await submitPayload({
-        ...entry,
-        skillCommandNames: entry.skillCommandNames ?? enabledSkillNames,
-      }, undefined, { queued: true });
+      await submitPayload(
+        {
+          ...entry,
+          skillCommandNames: entry.skillCommandNames ?? enabledSkillNames,
+        },
+        undefined,
+        {
+          queued: true,
+          queuedEntryId: entry.id,
+          expectedRoute: expectedRouteOverride ?? entry.routeToken ?? currentRouteToken,
+        },
+      );
       onAccepted?.();
       removeQueuedPrompt(queueKey, entry.id);
     } catch (error) {
-      console.error("Failed to drain queued prompt:", error);
+      if (!(error instanceof RouteMismatchError)) {
+        setDrainError(`队列发送失败：${humanizeGatewayError(error)}`);
+      }
     } finally {
       drainingRef.current = false;
     }
-  }, [enabledSkillNames, ownerProfile, queueKey, submitPayload, taskId]);
+  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, submitPayload, taskId]);
+
+  const onContinueWithCurrentRoute = useCallback(() => {
+    if (!queueKey || !currentRouteToken) return;
+    rebindQueuedPromptsRoute(queueKey, {
+      token: currentRouteToken,
+      model: currentRouteModel,
+      provider: currentRouteProvider,
+    });
+    setDrainError(undefined);
+    const next = queuedPrompts[0];
+    if (next && !runtimeIsBusy) {
+      void drainEntry(
+        { ...next, routeToken: currentRouteToken, routeModel: currentRouteModel, routeProvider: currentRouteProvider },
+        timelineRef.current ?? undefined,
+        currentRouteToken,
+      );
+    }
+  }, [
+    currentRouteModel,
+    currentRouteProvider,
+    currentRouteToken,
+    drainEntry,
+    queueKey,
+    queuedPrompts,
+    runtimeIsBusy,
+    timelineRef,
+  ]);
+
+  const routeDriftHold = useMemo(() => {
+    if (!hasExternalRouteDrift || !currentRouteModel) return null;
+    return {
+      currentModel: currentRouteModel,
+      queuedModel: headEntry?.routeModel,
+      onContinueWithCurrentRoute,
+    };
+  }, [currentRouteModel, hasExternalRouteDrift, headEntry?.routeModel, onContinueWithCurrentRoute]);
 
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
-  // unless an explicit Stop just interrupted the turn.
+  // unless an explicit Stop interrupted the turn or external route drift paused the queue.
   useEffect(() => {
     const previous = previousTurnRef.current;
     previousTurnRef.current = { queueKey, taskId, busy: runtimeIsBusy, normalCompletions };
@@ -81,6 +154,7 @@ export function useDetailSendQueue({
     if (!runtimeIsBusy && wasBusy && interrupted) {
       userInterruptedRef.current = false;
     }
+    if (hasExternalRouteDrift) return;
     if (shouldAutoDrainOnSettle({
       isBusy: runtimeIsBusy,
       wasBusy,
@@ -90,7 +164,7 @@ export function useDetailSendQueue({
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, normalCompletions, queueKey, queuedPrompts, runtimeIsBusy, taskId]);
+  }, [drainEntry, hasExternalRouteDrift, normalCompletions, queueKey, queuedPrompts, runtimeIsBusy, taskId]);
 
   // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
   // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
@@ -101,6 +175,7 @@ export function useDetailSendQueue({
     if (!taskId || !queueKey || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
     if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
     setSteerNotice(undefined);
+    setDrainError(undefined);
     setSteeringQueuedId(entry.id);
     void redirectSession(runtimeSessionId ?? taskId, entry.text)
       .then((status) => {
@@ -118,6 +193,7 @@ export function useDetailSendQueue({
     const entry = queuedPrompts.find((item) => item.id === id);
     if (!entry || !taskId) return;
     setSteerNotice(undefined);
+    setDrainError(undefined);
     if (!runtimeIsBusy) {
       void drainEntry(entry, timelineRef.current ?? undefined);
       return;
@@ -127,6 +203,7 @@ export function useDetailSendQueue({
 
   useEffect(() => {
     setSteerNotice(undefined);
+    setDrainError(undefined);
   }, [queueKey, taskId]);
 
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
@@ -146,6 +223,8 @@ export function useDetailSendQueue({
     queuedPrompts,
     steeringQueuedId,
     steerNotice,
+    drainError,
+    routeDriftHold,
     steerQueuedEntry,
     onQueueSendNow,
     onQueueEdit,

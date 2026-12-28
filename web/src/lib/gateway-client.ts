@@ -1,8 +1,12 @@
 import { invalidateAttachedSessions } from "./session-map";
-import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
+import type { GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
 import { setExplicitProfileRouting } from "./session-profile";
-import { CanonicalSessionTracker, normalizeCanonicalResult, normalizePromptPayload } from "./gateway-canonical";
+import {
+  CanonicalSessionTracker,
+  ROUTE_GUARD_CAPABILITY,
+  normalizeCanonicalResult,
+} from "./gateway-canonical";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
 import { installGatewayWakeListeners } from "./gateway-wake";
 import {
@@ -20,8 +24,27 @@ import {
   type OpenServerRequest,
   type ServerRequestFrame,
 } from "./gateway-server-requests";
+import {
+  GatewayRpcError,
+  parseGatewayFrameParams,
+  type ConnectionState,
+  type GatewayClientLike,
+  type GatewayConnectOptions,
+  type GatewayDispatchObserver,
+  type GatewayRequestOptions,
+  type GatewaySocketFactory,
+} from "./gateway-client-types";
 
-export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
+export {
+  GatewayRpcError,
+  parseGatewayFrameParams,
+  type ConnectionState,
+  type GatewayClientLike,
+  type GatewayConnectOptions,
+  type GatewayDispatchObserver,
+  type GatewayRequestOptions,
+  type GatewaySocketFactory,
+};
 
 const DEFAULT_RPC_TIMEOUT_MS = 120_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -38,56 +61,6 @@ interface PendingRequest {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-}
-
-export interface GatewayDispatchObserver {
-  /** Checked at the socket write, including after a reconnect finishes. */
-  beforeSend(): void;
-  onDispatched(): void;
-  lateReceipt?: { signal: AbortSignal; acknowledge(): void };
-}
-
-export class GatewayRpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-    readonly data?: Record<string, unknown>,
-  ) {
-    super(message);
-  }
-}
-
-export interface GatewayRequestOptions {
-  dispatch?: GatewayDispatchObserver;
-  timeoutMs?: number;
-  connectTimeoutMs?: number;
-}
-
-export interface GatewayConnectOptions {
-  timeoutMs?: number;
-}
-
-// 与原生 WebSocket 构造签名一致的工厂。默认直接 new WebSocket;打包态 webview
-// 开不了 ws://127.0.0.1 时换成 Rust 中继 socket(gateway-relay-socket.ts),
-// 两条路径线协议完全相同,客户端其余逻辑无感。
-export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => WebSocket;
-
-const EVENT_IDENTITY_KEYS = ["turn_id", "message_id", "client_message_id", "session_seq"] as const;
-
-/**
- * 事件外层除了内容，还带着它属于哪个回合、哪条消息和序号。这些必须一起交给界面：
- * 丢了它们，界面就只能靠文字和时间去猜一条回复是不是已经显示过。
- */
-export function parseGatewayFrameParams(params: Record<string, unknown>): GatewayEvent {
-  const event = parseGatewayEvent({
-    type: params.type,
-    session_id: params.session_id,
-    payload: normalizePromptPayload(params.type, params.payload),
-  });
-  const identity = Object.fromEntries(
-    EVENT_IDENTITY_KEYS.flatMap((key) => (params[key] == null ? [] : [[key, params[key]]])),
-  );
-  return { ...event, ...identity } as GatewayEvent;
 }
 
 export class GatewayClient {
@@ -117,10 +90,17 @@ export class GatewayClient {
    * 应答走哪套协议按 request_id 判断（见 gateway-server-requests.ts）。
    */
   private _serverRequests: boolean | null = null;
+  private describePromise: Promise<void> | null = null;
 
   get serverRequestsSupported(): boolean | null { return this._serverRequests; }
   get isCanonicalGateway(): boolean {
     return this.canonical.isCanonicalGateway || runtime.isNativeGateway();
+  }
+  hasCapability(name: string): boolean {
+    return this.canonical.hasCapability(name);
+  }
+  get supportsRouteGuard(): boolean {
+    return this.canonical.hasCapability(ROUTE_GUARD_CAPABILITY);
   }
 
   private autoReconnect = false;
@@ -417,19 +397,35 @@ export class GatewayClient {
 
   private probeCanonicalRuntime(ws: WebSocket) {
     const id = `w${this.nextId++}`;
-    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
+    let finishDescribe!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      finishDescribe = resolve;
+    });
+    this.describePromise = promise;
+    const clearDescribe = () => {
+      if (this.describePromise === promise) this.describePromise = null;
+      finishDescribe();
+    };
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      clearDescribe();
+    }, DEFAULT_CONNECT_TIMEOUT_MS);
     this.pending.set(id, {
       resolve: (result) => {
-        if (this.ws !== ws) return;
-        this.canonical.noteDescribe(result);
-        if (this.canonical.isCanonicalGateway) {
-          setExplicitProfileRouting(true);
+        if (this.ws === ws) {
+          this.canonical.noteDescribe(result);
+          if (this.canonical.isCanonicalGateway) {
+            setExplicitProfileRouting(true);
+          }
         }
+        clearDescribe();
       },
       // 旧版独立 dashboard 不提供 runtime.describe（-32601），保持 legacy 协议不变。
       reject: () => {
-        if (this.ws !== ws) return;
-        this.canonical.noteNotCanonical();
+        if (this.ws === ws) {
+          this.canonical.noteNotCanonical();
+        }
+        clearDescribe();
       },
       timer,
     });
@@ -443,6 +439,7 @@ export class GatewayClient {
     } catch {
       clearTimeout(timer);
       this.pending.delete(id);
+      clearDescribe();
     }
   }
 
@@ -581,6 +578,14 @@ export class GatewayClient {
     }
 
     if (this.isCanonicalGateway) {
+      if (
+        this.describePromise &&
+        (method === "prompt.submit" ||
+          method === "prompt.replace_queued" ||
+          (method === "session.mutate" && rawParams.operation === "rewind"))
+      ) {
+        await this.describePromise;
+      }
       return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
         send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
         replayOpenRequests: (res) => this.replayOpenRequests(res),
@@ -751,28 +756,6 @@ export class GatewayClient {
     }
     this.setState("idle");
   }
-}
-
-// Public client surface used by call sites (use-gateway.ts / detail.tsx /
-// debug-install.ts) and by test doubles. The transport is always JSON-RPC
-// over WebSocket against the official /api/ws endpoint — only the socket
-// implementation may differ (native WebSocket vs Rust relay), behind
-// GatewaySocketFactory.
-export interface GatewayClientLike {
-  state: ConnectionState;
-  /** 事件序号属于哪个内核进程。 */
-  replayEpoch?: string;
-  /** 当前连接是否为规范 `hermes-gateway-v1` Session Authority。 */
-  readonly isCanonicalGateway?: boolean;
-  connect(options?: GatewayConnectOptions | number): Promise<void>;
-  request<T = unknown>(method: string, params?: Record<string, unknown>, options?: GatewayRequestOptions | number): Promise<T>;
-  on(type: string, cb: (ev: GatewayEvent) => void): () => void;
-  onAny(cb: (ev: GatewayEvent) => void): () => void;
-  onState(cb: (s: ConnectionState) => void): () => void;
-  enableAutoReconnect(): void;
-  disableAutoReconnect(): void;
-  forceReconnect(reason?: string): void;
-  close(): void;
 }
 
 let instance: GatewayClient | null = null;

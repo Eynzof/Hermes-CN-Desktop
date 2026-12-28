@@ -6,6 +6,7 @@ import {
   enqueue,
   entriesFor,
   hasNonSerializableAttachments,
+  rebindEntriesRoute,
   removeEntry,
   serializeQueue,
   shouldAutoDrainOnSettle,
@@ -38,6 +39,55 @@ describe("queue reducers", () => {
     let state = enqueue({}, "s1", entry({ id: "a", text: "old" }));
     state = updateEntry(state, "s1", "a", { text: "new" });
     expect(entriesFor(state, "s1")[0]!.text).toBe("new");
+  });
+
+  it("rebinds queued entries' route token/model/provider when user switches model in Composer (H192)", () => {
+    let state = enqueue(
+      {},
+      "s1",
+      entry({
+        id: "a",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "old-model",
+        routeProvider: "openai",
+      }),
+    );
+    state = enqueue(
+      state,
+      "s1",
+      entry({
+        id: "b",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "old-model",
+        routeProvider: "openai",
+      }),
+    );
+    const rebound = rebindEntriesRoute(state, "s1", {
+      token: "rt1:22222222222222222222222222222222",
+      model: "qwen3:32b",
+      provider: "custom:strata",
+    });
+    expect(entriesFor(rebound, "s1")).toEqual([
+      expect.objectContaining({
+        id: "a",
+        routeToken: "rt1:22222222222222222222222222222222",
+        routeModel: "qwen3:32b",
+        routeProvider: "custom:strata",
+      }),
+      expect.objectContaining({
+        id: "b",
+        routeToken: "rt1:22222222222222222222222222222222",
+        routeModel: "qwen3:32b",
+        routeProvider: "custom:strata",
+      }),
+    ]);
+
+    const restored = deserializeQueue(serializeQueue(rebound));
+    expect(entriesFor(restored, "s1")[0]).toMatchObject({
+      routeToken: "rt1:22222222222222222222222222222222",
+      routeModel: "qwen3:32b",
+      routeProvider: "custom:strata",
+    });
   });
 });
 

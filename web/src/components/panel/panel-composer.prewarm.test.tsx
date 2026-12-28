@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   activeProfile: "default",
   connect: vi.fn(async () => {}),
-  createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string }) => Promise<string>>(),
+  createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string; model?: string; provider?: string }) => Promise<string>>(),
   closeSession: vi.fn(async (_sessionId: string) => {}),
   adoptCreatedSession: vi.fn((_sessionId: string) => {}),
   createAndSendSession: vi.fn<
@@ -85,6 +85,7 @@ vi.mock("@/lib/runtime", async (importOriginal) => {
 });
 
 import { PanelComposer } from "./panel-composer";
+import { forgetLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { __resetSessionProfilesForTests, advanceProfileSwitchGeneration } from "@/lib/session-profile";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { writeWorkspacePath } from "@/lib/workspaces";
@@ -112,6 +113,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  forgetLastUsedModel();
   __resetUiStoreForTests();
   delete window.__HERMES_RUNTIME__;
   delete (window as { hermesDesktop?: unknown }).hermesDesktop;
@@ -281,5 +283,40 @@ describe("PanelComposer prewarm workspace reuse", () => {
 
     const inputWork = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     expect(inputWork.value).toBe("");
+  });
+
+  it("closes and replaces prewarmed draft when model selection changes and sends structured model/provider (H192)", async () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createSession).toHaveBeenLastCalledWith({
+      cwd: undefined,
+      activate: false,
+      profile: undefined,
+    });
+
+    // Picking a different model invalidates & closes draft-1 and prewarms draft-2 with structured { model, provider }.
+    rememberLastUsedModel({ model: "qwen3:32b", provider: "custom:strata" });
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(2));
+    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1");
+    expect(mocks.createSession).toHaveBeenLastCalledWith({
+      cwd: undefined,
+      activate: false,
+      profile: undefined,
+      model: "qwen3:32b",
+      provider: "custom:strata",
+    });
+
+    // Sending adopts the matching draft-2 (not draft-1).
+    const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "use new model" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
+    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
+    expect(mocks.adoptCreatedSession).not.toHaveBeenCalledWith("draft-1");
   });
 });

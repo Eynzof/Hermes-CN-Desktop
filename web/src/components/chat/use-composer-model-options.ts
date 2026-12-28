@@ -16,6 +16,8 @@ interface UseComposerModelOptionsArgs {
   loadOptions?: () => Promise<ModelOptionsResult>;
   disabled: boolean;
   pickerOpen: boolean;
+  /** Owning profile scope; changing it forces a full options reset even when initialOptions stays null. */
+  scopeKey?: string;
 }
 
 export function useComposerModelOptions({
@@ -23,6 +25,7 @@ export function useComposerModelOptions({
   loadOptions: loader,
   disabled,
   pickerOpen,
+  scopeKey,
 }: UseComposerModelOptionsArgs) {
   const [modelOptions, setModelOptions] = useState<ModelOptionsResult | null>(initialOptions);
   const [modelLoading, setModelLoading] = useState(false);
@@ -125,10 +128,23 @@ export function useComposerModelOptions({
   }, [disabled, loadModelOptions, loader, modelOptions]);
 
   const prevQueryOptionsRef = useRef(initialOptions);
+  const prevScopeKeyRef = useRef(scopeKey);
   useLayoutEffect(() => {
     const prev = prevQueryOptionsRef.current;
+    const prevScope = prevScopeKeyRef.current;
     prevQueryOptionsRef.current = initialOptions;
-    if (initialOptions === prev) return;
+    prevScopeKeyRef.current = scopeKey;
+    const scopeChanged = scopeKey !== prevScope;
+    if (!scopeChanged && initialOptions === prev) return;
+    if (scopeChanged) {
+      modelLoadPromiseRef.current = null;
+      modelOptionsAtRef.current = initialOptions ? Date.now() : 0;
+      setModelLoading(false);
+      setModelRefreshing(false);
+      setModelError("");
+      setModelOptions(initialOptions);
+      return;
+    }
     if (initialOptions !== null) {
       // A refreshed catalog supersedes any load started against the previous config.
       modelLoadPromiseRef.current = null;
@@ -140,7 +156,7 @@ export function useComposerModelOptions({
       modelOptionsAtRef.current = 0;
       setModelOptions(null);
     }
-  }, [initialOptions]);
+  }, [initialOptions, scopeKey]);
 
   return {
     modelOptions,

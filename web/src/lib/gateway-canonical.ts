@@ -79,19 +79,9 @@ export function mimeFromAttachmentPath(filePath: string): string {
   return "application/octet-stream";
 }
 
-function parseProviderModelValue(raw: string): { model: string; provider?: string } {
-  const trimmed = raw.trim();
-  const colon = trimmed.indexOf(":");
-  if (colon > 0 && colon < trimmed.length - 1) {
-    const prefix = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    // Avoid splitting URLs or model IDs without explicit provider prefix.
-    if (/^[a-z0-9][a-z0-9._-]*$/i.test(prefix) && rest && !rest.startsWith("//")) {
-      return { provider: prefix, model: rest };
-    }
-  }
-  return { model: trimmed };
-}
+import { parseProviderModelValue, ROUTE_GUARD_CAPABILITY } from "./gateway-model-parse";
+
+export { parseProviderModelValue, ROUTE_GUARD_CAPABILITY };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -461,7 +451,46 @@ export function translateCanonicalRequest(
       ] as const) {
         if (params[passthroughKey] !== undefined) out[passthroughKey] = params[passthroughKey];
       }
+      const expectedRoute = asNonEmptyString(params.expected_route);
+      if (expectedRoute && tracker.hasCapability(ROUTE_GUARD_CAPABILITY)) {
+        out.expected_route = expectedRoute;
+      }
       return { kind: "send", method: "prompt.submit", params: out };
+    }
+
+    case "prompt.replace_queued": {
+      const out: Record<string, unknown> = { ...params };
+      if (effectiveProfile && !asNonEmptyString(out.profile)) {
+        out.profile = effectiveProfile;
+      }
+      if (!tracker.hasCapability(ROUTE_GUARD_CAPABILITY)) {
+        delete out.expected_route;
+      } else {
+        const expectedRoute = asNonEmptyString(out.expected_route);
+        if (expectedRoute) out.expected_route = expectedRoute;
+        else delete out.expected_route;
+      }
+      return { kind: "send", method: "prompt.replace_queued", params: out };
+    }
+
+    case "session.mutate": {
+      const out: Record<string, unknown> = { ...params };
+      if (effectiveProfile && !asNonEmptyString(out.profile)) {
+        out.profile = effectiveProfile;
+      }
+      if (out.operation === "rewind") {
+        const payload = asRecord(out.payload);
+        if (payload && "expected_route" in payload) {
+          const expectedRoute = asNonEmptyString(payload.expected_route);
+          if (expectedRoute && tracker.hasCapability(ROUTE_GUARD_CAPABILITY)) {
+            out.payload = { ...payload, expected_route: expectedRoute };
+          } else {
+            const { expected_route: _dropped, ...rest } = payload;
+            out.payload = rest;
+          }
+        }
+      }
+      return { kind: "send", method: "session.mutate", params: out };
     }
 
     case "session.interrupt": {
@@ -601,9 +630,14 @@ export function translateCanonicalRequest(
           needsGeneration: true,
         };
       }
-      // key === "model"
-      const rawValue = asNonEmptyString(params.value) ?? "";
-      const parsed = parseProviderModelValue(rawValue);
+      // key === "model": prefer structured { model, provider } directly; fall back to
+      // legacy string value parsing only when callers haven't passed structured fields.
+      const structuredModel = asNonEmptyString(params.model);
+      const structuredProvider = asNonEmptyString(params.provider);
+      const parsed = structuredModel
+        ? { model: structuredModel, provider: structuredProvider }
+        : parseProviderModelValue(asNonEmptyString(params.value) ?? "");
+      const effectiveProvider = structuredProvider ?? parsed.provider;
       const confirmToken =
         params.confirm_expensive_model === true
           ? asNonEmptyString(params.confirm) ?? meta?.confirmTokens.get("model")
@@ -614,7 +648,7 @@ export function translateCanonicalRequest(
         operation: "model",
         payload: {
           model: parsed.model,
-          ...(parsed.provider ? { provider: parsed.provider } : {}),
+          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
           ...(confirmToken ? { confirm: confirmToken } : {}),
         },
         profile: effectiveProfile,
@@ -676,8 +710,12 @@ export function normalizeCanonicalResult(
     return {
       ...rec,
       key: "model",
-      value: asNonEmptyString(rec.model) ?? asNonEmptyString(originalParams.value),
+      value:
+        asNonEmptyString(rec.model) ??
+        asNonEmptyString(originalParams.model) ??
+        asNonEmptyString(originalParams.value),
       ...(rec.status === "confirmation_required" ? { confirm_required: true } : {}),
+      ...(rec.status === "deferred" ? { deferred: true } : {}),
     };
   }
 

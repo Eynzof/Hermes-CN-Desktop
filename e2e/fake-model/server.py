@@ -238,12 +238,12 @@ def _long_task_step(messages: list[dict[str, Any]]) -> tuple[str, dict[str, Any]
     return label, {"command": f"sleep 0.6; echo out-{turn}-{done}"}
 
 
-def _chunk(delta: dict[str, Any], finish: str | None = None) -> str:
+def _chunk(delta: dict[str, Any], finish: str | None = None, model_id: str = MODEL_ID) -> str:
     payload = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
         "object": "chat.completion.chunk",
         "created": 1,  # fixed for determinism
-        "model": MODEL_ID,
+        "model": model_id,
         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
     }
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -264,6 +264,7 @@ SERVER_REQUEST_TOOL_CALLS: dict[str, tuple[str, dict[str, Any]]] = {
     "secret-e2e": ("skill_view", {"name": "e2e-secret-skill"}),
 }
 _image_requests: list[dict[str, Any]] = []
+_chat_requests: list[dict[str, Any]] = []
 
 
 @app.post("/v1/images/generations")
@@ -289,6 +290,23 @@ async def clear_image_requests() -> dict[str, bool]:
     return {"ok": True}
 
 
+@app.get("/e2e/chat-requests")
+async def chat_requests() -> dict[str, Any]:
+    """Read-only E2E inspection endpoint recording every inference request's actual model & path."""
+    return {
+        "count": len(_chat_requests),
+        "models": [entry["model"] for entry in _chat_requests],
+        "last_model": _chat_requests[-1]["model"] if _chat_requests else None,
+        "requests": list(_chat_requests),
+    }
+
+
+@app.delete("/e2e/chat-requests")
+async def clear_chat_requests() -> dict[str, bool]:
+    _chat_requests.clear()
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True}
@@ -306,20 +324,29 @@ async def models() -> dict[str, Any]:
 async def chat_completions(request: Request):
     body = await request.json()
     messages = body.get("messages") or []
+    requested_model = body.get("model") if isinstance(body.get("model"), str) and body.get("model").strip() else MODEL_ID
+    _chat_requests.append({
+        "index": len(_chat_requests) + 1,
+        "path": str(request.url.path),
+        "model": body.get("model"),
+        "stream": bool(body.get("stream")),
+        "message_count": len(messages),
+        "timestamp": time.time(),
+    })
 
     long_task = _long_task_step(messages)
     if long_task is not None and body.get("stream") and body.get("tools"):
         text, args = long_task
 
         async def long_task_gen():
-            yield _chunk({"role": "assistant"})
+            yield _chunk({"role": "assistant"}, model_id=requested_model)
             for offset in range(0, len(text), 2):
-                yield _chunk({"content": text[offset : offset + 2]})
+                yield _chunk({"content": text[offset : offset + 2]}, model_id=requested_model)
                 await asyncio.sleep(0.03)
             if args is not None:
                 call = _tool_call_payload(args)
-                yield _chunk({"tool_calls": [{"index": 0, "id": call["id"], "type": "function", "function": call["function"]}]})
-            yield _chunk({}, finish="tool_calls" if args is not None else "stop")
+                yield _chunk({"tool_calls": [{"index": 0, "id": call["id"], "type": "function", "function": call["function"]}]}, model_id=requested_model)
+            yield _chunk({}, finish="tool_calls" if args is not None else "stop", model_id=requested_model)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(long_task_gen(), media_type="text/event-stream")
@@ -355,7 +382,7 @@ async def chat_completions(request: Request):
         if body.get("stream"):
 
             async def tool_gen():
-                yield _chunk({"role": "assistant"})
+                yield _chunk({"role": "assistant"}, model_id=requested_model)
                 yield _chunk({
                     "tool_calls": [{
                         "index": 0,
@@ -366,8 +393,8 @@ async def chat_completions(request: Request):
                             "arguments": tool_call["function"]["arguments"],
                         },
                     }],
-                })
-                yield _chunk({}, finish="tool_calls")
+                }, model_id=requested_model)
+                yield _chunk({}, finish="tool_calls", model_id=requested_model)
                 yield "data: [DONE]\n\n"
 
             return StreamingResponse(tool_gen(), media_type="text/event-stream")
@@ -376,7 +403,7 @@ async def chat_completions(request: Request):
                 "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": MODEL_ID,
+                "model": requested_model,
                 "choices": [
                     {
                         "index": 0,
@@ -413,14 +440,14 @@ async def chat_completions(request: Request):
         async def gen():
             if reply.startswith("scroll-follow-token-0"):
                 await asyncio.sleep(0.25)
-            yield _chunk({"role": "assistant"})
+            yield _chunk({"role": "assistant"}, model_id=requested_model)
             if group_slow:
                 # 一点点往外吐，内核每收到一块都会检查停止请求。
-                yield _chunk({"content": reply})
+                yield _chunk({"content": reply}, model_id=requested_model)
                 for index in range(GROUP_SLOW_CHUNKS):
                     await asyncio.sleep(GROUP_SLOW_INTERVAL_S)
-                    yield _chunk({"content": f" 慢速片段{index}"})
-                yield _chunk({}, finish="stop")
+                    yield _chunk({"content": f" 慢速片段{index}"}, model_id=requested_model)
+                yield _chunk({}, finish="stop", model_id=requested_model)
                 yield "data: [DONE]\n\n"
                 return
             if reply == STREAM_ORDER_REPLY:
@@ -428,17 +455,17 @@ async def chat_completions(request: Request):
                 # plus a small delay make overlapping timer/completion batches
                 # likely in the real gateway while keeping the test fast.
                 for offset in range(0, len(reply), 2):
-                    yield _chunk({"content": reply[offset : offset + 2]})
+                    yield _chunk({"content": reply[offset : offset + 2]}, model_id=requested_model)
                     await asyncio.sleep(0.004)
-                yield _chunk({}, finish="stop")
+                yield _chunk({}, finish="stop", model_id=requested_model)
                 yield "data: [DONE]\n\n"
                 return
             # Stream by token so the UI exercises its streaming render path.
             for token in reply.split(" "):
-                yield _chunk({"content": token + " "})
+                yield _chunk({"content": token + " "}, model_id=requested_model)
                 if reply.startswith("scroll-follow-token-0"):
                     await asyncio.sleep(0.005)
-            yield _chunk({}, finish="stop")
+            yield _chunk({}, finish="stop", model_id=requested_model)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(gen(), media_type="text/event-stream")
@@ -450,7 +477,7 @@ async def chat_completions(request: Request):
             "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": MODEL_ID,
+            "model": requested_model,
             "choices": [
                 {
                     "index": 0,

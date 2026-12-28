@@ -140,3 +140,20 @@
   font-size: var(--h-button-font-size-sm);
   color: var(--h-color-fg-muted);
 }
+
+.fallbackBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 0 8px;
+  height: 20px;
+  border: 1px solid var(--h-color-warning-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}

@@ -41,3 +41,33 @@ it("同一会话已确认的选择再次提交时不再弹窗", async () => {
   confirm.mockResolvedValueOnce(false);
   await expect(confirmSessionModel(set, confirm, "other", "pro", "p")).rejects.toBeInstanceOf(ModelSelectionCancelled);
 });
+
+it("Canonical 令牌过期后，已接受过的模型再次返回 confirm_required 时必须重新弹窗且绝不返回未生效结果", async () => {
+  const set = vi
+    .fn()
+    // 1st selection: ask & confirm
+    .mockResolvedValueOnce(warning)
+    .mockResolvedValueOnce({ value: "pro" })
+    // 2nd selection after canonical confirm token expired: backend still demands confirm_required!
+    .mockResolvedValueOnce(warning)
+    .mockResolvedValueOnce({ value: "pro" });
+  const confirm = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+
+  await confirmSessionModel(set, confirm, "s", "pro", "p");
+  expect(confirm).toHaveBeenCalledTimes(1);
+
+  const second = await confirmSessionModel(set, confirm, "s", "pro", "p");
+  expect(second).toEqual({ value: "pro" });
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(set.mock.calls).toEqual([
+    ["s", "pro", "p"],
+    ["s", "pro", "p", true],
+    ["s", "pro", "p", true],
+    ["s", "pro", "p", true],
+  ]);
+
+  // If user declines the re-prompt on expired token, cancel cleanly and never paint unapplied model.
+  set.mockResolvedValueOnce(warning);
+  confirm.mockResolvedValueOnce(false);
+  await expect(confirmSessionModel(set, confirm, "s", "pro", "p")).rejects.toBeInstanceOf(ModelSelectionCancelled);
+});

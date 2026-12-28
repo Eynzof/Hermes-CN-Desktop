@@ -10,6 +10,12 @@ export interface QueuedPromptEntry extends ComposerSubmitPayload {
   queuedAt: number;
   /** Conversation owner profile captured at enqueue time (guards against equal-ID cross-profile drain). */
   ownerProfile?: string;
+  /** Authoritative RouteView token rendered in Composer at enqueue time (H192). */
+  routeToken?: string;
+  /** Model label displayed at enqueue time for drift notices. */
+  routeModel?: string;
+  /** Canonical provider ID displayed at enqueue time. */
+  routeProvider?: string;
 }
 
 export type QueueState = Record<string, QueuedPromptEntry[]>;
@@ -77,6 +83,37 @@ export function updateEntry(
   return {
     ...state,
     [key]: queue.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
+  };
+}
+
+export interface QueuedRouteBinding {
+  token?: string;
+  model?: string;
+  provider?: string;
+}
+
+/**
+ * Rebind all pending queued prompts in a session to a newly selected route
+ * (explicit model switch in this Composer, or user confirming external drift).
+ */
+export function rebindEntriesRoute(
+  state: QueueState,
+  key: string,
+  route: QueuedRouteBinding,
+): QueueState {
+  const queue = state[key];
+  if (!queue || queue.length === 0) return state;
+  const nextToken = route.token?.trim() || undefined;
+  const nextModel = route.model?.trim() || undefined;
+  const nextProvider = route.provider?.trim() || undefined;
+  return {
+    ...state,
+    [key]: queue.map((entry) => ({
+      ...entry,
+      routeToken: nextToken,
+      ...(nextModel ? { routeModel: nextModel } : {}),
+      ...(nextProvider !== undefined ? { routeProvider: nextProvider } : {}),
+    })),
   };
 }
 
@@ -251,7 +288,12 @@ installBeforeUnloadWarning();
 
 export function enqueueQueuedPrompt(
   key: string | null | undefined,
-  input: ComposerSubmitPayload & { ownerProfile?: string },
+  input: ComposerSubmitPayload & {
+    ownerProfile?: string;
+    routeToken?: string;
+    routeModel?: string;
+    routeProvider?: string;
+  },
   now: number,
 ): QueuedPromptEntry | null {
   if (!key) return null;
@@ -263,6 +305,14 @@ export function enqueueQueuedPrompt(
   };
   commit(enqueue(liveState, key, entry));
   return entry;
+}
+
+export function rebindQueuedPromptsRoute(
+  key: string | null | undefined,
+  route: QueuedRouteBinding,
+): void {
+  if (!key) return;
+  commit(rebindEntriesRoute(liveState, key, route));
 }
 
 export function removeQueuedPrompt(key: string | null | undefined, id: string): void {

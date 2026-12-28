@@ -1,4 +1,10 @@
-import type { HermesNoticeAction, MessageCheckpoint, MoaTurnMetadata } from "@hermes/protocol";
+import type {
+  ExecutedRoute,
+  FallbackFrom,
+  HermesNoticeAction,
+  MessageCheckpoint,
+  MoaTurnMetadata,
+} from "@hermes/protocol";
 import type { AssistantTurnBlock, ImageEntry, ToolEntry } from "@/stores/chat";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool";
@@ -25,6 +31,8 @@ export interface AssistantMessageStats {
   model?: string;
   apiCalls?: number;
   finishReason?: string;
+  executedRoute?: ExecutedRoute;
+  fallbackFrom?: FallbackFrom | null;
 }
 
 export interface ChatMessage {
@@ -52,4 +60,8 @@ export interface ChatMessage {
   noticeAction?: HermesNoticeAction;
   /** H147/H167 MoA collaboration turn metadata (live stream & future Core history snapshot). */
   moa?: MoaTurnMetadata;
+  /** H192 actual executed route reported on message.start / message.complete. */
+  executedRoute?: ExecutedRoute;
+  /** H192 non-null only when configured fallback_model/fallback_providers served the turn. */
+  fallbackFrom?: FallbackFrom | null;
 }

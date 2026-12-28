@@ -7,18 +7,14 @@ import {
   SessionBranchResult,
   SessionCreateResult,
   SessionEditResult,
-  SessionRedirectResult,
   SessionRegenerateResult,
   SessionResumeResult,
-  SessionRetryNowResult,
-  SessionTitleResult,
   SessionUndoResult,
   SessionYoloConfigResult,
   type MessagesResponse,
 } from "@hermes/protocol";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import {
-  GatewayRpcError,
   getGatewayClient,
   type GatewayDispatchObserver,
 } from "@/lib/gateway-client";
@@ -31,17 +27,22 @@ import {
   requestCommandsCatalog,
   requestCompletePath,
   requestCompleteSlash,
-  requestAgentBuildStart,
   requestConfigSet,
   requestDetectDroppedPath,
   requestDispatchCommand,
   requestExecSlashCommand,
+  requestGetSessionYolo,
   requestListProviderModels,
   requestModelOptions,
   requestProbeProvider,
+  requestRedirectSession,
+  requestRetryNowSession,
   requestSaveExpiredApprovalRule,
   requestSessionCompress,
+  requestSessionTitle,
   requestSessionUsage,
+  requestSetSessionModel,
+  requestSetSessionYolo,
   requestSubagentInterrupt,
   requestSubagentSteer,
 } from "@/lib/gateway-rpc";
@@ -54,9 +55,11 @@ import {
 import {
   requestResilientBranch,
   requestResilientEdit,
+  requestResilientRegenerate,
   requestResilientUndo,
   type ResilientBranchParams,
   type ResilientEditParams,
+  type ResilientRegenerateParams,
   type ResilientUndoParams,
 } from "@/lib/session-rewind-rpc";
 import {
@@ -70,6 +73,11 @@ import {
 import { invalidateModelOptionsCache } from "@/lib/model-options-cache";
 import { buildGatewayModelConfigValue } from "@/lib/provider-id";
 import { pickedEffortsAtom, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { extractRouteFromSessionPayload } from "@/lib/session-route";
+import {
+  recordRouteFromConfigSetResult,
+  recordSessionRouteAtom,
+} from "@/stores/session-route";
 import {
   branchRuntimeMessages,
   sessionBranchCreateParams,
@@ -131,13 +139,7 @@ function errorMessageFromUnknown(error: unknown): string {
 
 async function rememberPersistentSessionKey(gatewaySessionId: string) {
   try {
-    const result = parseGatewayResult(
-      SessionTitleResult,
-      await getGatewayClient().request("session.title", {
-        session_id: gatewaySessionId,
-      }),
-      "session.title",
-    );
+    const result = await requestSessionTitle(gatewaySessionId);
     if (result.session_key) {
       rememberSessionProfiles([[result.session_key, sessionProfileOf(gatewaySessionId)]]);
       rememberSessionMapping(gatewaySessionId, result.session_key);
@@ -151,6 +153,9 @@ interface CreateSessionOptions {
   cwd?: string;
   /** 在哪个档案里新建；不传或等于当前档案时不带 `profile`，和以前一样。 */
   profile?: string | null;
+  /** Composer model/provider to bake into session.create. */
+  model?: string | null;
+  provider?: string | null;
   /** Composer thinking-effort to bake into the session at create time. */
   reasoningEffort?: ReasoningEffort | null;
   /** 建立时就定下的标题（智能体的常驻对话用 `Bot Chat`）。 */
@@ -246,7 +251,10 @@ export function useGateway() {
       const result = parseGatewayResult(
         SessionCreateResult,
         await getGatewayClient().request("session.create", {
-          ...sessionCreateParams(options?.cwd, options?.reasoningEffort),
+          ...sessionCreateParams(options?.cwd, options?.reasoningEffort, {
+            model: options?.model,
+            provider: options?.provider,
+          }),
           ...(profile ? { profile } : {}),
           ...(options?.title ? { title: options.title } : {}),
           ...(options?.hidden ? { hidden: true } : {}),
@@ -254,18 +262,29 @@ export function useGateway() {
         }),
         "session.create",
       );
+      const owner = options?.profile ?? profile ?? store.get(activeProfileAtom);
       if (profile) {
         rememberSessionProfiles([
           [result.session_id, profile],
           [result.stored_session_id, profile],
         ]);
       }
+      const createdRoute = extractRouteFromSessionPayload(result);
+      if (createdRoute) {
+        store.set(recordSessionRouteAtom, {
+          profile: owner,
+          sessionIds: [result.session_id, result.stored_session_id],
+          route: createdRoute.route,
+          fromWireRouteView: createdRoute.fromWireRouteView,
+          origin: "rpc_create",
+        });
+      }
       if (options?.activate !== false) {
         adoptCreatedSession(result.session_id);
       }
       return result.session_id;
     },
-    [adoptCreatedSession, ensureSubscribed],
+    [adoptCreatedSession, ensureSubscribed, store],
   );
 
   const createBranchSession = useCallback(
@@ -324,7 +343,11 @@ export function useGateway() {
     async (sessionId: string) => {
       if (!sessionId) return;
       ensureSubscribed();
-      await getGatewayClient().request("session.close", { session_id: sessionId });
+      const profile = wireProfile(sessionProfileOf(sessionId));
+      await getGatewayClient().request("session.close", {
+        session_id: sessionId,
+        ...(profile ? { profile } : {}),
+      });
       detachGatewaySession(sessionId);
       if (gwSessionId === sessionId) setGwSessionId(null);
       void invalidateSessionListQueries(queryClient);
@@ -378,13 +401,28 @@ export function useGateway() {
           : typeof result.yolo === "boolean"
             ? result.yolo
             : undefined;
-      if (turnStartedAt !== undefined || resumedYolo !== undefined) {
+      const resumedRoute = extractRouteFromSessionPayload(result);
+      if (resumedRoute) {
+        store.set(recordSessionRouteAtom, {
+          profile: owner ?? store.get(activeProfileAtom),
+          sessionIds: [result.session_id, resumed, persistentSessionId],
+          route: resumedRoute.route,
+          fromWireRouteView: resumedRoute.fromWireRouteView,
+          origin: "rpc_resume",
+        });
+      }
+      if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
         applyGatewayEvent({
           type: "session.info",
           session_id: result.session_id,
           payload: {
             ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
             ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
+            ...(resumedRoute ? {
+              model: resumedRoute.route.model,
+              provider: resumedRoute.route.provider,
+              ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
+            } : {}),
           },
         });
       }
@@ -416,6 +454,8 @@ export function useGateway() {
         skipOptimisticStart?: boolean;
         afterStop?: boolean;
         dispatch?: GatewayDispatchObserver;
+        expectedRoute?: string;
+        profile?: string | null;
       },
     ) => {
       ensureSubscribed();
@@ -441,12 +481,16 @@ export function useGateway() {
               !message.metadata?.gatewayTurnId,
           )
           .at(-1)?.metadata?.clientMessageId;
-        const ownerProfile = wireProfile(sessionProfileOf(sessionId));
+        const ownerProfile = wireProfile(options?.profile ?? sessionProfileOf(sessionId));
         const gateway = getGatewayClient();
-        // Legacy tui_gateway PromptSubmitParams rejects unknown `attachments` with
-        // extra_forbidden; only attach explicit descriptors on canonical gateways (#5).
+        // Legacy tui_gateway PromptSubmitParams rejects unknown `attachments` / `expected_route`
+        // with extra_forbidden; only attach on canonical / route-guard-v1 gateways.
         const sendExplicitAttachments =
           gateway.isCanonicalGateway && Boolean(options?.attachments?.length);
+        const expectedRoute =
+          gateway.supportsRouteGuard && options?.expectedRoute?.trim()
+            ? options.expectedRoute.trim()
+            : undefined;
         const params = PromptSubmitParams.parse({
           session_id: sessionId,
           text,
@@ -455,6 +499,7 @@ export function useGateway() {
           ...(stop || options?.afterStop ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
           ...(sendExplicitAttachments ? { attachments: options?.attachments } : {}),
+          ...(expectedRoute ? { expected_route: expectedRoute } : {}),
         });
 
         const receipt = await gateway.request<PromptReceipt>(
@@ -521,18 +566,13 @@ export function useGateway() {
   );
 
   const regenerateSessionMessage = useCallback(
-    async (sessionId: string): Promise<SessionRegenerateResult> => {
+    async (
+      sessionId: string,
+      opts?: ResilientRegenerateParams,
+    ): Promise<SessionRegenerateResult> => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      const result = parseGatewayResult(
-        SessionRegenerateResult,
-        await getGatewayClient().request(
-          "session.regenerate",
-          { session_id: sessionId },
-          { timeoutMs: 120_000 },
-        ),
-        "session.regenerate",
-      );
+      const result = await requestResilientRegenerate(sessionId, opts);
       resetChatSession(sessionId);
       const clientMessageId = newClientMessageId();
       startPrompt({ sessionId, text: result.text, clientMessageId });
@@ -542,7 +582,7 @@ export function useGateway() {
         receipt: {
           turn_id: result.turn_id,
           message_id: result.message_id,
-          client_message_id: clientMessageId,
+          client_message_id: result.client_message_id ?? clientMessageId,
         },
       });
       void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
@@ -573,30 +613,17 @@ export function useGateway() {
       model: string,
       provider?: string,
       confirmed = false,
+      ownerProfile?: string | null,
     ): Promise<ConfigSetResult> => {
-      const value = buildGatewayModelConfigValue(model, provider);
-      const pick = { session_id: sessionId, key: "model", value, ...(confirmed ? { confirm_expensive_model: true } : {}) };
-      const first = await requestConfigSet(pick);
-      let result = first;
-      // Core can acknowledge a pick the session never runs on: a new chat's agent build may already have
-      // read the old model, and a reopened chat always builds from its stored one. So make sure the build
-      // has started and set the pick again: Core then waits for it and switches the agent it made.
-      // `deferred: false`: the pick is queued behind the build and applied when the turn starts, which
-      // resets the thinking effort sent in between. Asked once more, Core waits for the build; if that
-      // outlasts its 30 s wait (5032), the queued pick still decides the model.
-      if (!first.confirm_required && !first.deferred) {
-        await requestAgentBuildStart(sessionId);
-        result = await requestConfigSet(pick);
-        if (result.deferred === false) {
-          const queued = result;
-          result = await requestConfigSet(pick).catch((error: { code?: unknown } | undefined) => {
-            if (error?.code !== 5032) throw error;
-            return queued;
-          });
-        }
-        result = { ...result, warning: result.warning || first.warning };
-      }
+      const result = await requestSetSessionModel(sessionId, model, provider, confirmed, ownerProfile);
       if (result.confirm_required) return result;
+      recordRouteFromConfigSetResult(store, {
+        profile: ownerProfile ?? sessionProfileOf(sessionId) ?? store.get(activeProfileAtom),
+        sessionIds: [sessionId, resolvePersistentSessionId(sessionId)],
+        model,
+        provider,
+        result,
+      });
       invalidateModelOptionsCache(sessionId);
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ["sessions"] }),
@@ -605,7 +632,7 @@ export function useGateway() {
       ]);
       return result;
     },
-    [queryClient],
+    [queryClient, store],
   );
 
   const setRuntimeModel = useCallback(
@@ -626,11 +653,16 @@ export function useGateway() {
   );
 
   const setSessionReasoningEffort = useCallback(
-    async (sessionId: string, effort: ReasoningEffort): Promise<ConfigSetResult> => {
+    async (
+      sessionId: string,
+      effort: ReasoningEffort,
+      ownerProfile?: string | null,
+    ): Promise<ConfigSetResult> => {
       const result = await requestConfigSet({
         session_id: sessionId,
         key: "reasoning",
         value: effort,
+        ...(ownerProfile ? { profile: ownerProfile } : {}),
       });
       setPickedEffort([sessionId], effort);
       void queryClient.invalidateQueries({ queryKey: ["session"] });
@@ -647,16 +679,7 @@ export function useGateway() {
       const sid = sessionId.trim();
       if (!sid) throw new Error("缺少有效会话 ID，无法读取单会话 YOLO 状态");
       ensureSubscribed();
-      const profile = wireProfile(opts?.profile);
-      const result = parseGatewayResult(
-        SessionYoloConfigResult,
-        await getGatewayClient().request("config.get", {
-          session_id: sid,
-          key: "yolo",
-          ...(profile ? { profile } : {}),
-        }),
-        "config.get",
-      );
+      const result = await requestGetSessionYolo(sid, opts?.profile);
       setSessionYoloInStore({ sessionId: sid, enabled: result.value === "1" });
       return result;
     },
@@ -672,17 +695,7 @@ export function useGateway() {
       const sid = sessionId.trim();
       if (!sid) throw new Error("缺少有效会话 ID，无法切换单会话 YOLO 状态");
       ensureSubscribed();
-      const profile = wireProfile(opts?.profile);
-      const result = parseGatewayResult(
-        SessionYoloConfigResult,
-        await getGatewayClient().request("config.set", {
-          session_id: sid,
-          key: "yolo",
-          ...(enabled !== undefined ? { value: enabled ? "1" : "0" } : {}),
-          ...(profile ? { profile } : {}),
-        }),
-        "config.set",
-      );
+      const result = await requestSetSessionYolo(sid, enabled, opts?.profile);
       setSessionYoloInStore({ sessionId: sid, enabled: result.value === "1" });
       return result;
     },
@@ -700,9 +713,10 @@ export function useGateway() {
       });
 
       try {
+        const profile = wireProfile(sessionProfileOf(gatewaySessionId));
         await getGatewayClient().request(
           "session.interrupt",
-          { session_id: gatewaySessionId },
+          { session_id: gatewaySessionId, ...(profile ? { profile } : {}) },
           { timeoutMs: 10_000 },
         );
       } catch (error) {
@@ -723,26 +737,7 @@ export function useGateway() {
       const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
       if (!gatewaySessionId) return { ok: false, woke: false };
       ensureSubscribed();
-      try {
-        const raw = await getGatewayClient().request(
-          "session.retry_now",
-          { session_id: gatewaySessionId },
-          { timeoutMs: 10_000 },
-        );
-        const parsed = parseGatewayResult(SessionRetryNowResult, raw, "session.retry_now");
-        return { ok: parsed.ok, woke: parsed.woke };
-      } catch (error) {
-        const isUnsupported =
-          (error instanceof GatewayRpcError && error.code === -32601) ||
-          /unknown method|method not found|-32601/i.test(
-            error instanceof Error ? error.message : String(error),
-          );
-        if (isUnsupported) {
-          return { ok: false, woke: false, unsupported: true };
-        }
-        console.warn("session.retry_now failed:", error);
-        return { ok: false, woke: false };
-      }
+      return requestRetryNowSession(gatewaySessionId);
     },
     [ensureSubscribed],
   );
@@ -753,21 +748,7 @@ export function useGateway() {
       const trimmed = text.trim();
       if (!gatewaySessionId || !trimmed) return "rejected";
       ensureSubscribed();
-      let status: "redirected" | "queued" | "rejected";
-      try {
-        status = parseGatewayResult(
-          SessionRedirectResult,
-          await getGatewayClient().request(
-            "session.redirect",
-            { session_id: gatewaySessionId, text: trimmed },
-            { timeoutMs: 10_000 },
-          ),
-          "session.redirect",
-        ).status;
-      } catch (error) {
-        console.warn("session.redirect failed; keeping the prompt queued:", error);
-        return "rejected";
-      }
+      const status = await requestRedirectSession(gatewaySessionId, trimmed);
       if (status !== "rejected") {
         store.set(appendSteerAtom, { sessionId: gatewaySessionId, text: trimmed });
       }
@@ -781,14 +762,7 @@ export function useGateway() {
       const cleanTitle = title.trim();
       if (!sessionId || !cleanTitle) return;
       ensureSubscribed();
-      const result = parseGatewayResult(
-        SessionTitleResult,
-        await getGatewayClient().request("session.title", {
-          session_id: sessionId,
-          title: cleanTitle,
-        }),
-        "session.title",
-      );
+      const result = await requestSessionTitle(sessionId, cleanTitle);
       if (result.session_key) {
         rememberSessionProfiles([[result.session_key, sessionProfileOf(sessionId)]]);
         rememberSessionMapping(sessionId, result.session_key);
@@ -808,10 +782,16 @@ export function useGateway() {
     setGwSessionId(null);
   }, [setGwSessionId]);
 
+  const hasRouteGuard = useCallback(
+    () => Boolean(getGatewayClient().supportsRouteGuard),
+    [],
+  );
+
   return {
     connectionState,
     gwSessionId,
     streamStatus,
+    hasRouteGuard,
     connect,
     createSession,
     createBranchSession,

@@ -10,6 +10,7 @@ import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
 import { presentError } from "@/lib/error-presentation";
 import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
 import { localizeKnownCoreBoundaryText } from "@/components/chat/adapter/system-boundary";
+import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import { toolResultError } from "@/lib/tool-result";
 import type { ChatSessionRuntime, HermesToolPart, StreamStatus } from "./types";
 
@@ -536,6 +537,15 @@ export function completionMetadata(
     metadata.costUsd = usage.cost_usd;
   }
   if (typeof usage?.cost_status === "string") metadata.costStatus = usage.cost_status;
+  const executedRoute = parseExecutedRoute(payload.executed_route);
+  if (executedRoute) {
+    metadata.executedRoute = executedRoute;
+    if (!metadata.model) metadata.model = executedRoute.model;
+  }
+  const fallbackFrom = parseFallbackFrom(payload.fallback_from);
+  if (fallbackFrom !== undefined) {
+    metadata.fallbackFrom = fallbackFrom;
+  }
 
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }

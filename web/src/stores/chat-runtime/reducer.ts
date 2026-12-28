@@ -6,6 +6,13 @@ import {
   type HermesMessagePart,
 } from "@hermes/protocol";
 import { approvalChoices, promptRequestId } from "@/lib/gateway-canonical";
+import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
+import {
+  reduceInterruptedSessionEvent,
+  reduceRouteMismatchFailureEvent,
+  reduceSessionInfoEvent,
+  reduceSessionUpdatedEvent,
+} from "./route-events";
 import {
   localizeProviderWaitNotice,
   normalizeCliThinkingProgress,
@@ -161,12 +168,10 @@ function reduceGatewayEventInner(
       // 新回合开始即解除屏蔽，远程发起的回合和 busy 重试都依赖这里恢复渲染
       return reduceGatewayEvent({ ...runtime, interrupted: undefined }, event, now);
     }
-    if (event.type === "session.info" && typeof payload.yolo === "boolean") {
-      return payload.yolo !== runtime.sessionYolo
-        ? { ...runtime, sessionYolo: payload.yolo, updatedAt: now }
-        : runtime;
+    if (event.type === "session.info" || event.type === "session.updated") {
+      return reduceInterruptedSessionEvent(runtime, event, payload, now);
     }
-    if (event.type !== "message.complete" && event.type !== "error") {
+    if (event.type !== "message.complete" && event.type !== "error" && event.type !== "turn.failed") {
       // 丢弃被中断回合迟到的流式事件；终态事件放行，让半截消息正常收尾
       return runtime;
     }
@@ -181,54 +186,25 @@ function reduceGatewayEventInner(
   runtime = routeToTurn(runtime, event, payload, sessionId, now);
 
   switch (event.type) {
-    case "session.info": {
-      const nextYolo = typeof payload.yolo === "boolean" ? payload.yolo : undefined;
-      const withYolo: ChatSessionRuntime =
-        nextYolo !== undefined && nextYolo !== runtime.sessionYolo
-          ? { ...runtime, sessionYolo: nextYolo, updatedAt: now }
-          : runtime;
-      if (payload.running === false) {
-        if (
-          isStreamingStatus(withYolo.streamStatus) &&
-          !hasActiveBlockers(withYolo) &&
-          !hasActiveAssistantStream(withYolo)
-        ) {
-          return {
-            ...resetStream(withYolo, now),
-            streamStatus: "idle",
-          };
-        }
-        return withYolo;
-      }
-      // P0-9：重连 / resume 后 live 运行时被清空。Core 在 session.info 里带上
-      // 回合真正的开始时间：计时器接着走，而不是从 0 重新开始；这一回合的
-      // 首 token 已经错过，TTFT 不再记录成 0ms。
-      const startedSeconds = typeof payload.turn_started_at === "number" ? payload.turn_started_at : undefined;
-      if (!payload.running || !startedSeconds) return withYolo;
-      // 已结束的回合（settledTurn）由 reduceAfterSettledTurn 判断，不在这里翻回，
-      // 也不把旧回合的 turnStartedAt / turnJoinedMidway 写回已收尾的运行时。
-      if (withYolo.settledTurn) return withYolo;
-      const startedAt = Math.round(startedSeconds * 1000);
-      // 刷新 / resume 时回合还在进行：运行时已被清空成 idle，这里标回「进行中」。
-      // 否则界面不显示「停止」，回合结束时也没有 busy→idle，排队消息不会自动发送。
-      const joined: ChatSessionRuntime = isStreamingStatus(withYolo.streamStatus)
-        ? withYolo
-        : { ...withYolo, streamStatus: "streaming", updatedAt: now };
-      if (joined.turnStartedAt !== undefined && joined.turnStartedAt <= startedAt) return joined;
-      return {
-        ...joined,
-        turnStartedAt: startedAt,
-        turnJoinedMidway: withYolo.turnFirstTokenAt === undefined && withYolo.turnStartedAt === undefined
-          ? true
-          : withYolo.turnJoinedMidway,
-      };
-    }
+    case "session.info":
+      return reduceSessionInfoEvent(
+        runtime,
+        payload,
+        now,
+        hasActiveBlockers,
+        hasActiveAssistantStream,
+      );
+
+    case "session.updated":
+      return reduceSessionUpdatedEvent(runtime, sessionId, payload, now);
 
     case "message.start": {
       const gatewayTurnId = eventTurnId(event, payload);
       const stableMessageId = typeof payload.message_id === "string" && payload.message_id
         ? payload.message_id
         : envelopeString(event, "message_id");
+      const executedRoute = parseExecutedRoute(payload.executed_route);
+      const fallbackFrom = parseFallbackFrom(payload.fallback_from);
       const activeId = isStreamingStatus(runtime.streamStatus) || gatewayTurnId ? runtime.activeAssistantId : undefined;
       const activeTurn = activeId && gatewayTurnId
         ? runtime.messages.find(message => message.id === activeId)?.metadata?.gatewayTurnId : undefined;
@@ -254,10 +230,19 @@ function reduceGatewayEventInner(
         now,
         gatewayTurnId,
       );
-      // P0-2：Core 给了稳定消息 id 就记在消息上，合并历史时按它对齐。
-      return stableMessageId
-        ? updateMessage(started, id, (message) => ({ ...message, metadata: { ...message.metadata, messageId: stableMessageId } }))
-        : started;
+      // P0-2 / H192：Core 给了稳定消息 id 或执行路由/降级信息就记在消息上。
+      if (stableMessageId || executedRoute || fallbackFrom !== undefined) {
+        return updateMessage(started, id, (message) => ({
+          ...message,
+          metadata: {
+            ...message.metadata,
+            ...(stableMessageId ? { messageId: stableMessageId } : {}),
+            ...(executedRoute ? { executedRoute, ...(message.metadata?.model ? {} : { model: executedRoute.model }) } : {}),
+            ...(fallbackFrom !== undefined ? { fallbackFrom } : {}),
+          },
+        }));
+      }
+      return started;
     }
 
     case "message.delta": {
@@ -705,7 +690,10 @@ function reduceGatewayEventInner(
     case "turn.phase":
       return reduceTurnPhaseEvent(runtime, payload, now);
 
+    case "turn.failed":
     case "error": {
+      const routeMismatch = reduceRouteMismatchFailureEvent(runtime, event, payload, now);
+      if (routeMismatch) return routeMismatch;
       const text = pickErrorText(payload, "发生错误");
       const erroredActive = runtime.activeAssistantId
         ? updateMessage(runtime, runtime.activeAssistantId, (message) => ({

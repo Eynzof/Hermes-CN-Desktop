@@ -1,5 +1,6 @@
 import type {
   ModelOptionsResult,
+  PendingRouteView,
   SessionSummary,
   SessionUsageResult,
   SkillInfo,
@@ -105,10 +106,14 @@ export interface ComposerSubmitControls {
 }
 
 export interface ComposerModelPickerProps {
-  /** Existing conversation whose own model has not been resolved. */
-  sessionModelStatus?: "loading" | "failed" | "unrecorded" | "confirming" | "unknown";
+  /** Existing conversation whose own model has not been resolved or is switching. */
+  sessionModelStatus?: "loading" | "failed" | "unrecorded" | "confirming" | "unknown" | "switching";
   onRetrySessionModel?: () => void;
   selected?: ComposerModelSelection | null;
+  /** Deferred next-turn route change queued on the backend (`RouteView.pending`). */
+  pendingRoute?: PendingRouteView | null;
+  /** Owning profile scope so model options reset cleanly across profile switches. */
+  profileScope?: string;
   /** Active profile default for a new conversation with no explicit model pick. */
   defaultSelection?: ComposerModelSelection | null;
   label?: string;

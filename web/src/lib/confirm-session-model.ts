@@ -31,9 +31,13 @@ export async function confirmSessionModel(
   provider?: string,
 ): Promise<ConfigSetResult> {
   const key = acceptedKey(sessionId, model, provider);
-  if (accepted.has(key)) return setModel(sessionId, model, provider, true);
-  const first = await setModel(sessionId, model, provider);
+  const first = accepted.has(key)
+    ? await setModel(sessionId, model, provider, true)
+    : await setModel(sessionId, model, provider);
   if (!first.confirm_required) return first;
+  // A previously accepted model can ask for confirmation again when its
+  // canonical confirm token expires or was consumed — never paint it unapplied.
+  accepted.delete(key);
   const ok = await confirm({
     focusMessage: true,
     title: "确认使用所选模型",

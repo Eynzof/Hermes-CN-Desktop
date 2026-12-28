@@ -15,7 +15,18 @@ import { attachedSessionOwner, rememberSessionProfiles, sessionProfileOf, wirePr
 import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
+import { getRecordedPromptForSession } from "@/lib/retry-last-prompt";
+import {
+  extractRouteFromSessionPayload,
+  extractRouteFromUpdatedEvent,
+  extractRouteMismatch,
+} from "@/lib/session-route";
 import { SessionResumeResult } from "@hermes/protocol";
+import {
+  readSessionRouteFromStore,
+  recordSessionRouteAtom,
+  setRouteMismatchAtom,
+} from "@/stores/session-route";
 import {
   applyGatewayEventAtom,
   chatRuntimeBySessionAtom,
@@ -79,14 +90,101 @@ function primaryLease(bridge: GatewayRuntimeBridge | null): GatewayRuntimeLease 
   return { store: getDefaultStore(), queryClient: appQueryClient };
 }
 
+function syncRouteFromGatewayEvent(
+  event: GatewayEvent,
+  store: JotaiStore,
+): void {
+  const sid = event.session_id;
+  if (!sid) return;
+  const payload =
+    event.payload && typeof event.payload === "object"
+      ? (event.payload as Record<string, unknown>)
+      : {};
+  const persistentId = resolvePersistentSessionId(sid);
+  const sessionIds = persistentId && persistentId !== sid ? [sid, persistentId] : [sid];
+  const owner = sessionProfileOf(sid) ?? sessionProfileOf(persistentId) ?? store.get(activeProfileAtom);
+
+  if (event.type === "session.info") {
+    const extracted = extractRouteFromSessionPayload(payload);
+    if (extracted) {
+      store.set(recordSessionRouteAtom, {
+        profile: owner,
+        sessionIds,
+        route: extracted.route,
+        fromWireRouteView: extracted.fromWireRouteView,
+        origin: "ws_event",
+      });
+    }
+    return;
+  }
+
+  if (event.type === "session.updated") {
+    const existing = readSessionRouteFromStore(store, owner, sessionIds)?.route;
+    const outcome = extractRouteFromUpdatedEvent(payload, existing);
+    if (outcome?.route) {
+      store.set(recordSessionRouteAtom, {
+        profile: owner,
+        sessionIds,
+        route: outcome.route,
+        fromWireRouteView: outcome.fromWireRouteView,
+        origin: "ws_event",
+      });
+    }
+    return;
+  }
+
+  if (event.type === "turn.failed" || event.type === "error") {
+    const mismatch = extractRouteMismatch(payload);
+    if (mismatch) {
+      const previous = readSessionRouteFromStore(store, owner, sessionIds)?.route;
+      store.set(recordSessionRouteAtom, {
+        profile: owner,
+        sessionIds,
+        route: mismatch.actualRoute,
+        fromWireRouteView: Boolean(mismatch.actualRoute.token),
+        origin: "route_mismatch",
+      });
+      const recorded = getRecordedPromptForSession(sessionIds);
+      store.set(setRouteMismatchAtom, {
+        profile: owner,
+        sessionId: persistentId ?? sid,
+        expectedModel: previous?.pending?.model ?? previous?.model,
+        expectedProvider: previous?.pending?.provider ?? previous?.provider,
+        expectedToken: mismatch.expectedToken,
+        actualRoute: mismatch.actualRoute,
+        draft: recorded
+          ? {
+              text: recorded.text,
+              attachments: recorded.attachments,
+              workspacePath: recorded.workspacePath,
+              reasoningEffort: recorded.reasoningEffort,
+              skillCommandNames: recorded.skillCommandNames,
+            }
+          : undefined,
+        actionKind: "send",
+        createdAt: Date.now(),
+      });
+    }
+  }
+}
+
 function applyGatewayEventAndSync(
   event: GatewayEvent,
   store: JotaiStore,
   queryClient: QueryClient,
 ): void {
+  syncRouteFromGatewayEvent(event, store);
   store.set(applyGatewayEventAtom, event);
   if (gatewayEventChangesSessionList(event)) {
     void invalidateSessionListQueries(queryClient);
+  }
+  if (
+    event.type === "session.updated" ||
+    event.type === "message.complete" ||
+    event.type === "error" ||
+    event.type === "turn.failed"
+  ) {
+    void queryClient.invalidateQueries({ queryKey: ["session"] });
   }
   if (event.type === "message.complete") {
     const profileAtComplete = store.get(activeProfileAtom);
@@ -240,6 +338,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   let replay: ReplayResult | undefined;
   let resumedLastSeq: number | undefined;
   let resumedYolo: boolean | undefined;
+  let resumedRoute: ReturnType<typeof extractRouteFromSessionPayload> = null;
   let pendingPrompts: unknown;
   let failedSessionIds: string[] = [];
   let release: (targetSessionId?: string) => void = () => {};
@@ -286,12 +385,23 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
             : typeof result.yolo === "boolean"
               ? result.yolo
               : undefined;
+        resumedRoute = extractRouteFromSessionPayload(result);
         return result;
       },
       onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
-        rememberSessionProfiles([[gatewaySessionId, owner ?? sessionProfileOf(persistentId)]]);
+        const effectiveOwner = owner ?? sessionProfileOf(persistentId);
+        rememberSessionProfiles([[gatewaySessionId, effectiveOwner]]);
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
+        if (resumedRoute) {
+          store.set(recordSessionRouteAtom, {
+            profile: effectiveOwner ?? store.get(activeProfileAtom),
+            sessionIds: [gatewaySessionId, persistentId],
+            route: resumedRoute.route,
+            fromWireRouteView: resumedRoute.fromWireRouteView,
+            origin: "rpc_resume",
+          });
+        }
         store.set(gwSessionIdAtom, gatewaySessionId);
         applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
         if (replay?.reset === true || replay?.truncated === true) {
@@ -300,13 +410,18 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         // Apply the snapshot before releasing newer live settlements.
         store.set(restorePendingPromptsAtom, gatewaySessionId, pendingClarify, pendingPrompts);
         release(gatewaySessionId);
-        if (turnStartedAt !== undefined || resumedYolo !== undefined) {
+        if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
           store.set(applyGatewayEventAtom, {
             type: "session.info",
             session_id: gatewaySessionId,
             payload: {
               ...(turnStartedAt !== undefined ? { running: true, turn_started_at: turnStartedAt } : {}),
               ...(resumedYolo !== undefined ? { yolo: resumedYolo } : {}),
+              ...(resumedRoute ? {
+                model: resumedRoute.route.model,
+                provider: resumedRoute.route.provider,
+                ...(resumedRoute.fromWireRouteView ? { route: resumedRoute.route } : {}),
+              } : {}),
             },
           });
         }

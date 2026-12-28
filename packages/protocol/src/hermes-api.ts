@@ -260,8 +260,62 @@ export type HermesImageSource = z.infer<typeof HermesImageSource>;
 
 const MessageContent = z.unknown().transform(stringifyMessageContent);
 
+// ── Authoritative Session Route (H192 / route-guard-v1) ───────────────
+
+export const PendingRouteView = z.object({
+  model: z.string(),
+  provider: z.string(),
+  token: z.string(),
+  state: z.enum(["queued", "awaiting_confirm"]),
+}).passthrough();
+export type PendingRouteView = z.infer<typeof PendingRouteView>;
+
+export const RouteConflictView = z.object({
+  dropped_model: z.string(),
+  dropped_provider: NullishString,
+  reason: z.string(),
+}).passthrough();
+export type RouteConflictView = z.infer<typeof RouteConflictView>;
+
+export const RouteView = z.object({
+  model: z.string(),
+  provider: z.string(),
+  provider_label: NullishString,
+  base_url: NullishString,
+  api_mode: NullishString,
+  source: z.enum(["session_pick", "profile_default", "frozen"]),
+  revision: z.number(),
+  token: z.string(),
+  pending: PendingRouteView.nullish(),
+  conflict: RouteConflictView.nullish(),
+}).passthrough();
+export type RouteView = z.infer<typeof RouteView>;
+
+export const ExecutedRoute = z.object({
+  model: z.string(),
+  provider: z.string(),
+  base_url: NullishString,
+  api_mode: NullishString,
+}).passthrough();
+export type ExecutedRoute = z.infer<typeof ExecutedRoute>;
+
+export const FallbackFrom = z.object({
+  model: z.string(),
+  provider: z.string(),
+}).passthrough();
+export type FallbackFrom = z.infer<typeof FallbackFrom>;
+
+export const SessionInfo = z.object({
+  model: NullishString,
+  provider: NullishString,
+  yolo: z.boolean().optional(),
+  route: RouteView.nullish().transform((value) => value ?? undefined),
+}).passthrough();
+export type SessionInfo = z.infer<typeof SessionInfo>;
+
 export const SessionDetail = SessionSummary.extend({
   last_active: z.number().optional(),
+  route: RouteView.nullish().transform((value) => value ?? undefined),
 }).passthrough();
 export type SessionDetail = z.infer<typeof SessionDetail>;
 
@@ -411,6 +465,10 @@ export const HermesMessageMetadata = z
     compressedSummary: z.boolean().optional(),
     /** H147/H167 MoA 回合元数据（实时流与未来 Core 历史快照渐进增强）。 */
     moa: MoaTurnMetadata.optional(),
+    /** H192 本轮实际执行路由（message.start / message.complete 透出）。 */
+    executedRoute: ExecutedRoute.optional(),
+    /** H192 仅在用户配置的 fallback_model/fallback_providers 接管时非空。 */
+    fallbackFrom: FallbackFrom.nullish(),
   })
   .passthrough();
 export type HermesMessageMetadata = z.infer<typeof HermesMessageMetadata>;
@@ -1674,6 +1732,8 @@ export const SessionCreateResult = z.object({
   session_id: z.string(),
   stored_session_id: z.string().nullable().optional(),
   message_count: z.number().optional(),
+  route: RouteView.nullish().transform((value) => value ?? undefined),
+  info: SessionInfo.optional(),
 }).passthrough();
 export type SessionCreateResult = z.infer<typeof SessionCreateResult>;
 
@@ -1683,9 +1743,8 @@ export const SessionResumeResult = z.object({
   message_count: z.number().optional(),
   last_sequence: z.number().optional(),
   yolo: z.boolean().optional(),
-  info: z.object({
-    yolo: z.boolean().optional(),
-  }).passthrough().optional(),
+  route: RouteView.nullish().transform((value) => value ?? undefined),
+  info: SessionInfo.optional(),
 }).passthrough();
 export type SessionResumeResult = z.infer<typeof SessionResumeResult>;
 
@@ -1711,6 +1770,7 @@ export const PromptSubmitParams = z.object({
   images: z.array(z.string()).optional(),
   attachments: z.array(CanonicalPromptAttachment).optional(),
   profile: z.string().optional(),
+  expected_route: z.string().optional(),
 });
 export type PromptSubmitParams = z.infer<typeof PromptSubmitParams>;
 
@@ -1738,6 +1798,8 @@ export type CommandDispatchResult = z.infer<typeof CommandDispatchResult>;
 
 export const SessionUsageResult = z.object({
   model: z.string().optional(),
+  provider: NullishString,
+  route: RouteView.nullish().transform((value) => value ?? undefined),
   input: z.number().optional(),
   output: z.number().optional(),
   cache_read: z.number().optional(),
@@ -1862,6 +1924,12 @@ export type ProviderModelsListResult = z.infer<typeof ProviderModelsListResult>;
 export const ConfigSetResult = z.object({
   key: z.string().optional(),
   value: z.string().optional(),
+  status: z.string().optional(),
+  model: NullishString,
+  provider: NullishString,
+  route: RouteView.nullish().transform((value) => value ?? undefined),
+  revision: NullishNumber,
+  execution_generation: NullishNumber,
   warning: z.string().optional(),
   confirm_required: z.boolean().optional(),
   confirm_message: z.string().optional(),
@@ -2067,7 +2135,26 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("session.info"),
     session_id: z.string(),
-    payload: z.record(z.unknown()).optional(),
+    payload: z.object({
+      model: NullishString,
+      provider: NullishString,
+      route: RouteView.nullish(),
+    }).passthrough().optional(),
+  }).passthrough(),
+  z.object({
+    type: z.literal("session.updated"),
+    session_id: z.string(),
+    payload: z.object({
+      operation: z.string().optional(),
+      status: z.string().optional(),
+      reason: z.string().optional(),
+      model: NullishString,
+      provider: NullishString,
+      target_model: NullishString,
+      committed_model: NullishString,
+      committed_provider: NullishString,
+      route: RouteView.nullish(),
+    }).passthrough().optional(),
   }).passthrough(),
   z.object({
     type: z.literal("message.start"),
@@ -2087,6 +2174,8 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
       rendered: z.string().optional(),
       reasoning: z.string().optional(),
       usage: GatewayMessageUsage.optional(),
+      executed_route: ExecutedRoute.nullish(),
+      fallback_from: FallbackFrom.nullish(),
       status: z.string().optional(),
       warning: z.string().optional(),
     }).passthrough().optional(),
@@ -2188,7 +2277,32 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     type: z.literal("error"),
     session_id: z.string().optional(),
     payload: z.object({
+      code: z.number().optional(),
+      reason: z.string().optional(),
       message: z.string().optional(),
+      expected_route: z.string().optional(),
+      actual_token: z.string().optional(),
+      actual_model: z.string().optional(),
+      actual_provider: z.string().optional(),
+      actual_source: z.string().optional(),
+      actual_revision: z.number().optional(),
+      route: RouteView.nullish(),
+    }).passthrough().optional(),
+  }).passthrough(),
+  z.object({
+    type: z.literal("turn.failed"),
+    session_id: z.string().optional(),
+    payload: z.object({
+      code: z.number().optional(),
+      reason: z.string().optional(),
+      message: z.string().optional(),
+      expected_route: z.string().optional(),
+      actual_token: z.string().optional(),
+      actual_model: z.string().optional(),
+      actual_provider: z.string().optional(),
+      actual_source: z.string().optional(),
+      actual_revision: z.number().optional(),
+      route: RouteView.nullish(),
     }).passthrough().optional(),
   }).passthrough(),
   // MoA：扇出开始（PR 3+ 渐进增强：宣布本轮预设名、全部参考席与汇总席）。

@@ -56,4 +56,17 @@ describe("session.create payload carries the composer's thinking-effort", () => 
     expect(sessionCreateParams(undefined, "max")).toEqual({ reasoning_effort: "max" });
     expect(sessionCreateParams(undefined)).toEqual({});
   });
+
+  it("includes structured model and provider on session.create when provided (H192)", () => {
+    expect(
+      sessionCreateParams("/work", "high", { model: "qwen3:32b", provider: "custom:strata" }),
+    ).toEqual({
+      cwd: "/work",
+      reasoning_effort: "high",
+      model: "qwen3:32b",
+      provider: "custom:strata",
+    });
+    expect(sessionCreateParams(undefined, null, { model: "moa" })).toEqual({ model: "moa" });
+    expect(sessionCreateParams(undefined, null, { model: "  " })).toEqual({});
+  });
 });

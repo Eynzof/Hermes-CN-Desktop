@@ -2,6 +2,7 @@ import {
   SessionBranchResult,
   SessionEditResult,
   SessionMutateResult,
+  SessionRegenerateResult,
   SessionUndoResult,
   type MessagesResponse,
 } from "@hermes/protocol";
@@ -14,7 +15,7 @@ import {
   type SessionMutationSnapshot,
 } from "@/lib/session-mutations";
 import { resolvePersistentSessionId } from "@/lib/session-map";
-import { sessionProfileOf } from "@/lib/session-profile";
+import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import { messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 
@@ -79,6 +80,7 @@ export async function callCanonicalSessionMutate(
   const request = opts?.deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
   const persistentId = opts?.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
   const profile = opts?.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId);
+  const wiredProfile = wireProfile(profile);
   const fetchSnap =
     opts?.deps?.fetchSnapshot ??
     ((id, prof) => fetchSessionMutationSnapshot(id, undefined, prof));
@@ -101,6 +103,7 @@ export async function callCanonicalSessionMutate(
             : {}),
           operation,
           payload,
+          ...(wiredProfile ? { profile: wiredProfile } : {}),
         },
         { timeoutMs: 60_000 },
       );
@@ -196,6 +199,7 @@ export interface ResilientUndoParams {
   /** Original prompt text for stale-rowId reload matching if canonical rewind needs retry. */
   targetText?: string;
   targetUserOrdinal?: number;
+  expectedRoute?: string;
   persistentSessionId?: string;
   profile?: string | null;
 }
@@ -214,6 +218,8 @@ export async function requestResilientUndo(
 ): Promise<SessionUndoResult> {
   ensureGatewayRuntime();
   const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
+  const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
+  const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
 
   try {
     const raw = await request(
@@ -222,6 +228,7 @@ export async function requestResilientUndo(
         session_id: sessionId,
         ...(params.turns !== undefined ? { turns: params.turns } : {}),
         ...(params.intent ? { intent: params.intent } : {}),
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
       },
       { timeoutMs: 60_000 },
     );
@@ -237,16 +244,23 @@ export async function requestResilientUndo(
 async function executeCanonicalRewindWithRetry(
   sessionId: string,
   rowId: number,
-  params: Pick<ResilientUndoParams, "turns" | "targetText" | "targetUserOrdinal" | "persistentSessionId" | "profile">,
+  params: Pick<
+    ResilientUndoParams,
+    "turns" | "targetText" | "targetUserOrdinal" | "expectedRoute" | "persistentSessionId" | "profile"
+  >,
   deps?: CanonicalMutateDeps & {
     loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>;
   },
 ): Promise<SessionUndoResult> {
+  const expectedRoute = params.expectedRoute?.trim() || undefined;
   const runRewind = async (targetId: number) =>
     callCanonicalSessionMutate(
       sessionId,
       "rewind",
-      { target_message_id: targetId },
+      {
+        target_message_id: targetId,
+        ...(expectedRoute ? { expected_route: expectedRoute } : {}),
+      },
       { persistentSessionId: params.persistentSessionId, profile: params.profile, deps },
     );
 
@@ -292,6 +306,7 @@ export interface ResilientEditParams {
   /** Original prompt text before edit, used to re-locate rowId on 4018 stale retry. */
   originalText?: string;
   userOrdinal?: number;
+  expectedRoute?: string;
   persistentSessionId?: string;
   profile?: string | null;
 }
@@ -310,6 +325,9 @@ export async function requestResilientEdit(
 ): Promise<SessionEditResult> {
   ensureGatewayRuntime();
   const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
+  const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
+  const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
+  const expectedRoute = params.expectedRoute?.trim() || undefined;
 
   const callEdit = async (targetRowId: number): Promise<SessionEditResult> => {
     const raw = await request(
@@ -320,6 +338,7 @@ export async function requestResilientEdit(
         text: params.text,
         ...(params.keepOriginal ? { keep_original: true } : {}),
         ...(params.branchName ? { branch_name: params.branchName } : {}),
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
       },
       { timeoutMs: 120_000 },
     );
@@ -354,7 +373,7 @@ export async function requestResilientEdit(
       throw error;
     }
 
-    // Canonical fallback: optionally branch original, then rewind to rowId, then submit new prompt.
+    // Canonical fallback: optionally branch original, then guarded rewind to rowId, then guarded submit.
     let originalBranch: { stored_session_id?: string | null; title?: string | null } | undefined;
     if (params.keepOriginal) {
       const branchReceipt = await callCanonicalSessionMutate(
@@ -378,6 +397,7 @@ export async function requestResilientEdit(
         turns: 1,
         targetText: params.originalText,
         targetUserOrdinal: params.userOrdinal,
+        expectedRoute,
         persistentSessionId: params.persistentSessionId,
         profile: params.profile,
       },
@@ -387,7 +407,13 @@ export async function requestResilientEdit(
     const nextId = deps?.newRequestId ?? randomRequestId;
     const submitReceipt = (await request(
       "prompt.submit",
-      { session_id: sessionId, text: params.text, submission_id: nextId() },
+      {
+        session_id: sessionId,
+        text: params.text,
+        submission_id: nextId(),
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
+        ...(expectedRoute ? { expected_route: expectedRoute } : {}),
+      },
       { timeoutMs: 120_000 },
     )) as Record<string, unknown> | null;
 
@@ -398,6 +424,135 @@ export async function requestResilientEdit(
       turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
       message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
     });
+  }
+}
+
+export interface ResilientRegenerateParams {
+  targetRowId?: number;
+  targetText?: string;
+  userOrdinal?: number;
+  expectedRoute?: string;
+  persistentSessionId?: string;
+  profile?: string | null;
+}
+
+async function resolveLatestUserRowForRegenerate(
+  sessionId: string,
+  params: ResilientRegenerateParams,
+  loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>,
+): Promise<{ rowId: number; text: string } | null> {
+  if (params.targetRowId !== undefined && params.targetText?.trim()) {
+    return { rowId: params.targetRowId, text: params.targetText.trim() };
+  }
+  const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
+  const profile = params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId) ?? null;
+  const loader = loadMessages ?? ((id, prof) => fetchSessionMessages(id, undefined, prof));
+  const history = await loader(persistentId, profile);
+  const users = messagesResponseToHermesUIMessages(history).filter(
+    (msg) => msg.role === "user" && !msg.metadata?.compacted,
+  );
+  const lastUser = users.at(-1);
+  if (!lastUser) return null;
+  const rawId = lastUser.metadata?.persistedId;
+  const rowId =
+    typeof rawId === "number" && Number.isInteger(rawId) && rawId > 0
+      ? rawId
+      : typeof rawId === "string" && /^\d+$/.test(rawId)
+        ? Number(rawId)
+        : params.targetRowId;
+  const text =
+    params.targetText?.trim() ||
+    lastUser.parts
+      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
+      .map((p) => p.text)
+      .join("")
+      .trim();
+  if (rowId === undefined || !text) return null;
+  return { rowId, text };
+}
+
+/**
+ * Regenerate the latest turn: uses `session.regenerate` on legacy gateways and
+ * guarded canonical `session.mutate(rewind, expected_route)` + `prompt.submit(expected_route)`
+ * on canonical `hermes-gateway-v1` (or `-32601` fallback).
+ */
+export async function requestResilientRegenerate(
+  sessionId: string,
+  params: ResilientRegenerateParams = {},
+  deps?: CanonicalMutateDeps & {
+    loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>;
+    isCanonicalGateway?: boolean;
+  },
+): Promise<SessionRegenerateResult> {
+  ensureGatewayRuntime();
+  const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
+  const isCanonical = deps?.isCanonicalGateway ?? Boolean(getGatewayClient().isCanonicalGateway);
+  const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
+  const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
+  const expectedRoute = params.expectedRoute?.trim() || undefined;
+
+  const runCanonicalRegenerate = async (): Promise<SessionRegenerateResult> => {
+    const target = await resolveLatestUserRowForRegenerate(sessionId, params, deps?.loadMessages);
+    if (!target) {
+      throw new Error("未找到可重新生成的上一轮提问，请刷新后重试");
+    }
+    const rewound = await executeCanonicalRewindWithRetry(
+      sessionId,
+      target.rowId,
+      {
+        turns: 1,
+        targetText: target.text,
+        targetUserOrdinal: params.userOrdinal,
+        expectedRoute,
+        persistentSessionId: params.persistentSessionId,
+        profile: params.profile,
+      },
+      deps,
+    );
+    const nextId = deps?.newRequestId ?? randomRequestId;
+    const submitReceipt = (await request(
+      "prompt.submit",
+      {
+        session_id: sessionId,
+        text: target.text,
+        submission_id: nextId(),
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
+        ...(expectedRoute ? { expected_route: expectedRoute } : {}),
+      },
+      { timeoutMs: 120_000 },
+    )) as Record<string, unknown> | null;
+
+    return SessionRegenerateResult.parse({
+      regenerated: true,
+      removed: rewound.removed,
+      text: target.text,
+      status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
+      turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
+      message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
+      client_message_id:
+        typeof submitReceipt?.client_message_id === "string"
+          ? submitReceipt.client_message_id
+          : undefined,
+    });
+  };
+
+  if (isCanonical) {
+    return await runCanonicalRegenerate();
+  }
+
+  try {
+    const raw = await request(
+      "session.regenerate",
+      {
+        session_id: sessionId,
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
+      },
+      { timeoutMs: 120_000 },
+    );
+    return parseGatewayResult(SessionRegenerateResult, raw, "session.regenerate");
+  } catch (error) {
+    if (!isGatewayMethodNotFound(error)) throw error;
+    return await runCanonicalRegenerate();
   }
 }
 
@@ -427,6 +582,8 @@ export async function requestResilientBranch(
 ): Promise<SessionBranchResult> {
   ensureGatewayRuntime();
   const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
+  const persistentId = params?.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
+  const wiredProfile = wireProfile(params?.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
 
   const callBranch = async (throughRowId?: number): Promise<SessionBranchResult> => {
     const raw = await request(
@@ -438,6 +595,7 @@ export async function requestResilientBranch(
         ...(throughRowId !== undefined ? { through_row_id: throughRowId } : {}),
         ...(params?.count !== undefined ? { count: params.count } : {}),
         ...(params?.idempotencyKey ? { idempotency_key: params.idempotencyKey } : {}),
+        ...(wiredProfile ? { profile: wiredProfile } : {}),
       },
       { timeoutMs: 60_000 },
     );

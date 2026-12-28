@@ -17,7 +17,13 @@ import { sessionRoute } from "@/lib/session-profile";
 
 interface CreateAndSendOptions {
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
-  createSession?: (options?: { cwd?: string; reasoningEffort?: ReasoningEffort | null }) => Promise<string>;
+  createSession?: (options?: {
+    cwd?: string;
+    reasoningEffort?: ReasoningEffort | null;
+    model?: string | null;
+    provider?: string | null;
+    profile?: string | null;
+  }) => Promise<string>;
   /** 在哪个档案里新建对话；不传是当前档案。 */
   profile?: string | null;
   /** Invoked synchronously right before switching route into the newly created session. */
@@ -45,12 +51,18 @@ export function useCreateAndSendSession() {
     // remains as a hot-update for adopted draft sessions and live agents.
     // Wait in parallel for in-flight DetailRoute/markdown preloads (capped at
     // 250ms) so switching routes never flashes a Suspense loading blank.
+    const createModel = payload.modelSelection?.model?.trim() || undefined;
+    const createProvider = createModel
+      ? (payload.modelSelection?.provider?.trim() || undefined)
+      : undefined;
     const [sessionId] = await Promise.all([
       (options?.createSession ?? createSession)({
         cwd: workspacePath,
         ...(payload.reasoningEffort
           ? { reasoningEffort: payload.reasoningEffort }
           : {}),
+        ...(createModel ? { model: createModel } : {}),
+        ...(createProvider ? { provider: createProvider } : {}),
         ...(options?.profile ? { profile: options.profile } : {}),
       }),
       awaitRoutePreload("detail", 250),
@@ -63,7 +75,11 @@ export function useCreateAndSendSession() {
     }
     try {
       await submitPrompt({
-        kind: "new", sessionId, defaultModel: options?.defaultModel,
+        kind: "new",
+        sessionId,
+        ownerProfile: options?.profile ?? undefined,
+        defaultModel: options?.defaultModel,
+        expectedSelection: payload.modelSelection ?? options?.defaultModel,
         open() {
           options?.onBeforeOpen?.(sessionId, { title });
           setActiveSessionId(sessionId);

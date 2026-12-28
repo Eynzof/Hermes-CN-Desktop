@@ -122,15 +122,17 @@ it("直达历史会话后立刻连点发送，保留后来输入的草稿，原�
   expect(editor.value).toBe("next draft");
 });
 
-it("无法确认模型时保留重试入口，详情恢复后显示原模型", async () => {
+it("无法确认模型时阻止静默发送并保留重试入口，详情恢复后显示原模型", async () => {
   const refetch = vi.fn();
   sessionQuery.mockReturnValue({ data: undefined, isError: false, refetch });
   usage.mockRejectedValue(new Error("offline"));
   resume.mockImplementation(async (id: string) => id);
   const rerender = openConversation();
-  fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "test" } });
+  const editor = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+  fireEvent.change(editor, { target: { value: "test" } });
   fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
-  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1), { timeout: 3500 });
+  await waitFor(() => expect(screen.getByRole("button", { name: /模型.*无法确认模型/ })).toBeTruthy(), { timeout: 3500 });
+  expect(submit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /模型.*无法确认模型/ }));
   const dialog = screen.getByRole("dialog");
   fireEvent.click(within(dialog).getByRole("button", { name: "重新读取对话模型" }));

@@ -1,5 +1,4 @@
 import { stoppingTurnsAtom, type StopOutcome } from "@/stores/stopping-turn";
-import { confirmSessionModel } from "@/lib/confirm-session-model";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
@@ -52,8 +51,8 @@ import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estim
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
-import { recordModelUsage } from "@/lib/model-usage-log";
-import { readSessionModelOverride, storedSessionModel } from "@/lib/session-model-override";
+import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
+import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import {
   composerDraftStorageKey,
   readComposerDraftByKey,
@@ -212,11 +211,8 @@ export function DetailRoute() {
   const { data: modelOptionsCache } = useModelOptions();
   const activeProfile = useActiveProfileName();
   const preview = useSessionPreviewPanel(activeProfile, resolvePersistentSessionId(urlTaskId));
-  const [pickedModel, setPickedModel] = useState<{ sessionId: string; selection: ComposerModelSelection } | null>(null);
-  const selectedModel = useMemo(() => {
-    if (!taskId) return null;
-    return pickedModel?.sessionId === taskId ? pickedModel.selection : readSessionModelOverride(taskId);
-  }, [pickedModel, taskId]);
+  const [dismissedConflictKey, setDismissedConflictKey] = useState<string | null>(null);
+  const [switchingModel, setSwitchingModel] = useState(false);
   // 思考强度是每个对话自己的：先看刚在这个对话里选的，再看会话详情里存的，
   // 没单独设过的看全局配置。
   const [pickedEfforts, setPickedEffort] = useAtom(pickedEffortsAtom);
@@ -250,14 +246,15 @@ export function DetailRoute() {
   const stop = useAtomValue(stoppingTurnsAtom)[runtimeSessionId ?? taskId ?? ""];
   const notices = useAtomValue(promptNoticesAtom);
   const deliveryNotices = useMemo(() => Object.values(notices).filter((notice) =>
-    notice.profile === activeProfile && (
+    notice.profile === ownerProfile && (
       [taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId].includes(notice.sessionId) ||
       resolvePersistentSessionId(notice.sessionId) === restSessionId
     )),
-  [notices, activeProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
+  [notices, ownerProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
   const [sessionUsage, setSessionUsage, refreshUsage] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
+    ownerProfile,
     runtimeIsBusy,
     getSessionUsage,
   });
@@ -369,14 +366,34 @@ export function DetailRoute() {
     }
     return undefined;
   }, [ownerProfile, queryClient, restSessionId, sessionSummary, taskId]);
-  const recordedModel = useMemo(() => storedSessionModel(sessionData), [sessionData]);
-  const { model: contextSelection, confirm, status } = useSessionModelConfirmation({
-    profile: ownerProfile, sessionId: restSessionId, detail: recordedModel, selected: selectedModel,
-    history: historyModel, usage: sessionUsage, refresh: refreshUsage,
+  const {
+    route: authoritativeRoute,
+    model: contextSelection,
+    pendingRoute,
+    conflict: routeConflict,
+    expectedRouteToken,
+    confirm,
+    status: routeStatus,
+  } = useSessionModelConfirmation({
+    profile: ownerProfile,
+    sessionId: restSessionId,
+    gatewaySessionId: usageGatewaySessionId,
+    sessionDetail: sessionData,
+    detailUpdatedAt: sessionQuery.dataUpdatedAt,
+    history: historyModel,
+    usage: sessionUsage,
+    switching: switchingModel,
+    supportsRouteGuard: gateway.hasRouteGuard?.() ?? false,
+    refresh: refreshUsage,
   });
   const model = contextSelection?.model;
-  const unresolvedModelStatus = status ?? (sessionQuery.isError ? "failed"
+  const unresolvedModelStatus = routeStatus ?? (sessionQuery.isError ? "failed"
     : sessionData || !restSessionId ? "unrecorded" : "loading");
+  const effectiveModelStatus = routeStatus ?? (model ? undefined : unresolvedModelStatus);
+  const conflictKey = routeConflict
+    ? `${authoritativeRoute?.token ?? ""}:${routeConflict.dropped_model}:${routeConflict.reason}`
+    : null;
+  const visibleRouteConflict = routeConflict && conflictKey !== dismissedConflictKey ? routeConflict : null;
 
   // Only Core can establish the directory used by this conversation's tools.
   const storedSession = sessionData ?? sessionSummary;
@@ -622,6 +639,8 @@ export function DetailRoute() {
     taskId,
     restSessionId,
     ownerProfile,
+    expectedRouteToken,
+    currentModelSelection: contextSelection,
     sessionSummary: storedSession,
     workspacePath: effectiveWorkspace,
     messages: chatMessages,
@@ -671,10 +690,31 @@ export function DetailRoute() {
     };
   }, [ensureGatewaySession, ownerProfile, queryClient, restSessionId, runManualCompress, taskId]);
 
+  const restoreComposerDraft = useCallback(
+    (draft: { text: string; attachments?: ComposerAttachment[] }) => {
+      setComposerPrefill((prefill) => ({
+        text: draft.text,
+        attachments: draft.attachments,
+        nonce: prefill.nonce + 1,
+        sessionId: taskId,
+      }));
+    },
+    [taskId],
+  );
+  const clearComposerDraft = useCallback(() => {
+    writeComposerDraftByKey(composerDraftKey, "");
+    setComposerPrefill((prefill) => ({ text: "", nonce: prefill.nonce + 1, sessionId: taskId }));
+  }, [composerDraftKey, taskId]);
+
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
-    delivery: { queued?: boolean; stoppedTurn?: Promise<StopOutcome> } = {},
+    delivery: {
+      queued?: boolean;
+      queuedEntryId?: string;
+      expectedRoute?: string;
+      stoppedTurn?: Promise<StopOutcome>;
+    } = {},
   ) => {
     if (!taskId) return;
     const sessionKeys = [taskId, restSessionId, runtimeSessionId];
@@ -683,13 +723,36 @@ export function DetailRoute() {
       updateRecordedPromptAttachment(sessionKeys, id, patch);
       updateAttachment(id, patch);
     };
+    const frozenExpectedRoute = delivery.expectedRoute ?? expectedRouteToken;
     await submitRecoverable({
-      kind: "existing", sessionId: taskId, persistentId: restSessionId, connect: connectForPrompt, ...delivery,
+      kind: "existing",
+      sessionId: taskId,
+      persistentId: restSessionId,
+      ownerProfile,
+      expectedRoute: frozenExpectedRoute,
+      expectedSelection: contextSelection,
+      onUnconfirmedRoute: (failedPayload) => {
+        restoreComposerDraft({ text: failedPayload.text, attachments: failedPayload.attachments });
+      },
+      connect: connectForPrompt,
+      ...delivery,
     }, {
       ...payload,
       workspacePath: (sessionWorkspaceMissing ? "" : sessionWorkspace) || undefined,
     }, { updateAttachment: wrappedUpdateAttachment });
-  }, [connectForPrompt, restSessionId, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing, submitRecoverable, taskId]);
+  }, [
+    connectForPrompt,
+    contextSelection,
+    expectedRouteToken,
+    ownerProfile,
+    restSessionId,
+    restoreComposerDraft,
+    runtimeSessionId,
+    sessionWorkspace,
+    sessionWorkspaceMissing,
+    submitRecoverable,
+    taskId,
+  ]);
 
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
@@ -765,7 +828,11 @@ export function DetailRoute() {
         if (slashExec.action === "retry") {
           const sessionId = await ensureGatewaySession();
           try {
-            await regenerateSessionMessage(sessionId);
+            await regenerateSessionMessage(sessionId, {
+              expectedRoute: expectedRouteToken,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
+            });
           } catch (error) {
             appendNotice({ sessionId, text: `重新生成失败：${humanizeGatewayError(error)}`, level: "error" });
           }
@@ -806,7 +873,17 @@ export function DetailRoute() {
     // gateway processes the skip, and that transition drains the queue.
     if (runtimeIsBusy) {
       const { deliveryMode, ...queued } = payload;
-      const entry = enqueueQueuedPrompt(queueKey, { ...queued, ownerProfile }, Date.now());
+      const entry = enqueueQueuedPrompt(
+        queueKey,
+        {
+          ...queued,
+          ownerProfile,
+          routeToken: expectedRouteToken,
+          routeModel: pendingRoute?.model ?? model,
+          routeProvider: pendingRoute?.provider ?? contextSelection?.provider,
+        },
+        Date.now(),
+      );
       // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
       if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
     }
@@ -831,13 +908,18 @@ export function DetailRoute() {
     chatMessages,
     checkpoints,
     commandsCatalog.commands,
+    contextSelection?.provider,
     ensureGatewaySession,
     execSlashCommand,
+    expectedRouteToken,
     messageActions,
+    model,
     navigate,
     openPendingMemoryDialog,
     ownerProfile,
     pendingClarification,
+    pendingRoute?.model,
+    pendingRoute?.provider,
     prefillComposerText,
     queueKey,
     regenerateSessionMessage,
@@ -845,6 +927,7 @@ export function DetailRoute() {
     runManualCompress,
     runtimeIsBusy,
     runtimeSessionId,
+    restSessionId,
     stop,
     submitPayload,
     taskId,
@@ -880,6 +963,9 @@ export function DetailRoute() {
     runtimeIsBusy,
     normalCompletions: runtime.normalCompletionCount ?? 0,
     enabledSkillNames,
+    currentRouteToken: expectedRouteToken,
+    currentRouteModel: pendingRoute?.model ?? model,
+    currentRouteProvider: pendingRoute?.provider ?? contextSelection?.provider,
     submitPayload,
     redirectSession,
     timelineRef,
@@ -925,30 +1011,31 @@ export function DetailRoute() {
   // model" — useModelInfo gives us that without needing a live session.
   // 别的档案的对话按那个档案列模型（服务商、密钥可能不一样）。
   const loadModelOptions = useCallback(
-    () => (isOtherProfile ? getModelOptions(undefined, ownerProfile) : getModelOptions()),
-    [getModelOptions, isOtherProfile, ownerProfile],
+    () => getModelOptions(undefined, ownerProfile),
+    [getModelOptions, ownerProfile],
   );
 
   const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
-  const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
-    const gatewaySessionId = await ensureGatewaySession();
-    // Guarded (expensive) picks need the user's OK first; a cancel throws and
-    // leaves both the session and the displayed model unchanged.
-    const result = await confirmSessionModel(setSessionModel, confirmModel, gatewaySessionId, selection.model, selection.provider);
-    if (taskId) setPickedModel({
-      sessionId: taskId,
-      selection: { ...selection, contextWindow: resolveModelContextWindow(config, selection) },
-    });
-    recordModelUsage(selection);
-    if (result.deferred) {
-      appendNotice({ sessionId: gatewaySessionId, text: `这次回复结束后，将改用 ${selection.model}。`, level: "info" });
-    } else if (result.warning?.trim()) {
-      appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
-    }
-    await getSessionUsage(gatewaySessionId)
-      .then(setSessionUsage)
-      .catch(() => {});
-  }, [appendNotice, config, confirmModel, ensureGatewaySession, getSessionUsage, setSessionModel, setSessionUsage, taskId]);
+  const routeMismatchRecovery = useRouteMismatchRecovery({
+    ownerProfile,
+    taskId,
+    restSessionId,
+    runtimeSessionId,
+    queueKey,
+    enabledSkillNames,
+    ensureGatewaySession,
+    setSessionModel,
+    confirmModel,
+    submitPayload,
+    editSessionMessage: gateway.editSessionMessage,
+    regenerateSessionMessage,
+    getSessionUsage,
+    setSessionUsage,
+    onRestoreDraft: restoreComposerDraft,
+    onClearDraft: clearComposerDraft,
+    onSwitchingChange: setSwitchingModel,
+  });
+  const onModelSelect = routeMismatchRecovery.onModelSelect;
 
   const onConfigureProvider = useCallback((providerId: string) => {
     const base = isSubscriptionProviderSlug(providerId) ? "/subscriptions" : "/models";
@@ -964,13 +1051,13 @@ export function DetailRoute() {
     setPickedEffort([runtimeSessionId, taskId], effort);
     try {
       const gatewaySessionId = await ensureGatewaySession();
-      await setSessionReasoningEffort(gatewaySessionId, effort);
+      await setSessionReasoningEffort(gatewaySessionId, effort, ownerProfile);
     } catch (error) {
       // 没设成功：退回显示这个对话实际用的档位。
       setPickedEffort([runtimeSessionId, taskId], null);
       console.error("设置思考强度失败：", error);
     }
-  }, [ensureGatewaySession, runtimeSessionId, setPickedEffort, setSessionReasoningEffort, taskId]);
+  }, [ensureGatewaySession, ownerProfile, runtimeSessionId, setPickedEffort, setSessionReasoningEffort, taskId]);
 
   const onStop = useCallback(async () => {
     const sessionId = runtimeSessionId ?? taskId;
@@ -1041,7 +1128,7 @@ export function DetailRoute() {
     live: sessionUsage,
     modelInfo,
     session: sessionData,
-    selectedModel,
+    selectedModel: contextSelection,
     selectedContextMax,
     estimatedUsed: estimatedContextUsed,
   });
@@ -1201,12 +1288,31 @@ export function DetailRoute() {
           <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
             <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
             <div className={s.composerArea} data-part="composer-area">
+              {visibleRouteConflict ? (
+                <RouteConflictBanner
+                  conflict={visibleRouteConflict}
+                  activeModel={model ?? authoritativeRoute?.model ?? ""}
+                  onDismiss={() => setDismissedConflictKey(conflictKey)}
+                />
+              ) : null}
+              {routeMismatchRecovery.mismatch ? (
+                <RouteMismatchBanner
+                  mismatch={routeMismatchRecovery.mismatch}
+                  busy={routeMismatchRecovery.busy}
+                  error={routeMismatchRecovery.error}
+                  onSwitchAndSend={() => void routeMismatchRecovery.switchAndSend()}
+                  onUseActualAndSend={() => void routeMismatchRecovery.useActualAndSend()}
+                  onDismiss={routeMismatchRecovery.dismiss}
+                />
+              ) : null}
               <QueuePanel
                 entries={sendQueue.queuedPrompts}
                 busy={runtimeIsBusy}
                 editingId={null}
                 sendingId={sendQueue.steeringQueuedId}
                 notice={sendQueue.steerNotice}
+                errorNotice={sendQueue.drainError}
+                routeDriftHold={sendQueue.routeDriftHold}
                 onSendNow={sendQueue.onQueueSendNow}
                 onEdit={sendQueue.onQueueEdit}
                 onDelete={sendQueue.onQueueDelete}
@@ -1234,7 +1340,9 @@ export function DetailRoute() {
               voiceProfile={ownerProfile}
               modelPicker={{
                 selected: contextSelection,
-                sessionModelStatus: model ? undefined : unresolvedModelStatus,
+                pendingRoute,
+                profileScope: ownerProfile,
+                sessionModelStatus: effectiveModelStatus,
                 onRetrySessionModel: () => {
                   void sessionQuery.refetch();
                   if (usageGatewaySessionId) void refreshUsage(usageGatewaySessionId);
@@ -1243,7 +1351,7 @@ export function DetailRoute() {
                 initialOptions: isOtherProfile ? null : modelOptionsCache ?? null,
                 onSelect: onModelSelect,
                 onConfigureProvider,
-                disabled: runtimeIsBusy,
+                disabled: runtimeIsBusy || switchingModel,
               }}
               reasoningPicker={{
                 value: reasoningEffort,
