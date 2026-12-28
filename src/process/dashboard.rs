@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+#[cfg(unix)]
+use crate::process::port_lock::process_group_kill_target;
 use crate::process::port_lock::{
     claim_port_set, cleanup_stale_port_locks, pid_is_running, release_orphaned_port_locks,
     reset_local_claims, PortLock,
@@ -510,10 +512,9 @@ fn request_dashboard_shutdown(
 
 #[cfg(unix)]
 pub(crate) fn signal_process_group(pid: u32, signal: libc::c_int) {
-    if pid == 0 {
+    let Some(pgid) = process_group_kill_target(pid) else {
         return;
-    }
-    let pgid = -(pid as libc::pid_t);
+    };
     let rc = unsafe { libc::kill(pgid, signal) };
     if rc != 0 {
         log::debug!(
@@ -3708,5 +3709,16 @@ mod tests {
             Some("tok"),
             Duration::from_millis(500)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_process_group_ignores_zero_one_and_out_of_range_pids() {
+        for pid in [0, 1, 0x8000_0000, u32::MAX] {
+            assert_eq!(process_group_kill_target(pid), None);
+            // Must return without overflowing `-i32::MIN`, signaling group 0,
+            // broadcasting `-1`, or wrapping `u32::MAX` to PID 1.
+            signal_process_group(pid, libc::SIGKILL);
+        }
     }
 }
