@@ -24,8 +24,8 @@ on:
         default: daily
         required: true
       bundled_runtime_tag:
-        description: "Pinned Hermes-CN-Core runtime tag (e.g. runtime-v1.0.3-cn.14)"
-        default: "runtime-v1.0.3-cn.14"
+        description: "Pinned Hermes-CN-Core runtime tag (e.g. runtime-v1.0.3-cn.16)"
+        default: "runtime-v1.0.3-cn.16"
         required: true
       bundled_runtime_channel:
         description: "Runtime manifest channel"
