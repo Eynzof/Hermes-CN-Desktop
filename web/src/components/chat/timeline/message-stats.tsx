@@ -7,6 +7,7 @@ import {
   formatTokPerSec,
   formatTokens,
 } from "@/lib/format";
+import { observeScrollFrames, type WheelMove } from "@/lib/scroll-frame";
 import type { AssistantMessageStats, ChatMessage } from "../chat-types";
 import { TraceChatContext } from "../preview-rail/trace-context";
 import traceStyles from "../preview-rail/trace-tab.module.css";
@@ -123,7 +124,6 @@ export function MessageStatsFooter({
 }) {
   const traceChat = useContext(TraceChatContext);
   const [open, setOpen] = useState(false);
-  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const canOpenTrace = Boolean(onOpenTrace || traceChat);
@@ -139,18 +139,19 @@ export function MessageStatsFooter({
     traceChat?.openTraceForMessage({ messageId: resolvedId });
   }, [messageId, onOpenTrace, traceChat]);
 
-  const updatePosition = useCallback((closeIfHidden = false) => {
+  const measurePosition = useCallback((closeIfHidden = false, move?: WheelMove) => {
     const button = buttonRef.current;
     const popover = popoverRef.current;
     if (!button || !popover || typeof window === "undefined") return;
 
-    const anchor = button.getBoundingClientRect();
     const scrollHost = button.closest<HTMLElement>('[data-part="timeline-scroll"]');
+    const rect = button.getBoundingClientRect();
+    const dy = move && move.el === scrollHost ? move.top - scrollHost.scrollTop : 0;
+    const anchor = { top: rect.top - dy, bottom: rect.bottom - dy, left: rect.left, right: rect.right };
     const hostRect = scrollHost?.getBoundingClientRect();
     if (closeIfHidden) {
       if (hostRect && (anchor.bottom < hostRect.top || anchor.top > hostRect.bottom)) {
-        setOpen(false);
-        return;
+        return () => setOpen(false);
       }
       if (
         anchor.bottom < 0 ||
@@ -158,35 +159,36 @@ export function MessageStatsFooter({
         anchor.right < 0 ||
         anchor.left > window.innerWidth
       ) {
-        setOpen(false);
-        return;
+        return () => setOpen(false);
       }
     }
 
     const popRect = popover.getBoundingClientRect();
-    setPlacement(
-      computeStatsPopoverPlacement(
-        anchor,
-        {
-          width: popRect.width || popover.offsetWidth || 240,
-          height: popRect.height || popover.offsetHeight || 160,
-        },
-        {
-          width: window.innerWidth,
-          height: window.innerHeight,
-          minTop: hostRect ? Math.max(VIEWPORT_MARGIN_PX, hostRect.top + 4) : VIEWPORT_MARGIN_PX,
-        },
-      ),
+    const { top, left, side } = computeStatsPopoverPlacement(
+      anchor,
+      {
+        width: popRect.width || popover.offsetWidth || 240,
+        height: popRect.height || popover.offsetHeight || 160,
+      },
+      {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        minTop: hostRect ? Math.max(VIEWPORT_MARGIN_PX, hostRect.top + 4) : VIEWPORT_MARGIN_PX,
+      },
     );
+    // Tracking the button only moves this fixed portal. Keep React out of
+    // the frame loop until the button leaves the viewport and we close it.
+    const transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0px)`;
+    return () => {
+      if (popover.style.transform !== transform) popover.style.transform = transform;
+      if (popover.dataset.side !== side) popover.dataset.side = side;
+    };
   }, []);
 
   useIsomorphicLayoutEffect(() => {
-    if (!open) {
-      setPlacement(null);
-      return;
-    }
-    updatePosition(false);
-  }, [open, stats, updatePosition]);
+    if (!open) return;
+    measurePosition()?.();
+  }, [open, stats, measurePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -205,13 +207,15 @@ export function MessageStatsFooter({
       buttonRef.current?.focus();
     };
 
-    let rafId: number | null = null;
-    const onScrollOrResize = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        updatePosition(true);
-      });
+    // Capture also sees sibling panes and scrollable content in the portal.
+    // Only the viewport or an ancestor of the button can move the anchor.
+    const movesButton = (target: EventTarget | null) =>
+      !(target instanceof Element) || target.contains(buttonRef.current);
+    const frames = observeScrollFrames((move, requested) => {
+      if (requested || (move && movesButton(move.el))) return measurePosition(true, move);
+    });
+    const onScrollOrResize = (event: Event) => {
+      if (movesButton(event.target)) frames.request();
     };
 
     document.addEventListener("mousedown", onMouseDown);
@@ -219,13 +223,13 @@ export function MessageStatsFooter({
     window.addEventListener("scroll", onScrollOrResize, { passive: true, capture: true });
     window.addEventListener("resize", onScrollOrResize, { passive: true });
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      frames.disconnect();
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScrollOrResize, { capture: true });
       window.removeEventListener("resize", onScrollOrResize);
     };
-  }, [open, updatePosition]);
+  }, [open, measurePosition]);
 
   const inlineParts: string[] = [];
   if (stats.ttftMs !== undefined) inlineParts.push(`TTFT ${formatDurationMs(stats.ttftMs)}`);
@@ -256,12 +260,7 @@ export function MessageStatsFooter({
             className={s.messageStatsPopover}
             role="dialog"
             aria-label="回复详细统计"
-            data-side={placement?.side ?? "top"}
-            style={
-              placement
-                ? { top: `${Math.round(placement.top)}px`, left: `${Math.round(placement.left)}px` }
-                : { top: 0, left: 0, visibility: "hidden" }
-            }
+            style={{ top: 0, left: 0 }}
           >
             <dl>
               {stats.ttftMs !== undefined ? (

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestWheelFrame } from "@/lib/scroll-frame";
 import { DEFAULT_MESSAGE_ACTION_CAPABILITIES } from "@/lib/message-actions";
 import { MessageTimeline } from "../message-timeline";
 import type { ChatMessage } from "../chat-types";
@@ -156,6 +157,46 @@ describe("MessageStatsFooter Portal & footer layout order", () => {
     // Closing the dialog cancels any pending rAF
     fireEvent.keyDown(window, { key: "Escape" });
     expect(cancelSpy).toHaveBeenCalledWith(1);
+  });
+
+  it("ignores unrelated panes, tracks its own timeline and closes when the anchor scrolls out", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    render(
+      <>
+        <div data-part="timeline-scroll" data-testid="timeline">
+          <MessageStatsFooter stats={{ tokensTotal: 128 }} />
+        </div>
+        <aside data-testid="sibling" />
+      </>,
+    );
+    const timeline = screen.getByTestId("timeline");
+    const toggle = screen.getByRole("button", { name: "查看详细统计" });
+    vi.spyOn(timeline, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 50, 600, 500));
+    const anchor = vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 360, 16, 16));
+    fireEvent.click(toggle);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.style.transform).toBe("translate3d(100px, 192px, 0px)");
+    anchor.mockClear();
+    for (let i = 0; i < 60; i++) fireEvent.scroll(screen.getByTestId("sibling"));
+    expect(frames).toHaveLength(0);
+    expect(anchor).not.toHaveBeenCalled();
+
+    // Coalesce the scroll notification and the next wheel write. At read
+    // time the button is still at y=360, but this frame moves it to y=80.
+    const apply = vi.fn(() => { timeline.scrollTop = 280; });
+    requestWheelFrame(() => ({ el: timeline, top: 280, apply }));
+    fireEvent.scroll(timeline);
+    expect(frames).toHaveLength(1);
+    act(() => frames.shift()!(16));
+    expect(anchor).toHaveBeenCalledBefore(apply);
+    expect(dialog.dataset.side).toBe("bottom");
+    expect(dialog.style.transform).toBe("translate3d(100px, 104px, 0px)");
+
+    anchor.mockReturnValue(new DOMRect(100, 20, 16, 16));
+    fireEvent.scroll(timeline);
+    act(() => frames.shift()!(32));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("displays positive reasoningTokens separately in popover and inline risk row without adding to output", () => {

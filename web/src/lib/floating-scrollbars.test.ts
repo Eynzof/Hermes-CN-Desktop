@@ -158,6 +158,7 @@ describe("startFloatingScrollbars", () => {
   afterEach(() => {
     cleanup?.();
     cleanup = null;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
     document.body.innerHTML = "";
@@ -208,7 +209,7 @@ describe("startFloatingScrollbars", () => {
     expect(parseFloat(yThumb.style.height)).toBeGreaterThan(100);
     expect(parseFloat(yThumb.style.height)).toBeLessThan(120);
     // Horizontal x coordinate = left (100) + width (300) - SIZE (3) - INSET (2) = 395
-    expect(yThumb.style.transform).toContain(`translate(${100 + 300 - FLOATING_SCROLLBAR_SIZE_PX - FLOATING_SCROLLBAR_INSET_PX}px,`);
+    expect(yThumb.style.transform).toContain(`translate3d(${100 + 300 - FLOATING_SCROLLBAR_SIZE_PX - FLOATING_SCROLLBAR_INSET_PX}px,`);
 
     // Still visible just before 900ms
     vi.advanceTimersByTime(FLOATING_SCROLLBAR_HIDE_AFTER_MS - 50);
@@ -334,6 +335,130 @@ describe("startFloatingScrollbars", () => {
     p3.dispatchEvent(new Event("scroll", { bubbles: false }));
     flushRaf();
     expect(activeThumbs(h3)).toHaveLength(0);
+  });
+
+  it("keeps both axes transform-only and finishes all pane reads before any write for 60 frames", () => {
+    mockMatchMedia(true);
+    cleanup = startFloatingScrollbars();
+    const { pane, host, child } = createScrollablePane({ overflowX: "auto", scrollWidth: 900 });
+    const other = createScrollablePane({ left: 450 });
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    const [y, x] = activeThumbs(host);
+    expect(y.dataset.axis).toBe("y");
+    expect(x.dataset.axis).toBe("x");
+
+    // Pointer takeover reuses the mounted pair. A second pane can scroll
+    // independently without losing or remounting the first pane's bar.
+    child.dispatchEvent(makePointerEvent("pointerover", { clientX: 395, clientY: 100 }));
+    other.pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    expect(activeThumbs(host)[0]).toBe(y);
+    const [otherY] = activeThumbs(other.host);
+    const styles = vi.spyOn(window, "getComputedStyle");
+    const rects = [pane, other.pane, y, x, otherY, y.parentElement!, otherY.parentElement!]
+      .map((node) => vi.spyOn(node, "getBoundingClientRect"));
+    const append = vi.spyOn(Element.prototype, "append");
+    const height = vi.spyOn(y.style, "height", "set");
+    const width = vi.spyOn(x.style, "width", "set");
+    const writes = [y, x, otherY].map((thumb) => vi.spyOn(thumb.style, "transform", "set"));
+    const reads = [
+      vi.spyOn(pane, "scrollLeft", "get"),
+      vi.spyOn(pane, "scrollTop", "get"),
+      vi.spyOn(other.pane, "scrollTop", "get"),
+    ];
+    for (let i = 1; i <= 60; i++) {
+      pane.scrollTop = other.pane.scrollTop = i * 8;
+      pane.scrollLeft = i * 4;
+      pane.dispatchEvent(new Event("scroll"));
+      other.pane.dispatchEvent(new Event("scroll"));
+      expect(rafQueue).toHaveLength(1);
+      flushRaf();
+      const lastRead = Math.max(...reads.map((spy) => spy.mock.invocationCallOrder.at(-1)!));
+      const firstWrite = Math.min(...writes.map((spy) => spy.mock.invocationCallOrder.at(-1)!));
+      expect(lastRead).toBeLessThan(firstWrite);
+    }
+    for (const spy of [styles, append, ...rects, height, width]) expect(spy).not.toHaveBeenCalled();
+    for (const spy of writes) expect(spy).toHaveBeenCalledTimes(60);
+  });
+
+  it("mounts before measuring a transformed origin and refreshes geometry only on invalidation", async () => {
+    mockMatchMedia(true);
+    let notifyResize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private notify: () => void) {}
+      observe() { notifyResize = this.notify; }
+      disconnect() {}
+    });
+    cleanup = startFloatingScrollbars();
+    const { host, pane } = createScrollablePane({ scrollPaddingRight: "10px" });
+    pane.dispatchEvent(new Event("scroll"));
+    rafQueue.shift()!.cb(0);
+    expect(activeThumbs(host)).toHaveLength(0);
+    const origin = allThumbs(host)[0].parentElement!;
+    const rect = vi.spyOn(origin, "getBoundingClientRect").mockReturnValue(new DOMRect(25, 15));
+    flushRaf();
+    const [y] = activeThumbs(host);
+    expect(y.style.transform).toBe("translate3d(360px, 37px, 0)");
+    const transform = vi.spyOn(y.style, "transform", "set");
+    const height = vi.spyOn(y.style, "height", "set");
+    const styles = vi.spyOn(window, "getComputedStyle");
+    pane.scrollTop = 0.1;
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    expect(transform).not.toHaveBeenCalled();
+    Object.defineProperty(pane, "scrollHeight", { value: 2400 });
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    expect(height).toHaveBeenCalledTimes(1);
+    expect(styles).not.toHaveBeenCalled();
+    expect(rect).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(pane, "clientWidth", { value: 320 });
+    notifyResize();
+    window.dispatchEvent(new Event("resize"));
+    flushRaf();
+    expect(y.style.transform).toContain("translate3d(380px,");
+    expect(styles).toHaveBeenCalledTimes(1);
+    expect(rect).toHaveBeenCalledTimes(2);
+
+    // A dock can change inherited scroll padding without resizing the pane.
+    host.style.setProperty("--h-timeline-bottom-inset", "100px");
+    await Promise.resolve();
+    flushRaf();
+    expect(styles).toHaveBeenCalledTimes(2);
+    pane.style.scrollPaddingBottom = "100px";
+    await Promise.resolve();
+    flushRaf();
+    expect(parseFloat(y.style.height)).toBe(46);
+    pane.setAttribute("data-no-floating-scrollbar", "");
+    await Promise.resolve();
+    flushRaf();
+    expect(activeThumbs(host)).toHaveLength(0);
+  });
+
+  it("drags the horizontal thumb with rounded corners and cleans up a pending mount", () => {
+    mockMatchMedia(true);
+    cleanup = startFloatingScrollbars();
+    const { host, pane } = createScrollablePane({ overflowX: "auto", scrollWidth: 900 });
+    pane.style.borderBottomLeftRadius = "12px";
+    pane.style.borderBottomRightRadius = "18px";
+    pane.dispatchEvent(new Event("scroll"));
+    flushRaf();
+    const x = activeThumbs(host).find((t) => t.dataset.axis === "x")!;
+    expect(x.style.width).toBe("86px");
+    expect(x.style.transform).toBe("translate3d(114px, 445px, 0)");
+    x.dispatchEvent(makePointerEvent("pointerdown", { clientX: 120 }));
+    x.dispatchEvent(makePointerEvent("pointermove", { clientX: 210 }));
+    expect(pane.scrollLeft).toBe(300);
+    x.dispatchEvent(makePointerEvent("pointercancel"));
+    const next = createScrollablePane();
+    next.pane.dispatchEvent(new Event("scroll"));
+    rafQueue.shift()!.cb(0);
+    cleanup();
+    cleanup = null;
+    expect(rafQueue).toHaveLength(0);
+    expect(allThumbs()).toHaveLength(0);
   });
 
   it("cleanup removes dataset attribute, thumbs, and event listeners", () => {

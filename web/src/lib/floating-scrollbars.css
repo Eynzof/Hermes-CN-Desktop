@@ -1,23 +1,33 @@
-/* Floating overlay scrollbar thumbs (1:1 port of Monoid's scrollbars.css.ts).
+/* Floating overlay scrollbar thumbs.
    No z-index: layered by DOM placement (beside its pane), over the pane, under
    subsequent siblings (menus, popovers, dialogs). */
-.hermes-floating-scrollbar-thumb {
+.hermes-floating-scrollbar-origin {
   position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.hermes-floating-scrollbar-thumb {
+  position: absolute;
   left: 0;
   top: 0;
   border-radius: var(--h-radius-pill);
   background: var(--h-scrollbar-thumb);
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transition:
+    visibility 200ms linear,
     opacity 200ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
-    background-color 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
-    width 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1)),
-    height 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1));
-  will-change: transform, opacity;
+    background-color 120ms var(--h-ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .hermes-floating-scrollbar-thumb[data-on] {
+  will-change: transform, opacity;
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
 }
