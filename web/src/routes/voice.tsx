@@ -17,7 +17,11 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
-import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import {
+  getProfileSwitchGeneration,
+  isCurrentProfileGeneration,
+  useProfileSwitchGeneration,
+} from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import {
   getElevenLabsVoices,
@@ -517,6 +521,8 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
   const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
+  const switchGen = useProfileSwitchGeneration();
+  const mountSwitchGenRef = useRef(switchGen);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const mountedRef = useRef(true);
   const sttTimerRef = useRef<number | null>(null);
@@ -531,28 +537,43 @@ function VoiceRouteInner({ profile }: { profile: string }) {
     [store],
   );
 
+  const cancelActiveStt = useCallback(() => {
+    if (sttTimerRef.current !== null) {
+      window.clearTimeout(sttTimerRef.current);
+      sttTimerRef.current = null;
+    }
+    sttTimerResolveRef.current?.();
+    sttTimerResolveRef.current = null;
+    if (sttRecordingRef.current) {
+      sttRecordingRef.current = false;
+      micRecorderRef.current.cancel();
+    }
+  }, []);
+
+  const cancelActiveMedia = useCallback(() => {
+    cancelActiveStt();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+  }, [cancelActiveStt]);
+
+  // Cancel active mic/audio immediately if a soft profile switch begins before key={profile} unmounts.
+  useLayoutEffect(() => {
+    if (switchGen !== mountSwitchGenRef.current) {
+      cancelActiveMedia();
+    }
+  }, [cancelActiveMedia, switchGen]);
+
   // Only clean up media resources on true unmount / key={profile} switch — never on rerenders.
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (sttTimerRef.current !== null) {
-        window.clearTimeout(sttTimerRef.current);
-        sttTimerRef.current = null;
-      }
-      sttTimerResolveRef.current?.();
-      sttTimerResolveRef.current = null;
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = "";
-        audioRef.current = null;
-      }
-      if (sttRecordingRef.current) {
-        sttRecordingRef.current = false;
-        micRecorderRef.current.cancel();
-      }
+      cancelActiveMedia();
     };
-  }, []);
+  }, [cancelActiveMedia]);
 
   useEffect(() => {
     if (!config) return;
@@ -636,8 +657,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       sttRecordingRef.current = true;
       await micRecorderRef.current.start();
       if (!isScopeActive(startGen)) {
-        sttRecordingRef.current = false;
-        micRecorderRef.current.cancel();
+        cancelActiveStt();
         return;
       }
       await new Promise<void>((resolve) => {
@@ -648,7 +668,10 @@ function VoiceRouteInner({ profile }: { profile: string }) {
           resolve();
         }, testSeconds * 1000);
       });
-      if (!isScopeActive(startGen)) return;
+      if (!isScopeActive(startGen)) {
+        cancelActiveStt();
+        return;
+      }
       const recording = await micRecorderRef.current.stop();
       sttRecordingRef.current = false;
       if (!isScopeActive(startGen)) return;
@@ -662,20 +685,12 @@ function VoiceRouteInner({ profile }: { profile: string }) {
           : "识别完成，但没有识别出文字。请说得清楚一些，或换一个服务商试试。",
       });
     } catch (error) {
-      if (sttTimerRef.current !== null) {
-        window.clearTimeout(sttTimerRef.current);
-        sttTimerRef.current = null;
-      }
-      sttTimerResolveRef.current?.();
-      sttTimerResolveRef.current = null;
-      if (sttRecordingRef.current) {
-        sttRecordingRef.current = false;
-        micRecorderRef.current.cancel();
-      }
+      cancelActiveStt();
       if (isScopeActive(startGen)) {
         setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
       }
     } finally {
+      if (sttRecordingRef.current) cancelActiveStt();
       if (isScopeActive(startGen)) setSttTesting(false);
     }
   };

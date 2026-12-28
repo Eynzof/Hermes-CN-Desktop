@@ -632,6 +632,83 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  it("Step 2 detects re-login after logging out Codex so Logout Codex -> click Alibaba -> Re-login Codex persists Codex (P1-3)", async () => {
+    const onSaved = vi.fn();
+    mocks.envVars = { DASHSCOPE_CODING_API_KEY: { is_set: true, redacted_value: "sk-***ali" } };
+    let oauthData: Array<{ id: string; name: string; flow: string; status: { logged_in: boolean } }> = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.useOAuthProviders.mockImplementation((enabled?: boolean) => ({
+      data: enabled ? oauthData : [],
+      isLoading: false,
+    }));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderStep = (ui: React.ReactNode) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/guide"]}>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    // 1. Open Subscription tab while Codex is initially logged in.
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+
+    // 2. Log out of Codex.
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: false } },
+    ];
+    rerender(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    // 3. Click saved Alibaba Coding Plan.
+    fireEvent.click(screen.getByRole("button", { name: /通义百炼 Coding Plan/ }));
+
+    // 4. Re-login Codex — must be recognized as a new login overriding Alibaba!
+    oauthData = [
+      { id: "openai-codex", name: "ChatGPT / Codex", flow: "device_code", status: { logged_in: true } },
+    ];
+    mocks.fetchJSON.mockResolvedValueOnce({ model: "gpt-6.3-astra" });
+    rerender(
+      renderStep(
+        <StepModelSetup
+          backendReady={true}
+          replay={false}
+          onBack={vi.fn()}
+          onSkip={vi.fn()}
+          onSaved={onSaved}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: expect.objectContaining({ provider: "openai-codex", default: "gpt-6.3-astra" }),
+      }),
+    );
+  });
+
   it("LocalDiscoveryCard supports Magpie one-click multi-wire connect, rejects Ollama <64K, and imports env keys only on click", async () => {
     const importAllowlistedEnvKey = vi.fn().mockResolvedValue("sk-deepseek-imported-demo");
     (window as unknown as {

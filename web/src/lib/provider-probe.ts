@@ -95,6 +95,7 @@ async function probeWithMinimalRequest(
         ...buildHeaders(apiKey),
       },
       body: JSON.stringify(buildBody(model)),
+      redactSecrets: apiKey ? [apiKey] : undefined,
     });
     return {
       ok: true,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
@@ -169,5 +169,59 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     expect(alert.textContent).toContain("写入配置失败");
     expect(alert.className).toContain("feedbackErr");
     expect(alert.className).not.toContain("feedbackOk");
+  });
+
+  it("refuses destructive two-step extra_body wipe when removing provider.sort while preserving top_p=0.7, and completes full reset even if sub-tab unmounts mid-flight (P1-5)", async () => {
+    mocks.config = {
+      auxiliary: {
+        title_generation: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          extra_body: { provider: { sort: "price" }, top_p: 0.7 },
+        },
+      },
+    };
+    render(<AuxiliarySlotEditor taskId="title_generation" />);
+
+    // Delete provider.sort while keeping top_p=0.7.
+    const extraBodyArea = screen.getByPlaceholderText(/temperature/) as HTMLTextAreaElement;
+    fireEvent.change(extraBodyArea, { target: { value: '{"top_p": 0.7}' } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("原地删除 extra_body 中的部分字段");
+    // Must NEVER issue a destructive PUT with extra_body: "" that could wipe top_p on abort/500.
+    expect(mocks.patchConfig).not.toHaveBeenCalled();
+
+    // Full reset within the same profile must finish Step 2 ({ extra_body: {} }) even if sub-tab unmounts during Step 1.
+    cleanup();
+    let resolveStep1!: (val: { ok: boolean }) => void;
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockReset();
+    mocks.patchConfig
+      .mockImplementationOnce((patch: Record<string, any>) => {
+        persisted = coreDeepMerge(persisted, patch);
+        return new Promise<{ ok: boolean }>((resolve) => { resolveStep1 = resolve; });
+      })
+      .mockImplementationOnce(async (patch: Record<string, any>) => {
+        persisted = coreDeepMerge(persisted, patch);
+        return { ok: true };
+      });
+
+    const view = render(<AuxiliarySlotEditor taskId="title_generation" />);
+    fireEvent.click(screen.getByRole("button", { name: "改回自动" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
+
+    // Unmount editor (same-profile sub-tab switch) while Step 1 is pending.
+    view.unmount();
+    await act(async () => {
+      resolveStep1({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Step 2 must still run within the same profile so disk does not stay at extra_body: "".
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(2));
+    expect(persisted.auxiliary.title_generation.extra_body).toEqual({});
   });
 });

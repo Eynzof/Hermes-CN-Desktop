@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Provider as JotaiProvider, createStore } from "jotai";
+import { Provider as JotaiProvider, createStore, getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigSchemaResponse } from "@hermes/protocol";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
@@ -419,6 +419,52 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       await Promise.resolve();
     });
     expect(micMocks.cancel).toHaveBeenCalled();
+    expect(micMocks.stop).not.toHaveBeenCalled();
+  });
+
+  it("cancels active STT recording immediately when soft-switch generation advances before key={profile} unmounts (P1-1)", async () => {
+    vi.useFakeTimers();
+    const defaultStore = getDefaultStore();
+    defaultStore.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["config", "default"], {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], {});
+
+    render(
+      <JotaiProvider store={defaultStore}>
+        <QueryClientProvider client={qc}>
+          <VoiceRoute />
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试识别" }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(micMocks.start).toHaveBeenCalledTimes(1);
+
+    // Simulate soft-switch starting (advanceProfileSwitchGeneration) while uiStoreSnapshot is still pending
+    // and activeProfileAtom has NOT yet updated / unmounted VoiceRouteInner.
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      await Promise.resolve();
+    });
+
+    // Recording must be cancelled IMMEDIATELY when soft-switch begins (before 5s and before unmount).
+    expect(micMocks.cancel).toHaveBeenCalledTimes(1);
+
+    // Even after advancing past 5s (to 6.2s), stop() must never be called and no second cancel fires.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6200);
+    });
+    expect(micMocks.cancel).toHaveBeenCalledTimes(1);
     expect(micMocks.stop).not.toHaveBeenCalled();
   });
 });

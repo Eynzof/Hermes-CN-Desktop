@@ -83,8 +83,8 @@ describe("McpAddDialog transport-aware env handling (T1-7)", () => {
   });
 });
 
-describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8)", () => {
-  it("disables only delete with plugin hint while keeping OAuth authorize and enable/disable toggle operational", () => {
+describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8 / R3-P2)", () => {
+  it("disables only delete and hides OAuth logout for plugin MCP while keeping OAuth authorize and enable/disable toggle operational", () => {
     const onDelete = vi.fn();
     const onToggle = vi.fn();
     const onTest = vi.fn();
@@ -94,6 +94,7 @@ describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8)", () => {
       url: "https://plugin.example/mcp",
       args: [],
       env: {},
+      auth: "oauth",
       enabled: true,
       source: "plugin",
       plugin: "acme-plugin",
@@ -122,8 +123,11 @@ describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8)", () => {
     fireEvent.click(deleteBtn);
     expect(onDelete).not.toHaveBeenCalled();
 
+    // Core returns 404 on OAuth logout for plugin-sourced servers, so logout button must be hidden.
+    expect(screen.queryByRole("button", { name: "退出登录" })).toBeNull();
+
     // Core natively supports HTTP OAuth authorization and enabled toggle for plugin MCP servers.
-    const oauthBtn = screen.getByRole("button", { name: "OAuth 授权" }) as HTMLButtonElement;
+    const oauthBtn = screen.getByRole("button", { name: "重新授权" }) as HTMLButtonElement;
     expect(oauthBtn.disabled).toBe(false);
     fireEvent.click(oauthBtn);
     expect(mocks.oauthAuthorize).toHaveBeenCalledTimes(1);
@@ -138,5 +142,31 @@ describe("McpServerCard plugin-sourced MCP guard (T1-7 / P1-8)", () => {
     expect(testBtn.disabled).toBe(false);
     fireEvent.click(testBtn);
     expect(onTest).toHaveBeenCalledTimes(1);
+
+    // Non-plugin OAuth server still shows logout button.
+    cleanup();
+    const userServer: McpServer = {
+      name: "user-http-tools",
+      transport: "http",
+      url: "https://user.example/mcp",
+      args: [],
+      env: {},
+      auth: "oauth",
+      enabled: true,
+    };
+    render(
+      <ConfirmProvider>
+        <McpServerCard
+          server={userServer}
+          testing={false}
+          reloading={false}
+          toggling={false}
+          onTest={onTest}
+          onToggle={onToggle}
+          onDelete={onDelete}
+        />
+      </ConfirmProvider>,
+    );
+    expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();
   });
 });

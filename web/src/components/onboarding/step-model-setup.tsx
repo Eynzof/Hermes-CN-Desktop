@@ -195,7 +195,7 @@ function StepModelSetupInner({
       return;
     }
     const newlyLoggedIn = loggedInOauthProviders.find((p) => !seenOauthIdsRef.current!.has(p.id));
-    for (const id of currentIds) seenOauthIdsRef.current.add(id);
+    seenOauthIdsRef.current = currentIds;
     if (newlyLoggedIn) {
       setLatestOauthId(newlyLoggedIn.id);
       setSubscriptionChoice("oauth");

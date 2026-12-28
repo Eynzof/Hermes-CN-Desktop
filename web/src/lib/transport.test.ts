@@ -380,4 +380,65 @@ describe("transport · debug-bus integration", () => {
     expect(file.type).toBe("image/png");
     expect(await file.text()).toBe("png-bytes");
   });
+
+  it("fetchExternalJSON redacts secrets from thrown errors and debugBus.snapshot() on both IPC and fetch 401 paths (P1-2)", async () => {
+    const secret = "AIza-gemini+secret/401-leak";
+    const encodedSecret = encodeURIComponent(secret);
+    const reflectedBody = `{"error":"invalid api key ${secret} (${encodedSecret})"}`;
+
+    // 1. Desktop IPC externalRequest path
+    debugBus.clear();
+    const externalRequest = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: {},
+      body: reflectedBody,
+    }));
+    window.__HERMES_RUNTIME__ = { platform: "tauri" };
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      externalRequest,
+    };
+
+    await expect(
+      fetchExternalJSON("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent", {
+        method: "POST",
+        headers: { "x-goog-api-key": secret },
+        body: "{}",
+        redactSecrets: [secret],
+      }),
+    ).rejects.toThrow(/\[REDACTED\]/);
+
+    const ipcSnapshotJson = JSON.stringify(debugBus.snapshot());
+    expect(ipcSnapshotJson).toContain("[REDACTED]");
+    expect(ipcSnapshotJson).not.toContain(secret);
+    expect(ipcSnapshotJson).not.toContain(encodedSecret);
+
+    // 2. Browser / native fetch path
+    debugBus.clear();
+    delete window.hermesDesktop;
+    window.__HERMES_RUNTIME__ = { platform: "web" };
+    const fetchMock = vi.fn(async () => new Response(reflectedBody, { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await expect(
+        fetchExternalJSON("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent", {
+          method: "POST",
+          headers: { "x-goog-api-key": secret },
+          body: "{}",
+          redactSecrets: [secret],
+        }),
+      ).rejects.toThrow(/\[REDACTED\]/);
+
+      const fetchSnapshotJson = JSON.stringify(debugBus.snapshot());
+      expect(fetchSnapshotJson).toContain("[REDACTED]");
+      expect(fetchSnapshotJson).not.toContain(secret);
+      expect(fetchSnapshotJson).not.toContain(encodedSecret);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

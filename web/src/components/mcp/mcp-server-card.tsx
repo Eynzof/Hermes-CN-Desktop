@@ -99,7 +99,7 @@ export function McpServerCard({
             </Button>
           )
         )}
-        {server.auth === "oauth" && !oauth.busy && (
+        {!isPluginManaged && server.auth === "oauth" && !oauth.busy && (
           <Button size="sm" variant="outline" onClick={() => void confirm({
             title: "退出 MCP 登录", body: "会清除本机保存的登录信息，并停用这个服务。", confirmLabel: "退出登录", danger: true,
           }).then(ok => { if (ok) void oauth.logout(); })}>退出登录</Button>

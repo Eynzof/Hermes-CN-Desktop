@@ -51,12 +51,15 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
       mountedRef.current = false;
     };
   }, []);
-  const isScopeActive = useCallback(
+  const isSameProfileScope = useCallback(
     (startGen: number) =>
-      mountedRef.current &&
       isCurrentProfileGeneration(startGen) &&
       store.get(activeProfileAtom) === initialStoreProfileRef.current,
     [store],
+  );
+  const isScopeActive = useCallback(
+    (startGen: number) => mountedRef.current && isSameProfileScope(startGen),
+    [isSameProfileScope],
   );
   const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
@@ -106,14 +109,14 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
         ),
       );
       await patchConfig.mutateAsync({ auxiliary });
-      if (!isScopeActive(startGen)) return;
+      if (!isSameProfileScope(startGen)) return;
       if (tasksWithExtraBody.length > 0) {
         const restoreEmptyExtraBody = Object.fromEntries(
           tasksWithExtraBody.map((task) => [task.id, { extra_body: {} }]),
         );
         await patchConfig.mutateAsync({ auxiliary: restoreEmptyExtraBody });
-        if (!isScopeActive(startGen)) return;
       }
+      if (!isScopeActive(startGen)) return;
       setResetFeedback({
         tone: "ok",
         text: `已将本页 ${AUXILIARY_OWNED_TASKS.length} 项后台辅助任务全部重置为自动（不影响视觉与上下文压缩）。`,

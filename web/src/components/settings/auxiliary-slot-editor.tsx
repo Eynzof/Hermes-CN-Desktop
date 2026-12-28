@@ -49,12 +49,15 @@ function AuxiliarySlotEditorInner({
       mountedRef.current = false;
     };
   }, []);
-  const isScopeActive = useCallback(
+  const isSameProfileScope = useCallback(
     (startGen: number) =>
-      mountedRef.current &&
       isCurrentProfileGeneration(startGen) &&
       store.get(activeProfileAtom) === initialStoreProfileRef.current,
     [store],
+  );
+  const isScopeActive = useCallback(
+    (startGen: number) => mountedRef.current && isSameProfileScope(startGen),
+    [isSameProfileScope],
   );
   const { data: config } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
@@ -114,15 +117,21 @@ function AuxiliarySlotEditorInner({
     const nextExtraBody = (baseSlot.extra_body && typeof baseSlot.extra_body === "object" && !Array.isArray(baseSlot.extra_body))
       ? (baseSlot.extra_body as Record<string, unknown>)
       : {};
-    const needsDictReset = hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
+    const hasRemovedKeys = hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
+    const hasPreservedExtraKeys = Object.keys(nextExtraBody).length > 0;
+    if (hasRemovedKeys && hasPreservedExtraKeys) {
+      setError("当前内核暂不支持原地删除 extra_body 中的部分字段（避免中断导致保留字段丢失）。请先点击「改回自动」或清空 extra_body 保存后，再重新填入需要保留的 JSON 字段。");
+      return;
+    }
+    const needsFullClear = hasRemovedKeys && !hasPreservedExtraKeys;
     try {
-      if (needsDictReset) {
+      if (needsFullClear) {
         await patchConfig.mutateAsync({
           auxiliary: { [taskId]: { ...baseSlot, extra_body: "" } },
         });
-        if (!isScopeActive(startGen)) return;
+        if (!isSameProfileScope(startGen)) return;
         await patchConfig.mutateAsync({
-          auxiliary: { [taskId]: { extra_body: nextExtraBody } },
+          auxiliary: { [taskId]: { extra_body: {} } },
         });
       } else {
         await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
@@ -156,11 +165,11 @@ function AuxiliarySlotEditorInner({
     };
     try {
       await patchConfig.mutateAsync({ auxiliary: { [taskId]: resetSlot } });
-      if (!isScopeActive(startGen)) return;
+      if (!isSameProfileScope(startGen)) return;
       if (hasExtraBody) {
         await patchConfig.mutateAsync({ auxiliary: { [taskId]: { extra_body: {} } } });
-        if (!isScopeActive(startGen)) return;
       }
+      if (!isScopeActive(startGen)) return;
       setSaved(true);
       onSaved?.();
     } catch (err) {
