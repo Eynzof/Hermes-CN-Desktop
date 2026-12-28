@@ -77,6 +77,7 @@ const ADVANCED_ROUTES = [
   "/security",
   "/config",
   "/connection",
+  "/webapp-access",
   "/background",
   "/kernel",
   "/env",

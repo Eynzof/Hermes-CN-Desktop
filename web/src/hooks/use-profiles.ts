@@ -23,6 +23,7 @@ import {
   isExplicitProfileRouting,
 } from "@/lib/session-profile";
 import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
+import { isValidWebappProfileName, setWebappActiveProfile } from "@/lib/webapp-auth";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import {
@@ -149,7 +150,10 @@ export function useBootstrapActiveProfile() {
   const setActive = useSetAtom(activeProfileAtom);
   const current = useAtomValue(activeProfileAtom);
   const electronProfile = runtime.getCurrentProfile();
-  const forceElectronProfile = runtime.isAttached();
+  // On browser Webapp (`?profile=` / injected initial profile) and attached
+  // native runtimes, the explicit URL/runtime profile must win over any
+  // previously persisted non-default profile in localStorage (#19).
+  const forceElectronProfile = runtime.isAttached() || runtime.isGatewayWebapp();
   const query = useActiveProfile();
   const hydratedRef = useRef(false);
   useEffect(() => {
@@ -161,7 +165,10 @@ export function useBootstrapActiveProfile() {
       forceElectronProfile,
     });
     if (decision.hydrated) hydratedRef.current = true;
-    if (decision.next !== null) setActive(decision.next);
+    if (decision.next !== null) {
+      setWebappActiveProfile(decision.next);
+      setActive(decision.next);
+    }
   }, [electronProfile, forceElectronProfile, query.data?.active, current, setActive]);
 }
 
@@ -228,6 +235,7 @@ export function useSetActiveProfile() {
     }
     resetRememberedChatPaths();
     // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
+    setWebappActiveProfile(name);
     setActive(name);
     // 切换活跃档案后，旧的「管理范围」失去意义——清空，回到跟随活跃档案。
     setManagement(null);
@@ -330,6 +338,9 @@ export function useSetActiveProfile() {
       // Canonical multiplexed gateway serves all profiles without restarting;
       // native_http.py refuses POST /api/profiles/active (403), so switch locally.
       if (isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway) {
+        if (runtime.isGatewayWebapp() && !isValidWebappProfileName(name)) {
+          throw new Error(`浏览器网页端不支持切换到档案「${name}」`);
+        }
         const switchGeneration = advanceProfileSwitchGeneration();
         for (const key of PROFILE_AWARE_QUERY_KEYS) {
           void qc.cancelQueries({ queryKey: [key] });

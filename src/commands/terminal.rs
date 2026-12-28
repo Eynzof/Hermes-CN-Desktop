@@ -445,6 +445,12 @@ fn build_terminal_env(
             context.api_base_url.clone(),
         );
     }
+    if let Some(webapp_dist) = crate::process::webapp_dist::current_webapp_dist_dir() {
+        vars.insert(
+            "HERMES_WEBAPP_DIST".to_string(),
+            webapp_dist.to_string_lossy().to_string(),
+        );
+    }
     if let Some(web_dist) = runtime::current_dashboard_web_dist_dir() {
         vars.insert(
             "HERMES_WEB_DIST".to_string(),

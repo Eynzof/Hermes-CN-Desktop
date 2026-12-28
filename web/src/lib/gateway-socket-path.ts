@@ -135,18 +135,20 @@ function watchRelayAttempt(socket: GatewayRelaySocket): void {
 
 // GatewaySocketFactory passed to the GatewayClient singleton. Non-Tauri
 // platforms always use the native WebSocket (the relay commands only exist in
-// the Tauri shell).
-export function createGatewaySocket(url: string): WebSocket {
+// the Tauri shell) and MUST forward subprotocols so Webapp's single-use
+// `["hermes-gateway-v1", "hermes-gateway-ticket.<t>"]` handshake succeeds.
+export function createGatewaySocket(url: string, protocols?: string | string[]): WebSocket {
+  const openNative = () => (protocols !== undefined ? new WebSocket(url, protocols) : new WebSocket(url));
+
   if (runtime.platform !== "tauri") {
-    return new WebSocket(url);
+    return openNative();
   }
 
-  // Remote mode (attached to a remote Hermes Agent) always rides the Rust
-  // relay: the webview CSP only allows connect-src 127.0.0.1, so a native
-  // ws(s):// to a remote host is blocked — and the relay keeps the session
-  // token on the Rust side. Deliberately NOT learned (like the QA override):
-  // switching back to local must re-probe the native path.
-  if (runtime.isRemote()) {
+  // Remote mode (attached to a remote Hermes Agent) and local native Gateway
+  // mode (which requires originless control-socket subprotocol tickets) always
+  // ride the Rust relay. Deliberately NOT learned (like the QA override):
+  // switching back to legacy local dashboard must re-probe the native path.
+  if (runtime.isRemote() || runtime.isNativeGateway()) {
     return new GatewayRelaySocket(url) as unknown as WebSocket;
   }
 
@@ -158,7 +160,7 @@ export function createGatewaySocket(url: string): WebSocket {
 
   let ws: WebSocket;
   try {
-    ws = new WebSocket(url);
+    ws = openNative();
   } catch (error) {
     // Synchronous SecurityError — the webview refuses ws:// from this origin.
     // Fall back within the SAME connect attempt so the user never waits.

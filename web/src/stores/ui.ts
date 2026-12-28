@@ -7,6 +7,7 @@ import { DISCRETE_WHEEL_SMOOTH_KEY } from "@/lib/discrete-wheel-smoother";
 import { themeAtom } from "@hermes/shared-ui";
 import { blobAvatarImageUrl, blobBackground, blobIdOf } from "@/lib/bots/blob-avatars";
 import { normalizeCronSeen, type CronSeenMap } from "@/lib/cron-results";
+import { getWebappActiveProfile, isGatewayWebappSurface } from "@/lib/webapp-auth";
 
 function persistedUiBaseAtom<T>(read: () => T, key?: string) {
   const baseAtom = atom<T>(read());
@@ -242,8 +243,16 @@ export const blobMotionModeAtom = atom(
 // Desktop 模式 (Electron) 下主进程 own dashboard 子进程，切换走 IPC →
 // stop + spawn，真正即时生效（direction B）。X-Hermes-Profile header 是给
 // 未来 fork 改造支持 per-request 路由用的占位（direction C）。
+function readActiveProfileValue(): string {
+  if (isGatewayWebappSurface()) {
+    const webappProfile = getWebappActiveProfile();
+    if (webappProfile) return webappProfile;
+  }
+  return readUiValue("hermes.active-profile", "default");
+}
+
 const activeProfileBaseAtom = persistedUiBaseAtom<string>(
-  () => readUiValue("hermes.active-profile", "default"),
+  readActiveProfileValue,
   "hermes.active-profile",
 );
 export const activeProfileAtom = atom(

@@ -12,6 +12,7 @@ import {
   onConnectionAuthRestored,
 } from "@/lib/connection-auth-events";
 import { forceExistingGatewayReconnect, getGatewayClient } from "@/lib/gateway-client";
+import { runtime } from "@/lib/runtime";
 
 export function ConnectionAuthBanner() {
   const [expired, setExpired] = useState(false);
@@ -54,6 +55,10 @@ export function ConnectionAuthBanner() {
   if (!expired) return null;
 
   const handleRelogin = async () => {
+    if (runtime.isGatewayWebapp()) {
+      window.location.assign(`${runtime.getBasePath()}/login`);
+      return;
+    }
     setBusy(true);
     try {
       let url = baseUrl;

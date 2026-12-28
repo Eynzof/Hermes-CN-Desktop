@@ -460,6 +460,88 @@ jobs:
           fi
           pnpm exec tauri build "${args[@]}"
 
+      - name: Verify staged and packaged CN webapp-dist payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            function verifyDist(dir) {
+              const indexPath = path.join(dir, "index.html");
+              if (!fs.existsSync(indexPath)) {
+                throw new Error(`Missing index.html in ${dir}`);
+              }
+              const html = fs.readFileSync(indexPath, "utf8");
+              const refs = [...html.matchAll(/(?:src|href)=["\x27](\.?\/?assets\/[^"\x27?#]+)["\x27]/g)].map((m) => m[1]);
+              if (refs.length === 0) {
+                throw new Error(`No assets/* references found in ${indexPath}`);
+              }
+              for (const ref of refs) {
+                const rel = ref.replace(/^\.?\//, "");
+                const target = path.join(dir, rel);
+                if (!fs.existsSync(target)) {
+                  throw new Error(`Missing referenced webapp asset ${target}`);
+                }
+              }
+              console.log(`Verified ${dir} (${refs.length} referenced assets)`);
+            }
+            verifyDist("static/webapp-dist");
+            if (process.env.RUNTIME_PLATFORM === "darwin") {
+              verifyDist(path.join(
+                "target",
+                process.env.CARGO_TARGET,
+                "release/bundle/macos/Hermes Agent CN Desktop.app/Contents/Resources/webapp-dist"
+              ));
+            }
+            if (process.env.RUNTIME_PLATFORM === "win32") {
+              const nsisRoot = path.join("target", process.env.CARGO_TARGET, "release/nsis");
+              if (!fs.existsSync(nsisRoot)) {
+                throw new Error(`Missing NSIS staging directory ${nsisRoot}`);
+              }
+              const scripts = [];
+              for (const entry of fs.readdirSync(nsisRoot, { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const nsi = path.join(nsisRoot, entry.name, "installer.nsi");
+                if (fs.existsSync(nsi)) scripts.push(nsi);
+              }
+              if (scripts.length === 0) {
+                throw new Error(`No installer.nsi scripts found under ${nsisRoot}`);
+              }
+              if (!scripts.some((p) => fs.readFileSync(p, "utf8").includes("webapp-dist"))) {
+                throw new Error(`NSIS installer script(s) ${scripts.join(", ")} do not include webapp-dist`);
+              }
+              const nsisBundleDir = path.join("target", process.env.CARGO_TARGET, "release/bundle/nsis");
+              const installers = fs.existsSync(nsisBundleDir)
+                ? fs.readdirSync(nsisBundleDir).filter((f) => f.endsWith(".exe"))
+                : [];
+              if (installers.length === 0) {
+                throw new Error(`No NSIS installer .exe found under ${nsisBundleDir}`);
+              }
+              console.log(`Verified NSIS installer scripts (${scripts.length}) reference webapp-dist`);
+            }
+            if (process.env.RUNTIME_PLATFORM === "linux") {
+              const { execFileSync } = require("node:child_process");
+              const debDir = path.join("target", process.env.CARGO_TARGET, "release/bundle/deb");
+              const debs = fs.existsSync(debDir)
+                ? fs.readdirSync(debDir).filter((f) => f.endsWith(".deb"))
+                : [];
+              if (debs.length === 0) {
+                throw new Error(`No .deb package found under ${debDir}`);
+              }
+              for (const deb of debs) {
+                const listing = execFileSync("dpkg-deb", ["-c", path.join(debDir, deb)], { encoding: "utf8" });
+                if (!listing.includes("webapp-dist/index.html") || !listing.includes("webapp-dist/assets/")) {
+                  throw new Error(`Linux .deb package ${deb} is missing webapp-dist/index.html or webapp-dist/assets/`);
+                }
+                console.log(`Verified webapp-dist entries in ${deb}`);
+              }
+            }
+          '
+        env:
+          RUNTIME_PLATFORM: ${{ matrix.runtime_platform }}
+          CARGO_TARGET: ${{ matrix.target }}
+
       - name: Verify bundled runtime extraction with compiled release binary
         shell: bash
         run: |
@@ -519,7 +601,27 @@ jobs:
         shell: bash
         env:
           TOOLS_ROOT: ${{ inputs.recovery_source_sha && 'recovery-tools' || '.' }}
-        run: node "$TOOLS_ROOT/scripts/package-portable-windows.mjs" --project-root "$GITHUB_WORKSPACE" --target "${{ matrix.target }}"
+        run: |
+          set -euo pipefail
+          node "$TOOLS_ROOT/scripts/package-portable-windows.mjs" --project-root "$GITHUB_WORKSPACE" --target "${{ matrix.target }}"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const tauriConf = JSON.parse(fs.readFileSync("tauri.conf.json", "utf8"));
+            const distDir = path.join("target", "portable", `${tauriConf.productName} Portable`, "webapp-dist");
+            const indexPath = path.join(distDir, "index.html");
+            if (!fs.existsSync(indexPath)) {
+              throw new Error(`Missing webapp-dist/index.html in Windows portable build: ${distDir}`);
+            }
+            const html = fs.readFileSync(indexPath, "utf8");
+            const refs = [...html.matchAll(/(?:src|href)=["\x27](\.?\/?assets\/[^"\x27?#]+)["\x27]/g)].map((m) => m[1]);
+            if (refs.length === 0) throw new Error(`No assets/* references found in ${indexPath}`);
+            for (const ref of refs) {
+              const target = path.join(distDir, ref.replace(/^\.?\//, ""));
+              if (!fs.existsSync(target)) throw new Error(`Missing portable webapp asset ${target}`);
+            }
+            console.log(`Verified Windows portable webapp-dist (${refs.length} referenced assets)`);
+          '
 
       - name: Notarize/staple macOS and regenerate final updater package
         if: matrix.runtime_platform == 'darwin'
@@ -578,6 +680,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/desktop-appimage"
           cd "$RUNNER_TEMP/desktop-appimage"
           "${appimages[0]}" --appimage-extract > appimage-extract.log
+          webapp_dist_dir="$(find squashfs-root -type d -name webapp-dist | head -n 1)"
+          test -n "$webapp_dist_dir"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const distDir = process.argv[1];
+            const indexPath = path.join(distDir, "index.html");
+            if (!fs.existsSync(indexPath)) throw new Error(`Missing index.html in AppImage ${distDir}`);
+            const html = fs.readFileSync(indexPath, "utf8");
+            const refs = [...html.matchAll(/(?:src|href)=["\x27](\.?\/?assets\/[^"\x27?#]+)["\x27]/g)].map((m) => m[1]);
+            if (refs.length === 0) throw new Error(`No assets/* references found in ${indexPath}`);
+            for (const ref of refs) {
+              const target = path.join(distDir, ref.replace(/^\.?\//, ""));
+              if (!fs.existsSync(target)) throw new Error(`Missing AppImage webapp asset ${target}`);
+            }
+            console.log(`Verified Linux AppImage webapp-dist at ${distDir} (${refs.length} referenced assets)`);
+          ' "$webapp_dist_dir"
           shell_binary="squashfs-root/usr/bin/hermes-agent-cn-desktop"
           max_glibc=$(LC_ALL=C readelf --wide --version-info "$shell_binary" |
             sed -nE 's/.*Name: GLIBC_([0-9]+(\.[0-9]+)+).*/\1/p' | sort -V | tail -n 1)

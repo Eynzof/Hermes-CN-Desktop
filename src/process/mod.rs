@@ -7,3 +7,4 @@ pub mod managed_gateway;
 pub mod port_lock;
 pub mod runtime;
 pub mod ui_update;
+pub mod webapp_dist;

@@ -1,4 +1,13 @@
 import {
+  buildWebappWsTarget,
+  getWebappActiveProfile,
+  getWebappBasePath,
+  isGatewayWebappSurface,
+  isWebappAuthRequired,
+  readWebappLaunchSessionToken,
+  resolveWebappApiUrl,
+} from "./webapp-auth";
+import {
   deferBackendVersionCheckForOfflineRuntime,
   resetVersionCheck,
   type BackendRecoveryReason,
@@ -708,36 +717,23 @@ export const runtime = {
   },
 
   getSessionToken(): string | undefined {
+    if (isGatewayWebappSurface()) {
+      return isWebappAuthRequired() ? undefined : (readWebappLaunchSessionToken() ?? window.__HERMES_SESSION_TOKEN__);
+    }
     return window.__HERMES_RUNTIME__?.sessionToken ?? window.__HERMES_SESSION_TOKEN__;
   },
-
+  isGatewayWebapp: isGatewayWebappSurface,
+  isAuthRequired: isWebappAuthRequired,
+  getBasePath: getWebappBasePath,
   getConnectionMode(): ConnectionMode {
     return window.__HERMES_RUNTIME__?.connectionMode ?? "managed";
   },
-
-  /** True when the desktop owns and can restart the bundled Hermes runtime. */
-  isManaged(): boolean {
-    return this.getConnectionMode() === "managed";
-  },
-
-  /** True when the desktop is attached to a loopback Hermes Agent CLI dashboard. */
-  isLocalConnection(): boolean {
-    return this.getConnectionMode() === "local";
-  },
-
-  /** True when the desktop is attached to a remote Hermes Agent (shell mode). */
-  isRemote(): boolean {
-    return this.getConnectionMode() === "remote";
-  },
-
-  /** True for either attached backend where process/profile lifecycle is external. */
-  isAttached(): boolean {
-    return this.getConnectionMode() !== "managed";
-  },
-
-  /** True when the desktop is attached to a canonical `hermes-gateway-v1` Gateway via native tickets. */
+  isManaged(): boolean { return this.getConnectionMode() === "managed"; },
+  isLocalConnection(): boolean { return this.getConnectionMode() === "local"; },
+  isRemote(): boolean { return this.getConnectionMode() === "remote"; },
+  isAttached(): boolean { return this.getConnectionMode() !== "managed"; },
   isNativeGateway(): boolean {
-    return window.__HERMES_RUNTIME__?.nativeGateway === true;
+    return window.__HERMES_RUNTIME__?.nativeGateway === true || isGatewayWebappSurface();
   },
 
   isBackendReady(): boolean {
@@ -787,15 +783,12 @@ export const runtime = {
 
   getApiUrl(path: string): string {
     const baseUrl = window.__HERMES_RUNTIME__?.apiBaseUrl;
-    if (!baseUrl) return path;
+    if (!baseUrl) return isGatewayWebappSurface() ? resolveWebappApiUrl(path) : path;
     return `${trimTrailingSlash(baseUrl)}${path.startsWith("/") ? path : `/${path}`}`;
   },
-
   getGatewayUrl(): string {
-    if (window.__HERMES_RUNTIME__?.gatewayUrl) {
-      return window.__HERMES_RUNTIME__.gatewayUrl;
-    }
-
+    if (window.__HERMES_RUNTIME__?.gatewayUrl) return window.__HERMES_RUNTIME__.gatewayUrl;
+    if (isGatewayWebappSurface()) return buildWebappWsTarget("/api/ws");
     const url = new URL("/api/ws", window.location.href);
     url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const token = this.getSessionToken();
@@ -823,7 +816,7 @@ export const runtime = {
   // 推过来；web 模式下没有这个值，调用方可以走 GET /api/profiles/active
   // 来 fallback。
   getCurrentProfile(): string | undefined {
-    return window.__HERMES_RUNTIME__?.currentProfile;
+    return window.__HERMES_RUNTIME__?.currentProfile ?? getWebappActiveProfile();
   },
 
   // 桌面端 switchProfile IPC 成功后调用——把新 token / gateway URL / profile

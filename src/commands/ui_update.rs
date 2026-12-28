@@ -5,10 +5,10 @@
 // rollback the caller reloads after receiving the IPC response, so
 // the new React bundle is picked up without touching the Python backend.
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::error::AppError;
-use crate::process::ui_update;
+use crate::process::{ui_update, webapp_dist};
 use crate::state::AppState;
 
 /// Event emitted after a UI package install/rollback so the renderer can
@@ -41,7 +41,7 @@ pub async fn ui_check_update() -> Result<ui_update::UiUpdateCheckResult, AppErro
 
 #[tauri::command]
 pub async fn ui_install_update(
-    _app: AppHandle,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ui_update::UiInstallUpdateResult, AppError> {
     let _operation =
@@ -56,13 +56,19 @@ pub async fn ui_install_update(
         });
     }
     let result = ui_update::install_ui_update().await;
+    if result.ok {
+        let resource_dir = app.path().resource_dir().ok();
+        if let Err(err) = webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
+            log::warn!("Failed to sync CN Webapp dist after UI update: {}", err);
+        }
+    }
     end_ui_update(&state);
     Ok(result)
 }
 
 #[tauri::command]
 pub async fn ui_rollback(
-    _app: AppHandle,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ui_update::UiInstallUpdateResult, AppError> {
     let _operation =
@@ -77,6 +83,12 @@ pub async fn ui_rollback(
         });
     }
     let result = ui_update::rollback_ui_update();
+    if result.ok {
+        let resource_dir = app.path().resource_dir().ok();
+        if let Err(err) = webapp_dist::sync_webapp_dist(resource_dir.as_deref()) {
+            log::warn!("Failed to sync CN Webapp dist after UI rollback: {}", err);
+        }
+    }
     end_ui_update(&state);
     Ok(result)
 }

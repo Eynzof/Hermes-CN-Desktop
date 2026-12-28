@@ -23,6 +23,7 @@ import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
 import { runtime } from "@/lib/runtime";
 import { SettingsHero } from "./settings-hero";
 import { ManagedKernelStrip } from "./managed-kernel-strip";
+import { WebappAccessSection } from "./settings-webapp-access-section";
 import ks from "./managed-kernel-strip.module.css";
 import s from "./settings.module.css";
 
@@ -717,6 +718,16 @@ export function ConnectionSection({
             </Button>
           )}
         </Alert>
+      )}
+
+      {!externalOnly
+        && runtime.platform === "tauri"
+        && runtime.isNativeGateway()
+        && !runtime.isGatewayWebapp()
+        && !window.__HERMES_RUNTIME__?.browserCompanion && (
+          <div id="webapp-access">
+            <WebappAccessSection />
+          </div>
       )}
 
       {!externalOnly && desktop?.openBrowserCompanion && !runtime.isNativeGateway() && (

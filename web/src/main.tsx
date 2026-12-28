@@ -22,8 +22,9 @@ startFloatingScrollbars();
 
 async function fetchDevToken() {
   // Desktop runtime injects sessionToken directly and never rotates it within
-  // a process — short-circuit there.
-  if (window.__HERMES_RUNTIME__?.sessionToken) return;
+  // a process — short-circuit there. Gateway-served Webapp authenticates via
+  // HttpOnly cookies or one-use launch handoff, never `/__hermes_token`.
+  if (window.__HERMES_RUNTIME__?.sessionToken || runtime.isGatewayWebapp()) return;
   // Web dev: always re-fetch. Dashboard regenerates _SESSION_TOKEN on every
   // restart, and HMR doesn't reset `window`, so a previously-cached token
   // would silently go stale and the next /api/ws upgrade would close 4401.
@@ -81,7 +82,10 @@ async function bootstrap() {
   const { hydratePersistedChatAtoms } = await import("./stores/chat");
   hydratePersistedChatAtoms(jotaiStore);
 
-  const Router = runtime.platform !== "web" ? HashRouter : BrowserRouter;
+  // Relative Vite build (`base: "./"`) under Core's strict CSP (`base-uri 'none'`)
+  // must use HashRouter on the gateway-served Webapp surface so nested reloads keep
+  // resolving `./assets/*` reliably.
+  const Router = runtime.platform !== "web" || runtime.isGatewayWebapp() ? HashRouter : BrowserRouter;
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
