@@ -226,18 +226,80 @@ it("首条发送冻结原始 token（不受 staging 期间 WS 漂移影响），
   expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
 
   // 3. User switched session to routeOther (already in store), then clicks Retry ->
-  // MUST use routeOther's token and issue ZERO reverse setSessionModel calls back to "pro"!
+  // MUST freeze routeOther at click time (even if WS drifts to C mid-staging!) and issue ZERO reverse setSessionModel calls!
+  const routeC = {
+    model: "model-c",
+    provider: "google",
+    source: "session_pick" as const,
+    revision: 4,
+    token: "rt1:44444444444444444444444444444444",
+    pending: null,
+    conflict: null,
+  };
+  let driftedOnRetry = false;
+  gateway.attachFile.mockImplementation(async () => {
+    if (!driftedOnRetry) {
+      driftedOnRetry = true;
+      store.set(recordSessionRouteAtom, {
+        profile: "default",
+        sessionIds: ["new-session"],
+        route: routeC,
+        fromWireRouteView: true,
+        origin: "ws_event",
+      });
+    }
+    return { attached: true, path: "/tmp/doc.md", name: "doc.md", display_name: "doc.md", size: 8 };
+  });
+
   await act(async () => {
     notices[0]!.resend();
   });
   await waitFor(() => expect(gateway.sendPrompt).toHaveBeenCalledTimes(2));
   expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
+  // MUST send routeOther's token (frozen at retry click time), NOT routeC!
   expect(gateway.sendPrompt).toHaveBeenNthCalledWith(
     2,
     "new-session",
     expect.stringContaining("带附件首条"),
     expect.objectContaining({ expectedRoute: routeOther.token }),
   );
+});
+
+it("Home 草稿活跃 A + 排队 pending B（P0-4）：按 effectiveRouteTargetOf 校验并拦截，不静默发送 B", async () => {
+  const activeAWithPendingB = {
+    ...routeDefault,
+    pending: {
+      model: "model-b",
+      provider: "anthropic",
+      token: "rt1:99999999999999999999999999999999",
+      state: "queued" as const,
+    },
+  };
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: activeAWithPendingB,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(
+      { text: "应当拦截 pending B", attachments: [] },
+      { updateAttachment: vi.fn() },
+      { defaultModel: { model: "default-m", provider: "openai" } },
+    );
+  });
+
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toMatchObject({
+    expectedModel: "default-m",
+    actualRoute: activeAWithPendingB,
+  });
 });
 
 it("普通非默认模型不弹确认，完成单次切模型并带冻结 token 发送", async () => {

@@ -3,11 +3,14 @@ import { QueryClient } from "@tanstack/react-query";
 import { createStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
+import { CanonicalSessionTracker } from "@/lib/gateway-canonical-tracker";
+import { parseGatewayFrameParams } from "@/lib/gateway-client-types";
 import { __resetGatewayRuntimeForTests, acquireGatewayRuntime } from "@/lib/gateway-runtime";
 import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom, gwSessionIdAtom } from "@/stores/chat";
 import { createEmptyChatRuntime } from "@/stores/chat-runtime/types";
 import {
+  __resetSessionRouteStoreForTests,
   readRouteMismatch,
   readSessionRouteFromStore,
   registerPendingRouteSubmission,
@@ -26,6 +29,7 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
 
 afterEach(() => {
   __resetGatewayRuntimeForTests();
+  __resetSessionRouteStoreForTests();
   mockClient.current = null;
   __resetSessionProfilesForTests();
   vi.restoreAllMocks();
@@ -33,11 +37,17 @@ afterEach(() => {
 
 function setupFakeRuntime(
   store: ReturnType<typeof createStore>,
-  requestImpl?: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+  options: {
+    tracker?: CanonicalSessionTracker;
+    requestImpl?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  } = {},
 ) {
+  const tracker = options.tracker ?? new CanonicalSessionTracker();
   const anyListeners = new Set<(event: GatewayEvent) => void>();
   const stateListeners = new Set<(state: string) => void>();
-  const emitEvent = (event: GatewayEvent) => {
+  // Emit through real parseGatewayFrameParams so tests assert real Core frame shapes (replay_epoch, session_seq, no profile).
+  const emitRawFrame = (params: Record<string, unknown>) => {
+    const event = parseGatewayFrameParams(params);
     for (const fn of anyListeners) fn(event);
   };
   const emitState = (state: string) => {
@@ -50,11 +60,14 @@ function setupFakeRuntime(
     confirmedWithoutRouteGuard: false,
     describeState: "resolved",
     hasCapability: (c: string) => c === "route-guard-v1",
+    resolveEventProfile: (sid: string, epoch?: string, sub?: string) =>
+      tracker.resolveProfileForEvent(sid, epoch, sub),
+    hasAmbiguousProfile: (sid: string) => tracker.hasAmbiguousProfile(sid),
     connect: vi.fn(async () => {}),
     close: vi.fn(),
     enableAutoReconnect: vi.fn(),
     disableAutoReconnect: vi.fn(),
-    request: vi.fn(requestImpl ?? (async () => ({}))),
+    request: vi.fn(options.requestImpl ?? (async () => ({}))),
     on: vi.fn(() => () => {}),
     onAny: vi.fn((fn: (event: GatewayEvent) => void) => {
       anyListeners.add(fn);
@@ -68,15 +81,22 @@ function setupFakeRuntime(
 
   const queryClient = new QueryClient();
   const release = acquireGatewayRuntime(store, queryClient);
-  return { emitEvent, emitState, release };
+  return { emitRawFrame, emitState, release, tracker };
 }
 
-describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H192 P1-1)", () => {
-  it("correlates claim-stage turn.failed 4009 strictly by (ownerProfile, sessionId, submission_id) even after session.info refreshes route, removing only the matched optimistic bubble", () => {
+describe("gateway-runtime real Core frame correlation, replay_epoch routing & session_seq watermark (P1-1, P1-2, P1-3, P1-4, P2-2)", () => {
+  it("routes real Core frames (without profile field) via replay_epoch across colliding chief/cfo sessions, correlates claim 4009 by submission_id, and deduplicates duplicate claim frames", () => {
     const store = createStore();
-    store.set(activeProfileAtom, "chief");
+    store.set(activeProfileAtom, "cfo");
+    // Colliding session_id="gw-claim" registered under chief first, then cfo (making global registry return cfo!).
     rememberSessionProfile("gw-claim", "chief");
-    const { emitEvent, release } = setupFakeRuntime(store);
+    rememberSessionProfile("gw-claim", "cfo");
+
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult("session.resume", "gw-claim", { replay_epoch: "ep-chief", subscription_id: "sub-chief" }, "chief");
+    tracker.noteSessionResult("session.resume", "gw-claim", { replay_epoch: "ep-cfo", subscription_id: "sub-cfo" }, "cfo");
+
+    const { emitRawFrame, release } = setupFakeRuntime(store, { tracker });
 
     const routeA = {
       model: "qwen3:32b",
@@ -97,7 +117,6 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       conflict: null,
     };
 
-    // Seed two bubbles: an older committed user/assistant turn + the newly submitted optimistic turn for sub-claim-1.
     store.set(chatRuntimeBySessionAtom, {
       "gw-claim": {
         ...createEmptyChatRuntime(100),
@@ -105,7 +124,7 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
         messages: [
           { id: "old-u", sessionId: "gw-claim", role: "user", createdAt: 10, status: "complete", parts: [{ type: "text", text: "old" }] },
           { id: "old-a", sessionId: "gw-claim", role: "assistant", createdAt: 11, status: "complete", parts: [{ type: "text", text: "old reply" }] },
-          { id: "live-u-1", sessionId: "gw-claim", role: "user", createdAt: 100, status: "complete", parts: [{ type: "text", text: "claim draft" }] },
+          { id: "live-u-1", sessionId: "gw-claim", role: "user", createdAt: 100, status: "complete", parts: [{ type: "text", text: "chief claim draft" }] },
           { id: "live-a-1", sessionId: "gw-claim", role: "assistant", createdAt: 100, status: "streaming", parts: [] },
         ],
       },
@@ -118,26 +137,31 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       expectedModel: routeA.model,
       expectedProvider: routeA.provider,
       expectedToken: routeA.token,
-      draft: { text: "claim draft", attachments: [] },
+      draft: { text: "chief claim draft", attachments: [] },
       actionKind: "send",
       userMessageId: "live-u-1",
       assistantMessageId: "live-a-1",
       createdAt: 100,
     });
 
-    // Core pushes fresh session.info (routeB) BEFORE emitting turn.failed (4009).
-    emitEvent({
+    // Real Core session.info frame: NO `profile` field, carries `replay_epoch: "ep-chief"` & `session_seq: 10`.
+    emitRawFrame({
       type: "session.info",
       session_id: "gw-claim",
+      replay_epoch: "ep-chief",
+      session_seq: 10,
       payload: { route: routeB },
-    } as GatewayEvent);
+    });
+    // Attributed strictly to chief (NOT cfo even though activeProfile & global registry are cfo!).
     expect(readSessionRouteFromStore(store, "chief", ["gw-claim"])?.route).toEqual(routeB);
+    expect(readSessionRouteFromStore(store, "cfo", ["gw-claim"])).toBeNull();
 
-    // Claim-stage turn.failed arrives with submission_id="sub-claim-1" & profile="chief".
-    emitEvent({
+    // Real Core turn.failed frame: NO `profile` field, carries `replay_epoch: "ep-chief"` & `submission_id`.
+    emitRawFrame({
       type: "turn.failed",
       session_id: "gw-claim",
-      profile: "chief",
+      replay_epoch: "ep-chief",
+      session_seq: 11,
       payload: {
         code: 4009,
         reason: "route_mismatch",
@@ -145,9 +169,8 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
         expected_route: routeA.token,
         route: routeB,
       },
-    } as unknown as GatewayEvent);
+    });
 
-    // 1. Mismatch keeps ORIGINAL expectedModel/Provider (routeA), NOT the refreshed session.info routeB!
     const mismatch = readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["gw-claim"]);
     expect(mismatch).toMatchObject({
       profile: "chief",
@@ -155,16 +178,34 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       expectedProvider: "custom:strata",
       expectedToken: routeA.token,
       actualRoute: routeB,
-      draft: { text: "claim draft", attachments: [] },
+      draft: { text: "chief claim draft", attachments: [] },
       submissionId: "sub-claim-1",
       unmatchedClaim: false,
     });
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "cfo", ["gw-claim"])).toBeNull();
+    expect(store.get(chatRuntimeBySessionAtom)["gw-claim"]?.messages.map((m) => m.id)).toEqual(["old-u", "old-a"]);
 
-    // 2. ONLY the matched submission's optimistic bubbles were removed; older turns stay intact.
-    const remainingIds = store.get(chatRuntimeBySessionAtom)["gw-claim"]?.messages.map((m) => m.id);
-    expect(remainingIds).toEqual(["old-u", "old-a"]);
+    // Duplicate claim-stage turn.failed for the same submission_id MUST be ignored (NOT degrade to unmatchedClaim: true!).
+    emitRawFrame({
+      type: "turn.failed",
+      session_id: "gw-claim",
+      replay_epoch: "ep-chief",
+      session_seq: 12,
+      payload: {
+        code: 4009,
+        reason: "route_mismatch",
+        submission_id: "sub-claim-1",
+        expected_route: routeA.token,
+        route: routeB,
+      },
+    });
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["gw-claim"])?.unmatchedClaim).toBe(false);
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["gw-claim"])?.draft).toEqual({
+      text: "chief claim draft",
+      attachments: [],
+    });
 
-    // 3. Unmatched submission_id (or wrong profile) marks unmatchedClaim=true and does NOT hijack another profile's pending record.
+    // Unmatched submission_id marks unmatchedClaim=true and does NOT hijack another profile's pending record.
     registerPendingRouteSubmission({
       profile: "cfo",
       sessionIds: ["gw-claim"],
@@ -175,25 +216,25 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       actionKind: "send",
       createdAt: 200,
     });
-    emitEvent({
+    emitRawFrame({
       type: "turn.failed",
       session_id: "gw-claim",
-      profile: "chief",
+      replay_epoch: "ep-chief",
+      session_seq: 13,
       payload: {
         code: 4009,
         reason: "route_mismatch",
         submission_id: "sub-unknown-999",
         route: routeB,
       },
-    } as unknown as GatewayEvent);
-
+    });
     const unmatched = readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["gw-claim"]);
     expect(unmatched?.unmatchedClaim).toBe(true);
     expect(unmatched?.draft).toBeUndefined();
     release();
   });
 
-  it("P1-3: reconnect replays older missed session.info BEFORE recording fresher session.resume snapshot at same revision", async () => {
+  it("P1-4 & P2-2: reconnect session_seq watermark drops buffered/late seq 5 catch-up session.info so it never overwrites seq 6 snapshot", async () => {
     const store = createStore();
     store.set(activeProfileAtom, "chief");
     rememberSessionProfile("gw-reconn", "chief");
@@ -205,7 +246,10 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       },
     });
 
-    const olderReplayedRoute = {
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult("session.resume", "gw-reconn", { replay_epoch: "ep-1" }, "chief");
+
+    const olderRoute = {
       model: "older-model-a",
       provider: "openai",
       source: "session_pick" as const,
@@ -224,39 +268,83 @@ describe("gateway-runtime claim-stage 4009 correlation & cross-profile safety (H
       conflict: null,
     };
 
-    const { emitState, release } = setupFakeRuntime(store, async (method) => {
-      if (method === "session.resume") {
-        return {
-          session_id: "gw-reconn",
-          resumed: "gw-reconn",
-          last_sequence: 6,
-          info: { route: fresherSnapshotRoute },
-          replay: {
+    let releaseResume!: () => void;
+    const resumeGate = new Promise<void>((resolve) => { releaseResume = resolve; });
+
+    const { emitRawFrame, emitState, release } = setupFakeRuntime(store, {
+      tracker,
+      requestImpl: async (method) => {
+        if (method === "session.resume") {
+          await resumeGate;
+          return {
             session_id: "gw-reconn",
+            resumed: "gw-reconn",
+            replay_epoch: "ep-1",
             last_sequence: 6,
-            events: [
-              {
-                type: "session.info",
-                session_id: "gw-reconn",
-                seq: 4,
-                payload: { route: olderReplayedRoute },
-              },
-            ],
-          },
-        };
-      }
-      return {};
+            info: { route: fresherSnapshotRoute },
+            replay: {
+              session_id: "gw-reconn",
+              last_sequence: 6,
+              events: [
+                {
+                  type: "session.info",
+                  session_id: "gw-reconn",
+                  replay_epoch: "ep-1",
+                  session_seq: 4,
+                  payload: { route: olderRoute },
+                },
+              ],
+            },
+          };
+        }
+        return {};
+      },
     });
 
-    // Simulate reconnect cycle: disconnected -> open triggers reattachActiveSession().
+    // Reconnect starts session.resume (holding live events while resume is in flight).
     emitState("reconnecting");
     emitState("open");
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Core pushes a buffered catch-up session.info at session_seq: 5 (<= snapshot last_sequence: 6) while resume is in flight!
+    emitRawFrame({
+      type: "session.info",
+      session_id: "gw-reconn",
+      replay_epoch: "ep-1",
+      session_seq: 5,
+      payload: { route: olderRoute },
+    });
+
+    releaseResume();
     await new Promise((r) => setTimeout(r, 25));
 
-    // Snapshot routeB (at last_sequence=6) MUST win over older replayed routeA (at seq=4) at same revision!
+    // Snapshot routeB (at last_sequence=6) MUST survive both seq=4 replay and buffered seq=5 catch-up!
     expect(readSessionRouteFromStore(store, "chief", ["gw-reconn"])?.route).toEqual(
       fresherSnapshotRoute,
     );
+
+    // Even a late out-of-band session.info at session_seq: 5 MUST be discarded by the resume watermark!
+    emitRawFrame({
+      type: "session.info",
+      session_id: "gw-reconn",
+      replay_epoch: "ep-1",
+      session_seq: 5,
+      payload: { route: olderRoute },
+    });
+    expect(readSessionRouteFromStore(store, "chief", ["gw-reconn"])?.route).toEqual(
+      fresherSnapshotRoute,
+    );
+
+    // A genuine newer event at session_seq: 7 (> 6) IS accepted.
+    const newerRoute = { ...olderRoute, model: "newest-model-c", revision: 6, token: "rt1:33333333333333333333333333333333" };
+    emitRawFrame({
+      type: "session.info",
+      session_id: "gw-reconn",
+      replay_epoch: "ep-1",
+      session_seq: 7,
+      payload: { route: newerRoute },
+    });
+    expect(readSessionRouteFromStore(store, "chief", ["gw-reconn"])?.route).toEqual(newerRoute);
     release();
   });
 });

@@ -12,9 +12,11 @@ import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { createEmptyChatRuntime } from "@/stores/chat-runtime/types";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
 import {
+  consumePendingRouteSubmission,
   readRouteMismatch,
   readSessionRouteFromStore,
   routeMismatchByKeyAtom,
+  setRouteMismatchAtom,
 } from "@/stores/session-route";
 import { activeProfileAtom } from "@/stores/ui";
 import { useRouteMismatchRecovery } from "./use-route-mismatch-recovery";
@@ -740,5 +742,182 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
     expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /改用/ })).toBeNull();
     expect(screen.getByText(/无法自动定位原请求内容/)).toBeTruthy();
+  });
+
+  it("P1-3 & P1-6: recovery edit registers pendingRouteSubmission for subsequent claim 4009, interactive recovery awaits admission before clearing draft, and delayed older receipt never clears newer mismatch", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const actualRoute = {
+      model: "gpt-5.4",
+      provider: "openai",
+      source: "profile_default" as const,
+      revision: 12,
+      token: "rt1:88888888888888888888888888888888",
+      pending: null,
+      conflict: null,
+    };
+
+    // 1. P1-3: Recovery-triggered edit registers submissionId in pendingRouteSubmissions so a follow-up claim-stage 4009 matches cleanly!
+    let capturedSubId = "";
+    const editSessionMessage = vi.fn(async (_sid: string, params: { submissionId?: string }) => {
+      capturedSubId = params.submissionId ?? "";
+      return { edited: true };
+    });
+    store.set(routeMismatchByKeyAtom, {
+      '["chief","sess-claim-edit"]': {
+        profile: "chief",
+        sessionId: "sess-claim-edit",
+        expectedModel: "old-m",
+        actualRoute,
+        actionKind: "edit",
+        rewindCompleted: true,
+        submittedText: "recovered edit text",
+        editParams: { rowId: 203, text: "recovered edit text" },
+        createdAt: 4001,
+      },
+    });
+    const editRecovery = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-claim-edit",
+          restSessionId: "sess-claim-edit",
+          runtimeSessionId: "gw-claim-edit",
+          queueKey: "chief:sess-claim-edit",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => "gw-claim-edit",
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload: vi.fn(),
+          editSessionMessage,
+          regenerateSessionMessage: vi.fn(),
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft: vi.fn(),
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await editRecovery.result.current.useActualAndSend();
+    });
+    expect(capturedSubId).toBeTruthy();
+    const matchedClaim = consumePendingRouteSubmission({
+      profile: "chief",
+      sessionIds: ["gw-claim-edit"],
+      submissionId: capturedSubId,
+    });
+    expect(matchedClaim).toMatchObject({
+      actionKind: "edit",
+      submittedText: "recovered edit text",
+      expectedModel: "gpt-5.4",
+      expectedToken: actualRoute.token,
+    });
+
+    // 2. P1-6: Interactive recovery with real useSubmitRecoverablePrompt awaits admission before clearing draft!
+    let resolveDelayedSend!: () => void;
+    const gw = createGatewayMock({
+      sendPrompt: vi
+        .fn()
+        // Attempt 1 fails with busy -> draft MUST NOT be cleared!
+        .mockRejectedValueOnce(new GatewayRpcError(4009, "session busy", { reason: "session_busy" }))
+        // Attempt 2 delays receipt until after a newer mismatch is recorded (P1-3 delayed receipt check)
+        .mockImplementationOnce(() => new Promise<void>((done) => { resolveDelayedSend = done; })),
+    });
+    const submitHook = renderHook(() => useSubmitRecoverablePrompt(gw as never), { wrapper });
+    const onClearDraft = vi.fn();
+    store.set(routeMismatchByKeyAtom, {
+      '["chief","sess-await-draft"]': {
+        profile: "chief",
+        sessionId: "sess-await-draft",
+        expectedModel: "old-m",
+        actualRoute,
+        draft: { text: "keep me if busy", attachments: [] },
+        actionKind: "send",
+        createdAt: 5001,
+      },
+    });
+    const draftRecovery = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-await-draft",
+          restSessionId: "sess-await-draft",
+          runtimeSessionId: "gw-await-draft",
+          queueKey: "chief:sess-await-draft",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => "gw-await-draft",
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload: async (p, _u, d) => {
+            await submitHook.result.current(
+              {
+                kind: "existing",
+                sessionId: "sess-await-draft",
+                persistentId: "sess-await-draft",
+                ownerProfile: "chief",
+                expectedRoute: d?.expectedRoute,
+                awaitAdmission: d?.awaitAdmission,
+                connect: async () => "gw-await-draft",
+              },
+              p,
+              { updateAttachment: vi.fn() },
+            );
+          },
+          editSessionMessage: vi.fn(),
+          regenerateSessionMessage: vi.fn(),
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft,
+        }),
+      { wrapper },
+    );
+
+    // Attempt 1 rejects with busy -> onClearDraft MUST NOT have been called and banner stays open!
+    await act(async () => {
+      await draftRecovery.result.current.useActualAndSend();
+    });
+    expect(onClearDraft).not.toHaveBeenCalled();
+    expect(draftRecovery.result.current.mismatch).not.toBeNull();
+
+    // Attempt 2 starts; while receipt is delayed, a NEWER mismatch (createdAt > attemptStartedAt) arrives.
+    // When delayed receipt finally resolves, it MUST NOT wipe the newer mismatch (P1-3)!
+    let pendingDelayed!: Promise<void>;
+    act(() => {
+      pendingDelayed = submitHook.result.current(
+        {
+          kind: "existing",
+          sessionId: "sess-await-draft",
+          persistentId: "sess-await-draft",
+          ownerProfile: "chief",
+          expectedRoute: actualRoute.token,
+          awaitAdmission: true,
+          connect: async () => "gw-await-draft",
+        },
+        { text: "delayed send", attachments: [] },
+        { updateAttachment: vi.fn() },
+      );
+    });
+    await waitFor(() => expect(gw.sendPrompt).toHaveBeenCalledTimes(2));
+    const newerCreatedAt = Date.now() + 5_000;
+    act(() => {
+      store.set(setRouteMismatchAtom, {
+        profile: "chief",
+        sessionId: "sess-await-draft",
+        expectedModel: "newer-expected",
+        actualRoute,
+        actionKind: "send",
+        createdAt: newerCreatedAt,
+      });
+    });
+    await act(async () => {
+      resolveDelayedSend();
+      await pendingDelayed;
+    });
+    expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "chief", ["sess-await-draft"])?.createdAt).toBe(
+      newerCreatedAt,
+    );
   });
 });

@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { createStore, Provider } from "jotai";
+import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueuePanel } from "@/components/composer/queue-panel";
+import {
+  __clearRecordedPromptsForTests,
+  getRecordedPromptForSession,
+  recordLastSubmittedPrompt,
+} from "@/lib/retry-last-prompt";
 import { RouteMismatchError } from "@/lib/session-route";
 import {
   enqueueQueuedPrompt,
   rebindQueuedPromptsRoute,
   removeQueuedPrompt,
 } from "@/stores/composer-queue";
+import { promptNoticeKey, promptNoticesAtom } from "@/stores/prompt-recovery";
 import { useDetailSendQueue } from "./use-detail-send-queue";
 
 const QUEUE_KEY = "test-profile:sess-q";
@@ -318,5 +327,118 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
       }),
     );
     expect(result.current.queuedPrompts).toHaveLength(0);
+  });
+
+  it("P0-5 & P1-5: passes ownerProfile on immediate steer, blocks steer & disables QueuePanel button while drifted/unbound, isolates retry-last-prompt by profile, and clears stale busy notices on settlement", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+
+    // 1. P0-5 retry-last-prompt isolation across equal session IDs in chief vs cfo.
+    __clearRecordedPromptsForTests();
+    recordLastSubmittedPrompt(
+      ["dup-sess"],
+      {
+        text: "cfo prompt",
+        attachments: [{ id: "cfo-a", kind: "file", name: "doc.md", source: "path", path: "/cfo/doc.md", status: "ready" }],
+      },
+      "cfo",
+    );
+    recordLastSubmittedPrompt(
+      ["dup-sess"],
+      {
+        text: "chief prompt",
+        attachments: [{ id: "chief-a", kind: "file", name: "plan.md", source: "path", path: "/chief/plan.md", status: "ready" }],
+      },
+      "chief",
+    );
+    expect(getRecordedPromptForSession(["dup-sess"], "chief")?.attachments[0]?.path).toBe("/chief/plan.md");
+    expect(getRecordedPromptForSession(["dup-sess"], "cfo")?.attachments[0]?.path).toBe("/cfo/doc.md");
+
+    // 2. Drifted/unbound busy queue entry blocks immediate steer AND disables QueuePanel sendNow button.
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "steer me safely",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-a",
+      },
+      5000,
+    )!;
+    trackedIds.push(entry.id);
+
+    // Seed a stale busy retry notice bound to entry.id (P1-5).
+    const noticeKey = promptNoticeKey("chief", "sess-q", "live-user-1");
+    store.set(promptNoticesAtom, {
+      [noticeKey]: {
+        profile: "chief",
+        sessionId: "sess-q",
+        queuedEntryId: entry.id,
+        messageId: "live-user-1",
+        text: "steer me safely",
+        status: "unsent",
+        reason: "session busy",
+        check: vi.fn(),
+        resend: vi.fn(),
+        refreshAfterTurn: vi.fn().mockResolvedValue(undefined),
+        observeHistory: vi.fn(),
+      },
+    });
+
+    type Props = { token: string; model: string };
+    const { result, rerender } = renderHook(
+      ({ token, model }: Props) =>
+        useDetailSendQueue({
+          queueKey: QUEUE_KEY,
+          taskId: "sess-q",
+          ownerProfile: "chief",
+          runtimeSessionId: "gw-chief",
+          runtimeIsBusy: true,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          supportsRouteGuard: true,
+          currentRouteToken: token,
+          currentRouteModel: model,
+          submitPayload,
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      {
+        initialProps: { token: "rt1:22222222222222222222222222222222", model: "model-b" },
+        wrapper,
+      },
+    );
+
+    // While drifted (entry has tok-1, current has tok-2): QueuePanel disables "立即发送" and steerQueuedEntry refuses to call redirectSession!
+    render(
+      <QueuePanel
+        entries={result.current.queuedPrompts}
+        busy
+        editingId={null}
+        routeDriftHold={result.current.routeDriftHold}
+        onSendNow={result.current.onQueueSendNow}
+        onEdit={result.current.onQueueEdit}
+        onDelete={result.current.onQueueDelete}
+      />,
+    );
+    expect((screen.getByRole("button", { name: "立即发送这条排队消息" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).not.toHaveBeenCalled();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // Once routes align, immediate steer passes explicit ownerProfile="chief" AND clears the stale busy notice (P0-5 & P1-5)!
+    rerender({ token: "rt1:11111111111111111111111111111111", model: "model-a" });
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+    expect(redirectSession).toHaveBeenCalledWith("gw-chief", "steer me safely", "chief");
+    expect(result.current.queuedPrompts).toHaveLength(0);
+    expect(store.get(promptNoticesAtom)[noticeKey]).toBeUndefined();
   });
 });

@@ -2,57 +2,25 @@ import { invalidateAttachedSessions } from "./session-map";
 import type { GatewayEvent } from "@hermes/protocol";
 import { runtime } from "./runtime";
 import { setExplicitProfileRouting } from "./session-profile";
-import {
-  CanonicalSessionTracker,
-  ROUTE_GUARD_CAPABILITY,
-  normalizeCanonicalResult,
-} from "./gateway-canonical";
-import {
-  isGuardedCanonicalWrite,
-  RouteUnconfirmedError,
-  type CanonicalDescribeState,
-} from "./gateway-model-parse";
+import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, normalizeCanonicalResult } from "./gateway-canonical";
+import { isGuardedCanonicalWrite, RouteUnconfirmedError, type CanonicalDescribeState } from "./gateway-model-parse";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
-import {
-  sendCanonicalDescribeProbe,
-  sendCapabilityAdvertisement,
-} from "./gateway-handshake";
+import { sendCanonicalDescribeProbe, sendCapabilityAdvertisement } from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
-import {
-  connectWebappWithTicket,
-  handleWebappUnauthenticatedResponse,
-} from "./webapp-auth";
+import { connectWebappWithTicket, handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { assertCompatible, ensureBackendCompatible, getVersionCheckState, resetVersionCheck } from "./version-check";
 import {
-  METHOD_NOT_FOUND,
-  clarifyPayloadFromRequest,
-  expireEventForCancel,
-  isServerRequestFrame,
-  translateLegacyAnswer,
-  translateServerRequest,
-  type OpenServerRequest,
-  type ServerRequestFrame,
+  METHOD_NOT_FOUND, clarifyPayloadFromRequest, expireEventForCancel, isServerRequestFrame,
+  translateLegacyAnswer, translateServerRequest, type OpenServerRequest, type ServerRequestFrame,
 } from "./gateway-server-requests";
 import {
-  GatewayRpcError,
-  parseGatewayFrameParams,
-  type ConnectionState,
-  type GatewayClientLike,
-  type GatewayConnectOptions,
-  type GatewayDispatchObserver,
-  type GatewayRequestOptions,
-  type GatewaySocketFactory,
+  GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
+  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
 } from "./gateway-client-types";
 
 export {
-  GatewayRpcError,
-  parseGatewayFrameParams,
-  type ConnectionState,
-  type GatewayClientLike,
-  type GatewayConnectOptions,
-  type GatewayDispatchObserver,
-  type GatewayRequestOptions,
-  type GatewaySocketFactory,
+  GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
+  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
 };
 
 const DEFAULT_RPC_TIMEOUT_MS = 120_000;
@@ -568,8 +536,13 @@ export class GatewayClient {
     const connectTimeoutMs = typeof options === "number" ? undefined : options?.connectTimeoutMs;
     const guardedWrite = isGuardedCanonicalWrite(method, rawParams);
 
-    if (this.isCanonicalGateway) {
-      if (guardedWrite) {
+    if (guardedWrite) {
+      const mustVerifyDescribe =
+        this.isCanonicalGateway ||
+        Boolean(this.describePromise) ||
+        this.canonical.describeState === "failed" ||
+        "expected_route" in rawParams;
+      if (mustVerifyDescribe) {
         await this.ensureCanonicalDescribe(connectTimeoutMs);
         if (this.canonical.describeState === "not_canonical") {
           const { expected_route: _dropped, ...legacyParams } = rawParams;
@@ -581,6 +554,11 @@ export class GatewayClient {
           );
         }
       }
+    } else if (!this.isCanonicalGateway && this.describePromise) {
+      await this.describePromise;
+    }
+
+    if (this.isCanonicalGateway) {
       return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
         send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
         replayOpenRequests: (res) => this.replayOpenRequests(res),
@@ -588,13 +566,9 @@ export class GatewayClient {
       });
     }
 
-    // Legacy non-canonical tui_gateway forbids unknown fields like expected_route.
     const legacyParams =
       guardedWrite && "expected_route" in rawParams
-        ? (() => {
-            const { expected_route: _dropped, ...rest } = rawParams;
-            return rest;
-          })()
+        ? (({ expected_route: _dropped, ...rest }) => rest)(rawParams)
         : params;
     const result = await this.send<T>(method, legacyParams, options);
     const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
@@ -750,6 +724,13 @@ export class GatewayClient {
     this.connect().catch(() => {});
   }
 
+  resolveEventProfile(sessionId: string, replayEpoch?: string, subscriptionId?: string) {
+    return this.canonical.resolveProfileForEvent(sessionId, replayEpoch, subscriptionId);
+  }
+  hasAmbiguousProfile(sessionId: string) { return this.canonical.hasAmbiguousProfile(sessionId); }
+  clearModelConfirmToken(sessionId: string, profile?: string) {
+    this.canonical.clearConfirmToken(sessionId, "model", profile);
+  }
   close() {
     this.intentionalClose = true;
     this.canonical.resetAll();

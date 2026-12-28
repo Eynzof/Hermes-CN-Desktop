@@ -53,6 +53,7 @@ import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { currentRouteObservationSeq } from "@/stores/session-route";
+import { effectiveRouteTargetOf } from "@/lib/session-route";
 import { useDetailRouteGuard } from "./use-detail-route-guard";
 import {
   composerDraftStorageKey,
@@ -415,6 +416,7 @@ export function DetailRoute() {
     usageRequestSeq,
     switchingModel,
     supportsRouteGuard: gateway.hasRouteGuard?.() ?? false,
+    hasRouteGuard: gateway.hasRouteGuard,
     refreshUsage,
     ensureGatewaySession,
     composerDraftKey,
@@ -700,6 +702,11 @@ export function DetailRoute() {
     };
   }, [ensureGatewaySession, ownerProfile, queryClient, restSessionId, runManualCompress, taskId]);
 
+  const effectiveSelection = useMemo(() => {
+    const target = effectiveRouteTargetOf(authoritativeRoute);
+    return target ? { model: target.model, provider: target.provider } : contextSelection;
+  }, [authoritativeRoute, contextSelection]);
+
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
@@ -708,14 +715,15 @@ export function DetailRoute() {
       queuedEntryId?: string;
       expectedRoute?: string;
       onDelivered?: () => void;
+      awaitAdmission?: boolean;
       stoppedTurn?: Promise<StopOutcome>;
     } = {},
   ) => {
     if (!taskId) return;
     const sessionKeys = [taskId, restSessionId, runtimeSessionId];
-    recordLastSubmittedPrompt(sessionKeys, payload);
+    recordLastSubmittedPrompt(sessionKeys, payload, ownerProfile);
     const wrappedUpdateAttachment: ComposerSubmitControls["updateAttachment"] = (id, patch) => {
-      updateRecordedPromptAttachment(sessionKeys, id, patch);
+      updateRecordedPromptAttachment(sessionKeys, id, patch, ownerProfile);
       updateAttachment(id, patch);
     };
     const frozenExpectedRoute = delivery.expectedRoute ?? expectedRouteToken;
@@ -725,7 +733,7 @@ export function DetailRoute() {
       persistentId: restSessionId,
       ownerProfile,
       expectedRoute: frozenExpectedRoute,
-      expectedSelection: contextSelection,
+      expectedSelection: effectiveSelection,
       onUnconfirmedRoute: (failedPayload) => {
         restoreComposerDraft({ text: failedPayload.text, attachments: failedPayload.attachments });
       },
@@ -737,7 +745,7 @@ export function DetailRoute() {
     }, { updateAttachment: wrappedUpdateAttachment });
   }, [
     connectForPrompt,
-    contextSelection,
+    effectiveSelection,
     expectedRouteToken,
     ownerProfile,
     restSessionId,
@@ -950,11 +958,11 @@ export function DetailRoute() {
     const lastUser = [...chatMessages]
       .reverse()
       .find((message) => message.role === "user" && (message.text?.trim() || message.images?.length));
-    const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId]);
+    const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId], ownerProfile);
     const retryPayload = buildRetryPromptPayload(lastUser, recorded);
     if (!retryPayload) return;
     void onSend(retryPayload, { updateAttachment: () => {} });
-  }, [chatMessages, onSend, restSessionId, runtimeSessionId, taskId]);
+  }, [chatMessages, onSend, ownerProfile, restSessionId, runtimeSessionId, taskId]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const enabledSkillNames = useMemo(() => enabledSkills.map((skill) => skill.name), [enabledSkills]);

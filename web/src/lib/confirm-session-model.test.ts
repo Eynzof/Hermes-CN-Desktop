@@ -71,3 +71,59 @@ it("Canonical 令牌过期后，已接受过的模型再次返回 confirm_requir
   confirm.mockResolvedValueOnce(false);
   await expect(confirmSessionModel(set, confirm, "s", "pro", "p")).rejects.toBeInstanceOf(ModelSelectionCancelled);
 });
+
+it("P0-6: 受保护模型确认缓存按 profile 隔离，且取消时立即作废旧 challenge token", async () => {
+  const { CanonicalSessionTracker, translateCanonicalRequest } = await import("./gateway-canonical");
+  const tracker = new CanonicalSessionTracker();
+  tracker.noteDescribe({
+    instance_id: "inst-p06",
+    profile_id: "/tmp/h",
+    authority_epoch: 1,
+    capabilities: ["durable-admission-v1", "route-guard-v1"],
+  });
+
+  // 1. In cfo, backend issues challenge token "tok-cfo-old", user declines -> onCancel MUST clear it.
+  tracker.noteSessionResult(
+    "session.mutate",
+    "dup-s",
+    { confirm_required: true, confirm: "tok-cfo-old", operation: "model" },
+    "cfo",
+  );
+  const setCfo = vi.fn().mockResolvedValueOnce(warning);
+  const confirmDeny = vi.fn().mockResolvedValueOnce(false);
+  await expect(
+    confirmSessionModel(setCfo, confirmDeny, "dup-s", "pro", "p", {
+      profile: "cfo",
+      onCancel: () => tracker.clearConfirmToken("dup-s", "model", "cfo"),
+    }),
+  ).rejects.toBeInstanceOf(ModelSelectionCancelled);
+  expect(tracker.getSession("dup-s", "cfo")?.confirmTokens.get("model")).toBeUndefined();
+
+  // 2. In chief (same sessionId & model), user accepts.
+  const setChief = vi.fn().mockResolvedValueOnce(warning).mockResolvedValueOnce({ value: "pro" });
+  const confirmAccept = vi.fn().mockResolvedValueOnce(true);
+  await confirmSessionModel(setChief, confirmAccept, "dup-s", "pro", "p", {
+    profile: "chief",
+    onCancel: () => tracker.clearConfirmToken("dup-s", "model", "chief"),
+  });
+
+  // 3. Back in cfo: MUST NOT reuse chief's acceptance cache, MUST re-prompt without stale confirm token.
+  const setCfoAgain = vi.fn().mockResolvedValueOnce(warning);
+  const confirmAgain = vi.fn().mockResolvedValueOnce(false);
+  await expect(
+    confirmSessionModel(setCfoAgain, confirmAgain, "dup-s", "pro", "p", {
+      profile: "cfo",
+      onCancel: () => tracker.clearConfirmToken("dup-s", "model", "cfo"),
+    }),
+  ).rejects.toBeInstanceOf(ModelSelectionCancelled);
+  expect(setCfoAgain).toHaveBeenCalledWith("dup-s", "pro", "p"); // NOT confirmed=true!
+  expect(confirmAgain).toHaveBeenCalledTimes(1);
+  // Verify canonical translate sends NO stale confirm token for cfo.
+  expect(
+    translateCanonicalRequest(
+      "config.set",
+      { session_id: "dup-s", key: "model", model: "pro", provider: "p", profile: "cfo", confirm_expensive_model: true },
+      tracker,
+    ),
+  ).toMatchObject({ kind: "mutate", payload: { model: "pro", provider: "p" } });
+});

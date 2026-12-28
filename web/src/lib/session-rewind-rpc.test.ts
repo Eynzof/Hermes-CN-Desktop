@@ -397,6 +397,36 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
 
     // Zero rewind and zero prompt.submit frames sent!
     expect(request).not.toHaveBeenCalled();
+
+    // Even when unpersisted live turn X has IDENTICAL text ("旧消息 Y") to persisted row 12
+    // (or both targetRowId & targetText are absent), canonical regenerate MUST abort without rewinding row 12!
+    await expect(
+      requestResilientRegenerate(
+        "gw-1",
+        {
+          targetText: "旧消息 Y",
+          userOrdinal: 1,
+          persistentSessionId: "sess-1",
+          expectedRoute: "rt1:11111111111111111111111111111111",
+          profile: "chief",
+        },
+        { request, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+      ),
+    ).rejects.toThrow(/尚未完成落库，无法安全重新生成/);
+
+    await expect(
+      requestResilientRegenerate(
+        "gw-1",
+        {
+          persistentSessionId: "sess-1",
+          expectedRoute: "rt1:11111111111111111111111111111111",
+          profile: "chief",
+        },
+        { request, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+      ),
+    ).rejects.toThrow(/尚未完成落库，无法安全重新生成/);
+
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("P1-2: wraps post-rewind 4009 in PostRewindSubmitError and skips rewind on retry when skipRewind=true", async () => {

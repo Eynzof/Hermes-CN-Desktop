@@ -10,7 +10,11 @@ import type { StopOutcome } from "@/stores/stopping-turn";
 import { activeProfileAtom } from "@/stores/ui";
 import { rememberSessionProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
-import { promptNoticeKey, promptNoticesAtom } from "@/stores/prompt-recovery";
+import {
+  clearPromptNoticesForQueueEntry,
+  promptNoticeKey,
+  promptNoticesAtom,
+} from "@/stores/prompt-recovery";
 import {
   bindPendingRouteSubmissionAdmission,
   clearRouteMismatchAtom,
@@ -54,6 +58,8 @@ type Target = {
   onUnconfirmedRoute?: (payload: ComposerSubmitPayload, error: RouteUnconfirmedError) => void;
   /** Called once when delivery is confirmed (initial admission, late receipt, or manual resend) so queued entries settle exactly once (P1-4). */
   onDelivered?: () => void;
+  /** When true, awaits the initial admission receipt before resolving (used by interactive 4009 recovery so draft clears only after admission, P1-6). */
+  awaitAdmission?: boolean;
 } & (
   | { kind: "new"; open(): void }
   | {
@@ -153,6 +159,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
 
     const userId = `live-user-${submittedAt}`;
     const assistantId = `live-assistant-${submittedAt}`;
+    const initialSubmissionId = newAttemptSubmissionId();
     if (target.kind === "new") {
       // 乐观打开：先切到新会话、显示用户消息和「工作中」，模型确认（首次
       // config.set 要解析 provider 目录，实测冷启动约 2s，provider 多时更久）、
@@ -166,7 +173,14 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         routeSessionId: target.sessionId,
         assistantMessageId: assistantId,
       });
-      beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages);
+      beginPrompt(
+        sessionId,
+        optimisticDisplayText,
+        submittedAt,
+        optimisticDisplayImages,
+        false,
+        initialSubmissionId,
+      );
       if (workspacePath) {
         rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
         rememberSessionWorkspace(sessionId, workspacePath);
@@ -228,7 +242,8 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     let staging: ReturnType<typeof prepareComposerPrompt> | undefined;
     let resolveInitial: (() => void) | undefined;
     let rejectInitial: ((error: unknown) => void) | undefined;
-    const waitForInitial = target.kind === "existing" && target.queued === true;
+    const waitForInitial =
+      target.awaitAdmission === true || (target.kind === "existing" && target.queued === true);
     const initialDone = waitForInitial
       ? new Promise<void>((resolve, reject) => {
           resolveInitial = resolve;
@@ -243,8 +258,33 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           }
         : undefined,
       async send(dispatch, retry) {
+        const attemptStartedAt = Date.now();
+        // Reuse the exact same submission/clientMessageId across optimistic bubble,
+        // pendingRouteSubmission, prompt.submit, and bindPromptReceipt (H192 P0 #1).
+        const attemptSubmissionId =
+          !retry && target.kind === "new" ? initialSubmissionId : newAttemptSubmissionId();
         requireOriginalProfile();
         dispatch.beforeSend();
+        // H192 P0-4: On manual retry, freeze what the user saw at click time BEFORE
+        // connect/dispatchCommand/attachment staging so mid-staging drift (B -> C)
+        // never silently submits on C.
+        let frozenRetryToken: string | undefined;
+        let frozenRetrySelection: ComposerSubmitPayload["modelSelection"] | undefined;
+        if (retry) {
+          const entryRouteRecord = readSessionRouteFromStore(store, ownerProfile, [
+            sessionId,
+            persistentSessionId,
+            target.sessionId,
+          ]);
+          const entryTarget = effectiveRouteTargetOf(entryRouteRecord?.route);
+          if (entryTarget?.awaitingConfirm) {
+            throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再重新发送。");
+          }
+          frozenRetryToken = entryRouteRecord?.fromWireRouteView ? entryTarget?.token : undefined;
+          frozenRetrySelection = entryTarget
+            ? { model: entryTarget.model, provider: entryTarget.provider }
+            : undefined;
+        }
         if (target.kind === "existing") {
           try {
             sessionId = await target.connect();
@@ -261,6 +301,21 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             (mappedPersistent && mappedPersistent !== sessionId ? mappedPersistent : undefined) ??
             target.persistentId ??
             mappedPersistent;
+          if (retry && frozenRetryToken === undefined) {
+            const afterConnectRecord = readSessionRouteFromStore(store, ownerProfile, [
+              sessionId,
+              persistentSessionId,
+              target.sessionId,
+            ]);
+            const afterConnectTarget = effectiveRouteTargetOf(afterConnectRecord?.route);
+            if (afterConnectTarget?.awaitingConfirm) {
+              throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再重新发送。");
+            }
+            frozenRetryToken = afterConnectRecord?.fromWireRouteView ? afterConnectTarget?.token : undefined;
+            frozenRetrySelection = afterConnectTarget
+              ? { model: afterConnectTarget.model, provider: afterConnectTarget.provider }
+              : frozenRetrySelection;
+          }
         }
         // If Core is still stopping, it owns the queue. A local assistant row
         // for this send would let the previous turn finish the wrong bubble.
@@ -280,7 +335,14 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
               assistantMessageId: assistantId,
             });
           }
-          beginPrompt(sessionId, optimisticDisplayText, submittedAt, optimisticDisplayImages, sameAttempt);
+          beginPrompt(
+            sessionId,
+            optimisticDisplayText,
+            submittedAt,
+            optimisticDisplayImages,
+            sameAttempt,
+            attemptSubmissionId,
+          );
           if (!sameAttempt) localCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount;
           optimisticSessionId = sessionId;
         }
@@ -387,20 +449,18 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           target.sessionId,
         ]);
         const liveTarget = effectiveRouteTargetOf(liveRouteRecord?.route);
-        // On initial send (new OR existing), keep the frozen target.expectedRoute so a mid-staging
-        // route drift cannot silently hijack the send. On manual retry (retry === true), treat the
-        // session with existing-session semantics using the current authoritative displayed route.
+        // On initial send, keep frozen target.expectedRoute; on manual retry, keep
+        // frozenRetryToken captured at click time BEFORE attachment staging (H192 P0-4).
         const effectiveExpectedRoute = retry
-          ? (liveRouteRecord?.fromWireRouteView ? liveTarget?.token : undefined)
+          ? frozenRetryToken
           : (target.expectedRoute ??
             (liveRouteRecord?.fromWireRouteView ? expectedRouteTokenOf(liveRouteRecord.route) : undefined));
         const expectedSelection = retry
-          ? (liveTarget ? { model: liveTarget.model, provider: liveTarget.provider } : target.expectedSelection)
+          ? (frozenRetrySelection ?? target.expectedSelection)
           : (target.expectedSelection ??
             payload.modelSelection ??
             (liveTarget ? { model: liveTarget.model, provider: liveTarget.provider } : undefined));
 
-        const attemptSubmissionId = newAttemptSubmissionId();
         const mismatchSessionId =
           (target.kind === "existing" ? target.persistentId : undefined) ??
           persistentSessionId ??
@@ -425,7 +485,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           queuedEntryId,
           userMessageId: userId,
           assistantMessageId: assistantId,
-          createdAt: Date.now(),
+          createdAt: attemptStartedAt,
         });
 
         try {
@@ -459,9 +519,15 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             skipOptimisticStart: true,
           });
           target.onDelivered?.();
+          if (queuedEntryId) {
+            clearPromptNoticesForQueueEntry(store, ownerProfile, target.sessionId, queuedEntryId);
+          }
+          // H192 P1-3: Only clear mismatches older than this attempt so a delayed older
+          // receipt can never wipe a newer mismatch created after this attempt started.
           store.set(clearRouteMismatchAtom, {
             profile: stagingProfile,
             sessionIds: [sessionId, persistentSessionId, target.sessionId],
+            onlyIfOlderThan: attemptStartedAt,
           });
         } catch (error) {
           deletePendingRouteSubmission(stagingProfile, attemptSubmissionId);
@@ -522,6 +588,9 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       failed(error) { failPrompt(sessionId, error, submittedAt); },
       recovered() {
         target.onDelivered?.();
+        if (target.kind === "existing" && target.queuedEntryId) {
+          clearPromptNoticesForQueueEntry(store, ownerProfile, target.sessionId, target.queuedEntryId);
+        }
         // Clear only this attempt's error. Later prompts own their own status.
         store.set(chatRuntimeBySessionAtom, (state) => {
           const current = state[sessionId];
@@ -538,6 +607,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           const next = { ...state };
           if (notice) next[noticeKey] = {
             profile: ownerProfile, sessionId: target.sessionId,
+            ...(target.kind === "existing" && target.queuedEntryId ? { queuedEntryId: target.queuedEntryId } : {}),
             ...notice, messageId: userId, text: optimisticDisplayText, refreshAfterTurn,
             observeHistory(id, history) {
               if (matchesHistory(id, history)) confirmDelivery();

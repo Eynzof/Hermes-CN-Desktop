@@ -8,6 +8,7 @@ import type {
   ComposerSubmitPayload,
 } from "@/components/chat/composer-types";
 import { confirmSessionModel, ModelSelectionCancelled } from "@/lib/confirm-session-model";
+import { getGatewayClient } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { recordModelUsage } from "@/lib/model-usage-log";
 import {
@@ -19,6 +20,7 @@ import {
 import { PostRewindSubmitError } from "@/lib/session-rewind-rpc";
 import { appendNoticeAtom } from "@/stores/chat";
 import { rebindQueuedPromptsRoute, removeQueuedPrompt } from "@/stores/composer-queue";
+import { clearPromptNoticesForQueueEntry } from "@/stores/prompt-recovery";
 import {
   clearRouteMismatchAtom,
   currentRouteObservationSeq,
@@ -32,6 +34,7 @@ import {
   type ActiveRouteMismatch,
 } from "@/stores/session-route";
 import type { ConfirmApi } from "@/lib/use-confirm";
+import { makeActionSubmissionId } from "./message-action-route-guard";
 
 interface UseRouteMismatchRecoveryArgs {
   ownerProfile: string;
@@ -57,6 +60,7 @@ interface UseRouteMismatchRecoveryArgs {
       queuedEntryId?: string;
       expectedRoute?: string;
       onDelivered?: () => void;
+      awaitAdmission?: boolean;
     },
   ) => Promise<void>;
   editSessionMessage: (
@@ -69,6 +73,7 @@ interface UseRouteMismatchRecoveryArgs {
       userOrdinal?: number;
       expectedRoute?: string;
       skipRewind?: boolean;
+      submissionId?: string;
       persistentSessionId?: string;
       profile?: string | null;
     },
@@ -162,59 +167,109 @@ export function useRouteMismatchRecovery({
   }, [clearRouteMismatch, ownerProfile, sessionIds]);
 
   const executeBlockedAction = useCallback(
-    async (active: ActiveRouteMismatch, expectedRoute: string | undefined) => {
+    async (
+      active: ActiveRouteMismatch,
+      expectedRoute: string | undefined,
+      targetSelection?: { model?: string; provider?: string },
+    ) => {
       if (active.unmatchedClaim) {
         throw new Error("无法自动定位原请求内容，请确认输入框后手动重新发送。");
       }
       if (active.actionKind === "edit" && active.editParams) {
         const gatewaySessionId = await ensureGatewaySession();
-        await editSessionMessage(gatewaySessionId, {
-          ...active.editParams,
-          // H192 P1-2: If rewind already committed before submit hit 4009, never rewind twice.
-          skipRewind: active.rewindCompleted === true,
-          expectedRoute,
-          persistentSessionId: restSessionId,
+        const submissionId = makeActionSubmissionId("edit");
+        const submittedText = active.submittedText ?? active.editParams.text;
+        // H192 P1-3: Register recovery edit submission so any subsequent claim-stage 4009 correlates cleanly.
+        registerPendingRouteSubmission({
           profile: ownerProfile,
+          sessionIds: [gatewaySessionId, restSessionId ?? "", taskId ?? ""].filter(Boolean),
+          submissionId,
+          actionKind: "edit",
+          expectedModel: targetSelection?.model,
+          expectedProvider: targetSelection?.provider,
+          expectedToken: expectedRoute,
+          rewindCompleted: true,
+          submittedText,
+          editParams: active.editParams,
+          createdAt: Date.now(),
         });
+        try {
+          await editSessionMessage(gatewaySessionId, {
+            ...active.editParams,
+            // H192 P1-2: If rewind already committed before submit hit 4009, never rewind twice.
+            skipRewind: active.rewindCompleted === true,
+            submissionId,
+            expectedRoute,
+            persistentSessionId: restSessionId,
+            profile: ownerProfile,
+          });
+        } catch (err) {
+          deletePendingRouteSubmission(ownerProfile, submissionId);
+          throw err;
+        }
         return;
       }
       if (active.actionKind === "regenerate") {
         const gatewaySessionId = await ensureGatewaySession();
-        if (active.rewindCompleted === true) {
-          await regenerateSessionMessage(gatewaySessionId, {
-            targetRowId: active.regenerateParams?.targetRowId,
-            targetText: active.submittedText ?? active.regenerateParams?.targetText,
-            userOrdinal: active.regenerateParams?.userOrdinal,
-            skipRewind: true,
-            expectedRoute,
-            persistentSessionId: restSessionId,
-            profile: ownerProfile,
-          });
-          return;
-        }
-        if (
-          active.regenerateParams?.isLastTurn === false &&
-          active.regenerateParams.targetRowId !== undefined &&
-          active.regenerateParams.targetText?.trim()
-        ) {
-          await editSessionMessage(gatewaySessionId, {
-            rowId: active.regenerateParams.targetRowId,
-            text: active.regenerateParams.targetText.trim(),
-            originalText: active.regenerateParams.targetText,
-            userOrdinal: active.regenerateParams.userOrdinal,
-            expectedRoute,
-            persistentSessionId: restSessionId,
-            profile: ownerProfile,
-          });
-        } else {
-          await regenerateSessionMessage(gatewaySessionId, {
-            targetRowId: active.regenerateParams?.targetRowId,
-            targetText: active.regenerateParams?.targetText,
-            userOrdinal: active.regenerateParams?.userOrdinal,
-            expectedRoute,
-            persistentSessionId: restSessionId,
-            profile: ownerProfile,
-          });
+        const submissionId = makeActionSubmissionId("regen");
+        const submittedText = active.submittedText ?? active.regenerateParams?.targetText;
+        // H192 P1-3: Register recovery regenerate submission for claim-stage correlation.
+        registerPendingRouteSubmission({
+          profile: ownerProfile,
+          sessionIds: [gatewaySessionId, restSessionId ?? "", taskId ?? ""].filter(Boolean),
+          submissionId,
+          actionKind: "regenerate",
+          expectedModel: targetSelection?.model,
+          expectedProvider: targetSelection?.provider,
+          expectedToken: expectedRoute,
+          rewindCompleted: true,
+          submittedText,
+          regenerateParams: active.regenerateParams,
+          createdAt: Date.now(),
+        });
+        try {
+          if (active.rewindCompleted === true) {
+            await regenerateSessionMessage(gatewaySessionId, {
+              targetRowId: active.regenerateParams?.targetRowId,
+              targetText: submittedText,
+              userOrdinal: active.regenerateParams?.userOrdinal,
+              skipRewind: true,
+              submissionId,
+              expectedRoute,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
+            });
+            return;
+          }
+          if (
+            active.regenerateParams?.isLastTurn === false &&
+            active.regenerateParams.targetRowId !== undefined &&
+            active.regenerateParams.targetText?.trim()
+          ) {
+            await editSessionMessage(gatewaySessionId, {
+              rowId: active.regenerateParams.targetRowId,
+              text: active.regenerateParams.targetText.trim(),
+              originalText: active.regenerateParams.targetText,
+              userOrdinal: active.regenerateParams.userOrdinal,
+              submissionId,
+              expectedRoute,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
+            });
+          } else {
+            await regenerateSessionMessage(gatewaySessionId, {
+              targetRowId: active.regenerateParams?.targetRowId,
+              targetText: active.regenerateParams?.targetText,
+              userOrdinal: active.regenerateParams?.userOrdinal,
+              submissionId,
+              expectedRoute,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
+            });
+          }
+        } catch (err) {
+          deletePendingRouteSubmission(ownerProfile, submissionId);
+          throw err;
         }
         return;
       }
@@ -233,8 +288,12 @@ export function useRouteMismatchRecovery({
         const isQueuedAction = active.actionKind === "queue" || Boolean(active.queuedEntryId);
         const settleQueued =
           active.queuedEntryId && queueKey
-            ? () => removeQueuedPrompt(queueKey, active.queuedEntryId!)
+            ? () => {
+                removeQueuedPrompt(queueKey, active.queuedEntryId!);
+                clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, active.queuedEntryId);
+              }
             : undefined;
+        // H192 P1-6: Always await admission receipt before clearing Composer draft!
         await submitPayload(
           {
             text: submitText,
@@ -249,6 +308,7 @@ export function useRouteMismatchRecovery({
             queuedEntryId: active.queuedEntryId,
             expectedRoute,
             onDelivered: settleQueued,
+            awaitAdmission: true,
           },
         );
         settleQueued?.();
@@ -267,7 +327,9 @@ export function useRouteMismatchRecovery({
       readLiveDraft,
       regenerateSessionMessage,
       restSessionId,
+      store,
       submitPayload,
+      taskId,
     ],
   );
 
@@ -310,6 +372,10 @@ export function useRouteMismatchRecovery({
         gatewaySessionId,
         mismatch.expectedModel,
         mismatch.expectedProvider,
+        {
+          profile: ownerProfile,
+          onCancel: () => getGatewayClient().clearModelConfirmToken?.(gatewaySessionId, ownerProfile),
+        },
       );
       const nextRoute =
         parseRouteView(result.route) ??
@@ -321,7 +387,10 @@ export function useRouteMismatchRecovery({
       }
       // H192 P1-2: Wait for executeBlockedAction to succeed before clearing the banner;
       // H192 P1-5: Do NOT silently rebind unrelated queued entries during a single mismatch recovery.
-      await executeBlockedAction(mismatch, nextTarget?.token);
+      await executeBlockedAction(mismatch, nextTarget?.token, {
+        model: nextTarget?.model ?? mismatch.expectedModel,
+        provider: nextTarget?.provider ?? mismatch.expectedProvider,
+      });
       clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled)) {
@@ -361,7 +430,10 @@ export function useRouteMismatchRecovery({
     try {
       // H192 P1-5: Never rebind unrelated queued prompts on a single-message mismatch recovery.
       // H192 P1-2: Clear banner only after executeBlockedAction resolves.
-      await executeBlockedAction(mismatch, target.token);
+      await executeBlockedAction(mismatch, target.token, {
+        model: target.model,
+        provider: target.provider,
+      });
       clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
     } catch (err) {
       if (!recordNestedEditOrRegenMismatch(mismatch, err, target.model, target.provider)) {
@@ -390,6 +462,10 @@ export function useRouteMismatchRecovery({
         gatewaySessionId,
         selection.model,
         selection.provider,
+        {
+          profile: ownerProfile,
+          onCancel: () => getGatewayClient().clearModelConfirmToken?.(gatewaySessionId, ownerProfile),
+        },
       );
       recordModelUsage(selection);
       const nextRoute =

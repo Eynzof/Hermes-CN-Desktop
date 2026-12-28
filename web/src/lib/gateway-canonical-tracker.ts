@@ -210,17 +210,49 @@ export class CanonicalSessionTracker {
 
   getSession(sessionId: string, profile?: string): CanonicalSessionMeta | undefined {
     const cleanProfile = asNonEmptyString(profile);
+    // H192 P1-2: When an explicit profile is supplied, NEVER fall back to an unscoped
+    // session entry (prevents cross-profile metadata/subscription/confirmToken bleed).
     if (cleanProfile) {
-      return (
-        this.sessions.get(this.sessionKey(cleanProfile, sessionId)) ??
-        this.sessions.get(this.sessionKey(undefined, sessionId))
-      );
+      return this.sessions.get(this.sessionKey(cleanProfile, sessionId));
     }
     const unscoped = this.sessions.get(this.sessionKey(undefined, sessionId));
     if (unscoped) return unscoped;
     const matches = this.matchingEntries(sessionId);
     if (matches.length === 1) return matches[0];
     return undefined;
+  }
+
+  /**
+   * Map a real Core event frame (which carries replay_epoch/subscription_id rather
+   * than profile) back to its verified unique ownerProfile (H192 P1-2).
+   */
+  resolveProfileForEvent(
+    sessionId: string,
+    replayEpoch?: string,
+    subscriptionId?: string,
+  ): string | undefined {
+    const cleanEpoch = asNonEmptyString(replayEpoch);
+    const cleanSub = asNonEmptyString(subscriptionId);
+    const scoped = this.matchingEntries(sessionId).filter((entry) => Boolean(entry.profile));
+    if (!scoped.length) return undefined;
+    if (cleanEpoch || cleanSub) {
+      const narrowed = scoped.filter(
+        (entry) =>
+          (cleanEpoch && entry.replayEpoch === cleanEpoch) ||
+          (cleanSub && entry.subscriptionId === cleanSub),
+      );
+      const profiles = new Set(narrowed.map((entry) => entry.profile!));
+      if (profiles.size === 1) return [...profiles][0];
+      return undefined;
+    }
+    const profiles = new Set(scoped.map((entry) => entry.profile!));
+    return profiles.size === 1 ? [...profiles][0] : undefined;
+  }
+
+  /** Invalidate a cached confirmation challenge token on user cancel (H192 P0-6). */
+  clearConfirmToken(sessionId: string, operation = "model", profile?: string): void {
+    const meta = this.getSession(sessionId, profile);
+    meta?.confirmTokens.delete(operation);
   }
 
   resetDescribeForNewSocket(): void {
@@ -235,12 +267,17 @@ export class CanonicalSessionTracker {
       this._capabilities = [];
       return;
     }
+    // H192 P1-1: capabilities MUST be a valid array; null/missing capabilities
+    // MUST fail closed instead of looking like an older Core without route-guard-v1.
     if (typeof rec.instance_id === "string" && typeof rec.authority_epoch === "number") {
       this._isCanonical = true;
-      this._describeState = "resolved";
-      this._capabilities = Array.isArray(rec.capabilities)
-        ? rec.capabilities.filter((c): c is string => typeof c === "string")
-        : [];
+      if (Array.isArray(rec.capabilities)) {
+        this._describeState = "resolved";
+        this._capabilities = rec.capabilities.filter((c): c is string => typeof c === "string");
+      } else {
+        this._describeState = "failed";
+        this._capabilities = [];
+      }
     } else {
       this._describeState = "failed";
       this._capabilities = [];

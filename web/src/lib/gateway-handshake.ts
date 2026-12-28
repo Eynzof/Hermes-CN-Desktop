@@ -77,11 +77,10 @@ export function sendCanonicalDescribeProbe(
     },
     reject: (err) => {
       if (host.isCurrentSocket()) {
-        const isMethodNotFound =
-          (err instanceof GatewayRpcError && err.code === METHOD_NOT_FOUND) ||
-          /method not found|unknown method|-32601/i.test(
-            err instanceof Error ? err.message : String(err),
-          );
+        // H192 P1-1: ONLY an explicit JSON-RPC -32601 (METHOD_NOT_FOUND) confirms a legacy
+        // non-canonical runtime. Any other RPC/HTTP 500 error (even with "unknown method"
+        // in its message text) MUST fail closed instead of stripping expected_route.
+        const isMethodNotFound = err instanceof GatewayRpcError && err.code === METHOD_NOT_FOUND;
         if (isMethodNotFound) {
           host.canonical.noteNotCanonical();
         } else {

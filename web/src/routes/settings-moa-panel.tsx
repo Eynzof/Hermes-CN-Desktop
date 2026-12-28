@@ -53,10 +53,11 @@ export function MoaPanel() {
 }
 
 function MoaEditor() {
+  const activeProfile = useActiveProfileName();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeSessionId = useAtomValue(activeSessionIdAtom);
-  const { connectionState, setSessionModel } = useGateway();
+  const { connectionState, setSessionModel, clearModelConfirmToken } = useGateway();
   const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const [tryingInChat, setTryingInChat] = useState(false);
 
@@ -394,6 +395,10 @@ function MoaEditor() {
         gatewaySessionId,
         effectivePresetName,
         MOA_PROVIDER_SLUG,
+        {
+          profile: activeProfile,
+          onCancel: () => clearModelConfirmToken?.(gatewaySessionId, activeProfile),
+        },
       );
       rememberLastUsedModel(selection);
       rememberSessionModelOverride(activeSessionId, selection);

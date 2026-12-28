@@ -449,6 +449,8 @@ export const HermesMessageMetadata = z
     gatewayTurnId: z.string().optional(),
     /** 本机发送时生成的编号，Core 在事件和落库行上原样带回。 */
     clientMessageId: z.string().optional(),
+    /** Core durable-admission 回执编号（可独立于后续流式 turn_id）。 */
+    admissionId: z.string().optional(),
     /** 历史行：所属回合还在进行，这不是完整内容。 */
     turnOpen: z.boolean().optional(),
     /** 实时消息：没看到开头（刷新、重连后接上），或中间漏了事件。 */

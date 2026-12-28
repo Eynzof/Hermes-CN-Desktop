@@ -4,7 +4,12 @@ import type { SessionDetail, SessionUsageResult } from "@hermes/protocol";
 import type { ComposerAttachment, ComposerDraftController } from "@/components/chat/composer-types";
 import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { writeComposerDraftByKey } from "@/lib/composer-drafts";
-import { effectiveRouteTargetOf } from "@/lib/session-route";
+import {
+  effectiveRouteTargetOf,
+  RouteMismatchError,
+  RouteUnconfirmedError,
+  sameRouteTarget,
+} from "@/lib/session-route";
 import {
   currentRouteObservationSeq,
   readSessionRouteFromStore,
@@ -31,6 +36,8 @@ interface UseDetailRouteGuardArgs {
   usageRequestSeq?: number;
   switchingModel: boolean;
   supportsRouteGuard: boolean;
+  /** Re-evaluates route-guard capability live after ensureGatewaySession resolves (P0-2). */
+  hasRouteGuard?: () => boolean;
   refreshUsage: (gatewayId: string) => Promise<void>;
   ensureGatewaySession: () => Promise<string>;
   composerDraftKey: string | null;
@@ -51,6 +58,7 @@ export function useDetailRouteGuard({
   usageRequestSeq,
   switchingModel,
   supportsRouteGuard,
+  hasRouteGuard,
   refreshUsage,
   ensureGatewaySession,
   composerDraftKey,
@@ -58,12 +66,32 @@ export function useDetailRouteGuard({
 }: UseDetailRouteGuardArgs) {
   const store = useStore();
   const draftControllerRef = useRef<ComposerDraftController | null>(null);
-  const detailRequestSeqRef = useRef<number | undefined>(undefined);
+
+  // H192 P1-4: Bind detailRequestSeq to the committed sessionUpdatedAt rather than
+  // bumping it when a background refetch starts (which would hand a fresh seq to stale cached data).
+  const scopeKey = `${ownerProfile}\0${restSessionId ?? ""}`;
+  const prevScopeRef = useRef(scopeKey);
+  const inFlightDetailSeqRef = useRef<number | undefined>(undefined);
+  const settledDetailSeqRef = useRef<number | undefined>(undefined);
+  const lastDetailUpdatedAtRef = useRef<number>(0);
   const prevDetailFetchingRef = useRef(false);
+
+  if (prevScopeRef.current !== scopeKey) {
+    prevScopeRef.current = scopeKey;
+    inFlightDetailSeqRef.current = undefined;
+    settledDetailSeqRef.current = undefined;
+    lastDetailUpdatedAtRef.current = 0;
+    prevDetailFetchingRef.current = false;
+  }
   if (sessionFetching && !prevDetailFetchingRef.current) {
-    detailRequestSeqRef.current = currentRouteObservationSeq();
+    inFlightDetailSeqRef.current = currentRouteObservationSeq();
   }
   prevDetailFetchingRef.current = sessionFetching;
+  if (sessionUpdatedAt > 0 && sessionUpdatedAt !== lastDetailUpdatedAtRef.current) {
+    settledDetailSeqRef.current = inFlightDetailSeqRef.current ?? currentRouteObservationSeq();
+    lastDetailUpdatedAtRef.current = sessionUpdatedAt;
+    if (!sessionFetching) inFlightDetailSeqRef.current = undefined;
+  }
 
   const confirmation = useSessionModelConfirmation({
     profile: ownerProfile,
@@ -71,7 +99,7 @@ export function useDetailRouteGuard({
     gatewaySessionId: usageGatewaySessionId,
     sessionDetail: sessionData,
     detailUpdatedAt: sessionUpdatedAt,
-    detailRequestSeq: detailRequestSeqRef.current,
+    detailRequestSeq: settledDetailSeqRef.current,
     history: historyModel,
     usage: sessionUsage,
     usageRequestSeq,
@@ -93,21 +121,73 @@ export function useDetailRouteGuard({
     [confirmation, ensureGatewaySession],
   );
 
+  // H192 P0-2: Freeze what the user saw BEFORE ensureGatewaySession/resume runs.
+  // After resume & capability negotiation, re-verify awaiting_confirm, wire token
+  // availability, and detect any drift from the displayed target BEFORE any
+  // checkpoint restore, branch, rewind, or submit side effect executes.
   const confirmRouteForWrite = useCallback(async () => {
+    const displayedTarget = effectiveRouteTargetOf(confirmation.route);
+    if (displayedTarget?.awaitingConfirm) {
+      throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再继续操作。");
+    }
+    const displayedModel = displayedTarget?.model ?? confirmation.model?.model;
+    const displayedProvider = displayedTarget?.provider ?? confirmation.model?.provider;
+    const displayedToken = confirmation.expectedRouteToken;
+
     const sessionId = await confirmation.confirm(ensureGatewaySession);
     const live = readSessionRouteFromStore(store, ownerProfile, [
       sessionId,
       restSessionId,
       taskId,
     ]);
-    const target = effectiveRouteTargetOf(live?.route ?? confirmation.route);
+    const liveRoute = live?.route ?? confirmation.route;
+    const liveTarget = effectiveRouteTargetOf(liveRoute);
+
+    if (liveTarget?.awaitingConfirm) {
+      throw new RouteUnconfirmedError("待切换模型尚需确认，请先完成确认后再继续操作。");
+    }
+
+    const needsRouteGuardToken = Boolean(supportsRouteGuard || hasRouteGuard?.());
+    const liveToken = live?.fromWireRouteView ? liveTarget?.token : undefined;
+    if (needsRouteGuardToken && !liveToken) {
+      throw new RouteUnconfirmedError("当前对话模型路由尚未确认，已阻止写入，请刷新后重试。");
+    }
+
+    const driftedToken = Boolean(displayedToken && liveToken && liveToken !== displayedToken);
+    const driftedTarget = Boolean(
+      displayedModel &&
+        liveTarget?.model &&
+        !sameRouteTarget(liveTarget, { model: displayedModel, provider: displayedProvider }),
+    );
+    if ((driftedToken || driftedTarget) && liveRoute) {
+      throw new RouteMismatchError(
+        {
+          expectedToken: displayedToken,
+          actualModel: liveTarget?.model ?? liveRoute.model,
+          actualProvider: liveTarget?.provider ?? liveRoute.provider,
+          actualRoute: liveRoute,
+          reason: "route_mismatch",
+        },
+        displayedModel ? { model: displayedModel, provider: displayedProvider } : undefined,
+      );
+    }
+
     return {
       sessionId,
-      expectedRoute: (live?.fromWireRouteView ? target?.token : undefined) ?? confirmation.expectedRouteToken,
-      model: target?.model ?? confirmation.model?.model,
-      provider: target?.provider ?? confirmation.model?.provider,
+      expectedRoute: liveToken,
+      model: liveTarget?.model ?? displayedModel,
+      provider: liveTarget?.provider ?? displayedProvider,
     };
-  }, [confirmation, ensureGatewaySession, ownerProfile, restSessionId, store, taskId]);
+  }, [
+    confirmation,
+    ensureGatewaySession,
+    hasRouteGuard,
+    ownerProfile,
+    restSessionId,
+    store,
+    supportsRouteGuard,
+    taskId,
+  ]);
 
   const restoreComposerDraft = useCallback(
     (draft: { text: string; attachments?: ComposerAttachment[] }) => {

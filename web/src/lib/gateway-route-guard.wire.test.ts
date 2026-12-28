@@ -397,4 +397,99 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
       { method: "file.attach", params: expect.objectContaining({ session_id: "dup-1", profile: "chief" }) },
     ]);
   });
+
+  it("P1-1 & P1-2: refuses downgrade on capabilities:null or HTTP/RPC 500 with 'unknown method', enforces strict getSession(id, profile), and maps events via replay_epoch", async () => {
+    setFakeWindow(true);
+
+    // Case A: capabilities: null MUST fail closed (NOT downgrade to legacy strip).
+    const nullCapsWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-null-caps",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: null,
+          },
+        });
+      }
+    });
+    const nullCapsClient = new GatewayClient(nullCapsWs.factory);
+    await nullCapsClient.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(nullCapsClient.describeState).toBe("failed");
+    await expect(
+      nullCapsClient.request("prompt.submit", {
+        session_id: "s1",
+        text: "null caps must fail closed",
+        expected_route: "rt1:11111111111111111111111111111111",
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    expect(nullCapsWs.sent.some((f) => f.method === "prompt.submit")).toBe(false);
+    nullCapsClient.close();
+
+    // Case B: RPC 500 containing "unknown method" text MUST fail closed (ONLY -32601 marks legacy).
+    const rpc500Ws = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({ error: { code: 500, message: "proxy error: unknown method while restarting" } });
+      }
+    });
+    const rpc500Client = new GatewayClient(rpc500Ws.factory);
+    await rpc500Client.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(rpc500Client.describeState).toBe("failed");
+    await expect(
+      rpc500Client.request("prompt.submit", {
+        session_id: "s1",
+        text: "500 unknown method must fail closed",
+        expected_route: "rt1:11111111111111111111111111111111",
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    rpc500Client.close();
+
+    // Case C (P1-1): Non-native socket with pending describe MUST probe runtime.describe before stripping expected_route.
+    setFakeWindow(false);
+    const nonNativeWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-nn-guard",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+          },
+        });
+      }
+      if (frame.method === "prompt.submit") {
+        return reply({ result: { admission_id: "adm-nn", status: "started" } });
+      }
+    });
+    const nnClient = new GatewayClient(nonNativeWs.factory);
+    await nnClient.connect();
+    await nnClient.request("prompt.submit", {
+      session_id: "s1",
+      text: "non-native pending probe",
+      client_message_id: "sub-nn-pending",
+      expected_route: "rt1:55555555555555555555555555555555",
+    });
+    expect(nonNativeWs.sent.some((f) => f.method === "runtime.describe")).toBe(true);
+    expect(nonNativeWs.sent.find((f) => f.method === "prompt.submit")?.params?.expected_route).toBe(
+      "rt1:55555555555555555555555555555555",
+    );
+    nnClient.close();
+
+    // Case D (P1-2): Explicit profile getSession NEVER falls back to unscoped session, and resolveProfileForEvent uses replay_epoch.
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteSessionResult("session.resume", "s-same", { subscription_id: "sub-unscoped", replay_epoch: "ep-unscoped" });
+    expect(tracker.getSession("s-same", "chief")).toBeUndefined();
+    tracker.noteSessionResult("session.resume", "s-same", { subscription_id: "sub-chief", replay_epoch: "ep-chief" }, "chief");
+    tracker.noteSessionResult("session.resume", "s-same", { subscription_id: "sub-cfo", replay_epoch: "ep-cfo" }, "cfo");
+    expect(tracker.resolveProfileForEvent("s-same", "ep-chief")).toBe("chief");
+    expect(tracker.resolveProfileForEvent("s-same", "ep-cfo")).toBe("cfo");
+    expect(tracker.resolveProfileForEvent("s-same", undefined, "sub-cfo")).toBe("cfo");
+    expect(tracker.resolveProfileForEvent("s-same", undefined, undefined)).toBeUndefined();
+  });
 });

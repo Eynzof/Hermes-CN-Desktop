@@ -356,10 +356,10 @@ export function useGateway() {
   );
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean, clientMessageId?: string) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images, retry });
+      startPrompt({ sessionId, text, now, images, retry, clientMessageId });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
@@ -738,25 +738,23 @@ export function useGateway() {
   );
 
   const retryNowSession = useCallback(
-    async (sessionId: string): Promise<{ ok: boolean; woke: boolean; unsupported?: boolean }> => {
-      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
-      if (!gatewaySessionId) return { ok: false, woke: false };
+    async (sessionId: string, ownerProfile?: string | null): Promise<{ ok: boolean; woke: boolean; unsupported?: boolean }> => {
+      const gid = resolveGatewaySessionId(sessionId, (id) => !ownerProfile || sessionProfileOf(id) === ownerProfile) ?? sessionId;
+      if (!gid) return { ok: false, woke: false };
       ensureSubscribed();
-      return requestRetryNowSession(gatewaySessionId);
+      return requestRetryNowSession(gid, ownerProfile);
     },
     [ensureSubscribed],
   );
 
   const redirectSession = useCallback(
-    async (sessionId: string, text: string): Promise<"redirected" | "queued" | "rejected"> => {
-      const gatewaySessionId = resolveGatewaySessionId(sessionId) ?? sessionId;
+    async (sessionId: string, text: string, ownerProfile?: string | null): Promise<"redirected" | "queued" | "rejected"> => {
+      const gid = resolveGatewaySessionId(sessionId, (id) => !ownerProfile || sessionProfileOf(id) === ownerProfile) ?? sessionId;
       const trimmed = text.trim();
-      if (!gatewaySessionId || !trimmed) return "rejected";
+      if (!gid || !trimmed) return "rejected";
       ensureSubscribed();
-      const status = await requestRedirectSession(gatewaySessionId, trimmed);
-      if (status !== "rejected") {
-        store.set(appendSteerAtom, { sessionId: gatewaySessionId, text: trimmed });
-      }
+      const status = await requestRedirectSession(gid, trimmed, ownerProfile);
+      if (status !== "rejected") store.set(appendSteerAtom, { sessionId: gid, text: trimmed });
       return status;
     },
     [ensureSubscribed, store],
@@ -796,11 +794,16 @@ export function useGateway() {
     );
   }, []);
 
+  const clearModelConfirmToken = useCallback((sessionId: string, ownerProfile?: string | null) => {
+    getGatewayClient().clearModelConfirmToken?.(sessionId, ownerProfile ?? undefined);
+  }, []);
+
   return {
     connectionState,
     gwSessionId,
     streamStatus,
     hasRouteGuard,
+    clearModelConfirmToken,
     connect,
     createSession,
     createBranchSession,

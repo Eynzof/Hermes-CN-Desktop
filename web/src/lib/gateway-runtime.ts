@@ -83,6 +83,43 @@ interface HeldEventBuffer {
 let runtimeBridge: GatewayRuntimeBridge | null = null;
 let reattachInFlight = false;
 const heldEvents = new Map<string, HeldEventBuffer>();
+/** Per-(profile, sessionId) resume sequence watermark to drop late stale catch-up route events (P1-4). */
+const routeResumeWatermark = new Map<string, { seq: number; replayEpoch?: string }>();
+
+function watermarkKey(profile: string, sessionId: string): string {
+  return JSON.stringify([profile, sessionId]);
+}
+
+function recordRouteResumeWatermark(
+  profile: string,
+  sessionIds: readonly (string | undefined)[],
+  seq: number | undefined,
+  replayEpoch?: string,
+): void {
+  if (seq === undefined || !Number.isFinite(seq)) return;
+  for (const raw of sessionIds) {
+    const id = raw?.trim();
+    if (!id) continue;
+    routeResumeWatermark.set(watermarkKey(profile, id), { seq, replayEpoch });
+  }
+}
+
+function isStaleBeforeResumeWatermark(
+  profile: string,
+  sessionIds: readonly string[],
+  seq: number | undefined,
+  replayEpoch?: string,
+): boolean {
+  if (seq === undefined) return false;
+  for (const id of sessionIds) {
+    const mark = routeResumeWatermark.get(watermarkKey(profile, id));
+    if (!mark) continue;
+    // Different replay_epoch means a new epoch started; do not drop against the old epoch.
+    if (mark.replayEpoch && replayEpoch && mark.replayEpoch !== replayEpoch) continue;
+    if (seq <= mark.seq) return true;
+  }
+  return false;
+}
 
 function primaryLease(bridge: GatewayRuntimeBridge | null): GatewayRuntimeLease {
   const first = bridge?.leases[0];
@@ -102,17 +139,39 @@ function syncRouteFromGatewayEvent(
       : {};
   const persistentId = resolvePersistentSessionId(sid);
   const sessionIds = persistentId && persistentId !== sid ? [sid, persistentId] : [sid];
-  const eventProfile =
-    typeof (event as unknown as { profile?: unknown }).profile === "string"
-      ? (event as unknown as { profile: string }).profile.trim()
-      : "";
+  const outer = event as unknown as {
+    profile?: unknown;
+    replay_epoch?: unknown;
+    subscription_id?: unknown;
+    submission_id?: unknown;
+    admission_id?: unknown;
+    client_message_id?: unknown;
+  };
+  const eventProfile = typeof outer.profile === "string" ? outer.profile.trim() : "";
+  const eventReplayEpoch =
+    typeof outer.replay_epoch === "string" && outer.replay_epoch.trim()
+      ? outer.replay_epoch.trim()
+      : undefined;
+  const eventSubscriptionId =
+    typeof outer.subscription_id === "string" && outer.subscription_id.trim()
+      ? outer.subscription_id.trim()
+      : undefined;
+  const client = getGatewayClient();
+  // H192 P1-2: Real Core events carry replay_epoch/subscription_id (not profile).
+  // Map back via CanonicalSessionTracker; never fall back to global latest owner on ambiguous IDs.
+  const trackedOwner = client.resolveEventProfile?.(sid, eventReplayEpoch, eventSubscriptionId);
+  const ambiguous = Boolean(!eventProfile && !trackedOwner && client.hasAmbiguousProfile?.(sid));
+  if (ambiguous) return;
   const owner =
     eventProfile ||
+    trackedOwner ||
     sessionProfileOf(sid) ||
     sessionProfileOf(persistentId) ||
     store.get(activeProfileAtom);
+  const seq = eventSeq(event);
 
   if (event.type === "session.info") {
+    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
     const extracted = extractRouteFromSessionPayload(payload);
     if (extracted) {
       store.set(recordSessionRouteAtom, {
@@ -127,6 +186,7 @@ function syncRouteFromGatewayEvent(
   }
 
   if (event.type === "session.updated") {
+    if (isStaleBeforeResumeWatermark(owner, sessionIds, seq, eventReplayEpoch)) return;
     const existing = readSessionRouteFromStore(store, owner, sessionIds)?.route;
     const outcome = extractRouteFromUpdatedEvent(payload, existing);
     if (outcome?.route) {
@@ -142,7 +202,6 @@ function syncRouteFromGatewayEvent(
   }
 
   if (event.type === "turn.failed" || event.type === "error") {
-    const outer = event as { submission_id?: unknown; admission_id?: unknown; client_message_id?: unknown };
     const mismatch = extractRouteMismatch({
       ...payload,
       ...(outer.submission_id !== undefined && payload.submission_id === undefined
@@ -163,14 +222,16 @@ function syncRouteFromGatewayEvent(
         fromWireRouteView: Boolean(mismatch.actualRoute.token),
         origin: "route_mismatch",
       });
-      // H192 P1-1: Correlate strictly by (ownerProfile, sessionId, submission_id|admission_id).
-      // Never guess from global retry-last-prompt or already-refreshed session.info route.
-      const matched = consumePendingRouteSubmission({
+      // H192 P1-1 / P1-3: Correlate strictly by (ownerProfile, sessionId, submission_id|admission_id).
+      // Ignore duplicate claim-stage failure frames for already-settled submissions.
+      const lookup = consumePendingRouteSubmission({
         profile: owner,
         sessionIds,
         submissionId: mismatch.submissionId,
         admissionId: mismatch.admissionId,
       });
+      if (lookup === "duplicate") return;
+      const matched = lookup;
       if (matched && (matched.userMessageId || matched.assistantMessageId)) {
         store.set(chatRuntimeBySessionAtom, (state) => {
           const current = state[sid];
@@ -247,7 +308,7 @@ function holdEvents(sessionId: string): (targetSessionId?: string) => void {
   const buffer: HeldEventBuffer = { events: [], overflowed: false };
   heldEvents.set(sessionId, buffer);
   let released = false;
-  return (targetSessionId?: string) => {
+  return (targetSessionId?: string, minSeq?: number) => {
     if (released) return;
     released = true;
     const held = heldEvents.get(sessionId);
@@ -260,9 +321,16 @@ function holdEvents(sessionId: string): (targetSessionId?: string) => void {
       store.set(markReplyIncompleteAtom, activeId);
       void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
     }
-    const last = store.get(chatRuntimeBySessionAtom)[activeId]?.lastEventSeq ?? 0;
+    const currentLast = store.get(chatRuntimeBySessionAtom)[activeId]?.lastEventSeq ?? 0;
+    const watermark = minSeq !== undefined ? Math.max(currentLast, minSeq) : currentLast;
+    if (minSeq !== undefined && minSeq > currentLast) {
+      store.set(rebaseEventSeqAtom, { sessionId: activeId, lastEventSeq: watermark });
+    }
     held?.events
-      .filter((event) => (eventSeq(event) ?? Infinity) > last)
+      .filter((event) => {
+        const seq = eventSeq(event);
+        return seq === undefined || seq > watermark;
+      })
       .forEach((event) => runtimeBridge?.dispatchEvent(event));
   };
 }
@@ -380,11 +448,12 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
   const { store, queryClient } = primaryLease(runtimeBridge);
   let replay: ReplayResult | undefined;
   let resumedLastSeq: number | undefined;
+  let resumedReplayEpoch: string | undefined;
   let resumedYolo: boolean | undefined;
   let resumedRoute: ReturnType<typeof extractRouteFromSessionPayload> = null;
   let pendingPrompts: unknown;
   let failedSessionIds: string[] = [];
-  let release: (targetSessionId?: string) => void = () => {};
+  let release: (targetSessionId?: string, minSeq?: number) => void = () => {};
   try {
     await reattachAfterReconnect({
       getActiveSessionId: () => store.get(gwSessionIdAtom),
@@ -422,6 +491,10 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         replay = (result as { replay?: ReplayResult }).replay;
         pendingPrompts = result.pending_prompts;
         resumedLastSeq = typeof result.last_sequence === "number" ? result.last_sequence : undefined;
+        resumedReplayEpoch =
+          typeof (result as unknown as { replay_epoch?: unknown }).replay_epoch === "string"
+            ? (result as unknown as { replay_epoch: string }).replay_epoch
+            : undefined;
         resumedYolo =
           typeof result.info?.yolo === "boolean"
             ? result.info.yolo
@@ -437,13 +510,20 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
         store.set(gwSessionIdAtom, gatewaySessionId);
-        // H192 P1-3: Replay missed events BEFORE recording the authoritative resume snapshot
-        // so older replayed session.info/session.updated events never get a higher observedSeq
-        // than the newer session.resume snapshot at last_sequence.
+        // H192 P1-3 / P1-4: Replay missed events BEFORE recording the authoritative resume snapshot,
+        // and record the session_seq watermark so buffered/late frames with seq <= last_sequence
+        // never overwrite the fresher snapshot at last_sequence.
         applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
+        const routeOwner = effectiveOwner ?? store.get(activeProfileAtom);
+        recordRouteResumeWatermark(
+          routeOwner,
+          [gatewaySessionId, persistentId],
+          resumedLastSeq,
+          resumedReplayEpoch,
+        );
         if (resumedRoute) {
           store.set(recordSessionRouteAtom, {
-            profile: effectiveOwner ?? store.get(activeProfileAtom),
+            profile: routeOwner,
             sessionIds: [gatewaySessionId, persistentId],
             route: resumedRoute.route,
             fromWireRouteView: resumedRoute.fromWireRouteView,
@@ -455,7 +535,7 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         }
         // Apply the snapshot before releasing newer live settlements (seq > last_sequence).
         store.set(restorePendingPromptsAtom, gatewaySessionId, pendingClarify, pendingPrompts);
-        release(gatewaySessionId);
+        release(gatewaySessionId, resumedLastSeq);
         if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {
           store.set(applyGatewayEventAtom, {
             type: "session.info",
@@ -664,5 +744,6 @@ export function __resetGatewayRuntimeForTests(): void {
     runtimeBridge = null;
   }
   heldEvents.clear();
+  routeResumeWatermark.clear();
   reattachInFlight = false;
 }

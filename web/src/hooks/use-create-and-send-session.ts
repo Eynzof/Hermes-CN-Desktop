@@ -16,6 +16,7 @@ import { useOptionalConfirm } from "@/lib/use-confirm";
 import { awaitRoutePreload } from "@/lib/route-preload";
 import { sessionRoute } from "@/lib/session-profile";
 import {
+  effectiveRouteTargetOf,
   expectedRouteTokenOf,
   parseRouteView,
   sameRouteTarget,
@@ -57,7 +58,7 @@ export function useCreateAndSendSession() {
   const gateway = useGateway();
   const submitPrompt = useSubmitRecoverablePrompt(gateway);
   const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
-  const { createSession, closeSession, setSessionModel, setSessionTitle } = gateway;
+  const { createSession, closeSession, setSessionModel, setSessionTitle, clearModelConfirmToken } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -91,10 +92,13 @@ export function useCreateAndSendSession() {
 
     let frozenRecord = readSessionRouteFromStore(store, ownerProfile, [sessionId]);
     let frozenRoute = frozenRecord?.route ?? null;
+    const initialTarget = effectiveRouteTargetOf(frozenRoute);
     const explicitSelection = payload.modelSelection?.model?.trim() ? payload.modelSelection : null;
     const needsGuardedModelSwitch = Boolean(
       explicitSelection &&
-        (!frozenRoute || !selectionsMatch(frozenRoute, explicitSelection)),
+        (!frozenRoute ||
+          Boolean(frozenRoute.pending) ||
+          !selectionsMatch(initialTarget, explicitSelection)),
     );
 
     if (needsGuardedModelSwitch && explicitSelection) {
@@ -106,6 +110,10 @@ export function useCreateAndSendSession() {
           sessionId,
           explicitSelection.model,
           explicitSelection.provider,
+          {
+            profile: ownerProfile,
+            onCancel: () => clearModelConfirmToken?.(sessionId, ownerProfile),
+          },
         );
         const wireRoute = parseRouteView(switched?.route);
         if (wireRoute) {
@@ -138,20 +146,27 @@ export function useCreateAndSendSession() {
       );
     };
 
-    // H192 P0-4: Verify the frozen authoritative wire RouteView actually matches
-    // what Home Composer displayed (including default-model drift). On mismatch,
-    // open with RouteMismatchBanner + preserved draft instead of sending on the wrong model.
+    // H192 P0-4: Verify the effective authoritative wire target (pending ?? active,
+    // NOT only active route.model) matches what Home Composer displayed and is not
+    // awaiting confirmation. On any drift or injected pending mismatch, open with
+    // RouteMismatchBanner + preserved draft instead of sending on the wrong model.
+    const effectiveTarget = effectiveRouteTargetOf(frozenRoute);
+    const hasUnmatchedPending = Boolean(
+      frozenRoute?.pending &&
+        (!desiredSelection?.model || !selectionsMatch(effectiveTarget, desiredSelection)),
+    );
     if (
       frozenRecord?.fromWireRouteView &&
       frozenRoute &&
-      desiredSelection?.model &&
-      !selectionsMatch(frozenRoute, desiredSelection)
+      (Boolean(effectiveTarget?.awaitingConfirm) ||
+        hasUnmatchedPending ||
+        (desiredSelection?.model && !selectionsMatch(effectiveTarget, desiredSelection)))
     ) {
       store.set(setRouteMismatchAtom, {
         profile: ownerProfile,
         sessionId,
-        expectedModel: desiredSelection.model,
-        expectedProvider: desiredSelection.provider,
+        expectedModel: desiredSelection?.model,
+        expectedProvider: desiredSelection?.provider,
         actualRoute: frozenRoute,
         draft: {
           text: payload.text,
@@ -213,6 +228,7 @@ export function useCreateAndSendSession() {
 
     return sessionId;
   }, [
+    clearModelConfirmToken,
     closeSession,
     confirm,
     createSession,

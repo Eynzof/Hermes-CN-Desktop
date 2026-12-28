@@ -100,8 +100,8 @@ export function QueuePanel({
                   type="button"
                   className={s.sendNow}
                   onClick={() => onSendNow(entry.id)}
-                  disabled={sendingId !== null || (busy && !canSteerQueuedEntry(entry))}
-                  title={sendNowTitle(entry, busy)}
+                  disabled={Boolean(routeDriftHold) || sendingId !== null || (busy && !canSteerQueuedEntry(entry))}
+                  title={routeDriftHold ? "会话模型已变化或未绑定，请先确认下方模型提示" : sendNowTitle(entry, busy)}
                   aria-label="立即发送这条排队消息"
                 >
                   <ChatSendIcon aria-hidden="true" />

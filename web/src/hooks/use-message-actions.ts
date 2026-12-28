@@ -744,9 +744,22 @@ export function useMessageActions({
         }
         return true;
       } catch (error) {
-        if (isMethodUnsupportedError(error)) {
+        const handledMismatch = recordActionRouteMismatch({
+          error,
+          profile: ownerProfile ?? launchProfile(),
+          sessionId,
+          restSessionId,
+          taskId,
+          expectedModel: currentModelSelection?.model,
+          expectedProvider: currentModelSelection?.provider,
+          expectedToken: frozenRouteToken,
+          actionKind: "send",
+          recordSessionRoute,
+          setRouteMismatch,
+        });
+        if (!handledMismatch && isMethodUnsupportedError(error)) {
           degradeCapability("rewind", sessionId || taskId || "", "回溯对话");
-        } else {
+        } else if (!handledMismatch) {
           appendNotice({
             sessionId: sessionId || taskId || "",
             text: `回溯失败：${errorTextOf(error, "请稍后重试")}`,

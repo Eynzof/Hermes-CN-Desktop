@@ -273,7 +273,8 @@ export function planTimelineMessageActions(
         isLastAssistant &&
         capabilities.regenerate &&
         userHasPlainText &&
-        !userHasImages;
+        !userHasImages &&
+        precedingUser?.rowId !== undefined;
       const canRegenerateEarlier =
         !isLastAssistant &&
         capabilities.edit &&

@@ -506,8 +506,20 @@ async function resolveLatestUserRowForRegenerate(
   loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>,
 ): Promise<{ rowId: number; text: string }> {
   const expectedText = params.targetText?.trim();
-  if (params.targetRowId !== undefined && expectedText) {
-    return { rowId: params.targetRowId, text: expectedText };
+  const explicitRowId =
+    typeof params.targetRowId === "number" &&
+    Number.isInteger(params.targetRowId) &&
+    params.targetRowId > 0
+      ? params.targetRowId
+      : undefined;
+  // H192 P0-3: Canonical regenerate MUST NEVER guess a historical row when the
+  // visible turn lacks a verified persisted rowId (an unpersisted live turn can
+  // share identical text with an earlier persisted row at ordinal 0).
+  if (explicitRowId === undefined) {
+    throw new Error("当前回复对应的提问尚未完成落库，无法安全重新生成，请稍候刷新后重试");
+  }
+  if (expectedText) {
+    return { rowId: explicitRowId, text: expectedText };
   }
   const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
   const profile =
@@ -537,14 +549,11 @@ async function resolveLatestUserRowForRegenerate(
   if (persistedRowId === undefined || !persistedText) {
     throw new Error("上一轮提问尚未完成落库，无法安全重新生成，请刷新后重试");
   }
-  if (params.targetRowId !== undefined && params.targetRowId !== persistedRowId) {
+  if (explicitRowId !== persistedRowId) {
     throw new Error("对话历史已变化，无法精确匹配待重新生成的消息行，请刷新后重试");
   }
   if (params.userOrdinal !== undefined && users.length - 1 !== params.userOrdinal) {
     throw new Error("上一轮消息尚未落库或对话历史已变动，已取消重新生成，请刷新后重试");
-  }
-  if (expectedText && persistedText !== expectedText) {
-    throw new Error("当前回复对应的提问尚未完成落库，无法安全重新生成，请稍候刷新后重试");
   }
   return { rowId: persistedRowId, text: persistedText };
 }

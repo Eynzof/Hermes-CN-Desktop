@@ -47,6 +47,12 @@ export interface GatewayClientLike {
   readonly describeState?: CanonicalDescribeState;
   /** 已明确确认内核不广告 `route-guard-v1`（仅此时允许向后兼容剥离 `expected_route`）。 */
   readonly confirmedWithoutRouteGuard?: boolean;
+  /** 根据 Core 事件帧的 `(session_id, replay_epoch, subscription_id)` 映射唯一可信 `ownerProfile`（P1-2）。 */
+  resolveEventProfile?(sessionId: string, replayEpoch?: string, subscriptionId?: string): string | undefined;
+  /** 同 sessionId 是否存在多个档案绑定（禁止无作用域猜测，P1-2）。 */
+  hasAmbiguousProfile?(sessionId: string): boolean;
+  /** 取消受保护模型确认时清除该档案/会话缓存的 canonical challenge token（P0-6）。 */
+  clearModelConfirmToken?(sessionId: string, profile?: string): void;
   connect(options?: GatewayConnectOptions | number): Promise<void>;
   request<T = unknown>(
     method: string,
@@ -68,6 +74,8 @@ const EVENT_IDENTITY_KEYS = [
   "client_message_id",
   "submission_id",
   "admission_id",
+  "replay_epoch",
+  "subscription_id",
   "profile",
   "session_seq",
 ] as const;

@@ -1,7 +1,7 @@
 import type { RollbackRestoreResult } from "@hermes/protocol";
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import { isSkipHistoryRewindUnsupportedError } from "@/lib/rollback-rpc";
-import { extractRouteMismatch } from "@/lib/session-route";
+import { extractRouteMismatch, RouteMismatchError } from "@/lib/session-route";
 import { PostRewindSubmitError } from "@/lib/session-rewind-rpc";
 import type { ActiveRouteMismatch, RecordSessionRouteInput } from "@/stores/session-route";
 
@@ -51,8 +51,8 @@ export function recordActionRouteMismatch(params: {
   expectedModel?: string;
   expectedProvider?: string;
   expectedToken?: string;
-  actionKind: "edit" | "regenerate";
-  submissionId: string;
+  actionKind: "edit" | "regenerate" | "send";
+  submissionId?: string;
   submittedText?: string;
   editParams?: ActiveRouteMismatch["editParams"];
   regenerateParams?: ActiveRouteMismatch["regenerateParams"];
@@ -61,6 +61,8 @@ export function recordActionRouteMismatch(params: {
 }): boolean {
   const mismatch = extractRouteMismatch(params.error);
   if (!mismatch) return false;
+  const errExpected =
+    params.error instanceof RouteMismatchError ? params.error.expectedSelection : undefined;
   const rewindCompleted = params.error instanceof PostRewindSubmitError;
   const submittedText =
     params.error instanceof PostRewindSubmitError
@@ -76,8 +78,8 @@ export function recordActionRouteMismatch(params: {
   params.setRouteMismatch({
     profile: params.profile,
     sessionId: params.restSessionId ?? params.taskId ?? params.sessionId,
-    expectedModel: params.expectedModel,
-    expectedProvider: params.expectedProvider,
+    expectedModel: errExpected?.model ?? params.expectedModel,
+    expectedProvider: errExpected?.provider ?? params.expectedProvider,
     expectedToken: mismatch.expectedToken ?? params.expectedToken,
     actualRoute: mismatch.actualRoute,
     actionKind: params.actionKind,

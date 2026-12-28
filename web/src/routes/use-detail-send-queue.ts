@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useStore } from "jotai";
 import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/chat/composer-types";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { RouteMismatchError } from "@/lib/session-route";
@@ -10,6 +11,7 @@ import {
   useQueuedPrompts,
   type QueuedPromptEntry,
 } from "@/stores/composer-queue";
+import { clearPromptNoticesForQueueEntry } from "@/stores/prompt-recovery";
 
 interface UseDetailSendQueueArgs {
   queueKey: string | null;
@@ -37,7 +39,11 @@ interface UseDetailSendQueueArgs {
       onDelivered?: () => void;
     },
   ) => Promise<void>;
-  redirectSession: (sessionId: string, text: string) => Promise<"queued" | "redirected" | "rejected">;
+  redirectSession: (
+    sessionId: string,
+    text: string,
+    ownerProfile?: string | null,
+  ) => Promise<"queued" | "redirected" | "rejected">;
   timelineRef: MutableRefObject<(() => void) | null>;
   onPrefillQueuedEntry: (entry: { text: string; attachments?: ComposerAttachment[] }) => void;
 }
@@ -59,6 +65,7 @@ export function useDetailSendQueue({
   timelineRef,
   onPrefillQueuedEntry,
 }: UseDetailSendQueueArgs) {
+  const store = useStore();
   const queuedPrompts = useQueuedPrompts(queueKey);
   const drainingRef = useRef(false);
   const previousTurnRef = useRef({ queueKey, taskId, busy: runtimeIsBusy, normalCompletions });
@@ -95,11 +102,13 @@ export function useDetailSendQueue({
     }
     drainingRef.current = true;
     setDrainError(undefined);
+    clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, entry.id);
     let settled = false;
     const settleOnce = () => {
       if (settled) return;
       settled = true;
       removeQueuedPrompt(queueKey, entry.id);
+      clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, entry.id);
     };
     try {
       await submitPayload(
@@ -124,7 +133,7 @@ export function useDetailSendQueue({
     } finally {
       drainingRef.current = false;
     }
-  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, submitPayload, supportsRouteGuard, taskId]);
+  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, store, submitPayload, supportsRouteGuard, taskId]);
 
   const onContinueWithCurrentRoute = useCallback(() => {
     if (!queueKey || !currentRouteToken) return;
@@ -200,20 +209,40 @@ export function useDetailSendQueue({
   const steerQueuedEntry = useCallback((entry: QueuedPromptEntry) => {
     if (!taskId || !queueKey || !canSteerQueuedEntry(entry) || steeringQueuedId) return;
     if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
+    // H192 P0-5 / P1-5: Block immediate steer when route drifted or queue entry lacks routeToken!
+    const missingToken = Boolean(supportsRouteGuard && !entry.routeToken);
+    const drifted = Boolean(entry.routeToken && currentRouteToken && entry.routeToken !== currentRouteToken);
+    if (hasExternalRouteDrift || missingToken || drifted) {
+      setDrainError("会话模型路由已变化或尚未绑定，请先点击下方确认按钮后再发送。");
+      return;
+    }
     setSteerNotice(undefined);
     setDrainError(undefined);
     setSteeringQueuedId(entry.id);
-    void redirectSession(runtimeSessionId ?? taskId, entry.text)
+    void redirectSession(runtimeSessionId ?? taskId, entry.text, ownerProfile)
       .then((status) => {
         if (status === "rejected") {
           setSteerNotice("这条消息没能立即送达，会在这次回复结束后自动发送。");
           return;
         }
         removeQueuedPrompt(queueKey, entry.id);
+        clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, entry.id);
         timelineRef.current?.();
       })
       .finally(() => setSteeringQueuedId(null));
-  }, [ownerProfile, queueKey, redirectSession, runtimeSessionId, steeringQueuedId, taskId, timelineRef]);
+  }, [
+    currentRouteToken,
+    hasExternalRouteDrift,
+    ownerProfile,
+    queueKey,
+    redirectSession,
+    runtimeSessionId,
+    steeringQueuedId,
+    store,
+    supportsRouteGuard,
+    taskId,
+    timelineRef,
+  ]);
 
   const onQueueSendNow = useCallback((id: string) => {
     const entry = queuedPrompts.find((item) => item.id === id);
@@ -235,11 +264,13 @@ export function useDetailSendQueue({
   const onQueueEdit = useCallback((entry: QueuedPromptEntry) => {
     onPrefillQueuedEntry({ text: entry.text, attachments: entry.attachments });
     if (queueKey) removeQueuedPrompt(queueKey, entry.id);
-  }, [onPrefillQueuedEntry, queueKey]);
+    clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, entry.id);
+  }, [onPrefillQueuedEntry, ownerProfile, queueKey, store, taskId]);
 
   const onQueueDelete = useCallback((id: string) => {
     if (queueKey) removeQueuedPrompt(queueKey, id);
-  }, [queueKey]);
+    clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, id);
+  }, [ownerProfile, queueKey, store, taskId]);
 
   const markUserInterrupted = useCallback(() => {
     userInterruptedRef.current = true;

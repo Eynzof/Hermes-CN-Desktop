@@ -166,10 +166,32 @@ export interface PendingRouteSubmission {
 }
 
 const MAX_PENDING_SUBMISSIONS = 64;
+const MAX_SETTLED_CLAIMS = 128;
 const pendingSubmissions = new Map<string, PendingRouteSubmission>();
+const settledClaimKeys = new Set<string>();
 
 function pendingSubmissionKey(profile: string, submissionId: string): string {
   return JSON.stringify([profile.trim() || launchProfile(), submissionId.trim()]);
+}
+
+function settledClaimKey(profile: string, kind: "sub" | "adm", id: string): string {
+  return JSON.stringify([profile.trim() || launchProfile(), kind, id.trim()]);
+}
+
+function markClaimSettled(profile: string, submissionId?: string, admissionId?: string): void {
+  const keys = [
+    submissionId?.trim() ? settledClaimKey(profile, "sub", submissionId) : "",
+    admissionId?.trim() ? settledClaimKey(profile, "adm", admissionId) : "",
+  ].filter(Boolean);
+  for (const key of keys) {
+    settledClaimKeys.delete(key);
+    settledClaimKeys.add(key);
+  }
+  while (settledClaimKeys.size > MAX_SETTLED_CLAIMS) {
+    const oldest = settledClaimKeys.values().next().value;
+    if (oldest === undefined) break;
+    settledClaimKeys.delete(oldest);
+  }
 }
 
 /** Register an in-flight submission so claim-stage 4009 events correlate strictly by (profile, sessionId, submission_id). */
@@ -200,14 +222,15 @@ export function bindPendingRouteSubmissionAdmission(
 
 /**
  * Look up and consume a pending submission matching `(profile, sessionIds, submissionId | admissionId)`.
- * Never crosses profile or session boundaries (P1-1).
+ * Returns `"duplicate"` when a duplicate claim-stage failure frame arrives for an already-settled
+ * submission so it never overwrites the active banner with `unmatchedClaim: true` (P1-1 / P1-3).
  */
 export function consumePendingRouteSubmission(params: {
   profile: string;
   sessionIds: ReadonlyArray<string | null | undefined>;
   submissionId?: string;
   admissionId?: string;
-}): PendingRouteSubmission | null {
+}): PendingRouteSubmission | "duplicate" | null {
   const owner = params.profile.trim() || launchProfile();
   const cleanSessionIds = new Set(
     params.sessionIds.map((id) => (id ?? "").trim()).filter(Boolean),
@@ -222,7 +245,11 @@ export function consumePendingRouteSubmission(params: {
     const direct = pendingSubmissions.get(key);
     if (direct && matchesSession(direct)) {
       pendingSubmissions.delete(key);
+      markClaimSettled(owner, direct.submissionId, direct.admissionId ?? params.admissionId);
       return direct;
+    }
+    if (settledClaimKeys.has(settledClaimKey(owner, "sub", params.submissionId))) {
+      return "duplicate";
     }
   }
   if (params.admissionId?.trim()) {
@@ -230,8 +257,12 @@ export function consumePendingRouteSubmission(params: {
     for (const [key, entry] of pendingSubmissions.entries()) {
       if (entry.admissionId === targetAdm && matchesSession(entry)) {
         pendingSubmissions.delete(key);
+        markClaimSettled(owner, entry.submissionId, targetAdm);
         return entry;
       }
+    }
+    if (settledClaimKeys.has(settledClaimKey(owner, "adm", targetAdm))) {
+      return "duplicate";
     }
   }
   return null;
@@ -262,6 +293,8 @@ export const clearRouteMismatchAtom = atom(
       profile?: string | null;
       sessionIds: ReadonlyArray<string | null | undefined>;
       onlyIfCreatedAt?: number;
+      /** Only clear mismatches created at or before this timestamp so delayed older receipts never wipe newer failures (P1-3). */
+      onlyIfOlderThan?: number;
     },
   ) => {
     const keys = params.sessionIds
@@ -276,6 +309,12 @@ export const clearRouteMismatchAtom = atom(
           if (
             params.onlyIfCreatedAt !== undefined &&
             next[key]!.createdAt !== params.onlyIfCreatedAt
+          ) {
+            continue;
+          }
+          if (
+            params.onlyIfOlderThan !== undefined &&
+            next[key]!.createdAt > params.onlyIfOlderThan
           ) {
             continue;
           }
@@ -303,6 +342,7 @@ export function readRouteMismatch(
 export function __resetSessionRouteStoreForTests(store: JotaiStore = getDefaultStore()): void {
   routeObservationSeq = 0;
   pendingSubmissions.clear();
+  settledClaimKeys.clear();
   store.set(sessionRouteByKeyAtom, {});
   store.set(routeMismatchByKeyAtom, {});
 }
