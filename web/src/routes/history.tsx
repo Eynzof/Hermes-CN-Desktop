@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, EmptyState, LoadingState, Popover } from "@hermes/shared-ui";
 import {
   ChatArchiveIcon,
@@ -57,7 +57,9 @@ import {
 } from "@/lib/session-ui-state";
 import {
   normalizeWorkspacePath,
+  projectForWorkspace,
   readSessionWorkspaceMap,
+  readWorkspaceProjects,
   subscribeWorkspaceChanges,
   workspaceNameFromPath,
 } from "@/lib/workspaces";
@@ -128,6 +130,8 @@ function classifyVisualState(visualState: SessionVisualState): SessionStatus {
 
 export function HistoryRoute() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const workspace = normalizeWorkspacePath(searchParams.get("workspace"));
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
@@ -175,6 +179,7 @@ export function HistoryRoute() {
   const [exportError, setExportError] = useState("");
 
   const [titleOverrides, setTitleOverrides] = useState(readSessionTitleOverrides);
+  const [projects, setProjects] = useState(readWorkspaceProjects);
   const [workspaceMap, setWorkspaceMap] = useState(readSessionWorkspaceMap);
   const [pinnedSources, setPinnedSources] = useState<Set<string>>(readPinnedSources);
   const [pinnedSessionIds, setPinnedSessionIds] = useState<Set<string>>(readPinnedSessionIds);
@@ -188,7 +193,10 @@ export function HistoryRoute() {
     [],
   );
   useEffect(
-    () => subscribeWorkspaceChanges(() => setWorkspaceMap(readSessionWorkspaceMap())),
+    () => subscribeWorkspaceChanges(() => {
+      setWorkspaceMap(readSessionWorkspaceMap());
+      setProjects(readWorkspaceProjects());
+    }),
     [],
   );
   useEffect(
@@ -196,14 +204,19 @@ export function HistoryRoute() {
     [],
   );
 
-  const sessions = useMemo(
-    () =>
-      (data?.sessions ?? []).map((session) => {
-        const overridden = titleOverrides[session.id];
-        return overridden ? { ...session, title: overridden } : session;
-      }),
-    [data?.sessions, titleOverrides],
-  );
+  const project = useMemo(() => projectForWorkspace(projects, workspace), [projects, workspace]);
+  const sessions = useMemo(() => {
+    // Project detail links with its primary folder, but counts all attached folders.
+    const folders = workspace ? new Set(project?.folders ?? [workspace]) : null;
+    const all = data?.sessions ?? [];
+    const matching = folders
+      ? all.filter((session) => folders.has(normalizeWorkspacePath(workspaceMap[session.id] ?? session.cwd)))
+      : all;
+    return matching.map((session) => {
+      const overridden = titleOverrides[session.id];
+      return overridden ? { ...session, title: overridden } : session;
+    });
+  }, [data?.sessions, project, titleOverrides, workspace, workspaceMap]);
 
   // Counts for the scope toggle, derived from the single archived-inclusive set.
   const activeCount = useMemo(() => sessions.filter((x) => !x.archived).length, [sessions]);
@@ -548,7 +561,7 @@ export function HistoryRoute() {
   }, [sessions]);
 
   const hasAnySession = activeCount + archivedCount > 0;
-  const showEmptyZeroState = !isLoading && !isError && !hasAnySession;
+  const showEmptyZeroState = !isLoading && !isError && !hasAnySession && !workspace;
 
   return (
     <main className={s.page}>
@@ -702,6 +715,20 @@ export function HistoryRoute() {
               <span className={s.segCount}>{archivedCount}</span>
             </button>
           </div>
+          {workspace && (
+            <Button
+              size="sm"
+              variant="outline"
+              title={workspace}
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete("workspace");
+                setSearchParams(next, { replace: true });
+              }}
+            >
+              {project?.name ?? workspaceNameFromPath(workspace)} · 清除工作区筛选
+            </Button>
+          )}
           {canPickProfile ? (
             <div className={s.seg} role="tablist" aria-label="档案筛选">
               {profileNames.map((name) => (
@@ -827,7 +854,7 @@ export function HistoryRoute() {
                   const pinned = pinnedSessionIds.has(session.id);
                   const menuDisabled = live || deleteSessions.isPending;
                   const menuOpen = !menuDisabled && openMenuId === session.id;
-                  const workspacePath = normalizeWorkspacePath(workspaceMap[session.id]);
+                  const workspacePath = normalizeWorkspacePath(workspaceMap[session.id] ?? session.cwd);
                   const workspaceName = workspacePath
                     ? workspaceNameFromPath(workspacePath)
                     : "";
@@ -952,8 +979,8 @@ export function HistoryRoute() {
           <span>
             共 {filtered.length} 个对话 · {formatTokens(totalTokens)} Token
           </span>
-          {data && data.total > sessions.length ? (
-            <span className={s.footNote}>显示前 {sessions.length} 条，共 {data.total} 条</span>
+          {data && data.total > data.sessions.length ? (
+            <span className={s.footNote}>显示前 {data.sessions.length} 条，共 {data.total} 条</span>
           ) : null}
         </div>
       ) : null}

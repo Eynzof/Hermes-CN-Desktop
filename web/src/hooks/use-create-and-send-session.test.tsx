@@ -223,7 +223,8 @@ it("首条发送冻结原始 token（不受 staging 期间 WS 漂移影响），
     expect.stringContaining("带附件首条"),
     expect.objectContaining({ expectedRoute: routePro.token }),
   );
-  // 2. First send failed -> recovery notice was recorded.
+  // 2. First send failed after opening -> keep the session and recovery notice.
+  expect(gateway.closeSession).not.toHaveBeenCalled();
   const notices = Object.values(store.get(promptNoticesAtom));
   expect(notices).toHaveLength(1);
   expect(gateway.setSessionModel).toHaveBeenCalledTimes(1);
@@ -336,5 +337,15 @@ it("leaving Home during model resolution neither adopts the late session nor sub
   expect(onBeforeOpen).not.toHaveBeenCalled();
   expect(gateway.adoptCreatedSession).not.toHaveBeenCalled();
   expect(gateway.closeSession).toHaveBeenCalledWith("new-session", "default");
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
+});
+
+it("closes an unopened session under its owner on non-cancellation errors", async () => {
+  gateway.beginPrompt.mockImplementationOnce(() => { throw new Error("prepare failed"); });
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await expect(result.current({ text: "hello", attachments: [] }, { updateAttachment: vi.fn() }, {
+    profile: "reviewer",
+  })).rejects.toThrow("prepare failed");
+  expect(gateway.closeSession).toHaveBeenCalledExactlyOnceWith("new-session", "reviewer");
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
 });

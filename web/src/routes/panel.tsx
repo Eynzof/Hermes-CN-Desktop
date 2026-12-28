@@ -7,6 +7,7 @@ import {
   isSessionRunningFromSummary,
   mergeLiveRuntimeSummaries,
 } from "@/lib/session-activity";
+import { isClosedHomeDraft } from "@/components/app-shell/workbench-chat-helpers";
 import { FirstRunChecklist } from "@/components/panel/first-run-checklist";
 import { PanelComposer } from "@/components/panel/panel-composer";
 import { PanelHero } from "@/components/panel/panel-hero";
@@ -23,7 +24,8 @@ export function PanelRoute() {
   const { data, isLoading } = useSessions();
 
   const sessions = useMemo(
-    () => mergeLiveRuntimeSummaries(data?.sessions ?? [], summaryBySession),
+    () => mergeLiveRuntimeSummaries(data?.sessions ?? [], summaryBySession)
+      .filter((session) => !isClosedHomeDraft(session)),
     [data?.sessions, summaryBySession],
   );
 

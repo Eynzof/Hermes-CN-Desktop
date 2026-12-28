@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Input, Select } from "@hermes/shared-ui";
+import { Button, Input, LoadingState, Select } from "@hermes/shared-ui";
 import {
   autoDescribeProfile,
   fetchOrchestration,
@@ -146,8 +146,10 @@ function DefaultAssigneeRestartNotice({ onDone }: { onDone: () => void }) {
 export function OrchestrationPanel() {
   const qc = useQueryClient();
   const scope = useKanbanScope();
-  const { data: settings } = useQuery({ queryKey: orchestrationKey(scope), queryFn: fetchOrchestration });
-  const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 });
+  const settingsQuery = useQuery({ queryKey: orchestrationKey(scope), queryFn: fetchOrchestration });
+  const rosterQuery = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 });
+  const settings = settingsQuery.data;
+  const roster = rosterQuery.data;
   const [assigneeChanged, setAssigneeChanged] = useState(false);
 
   const save = useMutation({
@@ -159,7 +161,18 @@ export function OrchestrationPanel() {
     },
   });
 
-  if (!settings || !roster) return null;
+  if (!settings || !roster) {
+    const failed = [settingsQuery, rosterQuery].filter((query) => query.isError);
+    if (!failed.length) return <LoadingState label="正在加载编排设置…" />;
+    return (
+      <div className={s.orchestrationRow} role="alert">
+        <span className={s.dangerText}>编排设置加载失败：{errText(failed[0].error)}</span>
+        <Button size="xs" variant="outline" onClick={() => failed.forEach((query) => void query.refetch())}>
+          重试
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <section className={s.orchestration} aria-label={K.orchestrationSettings}>

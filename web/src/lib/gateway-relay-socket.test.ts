@@ -68,6 +68,43 @@ describe("GatewayRelaySocket", () => {
     expect(ipc.handlers.size).toBe(0);
   });
 
+  it.each(["onopen", "onmessage"] as const)("closes Rust after %s throws on opening", async (callback) => {
+    const handshake = deferred();
+    ipc.invoke.mockReturnValueOnce(handshake.promise);
+    const socket = new GatewayRelaySocket(url);
+    socket[callback] = () => { throw new Error("callback failed"); };
+    socket.onclose = vi.fn();
+    await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledOnce());
+    emit("gateway-ws-message", { data: "ready" });
+    handshake.resolve();
+    await handshake.promise;
+    expect(socket.onclose).toHaveBeenCalledOnce();
+    expect(ipc.invoke).toHaveBeenCalledWith("gateway_ws_close", ipc.invoke.mock.calls[0][1]);
+    expect(ipc.handlers.size).toBe(0);
+  });
+
+  it.each(["incoming", "outgoing"])("fails closed on pre-open %s overflow, even if open resolves late", async (direction) => {
+    const handshake = deferred();
+    ipc.invoke.mockReturnValueOnce(handshake.promise);
+    const socket = new GatewayRelaySocket(url);
+    socket.onopen = vi.fn();
+    socket.onerror = vi.fn();
+    socket.onclose = vi.fn();
+    await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledOnce());
+    const frames = Array<string>(1025).fill("pending");
+    if (direction === "incoming") emit("gateway-ws-batch", { frames });
+    else expect(() => frames.forEach((data) => socket.send(data))).toThrow(/overflow/);
+    expect(socket.readyState).toBe(GatewayRelaySocket.CLOSED);
+    handshake.resolve();
+    await handshake.promise;
+    expect(socket.onerror).toHaveBeenCalledOnce();
+    expect(socket.onclose).toHaveBeenCalledOnce();
+    expect(socket.onopen).not.toHaveBeenCalled();
+    expect(ipc.invoke).toHaveBeenCalledWith("gateway_ws_close", ipc.invoke.mock.calls[0][1]);
+    expect(ipc.handlers.size).toBe(0);
+    expect(sent()).toEqual([]);
+  });
+
   it.each(["local", "peer"])("does not resurrect a socket closed by %s during open", async (source) => {
     const handshake = deferred();
     ipc.invoke.mockReturnValueOnce(handshake.promise);

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
+import { getDefaultStore } from "jotai";
+import { groupRoomsSnapshotAtom, groupRoomSummariesAtom } from "@/stores/group-chat-ui";
 import path from "node:path";
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -116,6 +118,8 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     cleanup();
+    getDefaultStore().set(groupRoomsSnapshotAtom, undefined);
+    getDefaultStore().set(groupRoomSummariesAtom, {});
     delete window.__HERMES_RUNTIME__;
     __resetRailNavOrderForTests();
     __resetUiStoreForTests();
@@ -518,6 +522,20 @@ describe("WorkbenchRailNav (Global Rail 1)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "对话" }));
     expect(screen.getByTestId("location-full").textContent).toBe("/");
+  });
+
+  it("ignores removed and disbanded rooms when showing group activity", () => {
+    const store = getDefaultStore();
+    const room = { room_id: "a", name: "A", members: [], revision: 1, created_at: 1, updated_at: 1 };
+    store.set(groupRoomsSnapshotAtom, [room]);
+    store.set(groupRoomSummariesAtom, {
+      a: { roomId: "a", working: true, pendingCount: 0, blocked: false, updatedAt: 1 },
+      gone: { roomId: "gone", working: false, pendingCount: 1, blocked: true, updatedAt: 1 },
+    });
+    renderRail();
+    expect(screen.getByTestId("rail-groups-live-dot").dataset.tone).toBe("working");
+    act(() => store.set(groupRoomsSnapshotAtom, [{ ...room, disbanded_at: 42 }]));
+    expect(screen.queryByTestId("rail-groups-live-dot")).toBeNull();
   });
 
   it("remembers the last visited group room when switching away from 群聊 and back", () => {

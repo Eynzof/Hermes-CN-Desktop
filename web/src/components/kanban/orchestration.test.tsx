@@ -21,6 +21,7 @@ describe("编排设置", () => {
   let restore: () => void;
   let settings: Record<string, unknown>;
   let puts: unknown[];
+  let failedEndpoint = "";
 
   beforeEach(() => {
     settings = {
@@ -35,6 +36,7 @@ describe("编排设置", () => {
     restartState.message = null;
     restartState.restart.mockClear();
     restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (path === failedEndpoint) throw new Error("请求超时");
       if (path === "/orchestration" && opts?.method === "PUT") {
         puts.push(opts.body);
         settings = { ...settings, ...(opts.body as object) };
@@ -52,6 +54,7 @@ describe("编排设置", () => {
     });
   });
   afterEach(() => {
+    failedEndpoint = "";
     restore();
     cleanup();
     delete (window as { __HERMES_RUNTIME__?: unknown }).__HERMES_RUNTIME__;
@@ -65,6 +68,20 @@ describe("编排设置", () => {
       </QueryClientProvider>,
     );
   }
+
+  it("在读取设置期间显示加载提示", () => {
+    renderPanel();
+    expect(screen.getByText(/正在加载编排设置/)).toBeTruthy();
+  });
+
+  it.each(["/orchestration", "/profiles"])("%s 失败可在原处重试", async (endpoint) => {
+    failedEndpoint = endpoint;
+    renderPanel();
+    expect((await screen.findByRole("alert")).textContent).toContain("请求超时");
+    failedEndpoint = "";
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("combobox", { name: "默认负责人" })).toBeTruthy();
+  });
 
   it("改了默认负责人：提示重启网关后生效，按钮走状态栏同一个重启动作", async () => {
     renderPanel();

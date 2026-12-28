@@ -19,6 +19,7 @@ import {
   UiSettingsIcon,
 } from "@hermes/icons";
 import { Button, Input, Select } from "@hermes/shared-ui";
+import { isRemoteConnection } from "@/lib/transport";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   $boardSlug,
@@ -47,7 +48,7 @@ import { useAtomValue } from "@/lib/kanban/store";
 import { K } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import type { BoardMeta, KanbanAgentProject } from "@/lib/kanban/types";
-import { FieldLabel, KanbanDialog, Menu, MenuItem, MenuSeparator } from "./primitives";
+import { FieldLabel, KanbanDialog, Menu, MenuItem, MenuLabel, MenuSeparator } from "./primitives";
 import { targetAt, usePointerDrag, type DragPoint } from "./pointer-drag";
 import s from "./kanban.module.css";
 
@@ -454,8 +455,10 @@ export function BoardSwitcher() {
     }
   };
 
+  const canTransfer = !isRemoteConnection();
   // 导出 / 导入交换的是内核所在机器上的路径：桌面端用系统选择框，浏览器里手填。
   const runExport = async (target: string) => {
+    if (!canTransfer) return;
     let output: string | null = null;
     const pickDirectory = window.hermesDesktop?.pickDirectory;
     if (typeof pickDirectory === "function") {
@@ -483,6 +486,7 @@ export function BoardSwitcher() {
   };
 
   const runImport = async () => {
+    if (!canTransfer) return;
     let archive: string | null = null;
     const pickFiles = window.hermesDesktop?.pickFiles;
     if (typeof pickFiles === "function") {
@@ -564,13 +568,14 @@ export function BoardSwitcher() {
           {K.newBoardDots}
         </MenuItem>
         <MenuSeparator />
+        {!canTransfer && <MenuLabel>远程连接不支持导入或导出，请切回本机内核。</MenuLabel>}
         {current ? (
-          <MenuItem onSelect={() => void runExport(current.slug)}>
+          <MenuItem disabled={!canTransfer} onSelect={() => void runExport(current.slug)}>
             <NavArtifactsIcon size={12} aria-hidden="true" />
             {K.exportDots}
           </MenuItem>
         ) : null}
-        <MenuItem onSelect={() => void runImport()}>
+        <MenuItem disabled={!canTransfer} onSelect={() => void runImport()}>
           <DocDownloadIcon size={12} aria-hidden="true" />
           {K.importDots}
         </MenuItem>

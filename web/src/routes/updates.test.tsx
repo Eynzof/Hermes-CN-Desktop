@@ -83,6 +83,15 @@ describe("consumer software updates", () => {
       fireEvent(screen.getByText("高级更新选项").closest("details")!, new Event("toggle"));
     });
     expect(screen.getByText("高级组件入口")).toBeTruthy();
+    expect(screen.getByText("查看日志").getAttribute("href")).toBe("/logs");
+  });
+
+  it("opens the offline diagnostic route from advanced updates", async () => {
+    await act(async () => { render(<MemoryRouter><UpdatesRoute showHubTabs={false} /></MemoryRouter>); });
+    const details = screen.getByText("高级更新选项").closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(screen.getByText("查看日志").getAttribute("href")).toBe("/debug");
   });
 
   it("replaces old category filter pills with desktop/core segmented tabs and version badges", async () => {
