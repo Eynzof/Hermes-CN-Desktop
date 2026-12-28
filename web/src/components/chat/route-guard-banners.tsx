@@ -1,5 +1,6 @@
 import { CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import type { RouteConflictView } from "@hermes/protocol";
+import { effectiveRouteTargetOf, sameRouteTarget } from "@/lib/session-route";
 import type { ActiveRouteMismatch } from "@/stores/session-route";
 import s from "./route-guard-banners.module.css";
 
@@ -48,6 +49,14 @@ interface RouteMismatchBannerProps {
   onDismiss: () => void;
 }
 
+function formatRouteLabel(
+  model: string,
+  provider: string | undefined,
+  disambiguateProvider: boolean,
+): string {
+  return disambiguateProvider && provider ? `${model} (${provider})` : model;
+}
+
 export function RouteMismatchBanner({
   mismatch,
   busy = false,
@@ -56,16 +65,52 @@ export function RouteMismatchBanner({
   onUseActualAndSend,
   onDismiss,
 }: RouteMismatchBannerProps) {
-  const actualModel = mismatch.actualRoute.model;
+  // Single source of truth for next-turn target (pending ?? active) so button copy
+  // and the wire expected_route token always describe the exact same route (H192 P1-6).
+  const target = effectiveRouteTargetOf(mismatch.actualRoute);
+  const actualModel = target?.model ?? mismatch.actualRoute.model;
+  const actualProvider = target?.provider ?? (mismatch.actualRoute.provider || undefined);
+  const awaitingConfirm = Boolean(target?.awaitingConfirm);
   const expectedModel = mismatch.expectedModel;
-  const canSwitchBack = Boolean(expectedModel && expectedModel !== actualModel);
+  const expectedProvider = mismatch.expectedProvider;
+  const sameModelDiffProvider = Boolean(
+    expectedModel &&
+      expectedModel === actualModel &&
+      expectedProvider &&
+      actualProvider &&
+      expectedProvider !== actualProvider,
+  );
+  const canReplay =
+    !mismatch.unmatchedClaim &&
+    Boolean(
+      mismatch.draft ||
+        mismatch.editParams ||
+        mismatch.regenerateParams ||
+        mismatch.submittedText,
+    );
+  const canSwitchBack = Boolean(
+    canReplay &&
+      expectedModel &&
+      !sameRouteTarget(
+        { model: expectedModel, provider: expectedProvider },
+        { model: actualModel, provider: actualProvider },
+      ),
+  );
+  const expectedLabel = expectedModel
+    ? formatRouteLabel(expectedModel, expectedProvider, sameModelDiffProvider)
+    : "";
+  const actualLabel = formatRouteLabel(actualModel, actualProvider, sameModelDiffProvider);
+  const targetDescriptor = target?.isPending ? `待生效模型 ${actualLabel}` : actualLabel;
+
   return (
     <div className={s.banner} role="alert" data-testid="route-mismatch-banner">
       <div className={s.textWrap}>
         <SysWarnIcon size={16} className={s.icon} aria-hidden="true" />
         <span>
-          当前会话实际模型已变为 {actualModel}
-          {expectedModel ? `（界面原显示 ${expectedModel}）` : ""}，消息未发送。
+          当前会话实际模型已变为 {targetDescriptor}
+          {expectedLabel ? `（界面原显示 ${expectedLabel}）` : ""}，消息未发送。
+          {awaitingConfirm ? " 待切换模型尚需确认，请先完成确认后再发送。" : ""}
+          {!canReplay ? " 无法自动定位原请求内容，请确认输入框后手动重发。" : ""}
           {error ? ` ${error}` : ""}
         </span>
       </div>
@@ -78,18 +123,20 @@ export function RouteMismatchBanner({
             data-testid="route-mismatch-switch-btn"
             onClick={onSwitchAndSend}
           >
-            {busy ? "切换中…" : `切换为 ${expectedModel} 并发送`}
+            {busy ? "切换中…" : `切换为 ${expectedLabel} 并发送`}
           </button>
         ) : null}
-        <button
-          type="button"
-          className={canSwitchBack ? s.secondaryBtn : s.primaryBtn}
-          disabled={busy}
-          data-testid="route-mismatch-actual-btn"
-          onClick={onUseActualAndSend}
-        >
-          改用 {actualModel} 发送
-        </button>
+        {canReplay ? (
+          <button
+            type="button"
+            className={canSwitchBack ? s.secondaryBtn : s.primaryBtn}
+            disabled={busy || awaitingConfirm}
+            data-testid="route-mismatch-actual-btn"
+            onClick={onUseActualAndSend}
+          >
+            改用 {actualLabel} 发送
+          </button>
+        ) : null}
         <button
           type="button"
           className={s.dismissBtn}

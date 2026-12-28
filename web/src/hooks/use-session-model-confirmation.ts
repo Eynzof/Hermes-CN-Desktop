@@ -33,10 +33,14 @@ interface ModelSources {
   gatewaySessionId?: string;
   sessionDetail?: SessionDetail;
   detailUpdatedAt?: number;
+  /** Route observation sequence captured when the current REST detail fetch began (P1-3 fence). */
+  detailRequestSeq?: number;
   /** Legacy compatibility fallback when callers pass an already-extracted detail selection. */
   detail?: ComposerModelSelection | null;
   history?: string;
   usage?: SessionUsageResult | null;
+  /** Route observation sequence captured when the current usage RPC began (P1-3 fence). */
+  usageRequestSeq?: number;
   switching?: boolean;
   supportsRouteGuard?: boolean;
   refresh: (gatewayId: string) => Promise<void>;
@@ -58,9 +62,11 @@ export function useSessionModelConfirmation({
   gatewaySessionId,
   sessionDetail,
   detailUpdatedAt,
+  detailRequestSeq,
   detail,
   history,
   usage,
+  usageRequestSeq,
   switching = false,
   supportsRouteGuard = false,
   refresh,
@@ -115,6 +121,7 @@ export function useSessionModelConfirmation({
         origin: "rest_detail",
         observedAt: detailUpdatedAt ?? detailStampRef.current.at,
         observedSeq: detailStampRef.current.seq,
+        ...(detailRequestSeq !== undefined ? { requestSeq: detailRequestSeq } : {}),
       };
     }
     if (detail?.model) {
@@ -130,11 +137,12 @@ export function useSessionModelConfirmation({
           origin: "rest_detail",
           observedAt: detailUpdatedAt ?? detailStampRef.current.at,
           observedSeq: detailStampRef.current.seq,
+          ...(detailRequestSeq !== undefined ? { requestSeq: detailRequestSeq } : {}),
         };
       }
     }
     return null;
-  }, [detail, detailUpdatedAt, sessionDetail]);
+  }, [detail, detailRequestSeq, detailUpdatedAt, sessionDetail]);
 
   const usageRecord = useMemo<AuthoritativeRouteRecord | null>(() => {
     const extracted = extractRouteFromUsage(usage);
@@ -145,8 +153,9 @@ export function useSessionModelConfirmation({
       origin: "rpc_stats",
       observedAt: usageStampRef.current.at,
       observedSeq: usageStampRef.current.seq,
+      ...(usageRequestSeq !== undefined ? { requestSeq: usageRequestSeq } : {}),
     };
-  }, [usage]);
+  }, [usage, usageRequestSeq]);
 
   const historyRecord = useMemo<AuthoritativeRouteRecord | null>(() => {
     if (!history) return null;
@@ -179,8 +188,12 @@ export function useSessionModelConfirmation({
 
   // On route-guard-v1 gateways we require a server-authoritative token before sending.
   // On pre-P-209 legacy gateways we require an identified server model (never timeout-open).
+  // Pending deferred picks in `awaiting_confirm` pause sends fail-closed until confirmation settles (P1-6).
+  const awaitingDeferredConfirm = pendingRoute?.state === "awaiting_confirm";
   const isReady = Boolean(
-    !switching && (supportsRouteGuard ? Boolean(expectedRouteToken) : Boolean(model?.model)),
+    !switching &&
+      !awaitingDeferredConfirm &&
+      (supportsRouteGuard ? Boolean(expectedRouteToken) : Boolean(model?.model)),
   );
 
   useLayoutEffect(() => {
@@ -202,6 +215,9 @@ export function useSessionModelConfirmation({
   const confirm = useCallback(async (connect: () => Promise<string>): Promise<string> => {
     if (switching) {
       throw new RouteUnconfirmedError("正在切换模型，请等待切换完成后再发送。");
+    }
+    if (awaitingDeferredConfirm) {
+      throw new RouteUnconfirmedError("待切换模型正在等待确认，请先完成确认后再发送。");
     }
     if (!sessionId || !scope.mounted || scope.ready) return connect();
 
@@ -236,9 +252,9 @@ export function useSessionModelConfirmation({
         setPending((old) => (old?.scope === scope && old.status === "confirming" ? undefined : old));
       }
     }
-  }, [refresh, scope, sessionId, switching]);
+  }, [awaitingDeferredConfirm, refresh, scope, sessionId, switching]);
 
-  const status: SessionModelConfirmationResult["status"] = switching
+  const status: SessionModelConfirmationResult["status"] = switching || awaitingDeferredConfirm
     ? "switching"
     : !isReady && pending?.scope === scope
       ? pending.status
@@ -254,4 +270,3 @@ export function useSessionModelConfirmation({
     confirm,
   };
 }
-

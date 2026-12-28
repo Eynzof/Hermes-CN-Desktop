@@ -1,5 +1,6 @@
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
 import { normalizePromptPayload } from "./gateway-canonical";
+import type { CanonicalDescribeState } from "./gateway-model-parse";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
 
@@ -42,6 +43,10 @@ export interface GatewayClientLike {
   hasCapability?(name: string): boolean;
   /** 当前连接是否支持 `route-guard-v1`（服务端权威 `RouteView` + `expected_route`）。 */
   readonly supportsRouteGuard?: boolean;
+  /** `runtime.describe` 能力协商状态。 */
+  readonly describeState?: CanonicalDescribeState;
+  /** 已明确确认内核不广告 `route-guard-v1`（仅此时允许向后兼容剥离 `expected_route`）。 */
+  readonly confirmedWithoutRouteGuard?: boolean;
   connect(options?: GatewayConnectOptions | number): Promise<void>;
   request<T = unknown>(
     method: string,
@@ -57,7 +62,15 @@ export interface GatewayClientLike {
   close(): void;
 }
 
-const EVENT_IDENTITY_KEYS = ["turn_id", "message_id", "client_message_id", "session_seq"] as const;
+const EVENT_IDENTITY_KEYS = [
+  "turn_id",
+  "message_id",
+  "client_message_id",
+  "submission_id",
+  "admission_id",
+  "profile",
+  "session_seq",
+] as const;
 
 /**
  * 事件外层除了内容，还带着它属于哪个回合、哪条消息和序号。这些必须一起交给界面：

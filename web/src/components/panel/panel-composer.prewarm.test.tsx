@@ -285,7 +285,7 @@ describe("PanelComposer prewarm workspace reuse", () => {
     expect(inputWork.value).toBe("");
   });
 
-  it("closes and replaces prewarmed draft when model selection changes and sends structured model/provider (H192)", async () => {
+  it("never bakes unconfirmed non-default model/provider into prewarm session.create so Core confirmation guards run on send (H192 P0-6)", async () => {
     render(
       <MemoryRouter initialEntries={["/"]}>
         <PanelComposer />
@@ -299,24 +299,21 @@ describe("PanelComposer prewarm workspace reuse", () => {
       profile: undefined,
     });
 
-    // Picking a different model invalidates & closes draft-1 and prewarms draft-2 with structured { model, provider }.
+    // Picking a non-default model MUST NOT recreate a draft with unconfirmed model/provider baked into session.create.
     rememberLastUsedModel({ model: "qwen3:32b", provider: "custom:strata" });
-    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(2));
-    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1");
-    expect(mocks.createSession).toHaveBeenLastCalledWith({
-      cwd: undefined,
-      activate: false,
-      profile: undefined,
-      model: "qwen3:32b",
-      provider: "custom:strata",
-    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mocks.createSession).toHaveBeenCalledTimes(1);
+    expect(mocks.closeSession).not.toHaveBeenCalled();
 
-    // Sending adopts the matching draft-2 (not draft-1).
+    // Sending reuses the lazy default-profile draft and hands modelSelection to useCreateAndSendSession for guarded confirmSessionModel.
     const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "use new model" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
-    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
-    expect(mocks.adoptCreatedSession).not.toHaveBeenCalledWith("draft-1");
+    expect(mocks.createAndSendSession.mock.calls[0]?.[0]).toMatchObject({
+      text: "use new model",
+      modelSelection: { model: "qwen3:32b", provider: "custom:strata" },
+    });
+    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-1");
   });
 });

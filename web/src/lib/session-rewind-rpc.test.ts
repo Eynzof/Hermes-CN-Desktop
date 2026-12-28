@@ -4,6 +4,7 @@ import type { MessagesResponse } from "@hermes/protocol";
 import {
   isCompactedRewindRefusal,
   isStaleRowIdError,
+  PostRewindSubmitError,
   requestResilientBranch,
   requestResilientEdit,
   requestResilientRegenerate,
@@ -341,5 +342,139 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       ),
     ).rejects.toMatchObject({ code: 4009 });
     expect(mismatchRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2-1: reads Core rewound_count (without legacy removed) on canonical rewind receipts", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.undo"))
+      .mockResolvedValueOnce({
+        session_id: "gw-1",
+        operation: "rewind",
+        revision: 8,
+        rewound_count: 4,
+        target_message: { id: 203, content: "第二轮提问" },
+      });
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-1",
+      exists: true,
+      runtime_revision: 7,
+      runtime_generation: 2,
+    });
+
+    const undone = await requestResilientUndo(
+      "gw-1",
+      { turns: 1, intent: "undo", targetRowId: 203, targetText: "第二轮提问", persistentSessionId: "sess-1" },
+      { request, fetchSnapshot, newRequestId: () => "req-rewound" },
+    );
+    expect(undone.removed).toBe(4);
+  });
+
+  it("P0-3: aborts canonical regenerate when targetRowId is missing and REST latest user row text differs from visible targetText", async () => {
+    const request = vi.fn();
+    const fetchSnapshot = vi.fn();
+    const loadMessages = vi.fn().mockResolvedValue({
+      session_id: "sess-1",
+      messages: [
+        { id: 12, session_id: "sess-1", role: "user", content: "旧消息 Y", timestamp: 10 },
+        { id: 13, session_id: "sess-1", role: "assistant", content: "旧回答", timestamp: 11 },
+      ],
+    });
+
+    await expect(
+      requestResilientRegenerate(
+        "gw-1",
+        {
+          // Live turn X has not been persisted yet (targetRowId omitted); REST latest user is row 12 ("旧消息 Y").
+          targetText: "刚发出的消息 X",
+          persistentSessionId: "sess-1",
+          expectedRoute: "rt1:11111111111111111111111111111111",
+          profile: "chief",
+        },
+        { request, fetchSnapshot, loadMessages, isCanonicalGateway: true },
+      ),
+    ).rejects.toThrow(/尚未完成落库，无法安全重新生成/);
+
+    // Zero rewind and zero prompt.submit frames sent!
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("P1-2: wraps post-rewind 4009 in PostRewindSubmitError and skips rewind on retry when skipRewind=true", async () => {
+    const oldToken = "rt1:11111111111111111111111111111111";
+    const newToken = "rt1:22222222222222222222222222222222";
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.edit"))
+      .mockResolvedValueOnce({ session_id: "gw-1", operation: "rewind", revision: 4, rewound_count: 2 })
+      .mockRejectedValueOnce(
+        new GatewayRpcError(4009, "route_mismatch", {
+          reason: "route_mismatch",
+          expected_route: oldToken,
+          actual_token: newToken,
+          actual_model: "gpt-5.4",
+          actual_provider: "openai",
+          actual_source: "profile_default",
+          actual_revision: 5,
+        }),
+      );
+    const fetchSnapshot = vi.fn().mockResolvedValue({
+      session_id: "sess-1",
+      exists: true,
+      runtime_revision: 3,
+      runtime_generation: 2,
+    });
+
+    let caught: unknown;
+    try {
+      await requestResilientEdit(
+        "gw-1",
+        {
+          rowId: 203,
+          text: "编辑后内容",
+          persistentSessionId: "sess-1",
+          expectedRoute: oldToken,
+          profile: "cfo",
+          submissionId: "sub-post-1",
+        },
+        { request, fetchSnapshot },
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(PostRewindSubmitError);
+    expect((caught as PostRewindSubmitError).phase).toBe("post_rewind_submit");
+    expect((caught as PostRewindSubmitError).submittedText).toBe("编辑后内容");
+
+    // Recovery step passes skipRewind=true -> MUST call ONLY prompt.submit with newToken & fresh submissionId (zero second rewind!).
+    const retryRequest = vi.fn().mockResolvedValueOnce({ status: "started", turn_id: "turn-retry" });
+    const retried = await requestResilientEdit(
+      "gw-1",
+      {
+        rowId: 203,
+        text: "编辑后内容",
+        persistentSessionId: "sess-1",
+        expectedRoute: newToken,
+        profile: "cfo",
+        skipRewind: true,
+        submissionId: "sub-post-2",
+      },
+      { request: retryRequest, fetchSnapshot },
+    );
+
+    expect(retried).toMatchObject({ edited: true, turn_id: "turn-retry" });
+    expect(retryRequest.mock.calls).toEqual([
+      [
+        "prompt.submit",
+        {
+          session_id: "gw-1",
+          text: "编辑后内容",
+          submission_id: "sub-post-2",
+          expected_route: newToken,
+          profile: "cfo",
+        },
+        { timeoutMs: 120_000 },
+      ],
+    ]);
   });
 });

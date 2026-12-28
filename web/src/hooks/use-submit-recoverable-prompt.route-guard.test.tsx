@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import { RouteMismatchError } from "@/lib/session-route";
+import { enqueueQueuedPrompt, removeQueuedPrompt, useQueuedPrompts } from "@/stores/composer-queue";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { createEmptyChatRuntime } from "@/stores/chat-runtime/types";
 import { promptNoticesAtom } from "@/stores/prompt-recovery";
@@ -364,5 +366,379 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
         { updateAttachment: vi.fn() },
       ),
     ).rejects.toBeInstanceOf(RouteMismatchError);
+  });
+
+  it("P1-2: preserves rewindCompleted on edit 4009 (skipRewind:true, awaits before clearing) and routes /retry 4009 to RouteMismatchBanner", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const actualRoute = {
+      model: "gpt-5.4",
+      provider: "openai",
+      source: "profile_default" as const,
+      revision: 11,
+      token: "rt1:66666666666666666666666666666666",
+      pending: null,
+      conflict: null,
+    };
+
+    store.set(routeMismatchByKeyAtom, {
+      '["chief","sess-post-rw"]': {
+        profile: "chief",
+        sessionId: "sess-post-rw",
+        expectedModel: "old-m",
+        actualRoute,
+        actionKind: "edit",
+        rewindCompleted: true,
+        submittedText: "edited prompt after rewind",
+        editParams: { rowId: 203, text: "edited prompt after rewind" },
+        createdAt: 1001,
+      },
+    });
+
+    let resolveEdit!: () => void;
+    const editSessionMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("transient network error"))
+      .mockImplementationOnce(() => new Promise<void>((done) => { resolveEdit = done; }));
+    const regenerateSessionMessage = vi.fn().mockRejectedValueOnce(
+      new GatewayRpcError(4009, "route_mismatch", {
+        reason: "route_mismatch",
+        expected_route: "rt1:11111111111111111111111111111111",
+        actual_token: actualRoute.token,
+        actual_model: actualRoute.model,
+        actual_provider: actualRoute.provider,
+        actual_source: actualRoute.source,
+        actual_revision: actualRoute.revision,
+        route: actualRoute,
+      }),
+    );
+
+    const recovery = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-post-rw",
+          restSessionId: "sess-post-rw",
+          runtimeSessionId: "gw-post-rw",
+          queueKey: "chief:sess-post-rw",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => "gw-post-rw",
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload: vi.fn(),
+          editSessionMessage,
+          regenerateSessionMessage,
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft: vi.fn(),
+        }),
+      { wrapper },
+    );
+
+    // 1. If retry fails, banner MUST stay visible (never cleared prematurely).
+    await act(async () => {
+      await recovery.result.current.useActualAndSend();
+    });
+    expect(editSessionMessage).toHaveBeenNthCalledWith(
+      1,
+      "gw-post-rw",
+      expect.objectContaining({
+        rowId: 203,
+        text: "edited prompt after rewind",
+        expectedRoute: actualRoute.token,
+        skipRewind: true,
+        profile: "chief",
+      }),
+    );
+    expect(recovery.result.current.mismatch).not.toBeNull();
+    expect(recovery.result.current.error).toContain("transient network error");
+
+    // 2. While second retry is still in flight, banner remains until awaited promise resolves.
+    let pendingRun!: Promise<void>;
+    act(() => {
+      pendingRun = recovery.result.current.useActualAndSend();
+    });
+    await waitFor(() => expect(editSessionMessage).toHaveBeenCalledTimes(2));
+    expect(recovery.result.current.mismatch).not.toBeNull();
+    await act(async () => {
+      resolveEdit();
+      await pendingRun;
+    });
+    expect(recovery.result.current.mismatch).toBeNull();
+
+    // 3. /retry hitting 4009 routes into RouteMismatchBanner instead of generic error notice.
+    await act(async () => {
+      await recovery.result.current.runSlashRetry({
+        confirmRouteForWrite: async () => ({
+          sessionId: "gw-post-rw",
+          expectedRoute: "rt1:11111111111111111111111111111111",
+          model: "old-m",
+          provider: "anthropic",
+        }),
+        targetRowId: 203,
+        targetText: "上一问",
+        fallbackSessionId: "gw-post-rw",
+      });
+    });
+    expect(recovery.result.current.mismatch).toMatchObject({
+      actionKind: "regenerate",
+      expectedModel: "old-m",
+      actualRoute,
+    });
+  });
+
+  it("P1-4 & P1-5 & P1-7: carries queuedEntryId across nested 4009s without rebinding unrelated queued items, and uses live edited draft/attachments", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+    const queueKey = "chief:sess-p14";
+    const q1 = enqueueQueuedPrompt(
+      queueKey,
+      {
+        text: "queued-1",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-old",
+      },
+      100,
+    )!;
+    const q2 = enqueueQueuedPrompt(
+      queueKey,
+      {
+        text: "unrelated-queued-2",
+        attachments: [],
+        ownerProfile: "chief",
+        routeToken: "rt1:11111111111111111111111111111111",
+        routeModel: "model-old",
+      },
+      200,
+    )!;
+
+    try {
+      const actualRoute = {
+        model: "gpt-5.4",
+        provider: "openai",
+        source: "profile_default" as const,
+        revision: 12,
+        token: "rt1:77777777777777777777777777777777",
+        pending: null,
+        conflict: null,
+      };
+      store.set(routeMismatchByKeyAtom, {
+        '["chief","sess-p14"]': {
+          profile: "chief",
+          sessionId: "sess-p14",
+          expectedModel: "model-old",
+          actualRoute,
+          draft: { text: "original restored draft", attachments: [] },
+          queuedEntryId: q1.id,
+          actionKind: "send",
+          createdAt: 2001,
+        },
+      });
+
+      const editedAttachment: ComposerAttachment = {
+        id: "att-live",
+        kind: "file",
+        name: "live.txt",
+        source: "path",
+        path: "/tmp/live.txt",
+        status: "ready",
+      };
+      const readLiveDraft = vi.fn(() => ({
+        text: "user edited after 4009",
+        attachments: [editedAttachment],
+        version: 42,
+      }));
+      const onClearDraft = vi.fn();
+      const submitPayload = vi.fn(async (_payload, _update, delivery) => {
+        // Simulate server admission calling onDelivered once.
+        delivery?.onDelivered?.();
+      });
+
+      const recovery = renderHook(
+        () =>
+          useRouteMismatchRecovery({
+            ownerProfile: "chief",
+            taskId: "sess-p14",
+            restSessionId: "sess-p14",
+            runtimeSessionId: "gw-p14",
+            queueKey,
+            enabledSkillNames: [],
+            ensureGatewaySession: async () => "gw-p14",
+            setSessionModel: vi.fn(),
+            confirmModel: vi.fn().mockResolvedValue(true),
+            submitPayload,
+            editSessionMessage: vi.fn(),
+            regenerateSessionMessage: vi.fn(),
+            getSessionUsage: vi.fn().mockResolvedValue({}),
+            setSessionUsage: vi.fn(),
+            onRestoreDraft: vi.fn(),
+            onClearDraft,
+            readLiveDraft,
+          }),
+        { wrapper },
+      );
+
+      await act(async () => {
+        await recovery.result.current.useActualAndSend();
+      });
+
+      // P1-7: submitted LIVE edited text & attachments, cleared ONLY accepted version 42!
+      expect(submitPayload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: "user edited after 4009",
+          attachments: [editedAttachment],
+        }),
+        undefined,
+        expect.objectContaining({
+          queued: true,
+          queuedEntryId: q1.id,
+          expectedRoute: actualRoute.token,
+        }),
+      );
+      expect(onClearDraft).toHaveBeenCalledWith(42);
+
+      // P1-4: q1 was settled & removed once.
+      // P1-5: unrelated q2 MUST remain in queue with its ORIGINAL routeToken (NOT silently rebound!).
+      const queueView = renderHook(() => useQueuedPrompts(queueKey));
+      expect(queueView.result.current).toHaveLength(1);
+      expect(queueView.result.current[0]?.id).toBe(q2.id);
+      expect(queueView.result.current[0]?.routeToken).toBe("rt1:11111111111111111111111111111111");
+    } finally {
+      removeQueuedPrompt(queueKey, q1.id);
+      removeQueuedPrompt(queueKey, q2.id);
+    }
+  });
+
+  it("P1-6 & P1-1: aligns pending route button copy with sent pending.token, distinguishes same-model diff-provider, disables awaiting_confirm and unmatchedClaim", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "chief");
+    const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+
+    // Case 1: Active A + queued pending B -> banner copy AND sent token MUST both target B!
+    const routeWithPending = {
+      model: "model-a",
+      provider: "openai",
+      source: "session_pick" as const,
+      revision: 8,
+      token: "rt1:11111111111111111111111111111111",
+      pending: {
+        model: "model-b",
+        provider: "anthropic",
+        token: "rt1:99999999999999999999999999999999",
+        state: "queued" as const,
+      },
+      conflict: null,
+    };
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    store.set(routeMismatchByKeyAtom, {
+      '["chief","sess-pend"]': {
+        profile: "chief",
+        sessionId: "sess-pend",
+        expectedModel: "model-b",
+        expectedProvider: "custom:other", // Same model name as pending, DIFFERENT provider!
+        actualRoute: routeWithPending,
+        draft: { text: "pending check", attachments: [] },
+        actionKind: "send",
+        createdAt: 3001,
+      },
+    });
+
+    const recovery = renderHook(
+      () =>
+        useRouteMismatchRecovery({
+          ownerProfile: "chief",
+          taskId: "sess-pend",
+          restSessionId: "sess-pend",
+          runtimeSessionId: "gw-pend",
+          queueKey: "chief:sess-pend",
+          enabledSkillNames: [],
+          ensureGatewaySession: async () => "gw-pend",
+          setSessionModel: vi.fn(),
+          confirmModel: vi.fn().mockResolvedValue(true),
+          submitPayload,
+          editSessionMessage: vi.fn(),
+          regenerateSessionMessage: vi.fn(),
+          getSessionUsage: vi.fn().mockResolvedValue({}),
+          setSessionUsage: vi.fn(),
+          onRestoreDraft: vi.fn(),
+          onClearDraft: vi.fn(),
+        }),
+      { wrapper },
+    );
+
+    const { rerender } = render(
+      <RouteMismatchBanner
+        mismatch={recovery.result.current.mismatch!}
+        busy={false}
+        onSwitchAndSend={recovery.result.current.switchAndSend}
+        onUseActualAndSend={recovery.result.current.useActualAndSend}
+        onDismiss={recovery.result.current.dismiss}
+      />,
+    );
+
+    // Same model ("model-b") on different provider MUST show switch-back button with provider disambiguation!
+    expect(screen.getByRole("button", { name: /切换为 model-b \(custom:other\) 并发送/ })).toBeTruthy();
+    // "Use actual" button MUST display pending model-b (anthropic), NOT active model-a!
+    expect(screen.getByRole("button", { name: /改用 model-b \(anthropic\) 发送/ })).toBeTruthy();
+
+    await act(async () => {
+      await recovery.result.current.useActualAndSend();
+    });
+    expect(submitPayload).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "pending check" }),
+      undefined,
+      expect.objectContaining({ expectedRoute: "rt1:99999999999999999999999999999999" }),
+    );
+
+    // Case 2: pending.state === awaiting_confirm -> button disabled & awaiting notice shown.
+    rerender(
+      <RouteMismatchBanner
+        mismatch={{
+          profile: "chief",
+          sessionId: "sess-pend",
+          expectedModel: "old-m",
+          actualRoute: {
+            ...routeWithPending,
+            pending: { ...routeWithPending.pending, state: "awaiting_confirm" },
+          },
+          draft: { text: "awaiting check", attachments: [] },
+          actionKind: "send",
+          createdAt: 3002,
+        }}
+        busy={false}
+        onSwitchAndSend={vi.fn()}
+        onUseActualAndSend={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    const useActualBtn = screen.getByRole("button", { name: /改用 model-b 发送/ }) as HTMLButtonElement;
+    expect(useActualBtn.disabled).toBe(true);
+
+    // Case 3 (P1-1): unmatchedClaim -> 1-click resend buttons are hidden/disabled!
+    rerender(
+      <RouteMismatchBanner
+        mismatch={{
+          profile: "chief",
+          sessionId: "sess-pend",
+          expectedModel: "old-m",
+          actualRoute: { ...routeWithPending, pending: null },
+          actionKind: "send",
+          unmatchedClaim: true,
+          createdAt: 3003,
+        }}
+        busy={false}
+        onSwitchAndSend={vi.fn()}
+        onUseActualAndSend={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /切换为/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /改用/ })).toBeNull();
+    expect(screen.getByText(/无法自动定位原请求内容/)).toBeTruthy();
   });
 });

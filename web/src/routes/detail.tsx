@@ -49,10 +49,11 @@ import { useConfig, useModelInfo } from "@/hooks/use-config";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estimate";
 import { useSessionResolution } from "@/hooks/use-session-resolution";
-import { useSessionModelConfirmation } from "@/hooks/use-session-model-confirmation";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
+import { currentRouteObservationSeq } from "@/stores/session-route";
+import { useDetailRouteGuard } from "./use-detail-route-guard";
 import {
   composerDraftStorageKey,
   readComposerDraftByKey,
@@ -251,7 +252,7 @@ export function DetailRoute() {
       resolvePersistentSessionId(notice.sessionId) === restSessionId
     )),
   [notices, ownerProfile, taskId, runtimeSessionId, activeMappedGatewaySessionId, restSessionId]);
-  const [sessionUsage, setSessionUsage, refreshUsage] = useSessionUsagePolling({
+  const [sessionUsage, setSessionUsage, refreshUsage, usageRequestSeq] = useSessionUsagePolling({
     gatewaySessionId: usageGatewaySessionId,
     restSessionId,
     ownerProfile,
@@ -366,30 +367,59 @@ export function DetailRoute() {
     }
     return undefined;
   }, [ownerProfile, queryClient, restSessionId, sessionSummary, taskId]);
+  const ensureGatewaySession = useCallback(async (): Promise<string> => {
+    if (!taskId) throw new Error("缺少会话 ID");
+    if (restSessionId) {
+      // 只用这个档案那一份的网关会话：同一个 id 在别的档案里的那份可能也连着。
+      const attachedId = resolveGatewaySessionId(restSessionId, (id) => gatewaySessionMatchesProfile(id, ownerProfile));
+      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, ownerProfile);
+      return attachedId;
+    }
+    return activeMappedGatewaySessionId ?? taskId;
+  }, [activeMappedGatewaySessionId, ownerProfile, restSessionId, resumeSession, taskId]);
+
+  const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
+  const composerDraftKey = useMemo(
+    () => composerDraftStorageKey({
+      kind: "session",
+      sessionId: restSessionId ?? taskId,
+      profile: ownerProfile,
+    }),
+    [ownerProfile, restSessionId, taskId],
+  );
   const {
     route: authoritativeRoute,
     model: contextSelection,
+    modelName: model,
     pendingRoute,
     conflict: routeConflict,
     expectedRouteToken,
-    confirm,
-    status: routeStatus,
-  } = useSessionModelConfirmation({
-    profile: ownerProfile,
-    sessionId: restSessionId,
-    gatewaySessionId: usageGatewaySessionId,
-    sessionDetail: sessionData,
-    detailUpdatedAt: sessionQuery.dataUpdatedAt,
-    history: historyModel,
-    usage: sessionUsage,
-    switching: switchingModel,
+    effectiveModelStatus,
+    connectForPrompt,
+    confirmRouteForWrite,
+    draftControllerRef,
+    restoreComposerDraft,
+    clearComposerDraft,
+    readLiveDraft,
+  } = useDetailRouteGuard({
+    ownerProfile,
+    taskId,
+    restSessionId,
+    usageGatewaySessionId,
+    sessionData,
+    sessionFetching: sessionQuery.isFetching,
+    sessionUpdatedAt: sessionQuery.dataUpdatedAt,
+    sessionError: sessionQuery.isError,
+    historyModel,
+    sessionUsage,
+    usageRequestSeq,
+    switchingModel,
     supportsRouteGuard: gateway.hasRouteGuard?.() ?? false,
-    refresh: refreshUsage,
+    refreshUsage,
+    ensureGatewaySession,
+    composerDraftKey,
+    setComposerPrefill,
   });
-  const model = contextSelection?.model;
-  const unresolvedModelStatus = routeStatus ?? (sessionQuery.isError ? "failed"
-    : sessionData || !restSessionId ? "unrecorded" : "loading");
-  const effectiveModelStatus = routeStatus ?? (model ? undefined : unresolvedModelStatus);
   const conflictKey = routeConflict
     ? `${authoritativeRoute?.token ?? ""}:${routeConflict.dropped_model}:${routeConflict.reason}`
     : null;
@@ -478,14 +508,6 @@ export function DetailRoute() {
     ownerProfile, restSessionId, runtimeSessionId, sessionWorkspace, sessionWorkspaceMissing,
     sessionsData?.sessions, store, storedSessionId, taskId, workspaceActions, workspaceConfirm,
   ]);
-  const composerDraftKey = useMemo(
-    () => composerDraftStorageKey({
-      kind: "session",
-      sessionId: restSessionId ?? taskId,
-      profile: ownerProfile,
-    }),
-    [ownerProfile, restSessionId, taskId],
-  );
   const routeDraftKey = useMemo(
     () => composerDraftStorageKey({ kind: "session", sessionId: taskId, profile: ownerProfile }),
     [ownerProfile, taskId],
@@ -518,19 +540,6 @@ export function DetailRoute() {
       setSessionTitleOverrides(readSessionTitleOverrides());
     });
   }, []);
-
-  const ensureGatewaySession = useCallback(async (): Promise<string> => {
-    if (!taskId) throw new Error("缺少会话 ID");
-    if (restSessionId) {
-      // 只用这个档案那一份的网关会话：同一个 id 在别的档案里的那份可能也连着。
-      const attachedId = resolveGatewaySessionId(restSessionId, (id) => gatewaySessionMatchesProfile(id, ownerProfile));
-      if (!attachedId || !isGatewaySessionAttached(attachedId)) return await resumeSession(restSessionId, ownerProfile);
-      return attachedId;
-    }
-    return activeMappedGatewaySessionId ?? taskId;
-  }, [activeMappedGatewaySessionId, ownerProfile, restSessionId, resumeSession, taskId]);
-
-  const connectForPrompt = useCallback(() => confirm(ensureGatewaySession), [confirm, ensureGatewaySession]);
 
   const sessionYolo = useSessionYolo({
     runtimeSessionId,
@@ -614,7 +623,6 @@ export function DetailRoute() {
     includeSessionCommands: true,
   });
   const isGitRepo = useWorkspaceGitStatus(effectiveWorkspace);
-  const [composerPrefill, setComposerPrefill] = useState<ComposerPrefillState>({ text: "", nonce: 0 });
   const prefillComposerText = useCallback(
     (text: string) => {
       setComposerPrefill((prefill) => ({
@@ -646,6 +654,7 @@ export function DetailRoute() {
     messages: chatMessages,
     gateway,
     ensureGatewaySession,
+    confirmRouteForWrite,
     onPrefillComposer: prefillComposerText,
     onBeforeMutate: find.closeFindTab,
     confirmRewind: rewindDialog.ask,
@@ -657,11 +666,12 @@ export function DetailRoute() {
   // works and we surface the before/after result as a system notice.
   const runManualCompress = useCallback(async (sessionId: string, focus: string) => {
     try {
-      const result = await compressSession(sessionId, focus);
+      const result = await compressSession(sessionId, focus, ownerProfile);
       appendNotice({ sessionId, text: formatCompressNotice(result, focus), level: "system" });
       // session.compress also emits session.info, but the composer indicator
       // reads polled session.usage — refresh it so the bar/count update now.
-      await getSessionUsage(sessionId).then(setSessionUsage).catch(() => {});
+      const reqSeq = currentRouteObservationSeq();
+      await getSessionUsage(sessionId, ownerProfile).then((u) => setSessionUsage(u, reqSeq)).catch(() => {});
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : String(error);
       const busy = rawMessage.toLowerCase().includes("session busy");
@@ -673,7 +683,7 @@ export function DetailRoute() {
         level: busy ? "info" : "error",
       });
     }
-  }, [appendNotice, compressSession, getSessionUsage, setSessionUsage]);
+  }, [appendNotice, compressSession, getSessionUsage, ownerProfile, setSessionUsage]);
 
   // 打开占用分析时才接上这个对话，不发消息、不影响正在进行的回复。
   const contextInspector = useMemo<ContextInspector | undefined>(() => {
@@ -690,22 +700,6 @@ export function DetailRoute() {
     };
   }, [ensureGatewaySession, ownerProfile, queryClient, restSessionId, runManualCompress, taskId]);
 
-  const restoreComposerDraft = useCallback(
-    (draft: { text: string; attachments?: ComposerAttachment[] }) => {
-      setComposerPrefill((prefill) => ({
-        text: draft.text,
-        attachments: draft.attachments,
-        nonce: prefill.nonce + 1,
-        sessionId: taskId,
-      }));
-    },
-    [taskId],
-  );
-  const clearComposerDraft = useCallback(() => {
-    writeComposerDraftByKey(composerDraftKey, "");
-    setComposerPrefill((prefill) => ({ text: "", nonce: prefill.nonce + 1, sessionId: taskId }));
-  }, [composerDraftKey, taskId]);
-
   const submitPayload = useCallback(async (
     payload: ComposerSubmitPayload,
     updateAttachment: ComposerSubmitControls["updateAttachment"] = () => {},
@@ -713,6 +707,7 @@ export function DetailRoute() {
       queued?: boolean;
       queuedEntryId?: string;
       expectedRoute?: string;
+      onDelivered?: () => void;
       stoppedTurn?: Promise<StopOutcome>;
     } = {},
   ) => {
@@ -757,8 +752,17 @@ export function DetailRoute() {
   const pendingClarification = runtime.pendingClarifications?.[0];
   const removeClarification = useSetAtom(removeClarificationAtom);
 
-  // onSend 在 steerQueuedEntry 之前定义（后者依赖队列状态），经 ref 调用。
+  // onSend 在 steerQueuedEntry / routeMismatchRecovery 之前定义，经 ref 调用。
   const steerQueuedEntryRef = useRef<(entry: QueuedPromptEntry) => void>(() => {});
+  const runSlashRetryRef = useRef<
+    (params: {
+      confirmRouteForWrite: typeof confirmRouteForWrite;
+      targetRowId?: number;
+      targetText?: string;
+      userOrdinal?: number;
+      fallbackSessionId: string;
+    }) => Promise<void>
+  >(async () => {});
   const onSend = useCallback(async (
     payload: ComposerSubmitPayload,
     controls: ComposerSubmitControls,
@@ -814,28 +818,33 @@ export function DetailRoute() {
           return;
         }
         if (slashExec.action === "undo") {
-          const turns = /^\d+$/.test(slashExec.arg) ? Math.max(1, Number(slashExec.arg)) : 1;
-          const sessionId = await ensureGatewaySession();
           try {
-            const result = await undoSessionTurns(sessionId, { turns, intent: "undo" });
+            const confirmed = await confirmRouteForWrite();
+            const turns = /^\d+$/.test(slashExec.arg) ? Math.max(1, Number(slashExec.arg)) : 1;
+            const result = await undoSessionTurns(confirmed.sessionId, {
+              turns,
+              intent: "undo",
+              expectedRoute: confirmed.expectedRoute,
+              persistentSessionId: restSessionId,
+              profile: ownerProfile,
+            });
             if (result.text?.trim()) prefillComposerText(result.text.trim());
-            checkpoints.reportUndoResult(sessionId, result, turns);
+            checkpoints.reportUndoResult(confirmed.sessionId, result, turns);
           } catch (error) {
-            appendNotice({ sessionId, text: `撤回失败：${humanizeGatewayError(error)}`, level: "error" });
+            appendNotice({ sessionId: runtimeSessionId ?? taskId, text: `撤回失败：${humanizeGatewayError(error)}`, level: "error" });
           }
           return;
         }
         if (slashExec.action === "retry") {
-          const sessionId = await ensureGatewaySession();
-          try {
-            await regenerateSessionMessage(sessionId, {
-              expectedRoute: expectedRouteToken,
-              persistentSessionId: restSessionId,
-              profile: ownerProfile,
-            });
-          } catch (error) {
-            appendNotice({ sessionId, text: `重新生成失败：${humanizeGatewayError(error)}`, level: "error" });
-          }
+          const users = chatMessages.filter((m) => m.role === "user" && !m.compacted);
+          const lastUser = users.at(-1);
+          await runSlashRetryRef.current({
+            confirmRouteForWrite,
+            targetRowId: lastUser?.rowId,
+            targetText: lastUser?.text,
+            userOrdinal: users.length > 0 ? users.length - 1 : undefined,
+            fallbackSessionId: runtimeSessionId ?? taskId,
+          });
           return;
         }
       } else {
@@ -884,8 +893,10 @@ export function DetailRoute() {
         },
         Date.now(),
       );
-      // Enter 默认立即送达（steer）；送不到就留在队列里，回复结束后自动发送。
-      if (entry && deliveryMode === "steer") steerQueuedEntryRef.current(entry);
+      // Enter 默认立即送达（steer）；未绑定路由令牌或送不到就留在队列里。
+      if (entry && deliveryMode === "steer" && (!(gateway.hasRouteGuard?.()) || entry.routeToken)) {
+        steerQueuedEntryRef.current(entry);
+      }
     }
     if (pendingClarification) {
       const skip = requestClarifyRespond({
@@ -966,6 +977,7 @@ export function DetailRoute() {
     currentRouteToken: expectedRouteToken,
     currentRouteModel: pendingRoute?.model ?? model,
     currentRouteProvider: pendingRoute?.provider ?? contextSelection?.provider,
+    supportsRouteGuard: gateway.hasRouteGuard?.() ?? false,
     submitPayload,
     redirectSession,
     timelineRef,
@@ -1033,8 +1045,10 @@ export function DetailRoute() {
     setSessionUsage,
     onRestoreDraft: restoreComposerDraft,
     onClearDraft: clearComposerDraft,
+    readLiveDraft,
     onSwitchingChange: setSwitchingModel,
   });
+  runSlashRetryRef.current = routeMismatchRecovery.runSlashRetry;
   const onModelSelect = routeMismatchRecovery.onModelSelect;
 
   const onConfigureProvider = useCallback((providerId: string) => {
@@ -1320,6 +1334,7 @@ export function DetailRoute() {
               {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
               <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""}
+                draftControllerRef={draftControllerRef}
               transitionSessionId={taskId}
               flushBottom
               sessionWorkspacePath={sessionWorkspace}

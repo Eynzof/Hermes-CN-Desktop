@@ -238,21 +238,13 @@ export function PanelComposer() {
     setPrefill(null);
   }, [prefill, setPrefill, activeProfile, profileSwitchGen]);
 
-  // Pre-warm: create a draft session as soon as the new-task composer mounts so
-  // the backend starts building the agent (tool/model/MCP discovery) while the
-  // user is still typing. The first prompt then only waits on the model, not a
-  // cold agent build — which is the bulk of the desktop-vs-CLI first-token gap.
-  // `activate: false` keeps it off-screen; send adopts it. An unused draft is
-  // closed on unmount / workspace change so it never holds an active-session
-  // slot. Any failure (e.g. the server's session-slot limit) just leaves
-  // draftRef null and send falls back to a normal cold create.
+  // Pre-warm: create a lazy default-profile draft session as soon as the new-task
+  // composer mounts so the backend pre-registers the session while the user types.
+  // Never bake unconfirmed non-default model/provider picks into session.create so
+  // Core's cost & data-policy confirmation guards always run via session.mutate(model) (H192 P0-6).
   const prewarmProfile = profileOverride ?? (isExplicitProfileRouting() ? chatProfile : undefined);
-  const prewarmModel = selectedModel?.model?.trim() || undefined;
-  const prewarmProvider = prewarmModel ? (selectedModel?.provider?.trim() || undefined) : undefined;
   useEffect(() => {
     if (!shouldPrewarmDraftSession(window.__HERMES_RUNTIME__?.connectionMode)) return;
-    // The composer sends `activeWorkspace`; a draft built for another folder,
-    // model selection, or profile (including after soft-switch) is thrown away on send.
     const cwd = activeWorkspace || "";
     const capturedGen = profileSwitchGen;
     let cancelled = false;
@@ -264,8 +256,6 @@ export function PanelComposer() {
           cwd: cwd || undefined,
           activate: false,
           profile: prewarmProfile,
-          ...(prewarmModel ? { model: prewarmModel } : {}),
-          ...(prewarmProvider ? { provider: prewarmProvider } : {}),
         });
         if (cancelled || !isCurrentProfileGeneration(capturedGen)) {
           void closeSession(id).catch(() => {});
@@ -276,8 +266,6 @@ export function PanelComposer() {
           cwd,
           profile: chatProfile,
           switchGen: capturedGen,
-          model: prewarmModel,
-          provider: prewarmProvider,
         };
       } catch {
         draftRef.current = null;
@@ -296,9 +284,7 @@ export function PanelComposer() {
     createSession,
     closeSession,
     draftRevision,
-    prewarmModel,
     prewarmProfile,
-    prewarmProvider,
     profileSwitchGen,
   ]);
 
@@ -399,14 +385,7 @@ export function PanelComposer() {
     try {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
-      const requestedModel = payload.modelSelection?.model?.trim() || undefined;
-      const requestedProvider = requestedModel
-        ? (payload.modelSelection?.provider?.trim() || undefined)
-        : undefined;
-      const draftMatchesModel =
-        draft !== null &&
-        (draft.model ?? undefined) === requestedModel &&
-        (draft.provider ?? undefined) === requestedProvider;
+      const draftMatchesModel = draft !== null && draft.model === undefined && draft.provider === undefined;
       let options: { createSession: () => Promise<string> } | undefined;
       if (
         draft &&
@@ -416,8 +395,8 @@ export function PanelComposer() {
         draftMatchesModel &&
         isCurrentProfileGeneration(profileSwitchGen)
       ) {
-        // Reuse the pre-warmed draft — its agent has been building for this exact
-        // cwd and model selection. Claim it and adopt it as the live session.
+        // Reuse the lazy default-profile pre-warmed draft; any explicit non-default
+        // model selection runs through guarded confirmSessionModel before first submit.
         draftRef.current = null;
         const draftId = draft.id;
         options = {
@@ -427,7 +406,6 @@ export function PanelComposer() {
           },
         };
       } else if (draft) {
-        // Workspace, profile, or model selection changed since pre-warm → drop the warm draft.
         draftRef.current = null;
         void closeSession(draft.id).catch(() => {});
       }

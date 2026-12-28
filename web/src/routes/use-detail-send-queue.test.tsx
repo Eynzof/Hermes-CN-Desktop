@@ -255,4 +255,68 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
     expect(result.current.drainError).toBeUndefined();
     expect(result.current.queuedPrompts).toHaveLength(1);
   });
+
+  it("P1-5: holds pre-upgrade / unbound queue entries (missing routeToken) under route-guard-v1 instead of silently binding", async () => {
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const unbound = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "legacy queued message without routeToken",
+        attachments: [],
+        ownerProfile: "test-profile",
+        // routeToken intentionally omitted (pre-upgrade / persisted before route-guard-v1)
+      },
+      4000,
+    )!;
+    trackedIds.push(unbound.id);
+
+    const { result } = renderHook(() =>
+      useDetailSendQueue({
+        queueKey: QUEUE_KEY,
+        taskId: "sess-q",
+        ownerProfile: "test-profile",
+        runtimeSessionId: "gw-q",
+        runtimeIsBusy: false,
+        normalCompletions: 1,
+        enabledSkillNames: [],
+        supportsRouteGuard: true,
+        currentRouteToken: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        currentRouteModel: "qwen3:32b",
+        currentRouteProvider: "custom:strata",
+        submitPayload,
+        redirectSession: vi.fn().mockResolvedValue("rejected"),
+        timelineRef: { current: null },
+        onPrefillQueuedEntry: vi.fn(),
+      }),
+    );
+
+    // Auto-drain MUST hold and surface routeDriftHold.
+    expect(submitPayload).not.toHaveBeenCalled();
+    expect(result.current.routeDriftHold).not.toBeNull();
+    expect(result.current.queuedPrompts).toHaveLength(1);
+
+    // Manual onQueueSendNow MUST also refuse silent binding while unbound.
+    await act(async () => {
+      result.current.onQueueSendNow(unbound.id);
+    });
+    expect(submitPayload).not.toHaveBeenCalled();
+    expect(result.current.drainError).toContain("尚未绑定当前会话模型");
+
+    // Only explicit user confirmation rebinds and drains with currentRouteToken.
+    await act(async () => {
+      result.current.routeDriftHold?.onContinueWithCurrentRoute();
+    });
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(submitPayload).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "legacy queued message without routeToken" }),
+      undefined,
+      expect.objectContaining({
+        queued: true,
+        queuedEntryId: unbound.id,
+        expectedRoute: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        onDelivered: expect.any(Function),
+      }),
+    );
+    expect(result.current.queuedPrompts).toHaveLength(0);
+  });
 });

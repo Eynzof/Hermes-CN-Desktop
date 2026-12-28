@@ -12,12 +12,16 @@ import { rememberSessionProfile, sessionProfileOf, wireProfile, withProfileQuery
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { promptNoticeKey, promptNoticesAtom } from "@/stores/prompt-recovery";
 import {
+  bindPendingRouteSubmissionAdmission,
   clearRouteMismatchAtom,
+  deletePendingRouteSubmission,
   readSessionRouteFromStore,
   recordSessionRouteAtom,
+  registerPendingRouteSubmission,
   setRouteMismatchAtom,
 } from "@/stores/session-route";
 import {
+  effectiveRouteTargetOf,
   expectedRouteTokenOf,
   extractRouteMismatch,
   RouteMismatchError,
@@ -26,8 +30,6 @@ import {
 import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { markRecentlySentUserMessage } from "@/components/chat/send-transition";
 import { hasPromptReceipt, submitRecoverablePrompt } from "@/lib/prompt-delivery";
-import { confirmSessionModel } from "@/lib/confirm-session-model";
-import { useOptionalConfirm } from "@/lib/use-confirm";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
@@ -50,6 +52,8 @@ type Target = {
   expectedSelection?: ComposerSubmitPayload["modelSelection"] | null;
   defaultModel?: ComposerSubmitPayload["modelSelection"] | null;
   onUnconfirmedRoute?: (payload: ComposerSubmitPayload, error: RouteUnconfirmedError) => void;
+  /** Called once when delivery is confirmed (initial admission, late receipt, or manual resend) so queued entries settle exactly once (P1-4). */
+  onDelivered?: () => void;
 } & (
   | { kind: "new"; open(): void }
   | {
@@ -64,7 +68,11 @@ type Target = {
 
 // A fresh snapshot prevents an earlier identical prompt from looking like delivery of this one.
 // An unavailable history disables row-based proof. RPC receipts remain usable.
-async function readPreSendBoundary(id: string, previous?: HermesUIMessage): Promise<number | undefined> {
+async function readPreSendBoundary(
+  id: string,
+  ownerProfile: string,
+  previous?: HermesUIMessage,
+): Promise<number | undefined> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
@@ -72,7 +80,7 @@ async function readPreSendBoundary(id: string, previous?: HermesUIMessage): Prom
     const history = await fetchJSON(
       withProfileQuery(
         `/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=${limit}&inline_images=false`,
-        sessionProfileOf(id),
+        ownerProfile || sessionProfileOf(id),
       ),
       { signal: controller.signal }, MessagesResponse,
     );
@@ -102,14 +110,17 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
 
 let lastSubmissionTime = 0;
 
-const declineGuardedModel = async () => false;
+function newAttemptSubmissionId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway>) {
   const store = useStore();
-  // Outside the app shell (isolated widgets/tests) a guarded pick is declined, never silently accepted.
-  const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const {
-    beginPrompt, failPrompt, sendPrompt, setSessionModel, setSessionReasoningEffort,
+    beginPrompt, failPrompt, sendPrompt, setSessionReasoningEffort,
     dispatchCommand, attachImage, attachImageBytes, attachFile, detectDroppedPath,
   } = gateway;
 
@@ -199,7 +210,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         const history = await fetchSessionMessages(persistentSessionId, controller.signal, ownerProfile);
         if (!matchesHistory(persistentSessionId, history)) return false;
         queryClient.setQueryData(
-          ["session-messages", sessionProfileOf(persistentSessionId) ?? ownerProfile, persistentSessionId],
+          ["session-messages", ownerProfile, persistentSessionId],
           history,
         );
         return true;
@@ -279,21 +290,18 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           rememberSessionWorkspace(target.sessionId, workspacePath);
           if (persistentSessionId) rememberSessionWorkspace(persistentSessionId, workspacePath);
         }
-        // H192: NEVER reverse-mutate session model on queued/retry/existing sends!
-        // Only brand-new sessions confirm an explicit model selection before first submit.
-        const selected = payload.modelSelection ?? (retry ? target.defaultModel : undefined);
-        if (target.kind === "new" && selected?.model) {
-          await confirmSessionModel(setSessionModel, confirm, sessionId, selected.model, selected.provider);
-        }
+        // H192 P0-4 / P0-6: NEVER call setSessionModel inside useSubmitRecoverablePrompt
+        // (neither on initial new/existing/queued sends nor on any manual retry).
+        // New-session guarded model confirmation already ran before submitPrompt;
+        // once a session exists, retries always follow existing-session route semantics.
         dispatch.beforeSend();
         if (payload.reasoningEffort && (target.kind === "new" || retry || (target.kind === "existing" && target.queued))) {
           await setSessionReasoningEffort(sessionId, payload.reasoningEffort, ownerProfile);
         }
         dispatch.beforeSend();
-        // Always stage commands and images/files against the target session's
-        // owning profile, not the ambient active profile (cross-profile chats
-        // run on B while A is active, #5).
-        const stagingProfile = sessionProfileOf(sessionId) ?? ownerProfile;
+        // H192 P0-5: Explicit caller-captured ownerProfile ALWAYS takes precedence
+        // over the global sessionProfileOf registry (same session ID across profiles).
+        const stagingProfile = ownerProfile || sessionProfileOf(sessionId) || activeProfile;
         let transportText: string | undefined;
         const skillCommand = resolveComposerSkillCommand(
           payload.text,
@@ -325,7 +333,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           if (!pendingEarlier) {
             const previous = store.get(chatRuntimeBySessionAtom)[sessionId]?.messages
               .filter((message) => message.role === "user" && message.id !== userId).at(-1);
-            historyBoundary = readPreSendBoundary(persistentSessionId, previous);
+            historyBoundary = readPreSendBoundary(persistentSessionId, stagingProfile, previous);
           } else {
             boundary = undefined;
           }
@@ -378,24 +386,64 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           persistentSessionId,
           target.sessionId,
         ]);
-        const effectiveExpectedRoute =
-          (target.kind === "existing" ? target.expectedRoute : undefined) ??
-          (liveRouteRecord?.fromWireRouteView ? expectedRouteTokenOf(liveRouteRecord.route) : undefined);
-        const expectedSelection =
-          target.expectedSelection ??
-          payload.modelSelection ??
-          (liveRouteRecord?.route
-            ? {
-                model: liveRouteRecord.route.pending?.model ?? liveRouteRecord.route.model,
-                provider: liveRouteRecord.route.pending?.provider ?? liveRouteRecord.route.provider,
-              }
-            : undefined);
+        const liveTarget = effectiveRouteTargetOf(liveRouteRecord?.route);
+        // On initial send (new OR existing), keep the frozen target.expectedRoute so a mid-staging
+        // route drift cannot silently hijack the send. On manual retry (retry === true), treat the
+        // session with existing-session semantics using the current authoritative displayed route.
+        const effectiveExpectedRoute = retry
+          ? (liveRouteRecord?.fromWireRouteView ? liveTarget?.token : undefined)
+          : (target.expectedRoute ??
+            (liveRouteRecord?.fromWireRouteView ? expectedRouteTokenOf(liveRouteRecord.route) : undefined));
+        const expectedSelection = retry
+          ? (liveTarget ? { model: liveTarget.model, provider: liveTarget.provider } : target.expectedSelection)
+          : (target.expectedSelection ??
+            payload.modelSelection ??
+            (liveTarget ? { model: liveTarget.model, provider: liveTarget.provider } : undefined));
+
+        const attemptSubmissionId = newAttemptSubmissionId();
+        const mismatchSessionId =
+          (target.kind === "existing" ? target.persistentId : undefined) ??
+          persistentSessionId ??
+          target.sessionId;
+        const actionKind = target.kind === "existing" && target.queued ? "queue" : "send";
+        const queuedEntryId = target.kind === "existing" ? target.queuedEntryId : undefined;
+        registerPendingRouteSubmission({
+          profile: stagingProfile,
+          sessionIds: [sessionId, persistentSessionId ?? "", target.sessionId].filter(Boolean),
+          submissionId: attemptSubmissionId,
+          actionKind,
+          expectedModel: expectedSelection?.model,
+          expectedProvider: expectedSelection?.provider,
+          expectedToken: effectiveExpectedRoute,
+          draft: {
+            text: payload.text,
+            attachments: payload.attachments,
+            workspacePath: payload.workspacePath,
+            reasoningEffort: payload.reasoningEffort,
+            skillCommandNames: payload.skillCommandNames,
+          },
+          queuedEntryId,
+          userMessageId: userId,
+          assistantMessageId: assistantId,
+          createdAt: Date.now(),
+        });
 
         try {
           await sendPrompt(sessionId, prepared.promptText, {
             afterStop: !retry && stopOutcome !== undefined,
             expectedRoute: effectiveExpectedRoute,
             profile: stagingProfile,
+            submissionId: attemptSubmissionId,
+            onReceipt: (receipt) => {
+              const admissionId =
+                (typeof (receipt as { admission_id?: unknown }).admission_id === "string"
+                  ? (receipt as { admission_id: string }).admission_id
+                  : undefined) ??
+                (typeof receipt.turn_id === "string" ? receipt.turn_id : undefined);
+              if (admissionId) {
+                bindPendingRouteSubmissionAdmission(stagingProfile, attemptSubmissionId, admissionId);
+              }
+            },
             dispatch: {
               lateReceipt: dispatch.lateReceipt,
               beforeSend() { requireOriginalProfile(); dispatch.beforeSend(); },
@@ -410,11 +458,13 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             attachments: prepared.attachments,
             skipOptimisticStart: true,
           });
+          target.onDelivered?.();
           store.set(clearRouteMismatchAtom, {
             profile: stagingProfile,
             sessionIds: [sessionId, persistentSessionId, target.sessionId],
           });
         } catch (error) {
+          deletePendingRouteSubmission(stagingProfile, attemptSubmissionId);
           const mismatch = extractRouteMismatch(error);
           if (mismatch) {
             // Sync Composer immediately to Core's authoritative RouteView, drop the
@@ -446,14 +496,12 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             });
             store.set(setRouteMismatchAtom, {
               profile: stagingProfile,
-              sessionId:
-                (target.kind === "existing" ? target.persistentId : undefined) ??
-                persistentSessionId ??
-                target.sessionId,
+              sessionId: mismatchSessionId,
               expectedModel: expectedSelection?.model,
               expectedProvider: expectedSelection?.provider,
               expectedToken: mismatch.expectedToken ?? effectiveExpectedRoute,
               actualRoute: mismatch.actualRoute,
+              submissionId: mismatch.submissionId ?? attemptSubmissionId,
               draft: {
                 text: payload.text,
                 attachments: payload.attachments,
@@ -461,8 +509,8 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
                 reasoningEffort: payload.reasoningEffort,
                 skillCommandNames: payload.skillCommandNames,
               },
-              actionKind: target.kind === "existing" && target.queued ? "queue" : "send",
-              queuedEntryId: target.kind === "existing" ? target.queuedEntryId : undefined,
+              actionKind,
+              queuedEntryId,
               createdAt: Date.now(),
             });
             throw new RouteMismatchError(mismatch, expectedSelection);
@@ -473,6 +521,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       wasDelivered,
       failed(error) { failPrompt(sessionId, error, submittedAt); },
       recovered() {
+        target.onDelivered?.();
         // Clear only this attempt's error. Later prompts own their own status.
         store.set(chatRuntimeBySessionAtom, (state) => {
           const current = state[sessionId];
@@ -501,7 +550,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     });
     if (initialDone) await initialDone;
   }, [
-    store, confirm, beginPrompt, failPrompt, sendPrompt, setSessionModel, setSessionReasoningEffort,
+    store, beginPrompt, failPrompt, sendPrompt, setSessionReasoningEffort,
     dispatchCommand, attachImage, attachImageBytes, attachFile, detectDroppedPath,
   ]);
 }

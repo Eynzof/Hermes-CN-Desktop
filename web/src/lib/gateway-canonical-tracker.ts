@@ -1,0 +1,412 @@
+import {
+  ROUTE_GUARD_CAPABILITY,
+  type CanonicalDescribeState,
+} from "./gateway-model-parse";
+
+export type CanonicalApprovalChoice = "once" | "deny" | "session" | "always";
+
+export interface CanonicalPromptMeta {
+  kind: "approval" | "clarify";
+  executionGeneration: number;
+  choices?: CanonicalApprovalChoice[];
+}
+
+export interface CanonicalSessionMeta {
+  sessionId: string;
+  executionGeneration?: number;
+  revision?: number;
+  subscriptionId?: string;
+  replayEpoch?: string;
+  lastSequence?: number;
+  profile?: string;
+  prompts: Map<string, CanonicalPromptMeta>;
+  confirmTokens: Map<string, string>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** The authority's prompt_id wins over any legacy request_id on the same event. */
+export function promptRequestId(payload: Record<string, unknown>): string {
+  return asNonEmptyString(payload.prompt_id) ?? asNonEmptyString(payload.request_id) ?? "";
+}
+
+const PROMPT_EVENTS = new Set([
+  "approval.request",
+  "clarify.request",
+  "approval.settled",
+  "clarify.settled",
+]);
+
+/** Keep the legacy ID alias for event consumers such as notification deduplication. */
+export function normalizePromptPayload(type: unknown, raw: unknown): unknown {
+  if (typeof type !== "string" || !PROMPT_EVENTS.has(type)) return raw;
+  const payload = asRecord(raw);
+  const id = payload && asNonEmptyString(payload.prompt_id);
+  return id ? { ...payload, request_id: id } : raw;
+}
+
+function isApprovalChoice(choice: unknown): choice is CanonicalApprovalChoice {
+  return choice === "once" || choice === "deny" || choice === "session" || choice === "always";
+}
+
+export function approvalChoices(
+  payload: Record<string, unknown>,
+): CanonicalApprovalChoice[] | undefined {
+  return Array.isArray(payload.choices) ? payload.choices.filter(isApprovalChoice) : undefined;
+}
+
+export function normalizeApprovalChoice(
+  input: unknown,
+  offered?: CanonicalApprovalChoice[],
+): CanonicalApprovalChoice {
+  // Core approval/gate.py aliases all mean single-use. PendingControls checks
+  // membership *before* reaching that alias handling.
+  const choice = input === "approve" || input === "approved" || input === "allow" ? "once" : input;
+  if (!isApprovalChoice(choice) || (offered && !offered.includes(choice))) {
+    throw new Error("当前审批不支持此选项");
+  }
+  return choice;
+}
+
+export function pendingPrompts(raw: unknown) {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((item) => {
+    const prompt = asRecord(item);
+    if (!prompt || (prompt.kind !== "approval" && prompt.kind !== "clarify")) return [];
+    const request_id = promptRequestId(prompt);
+    const execution_generation = asInt(prompt.execution_generation);
+    if (!request_id || execution_generation === undefined) return [];
+    return [{ ...prompt, kind: prompt.kind, request_id, execution_generation } as const];
+  });
+}
+
+export class CanonicalSessionTracker {
+  private _isCanonical = false;
+  private _capabilities: string[] = [];
+  private _describeState: CanonicalDescribeState = "pending";
+  private sessions = new Map<string, CanonicalSessionMeta>();
+  private readonly resuming = new Set<Record<string, unknown>[]>();
+
+  /** Core attaches the live stream before finishing the resume reply. Fold in
+   * only prompt changes after its snapshot, before the UI resets its runtime. */
+  async reconcileResume<T>(reply: Promise<T>): Promise<T> {
+    const events: Record<string, unknown>[] = [];
+    this.resuming.add(events);
+    try {
+      const result = await reply;
+      const snapshot = asRecord(result);
+      const last = asInt(snapshot?.last_sequence);
+      if (!events.length || !snapshot || last === undefined || !Array.isArray(snapshot.prompts)) {
+        return result;
+      }
+      const prompts = new Map<string, Record<string, unknown>>();
+      for (const raw of snapshot.prompts) {
+        const prompt = asRecord(raw);
+        if (prompt) prompts.set(promptRequestId(prompt), prompt);
+      }
+      for (const frame of events) {
+        if (
+          frame.session_id !== snapshot.session_id ||
+          frame.replay_epoch !== snapshot.replay_epoch ||
+          (asInt(frame.seq) ?? asInt(frame.session_seq) ?? -1) <= last
+        ) {
+          continue;
+        }
+        const payload = asRecord(frame.payload);
+        if (!payload) continue;
+        const id = promptRequestId(payload);
+        if (frame.type === "approval.request" || frame.type === "clarify.request") {
+          prompts.set(id, payload);
+        } else {
+          const current = prompts.get(id);
+          if (
+            current &&
+            frame.type === `${current.kind}.settled` &&
+            current.execution_generation === payload.execution_generation
+          ) {
+            prompts.delete(id);
+          }
+        }
+      }
+      return { ...result, prompts: [...prompts.values()] };
+    } finally {
+      this.resuming.delete(events);
+    }
+  }
+
+  get isCanonicalGateway(): boolean {
+    return this._isCanonical;
+  }
+
+  get describeState(): CanonicalDescribeState {
+    return this._describeState;
+  }
+
+  get confirmedWithoutRouteGuard(): boolean {
+    return (
+      this._describeState === "not_canonical" ||
+      (this._describeState === "resolved" && !this._capabilities.includes(ROUTE_GUARD_CAPABILITY))
+    );
+  }
+
+  get capabilities(): readonly string[] {
+    return this._capabilities;
+  }
+
+  hasCapability(name: string): boolean {
+    return this._capabilities.includes(name);
+  }
+
+  private sessionKey(profile: string | undefined, sessionId: string): string {
+    return JSON.stringify([profile?.trim() ?? "", sessionId]);
+  }
+
+  private matchingEntries(sessionId: string): CanonicalSessionMeta[] {
+    const out: CanonicalSessionMeta[] = [];
+    for (const meta of this.sessions.values()) {
+      if (meta.sessionId === sessionId) out.push(meta);
+    }
+    return out;
+  }
+
+  hasAmbiguousProfile(sessionId: string): boolean {
+    const profiles = new Set(
+      this.matchingEntries(sessionId)
+        .map((meta) => meta.profile)
+        .filter((profile): profile is string => Boolean(profile)),
+    );
+    return profiles.size > 1;
+  }
+
+  private ensureSession(sessionId: string, profile?: string): CanonicalSessionMeta {
+    const cleanProfile = asNonEmptyString(profile);
+    const key = this.sessionKey(cleanProfile, sessionId);
+    let meta = this.sessions.get(key);
+    if (!meta) {
+      meta = {
+        sessionId,
+        ...(cleanProfile ? { profile: cleanProfile } : {}),
+        prompts: new Map(),
+        confirmTokens: new Map(),
+      };
+      this.sessions.set(key, meta);
+    } else if (cleanProfile && !meta.profile) {
+      meta.profile = cleanProfile;
+    }
+    return meta;
+  }
+
+  getSession(sessionId: string, profile?: string): CanonicalSessionMeta | undefined {
+    const cleanProfile = asNonEmptyString(profile);
+    if (cleanProfile) {
+      return (
+        this.sessions.get(this.sessionKey(cleanProfile, sessionId)) ??
+        this.sessions.get(this.sessionKey(undefined, sessionId))
+      );
+    }
+    const unscoped = this.sessions.get(this.sessionKey(undefined, sessionId));
+    if (unscoped) return unscoped;
+    const matches = this.matchingEntries(sessionId);
+    if (matches.length === 1) return matches[0];
+    return undefined;
+  }
+
+  resetDescribeForNewSocket(): void {
+    this._describeState = "pending";
+    this._capabilities = [];
+  }
+
+  noteDescribe(result: unknown): void {
+    const rec = asRecord(result);
+    if (!rec) {
+      this._describeState = "failed";
+      this._capabilities = [];
+      return;
+    }
+    if (typeof rec.instance_id === "string" && typeof rec.authority_epoch === "number") {
+      this._isCanonical = true;
+      this._describeState = "resolved";
+      this._capabilities = Array.isArray(rec.capabilities)
+        ? rec.capabilities.filter((c): c is string => typeof c === "string")
+        : [];
+    } else {
+      this._describeState = "failed";
+      this._capabilities = [];
+    }
+  }
+
+  noteNotCanonical(): void {
+    this._isCanonical = false;
+    this._capabilities = [];
+    this._describeState = "not_canonical";
+  }
+
+  noteDescribeFailed(): void {
+    this._capabilities = [];
+    this._describeState = "failed";
+  }
+
+  noteSessionResult(
+    method: string,
+    sessionId: string | undefined,
+    result: unknown,
+    profile?: string,
+  ): void {
+    const rec = asRecord(result);
+    if (!rec) return;
+
+    const info = asRecord(rec.info);
+    if (
+      info?.desktop_protocol === "hermes-gateway-v1" ||
+      (typeof rec.execution_generation === "number" && typeof rec.subscription_id === "string")
+    ) {
+      this._isCanonical = true;
+    }
+
+    const sid = asNonEmptyString(rec.session_id) ?? asNonEmptyString(sessionId);
+    if (!sid) return;
+    const effectiveProfile = asNonEmptyString(profile) ?? asNonEmptyString(rec.profile);
+
+    const meta = this.ensureSession(sid, effectiveProfile);
+    if (effectiveProfile) meta.profile = effectiveProfile;
+
+    const gen = asInt(rec.execution_generation);
+    if (gen !== undefined) meta.executionGeneration = gen;
+    const rev = asInt(rec.revision);
+    if (rev !== undefined) meta.revision = rev;
+    const sub = asNonEmptyString(rec.subscription_id);
+    if (sub) meta.subscriptionId = sub;
+    const epoch = asNonEmptyString(rec.replay_epoch);
+    if (epoch) meta.replayEpoch = epoch;
+    const seq = asInt(rec.last_sequence);
+    if (seq !== undefined) meta.lastSequence = seq;
+
+    const prompts = pendingPrompts(rec.prompts);
+    if (prompts) {
+      // A snapshot is authoritative even when every prompt settled while offline.
+      if (method === "session.resume") meta.prompts.clear();
+      for (const prompt of prompts) {
+        meta.prompts.set(prompt.request_id, {
+          kind: prompt.kind,
+          executionGeneration: prompt.execution_generation,
+          ...(prompt.kind === "approval" ? { choices: approvalChoices(prompt) } : {}),
+        });
+      }
+    }
+
+    if (
+      method === "session.mutate" &&
+      (rec.confirm_required === true || rec.status === "confirmation_required")
+    ) {
+      const token = asNonEmptyString(rec.confirm);
+      if (token) meta.confirmTokens.set("model", token);
+    } else if (
+      method === "session.mutate" &&
+      rec.operation === "model" &&
+      !rec.confirm_required &&
+      rec.status !== "confirmation_required"
+    ) {
+      meta.confirmTokens.delete("model");
+    }
+
+    if (method === "session.detach" && rec.detached === true) {
+      meta.subscriptionId = undefined;
+    }
+  }
+
+  noteEvent(rawFrame: Record<string, unknown>): void {
+    const sid = asNonEmptyString(rawFrame.session_id);
+    if (!sid) return;
+    const payload = asRecord(rawFrame.payload);
+    const frameProfile = asNonEmptyString(rawFrame.profile) ?? asNonEmptyString(payload?.profile);
+    let meta: CanonicalSessionMeta | undefined;
+    if (frameProfile) {
+      meta = this.ensureSession(sid, frameProfile);
+    } else {
+      const matches = this.matchingEntries(sid);
+      if (matches.length === 0) {
+        meta = this.ensureSession(sid, undefined);
+      } else if (matches.length === 1) {
+        meta = matches[0];
+      } else {
+        const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
+        const frameSub = asNonEmptyString(rawFrame.subscription_id);
+        const narrowed = matches.filter(
+          (entry) =>
+            (frameEpoch && entry.replayEpoch === frameEpoch) ||
+            (frameSub && entry.subscriptionId === frameSub),
+        );
+        if (narrowed.length === 1) meta = narrowed[0];
+      }
+    }
+    if (!meta) return;
+
+    const seq = asInt(rawFrame.seq) ?? asInt(rawFrame.session_seq);
+    if (seq !== undefined) meta.lastSequence = seq;
+    const epoch = asNonEmptyString(rawFrame.replay_epoch);
+    if (epoch) meta.replayEpoch = epoch;
+
+    const gen = asInt(rawFrame.execution_generation);
+    const eventType = asNonEmptyString(rawFrame.type);
+    if (eventType && PROMPT_EVENTS.has(eventType)) {
+      for (const events of this.resuming) events.push(rawFrame);
+    }
+    if (eventType === "approval.settled" || eventType === "clarify.settled") {
+      if (!payload) return;
+      const id = promptRequestId(payload);
+      const prompt = meta.prompts.get(id);
+      const settledGen = asInt(payload.execution_generation) ?? gen;
+      if (
+        prompt &&
+        eventType === `${prompt.kind}.settled` &&
+        (settledGen === undefined || prompt.executionGeneration === settledGen)
+      ) {
+        meta.prompts.delete(id);
+      }
+      return;
+    }
+    if (gen !== undefined) meta.executionGeneration = gen;
+    if (!payload) return;
+    const payloadGen = asInt(payload.execution_generation);
+    if (payloadGen !== undefined) meta.executionGeneration = payloadGen;
+    const payloadRev = asInt(payload.revision);
+    if (payloadRev !== undefined) meta.revision = payloadRev;
+
+    if (eventType === "approval.request" || eventType === "clarify.request") {
+      const promptId = promptRequestId(payload);
+      const effectiveGen = payloadGen ?? gen ?? meta.executionGeneration;
+      if (promptId && effectiveGen !== undefined) {
+        meta.prompts.set(promptId, {
+          kind: eventType === "approval.request" ? "approval" : "clarify",
+          executionGeneration: effectiveGen,
+          ...(eventType === "approval.request" ? { choices: approvalChoices(payload) } : {}),
+        });
+      }
+    }
+  }
+
+  resetSubscriptions(): void {
+    for (const meta of this.sessions.values()) {
+      meta.subscriptionId = undefined;
+    }
+  }
+
+  resetAll(): void {
+    this._isCanonical = false;
+    this._capabilities = [];
+    this._describeState = "pending";
+    this.sessions.clear();
+  }
+}

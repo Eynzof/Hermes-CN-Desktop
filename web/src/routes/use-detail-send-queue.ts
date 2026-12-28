@@ -25,10 +25,17 @@ interface UseDetailSendQueueArgs {
   currentRouteModel?: string;
   /** Current authoritative provider rendered in Composer. */
   currentRouteProvider?: string;
+  /** True when the active gateway requires route-guard-v1 expected_route tokens (P1-5). */
+  supportsRouteGuard?: boolean;
   submitPayload: (
     payload: ComposerSubmitPayload,
     updateAttachment?: undefined,
-    delivery?: { queued?: boolean; queuedEntryId?: string; expectedRoute?: string },
+    delivery?: {
+      queued?: boolean;
+      queuedEntryId?: string;
+      expectedRoute?: string;
+      onDelivered?: () => void;
+    },
   ) => Promise<void>;
   redirectSession: (sessionId: string, text: string) => Promise<"queued" | "redirected" | "rejected">;
   timelineRef: MutableRefObject<(() => void) | null>;
@@ -46,6 +53,7 @@ export function useDetailSendQueue({
   currentRouteToken,
   currentRouteModel,
   currentRouteProvider,
+  supportsRouteGuard = false,
   submitPayload,
   redirectSession,
   timelineRef,
@@ -57,13 +65,16 @@ export function useDetailSendQueue({
   const userInterruptedRef = useRef(false);
   const [drainError, setDrainError] = useState<string | undefined>(undefined);
 
-  // If the session route drifted externally (profile edit, another client, deferred pick refused),
-  // pause auto-drain and ask the user explicitly before sending queued entries on the new route.
+  // Pause auto-drain whenever:
+  // 1. An existing/pre-upgrade queue entry has no routeToken under route-guard-v1 (P1-5), or
+  // 2. The session route drifted externally (profile edit, another client, deferred pick refused).
   const headEntry = queuedPrompts[0];
+  const headMissingRouteToken = Boolean(supportsRouteGuard && headEntry && !headEntry.routeToken);
   const hasExternalRouteDrift = Boolean(
-    headEntry?.routeToken &&
-      currentRouteToken &&
-      headEntry.routeToken !== currentRouteToken,
+    headMissingRouteToken ||
+      (headEntry?.routeToken &&
+        currentRouteToken &&
+        headEntry.routeToken !== currentRouteToken),
   );
 
   const drainEntry = useCallback(async (
@@ -74,8 +85,22 @@ export function useDetailSendQueue({
     if (!taskId || !queueKey || drainingRef.current) return;
     // Guard against cross-profile auto-drain when equal session IDs exist in multiple profiles.
     if (entry.ownerProfile && entry.ownerProfile !== ownerProfile) return;
+    // H192 P1-5: Never silently bind an unbound queue entry to currentRouteToken on route-guard-v1;
+    // require explicit user confirmation via onContinueWithCurrentRoute.
+    const resolvedExpectedRoute =
+      expectedRouteOverride ?? (supportsRouteGuard ? entry.routeToken : entry.routeToken ?? currentRouteToken);
+    if (supportsRouteGuard && !resolvedExpectedRoute) {
+      setDrainError("该排队消息尚未绑定当前会话模型，请先点击下方确认按钮后再发送。");
+      return;
+    }
     drainingRef.current = true;
     setDrainError(undefined);
+    let settled = false;
+    const settleOnce = () => {
+      if (settled) return;
+      settled = true;
+      removeQueuedPrompt(queueKey, entry.id);
+    };
     try {
       await submitPayload(
         {
@@ -86,11 +111,12 @@ export function useDetailSendQueue({
         {
           queued: true,
           queuedEntryId: entry.id,
-          expectedRoute: expectedRouteOverride ?? entry.routeToken ?? currentRouteToken,
+          expectedRoute: resolvedExpectedRoute,
+          onDelivered: settleOnce,
         },
       );
       onAccepted?.();
-      removeQueuedPrompt(queueKey, entry.id);
+      settleOnce();
     } catch (error) {
       if (!(error instanceof RouteMismatchError)) {
         setDrainError(`队列发送失败：${humanizeGatewayError(error)}`);
@@ -98,7 +124,7 @@ export function useDetailSendQueue({
     } finally {
       drainingRef.current = false;
     }
-  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, submitPayload, taskId]);
+  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, submitPayload, supportsRouteGuard, taskId]);
 
   const onContinueWithCurrentRoute = useCallback(() => {
     if (!queueKey || !currentRouteToken) return;

@@ -15,7 +15,6 @@ import { attachedSessionOwner, rememberSessionProfiles, sessionProfileOf, wirePr
 import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
-import { getRecordedPromptForSession } from "@/lib/retry-last-prompt";
 import {
   extractRouteFromSessionPayload,
   extractRouteFromUpdatedEvent,
@@ -23,6 +22,7 @@ import {
 } from "@/lib/session-route";
 import { SessionResumeResult } from "@hermes/protocol";
 import {
+  consumePendingRouteSubmission,
   readSessionRouteFromStore,
   recordSessionRouteAtom,
   setRouteMismatchAtom,
@@ -102,7 +102,15 @@ function syncRouteFromGatewayEvent(
       : {};
   const persistentId = resolvePersistentSessionId(sid);
   const sessionIds = persistentId && persistentId !== sid ? [sid, persistentId] : [sid];
-  const owner = sessionProfileOf(sid) ?? sessionProfileOf(persistentId) ?? store.get(activeProfileAtom);
+  const eventProfile =
+    typeof (event as unknown as { profile?: unknown }).profile === "string"
+      ? (event as unknown as { profile: string }).profile.trim()
+      : "";
+  const owner =
+    eventProfile ||
+    sessionProfileOf(sid) ||
+    sessionProfileOf(persistentId) ||
+    store.get(activeProfileAtom);
 
   if (event.type === "session.info") {
     const extracted = extractRouteFromSessionPayload(payload);
@@ -134,9 +142,20 @@ function syncRouteFromGatewayEvent(
   }
 
   if (event.type === "turn.failed" || event.type === "error") {
-    const mismatch = extractRouteMismatch(payload);
+    const outer = event as { submission_id?: unknown; admission_id?: unknown; client_message_id?: unknown };
+    const mismatch = extractRouteMismatch({
+      ...payload,
+      ...(outer.submission_id !== undefined && payload.submission_id === undefined
+        ? { submission_id: outer.submission_id }
+        : {}),
+      ...(outer.admission_id !== undefined && payload.admission_id === undefined
+        ? { admission_id: outer.admission_id }
+        : {}),
+      ...(outer.client_message_id !== undefined && payload.client_message_id === undefined
+        ? { client_message_id: outer.client_message_id }
+        : {}),
+    });
     if (mismatch) {
-      const previous = readSessionRouteFromStore(store, owner, sessionIds)?.route;
       store.set(recordSessionRouteAtom, {
         profile: owner,
         sessionIds,
@@ -144,24 +163,48 @@ function syncRouteFromGatewayEvent(
         fromWireRouteView: Boolean(mismatch.actualRoute.token),
         origin: "route_mismatch",
       });
-      const recorded = getRecordedPromptForSession(sessionIds);
+      // H192 P1-1: Correlate strictly by (ownerProfile, sessionId, submission_id|admission_id).
+      // Never guess from global retry-last-prompt or already-refreshed session.info route.
+      const matched = consumePendingRouteSubmission({
+        profile: owner,
+        sessionIds,
+        submissionId: mismatch.submissionId,
+        admissionId: mismatch.admissionId,
+      });
+      if (matched && (matched.userMessageId || matched.assistantMessageId)) {
+        store.set(chatRuntimeBySessionAtom, (state) => {
+          const current = state[sid];
+          if (!current) return state;
+          const dropIds = new Set(
+            [matched.userMessageId, matched.assistantMessageId].filter(
+              (id): id is string => Boolean(id),
+            ),
+          );
+          return {
+            ...state,
+            [sid]: {
+              ...current,
+              messages: current.messages.filter((m) => !dropIds.has(m.id)),
+            },
+          };
+        });
+      }
       store.set(setRouteMismatchAtom, {
         profile: owner,
         sessionId: persistentId ?? sid,
-        expectedModel: previous?.pending?.model ?? previous?.model,
-        expectedProvider: previous?.pending?.provider ?? previous?.provider,
-        expectedToken: mismatch.expectedToken,
+        expectedModel: matched?.expectedModel,
+        expectedProvider: matched?.expectedProvider,
+        expectedToken: matched?.expectedToken ?? mismatch.expectedToken,
         actualRoute: mismatch.actualRoute,
-        draft: recorded
-          ? {
-              text: recorded.text,
-              attachments: recorded.attachments,
-              workspacePath: recorded.workspacePath,
-              reasoningEffort: recorded.reasoningEffort,
-              skillCommandNames: recorded.skillCommandNames,
-            }
-          : undefined,
-        actionKind: "send",
+        draft: matched?.draft,
+        editParams: matched?.editParams,
+        regenerateParams: matched?.regenerateParams,
+        rewindCompleted: matched?.rewindCompleted,
+        submittedText: matched?.submittedText,
+        queuedEntryId: matched?.queuedEntryId,
+        submissionId: matched?.submissionId ?? mismatch.submissionId,
+        unmatchedClaim: !matched,
+        actionKind: matched?.actionKind ?? "send",
         createdAt: Date.now(),
       });
     }
@@ -389,10 +432,15 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
         return result;
       },
       onResumed: (gatewaySessionId, persistentId, pendingClarify, turnStartedAt, owner) => {
-        const effectiveOwner = owner ?? sessionProfileOf(persistentId);
+        const effectiveOwner = owner?.trim() || sessionProfileOf(persistentId);
         rememberSessionProfiles([[gatewaySessionId, effectiveOwner]]);
         rememberSessionMapping(gatewaySessionId, persistentId);
         mirrorSessionWorkspaceMapping(gatewaySessionId, persistentId);
+        store.set(gwSessionIdAtom, gatewaySessionId);
+        // H192 P1-3: Replay missed events BEFORE recording the authoritative resume snapshot
+        // so older replayed session.info/session.updated events never get a higher observedSeq
+        // than the newer session.resume snapshot at last_sequence.
+        applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
         if (resumedRoute) {
           store.set(recordSessionRouteAtom, {
             profile: effectiveOwner ?? store.get(activeProfileAtom),
@@ -402,12 +450,10 @@ export async function reattachActiveSessionAfterReconnect(): Promise<void> {
             origin: "rpc_resume",
           });
         }
-        store.set(gwSessionIdAtom, gatewaySessionId);
-        applyMissedEvents(gatewaySessionId, replay, resumedLastSeq);
         if (replay?.reset === true || replay?.truncated === true) {
           void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
         }
-        // Apply the snapshot before releasing newer live settlements.
+        // Apply the snapshot before releasing newer live settlements (seq > last_sequence).
         store.set(restorePendingPromptsAtom, gatewaySessionId, pendingClarify, pendingPrompts);
         release(gatewaySessionId);
         if (turnStartedAt !== undefined || resumedYolo !== undefined || resumedRoute) {

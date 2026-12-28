@@ -6,7 +6,10 @@ import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RouteView, SessionDetail, SessionUsageResult } from "@hermes/protocol";
 import { RouteUnconfirmedError } from "@/lib/session-route";
-import { recordSessionRouteAtom } from "@/stores/session-route";
+import {
+  currentRouteObservationSeq,
+  recordSessionRouteAtom,
+} from "@/stores/session-route";
 import { useSessionModelConfirmation } from "./use-session-model-confirmation";
 
 function makeRoute(overrides: Partial<RouteView> = {}): RouteView {
@@ -308,5 +311,116 @@ describe("useSessionModelConfirmation (H192 server-authoritative & fail-closed)"
     view.rerender({ profile: "cfo" });
     expect(view.result.current.model?.model).toBe("history-only-model");
     expect(view.result.current.expectedRouteToken).toBeUndefined();
+  });
+
+  it("P1-3: 同 revision 下延迟返回的 REST detail 与 session.stats 不覆盖更新的实时 WS 路由", () => {
+    const { store, wrapper } = createWrapper();
+    const refresh = async () => {};
+    const routeA = makeRoute({
+      model: "model-a",
+      provider: "openai",
+      revision: 5,
+      token: "rt1:11111111111111111111111111111111",
+    });
+    const routeB = makeRoute({
+      model: "model-b",
+      provider: "anthropic",
+      revision: 5,
+      token: "rt1:22222222222222222222222222222222",
+    });
+
+    // Capture requestSeq BEFORE live WS event arrives (simulating in-flight REST/stats reads).
+    const detailReqSeq = currentRouteObservationSeq();
+    const usageReqSeq = currentRouteObservationSeq();
+
+    // Live WS event arrives with routeB at rev 5.
+    store.set(recordSessionRouteAtom, {
+      profile: "chief",
+      sessionIds: ["gw-fence", "sess-fence"],
+      route: routeB,
+      fromWireRouteView: true,
+      origin: "ws_event",
+    });
+
+    const staleDetail: SessionDetail = {
+      id: "sess-fence",
+      model: "model-a",
+      provider: "openai",
+      title: "Fence Test",
+      started_at: 1,
+      ended_at: null,
+      message_count: 1,
+      input_tokens: 0,
+      output_tokens: 0,
+      estimated_cost_usd: null,
+      route: routeA,
+    };
+    const staleUsage: SessionUsageResult = {
+      model: "model-a",
+      provider: "openai",
+      route: routeA,
+    };
+
+    const view = renderHook(
+      (props: Parameters<typeof useSessionModelConfirmation>[0]) => useSessionModelConfirmation(props),
+      {
+        initialProps: {
+          profile: "chief",
+          sessionId: "sess-fence",
+          gatewaySessionId: "gw-fence",
+          sessionDetail: staleDetail,
+          detailRequestSeq: detailReqSeq,
+          usage: staleUsage,
+          usageRequestSeq: usageReqSeq,
+          supportsRouteGuard: true,
+          refresh,
+        },
+        wrapper,
+      },
+    );
+
+    // Delayed same-revision REST & stats responses MUST NOT clobber live WS routeB.
+    expect(view.result.current.model).toEqual({ model: "model-b", provider: "anthropic" });
+    expect(view.result.current.expectedRouteToken).toBe(routeB.token);
+  });
+
+  it("P1-6: pending.state === awaiting_confirm 时暂停发送并清空 expectedRouteToken", async () => {
+    const { store, wrapper } = createWrapper();
+    const refresh = async () => {};
+    const awaitingRoute = makeRoute({
+      model: "active-m",
+      provider: "openai",
+      revision: 6,
+      token: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      pending: {
+        model: "guarded-expensive-m",
+        provider: "anthropic",
+        token: "rt1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        state: "awaiting_confirm",
+      },
+    });
+    store.set(recordSessionRouteAtom, {
+      profile: "chief",
+      sessionIds: ["sess-await"],
+      route: awaitingRoute,
+      fromWireRouteView: true,
+      origin: "ws_event",
+    });
+
+    const view = renderHook(
+      () =>
+        useSessionModelConfirmation({
+          profile: "chief",
+          sessionId: "sess-await",
+          supportsRouteGuard: true,
+          refresh,
+        }),
+      { wrapper },
+    );
+
+    expect(view.result.current.expectedRouteToken).toBeUndefined();
+    await expect(view.result.current.confirm(async () => "sess-await")).rejects.toBeInstanceOf(
+      RouteUnconfirmedError,
+    );
   });
 });

@@ -128,6 +128,7 @@ export const SessionMutateResult = z
     provider: z.string().nullish(),
     route: z.record(z.unknown()).nullish(),
     revision: z.number().nullish(),
+    rewound_count: z.number().nullish(),
     branched_session_id: z.string().nullish(),
     title: z.string().nullish(),
     removed: z.number().nullish(),

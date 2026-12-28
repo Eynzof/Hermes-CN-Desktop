@@ -291,11 +291,44 @@ async function executeCanonicalRewindWithRetry(
     typeof receipt.target_message?.content === "string"
       ? receipt.target_message.content
       : params.targetText ?? null;
+  const removed =
+    typeof receipt.rewound_count === "number"
+      ? receipt.rewound_count
+      : typeof receipt.removed === "number"
+        ? receipt.removed
+        : Math.max(1, params.turns ?? 1);
   return SessionUndoResult.parse({
-    removed: typeof receipt.removed === "number" ? receipt.removed : Math.max(1, params.turns ?? 1),
+    removed,
     turns: params.turns ?? 1,
     text: targetContent,
   });
+}
+
+/**
+ * Thrown when canonical `session.mutate(rewind)` already committed, and the
+ * subsequent `prompt.submit` failed (e.g. `4009 route_mismatch`). Recovery MUST
+ * re-submit with a fresh `submission_id` and `expected_route` WITHOUT rewinding again.
+ */
+export class PostRewindSubmitError extends Error {
+  readonly causeError: unknown;
+  readonly phase = "post_rewind_submit" as const;
+  readonly submittedText: string;
+  readonly submissionId: string;
+  readonly originalBranch?: { stored_session_id?: string | null; title?: string | null };
+
+  constructor(opts: {
+    cause: unknown;
+    submittedText: string;
+    submissionId: string;
+    originalBranch?: { stored_session_id?: string | null; title?: string | null };
+  }) {
+    super(opts.cause instanceof Error ? opts.cause.message : String(opts.cause));
+    this.name = "PostRewindSubmitError";
+    this.causeError = opts.cause;
+    this.submittedText = opts.submittedText;
+    this.submissionId = opts.submissionId;
+    this.originalBranch = opts.originalBranch;
+  }
 }
 
 export interface ResilientEditParams {
@@ -307,6 +340,10 @@ export interface ResilientEditParams {
   originalText?: string;
   userOrdinal?: number;
   expectedRoute?: string;
+  /** True when resuming after a post-rewind 4009 failure — skips branch/rewind and only submits. */
+  skipRewind?: boolean;
+  /** Optional explicit submission_id for claim-stage 4009 correlation. */
+  submissionId?: string;
   persistentSessionId?: string;
   profile?: string | null;
 }
@@ -326,8 +363,50 @@ export async function requestResilientEdit(
   ensureGatewayRuntime();
   const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
   const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
-  const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
+  const explicitProfile = params.profile?.trim();
+  const wiredProfile = wireProfile(
+    explicitProfile || sessionProfileOf(persistentId) || sessionProfileOf(sessionId),
+  );
   const expectedRoute = params.expectedRoute?.trim() || undefined;
+  const nextId = deps?.newRequestId ?? randomRequestId;
+
+  const submitCanonicalText = async (
+    originalBranch?: { stored_session_id?: string | null; title?: string | null },
+  ): Promise<SessionEditResult> => {
+    const submissionId = params.submissionId?.trim() || nextId();
+    try {
+      const submitReceipt = (await request(
+        "prompt.submit",
+        {
+          session_id: sessionId,
+          text: params.text,
+          submission_id: submissionId,
+          ...(wiredProfile ? { profile: wiredProfile } : {}),
+          ...(expectedRoute ? { expected_route: expectedRoute } : {}),
+        },
+        { timeoutMs: 120_000 },
+      )) as Record<string, unknown> | null;
+
+      return SessionEditResult.parse({
+        edited: true,
+        ...(originalBranch ? { original: originalBranch } : {}),
+        status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
+        turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
+        message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
+      });
+    } catch (submitErr) {
+      throw new PostRewindSubmitError({
+        cause: submitErr,
+        submittedText: params.text,
+        submissionId,
+        originalBranch,
+      });
+    }
+  };
+
+  if (params.skipRewind) {
+    return await submitCanonicalText();
+  }
 
   const callEdit = async (targetRowId: number): Promise<SessionEditResult> => {
     const raw = await request(
@@ -404,26 +483,7 @@ export async function requestResilientEdit(
       deps,
     );
 
-    const nextId = deps?.newRequestId ?? randomRequestId;
-    const submitReceipt = (await request(
-      "prompt.submit",
-      {
-        session_id: sessionId,
-        text: params.text,
-        submission_id: nextId(),
-        ...(wiredProfile ? { profile: wiredProfile } : {}),
-        ...(expectedRoute ? { expected_route: expectedRoute } : {}),
-      },
-      { timeoutMs: 120_000 },
-    )) as Record<string, unknown> | null;
-
-    return SessionEditResult.parse({
-      edited: true,
-      ...(originalBranch ? { original: originalBranch } : {}),
-      status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
-      turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
-      message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
-    });
+    return await submitCanonicalText(originalBranch);
   }
 }
 
@@ -432,6 +492,10 @@ export interface ResilientRegenerateParams {
   targetText?: string;
   userOrdinal?: number;
   expectedRoute?: string;
+  /** True when resuming after a post-rewind 4009 failure — skips rewind and only submits. */
+  skipRewind?: boolean;
+  /** Optional explicit submission_id for claim-stage 4009 correlation. */
+  submissionId?: string;
   persistentSessionId?: string;
   profile?: string | null;
 }
@@ -440,35 +504,49 @@ async function resolveLatestUserRowForRegenerate(
   sessionId: string,
   params: ResilientRegenerateParams,
   loadMessages?: (id: string, profile: string | null) => Promise<MessagesResponse>,
-): Promise<{ rowId: number; text: string } | null> {
-  if (params.targetRowId !== undefined && params.targetText?.trim()) {
-    return { rowId: params.targetRowId, text: params.targetText.trim() };
+): Promise<{ rowId: number; text: string }> {
+  const expectedText = params.targetText?.trim();
+  if (params.targetRowId !== undefined && expectedText) {
+    return { rowId: params.targetRowId, text: expectedText };
   }
   const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
-  const profile = params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId) ?? null;
+  const profile =
+    params.profile?.trim() || sessionProfileOf(persistentId) || sessionProfileOf(sessionId) || null;
   const loader = loadMessages ?? ((id, prof) => fetchSessionMessages(id, undefined, prof));
   const history = await loader(persistentId, profile);
   const users = messagesResponseToHermesUIMessages(history).filter(
     (msg) => msg.role === "user" && !msg.metadata?.compacted,
   );
   const lastUser = users.at(-1);
-  if (!lastUser) return null;
+  if (!lastUser) {
+    throw new Error("未找到可重新生成的上一轮提问，请刷新后重试");
+  }
   const rawId = lastUser.metadata?.persistedId;
-  const rowId =
+  const persistedRowId =
     typeof rawId === "number" && Number.isInteger(rawId) && rawId > 0
       ? rawId
       : typeof rawId === "string" && /^\d+$/.test(rawId)
         ? Number(rawId)
-        : params.targetRowId;
-  const text =
-    params.targetText?.trim() ||
-    lastUser.parts
-      .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
-      .map((p) => p.text)
-      .join("")
-      .trim();
-  if (rowId === undefined || !text) return null;
-  return { rowId, text };
+        : undefined;
+  const persistedText = lastUser.parts
+    .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join("")
+    .trim();
+
+  if (persistedRowId === undefined || !persistedText) {
+    throw new Error("上一轮提问尚未完成落库，无法安全重新生成，请刷新后重试");
+  }
+  if (params.targetRowId !== undefined && params.targetRowId !== persistedRowId) {
+    throw new Error("对话历史已变化，无法精确匹配待重新生成的消息行，请刷新后重试");
+  }
+  if (params.userOrdinal !== undefined && users.length - 1 !== params.userOrdinal) {
+    throw new Error("上一轮消息尚未落库或对话历史已变动，已取消重新生成，请刷新后重试");
+  }
+  if (expectedText && persistedText !== expectedText) {
+    throw new Error("当前回复对应的提问尚未完成落库，无法安全重新生成，请稍候刷新后重试");
+  }
+  return { rowId: persistedRowId, text: persistedText };
 }
 
 /**
@@ -488,14 +566,62 @@ export async function requestResilientRegenerate(
   const request = deps?.request ?? ((m, p, o) => getGatewayClient().request(m, p, o));
   const isCanonical = deps?.isCanonicalGateway ?? Boolean(getGatewayClient().isCanonicalGateway);
   const persistentId = params.persistentSessionId ?? resolvePersistentSessionId(sessionId) ?? sessionId;
-  const wiredProfile = wireProfile(params.profile ?? sessionProfileOf(persistentId) ?? sessionProfileOf(sessionId));
+  const explicitProfile = params.profile?.trim();
+  const wiredProfile = wireProfile(
+    explicitProfile || sessionProfileOf(persistentId) || sessionProfileOf(sessionId),
+  );
   const expectedRoute = params.expectedRoute?.trim() || undefined;
+  const nextId = deps?.newRequestId ?? randomRequestId;
+
+  const submitCanonicalPrompt = async (
+    text: string,
+    removed: number,
+  ): Promise<SessionRegenerateResult> => {
+    const submissionId = params.submissionId?.trim() || nextId();
+    try {
+      const submitReceipt = (await request(
+        "prompt.submit",
+        {
+          session_id: sessionId,
+          text,
+          submission_id: submissionId,
+          ...(wiredProfile ? { profile: wiredProfile } : {}),
+          ...(expectedRoute ? { expected_route: expectedRoute } : {}),
+        },
+        { timeoutMs: 120_000 },
+      )) as Record<string, unknown> | null;
+
+      return SessionRegenerateResult.parse({
+        regenerated: true,
+        removed,
+        text,
+        status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
+        turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
+        message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
+        client_message_id:
+          typeof submitReceipt?.client_message_id === "string"
+            ? submitReceipt.client_message_id
+            : undefined,
+      });
+    } catch (submitErr) {
+      throw new PostRewindSubmitError({
+        cause: submitErr,
+        submittedText: text,
+        submissionId,
+      });
+    }
+  };
+
+  if (params.skipRewind) {
+    const cleanText = params.targetText?.trim();
+    if (!cleanText) {
+      throw new Error("缺少待重发的提问文本，无法继续重新生成");
+    }
+    return await submitCanonicalPrompt(cleanText, 0);
+  }
 
   const runCanonicalRegenerate = async (): Promise<SessionRegenerateResult> => {
     const target = await resolveLatestUserRowForRegenerate(sessionId, params, deps?.loadMessages);
-    if (!target) {
-      throw new Error("未找到可重新生成的上一轮提问，请刷新后重试");
-    }
     const rewound = await executeCanonicalRewindWithRetry(
       sessionId,
       target.rowId,
@@ -509,31 +635,7 @@ export async function requestResilientRegenerate(
       },
       deps,
     );
-    const nextId = deps?.newRequestId ?? randomRequestId;
-    const submitReceipt = (await request(
-      "prompt.submit",
-      {
-        session_id: sessionId,
-        text: target.text,
-        submission_id: nextId(),
-        ...(wiredProfile ? { profile: wiredProfile } : {}),
-        ...(expectedRoute ? { expected_route: expectedRoute } : {}),
-      },
-      { timeoutMs: 120_000 },
-    )) as Record<string, unknown> | null;
-
-    return SessionRegenerateResult.parse({
-      regenerated: true,
-      removed: rewound.removed,
-      text: target.text,
-      status: typeof submitReceipt?.status === "string" ? submitReceipt.status : "started",
-      turn_id: typeof submitReceipt?.turn_id === "string" ? submitReceipt.turn_id : undefined,
-      message_id: typeof submitReceipt?.message_id === "string" ? submitReceipt.message_id : undefined,
-      client_message_id:
-        typeof submitReceipt?.client_message_id === "string"
-          ? submitReceipt.client_message_id
-          : undefined,
-    });
+    return await submitCanonicalPrompt(target.text, rewound.removed);
   };
 
   if (isCanonical) {

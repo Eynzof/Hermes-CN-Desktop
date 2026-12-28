@@ -340,10 +340,10 @@ export function useGateway() {
   );
 
   const closeSession = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, ownerProfile?: string | null) => {
       if (!sessionId) return;
       ensureSubscribed();
-      const profile = wireProfile(sessionProfileOf(sessionId));
+      const profile = wireProfile(ownerProfile?.trim() || sessionProfileOf(sessionId));
       await getGatewayClient().request("session.close", {
         session_id: sessionId,
         ...(profile ? { profile } : {}),
@@ -374,7 +374,7 @@ export function useGateway() {
   const resumeSession = useCallback(
     async (persistentSessionId: string, ownerProfile?: string | null): Promise<string> => {
       ensureSubscribed();
-      const owner = ownerProfile ?? sessionProfileOf(persistentSessionId);
+      const owner = ownerProfile?.trim() || sessionProfileOf(persistentSessionId);
       const profile = wireProfile(owner);
       const result = parseGatewayResult(
         SessionResumeResult,
@@ -456,6 +456,8 @@ export function useGateway() {
         dispatch?: GatewayDispatchObserver;
         expectedRoute?: string;
         profile?: string | null;
+        submissionId?: string;
+        onReceipt?: (receipt: PromptReceipt) => void;
       },
     ) => {
       ensureSubscribed();
@@ -472,25 +474,27 @@ export function useGateway() {
       }
 
       try {
-        const clientMessageId = store
-          .get(chatRuntimeBySessionAtom)
-          [sessionId]?.messages.filter(
-            (message) =>
-              message.role === "assistant" &&
-              message.status === "streaming" &&
-              !message.metadata?.gatewayTurnId,
-          )
-          .at(-1)?.metadata?.clientMessageId;
-        const ownerProfile = wireProfile(options?.profile ?? sessionProfileOf(sessionId));
+        const clientMessageId =
+          options?.submissionId?.trim() ||
+          store
+            .get(chatRuntimeBySessionAtom)
+            [sessionId]?.messages.filter(
+              (message) =>
+                message.role === "assistant" &&
+                message.status === "streaming" &&
+                !message.metadata?.gatewayTurnId,
+            )
+            .at(-1)?.metadata?.clientMessageId;
+        const ownerProfile = wireProfile(
+          options?.profile?.trim() || sessionProfileOf(sessionId),
+        );
         const gateway = getGatewayClient();
-        // Legacy tui_gateway PromptSubmitParams rejects unknown `attachments` / `expected_route`
-        // with extra_forbidden; only attach on canonical / route-guard-v1 gateways.
+        // Always pass expectedRoute through to GatewayClient so it is never stripped
+        // before runtime.describe completes (H192 P0-1). GatewayClient + canonical
+        // adapter enforce route-guard-v1 or strip cleanly for confirmed legacy Core.
         const sendExplicitAttachments =
           gateway.isCanonicalGateway && Boolean(options?.attachments?.length);
-        const expectedRoute =
-          gateway.supportsRouteGuard && options?.expectedRoute?.trim()
-            ? options.expectedRoute.trim()
-            : undefined;
+        const expectedRoute = options?.expectedRoute?.trim() || undefined;
         const params = PromptSubmitParams.parse({
           session_id: sessionId,
           text,
@@ -507,6 +511,7 @@ export function useGateway() {
           params,
           options?.dispatch ? { dispatch: options.dispatch } : undefined,
         );
+        if (receipt) options?.onReceipt?.(receipt);
         if (clientMessageId) bindPromptReceipt({ sessionId, clientMessageId, receipt: receipt ?? {} });
         void rememberPersistentSessionKey(sessionId);
       } catch (error) {
@@ -758,13 +763,14 @@ export function useGateway() {
   );
 
   const setSessionTitle = useCallback(
-    async (sessionId: string, title: string) => {
+    async (sessionId: string, title: string, ownerProfile?: string | null) => {
       const cleanTitle = title.trim();
       if (!sessionId || !cleanTitle) return;
       ensureSubscribed();
-      const result = await requestSessionTitle(sessionId, cleanTitle);
+      const result = await requestSessionTitle(sessionId, cleanTitle, ownerProfile);
+      const owner = ownerProfile?.trim() || sessionProfileOf(sessionId);
       if (result.session_key) {
-        rememberSessionProfiles([[result.session_key, sessionProfileOf(sessionId)]]);
+        rememberSessionProfiles([[result.session_key, owner]]);
         rememberSessionMapping(sessionId, result.session_key);
         mirrorSessionWorkspaceMapping(sessionId, result.session_key);
       }
@@ -782,10 +788,13 @@ export function useGateway() {
     setGwSessionId(null);
   }, [setGwSessionId]);
 
-  const hasRouteGuard = useCallback(
-    () => Boolean(getGatewayClient().supportsRouteGuard),
-    [],
-  );
+  const hasRouteGuard = useCallback(() => {
+    const client = getGatewayClient();
+    return Boolean(
+      client.supportsRouteGuard ||
+        (client.isCanonicalGateway && !client.confirmedWithoutRouteGuard),
+    );
+  }, []);
 
   return {
     connectionState,

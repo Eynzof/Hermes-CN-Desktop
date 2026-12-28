@@ -8,7 +8,10 @@ import {
 } from "@hermes/protocol";
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import { GatewayRpcError } from "@/lib/gateway-client";
+import { RouteUnconfirmedError } from "@/lib/gateway-model-parse";
 import { storedSessionModel } from "@/lib/session-model-override";
+
+export { RouteUnconfirmedError };
 
 export type AuthoritativeRouteOrigin =
   | "ws_event"
@@ -27,6 +30,8 @@ export interface AuthoritativeRouteRecord {
   origin: AuthoritativeRouteOrigin;
   observedAt: number;
   observedSeq: number;
+  /** Monotonic route observation seq captured when an async REST/stats read started (P1-3 fence). */
+  requestSeq?: number;
 }
 
 export interface RouteMismatchInfo {
@@ -35,6 +40,8 @@ export interface RouteMismatchInfo {
   actualModel: string;
   actualProvider?: string;
   reason: "route_mismatch";
+  submissionId?: string;
+  admissionId?: string;
 }
 
 export class RouteMismatchError extends Error {
@@ -51,15 +58,6 @@ export class RouteMismatchError extends Error {
     this.name = "RouteMismatchError";
     this.mismatch = mismatch;
     this.expectedSelection = expectedSelection;
-  }
-}
-
-export class RouteUnconfirmedError extends Error {
-  constructor(
-    message = "无法确认当前对话的模型路由，已阻止发送。请重新读取对话模型或手动选择模型后重试。",
-  ) {
-    super(message);
-    this.name = "RouteUnconfirmedError";
   }
 }
 
@@ -285,13 +283,22 @@ function parseRouteSource(value: unknown): RouteView["source"] {
  * back to flat `actual_*` keys per WIRE-CONTRACT.md §5.
  */
 export function extractRouteMismatch(errorOrPayload: unknown): RouteMismatchInfo | null {
+  if (!errorOrPayload) return null;
   if (errorOrPayload instanceof RouteMismatchError) {
     return errorOrPayload.mismatch;
+  }
+  if (
+    typeof errorOrPayload === "object" &&
+    "causeError" in errorOrPayload &&
+    (errorOrPayload as { causeError?: unknown }).causeError
+  ) {
+    return extractRouteMismatch((errorOrPayload as { causeError: unknown }).causeError);
   }
 
   let code: number | undefined;
   let message: string | undefined;
   let data: Record<string, unknown> | null = null;
+  let outerRec: Record<string, unknown> | null = null;
 
   if (errorOrPayload instanceof GatewayRpcError) {
     code = errorOrPayload.code;
@@ -300,6 +307,7 @@ export function extractRouteMismatch(errorOrPayload: unknown): RouteMismatchInfo
   } else {
     const rec = asRecord(errorOrPayload);
     if (!rec) return null;
+    outerRec = rec;
     code = typeof rec.code === "number" ? rec.code : undefined;
     message = nonEmpty(rec.message);
     data = asRecord(rec.data) ?? rec;
@@ -312,6 +320,12 @@ export function extractRouteMismatch(errorOrPayload: unknown): RouteMismatchInfo
   if (!isMismatch) return null;
 
   const expectedToken = nonEmpty(data?.expected_route);
+  const submissionId =
+    nonEmpty(data?.submission_id) ??
+    nonEmpty(outerRec?.submission_id) ??
+    nonEmpty(data?.client_message_id) ??
+    nonEmpty(outerRec?.client_message_id);
+  const admissionId = nonEmpty(data?.admission_id) ?? nonEmpty(outerRec?.admission_id);
   const wireRoute = parseRouteView(data?.route);
   if (wireRoute) {
     return {
@@ -320,6 +334,8 @@ export function extractRouteMismatch(errorOrPayload: unknown): RouteMismatchInfo
       actualModel: wireRoute.model,
       actualProvider: wireRoute.provider || undefined,
       reason: "route_mismatch",
+      ...(submissionId ? { submissionId } : {}),
+      ...(admissionId ? { admissionId } : {}),
     };
   }
 
@@ -343,21 +359,67 @@ export function extractRouteMismatch(errorOrPayload: unknown): RouteMismatchInfo
     actualModel,
     actualProvider: actualProvider || undefined,
     reason: "route_mismatch",
+    ...(submissionId ? { submissionId } : {}),
+    ...(admissionId ? { admissionId } : {}),
   };
+}
+
+export interface EffectiveRouteTarget {
+  model: string;
+  provider?: string;
+  token?: string;
+  isPending: boolean;
+  awaitingConfirm: boolean;
+}
+
+/**
+ * Single source of truth for the next-turn target (display label & token) of a RouteView.
+ * Ensures UI recovery buttons and wire `expected_route` always describe the exact same route (P1-6).
+ */
+export function effectiveRouteTargetOf(
+  route: RouteView | null | undefined,
+): EffectiveRouteTarget | null {
+  if (!route?.model?.trim()) return null;
+  if (route.pending?.model?.trim()) {
+    const awaitingConfirm = route.pending.state === "awaiting_confirm";
+    const pendingToken = route.pending.token.trim();
+    return {
+      model: route.pending.model.trim(),
+      provider: route.pending.provider?.trim() || undefined,
+      token: awaitingConfirm ? undefined : pendingToken || route.token.trim() || undefined,
+      isPending: true,
+      awaitingConfirm,
+    };
+  }
+  return {
+    model: route.model.trim(),
+    provider: route.provider?.trim() || undefined,
+    token: route.token.trim() || undefined,
+    isPending: false,
+    awaitingConfirm: false,
+  };
+}
+
+export function sameRouteTarget(
+  a: { model?: string | null; provider?: string | null } | null | undefined,
+  b: { model?: string | null; provider?: string | null } | null | undefined,
+): boolean {
+  const modelA = a?.model?.trim() ?? "";
+  const modelB = b?.model?.trim() ?? "";
+  if (!modelA || !modelB || modelA !== modelB) return false;
+  const provA = a?.provider?.trim() ?? "";
+  const provB = b?.provider?.trim() ?? "";
+  return provA === provB;
 }
 
 /**
  * The opaque `expected_route` token echoed to Core for next-turn sends.
- * When a deferred pick is queued in `route.pending`, echoes `pending.token`
- * per WIRE-CONTRACT.md §5; otherwise echoes `route.token`.
+ * - When `route.pending` is `awaiting_confirm`: returns `undefined` (fail-closed pause until confirmed).
+ * - When `route.pending` is `queued`: echoes `pending.token` per WIRE-CONTRACT.md §5.
+ * - Otherwise echoes `route.token`.
  */
 export function expectedRouteTokenOf(route: RouteView | null | undefined): string | undefined {
-  if (!route) return undefined;
-  if (route.pending?.state === "queued" && route.pending.token.trim()) {
-    return route.pending.token.trim();
-  }
-  const token = route.token.trim();
-  return token || undefined;
+  return effectiveRouteTargetOf(route)?.token;
 }
 
 export function routeViewToSelection(
@@ -390,13 +452,31 @@ export function shouldSupersedeRoute(
     if (incoming.route.revision !== current.route.revision) {
       return incoming.route.revision > current.route.revision;
     }
-    // Same revision (e.g. follow_profile_config drift, deferred pick added/refused):
-    // newer observation wins; on tie prefer route_mismatch > live WS/RPC > REST.
-    if (incoming.observedAt !== current.observedAt) {
-      return incoming.observedAt > current.observedAt;
+    // P1-3 in-flight request fence: an async REST/stats read initiated before
+    // `current` was already observed MUST NOT overwrite `current` at the same revision.
+    if (incoming.requestSeq !== undefined && incoming.requestSeq < current.observedSeq) {
+      return false;
+    }
+    if (
+      current.requestSeq !== undefined &&
+      current.requestSeq < incoming.observedSeq &&
+      incoming.requestSeq === undefined
+    ) {
+      return true;
+    }
+    // Same revision without a newer request fence: REST detail never clobbers live WS/RPC/mismatch.
+    if (
+      incoming.origin === "rest_detail" &&
+      originPriority(current.origin) > originPriority("rest_detail") &&
+      incoming.requestSeq === undefined
+    ) {
+      return false;
     }
     if (incoming.observedSeq !== current.observedSeq) {
       return incoming.observedSeq > current.observedSeq;
+    }
+    if (incoming.observedAt !== current.observedAt) {
+      return incoming.observedAt > current.observedAt;
     }
     return originPriority(incoming.origin) >= originPriority(current.origin);
   }
@@ -408,11 +488,14 @@ export function shouldSupersedeRoute(
   if (current.origin === "history_fallback" && incoming.origin !== "history_fallback") {
     return true;
   }
-  if (incoming.observedAt !== current.observedAt) {
-    return incoming.observedAt > current.observedAt;
+  if (incoming.requestSeq !== undefined && incoming.requestSeq < current.observedSeq) {
+    return false;
   }
   if (incoming.observedSeq !== current.observedSeq) {
     return incoming.observedSeq > current.observedSeq;
+  }
+  if (incoming.observedAt !== current.observedAt) {
+    return incoming.observedAt > current.observedAt;
   }
   return originPriority(incoming.origin) >= originPriority(current.origin);
 }

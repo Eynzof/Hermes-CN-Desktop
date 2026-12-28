@@ -105,6 +105,17 @@ export interface ComposerSubmitControls {
   updateAttachment(id: string, patch: Partial<ComposerAttachment>): void;
 }
 
+export interface ComposerLiveDraftSnapshot {
+  text: string;
+  attachments: ComposerAttachment[];
+  version: number;
+}
+
+export interface ComposerDraftController {
+  readDraft(): ComposerLiveDraftSnapshot;
+  clearDraftIfVersion(version: number): void;
+}
+
 export interface ComposerModelPickerProps {
   /** Existing conversation whose own model has not been resolved or is switching. */
   sessionModelStatus?: "loading" | "failed" | "unrecorded" | "confirming" | "unknown" | "switching";

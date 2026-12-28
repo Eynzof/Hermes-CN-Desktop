@@ -56,10 +56,11 @@ export async function requestSessionUsage(
 export async function requestSessionCompress(
   sessionId: string,
   focusTopic?: string,
+  ownerProfile?: string | null,
 ): Promise<SessionCompressResult> {
   ensureGatewayRuntime();
   const focus = focusTopic?.trim();
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SessionCompressResult,
     await getGatewayClient().request(
@@ -240,9 +241,11 @@ export async function requestSaveExpiredApprovalRule(
 }
 
 function sessionWireProfile(sessionId: string, profile?: string): string | undefined {
-  // Always prefer the session's registered owner profile over any ambient active
-  // profile so cross-profile chats stage images/files on the owning subscription (#5).
-  return wireProfile(sessionProfileOf(sessionId) ?? profile);
+  // Explicit caller-captured ownerProfile ALWAYS takes precedence over the global
+  // sessionProfileOf registry (which can be overwritten when equal session IDs exist
+  // in multiple profiles, H192 P0-5).
+  const explicit = profile?.trim();
+  return wireProfile(explicit || sessionProfileOf(sessionId));
 }
 
 export async function requestAttachImage(
@@ -419,9 +422,10 @@ export async function requestSetSessionModel(
 export async function requestSessionTitle(
   sessionId: string,
   title?: string,
+  ownerProfile?: string | null,
 ): Promise<SessionTitleResult> {
   ensureGatewayRuntime();
-  const profile = sessionWireProfile(sessionId);
+  const profile = sessionWireProfile(sessionId, ownerProfile ?? undefined);
   return parseGatewayResult(
     SessionTitleResult,
     await getGatewayClient().request("session.title", {
@@ -471,10 +475,11 @@ export async function requestSetSessionYolo(
 
 export async function requestRetryNowSession(
   gatewaySessionId: string,
+  ownerProfile?: string | null,
 ): Promise<{ ok: boolean; woke: boolean; unsupported?: boolean }> {
   ensureGatewayRuntime();
   try {
-    const profile = sessionWireProfile(gatewaySessionId);
+    const profile = sessionWireProfile(gatewaySessionId, ownerProfile ?? undefined);
     const raw = await getGatewayClient().request(
       "session.retry_now",
       { session_id: gatewaySessionId, ...(profile ? { profile } : {}) },
@@ -497,10 +502,11 @@ export async function requestRetryNowSession(
 export async function requestRedirectSession(
   gatewaySessionId: string,
   text: string,
+  ownerProfile?: string | null,
 ): Promise<"redirected" | "queued" | "rejected"> {
   ensureGatewayRuntime();
   try {
-    const profile = sessionWireProfile(gatewaySessionId);
+    const profile = sessionWireProfile(gatewaySessionId, ownerProfile ?? undefined);
     return parseGatewayResult(
       SessionRedirectResult,
       await getGatewayClient().request(

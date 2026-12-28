@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { extractRouteFromUsage } from "@/lib/session-route";
-import { recordSessionRouteAtom } from "@/stores/session-route";
+import { currentRouteObservationSeq, recordSessionRouteAtom } from "@/stores/session-route";
 
 /**
  * Core (P-103) answers `session.usage` for a runtime it already detached or
@@ -52,12 +52,16 @@ export function useSessionUsagePolling({
   const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
   const id = restSessionId ?? gatewaySessionId;
   const sessionKey = id && JSON.stringify([profile, id]);
-  const [latest, setLatest] = useState<{ key: string; usage: SessionUsageResult } | null>(null);
+  const [latest, setLatest] = useState<{
+    key: string;
+    usage: SessionUsageResult;
+    requestSeq?: number;
+  } | null>(null);
   // Runtime ids the gateway said it no longer holds. A later send resumes the
   // conversation under a new runtime id, which is read normally.
   const goneRuntimeIds = useRef(new Set<string>());
 
-  const setSessionUsage = useCallback((usage: SessionUsageResult) => {
+  const setSessionUsage = useCallback((usage: SessionUsageResult, requestSeq?: number) => {
     if (usageNeedsResume(usage)) {
       const goneId = (usage as { session_id?: unknown }).session_id;
       if (typeof goneId === "string" && goneId) goneRuntimeIds.current.add(goneId);
@@ -71,29 +75,33 @@ export function useSessionUsagePolling({
         route: extracted.route,
         fromWireRouteView: extracted.fromWireRouteView,
         origin: "rpc_stats",
+        ...(requestSeq !== undefined ? { requestSeq } : {}),
       });
     }
-    if (sessionKey) setLatest({ key: sessionKey, usage });
+    if (sessionKey) setLatest({ key: sessionKey, usage, requestSeq });
   }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey]);
   const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
+  const usageRequestSeq = latest && latest.key === sessionKey ? latest.requestSeq : undefined;
 
   const readUsage = useCallback(async (gatewayId: string) => {
     if (goneRuntimeIds.current.has(gatewayId)) return;
+    const requestSeq = currentRouteObservationSeq();
     const usage = ownerProfile
       ? await getSessionUsage(gatewayId, ownerProfile)
       : await getSessionUsage(gatewayId);
     if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewayId);
-    setSessionUsage(usage);
+    setSessionUsage(usage, requestSeq);
   }, [getSessionUsage, ownerProfile, setSessionUsage]);
 
   useEffect(() => {
     if (!gatewaySessionId) return;
     let cancelled = false;
     if (goneRuntimeIds.current.has(gatewaySessionId)) return;
+    const requestSeq = currentRouteObservationSeq();
     (ownerProfile ? getSessionUsage(gatewaySessionId, ownerProfile) : getSessionUsage(gatewaySessionId))
       .then((usage) => {
         if (usageNeedsResume(usage)) goneRuntimeIds.current.add(gatewaySessionId);
-        if (!cancelled) setSessionUsage(usage);
+        if (!cancelled) setSessionUsage(usage, requestSeq);
       })
       .catch(() => {});
     return () => {
@@ -144,5 +152,5 @@ export function useSessionUsagePolling({
     try { await readUsage(gatewayId); }
     catch { /* A failed read leaves the model available for retry. */ }
   }, [readUsage]);
-  return [sessionUsage, setSessionUsage, refreshUsage] as const;
+  return [sessionUsage, setSessionUsage, refreshUsage, usageRequestSeq] as const;
 }

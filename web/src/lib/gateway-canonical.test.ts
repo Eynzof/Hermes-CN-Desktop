@@ -795,7 +795,7 @@ describe("gateway-canonical protocol adapter", () => {
     });
   });
 
-  it("preserves explicit profile across all RPCs even after reconnect tracker.resetAll()", () => {
+  it("preserves explicit profile across all RPCs after reconnect tracker.resetAll() and fails closed before describe renegotiation", () => {
     const tracker = new CanonicalSessionTracker();
     tracker.noteDescribe({
       instance_id: "inst-1",
@@ -804,9 +804,32 @@ describe("gateway-canonical protocol adapter", () => {
       capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
     });
     tracker.noteSessionResult("session.resume", "s-work", { revision: 2, execution_generation: 1 }, "work");
-    // Simulate WS reconnect clearing tracker session metadata.
+    // Simulate WS reconnect clearing tracker session metadata & describe state.
     tracker.resetAll();
-    expect(tracker.getSession("s-work")).toBeUndefined();
+    expect(tracker.getSession("s-work", "work")).toBeUndefined();
+    expect(tracker.describeState).toBe("pending");
+
+    // Before runtime.describe resolves on the new socket, guarded writes MUST fail closed.
+    expect(() =>
+      translateCanonicalRequest(
+        "prompt.submit",
+        {
+          session_id: "s-work",
+          text: "before describe",
+          expected_route: "rt1:11111111111111111111111111111111",
+          profile: "work",
+        },
+        tracker,
+      ),
+    ).toThrow(/无法确认内核路由守卫能力/);
+
+    // Re-negotiate runtime.describe on the reconnected socket.
+    tracker.noteDescribe({
+      instance_id: "inst-1",
+      profile_id: "/tmp/h",
+      authority_epoch: 2,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
 
     expect(
       translateCanonicalRequest(
@@ -818,10 +841,19 @@ describe("gateway-canonical protocol adapter", () => {
     expect(
       translateCanonicalRequest(
         "prompt.submit",
-        { session_id: "s-work", text: "after reconnect", profile: "work" },
+        {
+          session_id: "s-work",
+          text: "after reconnect",
+          expected_route: "rt1:11111111111111111111111111111111",
+          profile: "work",
+        },
         tracker,
       ),
-    ).toMatchObject({ kind: "send", method: "prompt.submit", params: { profile: "work" } });
+    ).toMatchObject({
+      kind: "send",
+      method: "prompt.submit",
+      params: { profile: "work", expected_route: "rt1:11111111111111111111111111111111" },
+    });
     expect(
       translateCanonicalRequest(
         "session.usage",

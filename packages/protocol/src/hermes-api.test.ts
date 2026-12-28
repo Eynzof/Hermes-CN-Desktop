@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SessionMutateResult } from "./rollback";
 import {
   ActiveProfileResponse,
   ApprovalBoundary,
@@ -20,6 +21,7 @@ import {
   ExecutedRoute,
   FallbackFrom,
   FsListResponse,
+  GatewayKnownEvent,
   GatewayMessageUsage,
   GatewayModelProvider,
   PendingRouteView,
@@ -1528,18 +1530,34 @@ describe("H192 route-guard-v1 protocol schemas", () => {
     expect(
       PromptSubmitParams.parse({ session_id: "s1", text: "hi", expected_route: sampleRoute.token }).expected_route,
     ).toBe(sampleRoute.token);
+    expect(
+      SessionMutateResult.parse({ session_id: "s1", operation: "rewind", rewound_count: 4 }).rewound_count,
+    ).toBe(4);
   });
 
-  it("parses route-guard-v1 GatewayKnownEvent variants without injecting absent optional keys", () => {
-    const infoEv = parseGatewayEvent({ type: "session.info", session_id: "s1", payload: { route: sampleRoute } });
+  it("parses route-guard-v1 GatewayKnownEvent variants strictly (not raw fallback) without injecting absent optional keys", () => {
+    const infoEv = GatewayKnownEvent.parse({
+      type: "session.info",
+      session_id: "s1",
+      payload: { route: sampleRoute },
+    });
     expect(infoEv.type).toBe("session.info");
-    const updatedEv = parseGatewayEvent({
+    if (infoEv.type === "session.info") {
+      expect(infoEv.payload?.route?.token).toBe(sampleRoute.token);
+    }
+
+    const updatedEv = GatewayKnownEvent.parse({
       type: "session.updated",
       session_id: "s1",
       payload: { operation: "model", status: "deferred", route: sampleRoute },
     });
     expect(updatedEv.type).toBe("session.updated");
-    const completeEv = parseGatewayEvent({
+    if (updatedEv.type === "session.updated") {
+      expect(updatedEv.payload?.status).toBe("deferred");
+      expect(updatedEv.payload?.route?.pending?.token).toBe(sampleRoute.pending.token);
+    }
+
+    const completeEv = GatewayKnownEvent.parse({
       type: "message.complete",
       session_id: "s1",
       payload: {
@@ -1549,17 +1567,41 @@ describe("H192 route-guard-v1 protocol schemas", () => {
       },
     });
     expect(completeEv.type).toBe("message.complete");
-    const plainComplete = parseGatewayEvent({
+    if (completeEv.type === "message.complete") {
+      expect(completeEv.payload?.executed_route).toEqual({
+        model: "fallback-mini",
+        provider: "openrouter",
+      });
+      expect(completeEv.payload?.fallback_from).toEqual({
+        model: "qwen3:32b",
+        provider: "custom:strata",
+      });
+    }
+
+    const plainComplete = GatewayKnownEvent.parse({
       type: "message.complete",
       session_id: "s1",
       payload: { text: "plain" },
     });
     expect(plainComplete.payload).toEqual({ text: "plain" });
-    const failedEv = parseGatewayEvent({
+
+    const failedEv = GatewayKnownEvent.parse({
       type: "turn.failed",
       session_id: "s1",
-      payload: { code: 4009, reason: "route_mismatch", route: sampleRoute },
+      payload: {
+        code: 4009,
+        reason: "route_mismatch",
+        submission_id: "sub-claim-1",
+        admission_id: "adm-claim-1",
+        route: sampleRoute,
+      },
     });
     expect(failedEv.type).toBe("turn.failed");
+    if (failedEv.type === "turn.failed") {
+      expect(failedEv.payload?.code).toBe(4009);
+      expect(failedEv.payload?.reason).toBe("route_mismatch");
+      expect(failedEv.payload?.route?.token).toBe(sampleRoute.token);
+    }
+    expect(parseGatewayEvent({ type: "turn.failed", session_id: "s1", payload: { code: 4009, route: sampleRoute } }).type).toBe("turn.failed");
   });
 });

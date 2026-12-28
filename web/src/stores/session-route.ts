@@ -15,6 +15,10 @@ type JotaiStore = ReturnType<typeof getDefaultStore>;
 
 let routeObservationSeq = 0;
 
+export function currentRouteObservationSeq(): number {
+  return routeObservationSeq;
+}
+
 export function nextRouteObservationSeq(): number {
   routeObservationSeq += 1;
   return routeObservationSeq;
@@ -39,6 +43,8 @@ export interface RecordSessionRouteInput {
   fromWireRouteView: boolean;
   origin: AuthoritativeRouteOrigin;
   observedAt?: number;
+  /** Monotonic route observation seq captured when an async REST/stats read started (P1-3 fence). */
+  requestSeq?: number;
 }
 
 export const recordSessionRouteAtom = atom(
@@ -56,6 +62,7 @@ export const recordSessionRouteAtom = atom(
       origin: input.origin,
       observedAt: input.observedAt ?? Date.now(),
       observedSeq: nextRouteObservationSeq(),
+      ...(input.requestSeq !== undefined ? { requestSeq: input.requestSeq } : {}),
     };
     set(sessionRouteByKeyAtom, (prev) => {
       let next: Record<string, AuthoritativeRouteRecord> | null = null;
@@ -113,6 +120,14 @@ export interface ActiveRouteMismatch {
   actualRoute: RouteView;
   draft?: RouteMismatchDraft;
   actionKind: "send" | "edit" | "regenerate" | "queue";
+  /** True when canonical rewind already succeeded before prompt.submit hit 4009 (P1-2). */
+  rewindCompleted?: boolean;
+  /** Exact text submitted to prompt.submit (used for post-rewind resend without re-rewinding). */
+  submittedText?: string;
+  /** Submission ID correlated with this failure (P1-1). */
+  submissionId?: string;
+  /** True when a claim-stage 4009 could not be matched to a known local submission (disables 1-click resend). */
+  unmatchedClaim?: boolean;
   editParams?: {
     rowId: number;
     text: string;
@@ -128,6 +143,103 @@ export interface ActiveRouteMismatch {
   };
   queuedEntryId?: string;
   createdAt: number;
+}
+
+export interface PendingRouteSubmission {
+  profile: string;
+  sessionIds: string[];
+  submissionId: string;
+  admissionId?: string;
+  actionKind: "send" | "edit" | "regenerate" | "queue";
+  expectedModel?: string;
+  expectedProvider?: string;
+  expectedToken?: string;
+  draft?: RouteMismatchDraft;
+  editParams?: ActiveRouteMismatch["editParams"];
+  regenerateParams?: ActiveRouteMismatch["regenerateParams"];
+  rewindCompleted?: boolean;
+  submittedText?: string;
+  queuedEntryId?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+  createdAt: number;
+}
+
+const MAX_PENDING_SUBMISSIONS = 64;
+const pendingSubmissions = new Map<string, PendingRouteSubmission>();
+
+function pendingSubmissionKey(profile: string, submissionId: string): string {
+  return JSON.stringify([profile.trim() || launchProfile(), submissionId.trim()]);
+}
+
+/** Register an in-flight submission so claim-stage 4009 events correlate strictly by (profile, sessionId, submission_id). */
+export function registerPendingRouteSubmission(entry: PendingRouteSubmission): void {
+  const sid = entry.submissionId.trim();
+  if (!sid) return;
+  const key = pendingSubmissionKey(entry.profile, sid);
+  pendingSubmissions.delete(key);
+  pendingSubmissions.set(key, entry);
+  while (pendingSubmissions.size > MAX_PENDING_SUBMISSIONS) {
+    const oldest = pendingSubmissions.keys().next().value;
+    if (oldest === undefined) break;
+    pendingSubmissions.delete(oldest);
+  }
+}
+
+export function bindPendingRouteSubmissionAdmission(
+  profile: string,
+  submissionId: string,
+  admissionId: string,
+): void {
+  const key = pendingSubmissionKey(profile, submissionId);
+  const existing = pendingSubmissions.get(key);
+  if (existing && admissionId.trim()) {
+    existing.admissionId = admissionId.trim();
+  }
+}
+
+/**
+ * Look up and consume a pending submission matching `(profile, sessionIds, submissionId | admissionId)`.
+ * Never crosses profile or session boundaries (P1-1).
+ */
+export function consumePendingRouteSubmission(params: {
+  profile: string;
+  sessionIds: ReadonlyArray<string | null | undefined>;
+  submissionId?: string;
+  admissionId?: string;
+}): PendingRouteSubmission | null {
+  const owner = params.profile.trim() || launchProfile();
+  const cleanSessionIds = new Set(
+    params.sessionIds.map((id) => (id ?? "").trim()).filter(Boolean),
+  );
+  if (cleanSessionIds.size === 0) return null;
+
+  const matchesSession = (entry: PendingRouteSubmission) =>
+    entry.profile === owner && entry.sessionIds.some((id) => cleanSessionIds.has(id));
+
+  if (params.submissionId?.trim()) {
+    const key = pendingSubmissionKey(owner, params.submissionId);
+    const direct = pendingSubmissions.get(key);
+    if (direct && matchesSession(direct)) {
+      pendingSubmissions.delete(key);
+      return direct;
+    }
+  }
+  if (params.admissionId?.trim()) {
+    const targetAdm = params.admissionId.trim();
+    for (const [key, entry] of pendingSubmissions.entries()) {
+      if (entry.admissionId === targetAdm && matchesSession(entry)) {
+        pendingSubmissions.delete(key);
+        return entry;
+      }
+    }
+  }
+  return null;
+}
+
+export function deletePendingRouteSubmission(profile: string, submissionId: string | undefined): void {
+  if (!submissionId?.trim()) return;
+  pendingSubmissions.delete(pendingSubmissionKey(profile, submissionId));
 }
 
 export const routeMismatchByKeyAtom = atom<Record<string, ActiveRouteMismatch>>({});
@@ -146,7 +258,11 @@ export const clearRouteMismatchAtom = atom(
   (
     _get,
     set,
-    params: { profile?: string | null; sessionIds: ReadonlyArray<string | null | undefined> },
+    params: {
+      profile?: string | null;
+      sessionIds: ReadonlyArray<string | null | undefined>;
+      onlyIfCreatedAt?: number;
+    },
   ) => {
     const keys = params.sessionIds
       .map((id) => sessionRouteKey(params.profile, id))
@@ -157,6 +273,12 @@ export const clearRouteMismatchAtom = atom(
       const next = { ...prev };
       for (const key of keys) {
         if (key in next) {
+          if (
+            params.onlyIfCreatedAt !== undefined &&
+            next[key]!.createdAt !== params.onlyIfCreatedAt
+          ) {
+            continue;
+          }
           delete next[key];
           changed = true;
         }
@@ -180,6 +302,7 @@ export function readRouteMismatch(
 
 export function __resetSessionRouteStoreForTests(store: JotaiStore = getDefaultStore()): void {
   routeObservationSeq = 0;
+  pendingSubmissions.clear();
   store.set(sessionRouteByKeyAtom, {});
   store.set(routeMismatchByKeyAtom, {});
 }

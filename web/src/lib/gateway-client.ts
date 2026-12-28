@@ -7,7 +7,16 @@ import {
   ROUTE_GUARD_CAPABILITY,
   normalizeCanonicalResult,
 } from "./gateway-canonical";
+import {
+  isGuardedCanonicalWrite,
+  RouteUnconfirmedError,
+  type CanonicalDescribeState,
+} from "./gateway-model-parse";
 import { executeCanonicalRequest } from "./gateway-canonical-rpc";
+import {
+  sendCanonicalDescribeProbe,
+  sendCapabilityAdvertisement,
+} from "./gateway-handshake";
 import { installGatewayWakeListeners } from "./gateway-wake";
 import {
   connectWebappWithTicket,
@@ -101,6 +110,12 @@ export class GatewayClient {
   }
   get supportsRouteGuard(): boolean {
     return this.canonical.hasCapability(ROUTE_GUARD_CAPABILITY);
+  }
+  get describeState(): CanonicalDescribeState {
+    return this.canonical.describeState;
+  }
+  get confirmedWithoutRouteGuard(): boolean {
+    return this.canonical.confirmedWithoutRouteGuard;
   }
 
   private autoReconnect = false;
@@ -205,9 +220,12 @@ export class GatewayClient {
         // 本连接的第一帧：声明会应答服务端请求。必须在任何 session.resume /
         // prompt.submit 之前写出，否则新内核会把这条连接当成老客户端。
         this.advertiseCapabilities(ws);
-        // 规范原生网关下同步调用 runtime.describe 声明显式附件协议与能力清单。
-        if (runtime.isNativeGateway()) {
+        // 每条新 socket 建立时重置旧能力缓存；凡原生网关或已识别规范网关的连接立即协商 runtime.describe。
+        if (runtime.isNativeGateway() || this.canonical.isCanonicalGateway) {
+          this.canonical.resetDescribeForNewSocket();
           this.probeCanonicalRuntime(ws);
+        } else {
+          this.canonical.resetDescribeForNewSocket();
         }
         this.setState("open");
         resolve();
@@ -372,74 +390,44 @@ export class GatewayClient {
     }
   }
 
+  private handshakeHost(ws: WebSocket) {
+    return {
+      ws,
+      isCurrentSocket: () => this.ws === ws,
+      nextFrameId: () => `w${this.nextId++}`,
+      timeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
+      pending: this.pending,
+      onServerRequestsSupport: (supported: boolean | null) => {
+        this._serverRequests = supported;
+      },
+      canonical: this.canonical,
+    };
+  }
+
   private advertiseCapabilities(ws: WebSocket) {
-    this._serverRequests = null;
-    const id = `w${this.nextId++}`;
-    const timer = setTimeout(() => this.pending.delete(id), DEFAULT_CONNECT_TIMEOUT_MS);
-    this.pending.set(id, {
-      resolve: () => { if (this.ws === ws) this._serverRequests = true; },
-      // 旧内核没有 client.capabilities：报错即旧协议，照旧用事件 + *.respond。
-      reject: () => { if (this.ws === ws) this._serverRequests = false; },
-      timer,
-    });
-    try {
-      ws.send(JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "client.capabilities",
-        params: { server_requests: true },
-      }));
-    } catch {
-      clearTimeout(timer);
-      this.pending.delete(id);
-    }
+    sendCapabilityAdvertisement(this.handshakeHost(ws));
   }
 
   private probeCanonicalRuntime(ws: WebSocket) {
-    const id = `w${this.nextId++}`;
-    let finishDescribe!: () => void;
-    const promise = new Promise<void>((resolve) => {
-      finishDescribe = resolve;
+    const promise = sendCanonicalDescribeProbe(this.handshakeHost(ws), (settled) => {
+      if (this.describePromise === settled) this.describePromise = null;
     });
     this.describePromise = promise;
-    const clearDescribe = () => {
-      if (this.describePromise === promise) this.describePromise = null;
-      finishDescribe();
-    };
-    const timer = setTimeout(() => {
-      this.pending.delete(id);
-      clearDescribe();
-    }, DEFAULT_CONNECT_TIMEOUT_MS);
-    this.pending.set(id, {
-      resolve: (result) => {
-        if (this.ws === ws) {
-          this.canonical.noteDescribe(result);
-          if (this.canonical.isCanonicalGateway) {
-            setExplicitProfileRouting(true);
-          }
-        }
-        clearDescribe();
-      },
-      // 旧版独立 dashboard 不提供 runtime.describe（-32601），保持 legacy 协议不变。
-      reject: () => {
-        if (this.ws === ws) {
-          this.canonical.noteNotCanonical();
-        }
-        clearDescribe();
-      },
-      timer,
-    });
-    try {
-      ws.send(JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "runtime.describe",
-        params: {},
-      }));
-    } catch {
-      clearTimeout(timer);
-      this.pending.delete(id);
-      clearDescribe();
+  }
+
+  private async ensureCanonicalDescribe(connectTimeoutMs?: number): Promise<void> {
+    await this.connect(connectTimeoutMs === undefined ? undefined : { timeoutMs: connectTimeoutMs });
+    if (this.describePromise) {
+      await this.describePromise;
+    }
+    if (
+      (this.canonical.describeState === "pending" || this.canonical.describeState === "failed") &&
+      this.ws?.readyState === WebSocket.OPEN
+    ) {
+      this.probeCanonicalRuntime(this.ws);
+      if (this.describePromise) {
+        await this.describePromise;
+      }
     }
   }
 
@@ -577,14 +565,21 @@ export class GatewayClient {
       return (locked?.status === "expired" ? { ...locked, remaining: [] } : locked) as T;
     }
 
+    const connectTimeoutMs = typeof options === "number" ? undefined : options?.connectTimeoutMs;
+    const guardedWrite = isGuardedCanonicalWrite(method, rawParams);
+
     if (this.isCanonicalGateway) {
-      if (
-        this.describePromise &&
-        (method === "prompt.submit" ||
-          method === "prompt.replace_queued" ||
-          (method === "session.mutate" && rawParams.operation === "rewind"))
-      ) {
-        await this.describePromise;
+      if (guardedWrite) {
+        await this.ensureCanonicalDescribe(connectTimeoutMs);
+        if (this.canonical.describeState === "not_canonical") {
+          const { expected_route: _dropped, ...legacyParams } = rawParams;
+          return this.send<T>(method, legacyParams, options);
+        }
+        if (this.canonical.describeState !== "resolved") {
+          throw new RouteUnconfirmedError(
+            "无法确认内核路由守卫能力，已阻止无保护写入，请重连后重试。",
+          );
+        }
       }
       return executeCanonicalRequest<T>(method, rawParams, this.canonical, {
         send: (rpcMethod, rpcParams) => this.send(rpcMethod, rpcParams, options),
@@ -593,12 +588,30 @@ export class GatewayClient {
       });
     }
 
-    const result = await this.send<T>(method, params, options);
+    // Legacy non-canonical tui_gateway forbids unknown fields like expected_route.
+    const legacyParams =
+      guardedWrite && "expected_route" in rawParams
+        ? (() => {
+            const { expected_route: _dropped, ...rest } = rawParams;
+            return rest;
+          })()
+        : params;
+    const result = await this.send<T>(method, legacyParams, options);
     const sid = typeof rawParams.session_id === "string" ? rawParams.session_id : undefined;
     const profile = typeof rawParams.profile === "string" ? rawParams.profile : undefined;
+    const wasCanonical = this.canonical.isCanonicalGateway;
     this.canonical.noteSessionResult(method, sid, result, profile);
     if (this.canonical.isCanonicalGateway) {
       setExplicitProfileRouting(true);
+      // Non-native connection just identified as canonical via session.resume/create:
+      // immediately negotiate runtime.describe so subsequent writes enforce route-guard-v1.
+      if (
+        (!wasCanonical || this.canonical.describeState === "pending") &&
+        !this.describePromise &&
+        this.ws?.readyState === WebSocket.OPEN
+      ) {
+        this.probeCanonicalRuntime(this.ws);
+      }
     }
     if (method === "session.resume") {
       this.replayOpenRequests(result);

@@ -15,16 +15,26 @@ import type {
   RewindConfirmRequest,
 } from "@/components/chat/rewind-confirm-dialog";
 import { appendNoticeAtom } from "@/stores/chat";
-import { recordSessionRouteAtom, setRouteMismatchAtom } from "@/stores/session-route";
+import {
+  deletePendingRouteSubmission,
+  recordSessionRouteAtom,
+  registerPendingRouteSubmission,
+  setRouteMismatchAtom,
+} from "@/stores/session-route";
 import { activeSessionIdAtom } from "@/stores/ui";
-import { extractRouteMismatch } from "@/lib/session-route";
+import {
+  makeActionSubmissionId,
+  recordActionRouteMismatch,
+  resolveActionRouteForWrite,
+  restoreBoundCheckpointBeforeHistory,
+  type ConfirmedWriteRoute,
+} from "./message-action-route-guard";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import type { useGateway } from "@/hooks/use-gateway";
 import { sessionBranchMessages, withOptimisticBranch } from "@/lib/session-branch";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { launchProfile, sessionRoute } from "@/lib/session-profile";
-import { isSkipHistoryRewindUnsupportedError } from "@/lib/rollback-rpc";
 import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
 import {
   buildEditConfirmSpec,
@@ -58,6 +68,8 @@ export interface UseMessageActionsOptions {
   messages: readonly ChatMessage[];
   gateway: ReturnType<typeof useGateway>;
   ensureGatewaySession: () => Promise<string>;
+  /** Confirms and freezes the authoritative route before destructive rewind/edit/regenerate writes (P0-2). */
+  confirmRouteForWrite?: () => Promise<ConfirmedWriteRoute>;
   onPrefillComposer?: (text: string) => void;
   onBeforeMutate?: () => void;
   /** Rich rewind confirmation dialog requester (renders turns preview + file restore toggle). */
@@ -93,6 +105,7 @@ export function useMessageActions({
   messages,
   gateway,
   ensureGatewaySession,
+  confirmRouteForWrite,
   onPrefillComposer,
   onBeforeMutate,
   confirmRewind,
@@ -123,66 +136,15 @@ export function useMessageActions({
     [appendNotice, setCapabilities],
   );
 
-  /**
-   * Phase 2 linked rollback: strictly restore disk files FIRST with
-   * `all: false, skip_history_rewind: true`. If the restore fails or the
-   * backend rejects `skip_history_rewind` (older Core 4001), abort BEFORE
-   * touching conversation history so turns are never lost or double-rewound.
-   */
   const restoreBoundCheckpointFirst = useCallback(
-    async (
-      sessionId: string,
-      checkpointHash: string,
-    ): Promise<{ ok: true; result: RollbackRestoreResult } | { ok: false }> => {
-      try {
-        const result = await gateway.rollbackRestore(sessionId, {
-          hash: checkpointHash,
-          all: false,
-          skipHistoryRewind: true,
-          profile: ownerProfile,
-        });
-        if (!result.success) {
-          appendNotice({
-            sessionId,
-            text: `磁盘文件恢复失败，已中止对话回溯：${result.error || "内核拒绝了文件恢复"}`,
-            level: "error",
-            action: {
-              kind: "open_checkpoints",
-              label: "查看文件检查点 →",
-              focusHash: checkpointHash,
-            },
-          });
-          return { ok: false };
-        }
-        return { ok: true, result };
-      } catch (error) {
-        if (isSkipHistoryRewindUnsupportedError(error)) {
-          appendNotice({
-            sessionId,
-            text:
-              "当前连接的 Hermes 内核暂不支持「对话 + 文件」联动恢复（不支持 skip_history_rewind），已中止对话回溯以防误删历史。请改选「仅回溯对话」，再通过文件检查点抽屉手动恢复文件。",
-            level: "warning",
-            action: {
-              kind: "open_checkpoints",
-              label: "打开文件检查点 →",
-              focusHash: checkpointHash,
-            },
-          });
-        } else {
-          appendNotice({
-            sessionId,
-            text: `磁盘文件恢复失败，已中止对话回溯：${errorTextOf(error, "请稍后重试")}`,
-            level: "error",
-            action: {
-              kind: "open_checkpoints",
-              label: "查看文件检查点 →",
-              focusHash: checkpointHash,
-            },
-          });
-        }
-        return { ok: false };
-      }
-    },
+    (sessionId: string, checkpointHash: string) =>
+      restoreBoundCheckpointBeforeHistory({
+        sessionId,
+        checkpointHash,
+        ownerProfile,
+        rollbackRestore: gateway.rollbackRestore,
+        appendNotice,
+      }),
     [appendNotice, gateway, ownerProfile],
   );
 
@@ -235,22 +197,53 @@ export function useMessageActions({
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
+      let frozen: ConfirmedWriteRoute = {
+        sessionId,
+        expectedRoute: expectedRouteToken,
+        model: currentModelSelection?.model,
+        provider: currentModelSelection?.provider,
+      };
+      const profile = ownerProfile ?? launchProfile();
+      const submissionId = makeActionSubmissionId("edit");
       try {
-        sessionId = await ensureGatewaySession();
+        frozen = await resolveActionRouteForWrite({
+          confirmRouteForWrite,
+          ensureGatewaySession,
+          expectedRouteToken,
+          currentModelSelection,
+        });
+        sessionId = frozen.sessionId;
         let fileRestoreResult: RollbackRestoreResult | null = null;
         if (decision.restoreFiles && decision.checkpointHash) {
           const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
           if (!restored.ok) return false;
           fileRestoreResult = restored.result;
         }
-
-        const result = await gateway.editSessionMessage(sessionId, {
+        const editParams = {
           rowId: message.rowId,
           text: cleanText,
           keepOriginal,
           originalText: message.text,
           userOrdinal: plan.userOrdinal,
-          expectedRoute: expectedRouteToken,
+        };
+        registerPendingRouteSubmission({
+          profile,
+          sessionIds: [sessionId, restSessionId ?? "", taskId ?? ""].filter(Boolean),
+          submissionId,
+          actionKind: "edit",
+          expectedModel: frozen.model,
+          expectedProvider: frozen.provider,
+          expectedToken: frozen.expectedRoute,
+          rewindCompleted: true,
+          submittedText: cleanText,
+          editParams,
+          createdAt: Date.now(),
+        });
+
+        const result = await gateway.editSessionMessage(sessionId, {
+          ...editParams,
+          expectedRoute: frozen.expectedRoute,
+          submissionId,
           persistentSessionId: restSessionId,
           profile: ownerProfile,
         });
@@ -278,36 +271,32 @@ export function useMessageActions({
         }
         return true;
       } catch (error) {
-        const mismatch = extractRouteMismatch(error);
-        if (mismatch) {
-          const profile = ownerProfile ?? launchProfile();
-          recordSessionRoute({
-            profile,
-            sessionIds: [sessionId, restSessionId, taskId],
-            route: mismatch.actualRoute,
-            fromWireRouteView: Boolean(mismatch.actualRoute.token),
-            origin: "route_mismatch",
-          });
-          setRouteMismatch({
-            profile,
-            sessionId: restSessionId ?? taskId ?? sessionId,
-            expectedModel: currentModelSelection?.model,
-            expectedProvider: currentModelSelection?.provider,
-            expectedToken: mismatch.expectedToken ?? expectedRouteToken,
-            actualRoute: mismatch.actualRoute,
-            actionKind: "edit",
-            editParams: {
-              rowId: message.rowId,
-              text: cleanText,
-              keepOriginal,
-              originalText: message.text,
-              userOrdinal: plan.userOrdinal,
-            },
-            createdAt: Date.now(),
-          });
-        } else if (isMethodUnsupportedError(error)) {
+        deletePendingRouteSubmission(profile, submissionId);
+        const handledMismatch = recordActionRouteMismatch({
+          error,
+          profile,
+          sessionId,
+          restSessionId,
+          taskId,
+          expectedModel: frozen.model,
+          expectedProvider: frozen.provider,
+          expectedToken: frozen.expectedRoute,
+          actionKind: "edit",
+          submissionId,
+          submittedText: cleanText,
+          editParams: {
+            rowId: message.rowId,
+            text: cleanText,
+            keepOriginal,
+            originalText: message.text,
+            userOrdinal: plan.userOrdinal,
+          },
+          recordSessionRoute,
+          setRouteMismatch,
+        });
+        if (!handledMismatch && isMethodUnsupportedError(error)) {
           degradeCapability("edit", sessionId || taskId || "", "编辑重发");
-        } else {
+        } else if (!handledMismatch) {
           appendNotice({
             sessionId: sessionId || taskId || "",
             text: `编辑重发失败：${errorTextOf(error, "请稍后重试")}`,
@@ -323,6 +312,7 @@ export function useMessageActions({
       appendNotice,
       askConfirmation,
       busyMessageId,
+      confirmRouteForWrite,
       currentModelSelection,
       degradeCapability,
       ensureGatewaySession,
@@ -363,21 +353,55 @@ export function useMessageActions({
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
+      let frozen: ConfirmedWriteRoute = {
+        sessionId,
+        expectedRoute: expectedRouteToken,
+        model: currentModelSelection?.model,
+        provider: currentModelSelection?.provider,
+      };
+      const profile = ownerProfile ?? launchProfile();
+      const submissionId = makeActionSubmissionId("regen");
+      const regenerateParams = {
+        targetRowId: plan.regenerateSourceUser?.rowId,
+        targetText: plan.regenerateSourceUser?.text,
+        userOrdinal: plan.userOrdinal,
+        isLastTurn: plan.regenerateIsLastTurn,
+      };
       try {
-        sessionId = await ensureGatewaySession();
+        frozen = await resolveActionRouteForWrite({
+          confirmRouteForWrite,
+          ensureGatewaySession,
+          expectedRouteToken,
+          currentModelSelection,
+        });
+        sessionId = frozen.sessionId;
         let fileRestoreResult: RollbackRestoreResult | null = null;
         if (decision.restoreFiles && decision.checkpointHash) {
           const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
           if (!restored.ok) return false;
           fileRestoreResult = restored.result;
         }
+        registerPendingRouteSubmission({
+          profile,
+          sessionIds: [sessionId, restSessionId ?? "", taskId ?? ""].filter(Boolean),
+          submissionId,
+          actionKind: "regenerate",
+          expectedModel: frozen.model,
+          expectedProvider: frozen.provider,
+          expectedToken: frozen.expectedRoute,
+          rewindCompleted: true,
+          submittedText: plan.regenerateSourceUser?.text?.trim(),
+          regenerateParams,
+          createdAt: Date.now(),
+        });
 
         if (plan.regenerateIsLastTurn) {
           await gateway.regenerateSessionMessage(sessionId, {
             targetRowId: plan.regenerateSourceUser?.rowId,
             targetText: plan.regenerateSourceUser?.text,
             userOrdinal: plan.userOrdinal,
-            expectedRoute: expectedRouteToken,
+            expectedRoute: frozen.expectedRoute,
+            submissionId,
             persistentSessionId: restSessionId,
             profile: ownerProfile,
           });
@@ -387,11 +411,13 @@ export function useMessageActions({
             text: plan.regenerateSourceUser.text.trim(),
             originalText: plan.regenerateSourceUser.text,
             userOrdinal: plan.userOrdinal,
-            expectedRoute: expectedRouteToken,
+            expectedRoute: frozen.expectedRoute,
+            submissionId,
             persistentSessionId: restSessionId,
             profile: ownerProfile,
           });
         } else {
+          deletePendingRouteSubmission(profile, submissionId);
           return false;
         }
 
@@ -412,39 +438,30 @@ export function useMessageActions({
         }
         return true;
       } catch (error) {
-        const mismatch = extractRouteMismatch(error);
-        if (mismatch) {
-          const profile = ownerProfile ?? launchProfile();
-          recordSessionRoute({
-            profile,
-            sessionIds: [sessionId, restSessionId, taskId],
-            route: mismatch.actualRoute,
-            fromWireRouteView: Boolean(mismatch.actualRoute.token),
-            origin: "route_mismatch",
-          });
-          setRouteMismatch({
-            profile,
-            sessionId: restSessionId ?? taskId ?? sessionId,
-            expectedModel: currentModelSelection?.model,
-            expectedProvider: currentModelSelection?.provider,
-            expectedToken: mismatch.expectedToken ?? expectedRouteToken,
-            actualRoute: mismatch.actualRoute,
-            actionKind: "regenerate",
-            regenerateParams: {
-              targetRowId: plan.regenerateSourceUser?.rowId,
-              targetText: plan.regenerateSourceUser?.text,
-              userOrdinal: plan.userOrdinal,
-              isLastTurn: plan.regenerateIsLastTurn,
-            },
-            createdAt: Date.now(),
-          });
-        } else if (isMethodUnsupportedError(error)) {
+        deletePendingRouteSubmission(profile, submissionId);
+        const handledMismatch = recordActionRouteMismatch({
+          error,
+          profile,
+          sessionId,
+          restSessionId,
+          taskId,
+          expectedModel: frozen.model,
+          expectedProvider: frozen.provider,
+          expectedToken: frozen.expectedRoute,
+          actionKind: "regenerate",
+          submissionId,
+          submittedText: plan.regenerateSourceUser?.text?.trim(),
+          regenerateParams,
+          recordSessionRoute,
+          setRouteMismatch,
+        });
+        if (!handledMismatch && isMethodUnsupportedError(error)) {
           degradeCapability(
             plan.regenerateIsLastTurn ? "regenerate" : "edit",
             sessionId || taskId || "",
             "重新生成",
           );
-        } else {
+        } else if (!handledMismatch) {
           appendNotice({
             sessionId: sessionId || taskId || "",
             text: `重新生成失败：${errorTextOf(error, "请稍后重试")}`,
@@ -460,6 +477,7 @@ export function useMessageActions({
       appendNotice,
       askConfirmation,
       busyMessageId,
+      confirmRouteForWrite,
       currentModelSelection,
       degradeCapability,
       ensureGatewaySession,
@@ -644,8 +662,15 @@ export function useMessageActions({
       setBusyMessageId(message.id);
       onBeforeMutate?.();
       let sessionId = taskId ?? "";
+      let frozenRouteToken = expectedRouteToken;
       try {
-        sessionId = await ensureGatewaySession();
+        if (confirmRouteForWrite) {
+          const confirmed = await confirmRouteForWrite();
+          sessionId = confirmed.sessionId;
+          frozenRouteToken = confirmed.expectedRoute;
+        } else {
+          sessionId = await ensureGatewaySession();
+        }
         let fileRestoreResult: RollbackRestoreResult | null = null;
         if (decision.restoreFiles && decision.checkpointHash) {
           const restored = await restoreBoundCheckpointFirst(sessionId, decision.checkpointHash);
@@ -659,6 +684,7 @@ export function useMessageActions({
           targetRowId: plan.rewindTargetUser?.rowId,
           targetText: plan.rewindTargetUser?.text,
           targetUserOrdinal: plan.userOrdinal,
+          expectedRoute: frozenRouteToken,
           persistentSessionId: restSessionId,
           profile: ownerProfile,
         });

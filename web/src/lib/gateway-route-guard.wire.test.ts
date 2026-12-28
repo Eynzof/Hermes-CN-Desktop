@@ -1,0 +1,400 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayClient } from "./gateway-client";
+import { CanonicalSessionTracker, ROUTE_GUARD_CAPABILITY, translateCanonicalRequest } from "./gateway-canonical";
+import { RouteUnconfirmedError } from "./gateway-model-parse";
+import {
+  __resetSessionProfilesForTests,
+  rememberSessionProfile,
+  setExplicitProfileRouting,
+} from "./session-profile";
+
+const mockGatewayClient = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("./gateway-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./gateway-client")>();
+  return {
+    ...actual,
+    getGatewayClient: () => mockGatewayClient.current ?? actual.getGatewayClient(),
+  };
+});
+
+function setFakeWindow(nativeGateway: boolean) {
+  (globalThis as { window?: unknown }).window = {
+    location: { href: "http://127.0.0.1:18799/", protocol: "http:" },
+    __HERMES_RUNTIME__: {
+      gatewayUrl: "ws://127.0.0.1:18799/api/ws",
+      nativeGateway,
+      connectionMode: "managed",
+    },
+  };
+}
+
+interface WireFrame {
+  id?: string;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+function createFakeWsFactory(
+  handler: (frame: WireFrame, reply: (payload: Record<string, unknown>) => void) => void,
+) {
+  const sent: WireFrame[] = [];
+  const factory = () => {
+    const socket = {
+      readyState: 1,
+      onopen: null as null | (() => void),
+      onmessage: null as null | ((ev: { data: string }) => void),
+      onerror: null as null | (() => void),
+      onclose: null as null | ((ev: { code: number; reason: string }) => void),
+      send: (raw: string) => {
+        const frame = JSON.parse(raw) as WireFrame;
+        sent.push(frame);
+        const reply = (payload: Record<string, unknown>) =>
+          queueMicrotask(() =>
+            socket.onmessage?.({
+              data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, ...payload }),
+            }),
+          );
+        handler(frame, reply);
+      },
+      close: () => {
+        socket.readyState = 3;
+      },
+    };
+    queueMicrotask(() => socket.onopen?.());
+    return socket as unknown as WebSocket;
+  };
+  return { sent, factory };
+}
+
+afterEach(() => {
+  mockGatewayClient.current = null;
+  __resetSessionProfilesForTests();
+  delete (globalThis as { window?: unknown }).window;
+  vi.restoreAllMocks();
+});
+
+describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1, P0-2, P0-5)", () => {
+  it("P0-1: waits for delayed runtime.describe on native gateway and never strips expected_route early", async () => {
+    setFakeWindow(true);
+
+    let releaseDescribe!: () => void;
+    const describeDeferred = new Promise<void>((resolve) => {
+      releaseDescribe = resolve;
+    });
+
+    const { sent, factory } = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        void describeDeferred.then(() =>
+          reply({
+            result: {
+              instance_id: "inst-delayed",
+              profile_id: "/tmp/h",
+              authority_epoch: 1,
+              capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.method === "prompt.submit") {
+        return reply({ result: { admission_id: "adm-1", status: "started" } });
+      }
+    });
+
+    const client = new GatewayClient(factory);
+    await client.connect();
+
+    // Immediately before runtime.describe returns, supportsRouteGuard is false,
+    // yet caller passes expected_route directly (as useGateway.sendPrompt now does).
+    expect(client.supportsRouteGuard).toBe(false);
+    expect(client.describeState).toBe("pending");
+
+    const token = "rt1:11111111111111111111111111111111";
+    const submitPromise = client.request("prompt.submit", {
+      session_id: "s1",
+      text: "delayed describe prompt",
+      client_message_id: "sub-delayed-1",
+      expected_route: token,
+      profile: "chief",
+    });
+
+    // Yield microtasks: prompt.submit MUST NOT have been sent while runtime.describe is still pending.
+    await new Promise((r) => setTimeout(r, 15));
+    expect(sent.some((f) => f.method === "prompt.submit")).toBe(false);
+
+    releaseDescribe();
+    await submitPromise;
+
+    const submitFrame = sent.find((f) => f.method === "prompt.submit");
+    expect(submitFrame?.params).toMatchObject({
+      session_id: "s1",
+      text: "delayed describe prompt",
+      submission_id: "sub-delayed-1",
+      expected_route: token,
+      profile: "chief",
+    });
+    expect(client.supportsRouteGuard).toBe(true);
+    client.close();
+  });
+
+  it("P0-1: non-native connection identifying canonical via session.resume automatically probes runtime.describe and guards writes", async () => {
+    setFakeWindow(false);
+    const { sent, factory } = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "session.resume") {
+        return reply({
+          result: {
+            session_id: "s1",
+            stored_session_id: "s1",
+            messages: [],
+            info: { desktop_protocol: "hermes-gateway-v1" },
+          },
+        });
+      }
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-non-native",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+          },
+        });
+      }
+      if (frame.method === "prompt.submit") {
+        return reply({ result: { admission_id: "adm-2", status: "started" } });
+      }
+    });
+
+    const client = new GatewayClient(factory);
+    await client.connect();
+    await client.request("session.resume", { session_id: "s1" });
+
+    expect(client.isCanonicalGateway).toBe(true);
+
+    const token = "rt1:22222222222222222222222222222222";
+    await client.request("prompt.submit", {
+      session_id: "s1",
+      text: "non-native canonical write",
+      client_message_id: "sub-nn-1",
+      expected_route: token,
+    });
+
+    expect(sent.some((f) => f.method === "runtime.describe")).toBe(true);
+    const submitFrame = sent.find((f) => f.method === "prompt.submit");
+    expect(submitFrame?.params?.expected_route).toBe(token);
+    client.close();
+  });
+
+  it("P0-1: fails closed when runtime.describe fails (non -32601) and strips expected_route only when confirmed without route-guard-v1", async () => {
+    setFakeWindow(true);
+
+    // Case A: runtime.describe returns 500 error -> MUST fail closed with RouteUnconfirmedError.
+    const failWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({ error: { code: 500, message: "temporary overload" } });
+      }
+    });
+    const failClient = new GatewayClient(failWs.factory);
+    await failClient.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(failClient.describeState).toBe("failed");
+    await expect(
+      failClient.request("prompt.submit", {
+        session_id: "s1",
+        text: "must fail closed",
+        expected_route: "rt1:33333333333333333333333333333333",
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    expect(failWs.sent.some((f) => f.method === "prompt.submit")).toBe(false);
+    failClient.close();
+
+    // Case B: runtime.describe succeeds WITHOUT route-guard-v1 -> confirmed legacy canonical, strips expected_route cleanly.
+    const legacyWs = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-old",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: ["durable-admission-v1"],
+          },
+        });
+      }
+      if (frame.method === "prompt.submit") {
+        return reply({ result: { admission_id: "adm-old", status: "started" } });
+      }
+    });
+    const legacyClient = new GatewayClient(legacyWs.factory);
+    await legacyClient.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(legacyClient.confirmedWithoutRouteGuard).toBe(true);
+    await legacyClient.request("prompt.submit", {
+      session_id: "s1",
+      text: "legacy canonical ok",
+      client_message_id: "sub-old",
+      expected_route: "rt1:33333333333333333333333333333333",
+    });
+    const legacySubmit = legacyWs.sent.find((f) => f.method === "prompt.submit");
+    expect(legacySubmit?.params).not.toHaveProperty("expected_route");
+    legacyClient.close();
+  });
+
+  it("P0-2: dispatch layer refuses prompt.submit, prompt.replace_queued, and rewind without expected_route when route-guard-v1 is negotiated", async () => {
+    setFakeWindow(true);
+
+    const { sent, factory } = createFakeWsFactory((frame, reply) => {
+      if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+      if (frame.method === "runtime.describe") {
+        return reply({
+          result: {
+            instance_id: "inst-guard",
+            profile_id: "/tmp/h",
+            authority_epoch: 1,
+            capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+          },
+        });
+      }
+    });
+
+    const client = new GatewayClient(factory);
+    await client.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.supportsRouteGuard).toBe(true);
+
+    await expect(
+      client.request("prompt.submit", { session_id: "s1", text: "no token" }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    await expect(
+      client.request("prompt.replace_queued", { session_id: "s1", text: "no token" }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+    await expect(
+      client.request("session.mutate", {
+        session_id: "s1",
+        operation: "rewind",
+        payload: { target_message_id: 12 },
+      }),
+    ).rejects.toBeInstanceOf(RouteUnconfirmedError);
+
+    // Zero unprotected write frames reached the socket.
+    expect(
+      sent.filter((f) =>
+        ["prompt.submit", "prompt.replace_queued", "session.mutate"].includes(f.method ?? ""),
+      ),
+    ).toEqual([]);
+    client.close();
+  });
+
+  it("P0-5: isolates same sessionId across profiles in CanonicalSessionTracker and prefers explicit ownerProfile over global registry", async () => {
+    setExplicitProfileRouting(true);
+    rememberSessionProfile("dup-1", "chief");
+    // Registering same ID under cfo makes global registry point to cfo.
+    rememberSessionProfile("dup-1", "cfo");
+
+    const tracker = new CanonicalSessionTracker();
+    tracker.noteDescribe({
+      instance_id: "inst-iso",
+      profile_id: "/tmp/h",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+    tracker.noteSessionResult(
+      "session.resume",
+      "dup-1",
+      { revision: 11, execution_generation: 2, subscription_id: "sub-chief" },
+      "chief",
+    );
+    tracker.noteSessionResult(
+      "session.resume",
+      "dup-1",
+      { revision: 44, execution_generation: 9, subscription_id: "sub-cfo" },
+      "cfo",
+    );
+
+    // Composite keys keep metadata isolated.
+    expect(tracker.getSession("dup-1", "chief")).toMatchObject({
+      revision: 11,
+      executionGeneration: 2,
+      subscriptionId: "sub-chief",
+    });
+    expect(tracker.getSession("dup-1", "cfo")).toMatchObject({
+      revision: 44,
+      executionGeneration: 9,
+      subscriptionId: "sub-cfo",
+    });
+
+    // Omitting profile when duplicate IDs exist in multiple profiles MUST fail closed instead of guessing.
+    expect(tracker.hasAmbiguousProfile("dup-1")).toBe(true);
+    expect(() =>
+      translateCanonicalRequest(
+        "prompt.submit",
+        {
+          session_id: "dup-1",
+          text: "ambiguous",
+          expected_route: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        tracker,
+      ),
+    ).toThrow(/存在同名跨档案会话/);
+
+    // Explicit profile resolves cleanly to chief's exact metadata.
+    expect(
+      translateCanonicalRequest(
+        "session.close",
+        { session_id: "dup-1", profile: "chief" },
+        tracker,
+      ),
+    ).toEqual({
+      kind: "send",
+      method: "session.detach",
+      params: {
+        session_id: "dup-1",
+        subscription_id: "sub-chief",
+        end_reason: "client_close",
+        profile: "chief",
+      },
+    });
+
+    // Wire-level check on gateway-rpc helpers: explicit ownerProfile="chief" beats global registry ("cfo").
+    const { requestSessionUsage, requestSetSessionModel, requestAttachFile } = await import("./gateway-rpc");
+    const wireCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    mockGatewayClient.current = {
+      state: "open",
+      isCanonicalGateway: true,
+      supportsRouteGuard: true,
+      confirmedWithoutRouteGuard: false,
+      describeState: "resolved",
+      hasCapability: (c: string) => c === ROUTE_GUARD_CAPABILITY,
+      connect: vi.fn(async () => {}),
+      close: vi.fn(),
+      enableAutoReconnect: vi.fn(),
+      disableAutoReconnect: vi.fn(),
+      on: vi.fn(() => () => {}),
+      onAny: vi.fn(() => () => {}),
+      onState: vi.fn(() => () => {}),
+      request: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        wireCalls.push({ method, params: params ?? {} });
+        if (method === "file.attach") return { attached: true, path: "/tmp/a.txt", name: "a.txt" };
+        if (method === "config.set") return { key: "model", value: "qwen3:32b" };
+        return { model: "qwen3:32b" };
+      }),
+    };
+
+    try {
+      await requestSessionUsage("dup-1", "chief");
+      await requestSetSessionModel("dup-1", "qwen3:32b", "custom:strata", undefined, "chief");
+      await requestAttachFile("dup-1", "/tmp/a.txt", undefined, undefined, "chief");
+    } finally {
+      mockGatewayClient.current = null;
+    }
+
+    expect(wireCalls).toEqual([
+      { method: "session.usage", params: expect.objectContaining({ session_id: "dup-1", profile: "chief" }) },
+      { method: "config.set", params: expect.objectContaining({ session_id: "dup-1", profile: "chief" }) },
+      { method: "file.attach", params: expect.objectContaining({ session_id: "dup-1", profile: "chief" }) },
+    ]);
+  });
+});

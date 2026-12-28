@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -72,6 +72,7 @@ import {
   ComposerAttachmentError,
   type ComposerAttachment,
   type ComposerContextUsage,
+  type ComposerDraftController,
   type ComposerMentionPickerProps,
   type ComposerModelPickerProps,
   type ComposerModelSelection,
@@ -204,6 +205,8 @@ interface GooseComposerProps {
    * the entire composer tree on every session switch.
    */
   draftScopeKey?: string;
+  /** Imperative handle for route-mismatch recovery to read live edited draft & clear accepted version cleanly (P1-7). */
+  draftControllerRef?: MutableRefObject<ComposerDraftController | null>;
 }
 
 function messageFromError(error: unknown): string {
@@ -299,6 +302,7 @@ export function GooseComposer({
   voiceProfile = null,
   transitionSessionId,
   draftScopeKey,
+  draftControllerRef,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -640,6 +644,34 @@ export function GooseComposer({
   }, [attachments]);
 
   useEffect(() => {
+    if (!draftControllerRef) return;
+    draftControllerRef.current = {
+      readDraft: () => ({
+        text: valueRef.current,
+        attachments: [...attachmentsRef.current],
+        version: draftRevision.current,
+      }),
+      clearDraftIfVersion: (acceptedVersion: number) => {
+        if (draftRevision.current !== acceptedVersion) return;
+        valueRef.current = "";
+        setDraftValue("");
+        setSelectedSkill(null);
+        setSelectionStart(0);
+        setSelectionEnd(0);
+        setSubmitError("");
+        setAttachments((current) => {
+          current.forEach(revokeAttachmentPreview);
+          return [];
+        });
+        draftRevision.current += 1;
+      },
+    };
+    return () => {
+      draftControllerRef.current = null;
+    };
+  }, [draftControllerRef]);
+
+  useEffect(() => {
     selectedModelRef.current = modelPicker?.selected ?? null;
   }, [modelPicker?.selected]);
 
@@ -735,7 +767,11 @@ export function GooseComposer({
         existing.add(identity);
         additions.push(draft);
       }
-      return additions.length ? [...current, ...additions] : current;
+      if (additions.length) {
+        draftRevision.current += 1;
+        return [...current, ...additions];
+      }
+      return current;
     });
   }, []);
 
@@ -921,7 +957,10 @@ export function GooseComposer({
   const removeAttachment = (id: string) => {
     setAttachments((current) => {
       const target = current.find((item) => item.id === id);
-      if (target) revokeAttachmentPreview(target);
+      if (target) {
+        revokeAttachmentPreview(target);
+        draftRevision.current += 1;
+      }
       return current.filter((item) => item.id !== id);
     });
   };

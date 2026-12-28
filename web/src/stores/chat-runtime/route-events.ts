@@ -114,14 +114,30 @@ export function reduceRouteMismatchFailureEvent(
   payload: Record<string, unknown>,
   now: number,
 ): ChatSessionRuntime | null {
-  const mismatch = extractRouteMismatch(payload);
+  const outer = event as { submission_id?: unknown; admission_id?: unknown; client_message_id?: unknown };
+  const mismatch = extractRouteMismatch({
+    ...payload,
+    ...(outer.submission_id !== undefined && payload.submission_id === undefined
+      ? { submission_id: outer.submission_id }
+      : {}),
+    ...(outer.admission_id !== undefined && payload.admission_id === undefined
+      ? { admission_id: outer.admission_id }
+      : {}),
+    ...(outer.client_message_id !== undefined && payload.client_message_id === undefined
+      ? { client_message_id: outer.client_message_id }
+      : {}),
+  });
   if (!mismatch) return null;
-  const cleanedMessages = runtime.activeAssistantId
-    ? runtime.messages.filter((message) => {
-        if (message.id !== runtime.activeAssistantId) return true;
-        return withoutProgressParts(message.parts).length > 0;
-      })
-    : runtime.messages;
+  const targetSubId = mismatch.submissionId;
+  const cleanedMessages = runtime.messages.filter((message) => {
+    if (targetSubId && message.metadata?.clientMessageId === targetSubId) {
+      return withoutProgressParts(message.parts).length > 0;
+    }
+    if (!targetSubId && runtime.activeAssistantId && message.id === runtime.activeAssistantId) {
+      return withoutProgressParts(message.parts).length > 0;
+    }
+    return true;
+  });
   return {
     ...runtime,
     route: mismatch.actualRoute,

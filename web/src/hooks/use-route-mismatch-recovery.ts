@@ -1,18 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom, useStore } from "jotai";
 import type { ConfigSetResult, SessionUsageResult } from "@hermes/protocol";
-import type { ComposerAttachment, ComposerModelSelection, ComposerSubmitPayload } from "@/components/chat/composer-types";
+import type {
+  ComposerAttachment,
+  ComposerLiveDraftSnapshot,
+  ComposerModelSelection,
+  ComposerSubmitPayload,
+} from "@/components/chat/composer-types";
 import { confirmSessionModel, ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { recordModelUsage } from "@/lib/model-usage-log";
-import { expectedRouteTokenOf, parseRouteView } from "@/lib/session-route";
+import {
+  effectiveRouteTargetOf,
+  expectedRouteTokenOf,
+  extractRouteMismatch,
+  parseRouteView,
+} from "@/lib/session-route";
+import { PostRewindSubmitError } from "@/lib/session-rewind-rpc";
 import { appendNoticeAtom } from "@/stores/chat";
 import { rebindQueuedPromptsRoute, removeQueuedPrompt } from "@/stores/composer-queue";
 import {
   clearRouteMismatchAtom,
+  currentRouteObservationSeq,
+  deletePendingRouteSubmission,
   readRouteMismatch,
   readSessionRouteFromStore,
+  recordSessionRouteAtom,
+  registerPendingRouteSubmission,
   routeMismatchByKeyAtom,
+  setRouteMismatchAtom,
   type ActiveRouteMismatch,
 } from "@/stores/session-route";
 import type { ConfirmApi } from "@/lib/use-confirm";
@@ -36,7 +52,12 @@ interface UseRouteMismatchRecoveryArgs {
   submitPayload: (
     payload: ComposerSubmitPayload,
     updateAttachment?: undefined,
-    delivery?: { queued?: boolean; expectedRoute?: string },
+    delivery?: {
+      queued?: boolean;
+      queuedEntryId?: string;
+      expectedRoute?: string;
+      onDelivered?: () => void;
+    },
   ) => Promise<void>;
   editSessionMessage: (
     sessionId: string,
@@ -47,6 +68,7 @@ interface UseRouteMismatchRecoveryArgs {
       originalText?: string;
       userOrdinal?: number;
       expectedRoute?: string;
+      skipRewind?: boolean;
       persistentSessionId?: string;
       profile?: string | null;
     },
@@ -58,14 +80,18 @@ interface UseRouteMismatchRecoveryArgs {
       targetText?: string;
       userOrdinal?: number;
       expectedRoute?: string;
+      skipRewind?: boolean;
+      submissionId?: string;
       persistentSessionId?: string;
       profile?: string | null;
     },
   ) => Promise<unknown>;
   getSessionUsage: (sessionId: string, ownerProfile?: string | null) => Promise<SessionUsageResult>;
-  setSessionUsage: (usage: SessionUsageResult) => void;
+  setSessionUsage: (usage: SessionUsageResult, requestSeq?: number) => void;
   onRestoreDraft: (draft: { text: string; attachments?: ComposerAttachment[] }) => void;
-  onClearDraft: () => void;
+  onClearDraft: (acceptedVersion?: number) => void;
+  /** Read current live Composer text/attachments/version so user edits after restore are respected (P1-7). */
+  readLiveDraft?: () => ComposerLiveDraftSnapshot | null;
   onSwitchingChange?: (switching: boolean) => void;
 }
 
@@ -86,11 +112,14 @@ export function useRouteMismatchRecovery({
   setSessionUsage,
   onRestoreDraft,
   onClearDraft,
+  readLiveDraft,
   onSwitchingChange,
 }: UseRouteMismatchRecoveryArgs) {
   const store = useStore();
   const mismatchMap = useAtomValue(routeMismatchByKeyAtom);
   const clearRouteMismatch = useSetAtom(clearRouteMismatchAtom);
+  const recordSessionRoute = useSetAtom(recordSessionRouteAtom);
+  const setRouteMismatch = useSetAtom(setRouteMismatchAtom);
   const appendNotice = useSetAtom(appendNoticeAtom);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -113,7 +142,12 @@ export function useRouteMismatchRecovery({
       setError(undefined);
       return;
     }
-    if (mismatch.actionKind === "send" && mismatch.draft && restoredAtRef.current !== mismatch.createdAt) {
+    if (
+      mismatch.actionKind === "send" &&
+      !mismatch.unmatchedClaim &&
+      mismatch.draft &&
+      restoredAtRef.current !== mismatch.createdAt
+    ) {
       restoredAtRef.current = mismatch.createdAt;
       onRestoreDraft({
         text: mismatch.draft.text,
@@ -129,10 +163,15 @@ export function useRouteMismatchRecovery({
 
   const executeBlockedAction = useCallback(
     async (active: ActiveRouteMismatch, expectedRoute: string | undefined) => {
+      if (active.unmatchedClaim) {
+        throw new Error("无法自动定位原请求内容，请确认输入框后手动重新发送。");
+      }
       if (active.actionKind === "edit" && active.editParams) {
         const gatewaySessionId = await ensureGatewaySession();
         await editSessionMessage(gatewaySessionId, {
           ...active.editParams,
+          // H192 P1-2: If rewind already committed before submit hit 4009, never rewind twice.
+          skipRewind: active.rewindCompleted === true,
           expectedRoute,
           persistentSessionId: restSessionId,
           profile: ownerProfile,
@@ -141,7 +180,23 @@ export function useRouteMismatchRecovery({
       }
       if (active.actionKind === "regenerate") {
         const gatewaySessionId = await ensureGatewaySession();
-        if (active.regenerateParams?.isLastTurn === false && active.regenerateParams.targetRowId !== undefined && active.regenerateParams.targetText?.trim()) {
+        if (active.rewindCompleted === true) {
+          await regenerateSessionMessage(gatewaySessionId, {
+            targetRowId: active.regenerateParams?.targetRowId,
+            targetText: active.submittedText ?? active.regenerateParams?.targetText,
+            userOrdinal: active.regenerateParams?.userOrdinal,
+            skipRewind: true,
+            expectedRoute,
+            persistentSessionId: restSessionId,
+            profile: ownerProfile,
+          });
+          return;
+        }
+        if (
+          active.regenerateParams?.isLastTurn === false &&
+          active.regenerateParams.targetRowId !== undefined &&
+          active.regenerateParams.targetText?.trim()
+        ) {
           await editSessionMessage(gatewaySessionId, {
             rowId: active.regenerateParams.targetRowId,
             text: active.regenerateParams.targetText.trim(),
@@ -164,22 +219,41 @@ export function useRouteMismatchRecovery({
         return;
       }
       if (active.draft) {
+        // H192 P1-7: For interactive `send` recovery, prefer the user's live edited text &
+        // attachments in the Composer if the draft was restored there, and only clear that exact version.
+        const live =
+          active.actionKind === "send" && restoredAtRef.current === active.createdAt
+            ? readLiveDraft?.() ?? null
+            : null;
+        const submitText = live ? live.text : active.draft.text;
+        const submitAttachments = live ? live.attachments : active.draft.attachments;
+        if (!submitText.trim() && submitAttachments.length === 0) {
+          throw new Error("输入框内容为空，请补充内容后重新发送。");
+        }
+        const isQueuedAction = active.actionKind === "queue" || Boolean(active.queuedEntryId);
+        const settleQueued =
+          active.queuedEntryId && queueKey
+            ? () => removeQueuedPrompt(queueKey, active.queuedEntryId!)
+            : undefined;
         await submitPayload(
           {
-            text: active.draft.text,
-            attachments: active.draft.attachments,
+            text: submitText,
+            attachments: submitAttachments,
             workspacePath: active.draft.workspacePath,
             reasoningEffort: active.draft.reasoningEffort,
             skillCommandNames: active.draft.skillCommandNames ?? enabledSkillNames,
           },
           undefined,
-          { queued: active.actionKind === "queue", expectedRoute },
+          {
+            queued: isQueuedAction,
+            queuedEntryId: active.queuedEntryId,
+            expectedRoute,
+            onDelivered: settleQueued,
+          },
         );
-        if (active.actionKind === "queue" && active.queuedEntryId && queueKey) {
-          removeQueuedPrompt(queueKey, active.queuedEntryId);
-        }
+        settleQueued?.();
         if (active.actionKind === "send") {
-          onClearDraft();
+          onClearDraft(live?.version);
         }
       }
     },
@@ -190,14 +264,42 @@ export function useRouteMismatchRecovery({
       onClearDraft,
       ownerProfile,
       queueKey,
+      readLiveDraft,
       regenerateSessionMessage,
       restSessionId,
       submitPayload,
     ],
   );
 
+  const recordNestedEditOrRegenMismatch = useCallback(
+    (active: ActiveRouteMismatch, err: unknown, expectedModel?: string, expectedProvider?: string) => {
+      const nested = extractRouteMismatch(err);
+      if (!nested || (active.actionKind !== "edit" && active.actionKind !== "regenerate")) return false;
+      recordSessionRoute({
+        profile: ownerProfile,
+        sessionIds,
+        route: nested.actualRoute,
+        fromWireRouteView: Boolean(nested.actualRoute.token),
+        origin: "route_mismatch",
+      });
+      setRouteMismatch({
+        ...active,
+        expectedModel: expectedModel ?? active.expectedModel,
+        expectedProvider: expectedProvider ?? active.expectedProvider,
+        expectedToken: nested.expectedToken,
+        actualRoute: nested.actualRoute,
+        rewindCompleted: active.rewindCompleted === true || err instanceof PostRewindSubmitError,
+        submittedText:
+          err instanceof PostRewindSubmitError ? err.submittedText : active.submittedText,
+        createdAt: Date.now(),
+      });
+      return true;
+    },
+    [ownerProfile, recordSessionRoute, sessionIds, setRouteMismatch],
+  );
+
   const switchAndSend = useCallback(async () => {
-    if (!mismatch || !mismatch.expectedModel || busy) return;
+    if (!mismatch || !mismatch.expectedModel || mismatch.unmatchedClaim || busy) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -212,19 +314,20 @@ export function useRouteMismatchRecovery({
       const nextRoute =
         parseRouteView(result.route) ??
         readSessionRouteFromStore(store, ownerProfile, [gatewaySessionId, restSessionId, taskId])?.route;
-      const nextToken = expectedRouteTokenOf(nextRoute);
-      if (queueKey && nextRoute) {
-        rebindQueuedPromptsRoute(queueKey, {
-          token: nextToken,
-          model: nextRoute.pending?.model ?? nextRoute.model,
-          provider: nextRoute.pending?.provider ?? nextRoute.provider,
-        });
+      const nextTarget = effectiveRouteTargetOf(nextRoute);
+      if (nextTarget?.awaitingConfirm) {
+        setError("待切换模型尚需确认，请先完成确认后再发送。");
+        return;
       }
-      clearRouteMismatch({ profile: ownerProfile, sessionIds });
-      await executeBlockedAction(mismatch, nextToken);
+      // H192 P1-2: Wait for executeBlockedAction to succeed before clearing the banner;
+      // H192 P1-5: Do NOT silently rebind unrelated queued entries during a single mismatch recovery.
+      await executeBlockedAction(mismatch, nextTarget?.token);
+      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled)) {
-        setError(humanizeGatewayError(err));
+        if (!recordNestedEditOrRegenMismatch(mismatch, err, mismatch.expectedModel, mismatch.expectedProvider)) {
+          setError(humanizeGatewayError(err));
+        }
       }
     } finally {
       setBusy(false);
@@ -237,7 +340,7 @@ export function useRouteMismatchRecovery({
     executeBlockedAction,
     mismatch,
     ownerProfile,
-    queueKey,
+    recordNestedEditOrRegenMismatch,
     restSessionId,
     sessionIds,
     setSessionModel,
@@ -246,26 +349,36 @@ export function useRouteMismatchRecovery({
   ]);
 
   const useActualAndSend = useCallback(async () => {
-    if (!mismatch || busy) return;
+    if (!mismatch || mismatch.unmatchedClaim || busy) return;
+    // H192 P1-6: Target model & expected_route token come from the same effectiveRouteTargetOf.
+    const target = effectiveRouteTargetOf(mismatch.actualRoute);
+    if (!target || target.awaitingConfirm) {
+      setError("待切换模型尚需确认，请先完成确认后再发送。");
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
-      const actualToken = expectedRouteTokenOf(mismatch.actualRoute);
-      if (queueKey) {
-        rebindQueuedPromptsRoute(queueKey, {
-          token: actualToken,
-          model: mismatch.actualRoute.model,
-          provider: mismatch.actualRoute.provider,
-        });
-      }
-      clearRouteMismatch({ profile: ownerProfile, sessionIds });
-      await executeBlockedAction(mismatch, actualToken);
+      // H192 P1-5: Never rebind unrelated queued prompts on a single-message mismatch recovery.
+      // H192 P1-2: Clear banner only after executeBlockedAction resolves.
+      await executeBlockedAction(mismatch, target.token);
+      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfCreatedAt: mismatch.createdAt });
     } catch (err) {
-      setError(humanizeGatewayError(err));
+      if (!recordNestedEditOrRegenMismatch(mismatch, err, target.model, target.provider)) {
+        setError(humanizeGatewayError(err));
+      }
     } finally {
       setBusy(false);
     }
-  }, [busy, clearRouteMismatch, executeBlockedAction, mismatch, ownerProfile, queueKey, sessionIds]);
+  }, [
+    busy,
+    clearRouteMismatch,
+    executeBlockedAction,
+    mismatch,
+    ownerProfile,
+    recordNestedEditOrRegenMismatch,
+    sessionIds,
+  ]);
 
   const onModelSelect = useCallback(async (selection: ComposerModelSelection) => {
     onSwitchingChange?.(true);
@@ -282,11 +395,13 @@ export function useRouteMismatchRecovery({
       const nextRoute =
         parseRouteView(result.route) ??
         readSessionRouteFromStore(store, ownerProfile, [gatewaySessionId, restSessionId, taskId])?.route;
-      if (queueKey) {
+      const nextTarget = effectiveRouteTargetOf(nextRoute);
+      // H192 P1-5: Explicit model pick in this Composer rebinds pending queue entries to the new target.
+      if (queueKey && nextTarget && !nextTarget.awaitingConfirm) {
         rebindQueuedPromptsRoute(queueKey, {
-          token: expectedRouteTokenOf(nextRoute),
-          model: nextRoute?.pending?.model ?? nextRoute?.model ?? selection.model,
-          provider: nextRoute?.pending?.provider ?? nextRoute?.provider ?? selection.provider,
+          token: nextTarget.token ?? expectedRouteTokenOf(nextRoute),
+          model: nextTarget.model,
+          provider: nextTarget.provider,
         });
       }
       clearRouteMismatch({ profile: ownerProfile, sessionIds: [restSessionId, taskId, gatewaySessionId] });
@@ -295,8 +410,9 @@ export function useRouteMismatchRecovery({
       } else if (result.warning?.trim()) {
         appendNotice({ sessionId: gatewaySessionId, text: result.warning.trim(), level: "warning" });
       }
+      const usageReqSeq = currentRouteObservationSeq();
       await getSessionUsage(gatewaySessionId, ownerProfile)
-        .then(setSessionUsage)
+        .then((u) => setSessionUsage(u, usageReqSeq))
         .catch(() => {});
     } finally {
       onSwitchingChange?.(false);
@@ -317,6 +433,127 @@ export function useRouteMismatchRecovery({
     taskId,
   ]);
 
+  const recordRetryMismatch = useCallback(
+    (
+      err: unknown,
+      params: {
+        sessionId: string;
+        expectedModel?: string;
+        expectedProvider?: string;
+        expectedToken?: string;
+        targetRowId?: number;
+        targetText?: string;
+        userOrdinal?: number;
+        submissionId?: string;
+      },
+    ): boolean => {
+      const found = extractRouteMismatch(err);
+      if (!found) return false;
+      const rewindCompleted = err instanceof PostRewindSubmitError;
+      const submittedText =
+        err instanceof PostRewindSubmitError ? err.submittedText : params.targetText?.trim();
+      recordSessionRoute({
+        profile: ownerProfile,
+        sessionIds: [params.sessionId, restSessionId, taskId],
+        route: found.actualRoute,
+        fromWireRouteView: Boolean(found.actualRoute.token),
+        origin: "route_mismatch",
+      });
+      setRouteMismatch({
+        profile: ownerProfile,
+        sessionId: restSessionId ?? taskId ?? params.sessionId,
+        expectedModel: params.expectedModel,
+        expectedProvider: params.expectedProvider,
+        expectedToken: found.expectedToken ?? params.expectedToken,
+        actualRoute: found.actualRoute,
+        actionKind: "regenerate",
+        rewindCompleted,
+        submittedText,
+        submissionId: params.submissionId,
+        regenerateParams: {
+          targetRowId: params.targetRowId,
+          targetText: submittedText ?? params.targetText,
+          userOrdinal: params.userOrdinal,
+          isLastTurn: true,
+        },
+        createdAt: Date.now(),
+      });
+      return true;
+    },
+    [ownerProfile, recordSessionRoute, restSessionId, setRouteMismatch, taskId],
+  );
+
+  const runSlashRetry = useCallback(
+    async (params: {
+      confirmRouteForWrite: () => Promise<{
+        sessionId: string;
+        expectedRoute?: string;
+        model?: string;
+        provider?: string;
+      }>;
+      targetRowId?: number;
+      targetText?: string;
+      userOrdinal?: number;
+      fallbackSessionId: string;
+    }) => {
+      const submissionId = `retry-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      let confirmed:
+        | { sessionId: string; expectedRoute?: string; model?: string; provider?: string }
+        | undefined;
+      try {
+        confirmed = await params.confirmRouteForWrite();
+        registerPendingRouteSubmission({
+          profile: ownerProfile,
+          sessionIds: [confirmed.sessionId, restSessionId ?? "", taskId ?? ""].filter(Boolean),
+          submissionId,
+          actionKind: "regenerate",
+          expectedModel: confirmed.model,
+          expectedProvider: confirmed.provider,
+          expectedToken: confirmed.expectedRoute,
+          rewindCompleted: true,
+          submittedText: params.targetText?.trim(),
+          regenerateParams: {
+            targetRowId: params.targetRowId,
+            targetText: params.targetText,
+            userOrdinal: params.userOrdinal,
+            isLastTurn: true,
+          },
+          createdAt: Date.now(),
+        });
+        await regenerateSessionMessage(confirmed.sessionId, {
+          targetRowId: params.targetRowId,
+          targetText: params.targetText,
+          userOrdinal: params.userOrdinal,
+          expectedRoute: confirmed.expectedRoute,
+          submissionId,
+          persistentSessionId: restSessionId,
+          profile: ownerProfile,
+        });
+      } catch (err) {
+        deletePendingRouteSubmission(ownerProfile, submissionId);
+        const sid = confirmed?.sessionId ?? params.fallbackSessionId;
+        const handled = recordRetryMismatch(err, {
+          sessionId: sid,
+          expectedModel: confirmed?.model,
+          expectedProvider: confirmed?.provider,
+          expectedToken: confirmed?.expectedRoute,
+          targetRowId: params.targetRowId,
+          targetText: params.targetText,
+          userOrdinal: params.userOrdinal,
+          submissionId,
+        });
+        if (!handled) {
+          appendNotice({
+            sessionId: sid,
+            text: `重新生成失败：${humanizeGatewayError(err)}`,
+            level: "error",
+          });
+        }
+      }
+    },
+    [appendNotice, ownerProfile, recordRetryMismatch, regenerateSessionMessage, restSessionId, taskId],
+  );
+
   return {
     mismatch,
     busy,
@@ -324,6 +561,8 @@ export function useRouteMismatchRecovery({
     onModelSelect,
     switchAndSend,
     useActualAndSend,
+    recordRetryMismatch,
+    runSlashRetry,
     dismiss,
   };
 }

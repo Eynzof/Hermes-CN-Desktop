@@ -125,6 +125,20 @@ export function noteListedSessions(profile: string | null | undefined, ids: Iter
   if (changed) persist(map);
 }
 
+/** 始终优先采用调用方显式捕获的 ownerProfile；仅在未传时回退查询全局会话注册表。 */
+export function resolveExplicitOwnerProfile(
+  explicitProfile: string | null | undefined,
+  ...sessionIds: Array<string | null | undefined>
+): string | undefined {
+  const explicit = cleanName(explicitProfile);
+  if (explicit) return explicit;
+  for (const id of sessionIds) {
+    const owner = sessionProfileOf(id);
+    if (owner) return owner;
+  }
+  return undefined;
+}
+
 /**
  * 这个对话属于哪个档案；没记录过就返回 undefined（当作当前档案）。会顺着网关 id / 持久 id 的别名找。
  * 同一个 id 在几个档案里都有时，取最近用过的那个。
