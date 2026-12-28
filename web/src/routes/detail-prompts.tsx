@@ -34,7 +34,9 @@ export function DetailPendingOverlays({
       {pendingSecret ? <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} /> : null}
       {pendingClarification ? (
         <ClarificationDialog
-          key={`${pendingClarification.requestId}:${Object.keys(pendingClarification.answers ?? {}).length}`}
+          key={JSON.stringify([ownerProfile, pendingClarification.sessionId, pendingClarification.requestId,
+            pendingClarification.executionGeneration, Object.keys(pendingClarification.answers ?? {}).length])}
+          profile={ownerProfile}
           request={pendingClarification}
         />
       ) : null}
@@ -81,15 +83,12 @@ function clarificationAnswer(typed: string, chosen: string[], multiple: boolean)
 }
 
 /** 送出一个回答，返回这组提问是否还有没答的题；单题（没有 qid）总是 false。 */
-async function sendClarificationAnswer(request: PendingClarification, answer: string, qid?: string): Promise<boolean> {
-  const params = { session_id: request.sessionId, request_id: request.requestId, answer };
-  const reply = await requestClarifyRespond(
-    qid === undefined ? params : { ...params, question_id: qid },
-  );
+async function sendClarificationAnswer(request: PendingClarification, profile: string, answer: string, qid?: string): Promise<boolean> {
+  const reply = await requestClarifyRespond(request, profile, answer, qid);
   return qid !== undefined && Array.isArray(reply?.remaining) && reply.remaining.length > 0;
 }
 
-export function ClarificationDialog({ request }: { request: PendingClarification }) {
+export function ClarificationDialog({ request, profile }: { request: PendingClarification; profile: string }) {
   const closeCard = useSetAtom(removeClarificationAtom);
   const saveAnswer = useSetAtom(answerClarificationQuestionAtom);
   const [chosen, setChosen] = useState<string[]>([]);
@@ -109,7 +108,7 @@ export function ClarificationDialog({ request }: { request: PendingClarification
     setBusy(true);
     setFailure("");
     try {
-      const hasMore = await sendClarificationAnswer(request, answer, batchItem?.qid);
+      const hasMore = await sendClarificationAnswer(request, profile, answer, batchItem?.qid);
       if (hasMore && batchItem) {
         saveAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: batchItem.qid, answer });
         setChosen([]);

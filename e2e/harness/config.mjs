@@ -66,6 +66,8 @@ export function configYaml() {
       "gateway:",
       "  multiplex_profiles: true",
       "  unmanaged_idle_exit_seconds: 3",
+      "approvals:",
+      "  mode: manual",
       "dashboard:",
       "  sessions: gateway",
       "auxiliary:",

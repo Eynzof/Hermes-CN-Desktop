@@ -90,7 +90,10 @@ export async function executeCanonicalRequest<T>(
 
     case "send": {
       const raw = await bridge.send<unknown>(action.method, action.params);
-      tracker.noteSessionResult(action.method, sid, raw, profile);
+      // Translation may have supplied a verified owner (e.g. usage → stats).
+      // Recording against rawParams would create an empty, unscoped twin.
+      const owner = typeof action.params.profile === "string" ? action.params.profile : profile;
+      tracker.noteSessionResult(action.method, sid, raw, owner);
       if (action.method === "session.resume") bridge.replayOpenRequests(raw);
       return normalizeCanonicalResult(method, raw, rawParams) as T;
     }

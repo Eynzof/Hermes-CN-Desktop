@@ -93,6 +93,7 @@ import {
 } from "./workbench-sidebar-overlays";
 import {
   WORKBENCH_RECENT_LIMIT,
+  isClosedHomeDraft,
   matchesSessionQuery,
   matchesStatusFilter,
   type WorkbenchRailView,
@@ -190,7 +191,7 @@ export function WorkbenchSidebar({
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
 
-  const { sessions, botAgentBySessionId, botVisualStateBySessionId } = useMemo(
+  const { sessions: mergedSessions, botAgentBySessionId, botVisualStateBySessionId } = useMemo(
     () =>
       mergeWorkbenchBotSessions({
         rawSessions: data?.sessions ?? [],
@@ -216,7 +217,7 @@ export function WorkbenchSidebar({
     ],
   );
 
-  const moaPresetNames = useMoaPresetNames(sessions);
+  const moaPresetNames = useMoaPresetNames(mergedSessions);
 
   useEffect(() => {
     if (
@@ -224,20 +225,20 @@ export function WorkbenchSidebar({
       !data ||
       !allProfilesLoaded ||
       agentsLoading ||
-      data.total > sessions.length
+      data.total > mergedSessions.length
     ) {
       return;
     }
-    const liveIds = new Set(sessions.map((session) => session.id));
+    const liveIds = new Set(mergedSessions.map((session) => session.id));
     if (pinnedSessionIds.size > 0) {
       const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
       if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
     }
-  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, sessions]);
+  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions]);
 
   const visualStateById = useMemo(() => {
     const map = new Map<string, SessionVisualState>();
-    for (const sess of sessions) {
+    for (const sess of mergedSessions) {
       map.set(
         sess.id,
         botVisualStateBySessionId.get(sess.id) ??
@@ -245,7 +246,7 @@ export function WorkbenchSidebar({
       );
     }
     return map;
-  }, [botVisualStateBySessionId, sessions, visualInput]);
+  }, [botVisualStateBySessionId, mergedSessions, visualInput]);
 
   const visualStateOf = useCallback(
     (sess: SessionSummary): SessionVisualState =>
@@ -283,6 +284,11 @@ export function WorkbenchSidebar({
       resolveSessionFolderId(grouping, sess.id, ownerOf(sess)),
     [grouping, ownerOf],
   );
+
+  const sessions = useMemo(() => mergedSessions.filter((sess) =>
+    !isClosedHomeDraft(sess) || sess.id === activeSessionId || pinnedSessionIds.has(sess.id) ||
+    botAgentBySessionId.has(sess.id) || folderIdOf(sess) || findSummaryForSession(sess.id, summaryBySession),
+  ), [activeSessionId, botAgentBySessionId, folderIdOf, mergedSessions, pinnedSessionIds, summaryBySession]);
 
   const folderNameOf = useCallback(
     (sess: SessionSummary): string | undefined => {

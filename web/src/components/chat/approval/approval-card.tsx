@@ -167,8 +167,8 @@ export function ApprovalCard({
         // Keep the legacy schema single-use. Broader scopes are explicit
         // buttons on authority prompts and validated against their choices.
         const client = getGatewayClient();
-        await client.request("approval.respond", approval.choices && client.isCanonicalGateway
-          ? { ...params, execution_generation: approval.executionGeneration }
+        await client.request("approval.respond", client.isCanonicalGateway
+          ? { ...params, ...(profile ? { profile } : {}), execution_generation: approval.executionGeneration }
           : ApprovalRespondParams.parse(params));
       }
       dismiss();

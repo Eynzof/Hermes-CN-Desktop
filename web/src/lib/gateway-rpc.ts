@@ -556,13 +556,20 @@ export async function requestSubagentInterrupt(
   );
 }
 
-export async function requestClarifyRespond(params: {
-  session_id: string;
-  request_id: string;
-  answer: string;
-  question_id?: string;
-}): Promise<{ remaining?: unknown } | null> {
-  return getGatewayClient().request<{ remaining?: unknown } | null>("clarify.respond", params);
+export async function requestClarifyRespond(
+  card: { sessionId: string; requestId: string; executionGeneration?: number },
+  profile: string,
+  answer: string,
+  questionId?: string,
+): Promise<{ remaining?: unknown } | null> {
+  const client = getGatewayClient();
+  return client.request("clarify.respond", {
+    session_id: card.sessionId,
+    request_id: card.requestId,
+    answer,
+    ...(questionId !== undefined ? { question_id: questionId } : {}),
+    ...(client.isCanonicalGateway ? { profile, execution_generation: card.executionGeneration } : {}),
+  });
 }
 
 export async function requestSecretRespond(

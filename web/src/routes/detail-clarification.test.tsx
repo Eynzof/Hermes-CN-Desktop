@@ -23,14 +23,14 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const id = "20261201_100000_abcdef";
 
-function openWith(payload: Record<string, unknown>) {
+function openWith(payload: Record<string, unknown>, profile?: string) {
   const store = createStore();
   store.set(activeSessionIdAtom, id);
   store.set(applyGatewayEventAtom, parseGatewayEvent({ type: "clarify.request", session_id: id, payload }));
   render(
     <Provider store={store}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })}>
-        <MemoryRouter initialEntries={[`/tasks/${id}`]}>
+        <MemoryRouter initialEntries={[`/tasks/${id}${profile ? "?profile=" + profile : ""}`]}>
           <Routes><Route path="/tasks/:taskId" element={<DetailRoute />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -118,4 +118,16 @@ it("Sudo 与密钥弹窗使用 @hermes/icons 图标而非 emoji", () => {
   expect(container.textContent).toContain("需要填写 OPENAI_API_KEY");
   expect(container.textContent).not.toContain("🔒");
   expect(container.querySelector("svg")).toBeTruthy();
+});
+
+it.each(["default", "work"])("以澄清卡片的代次和对话所属档案回答 (%s)", async (profile) => {
+  vi.spyOn(getGatewayClient(), "isCanonicalGateway", "get").mockReturnValue(true);
+  const request = vi.spyOn(getGatewayClient(), "request").mockResolvedValue({ status: "resolved" });
+  const cards = openWith({ prompt_id: "p", execution_generation: 7, question: "继续吗？", choices: ["继续"] }, profile);
+  fireEvent.click(screen.getByRole("radio", { name: "继续" }));
+  submit();
+  await waitFor(() => expect(cards()).toEqual([]));
+  expect(request).toHaveBeenCalledWith("clarify.respond", {
+    session_id: id, request_id: "p", answer: "继续", execution_generation: 7, profile,
+  });
 });

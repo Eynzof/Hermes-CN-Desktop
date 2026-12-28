@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,12 +9,11 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(async () => {}),
   createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string; model?: string; provider?: string }) => Promise<string>>(),
   closeSession: vi.fn(async (_sessionId: string) => {}),
-  adoptCreatedSession: vi.fn((_sessionId: string) => {}),
   createAndSendSession: vi.fn<
     (
       payload: { text: string; workspacePath?: string },
       controls: unknown,
-      options?: { createSession?: () => Promise<string> },
+      options?: { draftSessionId?: string; profile?: string },
     ) => Promise<string>
   >(),
 }));
@@ -25,7 +25,6 @@ vi.mock("@/hooks/use-gateway", () => ({
     completePath: vi.fn(async () => ({ items: [] })),
     createSession: mocks.createSession,
     closeSession: mocks.closeSession,
-    adoptCreatedSession: mocks.adoptCreatedSession,
   }),
 }));
 
@@ -105,10 +104,8 @@ beforeEach(() => {
   mocks.connect.mockClear();
   mocks.createSession.mockReset().mockImplementation(async () => `draft-${++seq}`);
   mocks.closeSession.mockClear();
-  mocks.adoptCreatedSession.mockClear();
   mocks.createAndSendSession.mockReset().mockImplementation(async (_payload, _controls, options) => {
-    if (options?.createSession) return await options.createSession();
-    return "cold-session";
+    return options?.draftSessionId ?? "cold-session";
   });
 });
 
@@ -147,7 +144,7 @@ describe("PanelComposer prewarm workspace reuse", () => {
       text: "check model routing",
       workspacePath: "/workspace/project-a",
     });
-    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-1");
+    expect(mocks.createAndSendSession.mock.calls[0]?.[2]?.draftSessionId).toBe("draft-1");
     expect(mocks.closeSession).not.toHaveBeenCalled();
     expect(mocks.createSession).toHaveBeenCalledTimes(1);
     expect(await mocks.createAndSendSession.mock.results[0]?.value).toBe("draft-1");
@@ -175,7 +172,7 @@ describe("PanelComposer prewarm workspace reuse", () => {
     fireEvent.click(screen.getByRole("button", { name: "选择工作区，当前：/workspace/project-a" }));
 
     await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(2));
-    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1");
+    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1", "default");
     expect(mocks.createSession).toHaveBeenLastCalledWith({
       cwd: "/workspace/project-b",
       activate: false,
@@ -191,16 +188,16 @@ describe("PanelComposer prewarm workspace reuse", () => {
       text: "send in switched workspace",
       workspacePath: "/workspace/project-b",
     });
-    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
+    expect(mocks.createAndSendSession.mock.calls[0]?.[2]?.draftSessionId).toBe("draft-2");
     expect(mocks.closeSession).toHaveBeenCalledTimes(1);
     expect(await mocks.createAndSendSession.mock.results[0]?.value).toBe("draft-2");
   });
 
-  it("closes previous profile's prewarmed draft and resets composer draft on soft profile switch (#2)", async () => {
+  it.each([true, false])("isolates prewarm and draft on soft profile switch (#2, canonical=%s)", async (nativeGateway) => {
     window.__HERMES_RUNTIME__ = {
       ...(window.__HERMES_RUNTIME__ ?? {}),
       connectionMode: "managed",
-      nativeGateway: true,
+      nativeGateway,
       currentProfile: "default",
     } as typeof window.__HERMES_RUNTIME__;
     writeWorkspacePath("/workspace/project-a");
@@ -211,12 +208,8 @@ describe("PanelComposer prewarm workspace reuse", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
-    expect(mocks.createSession).toHaveBeenLastCalledWith({
-      cwd: "/workspace/project-a",
-      activate: false,
-      profile: "default",
-    });
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+    expect(mocks.createSession).toHaveBeenCalledTimes(nativeGateway ? 0 : 1);
 
     const inputDefault = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     fireEvent.change(inputDefault, { target: { value: "default-only draft" } });
@@ -232,13 +225,13 @@ describe("PanelComposer prewarm workspace reuse", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(2));
-    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1");
-    expect(mocks.createSession).toHaveBeenLastCalledWith({
-      cwd: undefined,
-      activate: false,
-      profile: "work",
-    });
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
+    if (nativeGateway) {
+      expect(mocks.createSession).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.closeSession).toHaveBeenCalledWith("draft-1", "default");
+      expect(mocks.createSession).toHaveBeenCalledTimes(2);
+    }
 
     const inputWork = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     expect(inputWork.value).toBe("");
@@ -246,8 +239,10 @@ describe("PanelComposer prewarm workspace reuse", () => {
     fireEvent.keyDown(inputWork, { key: "Enter" });
 
     await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
-    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
-    expect(mocks.adoptCreatedSession).not.toHaveBeenCalledWith("draft-1");
+    expect(mocks.createAndSendSession.mock.calls[0]?.[2]).toMatchObject({
+      draftSessionId: nativeGateway ? undefined : "draft-2",
+      profile: nativeGateway ? "work" : undefined,
+    });
   });
 
   it("clears consumed prefilledDraft when soft-switching profiles with PanelComposer mounted (#2)", async () => {
@@ -315,7 +310,7 @@ describe("PanelComposer prewarm workspace reuse", () => {
       text: "use new model",
       modelSelection: { model: "qwen3:32b", provider: "custom:strata" },
     });
-    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-1");
+    expect(mocks.createAndSendSession.mock.calls[0]?.[2]?.draftSessionId).toBe("draft-1");
   });
 
   it("P1-7: records Home first send under the active non-default chatProfile so first retry preserves attachments", async () => {
@@ -328,7 +323,7 @@ describe("PanelComposer prewarm workspace reuse", () => {
       currentProfile: "work",
     } as typeof window.__HERMES_RUNTIME__;
     mocks.createAndSendSession.mockImplementationOnce(async (_payload, _controls, options) => {
-      const sid = options?.createSession ? await options.createSession() : "cold-work-1";
+      const sid = options?.draftSessionId ?? "cold-work-1";
       (options as { onBeforeOpen?: (id: string) => void } | undefined)?.onBeforeOpen?.(sid);
       return sid;
     });
@@ -339,13 +334,51 @@ describe("PanelComposer prewarm workspace reuse", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+    expect(mocks.createSession).not.toHaveBeenCalled();
     const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "work first prompt" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
-    expect(getRecordedPromptForSession(["draft-1"], "work")?.text).toBe("work first prompt");
-    expect(getRecordedPromptForSession(["draft-1"], "default")).toBeUndefined();
+    expect(getRecordedPromptForSession(["cold-work-1"], "work")?.text).toBe("work first prompt");
+    expect(getRecordedPromptForSession(["cold-work-1"], "default")).toBeUndefined();
   });
+});
+
+it("canonical Home connects without writing a row and launches one reversible departure before create resolves", async () => {
+  window.__HERMES_RUNTIME__!.nativeGateway = true;
+  let fail!: (error: Error) => void;
+  mocks.createAndSendSession.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  render(<MemoryRouter><PanelComposer /></MemoryRouter>);
+  await waitFor(() => expect(mocks.connect).toHaveBeenCalled());
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+  fireEvent.change(input, { target: { value: "pending guard" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByTestId("home-send-departure").textContent).toContain("pending guard");
+  expect(mocks.createSession).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1);
+  expect(mocks.createAndSendSession.mock.calls[0]?.[2]).toMatchObject({ profile: "default", draftSessionId: undefined });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(screen.queryByText("上一条还在发送，请稍等。")).toBeNull();
+  fail(new ModelSelectionCancelled());
+  await waitFor(() => expect(screen.queryByTestId("home-send-departure")).toBeNull());
+  expect(input.value).toBe("pending guard");
+  expect(input.disabled).toBe(false);
+});
+
+it("claims the in-flight legacy prewarm instead of racing a second create", async () => {
+  let ready!: (sid: string) => void;
+  mocks.createSession.mockImplementationOnce(() => new Promise((resolve) => { ready = resolve; }));
+  const { unmount } = render(<MemoryRouter><PanelComposer /></MemoryRouter>);
+  await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  fireEvent.change(input, { target: { value: "while warming" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  ready("in-flight");
+  await waitFor(() => expect(mocks.createAndSendSession.mock.calls[0]?.[2]?.draftSessionId).toBe("in-flight"));
+  expect(mocks.createSession).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(mocks.closeSession).not.toHaveBeenCalled();
 });

@@ -532,3 +532,16 @@ describe("setSessionModel 幽灵模型竞态防护", () => {
     expect(stored?.fromWireRouteView).toBe(true);
   });
 });
+
+it("adopting a draft keeps the close callback stable and a late close cannot clear the next active session", async () => {
+  const { result } = setup();
+  const close = result.current.closeSession;
+  act(() => result.current.adoptCreatedSession("old"));
+  expect(result.current.closeSession).toBe(close);
+  let resolve!: () => void;
+  gatewayRequest.mockImplementationOnce(() => new Promise<void>((done) => { resolve = done; }));
+  const closing = close("old", profile);
+  act(() => result.current.adoptCreatedSession("next"));
+  await act(async () => { resolve(); await closing; });
+  expect(result.current.gwSessionId).toBe("next");
+});
