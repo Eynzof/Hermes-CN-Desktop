@@ -77,6 +77,8 @@ describe("im onboarding routing helpers", () => {
   it("maps platform subroutes and rejects unrelated paths", () => {
     expect(sectionFromPath("/im/feishu")).toBe("feishu");
     expect(sectionFromPath("/im/weixin")).toBe("weixin");
+    expect(sectionFromPath("/im/qq")).toBe("qqbot");
+    expect(sectionFromPath("/im/qqbot")).toBe("qqbot");
     expect(sectionFromPath("/models")).toBeNull();
   });
 
@@ -298,6 +300,42 @@ describe("飞书接入状态", () => {
       configured: { FEISHU_CONNECTION_MODE: { isSet: Boolean(mode), redactedValue: mode } },
     }));
     expect(html).toContain(label);
+  });
+
+  it("优先读取后端 FEISHU_CONNECTION_MODE.value，避免 redactedValue 脱敏导致恒显未知", () => {
+    const wsHtml = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu",
+      profile: "default",
+      statusData: undefined,
+      configured: {
+        FEISHU_CONNECTION_MODE: { isSet: true, redactedValue: "••bsocket", value: "websocket" },
+      },
+    }));
+    expect(wsHtml).toContain("长连接");
+    expect(wsHtml).not.toContain("未知");
+
+    const webhookHtml = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu",
+      profile: "default",
+      statusData: undefined,
+      configured: {
+        FEISHU_CONNECTION_MODE: { isSet: true, redactedValue: "••ebhook", value: "webhook" },
+      },
+    }));
+    expect(webhookHtml).toContain("Webhook 回调");
+    expect(webhookHtml).not.toContain("未知");
+  });
+
+  it("诊断包优先读取 WEIXIN_DM_POLICY.value 识别白名单空列表告警", () => {
+    const bundle = buildImDiagnosticBundle({
+      platform: "weixin",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••1234" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••5678" },
+        WEIXIN_DM_POLICY: { isSet: true, redactedValue: "••owlist", value: "allowlist" },
+      },
+    });
+    expect(bundle.issues.some((issue) => issue.title.includes("微信允许用户列表为空"))).toBe(true);
   });
 
   it.each([

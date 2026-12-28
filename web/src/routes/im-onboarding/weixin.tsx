@@ -24,6 +24,7 @@ import {
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import { buildImDiagnosticBundle, buildImDiagnosticPrompt } from "@/lib/im-onboarding-diagnostics";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { runtime } from "@/lib/runtime";
 import { ImPlatformTabs } from "./platform-tabs";
 import { SectionShell } from "../section-shell";
 import s from "../im-onboarding.module.css";
@@ -71,7 +72,9 @@ export function WeixinRoute() {
   const [accountId, setAccountId] = useState("");
   const [token, setToken] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://ilinkai.weixin.qq.com");
+  const [baseUrlEdited, setBaseUrlEdited] = useState(false);
   const [cdnBaseUrl, setCdnBaseUrl] = useState("https://novac2c.cdn.weixin.qq.com/c2c");
+  const [cdnBaseUrlEdited, setCdnBaseUrlEdited] = useState(false);
   const [flow, setFlow] = useState<ImOnboardingBeginResult | null>(null);
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
@@ -84,7 +87,8 @@ export function WeixinRoute() {
   const status = pollResult?.status ?? flow?.status;
   const credential = pollResult?.credentialSummary;
   const scannedUserId = isSet(credential?.userId) ? credential.userId : null;
-  const busy = begin.isPending || poll.isPending || apply.isPending;
+  const isRemote = runtime.isRemote();
+  const busy = isRemote || begin.isPending || poll.isPending || apply.isPending;
   const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
   const canApplyManual = Boolean(accountId.trim() && token.trim());
   const canApplySaved = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
@@ -157,15 +161,21 @@ export function WeixinRoute() {
   const manualAllowedCount = uniqueAllowedUserCount(allowedUsers);
   const allowPolicyReady = dmPolicy === "open" || dmPolicy === "pairing" || Boolean(useScannedUserId || manualAllowedCount > 0);
   const dmPolicyValue = dmPolicy === "open" ? "open" : dmPolicy === "pairing" ? "pairing" : "allowlist";
-  const settings = () => {
+  const settings = ({ useSavedCredentials }: { useSavedCredentials: boolean }) => {
     const patch: Record<string, string> = {
-      WEIXIN_BASE_URL: baseUrl.trim().replace(/\/$/, ""),
-      WEIXIN_CDN_BASE_URL: cdnBaseUrl.trim().replace(/\/$/, ""),
       WEIXIN_DM_POLICY: dmPolicyValue,
       WEIXIN_ALLOW_ALL_USERS: dmPolicy === "open" ? "true" : "false",
       WEIXIN_GROUP_POLICY: "disabled",
       WEIXIN_GROUP_ALLOWED_USERS: "",
     };
+    if (!useSavedCredentials || baseUrlEdited) {
+      const trimmedBaseUrl = baseUrl.trim().replace(/\/$/, "");
+      if (trimmedBaseUrl) patch.WEIXIN_BASE_URL = trimmedBaseUrl;
+    }
+    if (!useSavedCredentials || cdnBaseUrlEdited) {
+      const trimmedCdnBaseUrl = cdnBaseUrl.trim().replace(/\/$/, "");
+      if (trimmedCdnBaseUrl) patch.WEIXIN_CDN_BASE_URL = trimmedCdnBaseUrl;
+    }
     if (dmPolicy === "allowlist") {
       patch.WEIXIN_ALLOWED_USERS = compactList([
         ...(useScannedUserId ? [WEIXIN_SCANNED_USER_ID_TOKEN] : []),
@@ -185,7 +195,7 @@ export function WeixinRoute() {
       platform: "weixin",
       flowId: canApplyQr ? flow?.flowId : undefined,
       manualCredentials: canApplyQr || useSavedCredentials ? undefined : { accountId, token, baseUrl },
-      settings: useSavedCredentials ? {} : settings(),
+      settings: settings({ useSavedCredentials }),
       restartGateway: true,
       expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
     }, { onSuccess: setResult });
@@ -320,8 +330,8 @@ export function WeixinRoute() {
                 <div className={s.advancedBody}>
                   <Field label="微信接入账号" desc="扫码成功后自动带出；恢复旧配置时才需要手动填。" meta="WEIXIN_ACCOUNT_ID"><input value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder={last(credential?.accountId)} /></Field>
                   <Field label="微信接入口令" desc="敏感信息，只保存在当前档案。" meta="WEIXIN_TOKEN"><input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={last(credential?.token)} /></Field>
-                  <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></Field>
-                  <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL"><input value={cdnBaseUrl} onChange={(e) => setCdnBaseUrl(e.target.value)} /></Field>
+                  <Field label="消息接口地址" desc="保持默认即可，不确定就别改。" meta="WEIXIN_BASE_URL"><input value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setBaseUrlEdited(true); }} /></Field>
+                  <Field label="媒体接口地址" desc="用于图片、文件等媒体内容，默认即可。" meta="WEIXIN_CDN_BASE_URL"><input value={cdnBaseUrl} onChange={(e) => { setCdnBaseUrl(e.target.value); setCdnBaseUrlEdited(true); }} /></Field>
                 </div>
               ) : null}
             </div>
@@ -348,7 +358,7 @@ export function WeixinRoute() {
           </section>
           <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />
-          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : "重新启动网关"}</button></div>
+          <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} onClick={save} disabled={busy || !(canApplyQr || canApplyManual || canApplySaved) || !allowPolicyReady}><ChatSaveIcon size={16} />{canApplyQr || canApplyManual ? "保存并启动网关" : canApplySaved ? "保存设置并重启网关" : "重新启动网关"}</button></div>
           <ApplyResult result={result} />
           <SectionTitle num="[ STEP 05 ]" title="发一条消息试试" meta="私聊微信机器人，确认真的能回复" />
           <MessagingTestGuide

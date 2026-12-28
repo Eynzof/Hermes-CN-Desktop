@@ -76,9 +76,12 @@ const memberSpeakers = (events: RoomEvent[]) =>
   events.filter((event) => event.kind === "message.member").map((event) => String(event.actor.id));
 
 const groupInput = (page: Page) => page.getByRole("textbox", { name: "群聊消息" });
-/** 时间线里对某句话的成员回复（按页面顺序）。 */
+/** 时间线里对某句话的成员回复正文（仅匹配消息正文段落，排除引用头 QuoteRefHeader 的回显）。 */
 const repliesTo = (page: Page, marker: string) =>
-  page.getByRole("main").getByText(new RegExp(`^GROUP-E2E-REPLY \\S+：${marker}`));
+  page
+    .getByTestId("group-member-message")
+    .locator("p")
+    .filter({ hasText: new RegExp(`^GROUP-E2E-REPLY \\S+：${marker}`) });
 
 async function send(page: Page, text: string) {
   await groupInput(page).fill(text);
@@ -133,33 +136,42 @@ test.afterAll(async ({ request }) => {
   for (const name of [A, B]) await deleteProfile(request, name);
 });
 
-test("新建三人群（每个人都回答），不 @ 人时每人按顺序各回复一次", async ({ page }) => {
+test("新建三人群（全员轮流），不 @ 人时每人按顺序各回复一次", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/groups");
-  await expect(page.getByRole("heading", { level: 1, name: "群聊" })).toBeVisible();
-  await page.getByRole("button", { name: "新建群聊" }).first().click();
+  await expect(page.getByRole("heading", { level: 1, name: "新建协作群聊" })).toBeVisible();
 
-  // GRP-01：选默认、A、B，回答方式“每个人都回答”。
-  const dialog = page.getByRole("dialog", { name: "新建群聊" });
-  await dialog.getByLabel("群名").fill(roomName);
-  const members = dialog.getByRole("group", { name: "选择成员" });
-  await members.getByRole("checkbox", { name: /^Hermes/ }).check();
-  await members.getByRole("checkbox", { name: new RegExp(`^${A}`) }).check();
-  await members.getByRole("checkbox", { name: new RegExp(`^${B}`) }).check();
-  await dialog.getByRole("radio", { name: /每个人都回答/ }).check();
-  await dialog.getByRole("button", { name: "建群" }).click();
+  // GRP-01：切换到「自由组建」模板，选默认、A、B，发言调度模式「全员轮流」。
+  await page.getByTestId("group-template-custom").click();
+  const form = page.getByTestId("group-launcher-form");
+  await form.getByLabel("群聊名称").fill(roomName);
+  const members = form.getByRole("group", { name: "参与成员" });
+  for (const label of ["Hermes", A, B]) {
+    const checkbox = members.getByRole("checkbox", { name: new RegExp(`^(?:选择|取消选择) ${label}$`) });
+    if ((await checkbox.getAttribute("aria-checked")) !== "true") {
+      await checkbox.click();
+    }
+    await expect(checkbox).toHaveAttribute("aria-checked", "true");
+  }
+  await form
+    .getByRole("radiogroup", { name: "未 @ 人时的发言调度模式" })
+    .getByRole("radio", { name: "全员轮流" })
+    .click();
+  await form.getByRole("button", { name: "创建群聊", exact: true }).click();
 
   await expect(page).toHaveURL(/\/groups\/room-[^/]+$/, { timeout: 20_000 });
   roomId = decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1)!);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(roomName);
-  await expect(page.getByText("3 位成员 · 每个人都回答", { exact: true })).toBeVisible();
-  const chips = page.locator('[aria-label="群成员"] button');
+  await expect(page.getByTestId("group-routing-pill")).toHaveText("全员轮流");
+  const chips = page.locator('[aria-label="群成员"] button[data-handle]');
   await expect(chips).toHaveCount(3);
   for (const handle of HANDLES) await expect(page.locator(`[aria-label="群成员"] button[data-handle="${handle}"]`)).toHaveCount(1);
 
-  // 群聊列表里有这个群。
+  // 侧栏群聊列表里有这个群。
   await page.goto("/groups");
-  await expect(page.getByRole("main").getByRole("button", { name: new RegExp(roomName) })).toBeVisible();
+  const sidebarRow = page.getByTestId("workbench-groups-pane").locator(`[data-room-id="${roomId}"]`);
+  await expect(sidebarRow).toBeVisible();
+  await expect(sidebarRow).toContainText(roomName);
   await page.goto(`/groups/${encodeURIComponent(roomId)}`);
 
   // 内核：成员和档案一致，回答方式是 everyone。
@@ -216,8 +228,9 @@ test("@ 某个成员时只有他回复", async ({ page }) => {
   expect(memberSpeakers(after)).toEqual([A]);
 });
 
-/** 时间线里某条成员消息（整行，含头像和操作）。 */
-const memberMessage = (page: Page, text: string) => page.getByTestId("group-member-message").filter({ hasText: text });
+/** 时间线里某条成员消息（整行，含头像和操作；按正文段落匹配以防误命中引用头）。 */
+const memberMessage = (page: Page, text: string) =>
+  page.getByTestId("group-member-message").filter({ has: page.locator("p", { hasText: text }) });
 
 test("消息文字能选中，「复制」复制原文；「回复」挂引用并沿用那条消息的话题", async ({ page }) => {
   test.setTimeout(90_000);
@@ -447,25 +460,29 @@ test("成员回复过程中点停止，显示“已停止讨论”，之后没�
 test("群设置里改群名，再解散群", async ({ page }) => {
   await page.goto(`/groups/${encodeURIComponent(roomId)}`);
 
-  // GRP-08（改群名部分）：页面和内核都换成新名字，时间线有提示。
-  await page.getByRole("button", { name: "群设置" }).click();
-  const settings = page.getByRole("dialog", { name: "群设置" });
-  await settings.getByLabel("群名").fill(renamed);
-  await settings.getByRole("button", { name: "保存" }).click();
-  await expect(settings).toBeHidden();
+  // GRP-08（改群名部分）：在右侧协作面板「设置与规则」改群名，页面和内核都换成新名字，时间线有提示。
+  const collabToggle = page.getByTestId("group-collab-toggle");
+  if ((await collabToggle.getAttribute("aria-pressed")) !== "true") {
+    await collabToggle.click();
+  }
+  const rail = page.getByTestId("group-collab-rail");
+  await expect(rail).toBeVisible();
+  await rail.getByRole("tab", { name: "设置与规则" }).click();
+  await rail.getByLabel("群聊名称").fill(renamed);
+  await rail.getByRole("button", { name: "保存群名" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(renamed);
   await expect(page.getByText(`群名改为「${renamed}」`, { exact: true })).toBeVisible();
   await expect.poll(async () => (await listRooms()).find((room) => room.room_id === roomId)?.name).toBe(renamed);
 
-  // GRP-09：解散要确认、写明不能恢复；之后回到列表，列表和内核里都没有这个群。
-  await page.getByRole("button", { name: "群设置" }).click();
-  await page.getByRole("dialog", { name: "群设置" }).getByRole("button", { name: "解散群" }).click();
+  // GRP-09：解散要确认、写明不能恢复及 90 天保留策略；之后回到列表，列表和内核里都没有这个群。
+  await rail.getByRole("button", { name: "解散群聊" }).click();
   const confirm = page.getByRole("dialog", { name: `解散「${renamed}」？` });
   await expect(confirm).toContainText("不能恢复");
+  await expect(confirm).toContainText("90 天");
   await confirm.getByRole("button", { name: "解散", exact: true }).click();
 
   await expect(page).toHaveURL(/\/groups$/);
-  await expect(page.getByRole("main").getByText(renamed)).toHaveCount(0);
+  await expect(page.getByTestId("workbench-groups-pane").getByText(renamed)).toHaveCount(0);
   await expect.poll(async () => (await listRooms()).some((room) => room.room_id === roomId)).toBe(false);
 
   // 再打开这个群：找不到，也没有输入框。

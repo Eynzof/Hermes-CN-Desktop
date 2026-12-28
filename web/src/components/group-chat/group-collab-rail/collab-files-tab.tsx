@@ -10,9 +10,10 @@ import {
   NavExternalIcon,
 } from "@hermes/icons";
 import { saveGroupAttachment } from "@/lib/group-chat/attachments";
-import type {
-  GroupAggregatedAttachment,
-  GroupDeliverableRef,
+import {
+  normalizeArtifactLibraryHref,
+  type GroupAggregatedAttachment,
+  type GroupDeliverableRef,
 } from "@/lib/group-chat/artifacts-extract";
 import { downloadGroupAttachment } from "@/lib/group-chat/client";
 import { groupErrorText } from "@/lib/group-chat/labels";
@@ -153,7 +154,7 @@ export function CollabFilesTab({
                         className={s.iconActionBtn}
                         aria-label={`打开产物 ${item.title}`}
                         title="前往产物库查看"
-                        onClick={() => navigate(item.href!)}
+                        onClick={() => navigate(normalizeArtifactLibraryHref(item.href!))}
                       >
                         <NavExternalIcon size={12} aria-hidden="true" />
                       </button>

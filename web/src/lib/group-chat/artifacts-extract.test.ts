@@ -72,7 +72,22 @@ describe("artifacts-extract", () => {
     const result = extractGroupDeliverables(events, members);
     expect(result).toHaveLength(3);
     expect(result.some((item) => item.code === "ARCH-2026-0002" && item.title === "评审纪要（一页版）")).toBe(true);
-    expect(result.some((item) => item.href === "/artifacts/q1-pricing-brief")).toBe(true);
+    expect(result.some((item) => item.href === "/artifacts?slug=q1-pricing-brief")).toBe(true);
     expect(result.some((item) => item.seq === 4 && item.kindLabel === "已发布产物")).toBe(true);
+  });
+
+  it("extracts query-style /artifacts?slug= links as valid artifacts library routes", () => {
+    const events = [
+      ev(
+        6,
+        "message.member",
+        { text: "产物已发布：/artifacts?slug=release-checklist-v1" },
+        { kind: "member", id: "archivist", display_name: "档案官" },
+        "m-6",
+      ),
+    ];
+    const result = extractGroupDeliverables(events, members);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.href).toBe("/artifacts?slug=release-checklist-v1");
   });
 });

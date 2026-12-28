@@ -105,7 +105,7 @@ export function CollabSettingsTab({
   const handleDisband = async () => {
     const ok = await confirm({
       title: `解散「${room.name}」？`,
-      body: "解散后这个群和它的聊天记录都会永久删除，不能恢复。成员身份本身不受影响。",
+      body: "解散后将停止协作并归档标记，群聊不能恢复；本机历史记录按 Core 策略保留最长 90 天后清理。成员身份本身不受影响。",
       confirmLabel: "解散",
       danger: true,
     });
@@ -220,7 +220,7 @@ export function CollabSettingsTab({
       <section className={s.dangerCard}>
         <h3 className={s.cardTitle}>归档与解散</h3>
         <span className={s.metaLabel}>
-          归档仅从默认群列表隐藏并保留全部记录，可随时在侧栏「已归档」恢复；解散会永久删除群与聊天记录。
+          归档仅从默认群列表隐藏并保留全部记录，可随时在侧栏「已归档」恢复；解散后将停止协作并归档标记（不能恢复），本机历史记录按 Core 策略保留最长 90 天后清理。
         </span>
         <div className={s.dangerActions}>
           <Button size="sm" variant="outline" onClick={onArchived}>

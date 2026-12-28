@@ -373,6 +373,7 @@
   align-items: center;
   gap: 4px;
   color: var(--h-text-3);
+  transition: opacity 0.12s ease;
 }
 
 .microIcon {
@@ -457,6 +458,13 @@
 .groupRowWrap[data-menu-open="true"] .rowActionBtn {
   opacity: 1;
   pointer-events: auto;
+}
+
+.groupRowWrap:hover .titleRight,
+.groupRowWrap:focus-within .titleRight,
+.groupRowWrap[data-menu-open="true"] .titleRight {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .rowActionBtn:hover {

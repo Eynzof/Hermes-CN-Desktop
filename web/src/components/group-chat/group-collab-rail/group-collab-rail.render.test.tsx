@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@hermes/protocol";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   members: vi.fn(async () => ({})),
   disband: vi.fn(async () => ({})),
   openChat: vi.fn(),
-  confirm: vi.fn(async () => true),
+  confirm: vi.fn(async (_opts?: { body?: string }) => true),
 }));
 
 vi.mock("@/hooks/use-group-chat", () => ({
@@ -242,5 +242,126 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     fireEvent.click(screen.getByRole("button", { name: "解散群聊" }));
     await waitFor(() => expect(h.disband).toHaveBeenCalledTimes(1));
     expect(onDisbanded).toHaveBeenCalledTimes(1);
+  });
+
+  it("P0-4: 点击成员私聊不重复拼接 /tasks 路由，点击产物链接跳到 /artifacts?slug= 路由", () => {
+    function LocProbe() {
+      const loc = useLocation();
+      return <div data-testid="loc-probe">{`${loc.pathname}${loc.search}`}</div>;
+    }
+
+    // Simulate useOpenAgentChat returning the full route and invoking onSuccess.
+    h.openChat.mockImplementation((_profile: string, opts?: { onSuccess?: (val: string) => void }) => {
+      opts?.onSuccess?.("/tasks/sess-chief-1?profile=chief");
+    });
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/groups/room-1"]}>
+        <MemberDirectoryProvider>
+          <GroupCollabRail
+            room={room}
+            context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+            driver={null}
+            live={new Map()}
+            busy={false}
+            open
+            activeTab="members"
+            onSelectTab={vi.fn()}
+            attachments={[]}
+            deliverables={[]}
+            onMention={vi.fn()}
+            onJumpToMessage={vi.fn()}
+            onArchived={vi.fn()}
+            onDisbanded={vi.fn()}
+          />
+        </MemberDirectoryProvider>
+        <Routes>
+          <Route path="*" element={<LocProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const privateChatButtons = screen.getAllByRole("button", { name: "私聊" });
+    fireEvent.click(privateChatButtons[0]!);
+    expect(h.openChat).toHaveBeenCalledTimes(1);
+    // CollabMembersTab must NOT double-wrap the returned route into /tasks/%2Ftasks%2F...
+    expect(screen.getByTestId("loc-probe").textContent).not.toContain("%2Ftasks%2F");
+
+    // Tab 2: clicking deliverable link normalizes legacy /artifacts/<slug> to /artifacts?slug=<slug>
+    rerender(
+      <MemoryRouter initialEntries={["/groups/room-1"]}>
+        <MemberDirectoryProvider>
+          <GroupCollabRail
+            room={room}
+            context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+            driver={null}
+            live={new Map()}
+            busy={false}
+            open
+            activeTab="files"
+            onSelectTab={vi.fn()}
+            attachments={[]}
+            deliverables={[
+              {
+                key: "art-1",
+                seq: 9,
+                memberId: "cfo",
+                authorName: "财务官",
+                title: "q1-pricing-brief",
+                href: "/artifacts/q1-pricing-brief",
+                kindLabel: "产物库",
+                createdAt: 1_800_000_090,
+              },
+            ]}
+            onMention={vi.fn()}
+            onJumpToMessage={vi.fn()}
+            onArchived={vi.fn()}
+            onDisbanded={vi.fn()}
+          />
+        </MemberDirectoryProvider>
+        <Routes>
+          <Route path="*" element={<LocProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "打开产物 q1-pricing-brief" }));
+    expect(screen.getByTestId("loc-probe").textContent).toBe("/artifacts?slug=q1-pricing-brief");
+  });
+
+  it("P0-13: 解散群聊文案如实说明停止协作与最长 90 天保留清理，不再误称永久删除", async () => {
+    render(
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <GroupCollabRail
+            room={room}
+            context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+            driver={null}
+            live={new Map()}
+            busy={false}
+            open
+            activeTab="settings"
+            onSelectTab={vi.fn()}
+            attachments={[]}
+            deliverables={[]}
+            onMention={vi.fn()}
+            onJumpToMessage={vi.fn()}
+            onArchived={vi.fn()}
+            onDisbanded={vi.fn()}
+          />
+        </MemberDirectoryProvider>
+      </MemoryRouter>,
+    );
+
+    const railText = screen.getByTestId("group-collab-rail").textContent ?? "";
+    expect(railText).not.toContain("永久删除");
+    expect(railText).toContain("90 天");
+
+    fireEvent.click(screen.getByRole("button", { name: "解散群聊" }));
+    await waitFor(() => expect(h.confirm).toHaveBeenCalledTimes(1));
+    const confirmArg = h.confirm.mock.calls[0]?.[0] as { body?: string } | undefined;
+    expect(confirmArg?.body ?? "").not.toContain("永久删除");
+    expect(confirmArg?.body ?? "").toContain("90 天");
+    expect(confirmArg?.body ?? "").toContain("不能恢复");
   });
 });

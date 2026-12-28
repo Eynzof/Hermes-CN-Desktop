@@ -444,6 +444,15 @@ fn ensure_flow_matches_home(flow_id: Option<&str>, current: &str) -> Result<(), 
     Ok(())
 }
 
+fn ensure_local_onboarding_mode(mode: crate::connection::ConnectionMode) -> Result<(), AppError> {
+    if mode == crate::connection::ConnectionMode::Remote {
+        return Err(AppError::InvalidRequest(
+            "当前已连接远程 Hermes，桌面端消息接入向导仅管理本机配置，不会写入本机 .env 或修改远程服务器。请直接在远程主机配置消息平台，或切回本机内置内核后再操作。".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// 扫码或验证密钥期间用户可能切了档案：必须明确指定目标档案，且不能写进另一个档案。
 fn ensure_same_home(expected: Option<&str>, current: &str) -> Result<(), AppError> {
     let Some(expected) = expected.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -1550,12 +1559,30 @@ fn apply_patch_from_input_with_existing(
                     patch.insert("FEISHU_APP_SECRET".to_string(), secret.trim().to_string());
                 }
             }
-            patch
-                .entry("FEISHU_DOMAIN".to_string())
-                .or_insert_with(|| "feishu".to_string());
-            patch
-                .entry("FEISHU_CONNECTION_MODE".to_string())
-                .or_insert_with(|| "websocket".to_string());
+            if patch
+                .get("FEISHU_DOMAIN")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+            {
+                let fallback = existing_env
+                    .and_then(|env| env.get("FEISHU_DOMAIN"))
+                    .filter(|v| !v.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "feishu".to_string());
+                patch.insert("FEISHU_DOMAIN".to_string(), fallback);
+            }
+            if patch
+                .get("FEISHU_CONNECTION_MODE")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+            {
+                let fallback = existing_env
+                    .and_then(|env| env.get("FEISHU_CONNECTION_MODE"))
+                    .filter(|v| !v.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "websocket".to_string());
+                patch.insert("FEISHU_CONNECTION_MODE".to_string(), fallback);
+            }
             if let Some(connection_mode) = patch.get("FEISHU_CONNECTION_MODE").cloned() {
                 patch.insert(
                     "FEISHU_CONNECTION_MODE".to_string(),
@@ -1635,12 +1662,30 @@ fn apply_patch_from_input_with_existing(
                     }
                 }
             }
-            patch
-                .entry("WEIXIN_BASE_URL".to_string())
-                .or_insert_with(|| WEIXIN_BASE_URL.to_string());
-            patch
-                .entry("WEIXIN_CDN_BASE_URL".to_string())
-                .or_insert_with(|| WEIXIN_CDN_BASE_URL.to_string());
+            if patch
+                .get("WEIXIN_BASE_URL")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+            {
+                let fallback = existing_env
+                    .and_then(|env| env.get("WEIXIN_BASE_URL"))
+                    .filter(|v| !v.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| WEIXIN_BASE_URL.to_string());
+                patch.insert("WEIXIN_BASE_URL".to_string(), fallback);
+            }
+            if patch
+                .get("WEIXIN_CDN_BASE_URL")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+            {
+                let fallback = existing_env
+                    .and_then(|env| env.get("WEIXIN_CDN_BASE_URL"))
+                    .filter(|v| !v.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| WEIXIN_CDN_BASE_URL.to_string());
+                patch.insert("WEIXIN_CDN_BASE_URL".to_string(), fallback);
+            }
             if let Some(dm_policy) = patch.get("WEIXIN_DM_POLICY").cloned() {
                 patch.insert(
                     "WEIXIN_DM_POLICY".to_string(),
@@ -1685,6 +1730,13 @@ fn apply_patch_from_input_with_existing(
     Ok(patch)
 }
 
+fn allows_explicit_clear(key: &str) -> bool {
+    matches!(
+        key,
+        "WEIXIN_ALLOWED_USERS" | "WEIXIN_GROUP_ALLOWED_USERS" | "FEISHU_ALLOWED_USERS"
+    )
+}
+
 fn merge_existing_platform_values(
     platform: ImPlatform,
     patch: &mut BTreeMap<String, String>,
@@ -1694,6 +1746,9 @@ fn merge_existing_platform_values(
         return;
     };
     for key in platform.allowed_keys() {
+        if allows_explicit_clear(key) && patch.contains_key(*key) {
+            continue;
+        }
         let patch_is_missing = patch
             .get(*key)
             .map(|value| value.trim().is_empty())
@@ -2229,10 +2284,15 @@ pub async fn im_onboarding_state(
     input: ImOnboardingStateInput,
     state: State<'_, AppState>,
 ) -> Result<ImOnboardingStateResult, AppError> {
-    let (hermes_home, current_profile) = {
+    let (hermes_home, current_profile, connection_mode) = {
         let inner = state.inner.lock()?;
-        (inner.hermes_home.clone(), inner.current_profile.clone())
+        (
+            inner.hermes_home.clone(),
+            inner.current_profile.clone(),
+            inner.connection_mode,
+        )
     };
+    ensure_local_onboarding_mode(connection_mode)?;
     tokio::task::spawn_blocking(move || {
         state_snapshot(input.platform, &hermes_home, &current_profile)
     })
@@ -2245,7 +2305,11 @@ pub async fn im_onboarding_begin(
     input: ImOnboardingBeginInput,
     state: State<'_, AppState>,
 ) -> Result<ImOnboardingBeginResult, AppError> {
-    let origin_home = state.inner.lock()?.hermes_home.clone();
+    let (origin_home, connection_mode) = {
+        let inner = state.inner.lock()?;
+        (inner.hermes_home.clone(), inner.connection_mode)
+    };
+    ensure_local_onboarding_mode(connection_mode)?;
     let result = match input.platform {
         ImPlatform::Feishu => begin_feishu(&input).await,
         ImPlatform::Weixin => begin_weixin(&input).await,
@@ -2270,9 +2334,10 @@ pub async fn im_onboarding_poll(
     }
 }
 
-/// 校验凭据并原子写入 `.env`（含档案防串写核对与备份）。
+/// 校验凭据并原子写入 `.env`（含远程模式门禁、档案防串写核对与备份）。
 ///
-/// 抽成独立辅助以便单元测试不依赖 `tauri::State` 就能验证失败回滚与防互踢逻辑。
+/// 抽成独立辅助以便单元测试不依赖 `tauri::State` 就能验证远程拒绝、失败回滚与防互踢逻辑。
+#[cfg(test)]
 async fn verify_and_apply_env_patch<F>(
     input: &ImOnboardingApplyInput,
     hermes_home: &str,
@@ -2283,6 +2348,32 @@ async fn verify_and_apply_env_patch<F>(
 where
     F: Fn() -> Result<String, AppError>,
 {
+    verify_and_apply_env_patch_in_mode(
+        input,
+        hermes_home,
+        api_base_url,
+        session_token,
+        crate::connection::ConnectionMode::Managed,
+        current_home,
+        || Ok(crate::connection::ConnectionMode::Managed),
+    )
+    .await
+}
+
+async fn verify_and_apply_env_patch_in_mode<FH, FM>(
+    input: &ImOnboardingApplyInput,
+    hermes_home: &str,
+    api_base_url: &str,
+    session_token: Option<&str>,
+    connection_mode: crate::connection::ConnectionMode,
+    current_home: FH,
+    current_mode: FM,
+) -> Result<(PathBuf, Option<PathBuf>, BTreeMap<String, String>), AppError>
+where
+    FH: Fn() -> Result<String, AppError>,
+    FM: Fn() -> Result<crate::connection::ConnectionMode, AppError>,
+{
+    ensure_local_onboarding_mode(connection_mode)?;
     let expected_home = input.expected_hermes_home.as_deref();
     ensure_same_home(expected_home, hermes_home)?;
     ensure_flow_matches_home(input.flow_id.as_deref(), hermes_home)?;
@@ -2295,24 +2386,28 @@ where
         && (input.flow_id.is_some() || input.manual_credentials.is_some())
     {
         dingtalk::verify(&patch).await?;
-        // 验证要联网，等的这几秒里也可能切档案。
+        // 验证要联网，等的这几秒里也可能切档案或切远程模式。
+        ensure_local_onboarding_mode(current_mode()?)?;
         ensure_same_home(expected_home, &current_home()?)?;
     } else if input.platform == ImPlatform::Wecom {
         let gateway_connected = wecom::is_gateway_connected(api_base_url, session_token).await;
         if wecom::should_verify(&existing_env, &patch, gateway_connected) {
             wecom::verify(&patch, Some(&existing_env)).await?;
-            // 验证要连 WS，等的这几秒里也可能切档案。
+            // 验证要连 WS，等的这几秒里也可能切档案或切远程模式。
+            ensure_local_onboarding_mode(current_mode()?)?;
             ensure_same_home(expected_home, &current_home()?)?;
         }
     } else if input.platform == ImPlatform::Qqbot {
         let need_verify = qq::credentials_changed(&existing_env, &patch);
         if need_verify {
             qq::verify(&patch).await?;
-            // 预检需要请求 QQ 开放平台接口，等的这几秒里也可能切档案。
+            // 预检需要请求 QQ 开放平台接口，等的这几秒里也可能切档案或切远程模式。
+            ensure_local_onboarding_mode(current_mode()?)?;
             ensure_same_home(expected_home, &current_home()?)?;
         }
     }
 
+    ensure_local_onboarding_mode(current_mode()?)?;
     ensure_same_home(expected_home, &current_home()?)?;
     ensure_flow_matches_home(input.flow_id.as_deref(), &current_home()?)?;
     let backup = write_env_patch(&path, input.platform, &patch)?;
@@ -2327,21 +2422,24 @@ pub async fn im_onboarding_apply(
     input: ImOnboardingApplyInput,
     state: State<'_, AppState>,
 ) -> Result<ImOnboardingApplyResult, AppError> {
-    let (hermes_home, current_profile, api_base_url, session_token) = {
+    let (hermes_home, current_profile, api_base_url, session_token, connection_mode) = {
         let inner = state.inner.lock()?;
         (
             inner.hermes_home.clone(),
             inner.current_profile.clone(),
             inner.api_base_url.clone(),
             inner.session_token.clone(),
+            inner.connection_mode,
         )
     };
-    let (path, backup, patch) = verify_and_apply_env_patch(
+    let (path, backup, patch) = verify_and_apply_env_patch_in_mode(
         &input,
         &hermes_home,
         &api_base_url,
         session_token.as_deref(),
+        connection_mode,
         || Ok(state.inner.lock()?.hermes_home.clone()),
+        || Ok(state.inner.lock()?.connection_mode),
     )
     .await?;
     let restart = restart_gateway(&state, input.restart_gateway.unwrap_or(true)).await;
@@ -2767,6 +2865,73 @@ mod tests {
     }
 
     #[test]
+    fn weixin_saved_credentials_policy_update_preserves_custom_base_url_and_clears_allowlist() {
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: None,
+            settings: BTreeMap::from([
+                ("WEIXIN_DM_POLICY".to_string(), "pairing".to_string()),
+                ("WEIXIN_ALLOW_ALL_USERS".to_string(), "false".to_string()),
+                ("WEIXIN_ALLOWED_USERS".to_string(), "".to_string()),
+                ("WEIXIN_GROUP_POLICY".to_string(), "disabled".to_string()),
+                ("WEIXIN_GROUP_ALLOWED_USERS".to_string(), "".to_string()),
+            ]),
+            restart_gateway: Some(false),
+            expected_hermes_home: None,
+        };
+        let existing = BTreeMap::from([
+            ("WEIXIN_ACCOUNT_ID".to_string(), "wx_bot_saved".to_string()),
+            ("WEIXIN_TOKEN".to_string(), "token-saved".to_string()),
+            (
+                "WEIXIN_BASE_URL".to_string(),
+                "https://custom.weixin.internal".to_string(),
+            ),
+            (
+                "WEIXIN_CDN_BASE_URL".to_string(),
+                "https://custom.cdn.internal/c2c".to_string(),
+            ),
+            ("WEIXIN_DM_POLICY".to_string(), "allowlist".to_string()),
+            (
+                "WEIXIN_ALLOWED_USERS".to_string(),
+                "wxid_old_user".to_string(),
+            ),
+            ("WEIXIN_HOME_CHANNEL".to_string(), "wxid_owner".to_string()),
+        ]);
+
+        let patch = apply_patch_from_input_with_existing(&input, Some(&existing)).unwrap();
+
+        assert_eq!(
+            patch.get("WEIXIN_ACCOUNT_ID").map(String::as_str),
+            Some("wx_bot_saved")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_TOKEN").map(String::as_str),
+            Some("token-saved")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_BASE_URL").map(String::as_str),
+            Some("https://custom.weixin.internal")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_CDN_BASE_URL").map(String::as_str),
+            Some("https://custom.cdn.internal/c2c")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_DM_POLICY").map(String::as_str),
+            Some("pairing")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_ALLOWED_USERS").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(
+            patch.get("WEIXIN_HOME_CHANNEL").map(String::as_str),
+            Some("wxid_owner")
+        );
+    }
+
+    #[test]
     fn parse_env_ignores_comments() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(".env");
@@ -3070,6 +3235,76 @@ mod tests {
 
         FLOWS.lock().unwrap().remove(&flow_id);
         FLOW_HOMES.lock().unwrap().remove(&flow_id);
+    }
+
+    #[tokio::test]
+    async fn remote_mode_rejects_im_onboarding_before_touching_local_env() {
+        let home = TempDir::new().unwrap();
+        let home_str = home.path().to_string_lossy().to_string();
+        let env_file = home.path().join(".env");
+        fs::write(&env_file, "ORIGINAL=keep\n").unwrap();
+
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Weixin,
+            flow_id: None,
+            manual_credentials: Some(ImManualCredentials {
+                account_id: Some("wx_remote_test".to_string()),
+                token: Some("tok_remote_test".to_string()),
+                ..Default::default()
+            }),
+            settings: BTreeMap::from([("WEIXIN_DM_POLICY".to_string(), "open".to_string())]),
+            restart_gateway: Some(true),
+            expected_hermes_home: Some(home_str.clone()),
+        };
+
+        let err = verify_and_apply_env_patch_in_mode(
+            &input,
+            &home_str,
+            "https://remote.example.test",
+            None,
+            crate::connection::ConnectionMode::Remote,
+            || Ok(home_str.clone()),
+            || Ok(crate::connection::ConnectionMode::Remote),
+        )
+        .await
+        .expect_err("Remote mode must reject IM onboarding writes to local disk");
+
+        assert!(
+            err.to_string().contains("远程"),
+            "error should clearly mention remote mode: {err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&env_file).unwrap(),
+            "ORIGINAL=keep\n",
+            "local .env must stay untouched in Remote mode"
+        );
+        assert!(
+            !home.path().join("weixin").exists(),
+            "local weixin account store must not be created in Remote mode"
+        );
+        assert!(
+            !home.path().join(".env.backups").exists(),
+            "local .env backup must not be created in Remote mode"
+        );
+    }
+
+    #[test]
+    fn feishu_state_populates_plain_connection_mode_while_redacting_preview() {
+        let dir = TempDir::new().unwrap();
+        for mode in ["websocket", "webhook"] {
+            fs::write(
+                dir.path().join(".env"),
+                format!("FEISHU_CONNECTION_MODE={mode}\nFEISHU_APP_SECRET=top-secret\n"),
+            )
+            .unwrap();
+            let state = state_snapshot(ImPlatform::Feishu, dir.path().to_str().unwrap(), "default")
+                .unwrap();
+            let entry = &state.configured["FEISHU_CONNECTION_MODE"];
+            assert!(entry.is_set);
+            assert_eq!(entry.value.as_deref(), Some(mode));
+            // Preview remains redacted, proving why frontend must read `.value`.
+            assert_ne!(entry.redacted_value.as_deref(), Some(mode));
+        }
     }
 }
 

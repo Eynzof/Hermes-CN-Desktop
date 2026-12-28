@@ -25,7 +25,21 @@ export interface GroupDeliverableRef {
 }
 
 const ARCHIVE_CODE_RE = /\b([A-Z]{2,8}-\d{4}-\d{3,6})\b/g;
-const ARTIFACT_LINK_RE = /\/artifacts\/([A-Za-z0-9._-]+)/g;
+const ARTIFACT_LINK_RE = /\/artifacts(?:\/|\?slug=)([A-Za-z0-9._-]+)/g;
+
+/** Normalize legacy `/artifacts/<slug>` links into the registered `/artifacts?slug=<slug>` route. */
+export function normalizeArtifactLibraryHref(href: string): string {
+  const trimmed = href.trim();
+  const match = /^\/artifacts\/([^/?#]+)$/.exec(trimmed);
+  if (!match) return trimmed;
+  let slug = match[1]!;
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {
+    // Keep raw segment when malformed.
+  }
+  return `/artifacts?slug=${encodeURIComponent(slug)}`;
+}
 
 function cleanHeadingTitle(line: string): string {
   return line
@@ -97,7 +111,7 @@ export function extractDeliverablesFromText(input: {
       memberId: input.memberId,
       authorName: input.authorName,
       title: slug,
-      href: `/artifacts/${encodeURIComponent(slug)}`,
+      href: `/artifacts?slug=${encodeURIComponent(slug)}`,
       kindLabel: "产物库",
       createdAt: input.createdAt,
     });

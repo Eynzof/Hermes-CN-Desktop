@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import type {
   GroupRoom,
   GroupRoomContext,
@@ -63,7 +62,6 @@ function CollabMemberCard({
   onPromoteLead: () => void;
   onError: (msg: string) => void;
 }) {
-  const navigate = useNavigate();
   const { name, profile } = useMemberIdentity(member);
   const openChat = useOpenAgentChat();
   const isWorking = status?.phase === "working";
@@ -77,9 +75,6 @@ function CollabMemberCard({
 
   const handlePrivateChat = () => {
     openChat.mutate(member.profile, {
-      onSuccess: (sessionId) => {
-        navigate(`/tasks/${encodeURIComponent(sessionId)}?profile=${encodeURIComponent(member.profile)}`);
-      },
       onError: (err) => onError(groupErrorText(err)),
     });
   };

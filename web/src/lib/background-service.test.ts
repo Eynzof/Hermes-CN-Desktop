@@ -35,7 +35,8 @@ describe("background-service helpers", () => {
     expect(imPlatformLabel("wecom")).toBe("企业微信");
     expect(imPlatformLabel("dingtalk")).toBe("钉钉");
     expect(imPlatformLabel("qqbot")).toBe("QQ");
-    expect(imPlatformRoute("qqbot")).toBe("/im/qqbot");
+    expect(imPlatformRoute("qqbot")).toBe("/im/qq");
+    expect(imPlatformRoute("qq")).toBe("/im/qq");
 
     expect(platformHealthTone("connected")).toBe("ok");
     expect(platformHealthTone("connecting")).toBe("warn");
