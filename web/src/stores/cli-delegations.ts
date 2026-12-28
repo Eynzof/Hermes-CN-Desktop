@@ -12,8 +12,9 @@ import {
   type CliDelegationResult,
   type CliDelegationSubEvent,
 } from "../lib/cli-delegation";
+import { parseToolResultRecord, toolResultError } from "../lib/tool-result";
 
-// CLI 委派（Claude Code / Codex）监视状态。
+// CLI 委派（Claude Code / Codex / DeepSeek Harness / Gemini CLI）监视状态。
 //
 // 数据来源两条路，事件源优先（Core P-047，tui_gateway/cli_delegation.py）：
 //   delegation.cli.started / .output / .completed，delegation_id == tool_call_id。
@@ -46,6 +47,7 @@ export interface CliDelegationEntry {
   outputTail: string;
   timeline: CliDelegationSubEvent[];
   result?: CliDelegationResult;
+  errorText?: string;
   truncated?: boolean;
 }
 
@@ -64,7 +66,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 const numOrUndef = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 const asAgent = (v: unknown): CliDelegationAgent | null =>
-  v === "claude-code" || v === "codex" ? v : null;
+  v === "claude-code" || v === "codex" || v === "dsh" || v === "gemini" ? v : null;
 
 const asStatus = (v: unknown): CliDelegationStatus =>
   v === "completed" || v === "failed" || v === "killed" || v === "lost" || v === "detached"
@@ -192,6 +194,11 @@ export function applyCompleted(
   const prev = list[idx]!;
   const outputTail = str(payload.output_tail);
   const completedResult = resultFromWire(payload.result);
+  const completedError =
+    str(payload.error).trim() ||
+    (isRecord(payload.result) ? str(payload.result.error).trim() : "") ||
+    (completedResult?.isError ? str(completedResult.text).trim() : "") ||
+    prev.errorText;
   const next: CliDelegationEntry = {
     ...prev,
     status: asStatus(payload.status),
@@ -202,6 +209,7 @@ export function applyCompleted(
     outputTail: outputTail || prev.outputTail,
     workdir: completedResult?.workdir ?? prev.workdir,
     result: mergeResult(prev.result, completedResult),
+    ...(completedError ? { errorText: completedError } : {}),
     timeline:
       prev.timeline.length === 0 && outputTail
         ? timelineFromOutput(prev.agent, outputTail, TIMELINE_CAP)
@@ -210,16 +218,21 @@ export function applyCompleted(
   return list.map((item) => (item.id === id ? next : item));
 }
 
-/** 旧内核回退：tool.start 的截断 context 临时判定。 */
+/** 回退：tool.start 的 args.command（优先）或截断 context 临时判定。 */
 export function applyFallbackToolStart(
   list: CliDelegationEntry[],
   payload: Record<string, unknown>,
   now: number,
 ): CliDelegationEntry[] {
-  if (payload.name !== "terminal") return list;
-  const id = str(payload.tool_id);
+  const toolName = str(payload.name) || str(payload.tool_name);
+  if (toolName !== "terminal") return list;
+  const id = str(payload.tool_id) || str(payload.tool_call_id);
   if (!id) return list;
-  const spec = classifyFromContext(str(payload.context) || undefined);
+  const args = isRecord(payload.args) ? payload.args : undefined;
+  const command = args ? str(args.command) : "";
+  const spec = command
+    ? classifyCliDelegation(command, args)
+    : classifyFromContext(str(payload.context) || undefined, args);
   if (!spec) return list;
   if (list.some((item) => item.id === id)) return list;
   const entry: CliDelegationEntry = {
@@ -230,6 +243,7 @@ export function applyFallbackToolStart(
     status: "running",
     mode: spec.mode,
     promptExcerpt: spec.promptExcerpt,
+    ...(command ? { command } : {}),
     workdir: spec.workdir,
     flags: spec.flags,
     startedAt: now,
@@ -239,16 +253,61 @@ export function applyFallbackToolStart(
   return capList([...list, entry]);
 }
 
-const FAILURE_STATUSES = new Set(["error", "blocked", "disabled", "pending_approval"]);
+const FAILURE_STATUSES = new Set(["error", "failed", "blocked", "disabled", "pending_approval"]);
 
-/** 旧内核回退：tool.complete 的全量 args.command 权威确认与终态。 */
+function resolveToolFailure(params: {
+  payloadError?: unknown;
+  isErrorFlag?: boolean;
+  resultObj?: Record<string, unknown>;
+  rawResult?: unknown;
+  exitCode?: number;
+  stateIsError?: boolean;
+  explicitErrorText?: string;
+}): { failed: boolean; errorText?: string } {
+  const { payloadError, isErrorFlag, resultObj, rawResult, exitCode, stateIsError, explicitErrorText } = params;
+  const statusStr = str(resultObj?.status);
+  const statusFailed = FAILURE_STATUSES.has(statusStr);
+  const statusDetail = statusFailed
+    ? (str(resultObj?.message).trim() ||
+      str(resultObj?.note).trim() ||
+      str(resultObj?.detail).trim() ||
+      statusStr)
+    : undefined;
+  const rawPlainError =
+    (isErrorFlag || stateIsError) && typeof rawResult === "string" && rawResult.trim() && !resultObj
+      ? rawResult.trim()
+      : undefined;
+
+  const errorText =
+    (typeof explicitErrorText === "string" && explicitErrorText.trim() ? explicitErrorText.trim() : undefined) ??
+    (typeof payloadError === "string" && payloadError.trim() ? payloadError.trim() : undefined) ??
+    toolResultError(resultObj ?? rawResult) ??
+    statusDetail ??
+    rawPlainError;
+
+  const failed =
+    Boolean(stateIsError) ||
+    Boolean(isErrorFlag) ||
+    payloadError === true ||
+    Boolean(errorText) ||
+    statusFailed ||
+    resultObj?.success === false ||
+    resultObj?.error === true ||
+    (typeof resultObj?.error === "object" && resultObj.error !== null) ||
+    (exitCode !== undefined && exitCode !== 0);
+
+  return { failed, errorText };
+}
+
+/** 回退：tool.complete 的全量 args.command 权威确认与终态（兼容对象型与 Canonical JSON 字符串型 result）。 */
 export function applyFallbackToolComplete(
   list: CliDelegationEntry[],
   payload: Record<string, unknown>,
   now: number,
 ): CliDelegationEntry[] {
-  if (payload.name !== "terminal") return list;
-  const id = str(payload.tool_id);
+  const toolName = str(payload.name) || str(payload.tool_name);
+  if (toolName !== "terminal") return list;
+  const id = str(payload.tool_id) || str(payload.tool_call_id);
   if (!id) return list;
   const idx = list.findIndex((item) => item.id === id);
   const prev = idx >= 0 ? list[idx]! : undefined;
@@ -263,13 +322,20 @@ export function applyFallbackToolComplete(
     return prev ? list.filter((item) => item.id !== id) : list;
   }
 
-  const result = isRecord(payload.result) ? payload.result : undefined;
-  const output = result ? str(result.output) : "";
+  const result = parseToolResultRecord(payload.result);
+  const output = result
+    ? str(result.output)
+    : typeof payload.result === "string"
+      ? payload.result
+      : "";
   const exitCode = result && typeof result.exit_code === "number" ? result.exit_code : undefined;
-  const failed =
-    FAILURE_STATUSES.has(str(result?.status)) ||
-    Boolean(result?.error) ||
-    (exitCode !== undefined && exitCode !== 0);
+  const { failed, errorText } = resolveToolFailure({
+    payloadError: payload.error,
+    isErrorFlag: payload.is_error === true,
+    resultObj: result,
+    rawResult: payload.result,
+    exitCode,
+  });
 
   const background = Boolean(spec.flags.background);
   // 新内核后台 tool.complete 只是“进程已启动”，真正终态仍由原生 watcher
@@ -284,6 +350,7 @@ export function applyFallbackToolComplete(
       : "completed";
   const extractedResult = background ? undefined : extractResult(spec.agent, output);
   const parsedTimeline = background ? [] : timelineFromOutput(spec.agent, output, TIMELINE_CAP);
+  const finalErrorText = errorText ?? prev?.errorText;
 
   const entry: CliDelegationEntry = {
     id,
@@ -305,6 +372,7 @@ export function applyFallbackToolComplete(
       ? (prev?.timeline ?? [])
       : (parsedTimeline.length ? parsedTimeline : (prev?.timeline ?? [])),
     result: background ? prev?.result : mergeResult(prev?.result, extractedResult),
+    ...(finalErrorText ? { errorText: finalErrorText } : {}),
   };
   return prev ? list.map((item) => (item.id === id ? entry : item)) : capList([...list, entry]);
 }
@@ -318,6 +386,7 @@ export function entryFromHistoryToolPart(part: {
   name: string;
   input?: unknown;
   output?: unknown;
+  errorText?: string;
   state: string;
   startedAt?: number;
   completedAt?: number;
@@ -329,11 +398,21 @@ export function entryFromHistoryToolPart(part: {
   const spec = classifyCliDelegation(command, args);
   if (!spec) return null;
 
-  const output = isRecord(part.output) ? str((part.output as Record<string, unknown>).output) : str(part.output);
+  const resultObj = parseToolResultRecord(part.output);
+  const output = resultObj ? str(resultObj.output) : str(part.output);
+  const exitCode = resultObj && typeof resultObj.exit_code === "number" ? resultObj.exit_code : undefined;
+  const { failed, errorText } = resolveToolFailure({
+    resultObj,
+    rawResult: part.output,
+    exitCode,
+    stateIsError: part.state === "error",
+    explicitErrorText: part.errorText,
+  });
+
   const background = Boolean(spec.flags.background);
   const extractedResult = background || !output ? undefined : extractResult(spec.agent, output);
   const status: CliDelegationStatus =
-    part.state === "error" ? "failed" : part.state === "running" ? "running" : background ? "detached" : "completed";
+    failed ? "failed" : part.state === "running" ? "running" : background ? "detached" : "completed";
   return {
     id: part.toolCallId,
     agent: spec.agent,
@@ -347,9 +426,11 @@ export function entryFromHistoryToolPart(part: {
     flags: spec.flags,
     startedAt: part.startedAt ?? 0,
     completedAt: part.completedAt,
+    exitCode: exitCode ?? null,
     outputTail: background ? "" : output.slice(-OUTPUT_TAIL_CAP),
     timeline: background ? [] : timelineFromOutput(spec.agent, output, TIMELINE_CAP),
     result: extractedResult,
+    ...(errorText ? { errorText } : {}),
   };
 }
 
@@ -419,7 +500,8 @@ export const routeCliDelegationGatewayEventAtom = atom(
 
     if (nativeCliSessions.has(sid) && type === "tool.start") return;
     if (type !== "tool.start" && type !== "tool.complete") return;
-    if (payload.name !== "terminal") return;
+    const toolName = str(payload.name) || str(payload.tool_name);
+    if (toolName !== "terminal") return;
 
     set(cliDelegationsBySessionAtom, (state) => {
       const prevList = state[sid] ?? [];

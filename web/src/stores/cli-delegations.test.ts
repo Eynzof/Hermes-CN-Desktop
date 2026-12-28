@@ -185,6 +185,68 @@ describe("事件源路径（新内核 delegation.cli.*）", () => {
     }));
     expect(list()[0]!.status).toBe("running");
   });
+
+  it("支持 dsh 与 gemini 原生 delegation.cli.* 全生命周期", () => {
+    const { route, list } = makeStore();
+    for (const [id, agent, mode, excerpt, model] of [
+      ["call-dsh", "dsh", "headless", "修复 parser 单测", "deepseek-v4-pro"],
+      ["call-gem", "gemini", "print", "审查 API 路由", "gemini-2.5-pro"],
+    ] as const) {
+      route(
+        ev("delegation.cli.started", {
+          delegation_id: id,
+          tool_id: id,
+          agent,
+          mode,
+          execution: "foreground",
+          prompt_excerpt: excerpt,
+          workdir: "/repo",
+          flags: { model },
+        }),
+        1000,
+      );
+      route(
+        ev("delegation.cli.output", {
+          delegation_id: id,
+          chunk: `running ${agent}\n`,
+          events: [
+            { kind: "init", session_id: `${id}-sess`, model, workdir: "/repo" },
+            { kind: "tool_use", tool_name: "read_file", text: "src/index.ts" },
+          ],
+        }),
+        1500,
+      );
+      route(
+        ev("delegation.cli.completed", {
+          delegation_id: id,
+          agent,
+          execution: "foreground",
+          status: "completed",
+          exit_code: 0,
+          duration_s: 3.2,
+          output_tail: "done",
+          result: { session_id: `${id}-sess`, model, total_tokens: 512 },
+        }),
+        4200,
+      );
+    }
+
+    expect(list()).toHaveLength(2);
+    expect(list()[0]).toMatchObject({
+      id: "call-dsh",
+      agent: "dsh",
+      status: "completed",
+      promptExcerpt: "修复 parser 单测",
+      result: { sessionId: "call-dsh-sess", model: "deepseek-v4-pro", totalTokens: 512 },
+    });
+    expect(list()[1]).toMatchObject({
+      id: "call-gem",
+      agent: "gemini",
+      status: "completed",
+      promptExcerpt: "审查 API 路由",
+      result: { sessionId: "call-gem-sess", model: "gemini-2.5-pro", totalTokens: 512 },
+    });
+  });
 });
 
 describe("回退路径（旧内核）", () => {
@@ -261,7 +323,78 @@ describe("回退路径（旧内核）", () => {
         result: { output: "boom", exit_code: 1, error: "exit 1" },
       }),
     );
-    expect(list()[0]).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(list()[0]).toMatchObject({ status: "failed", exitCode: 1, errorText: "exit 1" });
+  });
+
+  it("Canonical tool.complete 字符串型 result + is_error=true 准确落入 failed 并保留错误详情", () => {
+    const { route, list } = makeStore();
+    const errText = "pty requires background=true in headless mode";
+    route(
+      ev("tool.complete", {
+        tool_id: "call-canon-err",
+        name: "terminal",
+        args: {
+          command: 'codex exec -m gpt-6.3-astra --effort high --sandbox workspace-write "修复登录问题"',
+          pty: true,
+        },
+        is_error: true,
+        result: JSON.stringify({ error: errText }),
+      }),
+    );
+    expect(list()[0]).toMatchObject({
+      id: "call-canon-err",
+      agent: "codex",
+      status: "failed",
+      promptExcerpt: "修复登录问题",
+      errorText: errText,
+    });
+
+    route(
+      ev("tool.complete", {
+        tool_id: "call-canon-exit",
+        name: "terminal",
+        args: { command: "dsh headless --json 'run tests'" },
+        is_error: true,
+        result: JSON.stringify({ output: "failed test", exit_code: 1 }),
+      }),
+    );
+    expect(list()[1]).toMatchObject({
+      id: "call-canon-exit",
+      agent: "dsh",
+      status: "failed",
+      exitCode: 1,
+    });
+
+    route(
+      ev("tool.complete", {
+        tool_id: "call-canon-status",
+        name: "terminal",
+        args: { command: "gemini -p 'check repo' -o json" },
+        result: JSON.stringify({ status: "error", message: "missing GEMINI_API_KEY" }),
+      }),
+    );
+    expect(list()[2]).toMatchObject({
+      id: "call-canon-status",
+      agent: "gemini",
+      status: "failed",
+      errorText: "missing GEMINI_API_KEY",
+    });
+
+    route(
+      ev("tool.complete", {
+        tool_id: "call-canon-blank-err",
+        name: "terminal",
+        args: { command: "codex exec 'check whitespace error'" },
+        result: JSON.stringify({ output: "ok", error: "   ", exit_code: 0 }),
+      }),
+    );
+    expect(list()[3]).toMatchObject({
+      id: "call-canon-blank-err",
+      agent: "codex",
+      status: "completed",
+      exitCode: 0,
+    });
+    expect(list()[3]!.errorText).toBeUndefined();
   });
 
   it("message.start 不清空（后台委派跨回合存续）", () => {
@@ -344,5 +477,37 @@ describe("历史重载恢复", () => {
       output: { output: "Background process started", session_id: "proc_9" },
     });
     expect(entry).toMatchObject({ status: "detached", execution: "background" });
+  });
+
+  it("历史工具结果包含 JSON 字符串 error 或非零退出码时准确恢复为 failed", () => {
+    const errText = "pty requires background=true in headless mode";
+    const entry = entryFromHistoryToolPart({
+      toolCallId: "h-err-str",
+      name: "terminal",
+      state: "done",
+      input: { command: "codex exec --effort high 'fix bug'", pty: true },
+      output: JSON.stringify({ error: errText }),
+    });
+    expect(entry).toMatchObject({
+      id: "h-err-str",
+      agent: "codex",
+      status: "failed",
+      promptExcerpt: "fix bug",
+      errorText: errText,
+    });
+
+    const exitEntry = entryFromHistoryToolPart({
+      toolCallId: "h-err-exit",
+      name: "terminal",
+      state: "done",
+      input: { command: "gemini -p 'audit code' -o json" },
+      output: JSON.stringify({ output: "auth failed", exit_code: 41 }),
+    });
+    expect(exitEntry).toMatchObject({
+      id: "h-err-exit",
+      agent: "gemini",
+      status: "failed",
+      exitCode: 41,
+    });
   });
 });

@@ -5,6 +5,7 @@ import { Button } from "@hermes/shared-ui";
 import { Collapsible } from "@/components/ui/collapsible";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
+import { CLI_AGENT_LABELS } from "@/lib/cli-delegation";
 import { formatTokens } from "@/lib/format";
 import {
   activeCliDelegationCount,
@@ -283,16 +284,19 @@ function groupDelegations(roots: readonly SubagentNode[]): RootGroup[] {
   return groups;
 }
 
-// ── 外部 CLI 委派（Claude Code / Codex，P-047）────────────────────────────
+// ── 外部 CLI 委派（Claude Code / Codex / DeepSeek Harness / Gemini CLI）──
 
-const CLI_AGENT_LABELS: Record<CliDelegationEntry["agent"], string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
+const CLI_AGENT_BRAND_HINTS: Record<CliDelegationEntry["agent"], string> = {
+  "claude-code": "claude",
+  codex: "openai",
+  dsh: "deepseek",
+  gemini: "gemini",
 };
 
 const CLI_MODE_LABELS: Record<string, string> = {
   print: "单次任务",
   exec: "执行任务",
+  headless: "执行任务",
   review: "代码审查",
   resume: "继续对话",
   interactive: "交互对话",
@@ -358,7 +362,7 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
   const model =
     entry.result?.model ??
     (typeof entry.flags?.model === "string" ? entry.flags.model : "");
-  const brandHint = entry.agent === "claude-code" ? "claude" : "openai";
+  const brandHint = CLI_AGENT_BRAND_HINTS[entry.agent];
   const metaItems = [
     model ? CLI_AGENT_LABELS[entry.agent] : "",
     entry.execution === "background" ? "后台" : "",
@@ -376,7 +380,16 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
     () => prepareSubagentTrace(cliStreamEntries(entry), mappedStatus),
     [entry, mappedStatus],
   );
-  const lastSummary = trace.summaries.at(-1);
+  const traceLastSummary = trace.summaries.at(-1);
+  const lastSummary =
+    entry.errorText && traceLastSummary?.isError !== true
+      ? {
+          at: entry.completedAt ?? entry.startedAt,
+          kind: "summary" as const,
+          text: entry.errorText,
+          isError: true,
+        }
+      : traceLastSummary;
 
   const metaParts = open
     ? [
@@ -399,7 +412,12 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
   const toggleOpen = () => setOpen((value) => !value);
 
   return (
-    <article className={s.card} data-status={mappedStatus} data-running={running ? "true" : undefined}>
+    <article
+      className={s.card}
+      data-agent={entry.agent}
+      data-status={mappedStatus}
+      data-running={running ? "true" : undefined}
+    >
       <SubagentCardHeader
         statusIcon={<CliStatusIcon status={entry.status} />}
         goal={goalText}
@@ -525,7 +543,7 @@ export function SubagentPanelContent({
           <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
           <p className={s.emptyTitle}>还没有子 Agent</p>
           <p className={s.emptyDesc}>
-            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex 等外部编程 Agent 时，
+            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex、DeepSeek Harness、Gemini CLI 等外部编程 Agent 时，
             这里会实时显示它们的层级、状态和输出。
           </p>
         </div>

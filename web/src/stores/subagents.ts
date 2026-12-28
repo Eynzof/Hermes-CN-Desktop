@@ -1,5 +1,6 @@
 import { atom } from "jotai";
 import type { GatewayEvent } from "@hermes/protocol";
+import { toolResultError } from "@/lib/tool-result";
 
 // 子代理（subagent）监视状态。后端（Hermes-CN-Core tui_gateway/server.py 的
 // _on_tool_progress）通过 /api/ws 下发 subagent.* 事件，payload 字段已与后端核对：
@@ -287,7 +288,9 @@ export function delegateTaskPayloads(
   const result = parseMaybeRecord(payload.result);
   const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];
   const tasks = rawTasks.length ? rawTasks.map(parseMaybeRecord) : [args];
-  const status: SubagentStatus = phase === "complete" ? (payload.error ? "failed" : "completed") : "running";
+  const resultError = toolResultError(payload.result);
+  const isFailed = Boolean(payload.error) || payload.is_error === true || Boolean(resultError);
+  const status: SubagentStatus = phase === "complete" ? (isFailed ? "failed" : "completed") : "running";
   const toolId = payload.tool_id || payload.tool_call_id || payload.id || "delegate_task";
   const progressText = firstString(payload.preview, payload.message, payload.context);
 
@@ -300,7 +303,7 @@ export function delegateTaskPayloads(
 
   return tasks.map((task, index) => {
     const goal = firstString(task.goal, args.goal, payload.context) || "子任务";
-    const summary = firstString(result.summary, payload.summary, payload.message);
+    const summary = firstString(result.summary, resultError, payload.error, payload.summary, payload.message);
     return {
       depth: 0,
       duration_seconds: payload.duration_s,
@@ -316,7 +319,7 @@ export function delegateTaskPayloads(
       toolsets: Array.isArray(task.toolsets) ? task.toolsets : Array.isArray(args.toolsets) ? args.toolsets : [],
       output_tail:
         phase === "complete" && summary
-          ? [{ is_error: Boolean(payload.error), preview: summary, tool: "delegate_task" }]
+          ? [{ is_error: isFailed, preview: summary, tool: "delegate_task" }]
           : undefined,
     } satisfies SubagentPayload;
   });

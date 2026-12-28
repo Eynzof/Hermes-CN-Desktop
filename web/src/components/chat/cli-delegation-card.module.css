@@ -1,6 +1,7 @@
-/* CLI 委派卡片（Claude Code / Codex）。视觉语汇对齐 message-timeline 的
-   ToolCard（12px、soft hover、状态点），但带边框容器让委派在工具链里
-   一眼可辨。颜色一律走 tokens，品牌点：Claude=accent 橙、Codex=ok 绿。 */
+/* CLI 委派卡片（Claude Code / Codex / DeepSeek Harness / Gemini CLI）。
+   视觉语汇对齐 message-timeline 的 ToolCard（12px、soft hover、状态点），
+   但带边框容器让委派在工具链里一眼可辨。颜色一律走 tokens，品牌点：
+   Claude=accent、Codex=ok、DSH=info、Gemini=plum。 */
 
 .card {
   width: 100%;
@@ -18,7 +19,8 @@
 }
 
 .card[data-status="failed"],
-.card[data-status="killed"] {
+.card[data-status="killed"],
+.card[data-status="lost"] {
   border-color: color-mix(in srgb, var(--h-err) 45%, var(--h-line));
 }
 
@@ -94,6 +96,14 @@
 
 .brandDot[data-agent="codex"] {
   background: var(--h-ok);
+}
+
+.brandDot[data-agent="dsh"] {
+  background: var(--h-info);
+}
+
+.brandDot[data-agent="gemini"] {
+  background: var(--plum);
 }
 
 .brandDot[data-dot="running"] {
@@ -262,6 +272,10 @@
 
 .errorNote {
   color: var(--h-err);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .actions {

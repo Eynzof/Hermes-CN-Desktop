@@ -1,7 +1,7 @@
-// CLI 委派卡片：聊天流里把识别出的 Claude Code / Codex 委派从普通 ToolCard
-// 升级为品牌化展示——任务摘要、运行状态与计时、实时时间线（后台委派）、
-// 结构化结果（session_id / 轮数 / 成本），并提供复制 session_id（--resume 用）
-// 与复制完整命令的动作。数据来源见 stores/cli-delegations.ts。
+// CLI 委派卡片：聊天流里把识别出的外部编程 Agent（Claude Code / Codex /
+// DeepSeek Harness / Gemini CLI）委派从普通 ToolCard 升级为品牌化展示——
+// 任务摘要、运行状态与计时、实时时间线（后台委派）、结构化结果与错误信息，
+// 并提供复制 session_id 与复制完整命令的动作。数据来源见 stores/cli-delegations.ts。
 import { useEffect, useState } from "react";
 import { NavAgentIcon } from "@hermes/icons";
 import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
@@ -13,13 +13,10 @@ import {
   type CliDelegationEntry,
   type CliDelegationStatus,
 } from "@/stores/cli-delegations";
-import type { CliDelegationSubEvent } from "@/lib/cli-delegation";
+import { CLI_AGENT_LABELS, type CliDelegationSubEvent } from "@/lib/cli-delegation";
 import s from "./cli-delegation-card.module.css";
 
-const AGENT_LABELS: Record<CliDelegationEntry["agent"], string> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-};
+const AGENT_LABELS = CLI_AGENT_LABELS;
 
 const STATUS_LABELS: Record<CliDelegationStatus, string> = {
   running: "执行中",
@@ -33,6 +30,7 @@ const STATUS_LABELS: Record<CliDelegationStatus, string> = {
 const MODE_LABELS: Record<string, string> = {
   print: "单次任务",
   exec: "执行任务",
+  headless: "执行任务",
   review: "代码审查",
   resume: "继续对话",
   interactive: "交互对话",
@@ -62,20 +60,13 @@ export function entryFromChatTool(tool: ChatToolItem): CliDelegationEntry | null
 
 function computeEntryFromChatTool(tool: ChatToolItem): CliDelegationEntry | null {
   if (tool.name !== "terminal" || !tool.arguments) return null;
-  let output: unknown = tool.summary;
-  if (typeof tool.summary === "string" && tool.summary.trim().startsWith("{")) {
-    try {
-      output = JSON.parse(tool.summary);
-    } catch {
-      output = tool.summary;
-    }
-  }
   return entryFromHistoryToolPart({
     toolCallId: tool.tool_id,
     name: tool.name,
     state: tool.status,
     input: tool.arguments,
-    output,
+    output: tool.summary,
+    errorText: tool.error,
     startedAt: tool.startedAt,
     completedAt: tool.completedAt,
   });
@@ -154,7 +145,7 @@ function TimelineRow({ event }: { event: CliDelegationSubEvent }) {
 
 export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
   const subagentChat = useSubagentChat();
-  const [open, setOpen] = useState(entry.status === "running");
+  const [open, setOpen] = useState(entry.status === "running" || entry.status === "failed");
   const [showRaw, setShowRaw] = useState(false);
   const elapsedLabel = useElapsedLabel(entry);
 
@@ -165,7 +156,13 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
   const modeLabel = entry.mode ? MODE_LABELS[entry.mode] : undefined;
   const sessionId = entry.result?.sessionId;
   const hasBody = Boolean(
-    entry.promptExcerpt || entry.timeline.length || entry.outputTail || entry.result || entry.command,
+    entry.promptExcerpt ||
+    entry.errorText ||
+    entry.timeline.length ||
+    entry.outputTail ||
+    entry.result ||
+    entry.command ||
+    (entry.exitCode !== undefined && entry.exitCode !== null && entry.exitCode !== 0),
   );
 
   // 计费信息不进 UI（CN 用户多走中转套餐，USD 成本无参考意义且添乱）。
@@ -234,6 +231,11 @@ export function CliDelegationCard({ entry }: { entry: CliDelegationEntry }) {
 
           {resultParts.length ? <div className={s.resultRow}>{resultParts.join(" · ")}</div> : null}
           {entry.truncated ? <div className={s.truncatedNote}>输出太长，只显示摘要</div> : null}
+          {entry.errorText ? (
+            <div className={s.errorNote} role="alert">
+              {entry.errorText}
+            </div>
+          ) : null}
           {entry.exitCode !== undefined && entry.exitCode !== null && entry.exitCode !== 0 ? (
             <div className={s.errorNote}>退出码 {entry.exitCode}</div>
           ) : null}

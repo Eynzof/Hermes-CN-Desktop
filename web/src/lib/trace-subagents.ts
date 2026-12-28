@@ -1,3 +1,4 @@
+import { CLI_AGENT_LABELS } from "@/lib/cli-delegation";
 import type { CliDelegationEntry } from "@/stores/cli-delegations";
 import {
   buildSubagentTree,
@@ -275,6 +276,25 @@ export function mountSubagents(
     const nearest = findLastItem(turnSpans, (s) => s.startedAtMs <= cli.startedAt) ?? turnSpans.at(-1);
     const startedAtMs = normalizeEpochMs(cli.startedAt, now);
     const endedAtMs = normalizeEpochMs(cli.completedAt ?? now, startedAtMs);
+    const label = CLI_AGENT_LABELS[cli.agent] ?? cli.agent;
+    const promptShort = compactLine(cli.promptExcerpt, 48);
+    const promptMedium = compactLine(cli.promptExcerpt, 60);
+    const cliStatus: TraceSpanStatus =
+      cli.status === "completed" || cli.status === "detached"
+        ? "ok"
+        : cli.status === "failed" || cli.status === "lost"
+          ? "error"
+          : cli.status === "killed"
+            ? "interrupted"
+            : "running";
+    const model =
+      cli.result?.model ??
+      (typeof cli.flags?.model === "string" && cli.flags.model ? cli.flags.model : undefined);
+    const tokensTotal =
+      cli.result?.totalTokens ??
+      (cli.result?.inputTokens !== undefined || cli.result?.outputTokens !== undefined
+        ? (cli.result.inputTokens ?? 0) + (cli.result.outputTokens ?? 0)
+        : undefined);
     spans.push({
       spanId: `span-cli-${cli.id}`,
       traceId: nearest?.traceId ?? "turn-1",
@@ -285,17 +305,22 @@ export function mountSubagents(
       depth: 0,
       kind: "subagent",
       lane: "subagent",
-      name: `${cli.agent}: ${compactLine(cli.promptExcerpt, 48)}`,
+      name: promptShort ? `${label}: ${promptShort}` : label,
       badgeLabel: "子调用",
-      summary: `${cli.agent} · ${compactLine(cli.promptExcerpt, 60)}`,
-      status: cli.status === "completed" ? "ok" : cli.status === "failed" ? "error" : "running",
+      summary: promptMedium ? `${label} · ${promptMedium}` : label,
+      status: cliStatus,
       startedAtMs,
       endedAtMs: Math.max(startedAtMs, endedAtMs),
       durationMs: Math.max(0, endedAtMs - startedAtMs),
       timingEstimated: cli.completedAt == null,
+      model,
+      tokensInput: cli.result?.inputTokens,
+      tokensOutput: cli.result?.outputTokens,
+      tokensTotal,
+      toolError: cli.errorText,
       subagentId: cli.id,
       subagentGoal: cli.promptExcerpt,
-      subagentSummary: cli.outputTail || undefined,
+      subagentSummary: cli.errorText || cli.outputTail || undefined,
     });
   }
 }

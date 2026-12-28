@@ -178,6 +178,21 @@ describe("delegateTaskPayloads", () => {
     expect(ok[0]).toMatchObject({ status: "completed", subagent_id: "delegate-tool:t:0" });
     const failed = delegateTaskPayloads({ name: "delegate_task", tool_id: "t", error: "boom" }, "complete", "tool.complete");
     expect(failed[0]!.status).toBe("failed");
+    const canonicalFailed = delegateTaskPayloads(
+      {
+        name: "delegate_task",
+        tool_id: "t-canon",
+        is_error: true,
+        result: JSON.stringify({ error: "delegation timed out" }),
+      },
+      "complete",
+      "tool.complete",
+    );
+    expect(canonicalFailed[0]).toMatchObject({
+      status: "failed",
+      summary: "delegation timed out",
+      output_tail: [{ is_error: true, preview: "delegation timed out", tool: "delegate_task" }],
+    });
   });
 });
 
