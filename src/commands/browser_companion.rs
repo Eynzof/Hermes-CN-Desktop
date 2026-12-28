@@ -433,7 +433,7 @@ async fn proxy_desktop_api(
 }
 
 fn companion_allows_auth(auth: &DashboardAuth) -> bool {
-    !matches!(auth, DashboardAuth::NativeGateway(_))
+    matches!(auth, DashboardAuth::Token(_) | DashboardAuth::Oauth(_))
 }
 
 fn companion_allows_app(app: &tauri::AppHandle) -> bool {
@@ -611,7 +611,9 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
         DashboardAuth::Token(_) => PROXY_HTTP_CLIENT.request(method, &target),
         DashboardAuth::Oauth(session) => session.client().request(method, &target),
         // Browser Companion must never mint native local-gateway owner tickets (Astra P0-03).
-        DashboardAuth::NativeGateway(_) => return owner_only_forbidden_response(),
+        DashboardAuth::Unavailable | DashboardAuth::NativeGateway(_) => {
+            return owner_only_forbidden_response()
+        }
     };
     if let DashboardAuth::Token(Some(real_token)) = &auth {
         upstream = upstream

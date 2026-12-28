@@ -1,19 +1,11 @@
-// Profile switching command.
-//
-// Replaces the switchProfile IPC handler at
-// hermes-cn-ui-v1/apps/desktop/src/main/main.ts lines 669-794.
-//
-// Stops the current dashboard, spawns a new one pointing at the target
-// profile's HERMES_HOME, and handles failure recovery (fall back to the
-// previous profile if the new one fails to boot).
-
+//! Select the active profile on the existing multiplexed managed Gateway.
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::commands::restart::{self, RespawnOutcome};
+use crate::commands::restart;
 use crate::error::AppError;
 use crate::profile_name::is_valid_profile_name;
 use crate::state::AppState;
@@ -35,17 +27,27 @@ pub struct SwitchProfileResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub hermes_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovered_previous_profile: Option<bool>,
     /// True when switched in-place on a multiplexed unified Managed Gateway
     /// without restarting the backend process or disconnecting `/api/ws`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_switched: Option<bool>,
+}
+
+impl SwitchProfileResult {
+    fn selected(inner: &crate::state::AppStateInner) -> Self {
+        Self {
+            ok: true,
+            profile_name: Some(inner.current_profile.clone()),
+            api_base_url: Some(inner.api_base_url.clone()),
+            gateway_url: Some(inner.gateway_url.clone()),
+            hermes_home: Some(inner.hermes_home.clone()),
+            error: None,
+            soft_switched: Some(true),
+        }
+    }
 }
 
 fn profile_hermes_home(base: &str, profile: &str) -> PathBuf {
@@ -60,13 +62,17 @@ fn active_profile_sticky_path(base: &str) -> PathBuf {
     Path::new(base).join("active_profile")
 }
 
-fn write_active_profile_sticky(base: &str, profile: &str) {
+fn write_active_profile_sticky(base: &str, profile: &str) -> Result<(), AppError> {
     let path = active_profile_sticky_path(base);
-    if profile == "default" {
-        let _ = fs::remove_file(&path);
+    let result = if profile == "default" {
+        match fs::remove_file(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     } else {
-        let _ = fs::write(&path, profile);
-    }
+        fs::write(&path, profile)
+    };
+    result.map_err(|err| AppError::FileError(format!("无法保存当前档案：{err}")))
 }
 
 pub fn read_active_profile_sticky(base: &str) -> String {
@@ -89,9 +95,14 @@ pub async fn switch_profile(
     input: SwitchProfileInput,
     state: State<'_, AppState>,
 ) -> Result<SwitchProfileResult, AppError> {
-    let name = input.name.trim().to_string();
+    switch_active_profile(&state, input.name.trim())
+}
 
-    if !is_valid_profile_name(&name) {
+pub(crate) fn switch_active_profile(
+    state: &AppState,
+    name: &str,
+) -> Result<SwitchProfileResult, AppError> {
+    if !is_valid_profile_name(name) {
         return Ok(SwitchProfileResult {
             ok: false,
             error: Some(format!("无效的档案名称：{}", name)),
@@ -99,58 +110,33 @@ pub async fn switch_profile(
         });
     }
 
-    // Check preconditions
-    let (base, current_profile, previous_home, is_unified_gateway) = {
+    let Some(guard) = restart::RestartGuard::try_begin(state)? else {
+        return Ok(SwitchProfileResult {
+            error: Some("运行时正在切换中，请稍后再试".to_string()),
+            ..Default::default()
+        });
+    };
+    let base = {
         let inner = state.inner.lock()?;
-
-        // Profile switching requires a desktop-owned managed backend. Attached
-        // local or remote agents own their own process/lifecycle.
-        if inner.connection_mode != crate::connection::ConnectionMode::Managed {
-            return Ok(SwitchProfileResult {
-                ok: false,
-                error: Some("当前连接的不是本机内核，不支持在桌面端切换 Profile".to_string()),
-                ..Default::default()
-            });
-        }
-
-        if !inner
-            .dashboard_handle
-            .as_ref()
-            .map(|h| h.is_managed())
-            .unwrap_or(false)
+        if inner.connection_mode != crate::connection::ConnectionMode::Managed
+            || !inner
+                .dashboard_handle
+                .as_ref()
+                .is_some_and(|h| h.is_managed())
+            || inner.native_gateway.is_none()
         {
             return Ok(SwitchProfileResult {
-                ok: false,
-                error: Some("当前桌面端并非本机内核的托管者，无法切换档案".to_string()),
+                error: Some("未连接托管网关，无法切换档案。请先启动或更新内置内核。".into()),
                 ..Default::default()
             });
         }
-
-        let unified_gateway = inner.native_gateway.is_some();
-
         if name == inner.current_profile {
-            return Ok(SwitchProfileResult {
-                ok: true,
-                profile_name: Some(inner.current_profile.clone()),
-                api_base_url: Some(inner.api_base_url.clone()),
-                gateway_url: Some(inner.gateway_url.clone()),
-                session_token: inner.session_token.clone(),
-                hermes_home: Some(inner.hermes_home.clone()),
-                soft_switched: unified_gateway.then_some(true),
-                ..Default::default()
-            });
+            return Ok(SwitchProfileResult::selected(&inner));
         }
-
-        (
-            inner.hermes_home_base.clone(),
-            inner.current_profile.clone(),
-            inner.hermes_home.clone(),
-            unified_gateway,
-        )
+        inner.hermes_home_base.clone()
     };
-
-    let new_home = profile_hermes_home(&base, &name);
-    if name != "default" && !new_home.exists() {
+    let new_home = profile_hermes_home(&base, name);
+    if name != "default" && !new_home.is_dir() {
         return Ok(SwitchProfileResult {
             ok: false,
             error: Some(format!("找不到档案目录：{}", new_home.display())),
@@ -158,159 +144,29 @@ pub async fn switch_profile(
         });
     }
 
-    // Unified Managed Gateway serves every profile multiplexed from one process:
-    // persist the sticky active profile locally in Rust and update AppState in
-    // place. Only the profile-scoped renderer link is retired.
-    if is_unified_gateway {
-        return soft_switch_unified_gateway(&state, &name, &base, &new_home);
-    }
-
-    // Claim the shared dashboard-restart guard (RAII) so a profile switch and a
-    // YOLO toggle / update install can't race two restarts or leak the flag (#16).
-    let Some(_guard) = restart::RestartGuard::try_begin(&state)? else {
-        return Ok(SwitchProfileResult {
-            ok: false,
-            error: Some("运行时正在切换中，请稍后再试".to_string()),
-            ..Default::default()
-        });
-    };
-
-    let result = do_switch_profile(
-        &state,
-        &name,
-        &new_home.to_string_lossy(),
-        &base,
-        &current_profile,
-        &previous_home,
-    )
-    .await;
-
-    Ok(result)
-}
-
-fn soft_switch_unified_gateway(
-    state: &AppState,
-    name: &str,
-    base: &str,
-    new_home: &Path,
-) -> Result<SwitchProfileResult, AppError> {
-    // Serialize soft switch with managed restarts/stops via RestartGuard so an
-    // in-flight `spawn_and_adopt` cannot overwrite `inner.hermes_home` with a
-    // stale pre-switch profile home (#16).
-    let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
-        return Ok(SwitchProfileResult {
-            ok: false,
-            error: Some("运行时正在切换中，请稍后再试".to_string()),
-            ..Default::default()
-        });
-    };
     let new_home_str = new_home.to_string_lossy().to_string();
     let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&new_home_str);
-    let (api_base_url, gateway_url) = {
+    let selected = {
         let mut inner = state.inner.lock()?;
-        if inner.dashboard_handle.is_none() {
-            return Ok(SwitchProfileResult {
-                ok: false,
-                error: Some("内置网关当前未运行，无法切换档案".to_string()),
-                ..Default::default()
-            });
+        if inner.native_gateway.is_none() {
+            return Err(AppError::NotReady);
         }
-        write_active_profile_sticky(base, name);
-        inner.invalidate_backend();
+        write_active_profile_sticky(&base, name)?;
+        // Invalidate profile-bound HTTP work, including A → B → A. The
+        // authenticated /api/ws link serves all profiles and stays installed.
+        inner.profile_generation = inner
+            .profile_generation
+            .checked_add(1)
+            .expect("exhausted profile generations");
+        crate::gateway_telemetry::clear();
         inner.current_profile = name.to_string();
-        inner.hermes_home = new_home_str.clone();
-        // Unified multiplexed Gateway never uses process-global HERMES_YOLO_MODE.
-        inner.yolo_mode = false;
-        if let Some(ref sandbox) = inner.preview_sandbox {
-            sandbox.set_pure_offline(sandbox_offline);
-        }
-        (inner.api_base_url.clone(), inner.gateway_url.clone())
+        inner.hermes_home = new_home_str;
+        restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
+        SwitchProfileResult::selected(&inner)
     };
-    Ok(SwitchProfileResult {
-        ok: true,
-        profile_name: Some(name.to_string()),
-        api_base_url: Some(api_base_url),
-        gateway_url: Some(gateway_url),
-        session_token: None,
-        hermes_home: Some(new_home_str),
-        error: None,
-        recovered_previous_profile: None,
-        soft_switched: Some(true),
-    })
-}
-
-fn commit_switched_profile_state(state: &AppState, name: &str, new_home: &str, base: &str) {
-    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(new_home);
-    if let Ok(mut inner) = state.inner.lock() {
-        inner.invalidate_backend();
-        inner.current_profile = name.to_string();
-        inner.hermes_home = new_home.to_string();
-        restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
-    }
-    write_active_profile_sticky(base, name);
-}
-
-async fn do_switch_profile(
-    state: &State<'_, AppState>,
-    name: &str,
-    new_home: &str,
-    base: &str,
-    previous_profile: &str,
-    previous_home: &str,
-) -> SwitchProfileResult {
-    let (host, port) = restart::host_and_port();
-
-    // Stop the current dashboard and respawn against the target profile's home,
-    // falling back to the previous profile's home if the target fails to boot.
-    let respawn =
-        match restart::respawn_managed_dashboard(state, &host, port, new_home, previous_home).await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return SwitchProfileResult {
-                    ok: false,
-                    error: Some(e.to_string()),
-                    ..Default::default()
-                }
-            }
-        };
-
-    match respawn.outcome {
-        RespawnOutcome::Spawned => {
-            // respawn already adopted the new connection + hermes_home; record
-            // the profile-specific state (current_profile, yolo_mode, sandbox)
-            // and persist the sticky default.
-            commit_switched_profile_state(state, name, new_home, base);
-            SwitchProfileResult {
-                ok: true,
-                profile_name: Some(name.to_string()),
-                api_base_url: respawn.api_base_url,
-                gateway_url: respawn.gateway_url,
-                session_token: respawn.session_token,
-                hermes_home: Some(new_home.to_string()),
-                error: None,
-                recovered_previous_profile: None,
-                soft_switched: None,
-            }
-        }
-        RespawnOutcome::Recovered { error } => SwitchProfileResult {
-            ok: false,
-            error: Some(format!("切换到 {name} 失败：{error}")),
-            recovered_previous_profile: Some(true),
-            ..Default::default()
-        },
-        RespawnOutcome::Down {
-            error,
-            recovery_error,
-        } => SwitchProfileResult {
-            ok: false,
-            error: Some(format!(
-                "切换失败 ({error})；恢复 {previous_profile} 也失败 ({recovery_error})。重启桌面端。"
-            )),
-            recovered_previous_profile: Some(false),
-            ..Default::default()
-        },
-    }
+    drop(guard);
+    crate::gateway_telemetry::trigger_wake("profile");
+    Ok(selected)
 }
 
 #[cfg(test)]
@@ -318,6 +174,14 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    fn mock_managed_gateway(inner: &mut crate::state::AppStateInner) {
+        let url = "http://127.0.0.1:49152";
+        let mut handle = crate::state::DashboardHandle::local_gateway(url.into());
+        handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+        inner.dashboard_handle = Some(handle);
+        inner.native_gateway = Some(crate::state::test_native_client(url));
+    }
 
     // -------- profile_hermes_home --------
 
@@ -385,7 +249,7 @@ mod tests {
     fn write_then_read_sticky_roundtrip() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
-        write_active_profile_sticky(base, "myprofile");
+        write_active_profile_sticky(base, "myprofile").unwrap();
         assert_eq!(read_active_profile_sticky(base), "myprofile");
     }
 
@@ -393,9 +257,9 @@ mod tests {
     fn write_default_removes_sticky_file() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_str().unwrap();
-        write_active_profile_sticky(base, "alpha");
+        write_active_profile_sticky(base, "alpha").unwrap();
         assert!(dir.path().join("active_profile").exists());
-        write_active_profile_sticky(base, "default");
+        write_active_profile_sticky(base, "default").unwrap();
         assert!(!dir.path().join("active_profile").exists());
         assert_eq!(read_active_profile_sticky(base), "default");
     }
@@ -435,12 +299,10 @@ mod tests {
             inner.hermes_home = base.to_string();
             inner.hermes_home_base = base.to_string();
             inner.current_profile = "default".to_string();
-            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
-                "http://127.0.0.1:49152".to_string(),
-            ));
+            mock_managed_gateway(&mut inner);
         }
 
-        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        let res = switch_active_profile(&state, "work").unwrap();
         assert!(res.ok);
         assert_eq!(res.soft_switched, Some(true));
         assert_eq!(res.profile_name.as_deref(), Some("work"));
@@ -469,80 +331,19 @@ mod tests {
             inner.hermes_home = base.to_string();
             inner.hermes_home_base = base.to_string();
             inner.current_profile = "default".to_string();
-            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
-                "http://127.0.0.1:49152".to_string(),
-            ));
+            mock_managed_gateway(&mut inner);
         }
 
         let _active_restart = restart::RestartGuard::try_begin(&state)
             .unwrap()
             .expect("should claim restart guard");
-        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        let res = switch_active_profile(&state, "work").unwrap();
         assert!(!res.ok);
         assert!(res.error.unwrap_or_default().contains("切换中"));
         assert_eq!(read_active_profile_sticky(base), "default");
         let inner = state.inner.lock().unwrap();
         assert_eq!(inner.current_profile, "default");
         assert_eq!(inner.hermes_home, base);
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn commit_switched_profile_state_syncs_yolo_mode_and_preview_sandbox() {
-        let dir = TempDir::new().unwrap();
-        let base = dir.path().to_str().unwrap();
-        let work_home = dir.path().join("profiles").join("work");
-        std::fs::create_dir_all(&work_home).unwrap();
-        let work_home_str = work_home.to_string_lossy().to_string();
-
-        crate::ui_store::set_yolo_mode(base, false).unwrap();
-        crate::ui_store::set_artifact_sandbox_offline(base, false).unwrap();
-        crate::ui_store::set_yolo_mode(&work_home_str, true).unwrap();
-        crate::ui_store::set_artifact_sandbox_offline(&work_home_str, true).unwrap();
-
-        let state = AppState::new();
-        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
-        {
-            let mut inner = state.inner.lock().unwrap();
-            inner.hermes_home = base.to_string();
-            inner.hermes_home_base = base.to_string();
-            inner.current_profile = "default".to_string();
-            inner.yolo_mode = false;
-            inner.preview_sandbox = Some(sandbox.clone());
-        }
-
-        commit_switched_profile_state(&state, "work", &work_home_str, base);
-        {
-            let inner = state.inner.lock().unwrap();
-            assert_eq!(inner.current_profile, "work");
-            assert_eq!(inner.hermes_home, work_home_str);
-            assert!(
-                inner.yolo_mode,
-                "legacy switch must sync yolo_mode from target profile"
-            );
-            assert!(
-                sandbox.pure_offline(),
-                "legacy switch must sync preview_sandbox"
-            );
-        }
-        assert_eq!(read_active_profile_sticky(base), "work");
-
-        // Switching back to default must clear both flags back to default's stored values.
-        commit_switched_profile_state(&state, "default", base, base);
-        {
-            let inner = state.inner.lock().unwrap();
-            assert_eq!(inner.current_profile, "default");
-            assert_eq!(inner.hermes_home, base);
-            assert!(
-                !inner.yolo_mode,
-                "switching back to default must clear yolo_mode"
-            );
-            assert!(
-                !sandbox.pure_offline(),
-                "switching back to default must sync preview_sandbox"
-            );
-        }
-        assert_eq!(read_active_profile_sticky(base), "default");
     }
 
     #[test]
@@ -568,12 +369,10 @@ mod tests {
             inner.current_profile = "default".to_string();
             inner.yolo_mode = true;
             inner.preview_sandbox = Some(sandbox.clone());
-            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
-                "http://127.0.0.1:49152".to_string(),
-            ));
+            mock_managed_gateway(&mut inner);
         }
 
-        let res = soft_switch_unified_gateway(&state, "work", base, &work_home).unwrap();
+        let res = switch_active_profile(&state, "work").unwrap();
         assert!(res.ok);
         let inner = state.inner.lock().unwrap();
         assert!(

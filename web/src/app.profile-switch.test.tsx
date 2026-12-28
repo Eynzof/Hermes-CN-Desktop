@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import type { SwitchProfileResult } from "@hermes/protocol";
@@ -11,7 +11,6 @@ import {
   __resetRuntimeTransitionForTests,
   beginRuntimeTransition,
   endRuntimeTransition,
-  failRuntimeTransition,
 } from "./lib/runtime-transition";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -50,7 +49,7 @@ vi.mock("./routes/offline-shell", () => ({ OfflineShell: () => <div>离线控制
 let config: {
   apiBaseUrl: string;
   gatewayUrl: string;
-  sessionToken: string;
+  nativeGateway: boolean;
   currentProfile: string;
   backendReady: boolean;
   backendRestarting: boolean;
@@ -64,7 +63,7 @@ beforeEach(async () => {
   config = {
     apiBaseUrl: "http://127.0.0.1:9120",
     gatewayUrl: "ws://127.0.0.1:9120/api/ws",
-    sessionToken: "old-token",
+    nativeGateway: true,
     currentProfile: "default",
     backendReady: true,
     backendRestarting: false,
@@ -75,7 +74,7 @@ beforeEach(async () => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_runtime_config") return { ...config };
     if (command === "refresh_gateway_url") {
-      return { gatewayUrl: config.gatewayUrl, sessionToken: config.sessionToken };
+      return { gatewayUrl: config.gatewayUrl };
     }
     if (command === "switch_profile") {
       return new Promise<SwitchProfileResult>((resolve) => {
@@ -97,67 +96,43 @@ afterEach(() => {
   delete window.__HERMES_RUNTIME__;
 });
 
-async function beginInterruptedSwitch(targetName = "legacy-profile") {
+it.each(["work", "default"])("keeps the workbench online while selecting %s", async (name) => {
+  const mounted = screen.getByText("在线工作台");
+  const before = invoke.mock.calls.length;
+  const url = window.__HERMES_RUNTIME__?.gatewayUrl;
   let switching!: Promise<SwitchProfileResult>;
   await act(async () => {
-    switching = window.hermesDesktop!.switchProfile!({ name: targetName });
-    config.backendReady = false;
-    config.backendRestarting = true;
-    // The old socket reconnects while Rust has temporarily dropped its handle.
-    await window.hermesDesktop!.refreshGatewayUrl!();
+    switching = window.hermesDesktop!.switchProfile!({ name });
+    await Promise.resolve();
   });
-  return { switching };
-}
-
-it("keeps workbench mounted with transition overlay instead of flashing OfflineShell during profile switch", async () => {
-  const { switching } = await beginInterruptedSwitch("legacy-profile");
-
-  // Must NEVER flash OfflineShell while switching; workbench stays underneath + overlay on top.
-  expect(screen.queryByText(/还没有可用的 Hermes/)).toBeNull();
-  expect(screen.getByText("在线工作台")).toBeTruthy();
-  const overlay = screen.getByTestId("runtime-transition-overlay");
-  expect(overlay.getAttribute("data-state")).toBe("loading");
-  expect(overlay.textContent).toContain("正在切换到档案「legacy-profile」…");
-  expect(overlay.textContent).toContain("正在重启工作台内核并加载该档案配置");
-
-  await act(async () => {
-    config = {
-      ...config,
-      backendReady: true,
-      backendRestarting: false,
-      currentProfile: "legacy-profile",
-      sessionToken: "new-token",
-    };
-    finishSwitch({
-      ok: true,
-      profileName: "legacy-profile",
-      apiBaseUrl: config.apiBaseUrl,
-      sessionToken: config.sessionToken,
-    });
-    await switching;
-  });
-
-  expect(screen.getByText("在线工作台")).toBeTruthy();
-  expect(screen.queryByText(/还没有可用的 Hermes/)).toBeNull();
   expect(screen.queryByTestId("runtime-transition-overlay")).toBeNull();
+  expect(screen.getByText("在线工作台")).toBe(mounted);
+  await act(async () => {
+    finishSwitch({ ok: true, softSwitched: true, profileName: name });
+    runtime.applySwitchProfileResult(await switching);
+  });
+  expect(screen.getByText("在线工作台")).toBe(mounted);
+  expect(window.__HERMES_RUNTIME__?.gatewayUrl).toBe(url);
   expect(window.__HERMES_RUNTIME__).toMatchObject({
-    currentProfile: "legacy-profile",
-    sessionToken: "new-token",
+    currentProfile: name,
     backendReady: true,
   });
+  expect(invoke.mock.calls.slice(before).map(([command]) => command)).toEqual(["switch_profile"]);
 });
 
-it("displays localized label when switching back to the default profile", async () => {
-  const { switching } = await beginInterruptedSwitch("default");
-  expect(screen.getByTestId("runtime-transition-overlay").textContent).toContain(
-    "正在切换到档案「默认档案」…",
-  );
+it("keeps the previous profile and link when a switch is rejected", async () => {
+  const mounted = screen.getByText("在线工作台");
+  const before = invoke.mock.calls.length;
   await act(async () => {
-    config = { ...config, backendReady: true, backendRestarting: false, currentProfile: "default" };
-    finishSwitch({ ok: true, profileName: "default", apiBaseUrl: config.apiBaseUrl, sessionToken: "tok-2" });
-    await switching;
+    const switching = window.hermesDesktop!.switchProfile!({ name: "missing" });
+    await Promise.resolve();
+    finishSwitch({ ok: false, error: "找不到档案" });
+    runtime.applySwitchProfileResult(await switching);
   });
+  expect(screen.getByText("在线工作台")).toBe(mounted);
   expect(screen.queryByTestId("runtime-transition-overlay")).toBeNull();
+  expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("default");
+  expect(invoke.mock.calls.slice(before).map(([command]) => command)).toEqual(["switch_profile"]);
 });
 
 it("shows kernel-restart transition overlay without flashing OfflineShell during active restart", async () => {
@@ -185,87 +160,21 @@ it("shows kernel-restart transition overlay without flashing OfflineShell during
 });
 
 it.each(["running", "stopped"] as const)(
-  "exits transition and enters OfflineShell when a failed switch leaves %s runtime down",
+  "shows OfflineShell after the %s kernel goes offline outside profile switching",
   async (desiredState) => {
-    const { switching } = await beginInterruptedSwitch();
-    expect(screen.queryByText(/还没有可用的 Hermes/)).toBeNull();
-
     await act(async () => {
       config.backendReady = false;
       config.backendRestarting = false;
       config.managedRuntimeDesiredState = desiredState;
-      finishSwitch({
-        ok: false,
-        error: "Target and recovery did not start",
-        recoveredPreviousProfile: false,
-      });
-      await switching;
+      await window.hermesDesktop!.refreshGatewayUrl!();
     });
-
     expect(screen.queryByText("在线工作台")).toBeNull();
-    expect(screen.queryByTestId("runtime-transition-overlay")).toBeNull();
     expect(screen.getByText(/还没有可用的 Hermes/)).toBeTruthy();
-    expect(window.__HERMES_RUNTIME__?.backendReady).toBe(false);
     expect(window.__HERMES_RUNTIME__?.backendRecoveryReason).toBe(
       desiredState === "running" ? "managed-backend-unreachable" : "managed-runtime-offline",
     );
   },
 );
-
-it("exits loading to a retryable error state when switch fails and recovers previous profile", async () => {
-  const retrySpy = vi.fn();
-  let token = 0;
-  const { switching } = await beginInterruptedSwitch("broken-profile");
-  await act(async () => {
-    token = beginRuntimeTransition({
-      kind: "profile-switch",
-      targetName: "broken-profile",
-      onRetry: retrySpy,
-    });
-  });
-
-  let result: SwitchProfileResult | undefined;
-  await act(async () => {
-    config = {
-      ...config,
-      backendReady: true,
-      backendRestarting: false,
-      sessionToken: "recovered-token",
-    };
-    finishSwitch({
-      ok: false,
-      error: "切换到 broken-profile 失败：配置损坏",
-      recoveredPreviousProfile: true,
-    });
-    result = await switching;
-    failRuntimeTransition(token, {
-      kind: "profile-switch",
-      targetName: "broken-profile",
-      title: "切换档案失败",
-      error: result.error!,
-      recoveredPreviousProfile: true,
-      onRetry: retrySpy,
-    });
-  });
-
-  expect(result).toMatchObject({ ok: false, recoveredPreviousProfile: true });
-  expect(screen.queryByText(/还没有可用的 Hermes/)).toBeNull();
-  expect(screen.getByText("在线工作台")).toBeTruthy();
-
-  const overlay = screen.getByTestId("runtime-transition-overlay");
-  expect(overlay.getAttribute("data-state")).toBe("error");
-  expect(overlay.textContent).toContain("切换档案失败");
-  expect(overlay.textContent).toContain("配置损坏");
-  expect(overlay.textContent).toContain("已自动恢复到原档案");
-
-  fireEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(retrySpy).toHaveBeenCalledTimes(1);
-  expect(screen.queryByTestId("runtime-transition-overlay")).toBeNull();
-  expect(window.__HERMES_RUNTIME__).toMatchObject({
-    currentProfile: "default",
-    sessionToken: "recovered-token",
-  });
-});
 
 it("still renders OfflineShell immediately for a real kernel stop outside any switch/restart", async () => {
   await act(async () => {

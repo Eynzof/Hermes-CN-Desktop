@@ -399,7 +399,7 @@ fn ingest(app: &tauri::AppHandle, id: u64, data: String) -> Result<(), LinkClose
 }
 
 fn sync_activity(app: &tauri::AppHandle) {
-    let live = crate::background::live_telemetry();
+    let live = crate::gateway_telemetry::live_telemetry();
     crate::prevent_sleep::sync_runtime_activity(
         crate::background::current_active_task_count(),
         live.gateway_running,
@@ -721,9 +721,50 @@ mod tests {
     }
 
     #[test]
+    fn managed_profile_switch_keeps_link_reader_queue_and_sender_but_fences_http() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("profiles/work")).unwrap();
+        let state = AppState::new();
+        let (tx, mut rx) = mpsc::channel(1);
+        let (opening, http) = {
+            let mut inner = state.inner.lock().unwrap();
+            let url = "http://127.0.0.1:49152";
+            inner.hermes_home = root.path().to_string_lossy().into_owned();
+            inner.hermes_home_base = inner.hermes_home.clone();
+            inner.api_base_url = url.into();
+            let mut handle = crate::state::DashboardHandle::local_gateway(url.into());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(crate::state::test_native_client(url));
+            let opening = reserve(&mut inner);
+            install(&mut inner, &opening, tx).unwrap();
+            current(&mut inner, opening.id)
+                .unwrap()
+                .spool
+                .push(opening.id, "queued".into())
+                .unwrap();
+            (opening, BackendSnapshot::capture(&inner))
+        };
+        for profile in ["work", "default"] {
+            let result = crate::commands::profiles::switch_active_profile(&state, profile).unwrap();
+            assert!(result.ok && result.soft_switched == Some(true));
+            let mut inner = state.inner.lock().unwrap();
+            assert!(!http.matches(&inner));
+            assert!(!opening.cancel.is_cancelled());
+            let link = current(&mut inner, opening.id).unwrap();
+            let page = link.spool.poll(opening.id, 0, 1).unwrap();
+            assert_eq!(page.frames[0].data, "queued");
+            link.tx.as_ref().unwrap().try_send(profile.into()).unwrap();
+            assert_eq!(rx.try_recv().unwrap(), profile);
+        }
+        close_link(&mut state.inner.lock().unwrap(), opening.id).unwrap();
+    }
+
+    #[test]
     fn only_backend_invalidation_cancels_sibling_work_even_when_the_url_is_reused() {
         let state = AppState::new();
         let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = crate::connection::ConnectionMode::Local;
         inner.session_token = Some("same".into());
         let sibling = BackendSnapshot::capture(&inner);
         let mut first = reserve(&mut inner);
@@ -747,6 +788,7 @@ mod tests {
     fn token_refresh_does_not_prevent_releasing_the_previous_reader() {
         let state = AppState::new();
         let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = crate::connection::ConnectionMode::Local;
         let opening = reserve(&mut inner);
         let (tx, _rx) = mpsc::channel(256);
         install(&mut inner, &opening, tx).unwrap();
@@ -814,6 +856,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_opens_install_one_reader_and_cannot_publish_a_late_token() {
         let state = Arc::new(AppState::new());
+        state.inner.lock().unwrap().connection_mode = crate::connection::ConnectionMode::Local;
         let gate = Arc::new(tokio::sync::Barrier::new(16));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..16 {

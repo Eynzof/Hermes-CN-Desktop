@@ -163,7 +163,7 @@ impl StaticUpstream {
             inner: Mutex::new(SandboxUpstreamTarget {
                 api_base_url: api_base_url.into(),
                 auth: DashboardAuth::Token(session_token),
-                connection_mode: ConnectionMode::Managed,
+                connection_mode: ConnectionMode::Local,
                 profile: None,
             }),
         }
@@ -223,7 +223,11 @@ impl SandboxUpstream for AppStateUpstream {
             let state = app.state::<AppState>();
             let mut owner = {
                 let inner = state.inner.lock().ok()?;
-                if inner.api_base_url != api_base_url || inner.session_token != stale_token {
+                if inner.connection_mode != ConnectionMode::Local
+                    || inner.native_gateway.is_some()
+                    || inner.api_base_url != api_base_url
+                    || inner.session_token != stale_token
+                {
                     return None;
                 }
                 crate::process::ws_dialer::BackendSnapshot::capture(&inner)
@@ -748,9 +752,9 @@ async fn handle_request<U: SandboxUpstream>(
         }
     }
 
-    // Retry once on 401 when the managed/local dashboard rotated its session token.
+    // Retry once on 401 when the attached local dashboard rotated its session token.
     if upstream_res.status() == reqwest::StatusCode::UNAUTHORIZED
-        && target.connection_mode != ConnectionMode::Remote
+        && target.connection_mode == ConnectionMode::Local
     {
         if let DashboardAuth::Token(stale_token) = &target.auth {
             if let Some(fresh_token) = upstream
@@ -879,6 +883,7 @@ async fn send_upstream_request(
     forwarded_headers: &[(HeaderName, HeaderValue)],
 ) -> Result<reqwest::Response, String> {
     let mut builder = match auth {
+        DashboardAuth::Unavailable => return Err("内核尚未就绪".into()),
         DashboardAuth::Token(_) | DashboardAuth::NativeGateway(_) => {
             SANDBOX_PROXY_HTTP_CLIENT.request(method.clone(), url)
         }
@@ -901,7 +906,7 @@ async fn send_upstream_request(
                 .map_err(|err| err.to_string())?;
             builder = builder.header("x-hermes-gateway-ticket", ticket);
         }
-        DashboardAuth::Token(None) | DashboardAuth::Oauth(_) => {}
+        DashboardAuth::Unavailable | DashboardAuth::Token(None) | DashboardAuth::Oauth(_) => {}
     }
     for (name, value) in forwarded_headers {
         builder = builder.header(name.as_str(), value.as_bytes());

@@ -6,11 +6,11 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::autostart::AutostartStatus;
 use crate::background::{
-    self, BackgroundSettings, BackgroundSettingsPatch, PlatformConnectionSummary,
-    BACKGROUND_SETTINGS_CHANGED_EVENT,
+    self, BackgroundSettings, BackgroundSettingsPatch, BACKGROUND_SETTINGS_CHANGED_EVENT,
 };
 use crate::connection::ConnectionMode;
 use crate::error::AppResult;
+use crate::gateway_telemetry::PlatformConnectionSummary;
 use crate::prevent_sleep::SleepGuardStatus;
 use crate::state::AppState;
 use crate::update_activity::Activity;
@@ -39,7 +39,7 @@ pub struct BackgroundDashboardStatus {
 pub struct BackgroundGatewayStatus {
     pub running: bool,
     pub state: String,
-    pub watchdog_phase: crate::gateway_watchdog::Phase,
+    pub watchdog_phase: crate::gateway_telemetry::Phase,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     pub restarting: bool,
@@ -112,13 +112,19 @@ pub(crate) enum LiveActivityProbe {
 
 /// Probe live Gateway `/api/status` (bounded 1.5s timeout) so callers checking
 /// before a managed restart observe fresh browser Webapp / IM active turns
-/// instead of waiting for the 10s watchdog poll (#11).
+/// instead of waiting for the 10s telemetry poll (#11).
 pub(crate) async fn probe_live_active_agents(state: &AppState) -> LiveActivityProbe {
     let (running, api_base_url, native_gateway, session_token) = {
         let Ok(inner) = state.inner.lock() else {
             return LiveActivityProbe::Unknown;
         };
         let running = inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty();
+        if running
+            && inner.connection_mode == ConnectionMode::Managed
+            && inner.native_gateway.is_none()
+        {
+            return LiveActivityProbe::Unknown;
+        }
         (
             running,
             inner.api_base_url.clone(),
@@ -132,6 +138,7 @@ pub(crate) async fn probe_live_active_agents(state: &AppState) -> LiveActivityPr
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_millis(1500))
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     else {
         return LiveActivityProbe::Unknown;
@@ -195,13 +202,10 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
             .as_ref()
             .is_some_and(|handle| handle.is_managed());
         let running = inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty();
-        let pid = inner.dashboard_handle.as_ref().and_then(|handle| {
-            handle
-                .child
-                .as_ref()
-                .map(|c| c.id())
-                .or(handle.attached_pid)
-        });
+        let pid = inner
+            .dashboard_handle
+            .as_ref()
+            .and_then(|handle| handle.attached_pid);
         (
             inner.hermes_home.clone(),
             inner.connection_mode,
@@ -228,7 +232,7 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
         .and_then(|u| u.port_or_known_default());
 
     let settings = background::read_settings(&hermes_home);
-    let live = background::live_telemetry();
+    let live = crate::gateway_telemetry::live_telemetry();
     let active_turns = background::total_active_turns().max(live_agents_fresh);
     let activities = crate::update_activity::snapshot().unwrap_or_default();
     let active_turns = active_turns.max(activities.len());
@@ -252,7 +256,7 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
         gateway: BackgroundGatewayStatus {
             running: live.gateway_running,
             state: live.gateway_state,
-            watchdog_phase: crate::gateway_watchdog::phase(),
+            watchdog_phase: crate::gateway_telemetry::phase(),
             pid: live.gateway_pid,
             restarting: live.gateway_restarting,
             platforms: live.platforms.into_values().collect(),
@@ -292,14 +296,14 @@ pub fn save_background_settings(
 
 #[tauri::command]
 pub async fn background_wake_reconnect(app: AppHandle) -> AppResult<WakeReconnectResult> {
-    background::note_wake_event("manual");
+    crate::gateway_telemetry::note_wake_event("manual");
     crate::supervisor::trigger_wake();
-    crate::gateway_watchdog::trigger_wake("manual");
+    crate::gateway_telemetry::trigger_wake("manual");
     let ack = background::call_core_gateway_wake(&app).await;
     Ok(WakeReconnectResult {
         woken: true,
         core_wake_acknowledged: ack,
-        timestamp_ms: background::now_ms(),
+        timestamp_ms: crate::gateway_telemetry::now_ms(),
     })
 }
 
@@ -376,6 +380,7 @@ mod tests {
         {
             let mut inner = ok_state.inner.lock().unwrap();
             inner.api_base_url = base_ok.clone();
+            inner.connection_mode = ConnectionMode::Local;
             inner.dashboard_handle = Some(DashboardHandle::local(base_ok, None));
         }
         assert_eq!(
@@ -391,6 +396,7 @@ mod tests {
         {
             let mut inner = missing_state.inner.lock().unwrap();
             inner.api_base_url = base_missing.clone();
+            inner.connection_mode = ConnectionMode::Local;
             inner.dashboard_handle = Some(DashboardHandle::local(base_missing, None));
         }
         assert_eq!(
@@ -404,6 +410,7 @@ mod tests {
         {
             let mut inner = err_state.inner.lock().unwrap();
             inner.api_base_url = base_err.clone();
+            inner.connection_mode = ConnectionMode::Local;
             inner.dashboard_handle = Some(DashboardHandle::local(base_err, None));
         }
         assert_eq!(
@@ -423,6 +430,7 @@ mod tests {
         {
             let mut inner = degraded_state.inner.lock().unwrap();
             inner.api_base_url = base_degraded.clone();
+            inner.connection_mode = ConnectionMode::Local;
             inner.dashboard_handle = Some(DashboardHandle::local(base_degraded, None));
         }
         assert_eq!(

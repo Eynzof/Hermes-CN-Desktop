@@ -1033,12 +1033,12 @@ fn commit_migrated_profile_state(
     target_profile: &str,
     target_home: &str,
 ) -> AppResult<()> {
-    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
     inner.invalidate_backend();
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
-    restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
     Ok(())
 }
 
@@ -1180,21 +1180,11 @@ async fn do_config_migration_import(
     crate::commands::environment::invalidate_environment_check_cache();
     crate::commands::local_gateways::invalidate_local_gateways_cache();
 
-    let (host, port) = restart::host_and_port();
     let target_home_string = target_home.to_string_lossy().to_string();
     let previous_home_string = current_home.to_string_lossy().to_string();
     let in_place_target = same_path(&target_home, &current_home);
 
-    match restart::resume_locked(
-        state,
-        &lock,
-        &host,
-        port,
-        &target_home_string,
-        &previous_home_string,
-    )
-    .await
-    {
+    match restart::resume_locked(state, &lock, &target_home_string, &previous_home_string).await {
         Ok(respawn) => match respawn.outcome {
             RespawnOutcome::Spawned => {
                 rollback.commit();
@@ -1657,7 +1647,7 @@ mod tests {
         write(&source.join(".env"), "OPENAI_API_KEY=sk-test\n");
 
         std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
-        crate::process::dashboard::mark_app_exiting();
+        crate::process::process_util::mark_app_exiting();
 
         let state = AppState::new();
         {
@@ -1679,7 +1669,7 @@ mod tests {
         .await
         .unwrap();
 
-        crate::process::dashboard::reset_app_exiting_for_tests();
+        crate::process::process_util::reset_app_exiting_for_tests();
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
 
         assert!(!res.ok);

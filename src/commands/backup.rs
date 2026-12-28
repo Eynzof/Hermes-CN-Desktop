@@ -992,12 +992,12 @@ fn commit_restored_profile_state(
     target_profile: &str,
     target_home: &str,
 ) -> AppResult<()> {
-    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
     inner.invalidate_backend();
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
-    restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
     Ok(())
 }
 
@@ -1104,18 +1104,10 @@ pub async fn backup_import_profile(
     }
     harden_secret_permissions(&target_home);
 
-    let (host, port) = restart::host_and_port();
     let target_home_string = target_home.to_string_lossy().to_string();
     let previous_home_string = previous_home.to_string_lossy().to_string();
-    let respawn = restart::resume_locked(
-        &state,
-        &lock,
-        &host,
-        port,
-        &target_home_string,
-        &previous_home_string,
-    )
-    .await;
+    let respawn =
+        restart::resume_locked(&state, &lock, &target_home_string, &previous_home_string).await;
 
     let base_result = |ok: bool,
                        api_base_url: Option<String>,
@@ -1193,7 +1185,7 @@ pub async fn backup_import_profile(
             None,
             None,
             None,
-            Some(format!("备份已恢复，但 dashboard 重启失败：{}", err)),
+            Some(format!("备份已恢复，但托管网关重启失败：{}", err)),
             Some(false),
         )),
     }
@@ -1680,8 +1672,8 @@ mod tests {
             assert_eq!(inner.current_profile, "restored-work");
             assert_eq!(inner.hermes_home, restored_home_str);
             assert!(
-                inner.yolo_mode,
-                "backup restore must sync inner.yolo_mode from restored profile"
+                !inner.yolo_mode,
+                "restoring a profile must not enable process-wide YOLO"
             );
             assert!(
                 sandbox.pure_offline(),

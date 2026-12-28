@@ -4,8 +4,6 @@ import type {
   ConfigMigrationImportResult,
   SetYoloModeInput,
   SetYoloModeResult,
-  SwitchProfileInput,
-  SwitchProfileResult,
 } from "@hermes/protocol";
 import {
   applyRuntimeConfigUpdate,
@@ -35,34 +33,6 @@ export async function refreshGatewayUrlWithTransition(options?: {
     window.dispatchEvent(new Event("hermes-runtime-changed"));
   }
   return result;
-}
-
-export async function switchProfileWithTransition(
-  input: SwitchProfileInput,
-): Promise<SwitchProfileResult> {
-  return runWithRuntimeTransition(
-    { kind: "profile-switch", targetName: input.name, overlayMode: "always" },
-    async () => {
-      try {
-        const result = await invokeCommand<SwitchProfileResult>("switch_profile", { input });
-        if (window.__HERMES_RUNTIME__) {
-          window.__HERMES_RUNTIME__.backendRecoveryDetail =
-            !result.ok && !result.recoveredPreviousProfile ? result.error : undefined;
-        }
-        // Refresh the final snapshot before lifting the transition guard so App
-        // sees the settled readiness (online on success/recovery, offline on Down).
-        await refreshGatewayUrlWithTransition({ settleTransition: true });
-        return result;
-      } catch (error) {
-        if (window.__HERMES_RUNTIME__) {
-          window.__HERMES_RUNTIME__.backendRecoveryDetail =
-            error instanceof Error ? error.message : String(error);
-        }
-        await refreshGatewayUrlWithTransition({ settleTransition: true }).catch(() => {});
-        throw error;
-      }
-    },
-  );
 }
 
 export async function importProfileBackupWithTransition(): Promise<BackupImportResult> {

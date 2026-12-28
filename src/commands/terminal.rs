@@ -1016,11 +1016,11 @@ mod tests {
             .lock()
             .unwrap()
             .contains_key("switch-test"));
-        assert!(!crate::process::dashboard::pid_has_exited(pid));
+        assert!(!crate::process::process_util::pid_has_exited(pid));
         assert_eq!(prevent_sleep::status(), before);
         state.detach_for_exit();
         assert_eq!(prevent_sleep::status().active_work_leases, 0);
-        assert!(crate::process::dashboard::wait_for_pid_exit(
+        assert!(crate::process::process_util::wait_for_pid_exit(
             pid,
             std::time::Duration::from_secs(2)
         ));
@@ -1046,11 +1046,10 @@ mod tests {
             panic!("simulated command panic");
         }));
         assert!(state.inner.is_poisoned());
-        let (_, _, saved_home) = state.detach_for_exit();
-        assert_eq!(saved_home, home);
+        state.detach_for_exit();
         assert!(TERMINAL_SESSIONS.lock().unwrap().is_empty());
         assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
-        assert!(crate::process::dashboard::wait_for_pid_exit(
+        assert!(crate::process::process_util::wait_for_pid_exit(
             pid,
             std::time::Duration::from_secs(2)
         ));

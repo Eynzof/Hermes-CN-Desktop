@@ -613,7 +613,7 @@ pub async fn api_request_impl(
 
 /// How the proxied dashboard request authenticates.
 enum ProxyAuth<'a> {
-    /// Legacy loopback/local/remote-token: inject Bearer + X-Hermes-Session-Token.
+    /// Explicit Local and Remote token connections send both authentication headers.
     Token(Option<&'a str>),
     /// Gated remote: use the cookie-aware session client, inject no headers.
     Oauth(&'a crate::oauth_session::OauthSession),
@@ -624,7 +624,7 @@ enum ProxyAuth<'a> {
 
 /// Core implementation variant used by the Tauri command so local desktop
 /// intercepts can read both the active profile home and the profile root.
-/// Token-auth entry point (loopback/local + existing managed-mode tests).
+/// Token-auth entry point for an attached local service.
 pub async fn api_request_impl_with_home_base(
     input: ApiRequestInput,
     api_base_url: &str,
@@ -638,7 +638,7 @@ pub async fn api_request_impl_with_home_base(
         session_token,
         hermes_home,
         hermes_home_base,
-        crate::connection::ConnectionMode::Managed,
+        crate::connection::ConnectionMode::Local,
     )
     .await
 }
@@ -653,6 +653,9 @@ pub async fn api_request_impl_with_mode(
     hermes_home_base: &str,
     mode: crate::connection::ConnectionMode,
 ) -> Result<ApiRequestResult, AppError> {
+    if mode == crate::connection::ConnectionMode::Managed {
+        return Err(AppError::NotReady);
+    }
     api_request_impl_inner(
         input,
         api_base_url,
@@ -1123,6 +1126,7 @@ pub async fn api_request_from_state_for_caller(
     }
 
     let session_token = match auth {
+        crate::state::DashboardAuth::Unavailable => return Err(AppError::NotReady),
         crate::state::DashboardAuth::Token(t) => t.clone(),
         crate::state::DashboardAuth::Oauth(_) | crate::state::DashboardAuth::NativeGateway(_) => {
             None
@@ -1137,11 +1141,8 @@ pub async fn api_request_from_state_for_caller(
         mode,
     )
     .await?;
-    // Remote tokens are static (entered in Settings or via env); the
-    // refresh-by-scraping-the-dashboard-HTML recovery below only applies to
-    // managed runtime and loopback local CLI dashboards, whose token may
-    // rotate on restart.
-    if first.status != 401 || mode == crate::connection::ConnectionMode::Remote {
+    // Only an explicitly attached local dashboard rotates a session token.
+    if first.status != 401 || mode != crate::connection::ConnectionMode::Local {
         return Ok(first);
     }
 
@@ -1647,6 +1648,7 @@ pub async fn upload_file(
     };
     let client = proxy_client(owner.mode == crate::connection::ConnectionMode::Remote);
     match &owner.auth {
+        crate::state::DashboardAuth::Unavailable => Err(AppError::NotReady),
         crate::state::DashboardAuth::NativeGateway(native) => {
             let profile = input
                 .profile
@@ -1881,6 +1883,7 @@ mod auth_retry_tests {
         {
             let mut inner = state.inner.lock().unwrap();
             inner.api_base_url = server.uri();
+            inner.connection_mode = ConnectionMode::Local;
             inner.session_token = Some("old".into());
         }
         let request = || {

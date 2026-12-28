@@ -1,19 +1,5 @@
-//! App exit (and 停止内核, and an in-app update): hand the kernel's running
-//! kanban tasks back to the queue before their workers are stopped.
-//!
-//! A worker stopped from outside ends its run as a crash in the kernel's books
-//! (cn.4 `hermes_cli/kanban_db_dispatch._dead_worker`): two in a row block the
-//! task, and three in one dispatcher tick look systemic there and block them all
-//! for good (`_account_crashes`, `sticky`). The dashboard's reclaim
-//! (`POST /tasks/{id}/reclaim`, `kanban_db.reclaim_task`) stops the worker
-//! itself, ends the run as `reclaimed`, puts the task back where it came from
-//! (ready, or review) and clears its failure count. So app exit reclaims every
-//! running task while the dashboard is still up; the worker sweep in
-//! `gateway_watchdog::stop_kanban_workers` only stops what is left.
-//!
-//! Synchronous on purpose: app exit runs outside any async runtime it could
-//! block on. Every request has a deadline, and a dashboard that does not answer
-//! costs at most `PROBE_TIMEOUT`.
+//! Committed managed drains freeze dispatch and hand running tasks back
+//! before stopping workers. Each bounded request mints a fresh native ticket.
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -26,24 +12,9 @@ const KANBAN_API: &str = "/api/plugins/kanban";
 pub const REQUEUE_REASON: &str = "desktop_exit";
 /// The first pass, before the gateways stop.
 pub const FIRST_PASS_BUDGET: Duration = Duration::from_secs(8);
-/// The second pass, after the gateways have ended (tasks a dispatcher started
-/// in the meantime).
-pub const SECOND_PASS_BUDGET: Duration = Duration::from_secs(4);
 /// The longest a listing request may take: the kernel answers those at once.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
-
-/// Reclaim every running task on every live board of the dashboard at
-/// `api_base`, within `budget`. `None` when the dashboard could not be asked
-/// (down, not answering, no kanban plugin); otherwise how many tasks went back
-/// to the queue.
-pub fn requeue_running_tasks(
-    api_base: &str,
-    token: Option<&str>,
-    budget: Duration,
-) -> Option<usize> {
-    requeue_running_tasks_with_auth(api_base, Auth::LegacyToken(token), budget)
-}
 
 /// Structured outcome of freezing Kanban dispatch and reclaiming running
 /// workers before stopping a unified Managed Gateway (#10).
@@ -73,7 +44,7 @@ pub fn freeze_and_requeue_running_tasks_with_ticket(
     let deadline = Instant::now() + budget;
     let freeze_client = Client {
         api_base,
-        auth: Auth::GatewayTicket(mint_ticket),
+        auth: mint_ticket,
         deadline,
     };
     // Choose a server drain wait that leaves headroom for HTTP round-trip and
@@ -105,19 +76,19 @@ pub fn freeze_and_requeue_running_tasks_with_ticket(
             let confirmed = frozen && drained && in_flight == Some(0);
             if !confirmed {
                 log::warn!(
-                        "app exit: kanban dispatch freeze did not confirm drain (frozen={frozen}, drained={drained}, in_flight={in_flight:?})"
+                        "gateway drain: kanban dispatch freeze did not confirm drain (frozen={frozen}, drained={drained}, in_flight={in_flight:?})"
                     );
             }
             (true, confirmed, in_flight)
         }
         Err(err) if err.contains("-> HTTP 404") => {
             log::info!(
-                "app exit: kanban dispatch freeze unsupported (404), continuing legacy reclaim"
+                "gateway drain: kanban dispatch freeze unsupported (404), continuing legacy reclaim"
             );
             (false, false, None)
         }
         Err(err) => {
-            log::warn!("app exit: kanban dispatch freeze failed: {err}");
+            log::warn!("gateway drain: kanban dispatch freeze failed: {err}");
             (true, false, None)
         }
     };
@@ -135,7 +106,7 @@ pub fn freeze_and_requeue_running_tasks_with_ticket(
     let reclaimed = if remaining.is_zero() {
         Some(0)
     } else {
-        requeue_running_tasks_with_auth(api_base, Auth::GatewayTicket(mint_ticket), remaining)
+        requeue_running_tasks(api_base, mint_ticket, remaining)
     };
     FreezeReclaimResult {
         freeze_supported,
@@ -143,17 +114,6 @@ pub fn freeze_and_requeue_running_tasks_with_ticket(
         in_flight,
         reclaimed,
     }
-}
-
-/// Best-effort task reclaim over originless single-use native tickets, used
-/// during irreversible process exit if Kanban freeze did not confirm drain so
-/// running tasks are still handed back before the Gateway is stopped.
-pub fn requeue_running_tasks_with_ticket(
-    api_base: &str,
-    mint_ticket: &dyn Fn() -> Result<String, String>,
-    budget: Duration,
-) -> Option<usize> {
-    requeue_running_tasks_with_auth(api_base, Auth::GatewayTicket(mint_ticket), budget)
 }
 
 /// Best-effort rollback when a managed Gateway planned stop fails/aborts after
@@ -167,26 +127,21 @@ pub fn unfreeze_kanban_dispatch_with_ticket(
 ) -> bool {
     let client = Client {
         api_base,
-        auth: Auth::GatewayTicket(mint_ticket),
+        auth: mint_ticket,
         deadline: Instant::now() + budget,
     };
     match client.send("POST", "/dispatch/unfreeze", Some("{}"), PROBE_TIMEOUT) {
         Ok(_) => true,
         Err(err) => {
-            log::warn!("app exit: kanban dispatch unfreeze after aborted stop failed: {err}");
+            log::warn!("gateway drain: kanban dispatch unfreeze after aborted stop failed: {err}");
             false
         }
     }
 }
 
-enum Auth<'a> {
-    LegacyToken(Option<&'a str>),
-    GatewayTicket(&'a dyn Fn() -> Result<String, String>),
-}
-
-fn requeue_running_tasks_with_auth(
+fn requeue_running_tasks(
     api_base: &str,
-    auth: Auth<'_>,
+    auth: &dyn Fn() -> Result<String, String>,
     budget: Duration,
 ) -> Option<usize> {
     let client = Client {
@@ -197,7 +152,7 @@ fn requeue_running_tasks_with_auth(
     let boards = match client.send("GET", "/boards", None, PROBE_TIMEOUT) {
         Ok(boards) => boards,
         Err(err) => {
-            log::info!("app exit: kanban boards not listed, tasks not handed back: {err}");
+            log::info!("gateway drain: kanban boards not listed, tasks not handed back: {err}");
             return None;
         }
     };
@@ -221,7 +176,7 @@ fn requeue_running_tasks_with_auth(
         ) {
             Ok(active) => active,
             Err(err) => {
-                log::info!("app exit: running kanban tasks of board {slug} not listed: {err}");
+                log::info!("gateway drain: running kanban tasks of board {slug} not listed: {err}");
                 continue;
             }
         };
@@ -246,10 +201,12 @@ fn requeue_running_tasks_with_auth(
             ) {
                 Ok(_) => {
                     requeued += 1;
-                    log::info!("app exit: kanban task {task} (board {slug}) back in the queue");
+                    log::info!(
+                        "gateway drain: kanban task {task} (board {slug}) back in the queue"
+                    );
                 }
                 // 409: it ended in the meantime.
-                Err(err) => log::info!("app exit: kanban task {task} not handed back: {err}"),
+                Err(err) => log::info!("gateway drain: kanban task {task} not handed back: {err}"),
             }
         }
     }
@@ -262,7 +219,7 @@ fn encode(value: &str) -> String {
 
 struct Client<'a> {
     api_base: &'a str,
-    auth: Auth<'a>,
+    auth: &'a dyn Fn() -> Result<String, String>,
     deadline: Instant,
 }
 
@@ -294,20 +251,11 @@ impl Client<'_> {
             .next()
             .ok_or("no address")?;
         let body = body.unwrap_or("");
-        let auth_headers = match self.auth {
-            Auth::LegacyToken(Some(token)) if !token.is_empty() => {
-                format!("Authorization: Bearer {token}\r\nX-Hermes-Session-Token: {token}\r\n")
-            }
-            Auth::LegacyToken(_) => String::new(),
-            Auth::GatewayTicket(mint) => {
-                let ticket = mint()?;
-                if ticket.is_empty() {
-                    String::new()
-                } else {
-                    format!("X-Hermes-Gateway-Ticket: {ticket}\r\n")
-                }
-            }
-        };
+        let ticket = (self.auth)()?;
+        if ticket.is_empty() {
+            return Err("empty gateway ticket".into());
+        }
+        let auth_headers = format!("X-Hermes-Gateway-Ticket: {ticket}\r\n");
 
         let timeout = timeout.min(self.remaining());
         if timeout.is_zero() {
@@ -498,7 +446,7 @@ pub(crate) mod tests {
                 _ => (404, "{}".to_string()),
             }
         });
-        let requeued = requeue_running_tasks(&base, Some("tok"), Duration::from_secs(5));
+        let requeued = requeue_running_tasks(&base, &|| Ok("tok".into()), Duration::from_secs(5));
         assert_eq!(requeued, Some(2));
         let seen = seen.lock().unwrap();
         let posts: Vec<&String> = seen.iter().filter(|r| r.starts_with("POST ")).collect();
@@ -506,7 +454,7 @@ pub(crate) mod tests {
         assert!(posts[0].starts_with("POST /api/plugins/kanban/tasks/t_1/reclaim?board=default "));
         assert!(posts[2].starts_with("POST /api/plugins/kanban/tasks/t_3/reclaim?board=team+a "));
         for post in &posts {
-            assert!(post.contains("X-Hermes-Session-Token: tok"));
+            assert!(post.contains("X-Hermes-Gateway-Ticket: tok"));
             assert!(post.ends_with(r#"{"reason":"desktop_exit"}"#));
         }
     }
@@ -518,7 +466,7 @@ pub(crate) mod tests {
         drop(listener);
         let started = Instant::now();
         assert_eq!(
-            requeue_running_tasks(&base, None, Duration::from_secs(5)),
+            requeue_running_tasks(&base, &|| Ok("tok".into()), Duration::from_secs(5)),
             None
         );
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -531,7 +479,7 @@ pub(crate) mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let started = Instant::now();
         assert_eq!(
-            requeue_running_tasks(&base, None, Duration::from_millis(300)),
+            requeue_running_tasks(&base, &|| Ok("tok".into()), Duration::from_millis(300)),
             None
         );
         assert!(started.elapsed() < Duration::from_secs(2));

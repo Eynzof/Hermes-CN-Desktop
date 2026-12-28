@@ -441,9 +441,30 @@ async fn get_dashboard_json(base: &str, path: &str, session_token: Option<&str>)
     resp.json::<Value>().await.ok()
 }
 
-/// 查询当前本地 dashboard，确认网关是否已经在线连着企业微信机器人。
+pub(super) enum Gateway<'a> {
+    Native(
+        &'a crate::process::gateway_control::NativeGatewayClient,
+        &'a str,
+    ),
+    Local(&'a str, Option<&'a str>),
+    Offline,
+}
+
+/// 查询当前档案的网关，确认是否已经在线连着企业微信机器人。
 /// 查不到或接口报错时按 `false` 处理，确保未知状态下仍执行凭据校验。
-pub(super) async fn is_gateway_connected(api_base_url: &str, session_token: Option<&str>) -> bool {
+pub(super) async fn is_gateway_connected(gateway: Gateway<'_>) -> bool {
+    let (api_base_url, session_token) = match gateway {
+        Gateway::Native(native, profile) => {
+            return tokio::time::timeout(
+                GATEWAY_STATUS_TIMEOUT,
+                crate::gateway_telemetry::fetch_status(native, profile),
+            )
+            .await
+            .is_ok_and(|reply| reply.is_ok_and(|body| status_reports_wecom_connected(&body)));
+        }
+        Gateway::Local(url, token) => (url, token),
+        Gateway::Offline => return false,
+    };
     let base = api_base_url.trim().trim_end_matches('/');
     if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
         return false;

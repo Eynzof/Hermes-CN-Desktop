@@ -2,7 +2,7 @@
 
 /// Whether a string represents a truthy flag value.
 ///
-/// Shared by environment-variable flags (`process::dashboard::env_flag`) and
+/// Shared by environment-variable flags and
 /// persisted UI-store values (`ui_store::value_is_truthy`) so the accepted token
 /// set stays identical no matter where the value comes from.
 pub fn str_is_truthy(value: &str) -> bool {

@@ -41,7 +41,7 @@ pub const REQUIRED_TICKET_PURPOSES: &[&str] = &[
 ];
 
 /// Minimum Core `managed_lifecycle_revision` required to run Desktop's unified
-/// Managed Gateway (`--profile default gateway run`) instead of legacy dashboard (#6).
+/// Managed Gateway (`--profile default gateway run`).
 pub const MIN_MANAGED_LIFECYCLE_REVISION: u32 = 1;
 
 /// Core capabilities required in `gateway tickets --probe` before Desktop enables
@@ -626,7 +626,7 @@ impl TicketsProbeResult {
     /// True only when Core explicitly advertises Desktop-managed lifecycle
     /// revision >= 1 plus host-state isolation (`P-201`) and Kanban dispatch
     /// freeze (`P-203`). Older Core runtimes (such as `cn.14`) emit only
-    /// `protocol` + `purposes` and must fall back to legacy `hermes dashboard` (#6).
+    /// `protocol` + `purposes` and are ineligible for managed mode.
     pub fn supports_managed_gateway_v1(&self) -> bool {
         self.managed_lifecycle_revision
             .is_some_and(|rev| rev >= MIN_MANAGED_LIFECYCLE_REVISION)
@@ -1492,7 +1492,11 @@ pub(crate) async fn lifecycle_request(
         || reply["id"] != 1
         || reply["ok"] != true
         || !reply["result"].is_object()
-        || reply["result"]["pid"] != pid
+        // Core's profile verbs omit pid. Require a pinned OS peer and
+        // reject mismatches even on these optional fields.
+        || (reply["result"]["pid"] != pid && !(expected.is_some()
+            && matches!(verb, "reconcile-platforms" | "serve-profile")
+            && reply["result"].get("pid").is_none()))
     {
         return Err(GatewayControlError::Protocol(format!(
             "invalid {verb} reply or peer pid"

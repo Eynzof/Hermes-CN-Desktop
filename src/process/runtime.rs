@@ -46,12 +46,12 @@ const RUNTIME_MANIFEST_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const RUNTIME_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 // The release runtime is a PyInstaller-built frozen binary. On a cold launch
 // (first exec after extraction) it has to boot the frozen interpreter and load
-// the whole bundled payload before argparse can even print `dashboard --help`;
+// the whole bundled payload before argparse can even print `gateway --help`;
 // the smaller macOS arm64 artifacts already routinely took ~18s on the first
 // run, and the runtime payload has since grown much heavier (Python 3.14 since
 // runtime-v0.19.0-cn.*, plus bundled Node 22 / TUI / more SDKs — a ~130MB zip
 // / ~57MB exe). On slower machines with real-time antivirus scanning the
-// freshly-extracted tree, the first `dashboard --help` can take well over 60s.
+// freshly-extracted tree, the first `gateway --help` can take well over 60s.
 // Keep the smoke check long enough for that cold path (install/update runs in
 // the background, so the longer cap only delays the error, not the user) and
 // let normal launches stay fast via the runtime's own cache. The cap can be
@@ -609,17 +609,16 @@ fn current_record_path() -> PathBuf {
     runtime_root().join(CURRENT_FILE)
 }
 
-/// Point the current runtime record at `executable` (tests that spawn a fake
-/// dashboard).
+/// Point the current runtime record at the test gateway executable.
 #[cfg(test)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn write_test_current_record(executable: &Path) {
     let record = RuntimeInstallRecord {
         schema_version: MANIFEST_SCHEMA_VERSION,
-        runtime_version: "0.0.0-test".to_string(),
-        kernel_version: "0.0.0".to_string(),
-        runtime_flavor: "test".to_string(),
-        runtime_revision: 0,
+        runtime_version: "1.0.3-cn.16".to_string(),
+        kernel_version: "1.0.3".to_string(),
+        runtime_flavor: "cn".to_string(),
+        runtime_revision: 16,
         platform: current_platform().to_string(),
         arch: current_arch().to_string(),
         path: executable
@@ -1073,13 +1072,8 @@ pub(crate) fn configured_public_key() -> Option<String> {
 /// Get current runtime information.
 pub fn get_runtime_info(last_error: Option<String>) -> RuntimeInfo {
     let current = read_current_record();
-    let external_allowed = crate::process::dashboard::external_agent_allowed();
     let mode = if current.is_some() {
         "managed"
-    } else if external_allowed && std::env::var("HERMES_DESKTOP_AGENT_COMMAND").is_ok() {
-        "external-command"
-    } else if external_allowed {
-        "external-path"
     } else {
         "managed-pending"
     };
@@ -1366,7 +1360,7 @@ pub fn current_tui_dir() -> Option<PathBuf> {
 /// unchanged when no bundled node is installed. See FORK_NOTES P-032.
 /// Directory holding the `hermes` launcher (`hermes` / `hermes.cmd`) that
 /// always points at the active managed runtime. Refreshed by
-/// `current_runtime_with_cli()` before every dashboard spawn.
+/// `current_runtime_with_cli()` before each managed gateway launch.
 pub fn desktop_cli_dir() -> PathBuf {
     runtime_root().join("desktop-bin")
 }
@@ -2077,10 +2071,9 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
         match Command::new(executable_path)
             .hide_console_window()
             .current_dir(workdir)
-            .args(["dashboard", "--help"])
+            .args(["gateway", "--help"])
             .env("HERMES_HOME", smoke_home.path())
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
-            .env("HERMES_DASHBOARD_PREWARM_AGENT", "0")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -2183,6 +2176,18 @@ impl RuntimeInstallUpdateResult {
 }
 
 impl StagedRuntime {
+    pub async fn validate_gateway(&self) -> Result<(), crate::error::AppError> {
+        super::managed_gateway::check_release(&self.manifest.runtime_version)?;
+        super::managed_gateway::validate_candidate(&self.executable()).await
+    }
+
+    async fn install(self) -> RuntimeInstallUpdateResult {
+        if let Err(err) = self.validate_gateway().await {
+            return RuntimeInstallUpdateResult::failed(err.to_string());
+        }
+        self.publish()
+    }
+
     pub fn executable(&self) -> PathBuf {
         self.staging.path().join(&self.executable)
     }
@@ -2268,6 +2273,7 @@ async fn stage_payload(
     let segment = validate_manifest_for_current_platform(&manifest)?;
     validate_manifest_for_desktop_compatibility(&manifest)?;
     verify_signature(&manifest)?;
+    super::managed_gateway::check_release(&manifest.runtime_version).map_err(|e| e.to_string())?;
     let target = versions_root().join(&segment);
     let staging = create_runtime_staging_dir()?;
     validate_runtime_target(&target)?;
@@ -2538,7 +2544,7 @@ pub async fn install_bundled_runtime_if_needed(
     }
 
     match stage_bundled(resource_dir).await {
-        Ok(staged) => staged.publish(),
+        Ok(staged) => staged.install().await,
         Err(e) => RuntimeInstallUpdateResult::failed(e),
     }
 }
@@ -2622,7 +2628,7 @@ pub async fn apply_prepared_runtime(resolved: RuntimeUpdateManifest) -> RuntimeI
     };
     let path = downloads_root().join(format!("{version}.zip"));
     match stage_payload(resolved, &path, "update").await {
-        Ok(staged) => staged.publish(),
+        Ok(staged) => staged.install().await,
         Err(e) => RuntimeInstallUpdateResult::failed(e),
     }
 }
@@ -2781,6 +2787,7 @@ pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
         validate_manifest_for_desktop_compatibility(&manifest)?;
         verify_signature(&manifest)?;
     }
+    super::managed_gateway::check_release(&record.runtime_version).map_err(|e| e.to_string())?;
     smoke_check_runtime(executable).await?;
     Ok(record)
 }
@@ -4255,12 +4262,7 @@ mod tests {
         let mut launches = 0;
         for (name, source) in [
             ("runtime.rs", include_str!("runtime.rs")),
-            ("dashboard.rs", include_str!("dashboard.rs")),
-            ("gateway.rs", include_str!("gateway.rs")),
-            (
-                "im_onboarding.rs",
-                include_str!("../commands/im_onboarding.rs"),
-            ),
+            ("managed_gateway.rs", include_str!("managed_gateway.rs")),
         ] {
             let source = source.replace("\r\n", "\n");
             let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
@@ -4272,13 +4274,13 @@ mod tests {
                 launches += 1;
                 let body = source[at..].split("\n}\n").next().unwrap();
                 assert!(
-                    body.contains("\"HERMES_HOME\"") || body.contains("apply_managed_gateway_env("),
+                    body.contains("\"HERMES_HOME\""),
                     "{name}: {target}) starts the kernel without HERMES_HOME"
                 );
             }
         }
         assert_eq!(
-            launches, 4,
+            launches, 2,
             "kernel launch added or moved: check HERMES_HOME"
         );
     }
@@ -5129,6 +5131,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const COMPATIBLE_RUNTIME: &[u8] = br#"#!/bin/sh
+case "$*" in
+  "gateway --help") exit 0 ;;
+  "gateway tickets --probe") echo '{"protocol":1,"purposes":["interactive","native-http","native-profile-create","native-profile-registry"],"managed_lifecycle_revision":1,"managed_capabilities":["host_state_isolation_v1","kanban_dispatch_freeze_v1"]}' ;;
+  *) exit 1 ;;
+esac
+"#;
+
+    #[cfg(unix)]
     #[tokio::test]
     #[serial]
     async fn install_bundled_runtime_from_expanded_tree() {
@@ -5154,7 +5165,7 @@ mod tests {
         std::fs::write(skills.join("SKILL.md"), b"---\nname: demo\n---\n").unwrap();
 
         let executable = expanded.join(primary_runtime_name());
-        std::fs::write(&executable, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&executable, COMPATIBLE_RUNTIME).unwrap();
         let mut perms = std::fs::metadata(&executable).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&executable, perms).unwrap();
@@ -5162,8 +5173,8 @@ mod tests {
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
         manifest.kernel_version = "1.0.3".to_string();
-        manifest.runtime_version = "1.0.3-cn.9".to_string();
-        manifest.runtime_revision = 9;
+        manifest.runtime_version = "1.0.3-cn.15".to_string();
+        manifest.runtime_revision = 15;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -5181,7 +5192,7 @@ mod tests {
 
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
-        assert_eq!(installed.runtime_version, "1.0.3-cn.9");
+        assert_eq!(installed.runtime_version, "1.0.3-cn.15");
         assert_eq!(installed.source, "bundled");
         assert_eq!(
             installed.artifact_sha256.as_deref(),
@@ -5210,17 +5221,17 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         for (kernel, flavor, revision, executable_present, should_install) in [
-            ("1.0.3", "cn", 10, true, false),
+            ("1.0.3", "cn", 16, true, false),
             ("1.0.3", "cn", 100, true, false),
             ("1.0.4", "cn", 1, true, false),
-            ("1.0.3", "cn", 9, true, false),
-            ("1.0.3", "cn", 8, true, true),
+            ("1.0.3", "cn", 15, true, false),
+            ("1.0.3", "cn", 14, true, true),
             ("0.23.6", "cn", 99, true, true),
             // In-place upgrade from 0.9.7: its 0.21 runtime gives way to the bundled one.
             ("0.21.0", "cn", 27, true, true),
             ("1.1.0", "cn", 1, true, true),
-            ("1.0.3", "other", 10, true, true),
-            ("1.0.3", "cn", 10, false, true),
+            ("1.0.3", "other", 16, true, true),
+            ("1.0.3", "cn", 16, false, true),
         ] {
             let dir = TempDir::new().unwrap();
             let runtime_root = dir.path().join("runtime");
@@ -5229,14 +5240,14 @@ mod tests {
             let expanded = bundled_expanded_runtime_dir(&bundled);
             fs::create_dir_all(&expanded).unwrap();
             let bundled_exe = expanded.join(primary_runtime_name());
-            fs::write(&bundled_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::write(&bundled_exe, COMPATIBLE_RUNTIME).unwrap();
             fs::set_permissions(&bundled_exe, fs::Permissions::from_mode(0o755)).unwrap();
 
             let (key, pem) = test_keypair();
             let mut bundled_manifest = fixture_manifest();
             bundled_manifest.kernel_version = "1.0.3".into();
-            bundled_manifest.runtime_version = "1.0.3-cn.9".into();
-            bundled_manifest.runtime_revision = 9;
+            bundled_manifest.runtime_version = "1.0.3-cn.15".into();
+            bundled_manifest.runtime_revision = 15;
             bundled_manifest.platform = current_platform().into();
             bundled_manifest.arch = current_arch().into();
             sign_manifest(&key, &mut bundled_manifest);
@@ -5300,7 +5311,9 @@ mod tests {
             } else {
                 assert_eq!(after.runtime_version, current.runtime_version);
                 assert_eq!(after_record, original_record);
-                let expected: &[u8] = if kernel != bundled_manifest.kernel_version || revision > 9 {
+                let expected: &[u8] = if kernel != bundled_manifest.kernel_version
+                    || revision > bundled_manifest.runtime_revision
+                {
                     b"installed dashboard"
                 } else {
                     b"bundled dashboard"
@@ -5331,16 +5344,16 @@ mod tests {
         // were removed, so this test fails loudly on regression.
         std::fs::create_dir_all(&expanded).unwrap();
         let bundled_exe = expanded.join(primary_runtime_name());
-        std::fs::write(&bundled_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&bundled_exe, COMPATIBLE_RUNTIME).unwrap();
         let mut perms = std::fs::metadata(&bundled_exe).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&bundled_exe, perms).unwrap();
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "1.0.3-cn.4".to_string();
+        manifest.runtime_version = "1.0.3-cn.15".to_string();
         manifest.kernel_version = "1.0.3".to_string();
-        manifest.runtime_revision = 4;
+        manifest.runtime_revision = 15;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -5359,7 +5372,7 @@ mod tests {
         let local_dir = runtime_root.join("versions").join(local_version);
         let local_exe = local_dir.join("venv").join("bin").join("hermes");
         std::fs::create_dir_all(local_exe.parent().unwrap()).unwrap();
-        std::fs::write(&local_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&local_exe, COMPATIBLE_RUNTIME).unwrap();
         let local_record = RuntimeInstallRecord {
             schema_version: MANIFEST_SCHEMA_VERSION,
             runtime_version: local_version.to_string(),
@@ -5425,16 +5438,16 @@ mod tests {
         std::fs::write(web_dist.join("index.html"), b"<html></html>").unwrap();
         std::fs::write(skills.join("SKILL.md"), b"---\nname: demo\n---\n").unwrap();
         let bundled_exe = expanded.join(primary_runtime_name());
-        std::fs::write(&bundled_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&bundled_exe, COMPATIBLE_RUNTIME).unwrap();
         let mut perms = std::fs::metadata(&bundled_exe).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&bundled_exe, perms).unwrap();
 
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
-        manifest.runtime_version = "1.0.3-cn.4".to_string();
+        manifest.runtime_version = "1.0.3-cn.15".to_string();
         manifest.kernel_version = "1.0.3".to_string();
-        manifest.runtime_revision = 4;
+        manifest.runtime_revision = 15;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 =
@@ -5451,7 +5464,7 @@ mod tests {
         let local_dir = runtime_root.join("versions").join(local_version);
         let local_exe = local_dir.join("venv").join("bin").join("hermes");
         std::fs::create_dir_all(local_exe.parent().unwrap()).unwrap();
-        std::fs::write(&local_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&local_exe, COMPATIBLE_RUNTIME).unwrap();
         let local_record = RuntimeInstallRecord {
             schema_version: MANIFEST_SCHEMA_VERSION,
             runtime_version: local_version.to_string(),
@@ -5490,7 +5503,7 @@ mod tests {
         assert_eq!(archived.source, "local-source");
         let after = after.expect("bundled current record should exist");
         assert_eq!(after.source, "bundled");
-        assert_eq!(after.runtime_version, "1.0.3-cn.4");
+        assert_eq!(after.runtime_version, "1.0.3-cn.15");
     }
 
     #[cfg(unix)]
@@ -5529,7 +5542,7 @@ mod tests {
         let mut writer = zip::ZipWriter::new(file);
         let exe_opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
         writer.start_file(&executable_entry, exe_opts).unwrap();
-        writer.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        writer.write_all(COMPATIBLE_RUNTIME).unwrap();
         let file_opts = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
         writer.start_file(&target_entry, file_opts).unwrap();
         writer.write_all(b"target").unwrap();
@@ -5545,8 +5558,8 @@ mod tests {
         let (key, pem) = test_keypair();
         let mut manifest = fixture_manifest();
         manifest.kernel_version = "1.0.3".to_string();
-        manifest.runtime_version = "1.0.3-cn.10".to_string();
-        manifest.runtime_revision = 10;
+        manifest.runtime_version = "1.0.3-cn.16".to_string();
+        manifest.runtime_revision = 16;
         manifest.platform = current_platform().to_string();
         manifest.arch = current_arch().to_string();
         manifest.sha256 = file_sha256(&zip_path).unwrap();
@@ -5564,7 +5577,7 @@ mod tests {
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
         let installed_root = Path::new(&installed.path).join(runtime_dir_name);
-        assert_eq!(installed.runtime_version, "1.0.3-cn.10");
+        assert_eq!(installed.runtime_version, "1.0.3-cn.16");
         assert_eq!(
             std::fs::read_link(installed_root.join("link.txt")).unwrap(),
             PathBuf::from("target.txt")

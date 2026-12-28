@@ -23,7 +23,7 @@ use tauri::{App, AppHandle, Emitter, Manager, Runtime, WebviewWindow, Window, Wr
 use crate::autostart::AutostartStatus;
 use crate::background::{self, platform_display_name};
 use crate::connection::ConnectionMode;
-use crate::gateway_watchdog::Phase;
+use crate::gateway_telemetry::Phase;
 use crate::state::AppState;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -285,85 +285,40 @@ pub fn navigate_from_tray(app: &AppHandle, path: &str) {
 }
 
 fn trigger_tray_gateway_restart(app: AppHandle) {
-    let (managed, is_unified_gateway, api_base, token, hermes_home) =
-        match app.state::<AppState>().inner.lock() {
-            Ok(inner) => (
-                inner.connection_mode == ConnectionMode::Managed,
-                inner
-                    .dashboard_handle
-                    .as_ref()
-                    .is_some_and(|handle| handle.managed_gateway.is_some()),
-                inner.api_base_url.clone(),
-                inner.session_token.clone(),
-                inner.hermes_home.clone(),
-            ),
-            Err(_) => return,
-        };
-    if !managed || api_base.trim().is_empty() {
+    let managed = app.state::<AppState>().inner.lock().is_ok_and(|inner| {
+        inner.connection_mode == ConnectionMode::Managed && inner.native_gateway.is_some()
+    });
+    if !managed {
         return;
     }
-
-    background::set_gateway_restarting(&app, true);
+    crate::gateway_telemetry::set_gateway_restarting(&app, true);
     tauri::async_runtime::spawn(async move {
-        if is_unified_gateway {
-            // Probe live Gateway `/api/status` plus local WS relay & activity
-            // registry before restarting from tray; if active work is running
-            // (native, browser Webapp, or IM), open `/background` so the user
-            // explicitly confirms instead of silently cutting off replies (#11).
-            let state = app.state::<AppState>();
-            let (live_agents, probe_unknown) =
-                match crate::commands::background::probe_live_active_agents(&state).await {
-                    crate::commands::background::LiveActivityProbe::Known(n) => (n, false),
-                    crate::commands::background::LiveActivityProbe::Unknown => (0, true),
-                };
-            let active_work = background::current_active_task_count().max(live_agents);
-            if probe_unknown || active_work > 0 {
-                background::set_gateway_restarting(&app, false);
-                sync_menu_from_runtime(&app);
-                navigate_from_tray(&app, "/background");
-                return;
-            }
-            if let Err(err) = crate::commands::runtime_manager::restart_dashboard(&state).await {
-                log::warn!("Tray unified managed gateway restart failed: {err}");
-            } else {
-                crate::supervisor::resume_after_manual_restart();
-                let _ = app.emit("managed-runtime-changed", ());
-            }
-            background::set_gateway_restarting(&app, false);
+        // Probe live Gateway `/api/status` plus local WS relay & activity
+        // registry before restarting from tray; if active work is running
+        // (native, browser Webapp, or IM), open `/background` so the user
+        // explicitly confirms instead of silently cutting off replies (#11).
+        let state = app.state::<AppState>();
+        let (live_agents, probe_unknown) =
+            match crate::commands::background::probe_live_active_agents(&state).await {
+                crate::commands::background::LiveActivityProbe::Known(n) => (n, false),
+                crate::commands::background::LiveActivityProbe::Unknown => (0, true),
+            };
+        let active_work = background::current_active_task_count().max(live_agents);
+        if probe_unknown || active_work > 0 {
+            crate::gateway_telemetry::set_gateway_restarting(&app, false);
             sync_menu_from_runtime(&app);
+            navigate_from_tray(&app, "/background");
             return;
         }
-        let root = crate::gateway_watchdog::gateway_home();
-        if crate::gateway_watchdog::is_named_profile_home(&hermes_home, &root) {
-            let home = hermes_home.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                crate::gateway_watchdog::start_for_named_profile(&home)
-            })
-            .await;
-            if let Ok(Err(err)) = res {
-                log::warn!("Tray gateway start for named profile failed: {err}");
-            }
+        if let Err(err) = crate::commands::runtime_manager::restart_dashboard(&state).await {
+            log::warn!("Tray unified managed gateway restart failed: {err}");
         } else {
-            let url = format!("{}/api/gateway/restart", api_base.trim_end_matches('/'));
-            if let Ok(client) = reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .no_proxy()
-                .build()
-            {
-                let mut req = client.post(url).json(&serde_json::json!({}));
-                if let Some(tok) = token.as_deref().filter(|t| !t.is_empty()) {
-                    req = req
-                        .header("Authorization", format!("Bearer {tok}"))
-                        .header("X-Hermes-Session-Token", tok);
-                }
-                if let Err(err) = req.send().await {
-                    log::warn!("Tray gateway restart request failed: {err}");
-                }
-            }
+            crate::supervisor::resume_after_manual_restart();
+            let _ = app.emit("managed-runtime-changed", ());
         }
-        crate::gateway_watchdog::trigger_wake("tray_restart");
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        background::set_gateway_restarting(&app, false);
+        crate::gateway_telemetry::set_gateway_restarting(&app, false);
+        crate::gateway_telemetry::trigger_wake("tray_restart");
+        sync_menu_from_runtime(&app);
     });
 }
 
@@ -531,7 +486,7 @@ pub fn sync_autostart_item(app: &AppHandle, status: &AutostartStatus) {
 }
 
 /// Differentially refresh the dynamic tray status header, tooltip, gateway
-/// action item, and updates item in place from current runtime & watchdog state.
+/// action item, and updates item in place from current runtime and telemetry state.
 pub fn sync_menu_from_runtime(app: &AppHandle) {
     if !is_installed() {
         return;
@@ -543,14 +498,14 @@ pub fn sync_menu_from_runtime(app: &AppHandle) {
         ),
         Err(_) => return,
     };
-    let live = background::live_telemetry();
+    let live = crate::gateway_telemetry::live_telemetry();
     let inputs = TrayStatusInputs {
         managed,
         dashboard_ready,
         supervisor_paused: crate::supervisor::is_paused(),
         gateway_running: live.gateway_running,
         gateway_restarting: live.gateway_restarting,
-        watchdog_phase: crate::gateway_watchdog::phase(),
+        watchdog_phase: crate::gateway_telemetry::phase(),
         connected_platforms: live.connected_platform_ids(),
         active_tasks: background::current_active_task_count(),
         update_available_version: live.update_available_version,

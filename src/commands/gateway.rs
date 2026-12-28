@@ -21,7 +21,7 @@ pub struct RuntimeConfig {
     /// Whether REST/Gateway requests can currently reach a configured backend.
     pub backend_ready: bool,
     /// Whether the desktop is intentionally stopping and respawning the managed
-    /// dashboard (profile switch, YOLO toggle, backup/migration, runtime update,
+    /// gateway (backup/migration, runtime update,
     /// or supervisor auto-restart) while desired state remains running.
     pub backend_restarting: bool,
     pub guide_state: String,
@@ -34,11 +34,11 @@ pub struct RuntimeConfig {
     pub native_gateway: bool,
 }
 
-/// What the gateway watchdog is doing, for the group list's "群聊服务启动中".
+/// What the managed Gateway is doing, for the group list's "群聊服务启动中".
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedGatewayStatus {
-    pub phase: crate::gateway_watchdog::Phase,
+    pub phase: crate::gateway_telemetry::Phase,
 }
 
 #[tauri::command]
@@ -48,87 +48,33 @@ pub fn managed_gateway_status(
     let managed = state.inner.lock()?.connection_mode == crate::connection::ConnectionMode::Managed;
     Ok(ManagedGatewayStatus {
         phase: if managed {
-            reported_phase(crate::gateway_watchdog::phase(), || {
-                !crate::gateway_watchdog::bot_profiles(&crate::process::runtime::hermes_home_dir())
-                    .is_empty()
-            })
+            crate::gateway_telemetry::phase()
         } else {
-            crate::gateway_watchdog::Phase::Off
+            crate::gateway_telemetry::Phase::Off
         },
     })
-}
-
-/// The watchdog decides only on its next poll (every 10 s, and at startup only once the
-/// dashboard answers), so for a while after the app starts, or after a profile becomes a
-/// bot, it still says `Off` though it is about to start the gateway. Group Chats made or
-/// talked to in that window are hosted by the dashboard and handed to the gateway when it
-/// comes up; a turn running across that handoff is lost and a topic started before it can
-/// no longer be continued (kernel 1.0.3-cn.4). A bot profile means the gateway is wanted,
-/// so report `Starting` until the watchdog catches up. Platforms-only installs still wait
-/// for the watchdog: telling those needs the dashboard API.
-fn reported_phase(
-    published: crate::gateway_watchdog::Phase,
-    has_bots: impl FnOnce() -> bool,
-) -> crate::gateway_watchdog::Phase {
-    use crate::gateway_watchdog::Phase;
-    if published == Phase::Off && has_bots() {
-        Phase::Starting
-    } else {
-        published
-    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartManagedGatewayResult {
-    /// `false`: nothing done. The dashboard can start the gateway itself (the
-    /// app runs on the default profile, or on a kernel it does not manage);
-    /// use its restart action (`POST /api/gateway/restart`).
+    /// External connections retain their own start action.
     pub handled: bool,
 }
 
-/// The group list's "启动群聊服务". On a named profile the dashboard's restart
-/// action is refused (v1.0 kernels run the gateway from the root only), so
-/// the app starts it the way the watchdog does, and unparks the profile if
-/// `gateway stop` parked it. Errors are for the user.
 #[tauri::command]
 pub async fn start_managed_gateway(
     state: State<'_, AppState>,
 ) -> Result<StartManagedGatewayResult, AppError> {
-    let (managed, hermes_home, detached) = {
+    let home = {
         let inner = state.inner.lock()?;
-        (
-            inner.connection_mode == crate::connection::ConnectionMode::Managed,
-            inner.hermes_home.clone(),
-            inner
-                .dashboard_handle
-                .as_ref()
-                .is_some_and(|h| h.is_detached()),
-        )
-    };
-    let root = crate::gateway_watchdog::gateway_home();
-    if !managed || !crate::gateway_watchdog::is_named_profile_home(&hermes_home, &root) {
-        return Ok(StartManagedGatewayResult { handled: false });
-    }
-    if detached {
-        // Never call the legacy --replace launcher for a multiplexed owner.
-        if crate::gateway_watchdog::profile_is_parked(&hermes_home) {
-            tauri::async_runtime::spawn_blocking(move || {
-                crate::process::gateway::unpark_profile(&hermes_home)
-            })
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?
-            .map_err(AppError::Internal)?;
+        if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+            return Ok(StartManagedGatewayResult { handled: false });
         }
-        crate::supervisor::trigger_wake();
-        return Ok(StartManagedGatewayResult { handled: true });
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::gateway_watchdog::start_for_named_profile(&hermes_home)
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("没能启动群聊服务：{e}")))?
-    .map_err(AppError::Internal)?;
+        inner.hermes_home.clone()
+    };
+    crate::supervisor::trigger_wake();
+    crate::gateway_telemetry::restart_for_messaging(&state, &home).await?;
     Ok(StartManagedGatewayResult { handled: true })
 }
 
@@ -167,10 +113,14 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         inner.dashboard_restart_in_flight,
         control.managed_runtime_desired_state,
     );
-    Ok(RuntimeConfig {
-        api_base_url: inner.api_base_url.clone(),
+    let credentials = fixed_gateway_url(&inner).unwrap_or_else(|| RefreshGatewayResult {
         gateway_url: inner.gateway_url.clone(),
         session_token: inner.session_token.clone(),
+    });
+    Ok(RuntimeConfig {
+        api_base_url: inner.api_base_url.clone(),
+        gateway_url: credentials.gateway_url,
+        session_token: credentials.session_token,
         kernel_version,
         current_profile: inner.current_profile.clone(),
         connection_mode: inner.connection_mode.as_str().to_string(),
@@ -250,6 +200,12 @@ fn fixed_gateway_url(inner: &AppStateInner) -> Option<RefreshGatewayResult> {
             session_token: None,
         });
     }
+    if inner.connection_mode == crate::connection::ConnectionMode::Managed {
+        return Some(RefreshGatewayResult {
+            gateway_url: String::new(),
+            session_token: None,
+        });
+    }
     (inner.connection_mode == crate::connection::ConnectionMode::Remote).then(|| {
         RefreshGatewayResult {
             gateway_url: inner.gateway_url.clone(),
@@ -277,24 +233,13 @@ fn finish_gateway_refresh(
 }
 
 #[cfg(test)]
-mod reported_phase_tests {
-    use super::{is_backend_restarting, reported_phase};
+mod tests {
+    use super::is_backend_restarting;
     use crate::connection::ConnectionMode;
     use crate::desktop_control::ManagedRuntimeDesiredState;
-    use crate::gateway_watchdog::Phase;
     use pretty_assertions::assert_eq;
 
-    fn native_client(
-        origin: &str,
-    ) -> std::sync::Arc<crate::process::gateway_control::NativeGatewayClient> {
-        use crate::process::gateway_control::{GatewayEndpoint, NativeGatewayClient};
-        let endpoint: GatewayEndpoint = serde_json::from_value(serde_json::json!({
-            "profile_id": "default", "instance_id": "test", "runtime_protocol": 1,
-            "api_origin": origin, "capabilities": ["session-authority-v1"]
-        }))
-        .unwrap();
-        std::sync::Arc::new(NativeGatewayClient::new(endpoint, None, vec![], vec![]))
-    }
+    use crate::state::test_native_client as native_client;
 
     #[test]
     fn late_dashboard_refresh_cannot_return_tokens_after_a_native_switch() {
@@ -309,6 +254,27 @@ mod reported_phase_tests {
         assert_eq!(result.gateway_url, "ws://127.0.0.1:9120/api/ws");
         assert_eq!(result.session_token, None);
         assert_eq!(inner.session_token.as_deref(), Some("legacy"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn detached_managed_refresh_never_scrapes_or_reuses_external_credentials() {
+        let server = wiremock::MockServer::start().await;
+        let state = crate::state::AppState::default();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.gateway_url = super::build_gateway_url(&server.uri(), Some("stale"));
+            inner.session_token = Some("stale".into());
+            assert!(matches!(
+                inner.dashboard_auth(),
+                crate::state::DashboardAuth::Unavailable
+            ));
+        }
+        let result = super::refresh_gateway_url_for_state(&state).await.unwrap();
+        assert!(result.gateway_url.is_empty());
+        assert_eq!(result.session_token, None);
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -330,27 +296,6 @@ mod reported_phase_tests {
         );
         assert_eq!(result.session_token, None);
         assert!(server.received_requests().await.unwrap().is_empty());
-    }
-
-    #[test]
-    fn off_with_bot_profiles_is_starting_until_the_watchdog_decides() {
-        assert_eq!(reported_phase(Phase::Off, || true), Phase::Starting);
-        assert_eq!(reported_phase(Phase::Off, || false), Phase::Off);
-    }
-
-    #[test]
-    fn a_decided_phase_is_reported_as_is_without_scanning_profiles() {
-        for phase in [
-            Phase::Starting,
-            Phase::Running,
-            Phase::Paused,
-            Phase::Stopped,
-        ] {
-            assert_eq!(
-                reported_phase(phase, || panic!("profiles scanned for {phase:?}")),
-                phase
-            );
-        }
     }
 
     #[test]

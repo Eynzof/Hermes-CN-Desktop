@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import platform
-import secrets
+import re
 import signal
 import subprocess
 import tempfile
 import time
-import urllib.request
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 
 
 def sha256(file):
@@ -28,6 +29,50 @@ def exactly_one(paths, label):
     if len(found) != 1:
         raise RuntimeError(f"{label}: expected one path, found {len(found)}")
     return found[0]
+
+
+def check_managed_core(binary, env, log, version):
+    match = re.fullmatch(r"(?:runtime-v)?(\d+)\.(\d+)\.(\d+)-cn\.(\d+)", version)
+    if not match or tuple(map(int, match.groups())) < (1, 0, 3, 15):
+        raise RuntimeError("packaged Core requires runtime-v1.0.3-cn.15 or newer")
+    probe = subprocess.run(
+        [str(binary), "gateway", "tickets", "--probe"], cwd=binary.parent, env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, check=True, timeout=30,
+    )
+    caps = json.loads(probe.stdout)
+    required = {"host_state_isolation_v1", "kanban_dispatch_freeze_v1"}
+    purposes = {"interactive", "native-http", "native-profile-create", "native-profile-registry"}
+    if (caps.get("protocol") != 1 or caps.get("managed_lifecycle_revision", 0) < 1
+            or not required.issubset(caps.get("managed_capabilities", []))
+            or not purposes.issubset(caps.get("purposes", []))):
+        raise RuntimeError("packaged Core lacks managed lifecycle v1")
+
+
+def ready_tickets(process, binary, env, log, timeout):
+    deadline = time.monotonic() + timeout
+    requests = "".join(json.dumps({"id": i, "purpose": "native-http"}) + "\n" for i in (1, 2))
+    while (remaining := deadline - time.monotonic()) > 0:
+        if process.poll() is not None:
+            raise RuntimeError(f"packaged Core exited before ready: {process.returncode}")
+        bridge = subprocess.run(
+            [str(binary), "gateway", "tickets", "--serve"], cwd=binary.parent, env=env,
+            input=requests, text=True, stdout=subprocess.PIPE, stderr=log, timeout=remaining,
+        )
+        if bridge.returncode:
+            time.sleep(0.5)
+            continue
+        hello, *replies = map(json.loads, bridge.stdout.splitlines())
+        if hello.get("type") != "hello" or hello.get("protocol") != 1:
+            raise RuntimeError("invalid Core ticket handshake")
+        endpoint = urlsplit(hello["endpoint"]["api_origin"])
+        if (endpoint.scheme != "http" or endpoint.hostname not in ("127.0.0.1", "::1")
+                or not endpoint.port or endpoint.username or endpoint.password):
+            raise RuntimeError("expected a loopback Core endpoint")
+        if len(replies) == 2 and all(
+                r.get("ok") and r.get("id") == i and r.get("ticket") for i, r in enumerate(replies, 1)):
+            return endpoint, [r["ticket"] for r in replies]
+        time.sleep(0.5)
+    raise RuntimeError("packaged Core readiness timed out")
 
 
 def smoke(args):
@@ -68,45 +113,40 @@ def smoke(args):
             )
             hermes_home = temp_root / "hermes-home"
             hermes_home.mkdir()
-            ready = temp_root / "ready.json"
-            token = secrets.token_urlsafe(32)
             env = {
                 **os.environ,
                 "HERMES_HOME": str(hermes_home),
                 "HERMES_DESKTOP": "1",
                 "HERMES_DESKTOP_MANAGED": "1",
-                "HERMES_DESKTOP_READY_FILE": str(ready),
-                "HERMES_DASHBOARD_SESSION_TOKEN": token,
+                "HERMES_GATEWAY_RUNTIME_DIR": str(temp_root / "gateway-runtime"),
+                "HERMES_GATEWAY_LOCK_DIR": str(temp_root / "gateway-locks"),
+                "GATEWAY_MULTIPLEX_PROFILES": "1",
+                "HERMES_NONINTERACTIVE": "1",
                 "HERMES_DISABLE_LAZY_INSTALLS": "1",
-                "HERMES_DASHBOARD_PREWARM_AGENT": "0",
                 "HERMES_WEB_DIST": str(web_dist),
             }
-            for name in ("PYTHONHOME", "PYTHONPATH"):
+            for name in ("PYTHONHOME", "PYTHONPATH", "HERMES_YOLO_MODE", "HERMES_DASHBOARD_SESSION_TOKEN"):
                 env.pop(name, None)
             with log_path.open("w") as log:
+                check_managed_core(binary, env, log, manifest["runtimeVersion"])
                 process = subprocess.Popen(
-                    [str(binary), "dashboard", "--host", "127.0.0.1", "--port", "0", "--no-open"],
+                    [str(binary), "--profile", "default", "gateway", "run"],
                     cwd=binary.parent, env=env, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 try:
-                    deadline = time.monotonic() + args.timeout
-                    while not ready.exists():
-                        if process.poll() is not None:
-                            raise RuntimeError(f"packaged Core exited before ready: {process.returncode}")
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("packaged Core readiness timed out")
-                        time.sleep(0.25)
-                    port = json.loads(ready.read_text())["port"]
-                    if not isinstance(port, int) or not 0 < port < 65536:
-                        raise RuntimeError("invalid ready port")
-                    for endpoint in ("health", "version"):
-                        request = urllib.request.Request(
-                            f"http://127.0.0.1:{port}/api/{endpoint}",
-                            headers={"X-Hermes-Session-Token": token},
-                        )
-                        with urllib.request.urlopen(request, timeout=15) as response:
-                            payload = json.load(response)
+                    origin, tickets = ready_tickets(process, binary, env, log, args.timeout)
+                    for endpoint, ticket in zip(("health", "version"), tickets):
+                        # Single-use credentials go directly to the local peer. No proxies or redirects.
+                        connection = HTTPConnection(origin.hostname, origin.port, timeout=15)
+                        try:
+                            connection.request("GET", f"/api/{endpoint}", headers={"X-Hermes-Gateway-Ticket": ticket})
+                            with connection.getresponse() as response:
+                                if response.status != 200:
+                                    raise RuntimeError(f"/{endpoint} returned {response.status}")
+                                payload = json.load(response)
+                        finally:
+                            connection.close()
                         if payload.get("version") != manifest["kernelVersion"]:
                             raise RuntimeError(f"/{endpoint} version disagrees with packaged manifest")
                         if endpoint == "health" and payload.get("ok") is not True:

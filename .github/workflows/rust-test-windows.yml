@@ -10,9 +10,10 @@ on:
       - "src/path_resolver.rs"
       - "src/env_file.rs"
       - "src/spawn_error.rs"
-      - "src/gateway_watchdog.rs"
-      - "src/process/gateway.rs"
-      - "src/process/gateway_stop.rs"
+      - "src/gateway_telemetry.rs"
+      - "src/process/process_util.rs"
+      - "src/process/managed_gateway.rs"
+      - "src/process/lifecycle.rs"
       - "src/kanban_exit.rs"
       - "src/state.rs"
       - "src/commands/app_update.rs"
@@ -34,9 +35,10 @@ on:
       - "src/path_resolver.rs"
       - "src/env_file.rs"
       - "src/spawn_error.rs"
-      - "src/gateway_watchdog.rs"
-      - "src/process/gateway.rs"
-      - "src/process/gateway_stop.rs"
+      - "src/gateway_telemetry.rs"
+      - "src/process/process_util.rs"
+      - "src/process/managed_gateway.rs"
+      - "src/process/lifecycle.rs"
       - "src/kanban_exit.rs"
       - "src/state.rs"
       - "src/commands/app_update.rs"
@@ -81,4 +83,4 @@ jobs:
         env:
           RUSTFLAGS: "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${{ github.workspace }}\\installer\\windows-test.manifest"
         run: |
-          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_watchdog:: process::gateway:: process::gateway_stop:: app_update::tests::stopping_for_an_install commands::restart:: --show-output
+          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_telemetry:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: --show-output

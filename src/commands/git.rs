@@ -191,7 +191,7 @@ fn command(program: &str, cwd: &Path) -> Command {
         cmd.env("PATH", path);
     }
     // The app is a windowed subsystem; without this every git/gh call flashes a
-    // console window on Windows (same as process/dashboard.rs, process/gateway.rs).
+    // console window on Windows (see win_console.rs).
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -4,16 +4,14 @@
 //! - Persisted preferences in `ui_store` KV (close-to-tray behavior, power
 //!   sleep-guard toggles, wake reconnect toggle, quit confirmation toggle, and
 //!   one-shot hint flags).
-//! - Shared live telemetry populated by `gateway_watchdog` (reusing its existing
+//! - Shared live telemetry populated by `gateway_telemetry` (reusing its existing
 //!   10s `/api/status` poll with zero extra HTTP polling).
 //! - Explicit quit coordination so window close (`×`/`⌘W`) and macOS `⌘Q`
 //!   keep the background daemon alive by default while tray "停止后台服务并完全退出"
 //!   (and NSIS `quit-request.json` / OS `WM_ENDSESSION`) perform a clean full exit.
 
-use std::collections::BTreeMap;
+use crate::gateway_telemetry::live_telemetry;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppResult;
 use crate::prevent_sleep::SleepPolicy;
-use crate::state::{AppState, DashboardJobHandle};
+use crate::state::AppState;
 use crate::ui_store::{self, UiStoreSetKvInput};
 
 pub const KV_CLOSE_TO_TRAY_HINT_SHOWN: &str = "desktop.closeToTrayHintShown";
@@ -222,216 +220,6 @@ pub fn claim_one_shot_hint(hermes_home: &str, key: &str) -> bool {
     true
 }
 
-/// Snapshot of a single messaging platform's live connection state from `/api/status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformConnectionSummary {
-    pub id: String,
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_message: Option<String>,
-}
-
-/// Live telemetry refreshed by `gateway_watchdog` on its existing 10s `/api/status`
-/// poll (zero additional polling) and shared with the tray menu and `/background`.
-#[derive(Debug, Clone, Default)]
-pub struct LiveTelemetry {
-    pub gateway_running: bool,
-    pub gateway_state: String,
-    pub gateway_pid: Option<u32>,
-    pub platforms: BTreeMap<String, PlatformConnectionSummary>,
-    pub active_sessions: u32,
-    pub active_agents: u32,
-    pub gateway_restarting: bool,
-    pub update_available_version: Option<String>,
-    pub last_status_at_ms: Option<u64>,
-    pub last_wake_at_ms: Option<u64>,
-    pub last_wake_reason: Option<String>,
-}
-
-impl LiveTelemetry {
-    pub fn connected_platform_ids(&self) -> Vec<String> {
-        self.platforms
-            .values()
-            .filter(|p| {
-                matches!(
-                    p.state.to_ascii_lowercase().as_str(),
-                    "connected" | "running" | "ready" | "online"
-                )
-            })
-            .map(|p| p.id.clone())
-            .collect()
-    }
-}
-
-static LIVE_TELEMETRY: LazyLock<Mutex<LiveTelemetry>> =
-    LazyLock::new(|| Mutex::new(LiveTelemetry::default()));
-
-/// Windows Job Object handles for gateways spawned by `spawn_managed_gateway_process`.
-/// Kept alive until clean app exit so an unclean desktop crash automatically
-/// reaps its managed gateway child tree.
-static GATEWAY_JOBS: LazyLock<Mutex<Vec<DashboardJobHandle>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
-
-pub fn register_gateway_job(job: DashboardJobHandle) {
-    let mut jobs = GATEWAY_JOBS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Bound retained old handles (replacing the previous one keeps memory bounded
-    // while keeping the latest spawned gateway bound to the desktop lifetime).
-    if jobs.len() >= 4 {
-        jobs.remove(0);
-    }
-    jobs.push(job);
-}
-
-pub fn release_gateway_jobs() {
-    let mut jobs = GATEWAY_JOBS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    jobs.clear();
-}
-
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Extract live gateway/platform telemetry from a Core `/api/status` JSON payload.
-pub fn parse_status_telemetry(
-    status: &Value,
-) -> (
-    bool,
-    String,
-    Option<u32>,
-    BTreeMap<String, PlatformConnectionSummary>,
-    u32,
-    u32,
-) {
-    let gateway_running = status
-        .get("gateway_running")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let gateway_state = status
-        .get("gateway_state")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let gateway_pid = status
-        .get("gateway_pid")
-        .and_then(Value::as_u64)
-        .and_then(|pid| u32::try_from(pid).ok());
-    let active_sessions = status
-        .get("active_sessions")
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(0);
-    let active_agents = status
-        .get("active_agents")
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(0);
-
-    let mut platforms = BTreeMap::new();
-    if let Some(map) = status.get("gateway_platforms").and_then(Value::as_object) {
-        for (id, entry) in map {
-            let state = entry
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string();
-            let error_code = entry
-                .get("error_code")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let error_message = entry
-                .get("error_message")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            platforms.insert(
-                id.clone(),
-                PlatformConnectionSummary {
-                    id: id.clone(),
-                    state,
-                    error_code,
-                    error_message,
-                },
-            );
-        }
-    }
-
-    (
-        gateway_running,
-        gateway_state,
-        gateway_pid,
-        platforms,
-        active_sessions,
-        active_agents,
-    )
-}
-
-pub fn update_from_status(app: &AppHandle, status: &Value) {
-    let (gateway_running, gateway_state, gateway_pid, platforms, active_sessions, active_agents) =
-        parse_status_telemetry(status);
-    {
-        let mut live = LIVE_TELEMETRY
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        live.gateway_running = gateway_running;
-        live.gateway_state = gateway_state;
-        live.gateway_pid = gateway_pid;
-        live.platforms = platforms;
-        live.active_sessions = active_sessions;
-        live.active_agents = active_agents;
-        live.last_status_at_ms = Some(now_ms());
-    }
-    let active_tasks = current_active_task_count();
-    crate::prevent_sleep::sync_runtime_activity(active_tasks, gateway_running);
-    crate::tray::sync_menu_from_runtime(app);
-}
-
-pub fn set_gateway_restarting(app: &AppHandle, restarting: bool) {
-    {
-        let mut live = LIVE_TELEMETRY
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        live.gateway_restarting = restarting;
-    }
-    crate::tray::sync_menu_from_runtime(app);
-}
-
-pub fn set_update_available_version(app: &AppHandle, version: Option<String>) {
-    {
-        let mut live = LIVE_TELEMETRY
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if live.update_available_version == version {
-            return;
-        }
-        live.update_available_version = version;
-    }
-    crate::tray::sync_menu_from_runtime(app);
-}
-
-pub fn note_wake_event(reason: &str) {
-    let mut live = LIVE_TELEMETRY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    live.last_wake_at_ms = Some(now_ms());
-    live.last_wake_reason = Some(reason.to_string());
-}
-
-pub fn live_telemetry() -> LiveTelemetry {
-    LIVE_TELEMETRY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-}
-
 /// Total active conversation/agent turns across native Desktop WS relay,
 /// Gateway-wide `/api/status` telemetry (`active_agents`, covering browser
 /// Webapp & IM turns), and Core `update_activity` entries (#11).
@@ -515,7 +303,7 @@ pub fn request_explicit_quit(app: &AppHandle) {
     let active_turns = crate::turn_notify::active_turn_count();
     let active_tasks = current_active_task_count();
     let gateway_running = live.gateway_running
-        || crate::gateway_watchdog::phase() == crate::gateway_watchdog::Phase::Running;
+        || crate::gateway_telemetry::phase() == crate::gateway_telemetry::Phase::Running;
 
     if !should_confirm_quit(
         settings.confirm_before_quit,
@@ -567,6 +355,14 @@ pub fn cancel_explicit_quit(app: &AppHandle, keep_in_background: bool) {
 /// ignored.
 pub async fn call_core_gateway_wake(app: &AppHandle) -> bool {
     let (api_base, token, native_gateway) = match app.state::<AppState>().inner.lock() {
+        Ok(inner)
+            if matches!(
+                inner.dashboard_auth(),
+                crate::state::DashboardAuth::Unavailable
+            ) =>
+        {
+            return false
+        }
         Ok(inner) => (
             inner.api_base_url.clone(),
             inner.session_token.clone(),
@@ -581,6 +377,7 @@ pub async fn call_core_gateway_wake(app: &AppHandle) -> bool {
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
@@ -703,30 +500,6 @@ mod tests {
         assert!(should_confirm_quit(true, 0, 0, true));
         assert!(!should_confirm_quit(true, 0, 0, false));
         assert!(!should_confirm_quit(false, 2, 3, true));
-    }
-
-    #[test]
-    fn parses_status_telemetry_platforms_and_counts() {
-        let payload = serde_json::json!({
-            "gateway_running": true,
-            "gateway_state": "running",
-            "gateway_pid": 4242,
-            "active_sessions": 3,
-            "active_agents": 1,
-            "gateway_platforms": {
-                "feishu": { "state": "connected", "error_code": null, "error_message": null },
-                "weixin": { "state": "connecting", "error_code": null, "error_message": null }
-            }
-        });
-        let (running, state, pid, platforms, sessions, agents) = parse_status_telemetry(&payload);
-        assert!(running);
-        assert_eq!(state, "running");
-        assert_eq!(pid, Some(4242));
-        assert_eq!(sessions, 3);
-        assert_eq!(agents, 1);
-        assert_eq!(platforms.len(), 2);
-        assert_eq!(platforms["feishu"].state, "connected");
-        assert_eq!(platforms["weixin"].state, "connecting");
     }
 
     #[test]

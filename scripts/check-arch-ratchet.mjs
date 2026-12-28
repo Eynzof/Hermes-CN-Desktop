@@ -3,8 +3,29 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_BASELINE_PATH = "scripts/arch-ratchet-baseline.json";
-const SIZE_SCAN_ROOTS = ["web/src", "packages/shared-ui/src"];
-const CODE_EXTENSIONS = /\.(?:tsx?|css)$/;
+const SOURCE_ROOTS = ["web/src", "packages", "src", "tests"];
+const CODE_EXTENSIONS = /\.(?:[cm]?tsx?|css|rs)$/;
+const RUST_MODULES = new Set([
+  "src/gateway_link.rs",
+  "src/gateway_telemetry.rs",
+  "src/process/ws_dialer.rs",
+  "src/process/lifecycle.rs",
+  "src/process/managed_gateway.rs",
+  "src/process/gateway_control.rs",
+  "src/process/gateway_control_windows.rs",
+  "src/process/process_util.rs",
+]);
+
+// Keep the two retired identifiers absent even in repository-wide literal searches.
+const FORBIDDEN = [
+  "ws_proxy", "gateway_ws_open", "gateway-relay-socket", "gateway-socket-path",
+  "HERMES_WS_PATH_LEARNED", "gateway-canonical", "gateway-handshake",
+  "gateway-reconnect", "hasPromptReceipt",
+  ["HERMES_DESKTOP", "LEGACY_DASHBOARD"].join("_"),
+  ["gateway", "watchdog"].join("_"),
+];
+const LEGACY = new RegExp(`\\b(?:${FORBIDDEN.join("|")})\\b`, "g");
+
 const IGNORED_FILE = /\.(?:test|spec|generated)\./;
 
 const RAW_FETCH_ALLOWLIST = new Set([
@@ -31,6 +52,13 @@ function stripCommentsAndStrings(source) {
 export function checkArchBoundaries(relPath, source) {
   const file = toPosix(relPath);
   const violations = [];
+  // Match module paths, imports and string-valued IPC commands too. Tests
+  // and generated sources must not provide a route back to retired modules.
+  if (CODE_EXTENSIONS.test(file) && !file.endsWith(".css")) {
+    for (const symbol of new Set(`${file}\n${source}`.match(LEGACY))) {
+      violations.push(`${file}: forbidden legacy symbol or file ${symbol}`);
+    }
+  }
   if (!/\.(?:ts|tsx)$/.test(file) || IGNORED_FILE.test(file)) {
     return violations;
   }
@@ -78,11 +106,12 @@ function walkSourceFiles(dir, cwd, out) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      walkSourceFiles(fullPath, cwd, out);
+      if (!["node_modules", "dist", "target", "coverage"].includes(entry.name)) {
+        walkSourceFiles(fullPath, cwd, out);
+      }
     } else if (
       entry.isFile() &&
-      CODE_EXTENSIONS.test(entry.name) &&
-      !IGNORED_FILE.test(entry.name)
+      CODE_EXTENSIONS.test(entry.name)
     ) {
       out.push(toPosix(path.relative(cwd, fullPath)));
     }
@@ -98,17 +127,24 @@ export function loadBaseline(cwd = process.cwd(), baselineRelPath = DEFAULT_BASE
   };
 }
 
+function sizeTracked(file) {
+  return file.endsWith(".rs") ? RUST_MODULES.has(file) : !IGNORED_FILE.test(file);
+}
+
 export function computeBaseline(cwd = process.cwd(), maxNewFileLines = 800, headroom = 40) {
   const files = [];
-  for (const root of SIZE_SCAN_ROOTS) {
+  for (const root of SOURCE_ROOTS) {
     const abs = path.resolve(cwd, root);
     if (fs.existsSync(abs)) walkSourceFiles(abs, cwd, files);
   }
   files.sort();
   const grandfathered = {};
   for (const file of files) {
+    if (!sizeTracked(file)) continue;
     const lines = fs.readFileSync(path.resolve(cwd, file), "utf8").split("\n").length;
-    if (lines > maxNewFileLines) {
+    if (RUST_MODULES.has(file)) {
+      grandfathered[file] = lines;
+    } else if (lines > maxNewFileLines) {
       // Round up to next multiple of 10 with small rebase tolerance so parallel
       // small feature PRs do not trip while large regressions are blocked.
       grandfathered[file] = Math.ceil((lines + headroom) / 10) * 10;
@@ -119,7 +155,7 @@ export function computeBaseline(cwd = process.cwd(), maxNewFileLines = 800, head
 
 export function runArchCheck(cwd = process.cwd(), baseline = loadBaseline(cwd)) {
   const files = [];
-  for (const root of SIZE_SCAN_ROOTS) {
+  for (const root of SOURCE_ROOTS) {
     const abs = path.resolve(cwd, root);
     if (fs.existsSync(abs)) walkSourceFiles(abs, cwd, files);
   }
@@ -130,6 +166,7 @@ export function runArchCheck(cwd = process.cwd(), baseline = loadBaseline(cwd)) 
     const source = fs.readFileSync(path.resolve(cwd, file), "utf8");
     violations.push(...checkArchBoundaries(file, source));
 
+    if (!sizeTracked(file)) continue;
     const lineCount = source.split("\n").length;
     const cap = baseline.grandfathered[file] ?? baseline.maxNewFileLines;
     if (lineCount > cap) {

@@ -110,7 +110,7 @@ export function useGroupRooms() {
   return query;
 }
 
-/** 桌面版看门狗对消息网关在做什么（Rust `gateway_watchdog::Phase`）。 */
+/** 桌面版看门狗对消息网关在做什么（Rust `gateway_telemetry::Phase`）。 */
 export type GroupGatewayPhase = "off" | "starting" | "running" | "paused" | "stopped";
 
 export { groupGatewayPhaseKey };

@@ -14,7 +14,6 @@ import {
 import {
   __resetRuntimeTransitionForTests,
   getRuntimeTransitionSnapshot,
-  retryRuntimeTransition,
 } from "@/lib/runtime-transition";
 import { PROFILE_AWARE_QUERY_KEYS, useSetActiveProfile } from "./use-profiles";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
@@ -54,7 +53,7 @@ describe("useSetActiveProfile", () => {
       currentProfile: "default",
       apiBaseUrl: "http://127.0.0.1:9120",
       gatewayUrl: "ws://127.0.0.1:9120/api/ws",
-      sessionToken: "old-token",
+      nativeGateway: true,
     };
   });
 
@@ -73,7 +72,7 @@ describe("useSetActiveProfile", () => {
     );
   }
 
-  it("replaces the retired renderer link after a native soft switch", async () => {
+  it("keeps the existing renderer link after a native soft switch", async () => {
     vi.mocked(forceExistingGatewayReconnect).mockClear();
     window.hermesDesktop = {
       windowType: "tauri", request: vi.fn(),
@@ -82,10 +81,10 @@ describe("useSetActiveProfile", () => {
     const { result } = renderHook(() => useSetActiveProfile(), { wrapper });
     await act(async () => { await result.current.mutateAsync("work"); });
     expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("work");
-    expect(forceExistingGatewayReconnect).toHaveBeenCalledExactlyOnceWith("profile-switch");
+    expect(forceExistingGatewayReconnect).not.toHaveBeenCalled();
   });
 
-  it("holds transition state across switch and exits cleanly on success", async () => {
+  it("keeps the workspace ready while waiting for the new profile", async () => {
     let finish!: (res: SwitchProfileResult) => void;
     rememberChatPath("default", "/tasks/sess-before-switch");
     window.hermesDesktop = {
@@ -102,20 +101,15 @@ describe("useSetActiveProfile", () => {
       await Promise.resolve();
     });
 
-    expect(store.get(profileSwitchingAtom)).toMatchObject({ active: true, targetName: "work" });
-    expect(getRuntimeTransitionSnapshot()).toMatchObject({
-      active: true,
-      status: "active",
-      kind: "profile-switch",
-      targetName: "work",
-    });
+    expect(store.get(profileSwitchingAtom)).toEqual({ active: false });
+    expect(getRuntimeTransitionSnapshot().status).toBe("idle");
 
     await act(async () => {
       finish({
         ok: true,
         profileName: "work",
         apiBaseUrl: "http://127.0.0.1:9120",
-        sessionToken: "new-token",
+        softSwitched: true,
       });
       await promise;
     });
@@ -127,53 +121,20 @@ describe("useSetActiveProfile", () => {
     expect(chatRailDestination("work", "/models")).toBe("/");
   });
 
-  it("exits loading into retryable error when switch fails and recovers previous profile", async () => {
-    const switchProfile = vi
-      .fn<() => Promise<SwitchProfileResult>>()
-      .mockResolvedValueOnce({
-        ok: false,
-        error: "目标档案配置无效",
-        recoveredPreviousProfile: true,
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        profileName: "work",
-        apiBaseUrl: "http://127.0.0.1:9120",
-        sessionToken: "retry-token",
-      });
-
+  it("leaves the old profile and connection intact on failure", async () => {
+    vi.mocked(forceExistingGatewayReconnect).mockClear();
     window.hermesDesktop = {
       windowType: "tauri",
       request: vi.fn(),
-      switchProfile,
+      switchProfile: vi.fn(async () => ({ ok: false, error: "找不到档案" })),
     };
-
     const { result } = renderHook(() => useSetActiveProfile(), { wrapper });
-
     await act(async () => {
-      await expect(result.current.mutateAsync("work")).rejects.toThrow("目标档案配置无效");
+      await expect(result.current.mutateAsync("work")).rejects.toThrow("找不到档案");
     });
-
-    expect(store.get(profileSwitchingAtom)).toEqual({ active: false });
-    expect(getRuntimeTransitionSnapshot()).toMatchObject({
-      active: false,
-      status: "error",
-      kind: "profile-switch",
-      targetName: "work",
-      error: "目标档案配置无效",
-      recoveredPreviousProfile: true,
-      canRetry: true,
-    });
-
-    await act(async () => {
-      retryRuntimeTransition();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(switchProfile).toHaveBeenCalledTimes(2);
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("default");
+    expect(forceExistingGatewayReconnect).not.toHaveBeenCalled();
     expect(getRuntimeTransitionSnapshot().status).toBe("idle");
-    expect(store.get(activeProfileAtom)).toBe("work");
   });
 
   it("registers and invalidates oauth-providers, moa-config, model-options, and messaging-platforms on profile switch", async () => {
@@ -195,7 +156,7 @@ describe("useSetActiveProfile", () => {
         ok: true,
         profileName: "work",
         apiBaseUrl: "http://127.0.0.1:9120",
-        sessionToken: "new-token",
+        softSwitched: true,
       })),
     };
 

@@ -22,6 +22,7 @@ pub(crate) struct BackendSnapshot {
     pub home_base: String,
     profile: String,
     backend_generation: u64,
+    profile_generation: u64,
     link_id: Option<u64>,
 }
 
@@ -35,6 +36,7 @@ impl BackendSnapshot {
             home_base: inner.hermes_home_base.clone(),
             profile: inner.current_profile.clone(),
             backend_generation: inner.backend_generation,
+            profile_generation: inner.profile_generation,
             link_id: None,
         }
     }
@@ -51,14 +53,21 @@ impl BackendSnapshot {
                 .is_none_or(|id| inner.gateway_links.is_current(id))
             && self.mode == inner.connection_mode
             && self.base_url == inner.api_base_url
-            && self.profile == inner.current_profile
-            && self.home == inner.hermes_home
+            // A managed main link is multiplexed. Other calls remain
+            // profile-bound even if a switch returns to the original home.
+            && ((self.link_id.is_some() && self.mode == ConnectionMode::Managed
+                    && matches!(self.auth, DashboardAuth::NativeGateway(_)))
+                || (self.profile_generation == inner.profile_generation
+                    && self.profile == inner.current_profile && self.home == inner.hermes_home))
             && self.home_base == inner.hermes_home_base
     }
 
     pub fn matches(&self, inner: &AppStateInner) -> bool {
         self.same_context(inner)
             && match &self.auth {
+                DashboardAuth::Unavailable => {
+                    matches!(inner.dashboard_auth(), DashboardAuth::Unavailable)
+                }
                 DashboardAuth::NativeGateway(a) => inner
                     .native_gateway
                     .as_ref()
@@ -85,7 +94,7 @@ impl BackendSnapshot {
 
     fn local_token_context(&self, inner: &AppStateInner) -> bool {
         self.same_context(inner)
-            && self.mode != ConnectionMode::Remote
+            && self.mode == ConnectionMode::Local
             && matches!(self.auth, DashboardAuth::Token(_))
             && inner.native_gateway.is_none()
             && inner.oauth_session.is_none()
@@ -351,6 +360,7 @@ async fn dial(
     };
     let base = &owner.base_url;
     match &owner.auth {
+        DashboardAuth::Unavailable => Err(AppError::NotReady.into()),
         DashboardAuth::NativeGateway(native) => connect_native_gateway_socket(native, socket)
             .await
             .map(|stream| (stream, None)),
@@ -442,6 +452,7 @@ mod tests {
         {
             let mut inner = state.inner.lock().unwrap();
             inner.api_base_url = format!("http://{}", listener.local_addr().unwrap());
+            inner.connection_mode = ConnectionMode::Local;
             inner.session_token = Some("local".into());
         }
         let kanban = CoreSocket {
@@ -464,6 +475,7 @@ mod tests {
     fn concurrent_token_publication_accepts_only_the_same_result_and_context() {
         let state = AppState::new();
         let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = ConnectionMode::Local;
         inner.session_token = Some("old".into());
         let mut first = BackendSnapshot::capture(&inner);
         let mut second = first.clone();
@@ -481,6 +493,7 @@ mod tests {
     fn late_token_is_never_published_into_a_new_generation_or_principal() {
         let state = AppState::new();
         let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = ConnectionMode::Local;
         inner.session_token = Some("old".into());
         let mut owner = BackendSnapshot::capture(&inner);
         inner.current_profile = "other".into();

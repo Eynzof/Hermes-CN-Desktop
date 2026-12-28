@@ -175,14 +175,9 @@ pub fn set_managed_runtime_desired_state(
 
 /// Decide whether bootstrap may install/start the managed runtime. Clean
 /// installs default to running; explicit stop/uninstall intent still keeps the
-/// recovery shell offline, while dev's external-dashboard escape hatch keeps
-/// its existing behavior.
-pub fn should_start_managed_runtime(
-    state: &DesktopControlState,
-    external_dev_dashboard: bool,
-) -> bool {
-    external_dev_dashboard
-        || state.managed_runtime_desired_state == ManagedRuntimeDesiredState::Running
+/// recovery shell offline.
+pub fn should_start_managed_runtime(state: &DesktopControlState) -> bool {
+    state.managed_runtime_desired_state == ManagedRuntimeDesiredState::Running
 }
 
 /// Report the actual managed-runtime lifecycle from files/process state.
@@ -217,8 +212,7 @@ mod tests {
             ManagedRuntimeDesiredState::Running
         );
         assert!(control_path().is_file());
-        assert!(should_start_managed_runtime(&state, false));
-        assert!(should_start_managed_runtime(&state, true));
+        assert!(should_start_managed_runtime(&state));
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 
@@ -241,7 +235,7 @@ mod tests {
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Running
         );
-        assert!(should_start_managed_runtime(&state, false));
+        assert!(should_start_managed_runtime(&state));
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 
@@ -258,7 +252,7 @@ mod tests {
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Running
         );
-        assert!(should_start_managed_runtime(&state, false));
+        assert!(should_start_managed_runtime(&state));
         std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
     }
 
@@ -280,7 +274,7 @@ mod tests {
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Stopped
         );
-        assert!(!should_start_managed_runtime(&state, false));
+        assert!(!should_start_managed_runtime(&state));
 
         write(&DesktopControlState {
             schema_version: CONTROL_SCHEMA_VERSION,

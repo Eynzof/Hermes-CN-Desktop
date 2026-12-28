@@ -677,7 +677,7 @@ def main() -> None:
 
     # ── Write connection.json for Desktop Local mode ────────────────
     # Tell the desktop Tauri app to attach to our backend instead of
-    # spawning its own managed runtime dashboard.
+    # starting its own managed gateway.
     if not args.backend_only:
         write_connection_json(backend_port)
 

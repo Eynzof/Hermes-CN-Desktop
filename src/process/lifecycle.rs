@@ -13,7 +13,7 @@ use super::gateway_control::{
 };
 use super::managed_gateway::{self, ManagedGatewayMeta};
 use super::process_util::Peer;
-use super::{dashboard, runtime};
+use super::{process_util, runtime};
 use crate::error::AppError;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -120,8 +120,8 @@ impl LifecycleLock {
                 Probe::Absent if !self.gateway_locked()? && !self.owner_alive() => return Ok(None),
                 Probe::Absent | Probe::InTransition => {}
             }
-            if dashboard::app_exiting() {
-                return Err(dashboard::app_exiting_error());
+            if process_util::app_exiting() {
+                return Err(process_util::app_exiting_error());
             }
             if Instant::now() >= deadline {
                 return Err(AppError::DashboardStartup(
@@ -200,7 +200,7 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
         .as_str()
         .ok_or(AppError::ProfileNotOwner)?
         .to_owned();
-    if !dashboard::same_path(
+    if !process_util::same_path(
         &home.canonicalize().map_err(io_error)?.to_string_lossy(),
         &Path::new(&home_str)
             .canonicalize()
@@ -309,7 +309,7 @@ async fn checked_identity(meta: &ManagedGatewayMeta) -> Result<Value, ControlErr
     Ok(identity)
 }
 
-async fn checked_request(
+pub(crate) async fn checked_request(
     meta: &ManagedGatewayMeta,
     verb: &str,
     params: Value,
@@ -320,7 +320,12 @@ async fn checked_request(
         verb,
         params,
         Some(&meta.peer),
-        CONTROL_TIMEOUT,
+        // Core waits up to 10s for the adapter before returning pending.
+        if verb == "reconcile-platforms" {
+            Duration::from_secs(13)
+        } else {
+            CONTROL_TIMEOUT
+        },
     )
     .await
     .map(|(v, _)| v)
@@ -449,9 +454,9 @@ async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
         if meta.peer.exited() {
             return Ok(Stop::Exited);
         }
-        if dashboard::app_exiting() {
+        if process_util::app_exiting() {
             let _ = cancel(meta).await;
-            return Err(dashboard::app_exiting_error());
+            return Err(process_util::app_exiting_error());
         }
         match choose(None).await {
             Decision::Wait => tokio::time::sleep(Duration::from_secs(2)).await,
@@ -471,9 +476,9 @@ async fn wait_for_idle<F: std::future::Future<Output = Decision>>(
         if meta.peer.exited() {
             return Ok(Stop::Exited);
         }
-        if dashboard::app_exiting() {
+        if process_util::app_exiting() {
             cancel(meta).await?;
-            return Err(dashboard::app_exiting_error());
+            return Err(process_util::app_exiting_error());
         }
         let now = Instant::now();
         if pending > 0 {
@@ -594,7 +599,7 @@ async fn force_stop(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(
         let outcome = stop_committed(&rt, &meta);
         if outcome.is_ok() || meta.peer.exited() {
             let _ = fs::remove_file(freeze);
-            crate::gateway_watchdog::stop_kanban_workers_until(
+            process_util::stop_kanban_workers_until(
                 &meta.gateway_home.to_string_lossy(),
                 Instant::now() + Duration::from_secs(2),
             );
@@ -673,7 +678,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn lifecycle_transactions_serialize_and_keep_the_lock_inode() {
-        dashboard::reset_app_exiting_for_tests();
+        process_util::reset_app_exiting_for_tests();
         let tmp = tempfile::tempdir().unwrap();
         let host = tmp.path().join("host-state");
         let home = tmp.path().join("home");

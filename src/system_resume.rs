@@ -35,9 +35,9 @@ pub fn trigger_backend_wake(app: &AppHandle, reason: &'static str, respect_setti
         }
     }
 
-    crate::background::note_wake_event(reason);
+    crate::gateway_telemetry::note_wake_event(reason);
     crate::supervisor::trigger_wake();
-    crate::gateway_watchdog::trigger_wake(reason);
+    crate::gateway_telemetry::trigger_wake(reason);
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {

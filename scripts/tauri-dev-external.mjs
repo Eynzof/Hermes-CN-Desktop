@@ -17,11 +17,6 @@ so this now starts the same managed dev path as pnpm tauri:dev.`);
 const child = spawn(pnpm, ["exec", "tauri", "dev"], {
   cwd: repoRoot,
   stdio: "inherit",
-  env: {
-    ...process.env,
-    HERMES_DESKTOP_ALLOW_EXTERNAL_AGENT: "0",
-    HERMES_DASHBOARD_TUI: process.env.HERMES_DASHBOARD_TUI ?? "1",
-  },
 });
 
 child.on("exit", (code, signal) => {

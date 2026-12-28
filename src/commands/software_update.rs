@@ -9,10 +9,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::{app_update, runtime_manager};
 use crate::connection::ConnectionMode;
-use crate::error::AppError;
 use crate::process::{runtime, ui_update};
 use crate::state::AppState;
-use crate::update_activity::{Activity, MaintenanceGuard};
+use crate::update_activity::Activity;
 use crate::update_operation::UpdateOperation;
 
 const EVENT: &str = "software-update-state";
@@ -185,7 +184,7 @@ fn change(persist: bool, update: impl FnOnce(&mut UpdateRecord)) -> SoftwareUpda
         } else {
             None
         };
-        crate::background::set_update_available_version(app, available_version);
+        crate::gateway_telemetry::set_update_available_version(app, available_version);
     }
     state
 }
@@ -299,26 +298,6 @@ fn managed_running(state: &AppState) -> Result<bool, String> {
             .dashboard_handle
             .as_ref()
             .is_some_and(|h| h.is_managed()))
-}
-
-pub(crate) fn maintenance(state: &AppState) -> Result<Option<MaintenanceGuard>, AppError> {
-    // A detached Core owns admission during pause-for-update. Taking the
-    // legacy maintenance lease would reject busy drains before the user can
-    // wait or answer a pending prompt.
-    let legacy = {
-        let inner = state.inner.lock()?;
-        inner.connection_mode == ConnectionMode::Managed
-            && inner
-                .dashboard_handle
-                .as_ref()
-                .is_some_and(|h| h.ownership == crate::state::BackendOwnership::LegacyOwnedChild)
-    };
-    if legacy {
-        return MaintenanceGuard::begin()
-            .map(Some)
-            .map_err(AppError::RuntimeUnavailable);
-    }
-    Ok(None)
 }
 
 pub fn download_progress(bytes: u64, total: Option<u64>) {
@@ -708,15 +687,6 @@ pub async fn software_update_apply(
     if let Err(error) = revalidate(&app, &record).await {
         return Ok(fail(error));
     }
-    let _maintenance = match maintenance(&state) {
-        Ok(guard) => guard,
-        Err(error) => {
-            return Ok(change(true, |r| {
-                r.state.phase = "waiting".into();
-                r.state.activity_error = Some(error.to_string());
-            }))
-        }
-    };
     persisted(|r| {
         r.state.phase = "applying".into();
         r.state.error = None;
@@ -817,7 +787,6 @@ pub async fn software_update_rollback(
     if !["runtime", "ui"].contains(&component.as_str()) {
         return Err("此组件不支持本地回退".into());
     }
-    let _maintenance = maintenance(&state).map_err(|e| e.to_string())?;
     persisted(|r| {
         r.state.phase = "applying".into();
         r.state.error = None;

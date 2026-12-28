@@ -6,11 +6,11 @@
 //
 // `apply_connection_config` switches modes live, without an app restart:
 //   - managed → local/remote: probe the target FIRST, then detach the managed
-//     dashboard and adopt the attachment into AppState.
+//     gateway and adopt the attachment into AppState.
 //   - local/remote → managed: run the full bootstrap acquire path (which can
 //     download a managed runtime on a machine that has never run it).
 // Both directions hold the shared dashboard-restart guard so they cannot race
-// a profile switch or YOLO toggle. The frontend reloads the webview after a
+// a profile switch or runtime update. The frontend reloads the webview after a
 // successful apply, which rebuilds all JS-side state from get_runtime_config.
 
 use std::sync::LazyLock;
@@ -682,7 +682,7 @@ pub(crate) async fn detach_current_backend(state: &AppState) -> Result<(), AppEr
         .unwrap_or_else(|e| e.into_inner())
         .hermes_home
         .clone();
-    restart::detach_dashboard(state, "未能确认旧版内核已经停止，连接模式未切换").await?;
+    restart::detach_dashboard(state)?;
     // detach_dashboard closed GatewayLink and the Kanban stream. Terminals
     // and power leases belong to Desktop, independent of its backend.
     crate::state::checkpoint_ui_wal(&home);
@@ -1088,51 +1088,31 @@ pub(crate) async fn apply_managed(
     }
     let hermes_home = hermes_home.to_string_lossy().to_string();
 
-    // Drop the attachment (stop_with_token is a no-op for it).
     detach_current_backend(state).await?;
-
-    let (host, port) = restart::host_and_port();
-    let options = dashboard::EnsureDashboardOptions {
-        host,
-        port,
-        hermes_home: hermes_home.clone(),
-        allow_external_agent: dashboard::external_agent_allowed(),
-        allow_port_fallback: true,
-        connection_mode: crate::connection::ConnectionMode::Managed,
-        remote_base_url: None,
-    };
     let resource_dir = app.path().resource_dir().ok();
 
-    let backend =
-        match crate::bootstrap::acquire_managed_backend(app, options, resource_dir, true).await {
-            Ok(backend) => backend,
-            Err(err) => {
-                return Ok(ApplyConnectionResult {
-                    ok: false,
-                    mode: "managed".to_string(),
-                    error: Some(format!("本地内核启动失败：{}", err)),
-                    ..Default::default()
-                })
-            }
-        };
+    let backend = match crate::bootstrap::acquire_managed_backend(
+        app,
+        &hermes_home,
+        resource_dir,
+        true,
+    )
+    .await
+    {
+        Ok(backend) => backend,
+        Err(err) => {
+            return Ok(ApplyConnectionResult {
+                ok: false,
+                mode: "managed".to_string(),
+                error: Some(format!("本地内核启动失败：{}", err)),
+                ..Default::default()
+            })
+        }
+    };
     let handle = backend.handle;
     let native_gateway = backend.native_gateway;
 
-    let token = if native_gateway.is_some() {
-        None
-    } else {
-        match handle.session_token.clone() {
-            Some(token) => Some(token),
-            None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
-                .ok()
-                .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
-            {
-                Some(token) => Some(token),
-                None => dashboard::fetch_session_token(&handle.api_base_url).await,
-            },
-        }
-    };
-    let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
+    let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, None);
     let api_base_url = handle.api_base_url.clone();
 
     {
@@ -1140,18 +1120,14 @@ pub(crate) async fn apply_managed(
         inner.invalidate_backend();
         inner.api_base_url = api_base_url.clone();
         inner.gateway_url = gateway_url.clone();
-        inner.session_token = token.clone();
+        inner.session_token = None;
         inner.oauth_session = None;
-        inner.native_gateway = native_gateway;
+        inner.native_gateway = Some(native_gateway);
         inner.hermes_home = hermes_home.clone();
         inner.hermes_home_base = hermes_home_base;
         inner.current_profile = current_profile;
         inner.connection_mode = ConnectionMode::Managed;
-        inner.yolo_mode = if inner.native_gateway.is_some() {
-            false
-        } else {
-            dashboard::yolo_mode_effective(&hermes_home)
-        };
+        inner.yolo_mode = false;
         inner.last_runtime_error = None;
         inner.dashboard_handle = Some(handle);
     }
@@ -1167,7 +1143,7 @@ pub(crate) async fn apply_managed(
         mode: "managed".to_string(),
         api_base_url: Some(api_base_url),
         gateway_url: Some(gateway_url),
-        session_token: token,
+        session_token: None,
         error: None,
     })
 }

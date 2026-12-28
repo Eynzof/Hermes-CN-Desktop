@@ -154,11 +154,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
             hermes_home_base: inner.hermes_home_base.clone(),
             current_profile: inner.current_profile.clone(),
             owns_process: handle.is_managed(),
-            pid: handle
-                .child
-                .as_ref()
-                .map(|child| child.id())
-                .or(handle.attached_pid),
+            pid: handle.attached_pid,
             command_program: handle.command_program.clone(),
             command_args: handle.command_args.clone(),
             command_line: handle.command_program.as_ref().map(|program| {

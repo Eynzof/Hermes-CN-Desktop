@@ -463,7 +463,7 @@ pub fn resolve_ui_asset(version_dir: &Path, request_path: &str) -> Option<PathBu
 
 // ─────────────────────────────── smoke check ───────────────────────────────
 
-/// UI-specific smoke check (replaces the kernel's `dashboard --help` probe):
+/// UI-specific smoke check (replaces the kernel's `gateway --help` probe):
 /// `index.html` must parse as UTF-8 and reference at least one file that
 /// actually exists under `assets/` (Vite content-hashed output). A package
 /// that fails this is discarded and the current UI stays active.

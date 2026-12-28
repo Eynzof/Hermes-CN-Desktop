@@ -1,6 +1,6 @@
 //! Dev-source backend hot update — one click pulls the latest Hermes-CN-Core
 //! source, re-installs it into the desktop dev-runtime, and restarts the
-//! managed dashboard.
+//! managed gateway.
 //!
 //! This is the retained dev-only path from the original hot-update plan
 //! (`.kimix_cache/plan_d0283135dc3a0644.md`): it is gated to `local-source`
@@ -154,7 +154,6 @@ pub async fn hot_update_backend(
 ) -> Result<HotUpdateBackendResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     // Guard 1 — managed mode + local-source runtime.
     {
         let inner = state.inner.lock()?;
@@ -346,7 +345,6 @@ mod tests {
 
     #[test]
     fn resolve_source_priority_input_beats_record_and_env() {
-        std::env::remove_var("HERMES_AGENT_CN_SOURCE");
         // Input must win regardless of any local-source record.
         let resolved = resolve_source_root(Some("D:/custom-core".to_string()));
         assert_eq!(resolved.as_deref(), Some("D:/custom-core"));
@@ -412,6 +410,7 @@ mod tests {
             dashboard_handle: None,
             native_gateway: None,
             backend_generation: 0,
+            profile_generation: 0,
             gateway_links: Default::default(),
             browser_companion: None,
             preview_sandbox: None,

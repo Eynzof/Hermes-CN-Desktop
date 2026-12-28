@@ -110,6 +110,22 @@ async fn absolute_url_same_origin_is_allowed() {
 // --- Token injection -------------------------------------------------------
 
 #[tokio::test]
+async fn token_proxy_rejects_managed_mode_before_network_io() {
+    let server = MockServer::start().await;
+    let result = api_request_impl_with_mode(
+        input_get("/api/status"),
+        &server.uri(),
+        Some("external-token"),
+        "",
+        "",
+        ConnectionMode::Managed,
+    )
+    .await;
+    assert!(matches!(result, Err(AppError::NotReady)));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn injects_bearer_and_session_token_headers_when_token_present() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

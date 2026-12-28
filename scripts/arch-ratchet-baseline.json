@@ -1,6 +1,17 @@
 {
   "maxNewFileLines": 800,
   "grandfathered": {
+    "packages/gateway-client/src/core/json-rpc-channel.ts": 1180,
+    "packages/protocol/src/channels.ts": 1050,
+    "packages/protocol/src/hermes-api.ts": 2620,
+    "src/gateway_link.rs": 968,
+    "src/gateway_telemetry.rs": 509,
+    "src/process/gateway_control.rs": 2944,
+    "src/process/gateway_control_windows.rs": 582,
+    "src/process/lifecycle.rs": 839,
+    "src/process/managed_gateway.rs": 1509,
+    "src/process/process_util.rs": 991,
+    "src/process/ws_dialer.rs": 732,
     "web/src/components/artifacts/artifacts-library.module.css": 1360,
     "web/src/components/artifacts/artifacts.module.css": 1060,
     "web/src/components/chat/goose-composer-model-picker.tsx": 1180,

@@ -822,22 +822,11 @@ export const runtime = {
     return window.__HERMES_RUNTIME__?.currentProfile ?? getWebappActiveProfile();
   },
 
-  // 桌面端 switchProfile IPC 成功后调用——把新 token / gateway URL / profile
-  // 名同步进 __HERMES_RUNTIME__，让后续 transport 调用看到新值。apiBaseUrl
-  // 通常不变（dashboard 重启时端口固定），但偶尔被 fallback 端口顶到旁边
-  // 所以也一起更新。
+  // 切换档案保留当前 GatewayLink、后端地址和认证状态。
   applySwitchProfileResult(result: SwitchProfileResult): void {
-    if (!result.ok || !window.__HERMES_RUNTIME__) return;
-    if (result.softSwitched) {
-      if (result.profileName) window.__HERMES_RUNTIME__.currentProfile = result.profileName;
-      return;
+    if (result.ok && result.profileName && window.__HERMES_RUNTIME__) {
+      window.__HERMES_RUNTIME__.currentProfile = result.profileName;
     }
-    // New profile may point to a different backend installation/version.
-    resetVersionCheck();
-    if (result.apiBaseUrl) window.__HERMES_RUNTIME__.apiBaseUrl = result.apiBaseUrl;
-    if (result.gatewayUrl) window.__HERMES_RUNTIME__.gatewayUrl = result.gatewayUrl;
-    if (result.sessionToken) window.__HERMES_RUNTIME__.sessionToken = result.sessionToken;
-    if (result.profileName) window.__HERMES_RUNTIME__.currentProfile = result.profileName;
   },
 
   // After set_yolo_mode restarts the managed runtime, the session token rotated

@@ -3,12 +3,12 @@
 // (src/process/runtime.rs::smoke_check_runtime -> wait_for_smoke_child).
 //
 // The Rust code spawns:
-//   <runtime> dashboard --help
-// with cwd = the executable's parent dir, stdout/stderr nulled, env guards
-// HERMES_DISABLE_LAZY_INSTALLS=1 and HERMES_DASHBOARD_PREWARM_AGENT=0,
-// and kills the child if it does not exit within SMOKE_TIMEOUT (60s),
+//   <runtime> gateway --help
+// with cwd = the executable's parent dir, stdout/stderr nulled, env guard
+// HERMES_DISABLE_LAZY_INSTALLS=1,
+// and kills the child if it does not exit within SMOKE_TIMEOUT (180s),
 // producing the error:
-//   Smoke check failed: Smoke check timed out after 60s
+//   Smoke check failed: Smoke check timed out after 180s
 //
 // This script reproduces that exact behavior against a runtime executable so
 // the version-specific regression can be verified without launching Tauri.
@@ -54,14 +54,13 @@ console.log("");
 function runOnce() {
   return new Promise((resolvePromise) => {
     const started = Date.now();
-    const child = spawn(exe, ["dashboard", "--help"], {
+    const child = spawn(exe, ["gateway", "--help"], {
       cwd: workdir,
       stdio: "ignore", // stdout/stderr/stdin nulled, like Rust Stdio::null()
       env: {
         ...process.env,
         HERMES_HOME: smokeHome,
         HERMES_DISABLE_LAZY_INSTALLS: "1",
-        HERMES_DASHBOARD_PREWARM_AGENT: "0",
       },
       windowsHide: true,
     });
