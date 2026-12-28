@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { IDBFactory } from "fake-indexeddb";
+import { IndexedOutbox, freezeOperation } from "@hermes/gateway-client";
+import { gatewayAuthority } from "./connection-scope";
+import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
 import { QueryClient } from "@tanstack/react-query";
 import { createStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +15,7 @@ import {
   resyncActiveSessionAfterHidden,
 } from "./gateway-runtime";
 import { runtime } from "./runtime";
+import { historyFromSnapshot } from "./session-history";
 import { isGatewaySessionAttached, rememberSessionMapping } from "./session-map";
 import { __resetSessionProfilesForTests, rememberSessionProfile, setExplicitProfileRouting } from "./session-profile";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime, gwSessionIdAtom } from "@/stores/chat";
@@ -29,6 +34,7 @@ afterEach(() => {
   gateway.client = null;
   __resetSessionProfilesForTests();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -49,13 +55,15 @@ async function openGateway(beforeOpen?: (store: ReturnType<typeof createStore>) 
   const calls: Call[] = [];
   const frame = (body: object) => socket.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", ...body }) });
   const transcript: Record<string, unknown>[] = [];
+  const methods: string[] = [];
   const snapshots = new Map<string, Record<string, unknown>>();
   const fence = new Set<string>();
   const key = (call: Call) => JSON.stringify([call.params.session_id, call.params.profile]);
   const reply = (call: Call, result: object) => {
     if (call.method === "session.resume" && "replay_epoch" in result) {
       result = { last_sequence: 0, revision: 1, execution_generation: 1, ...result };
-      snapshots.set(key(call), result as Record<string, unknown>);
+      const snapshot = result as Record<string, unknown>;
+      snapshots.set(key({ ...call, params: { ...call.params, session_id: snapshot.session_id } }), snapshot);
     }
     frame({ id: call.id, result });
   };
@@ -67,6 +75,7 @@ async function openGateway(beforeOpen?: (store: ReturnType<typeof createStore>) 
     close: vi.fn(),
     send(text: string) {
       const call = JSON.parse(text) as Call;
+      methods.push(call.method);
       if (call.method === "client.capabilities") return reply(call, { ok: true });
       if (call.method === "runtime.describe") {
         return reply(call, { instance_id: "gateway", authority_epoch: 1, capabilities: [] });
@@ -104,10 +113,115 @@ async function openGateway(beforeOpen?: (store: ReturnType<typeof createStore>) 
   };
   const gap = (sid: string, epoch: string) =>
     event({ type: "session.replay_gap", session_id: sid, payload: { replay_epoch: epoch, latest_seq: 99 } });
-  return { store, client, calls, reply, invalidate, socket, event, bind, gap, queries, transcript };
+  return { store, client, calls, reply, invalidate, socket, event, bind, gap, queries, transcript, methods };
 }
 
 describe("gateway session recovery", () => {
+  it("settles a terminal error through a receipt read on the same profile", async () => {
+    const db = new IDBFactory();
+    vi.stubGlobal("indexedDB", db);
+    const { client, bind, calls, reply, event, methods } = await openGateway();
+    const sid = "errored", profile = "work";
+    const ref = { profile_id: "/abs/path/hermes-home/profiles/work", session_id: sid };
+    await bind(sid, profile, "e");
+    const sending = client.request("prompt.submit", { session_id: sid, profile, text: "test", submission_id: "send" });
+    await vi.waitFor(() => expect(calls[0]?.method).toBe("prompt.submit"));
+    reply(calls.shift()!, { ref, status: "started", admission_id: "a" });
+    await sending;
+    const storage = new IndexedOutbox(db);
+    expect(await storage.list()).toHaveLength(1);
+    event({ session_id: sid, type: "error", seq: 1, replay_epoch: "e", payload: { message: "turn ended" } });
+    await vi.waitFor(() => expect(calls[0]).toMatchObject({
+      method: "prompt.receipt", params: { profile, session_id: sid, admission_id: "a" },
+    }));
+    reply(calls.shift()!, { ref, status: "terminal", admission_id: "a", outcome: "failed" });
+    await vi.waitFor(async () => expect(await storage.list()).toEqual([]));
+    expect(methods.filter(method => method === "prompt.submit")).toHaveLength(1);
+  });
+
+  it.each(["unknown", "route_mismatch"] as const)("removes the restored %s notice without rerunning the request", async reason => {
+    const db = new IDBFactory(), storage = new IndexedOutbox(db);
+    vi.stubGlobal("indexedDB", db);
+    const owner = { ...gatewayAuthority(), profile_id: "work", session_id: "paused" };
+    const row = freezeOperation({ owner, op: "edit", submission_id: "sub", rewind_request_id: "rw",
+      expected_generation: 3, expected_revision: 4, frozen_payload: { text: "private" } });
+    await storage.put({ ...row, paused: reason, rewind_confirmed: true,
+      ...(reason === "unknown" ? { admission_id: "a" } : {}) });
+    const { store, client, methods, calls, reply } = await openGateway();
+    await vi.waitFor(() => expect(store.get(pausedDeliveriesAtom)).toHaveLength(1));
+    const [visible] = store.get(pausedDeliveriesAtom);
+    expect(visible).toMatchObject({ owner, paused: reason, submission_id: "sub" });
+    expect(visible).not.toHaveProperty("frozen_payload");
+    if (reason === "unknown") {
+      await vi.waitFor(() => expect(calls[0]?.method).toBe("prompt.receipt"));
+      reply(calls.shift()!, { admission_id: "a", status: "unknown", ref: {
+        profile_id: "/abs/path/hermes-home/profiles/work", session_id: owner.session_id,
+      } });
+    }
+    await client.clearPaused(visible);
+    expect(await storage.list()).toEqual([]);
+    expect(store.get(pausedDeliveriesAtom)).toEqual([]);
+    expect(methods).not.toContain("prompt.submit");
+    expect(methods).not.toContain("session.mutate");
+  });
+
+  it("isolates compaction summaries that share a durable message row", () => {
+    const summary = { row_id: 8, role: "system", row_kind: "compaction", text: "summary" };
+    const { messages } = historyFromSnapshot("s", "work", [
+      summary, { row_id: 8, role: "user", text: "retained" }, summary, { ...summary, row_id: 10 },
+    ]);
+    expect(new Set(messages.map(m => m.id)).size).toBe(4);
+    expect(messages[1]).toMatchObject({ id: 8, content: "retained" });
+    expect(messages[0]).toMatchObject({ row_id: 8, _compressed_summary: true });
+    expect(messages[0].id).toBeLessThan(0);
+    expect(messages[3].id).toBe(10);
+  });
+
+  it("holds early frames for the logical ID until the recovered physical ID has been rebound", async () => {
+    const { store, client, calls, reply, event, bind, gap } = await openGateway();
+    const previous = "physical", next = "logical";
+    store.set(gwSessionIdAtom, previous);
+    store.set(mountedSessionOwnerAtom, { profile: "work", sessionIds: [previous, next] });
+    await bind(previous, "work", "old");
+    let duringRestore: number | undefined;
+    const unsub = client.onAny(frame => {
+      if (frame.type !== "gateway.restored") return;
+      for (const [type, seq] of [["message.delta", 4], ["message.complete", 5]]) {
+        event({ session_id: next, replay_epoch: "fresh", seq, type, turn_id: "T",
+          payload: { text: "after", status: "complete" } });
+      }
+      duringRestore = store.get(chatRuntimeBySessionAtom)[next]?.lastEventSeq;
+    });
+    gap(previous, "old");
+    reply(calls.shift()!, { session_id: next, replay_epoch: "fresh", subscription_id: "new",
+      last_sequence: 3, running: true, prompts: [], pending: [] });
+    await vi.waitFor(() => expect(store.get(gwSessionIdAtom)).toBe(next));
+    unsub();
+    expect(duringRestore).toBeUndefined();
+    expect(store.get(chatRuntimeBySessionAtom)[next]).toMatchObject({ lastEventSeq: 5, streamStatus: "complete" });
+  });
+
+  it("preserves the full history query on cold attach to a warm Core session", async () => {
+    const { store, calls, reply, queries, methods, event } = await openGateway();
+    const sid = "warm", key = ["session-messages", "work", sid];
+    const cache = { session_id: sid, messages: [{ id: 78, images: ["image"], display_metadata: { input_id: "xyz" } }] };
+    queries.setQueryData(key, cache);
+    const attached = resumeMountedSession(store, queries, sid, "work");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    reply(calls.shift()!, { session_id: sid, replay_epoch: "e", subscription_id: "sub", last_sequence: 513,
+      running: true, messages_omitted: true, messages: [], pending: [], prompts: [] });
+    await attached;
+    expect(methods.filter(m => m.startsWith("session."))).toEqual(["session.resume"]);
+    expect(queries.getQueryData(key)).toEqual(cache);
+    const rt = () => store.get(chatRuntimeBySessionAtom)[sid]!;
+    expect(rt().lastEventSeq).toBe(513);
+    const active = rt().activeAssistantId;
+    expect(active).toBeTruthy();
+    event({ type: "message.delta", session_id: sid, replay_epoch: "e", seq: 514, payload: { text: "tail" } });
+    await vi.waitFor(() => expect(rt().lastEventSeq).toBe(514));
+    expect(rt().activeAssistantId).toBe(active);
+  });
+
   it("commits fenced pages and restores a partial bubble, open questions and held FIFO before the next delta", async () => {
     const { store, bind, calls, reply, event, gap, queries, transcript } = await openGateway();
     const sid = "active";

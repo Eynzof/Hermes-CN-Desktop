@@ -125,7 +125,7 @@ function setup(receipt = "queued", early = false, short = false) {
       input = String(params.submission_id);
       if (early) start();
       return {
-        admission_id: aid, ref: { profile_id: owner, session_id: sid }, sequence: 2, authority_epoch: 3,
+        admission_id: aid, ref: { profile_id: "/abs/path/hermes-home", session_id: sid }, sequence: 2, authority_epoch: 3,
         execution_generation: receipt === "started" ? 5 : null, status: receipt, outcome: null,
       };
     }
@@ -387,7 +387,7 @@ it("cold detail opens a running canonical session without requiring a click or a
   const p = setup();
   Object.assign(p.overrides, {
     running: true, execution_generation: 8,
-    pending: [{ ref: { profile_id: owner, session_id: sid }, input_id: "cold", admission_id: aid,
+    pending: [{ ref: { profile_id: "/abs/path/hermes-home", session_id: sid }, input_id: "cold", admission_id: aid,
       execution_generation: 8, text: ask, status: "started" }],
   });
   const { view, node } = openDetail(p);
@@ -504,8 +504,8 @@ it("never projects another profile's input, stale generation, or internal automa
   Object.assign(p.overrides, {
     running: true, execution_generation: 5,
     pending: [
-      { ...input, ref: { profile_id: "foreign", session_id: sid } },
-      { ...input, ref: { profile_id: owner, session_id: "other" } },
+      { ...input, profile: "foreign", ref: { profile_id: "/abs/path/hermes-home/profiles/foreign", session_id: sid } },
+      { ...input, ref: { profile_id: "/abs/path/hermes-home", session_id: "other" } },
       { ...input, execution_generation: 3 }, { ...input, automation: true },
     ],
   });

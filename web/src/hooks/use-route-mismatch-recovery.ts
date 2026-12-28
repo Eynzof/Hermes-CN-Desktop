@@ -20,6 +20,7 @@ import {
   RouteUnconfirmedError,
 } from "@/lib/session-route";
 import { PostRewindSubmitError } from "@/lib/session-rewind-rpc";
+import { pausedDeliveriesAtom, sessionPauses } from "@/stores/paused-deliveries";
 import { appendNoticeAtom } from "@/stores/chat";
 import { rebindQueuedPromptsRoute, removeQueuedPrompt } from "@/stores/composer-queue";
 import { clearPromptNoticesForQueueEntry, clearPromptNoticesForRecovery } from "@/stores/prompt-recovery";
@@ -143,6 +144,11 @@ export function useRouteMismatchRecovery({
     [mismatchMap, ownerProfile, sessionIds],
   );
 
+  const notices = useAtomValue(pausedDeliveriesAtom);
+  const pauses = sessionPauses(notices, ownerProfile, sessionIds);
+  const blocked = pauses.find(p => p.paused === "route_mismatch" && p.submission_id === mismatch?.submissionId);
+  const paused = pauses.find(p => p !== blocked);
+
   // Restore draft text & attachments back into the Composer once per mismatch event
   // (covers both admission-stage and claim-stage 4009 route_mismatch).
   useEffect(() => {
@@ -166,9 +172,13 @@ export function useRouteMismatchRecovery({
   }, [mismatch, onRestoreDraft]);
 
   const dismiss = useCallback(() => {
+    if (!mismatch) return;
     setError(undefined);
-    clearRouteMismatch({ profile: ownerProfile, sessionIds });
-  }, [clearRouteMismatch, ownerProfile, sessionIds]);
+    clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfSeq: mismatch.seq ?? 0 });
+    // A failed local deletion leaves the standalone notice available. Never
+    // repeat an already successful send to retry the housekeeping.
+    if (blocked) void getGatewayClient().clearPaused?.(blocked).catch(() => {});
+  }, [blocked, clearRouteMismatch, mismatch, ownerProfile, sessionIds]);
 
   const executeBlockedAction = useCallback(
     async (
@@ -229,6 +239,7 @@ export function useRouteMismatchRecovery({
         try {
           await editSessionMessage(gatewaySessionId, {
             ...active.editParams,
+            ...(blocked?.branch_confirmed ? { keepOriginal: false } : {}),
             // H192 P1-2: If rewind already committed before submit hit 4009, never rewind twice.
             skipRewind: active.rewindCompleted === true,
             submissionId,
@@ -393,6 +404,7 @@ export function useRouteMismatchRecovery({
       }
     },
     [
+      blocked,
       editSessionMessage,
       enabledSkillNames,
       ensureGatewaySession,
@@ -428,6 +440,7 @@ export function useRouteMismatchRecovery({
         expectedToken: nested.expectedToken,
         actualRoute: nested.actualRoute,
         rewindCompleted: active.rewindCompleted === true || err instanceof PostRewindSubmitError,
+        submissionId: !active.rewindCompleted && err instanceof PostRewindSubmitError ? err.submissionId : active.submissionId,
         submittedText:
           err instanceof PostRewindSubmitError ? err.submittedText : active.submittedText,
         recoveryGroupId: active.recoveryGroupId,
@@ -469,7 +482,7 @@ export function useRouteMismatchRecovery({
         model: nextTarget?.model ?? mismatch.expectedModel,
         provider: nextTarget?.provider ?? mismatch.expectedProvider,
       });
-      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfSeq: mismatch.seq ?? 0 });
+      dismiss();
     } catch (err) {
       if (!(err instanceof ModelSelectionCancelled)) {
         if (!recordNestedEditOrRegenMismatch(mismatch, err, mismatch.expectedModel, mismatch.expectedProvider)) {
@@ -481,7 +494,7 @@ export function useRouteMismatchRecovery({
     }
   }, [
     busy,
-    clearRouteMismatch,
+    dismiss,
     confirmModel,
     ensureGatewaySession,
     executeBlockedAction,
@@ -512,7 +525,7 @@ export function useRouteMismatchRecovery({
         model: target.model,
         provider: target.provider,
       });
-      clearRouteMismatch({ profile: ownerProfile, sessionIds, onlyIfSeq: mismatch.seq ?? 0 });
+      dismiss();
     } catch (err) {
       if (!recordNestedEditOrRegenMismatch(mismatch, err, target.model, target.provider)) {
         setError(humanizeGatewayError(err));
@@ -522,7 +535,7 @@ export function useRouteMismatchRecovery({
     }
   }, [
     busy,
-    clearRouteMismatch,
+    dismiss,
     executeBlockedAction,
     mismatch,
     ownerProfile,
@@ -710,6 +723,10 @@ export function useRouteMismatchRecovery({
 
   return {
     mismatch,
+    paused,
+    clearPaused: async () => {
+      if (paused) await getGatewayClient().clearPaused?.(paused);
+    },
     busy,
     error,
     onModelSelect,

@@ -49,6 +49,7 @@ import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estim
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
+import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { currentRouteObservationSeq } from "@/stores/session-route";
 import { effectiveRouteTargetOf } from "@/lib/session-route";
@@ -1322,6 +1323,9 @@ export function DetailRoute() {
                   onDismiss={routeMismatchRecovery.dismiss}
                 />
               ) : null}
+              {routeMismatchRecovery.paused && (
+                <PausedDeliveryBanner notice={routeMismatchRecovery.paused} onDismiss={routeMismatchRecovery.clearPaused} />
+              )}
               <QueuePanel
                 entries={sendQueue.queuedPrompts}
                 busy={runtimeIsBusy}

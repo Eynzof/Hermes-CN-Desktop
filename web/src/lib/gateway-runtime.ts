@@ -19,6 +19,7 @@ import {
 import { isServerRequestFrame, translateServerRequest } from "./gateway-server-requests";
 import { historyFromSnapshot } from "./session-history";
 import { eventReplayEpoch, type SessionOwner, type Frame } from "@hermes/gateway-client";
+import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
 import { gatewayEventChangesSessionList, invalidateSessionListQueries } from "@/lib/session-query-sync";
@@ -78,6 +79,7 @@ interface GatewayRuntimeBridge {
 }
 
 interface ReplayResult {
+  cold?: boolean;
   session_id?: unknown;
   events?: unknown;
   reset?: unknown;
@@ -353,8 +355,11 @@ async function performResume(
   const before = store.get(chatRuntimeBySessionAtom)[previous];
   const sameOwner = !before?.ownerProfile || before.ownerProfile === owner;
   const lastSeq = sameOwner ? before?.lastEventSeq : undefined;
-  const release = holdEvents(previous, owner);
-  const releasePersistent = previous !== id ? holdEvents(id, owner) : undefined;
+  // A compressed physical ID and its logical replacement can both receive
+  // live frames before the recovery transaction commits the new mapping.
+  const aliases = new Set([previous, id]);
+  if (typeof recovered?.session_id === "string") aliases.add(recovered.session_id);
+  const releases = [...aliases].map(alias => holdEvents(alias, owner));
   let snapshot: SessionResumeResult | undefined;
   let committed = false;
   let refreshHistory = Boolean(reconnectFrom);
@@ -408,7 +413,7 @@ async function performResume(
         if (!result) throw new Error("未收到对话快照");
         if (client.isCanonicalGateway) historyKey = ["session-messages", owner, persistentId];
         const replay = result.replay as ReplayResult | undefined;
-        const paged = replay?.reset && Array.isArray(result.messages) && result.messages_omitted === false;
+        const paged = !replay?.cold && replay?.reset && Array.isArray(result.messages) && result.messages_omitted === false;
         const history = paged ? historyFromSnapshot(persistentId, owner, result.messages as Frame[]) : undefined;
         const route = extractRouteFromSessionPayload(result);
         const yolo = result.info?.yolo ?? result.yolo;
@@ -438,7 +443,7 @@ async function performResume(
           store.set(resetChatSessionAtom, gatewayId);
           refreshHistory = false;
         }
-        if (!paged && (replay || (reconnectFrom && lastSeq !== undefined))) {
+        if (!paged && !replay?.cold && (replay || (reconnectFrom && lastSeq !== undefined))) {
           applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
         const running = result.running === true;
@@ -466,7 +471,7 @@ async function performResume(
           return card ? [card.event] : [];
         }) : [];
         store.set(restorePendingPromptsAtom, gatewayId, result.pending_clarify, result.pending_prompts, openCards);
-        if (paged) applyMissedEvents(gatewayId, replay, result.last_sequence);
+        if (paged || replay?.cold) applyMissedEvents(gatewayId, replay, result.last_sequence);
         if (Array.isArray(result.pending) && result.pending.some(item => item?.status === "unknown")) {
           store.set(appendNoticeAtom, { sessionId: gatewayId, level: "warning",
             text: "本轮执行结果未知，后续消息已暂停。请先核对会话记录。" });
@@ -495,8 +500,7 @@ async function performResume(
     return snapshot;
   } finally {
     const epoch = committed && typeof snapshot?.replay_epoch === "string" ? snapshot.replay_epoch : undefined;
-    release(snapshot?.session_id, epoch, committed);
-    releasePersistent?.(snapshot?.session_id, epoch, committed);
+    for (const release of releases) release(snapshot?.session_id, epoch, committed);
     if (current()) {
       if (refreshHistory) {
         void queryClient.invalidateQueries({ queryKey: historyKey, ...(historyKey.length > 1 ? { exact: true } : {}) });
@@ -583,6 +587,13 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
   };
 
   const client = getGatewayClient();
+  primaryLease(bridge).store.set(pausedDeliveriesAtom, client.pausedDeliveries ?? []);
+  client.setActiveSessionResolver?.(({ session_id: sid, profile_id: profile }) => {
+    const { store } = primaryLease(bridge);
+    const mounted = store.get(mountedSessionOwnerAtom);
+    if (mounted?.sessionIds.includes(sid)) return mounted.profile === profile;
+    return store.get(gwSessionIdAtom) === sid && (mountedOwner(store, sid) ?? profile) === profile;
+  });
   client.enableAutoReconnect();
 
   const deliver = (event: GatewayEvent) => {
@@ -634,18 +645,21 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
   });
 
   bridge.unsubscribeAny = client.onAny((event) => {
-    if (event.type === "gateway.restored" || event.type === "gateway.recovery_failed" || event.type === "gateway.outbox_paused") {
-      const { owner, result, reason } = event.payload as { owner: SessionOwner; result: Frame; reason: string };
+    if (event.type === "gateway.outbox_paused") {
+      primaryLease(bridge).store.set(pausedDeliveriesAtom, client.pausedDeliveries ?? []);
+      return;
+    }
+    if (event.type === "gateway.restored" || event.type === "gateway.recovery_failed" || event.type === "gateway.outbox_refused") {
+      const { owner, result } = event.payload as { owner: SessionOwner; result: Frame };
       const { session_id: sid, profile_id: profile } = owner;
       const lease = primaryLease(bridge);
       const { store, queryClient } = lease;
       const bound = store.get(mountedSessionOwnerAtom)?.sessionIds.includes(sid)
         ? store.get(mountedSessionOwnerAtom)?.profile : store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile;
       if (bound && bound !== profile) return;
-      if (event.type === "gateway.outbox_paused") {
-        if (reason !== "refused") store.set(appendNoticeAtom, { sessionId: sid, level: "warning",
-          text: reason === "unknown" ? "本轮执行结果未知，后续消息已暂停。请先核对会话记录。" :
-            "对话或模型已变更。发送已暂停，请核对后重新确认。" });
+      if (event.type === "gateway.outbox_refused") {
+        store.set(appendNoticeAtom, { sessionId: sid, level: "warning",
+          text: "内核拒绝了上次未确认的操作。请核对会话记录和模型后重新提交。" });
         return;
       }
       const fail = () => {
@@ -740,6 +754,7 @@ export function acquireGatewayRuntime(
       bridge.unsubscribeAny();
       bridge.unsubscribeDisconnect();
       bridge.unsubscribeVisibleResync();
+      getGatewayClient().setActiveSessionResolver?.();
       getGatewayClient().disableAutoReconnect();
       runtimeBridge = null;
     }

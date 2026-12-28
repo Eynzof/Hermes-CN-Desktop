@@ -11,6 +11,12 @@ import {
   type Cursor, type Frame, type ReadHistory,
 } from "./recovery";
 
+const MAX_IDLE_WANTED = 64;
+
+export function endsTurn(type: unknown) {
+  return type === "message.complete" || type === "turn.failed" || type === "error";
+}
+
 export interface WantedSession extends Cursor {
   working?: boolean;
   needsSnapshot?: boolean;
@@ -31,6 +37,8 @@ export interface SessionLink {
   redial: (error: Error) => void;
   rest?: ReadHistory;
   ambiguous?: (sessionId: string) => boolean;
+  active?: (owner: SessionOwner) => boolean;
+  replayEndedTurn?: () => void;
 }
 interface Barrier {
   cursor: WantedSession;
@@ -66,6 +74,7 @@ export class CanonicalSessionEngine {
   private retired = false;
   private ready = false;
   private readyTimer?: ReturnType<typeof setTimeout>;
+  private legacyFallback = false;
   private probing = false;
   private failures = 0;
   private reprobe?: ReturnType<typeof setTimeout>;
@@ -103,6 +112,7 @@ export class CanonicalSessionEngine {
     this.channel.attach({ send: text => this.write(text) });
     // Some legacy dashboard peers never emit gateway.ready.
     this.readyTimer = setTimeout(() => {
+      this.legacyFallback = true;
       void this.channel.request("client.capabilities", { server_requests: true }).catch(() => {});
       this.start(false);
     }, 1500);
@@ -140,6 +150,16 @@ export class CanonicalSessionEngine {
       this.invalidateAll();
       this.link.redial(new Error("Oversize gateway frame"));
       return;
+    }
+    // Core's channel starts its handshake before invoking onEvent. Once
+    // the legacy timer has started recovery, a late ready is metadata only.
+    if (this.legacyFallback && text.includes('"gateway.ready"')) {
+      const late = JSON.parse(text);
+      if (late?.method === "event" && late.id == null && late.params?.type === "gateway.ready") {
+        this.legacyFallback = false;
+        this.link.event(late.params);
+        return;
+      }
     }
     const frame = this.channel.handleFrame(text);
     if (!frame) throw new Error("Malformed gateway frame");
@@ -223,13 +243,51 @@ export class CanonicalSessionEngine {
     return [...this.wanted.values()].filter(c => c.owner.session_id === id);
   }
 
+  // This is also the eviction order. Keep active viewers, unresolved
+  // questions and running sessions subscribed independently of the idle cap.
+  private touch(cursor: WantedSession) {
+    const key = ownerKey(cursor.owner);
+    this.wanted.delete(key);
+    this.wanted.set(key, cursor);
+  }
+
+  private trimIdle() {
+    if (this.wanted.size <= MAX_IDLE_WANTED) return;
+    const protectedKeys = new Set([...this.open.values()].map(entry => ownerKey(entry.owner)));
+    const idle = [...this.wanted].filter(([key, c]) => {
+      const { session_id, profile_id } = c.owner;
+      return !c.working && !this.link.active?.(c.owner) && !this.flights.has(key) && !this.gaps.get(key)?.timer &&
+        !protectedKeys.has(key) && !this.scoped.get(key)?.size &&
+        !this.bindings.getSession(session_id, profile_id)?.prompts.size;
+    });
+    for (const [key, { owner }] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_WANTED))) {
+      const { session_id, profile_id: profile } = owner;
+      const subscription_id = this.bindings.getSession(session_id, profile)?.subscriptionId;
+      this.wanted.delete(key);
+      this.gaps.delete(key);
+      this.scoped.delete(key);
+      this.bindings.forget(session_id, profile);
+      // No end_reason. Evict only this viewer's exact subscription.
+      if (subscription_id) void this.channel.request("session.detach", { session_id, profile, subscription_id })
+        .catch(() => {});
+    }
+  }
+
+  adoptSnapshot(owner: SessionOwner, result: Frame) {
+    this.remember(owner, result);
+    for (const { owner: bound, question } of this.restoreQuestions(owner, result)) this.render(question, bound);
+    this.flushQuestions(owner.session_id);
+  }
+
   remember(owner: SessionOwner, result: Frame) {
     const key = ownerKey(owner);
     const cursor = this.wanted.get(key) ?? { owner, applied: 0 };
     if (typeof result.replay_epoch === "string") cursor.epoch = result.replay_epoch;
     if (typeof result.last_sequence === "number") cursor.applied = result.last_sequence;
-    cursor.working = result.running === true;
-    this.wanted.set(key, cursor);
+    cursor.working = result.running === true || (Array.isArray(result.pending) &&
+      result.pending.some(entry => entry?.status === "started" || entry?.status === "queued"));
+    this.touch(cursor);
+    if (!this.flights.has(key)) this.trimIdle();
   }
 
   resume(owner: SessionOwner, opts: {
@@ -269,7 +327,7 @@ export class CanonicalSessionEngine {
       for (const event of recovery.events) {
         if (Number(sequence(event)) > Number(recovery.snapshot.last_sequence)) {
           this.bindings.noteEvent(event);
-          if (event.type === "message.complete" || event.type === "turn.failed") bound.working = false;
+          if (endsTurn(event.type)) bound.working = false;
           if (event.type === "message.start" || event.type === "message.delta") bound.working = true;
         }
         if (event.type === "request.cancel") this.cancel(event);
@@ -279,13 +337,16 @@ export class CanonicalSessionEngine {
       if (opts.automatic) this.link.restored(owner, result);
       for (const entry of render) this.render(entry.question, entry.owner);
       this.flushQuestions(id);
+      if (recovery.events.some(event => endsTurn(event.type))) this.link.replayEndedTurn?.();
       for (const frame of b.held.slice(recovery.covered)) this.ingest(frame);
+      this.trimIdle();
       return result;
     }).catch(error => {
       this.flights.delete(key);
       if (!this.retired && this.wanted.get(key) === cursor) {
         cursor.needsSnapshot = true;
         if (opts.automatic) this.link.failed(owner, error);
+        this.trimIdle();
       }
       throw error;
     });
@@ -347,6 +408,12 @@ export class CanonicalSessionEngine {
       (!epoch || c.epoch === epoch) && (!frame.subscription_id ||
         this.bindings.getSession(id, c.owner.profile_id)?.subscriptionId === frame.subscription_id));
     let selected = matches.length ? matches : owners.filter(c => !frame.profile || c.owner.profile_id === frame.profile);
+    if (owners.length > 1 && !matches.length && !frame.profile && !frame.subscription_id &&
+        frame.type !== "session.replay_gap") {
+      // A sibling may already be sending on its rotated epoch. Its scoped
+      // resume will prove which barrier owns the frame. Leave healthy peers alone.
+      selected = owners.filter(c => this.flights.has(ownerKey(c.owner)) && (!c.epoch || c.needsSnapshot));
+    }
     if (!matches.length && frame.subscription_id) {
       const subscribed = owners.find(c => this.bindings.getSession(id, c.owner.profile_id)?.subscriptionId === frame.subscription_id);
       if (subscribed && !this.flights.has(ownerKey(subscribed.owner)) && (!frame.profile || frame.profile === subscribed.owner.profile_id)) {
@@ -381,7 +448,11 @@ export class CanonicalSessionEngine {
       this.link.event(frame);
       if (seq != null) cursor.applied = seq;
       if (frame.type === "message.start" || frame.type === "message.delta") cursor.working = true;
-      if (frame.type === "message.complete" || frame.type === "turn.failed") cursor.working = false;
+      this.touch(cursor);
+      if (endsTurn(frame.type)) {
+        cursor.working = false;
+        this.trimIdle();
+      }
     }
   }
 

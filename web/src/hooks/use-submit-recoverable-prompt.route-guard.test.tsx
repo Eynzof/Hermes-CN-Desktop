@@ -4,6 +4,9 @@ import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerAttachment } from "@/components/chat/composer-types";
+import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
+import { gatewayAuthority } from "@/lib/connection-scope";
+import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
 import { RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import { RouteMismatchError, RouteUnconfirmedError } from "@/lib/session-route";
@@ -23,11 +26,13 @@ import { activeProfileAtom } from "@/stores/ui";
 import { useRouteMismatchRecovery } from "./use-route-mismatch-recovery";
 import { useSubmitRecoverablePrompt } from "./use-submit-recoverable-prompt";
 
+const clearPaused = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("@/lib/gateway-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/gateway-client")>();
   return {
     ...actual,
     getGatewayClient: () => ({
+      clearPaused,
       isCanonicalGateway: true,
       supportsRouteGuard: true,
       hasCapability: (name: string) => name === "route-guard-v1",
@@ -39,6 +44,7 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
 
 afterEach(() => {
   cleanup();
+  clearPaused.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -371,6 +377,37 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
     ).rejects.toBeInstanceOf(RouteMismatchError);
   });
 
+  it("acknowledges a restored unknown admission only for the visible profile and session", async () => {
+    const store = createStore();
+    const owner = { ...gatewayAuthority(), profile_id: "work", session_id: "shared" };
+    const notice = { owner, submission_id: "input", created_at: 10, version: 2, paused: "unknown" as const };
+    store.set(pausedDeliveriesAtom, [
+      { ...notice, owner: { ...owner, profile_id: "other" } },
+      { ...notice, owner: { ...owner, principal: "another" } },
+      { ...notice, owner: { ...owner, session_id: "other" } },
+      notice,
+    ]);
+    const submit = vi.fn();
+    function View() {
+      const recovery = useRouteMismatchRecovery({
+        ownerProfile: "work", runtimeSessionId: "shared", queueKey: null, enabledSkillNames: [],
+        ensureGatewaySession: async () => "shared", setSessionModel: vi.fn(), confirmModel: vi.fn(),
+        submitPayload: submit, editSessionMessage: submit, regenerateSessionMessage: submit,
+        getSessionUsage: vi.fn(), setSessionUsage: vi.fn(), onRestoreDraft: vi.fn(), onClearDraft: vi.fn(),
+      });
+      return recovery.paused && <PausedDeliveryBanner notice={recovery.paused} onDismiss={recovery.clearPaused} />;
+    }
+    render(<Provider store={store}><View /></Provider>);
+    expect(screen.getByRole("alert").textContent).toContain("执行结果未知");
+    clearPaused.mockRejectedValueOnce(new Error("busy"));
+    const click = () => screen.getByRole("button", { name: "已核对，清除本地记录" }).click();
+    await act(async () => click());
+    expect(screen.getByRole("alert").textContent).toContain("清除失败");
+    await act(async () => click());
+    expect(clearPaused.mock.calls).toEqual([[notice], [notice]]);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("P1-2: preserves rewindCompleted on edit 4009 (skipRewind:true, awaits before clearing) and routes /retry 4009 to RouteMismatchBanner", async () => {
     const store = createStore();
     store.set(activeProfileAtom, "chief");
@@ -385,8 +422,14 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
       conflict: null,
     };
 
+    const pause = {
+      owner: { ...gatewayAuthority(), profile_id: "chief", session_id: "gw-post-rw" },
+      version: 2, created_at: 1000, submission_id: "post-rw", paused: "route_mismatch" as const, rewind_confirmed: true,
+    };
+    store.set(pausedDeliveriesAtom, [pause]);
     store.set(routeMismatchByKeyAtom, {
       '["chief","sess-post-rw"]': {
+        submissionId: pause.submission_id,
         profile: "chief",
         sessionId: "sess-post-rw",
         expectedModel: "old-m",
@@ -457,6 +500,7 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
     );
     expect(recovery.result.current.mismatch).not.toBeNull();
     expect(recovery.result.current.error).toContain("transient network error");
+    expect(clearPaused).not.toHaveBeenCalled();
 
     // 2. While second retry is still in flight, banner remains until awaited promise resolves.
     let pendingRun!: Promise<void>;
@@ -470,6 +514,8 @@ describe("useSubmitRecoverablePrompt & useRouteMismatchRecovery (H192)", () => {
       await pendingRun;
     });
     expect(recovery.result.current.mismatch).toBeNull();
+
+    expect(clearPaused).toHaveBeenCalledExactlyOnceWith(pause);
 
     // 3. /retry hitting 4009 routes into RouteMismatchBanner instead of generic error notice.
     await act(async () => {

@@ -21,6 +21,11 @@ export class IndexedOutbox implements OutboxStore {
         open.result.onversionchange = () => { open.result.close(); this.db = undefined; };
         resolve(open.result);
       };
+    }).catch(error => {
+      // Both an asynchronous open error and a synchronous factory error
+      // must allow the next attempt to open the database again.
+      this.db = undefined;
+      throw error;
     });
   }
 
@@ -93,7 +98,8 @@ export class IndexedOutbox implements OutboxStore {
       return await task(check);
     } finally {
       clearInterval(timer);
-      await claim("release");
+      // A lost lease will expire. Preserve the RPC outcome even when release fails.
+      await claim("release").catch(() => {});
     }
   }
 }

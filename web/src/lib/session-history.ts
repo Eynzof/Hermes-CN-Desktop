@@ -27,11 +27,24 @@ export async function readSessionHistory({ session_id, profile_id }: SessionOwne
 }
 
 export function historyFromSnapshot(id: string, profile: string, rows: Frame[]) {
-  return MessagesResponse.parse({
-    session_id: id, profile, messages: rows.map(row => ({
-      ...row, id: row.row_id ?? row.id, session_id: row.session_id ?? id,
+  // A compaction handoff can share the durable row of a visible message.
+  // Keep that positive ID on the actionable message and retain row_id as
+  // provenance on the synthetic summary.
+  const used = new Set(rows.filter(row => row.row_kind !== "compaction").map(row => row.row_id ?? row.id));
+  let synthetic = -1;
+  const messages = rows.map(row => {
+    const compaction = row.row_kind === "compaction";
+    let messageId = row.row_id ?? row.id;
+    if (compaction && (messageId == null || used.has(messageId))) {
+      while (used.has(synthetic)) synthetic--;
+      messageId = synthetic--;
+    }
+    used.add(messageId);
+    return {
+      ...row, id: messageId, session_id: row.session_id ?? id,
       timestamp: row.timestamp ?? 0, content: row.text ?? row.content ?? "",
-      ...(row.row_kind === "compaction" ? { _compressed_summary: true } : {}),
-    })),
+      ...(compaction ? { _compressed_summary: true } : {}),
+    };
   });
+  return MessagesResponse.parse({ session_id: id, profile, messages });
 }

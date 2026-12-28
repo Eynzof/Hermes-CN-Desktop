@@ -1076,7 +1076,8 @@ fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppR
     fs::create_dir_all(root).map_err(|e| AppError::Internal(e.to_string()))?;
     let mut db = Connection::open(root.join(OUTBOX_FILE)).map_err(sqlite_err)?;
     db.execute_batch(
-        "PRAGMA synchronous=FULL;
+        "PRAGMA busy_timeout=5000;
+        PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS desktop_outbox (
             owner_key TEXT NOT NULL, submission_id TEXT NOT NULL,
             version INTEGER NOT NULL, expires_at INTEGER NOT NULL, envelope TEXT NOT NULL,
@@ -1084,19 +1085,34 @@ fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppR
         );",
     )
     .map_err(sqlite_err)?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(sqlite_err)?;
-    tx.execute("DELETE FROM desktop_outbox WHERE expires_at <= ?1", [now])
-        .map_err(sqlite_err)?;
+    // Probe outside the transaction so concurrent readers never have to
+    // upgrade a shared SQLite lock to a write lock during TTL cleanup.
+    let write = !matches!(operation, OutboxOperation::List)
+        || db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM desktop_outbox WHERE expires_at <= ?1)",
+                [now],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sqlite_err)?;
+    let tx = if write {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite_err)?;
+        tx.execute("DELETE FROM desktop_outbox WHERE expires_at <= ?1", [now])
+            .map_err(sqlite_err)?;
+        tx
+    } else {
+        db.transaction().map_err(sqlite_err)?
+    };
     let mut rows = Vec::new();
     match operation {
         OutboxOperation::List => {
             let mut stmt = tx
-                .prepare("SELECT envelope FROM desktop_outbox ORDER BY rowid")
+                .prepare("SELECT envelope FROM desktop_outbox WHERE expires_at > ?1 ORDER BY rowid")
                 .map_err(sqlite_err)?;
             for raw in stmt
-                .query_map([], |r| r.get::<_, String>(0))
+                .query_map([now], |r| r.get::<_, String>(0))
                 .map_err(sqlite_err)?
             {
                 rows.push(serde_json::from_str(&raw.map_err(sqlite_err)?).map_err(json_err)?);
@@ -1179,6 +1195,57 @@ mod tests {
         assert_eq!(read.unwrap(), vec![envelope]);
         assert!(dir.path().join(OUTBOX_FILE).exists());
         assert!(!dir.path().join("hermes-home").exists());
+    }
+
+    #[test]
+    fn outbox_list_does_not_compete_with_a_writer_and_concurrent_updates_survive() {
+        use std::sync::{mpsc, Barrier};
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let list = || outbox_transaction(root, OutboxOperation::List, 1);
+        assert!(list().unwrap().is_empty());
+        let db = Connection::open(root.join(OUTBOX_FILE)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let (sender, receiver) = mpsc::channel();
+            scope.spawn(move || sender.send(list()).unwrap());
+            let concurrent_read = receiver.recv_timeout(Duration::from_secs(2));
+            db.execute_batch("ROLLBACK").unwrap();
+            assert!(concurrent_read
+                .expect("List waited for the write lock")
+                .unwrap()
+                .is_empty());
+        });
+
+        let barrier = Barrier::new(8);
+        std::thread::scope(|scope| {
+            for owner in 0..8 {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let owner_key = owner.to_string();
+                    barrier.wait();
+                    for version in 0..4 {
+                        let operation = OutboxOperation::Put {
+                            envelope: serde_json::json!({
+                                "owner_key": owner_key, "submission_id": "same",
+                                "version": version, "paused": "unknown", "admission_id": "id",
+                            }),
+                        };
+                        outbox_transaction(root, operation, 1).unwrap();
+                        assert!(list()
+                            .unwrap()
+                            .iter()
+                            .any(|row| row["owner_key"] == owner_key.as_str()
+                                && row["version"] == version));
+                    }
+                });
+            }
+        });
+        let rows = list().unwrap();
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|row| row["version"] == 3));
     }
 
     #[test]

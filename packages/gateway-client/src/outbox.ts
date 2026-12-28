@@ -27,6 +27,14 @@ export interface Envelope extends Operation {
   paused?: "unknown" | "route_mismatch" | "revision_conflict" | "refused";
 }
 
+// Only the identity and progress of a pause belong in UI notifications.
+// A dismissal acknowledges this version, never a newer operation reusing an ID.
+export type OutboxNotice = Pick<Envelope, "owner" | "submission_id" | "created_at" | "version" |
+  "paused" | "branch_confirmed" | "rewind_confirmed">;
+function committed(row: Envelope) {
+  return !!(row.admission_id || row.branch_confirmed || row.rewind_confirmed);
+}
+
 export interface OutboxStore {
   list(): Promise<Envelope[]>;
   put(envelope: Envelope): Promise<void>;
@@ -55,7 +63,7 @@ export class OutboxPaused extends Error {
   }
 }
 
-function refusal(error: unknown): Envelope["paused"] {
+export function outboxRefusal(error: unknown): Envelope["paused"] {
   const { code, data, message } = (error ?? {}) as { code?: number; data?: Frame; message?: string };
   const reason = data?.reason ?? message;
   if (code === 4009 || reason === "route_mismatch") return "route_mismatch";
@@ -65,13 +73,27 @@ function refusal(error: unknown): Envelope["paused"] {
 }
 
 export class DurableOutbox {
-  private readonly sending = new Map<string, Promise<Frame>>();
+  private readonly sending = new Map<string, Promise<unknown>>();
   constructor(readonly store: OutboxStore, private readonly changed: (row: Envelope, result?: Frame) => void = () => {}) {}
 
   async pending(authority: Authority) {
-    return (await this.store.list()).filter(row => row.owner.backend_id === authority.backend_id &&
+    const rows = (await this.store.list()).filter(row => row.owner.backend_id === authority.backend_id &&
       row.owner.principal === authority.principal && row.owner_key === ownerKey(row.owner))
       .sort((a, b) => a.created_at - b.created_at);
+    // Clean up definitive, pre-admission refusals saved by earlier clients.
+    for (const row of rows) if (row.paused && !committed(row)) await this.store.remove(row);
+    return rows.filter(row => !row.paused || committed(row));
+  }
+
+  clearPaused(notice: OutboxNotice) {
+    const key = ownerKey(notice.owner);
+    return this.serial(key, async check => {
+      const row = (await this.store.list()).find(e => e.owner_key === key && e.submission_id === notice.submission_id);
+      if (!row?.paused || row.created_at !== notice.created_at || row.version !== notice.version) return;
+      await check();
+      await this.store.remove(row);
+      this.changed({ ...row, paused: undefined });
+    });
   }
 
   enqueue(operation: Operation, dispatch: Dispatch, beforePersist?: () => void) {
@@ -85,9 +107,8 @@ export class DurableOutbox {
 
   private run(initial: Envelope, dispatch: Dispatch, create: boolean, beforePersist?: () => void): Promise<Frame> {
     const key = initial.owner_key;
-    const previous = this.sending.get(key);
-    const run = async () => this.store.lease(key, async check => {
-      const rows = (await this.store.list()).filter(e => e.owner_key === key);
+    return this.serial(key, async check => {
+      const rows = (await this.pending(initial.owner)).filter(e => e.owner_key === key);
       const existing = rows.find(e => e.submission_id === initial.submission_id);
       // An explicit resolution on another client may have settled an
       // unknown admission. Recovery may only read its receipt, never resume
@@ -118,10 +139,10 @@ export class DurableOutbox {
           expected_revision: prior?.revision ?? row.expected_revision,
           expected_generation: prior?.execution_generation ?? row.expected_generation,
         });
-        if (result?.session_id !== session_id || result.operation !== operation ||
-            result.status === "refused" || result.status === "confirmation_required") {
+        if (result?.status === "refused" || result?.status === "confirmation_required") {
           throw Object.assign(new Error("Mutation refused"), { code: 4001, data: result });
         }
+        if (result?.session_id !== session_id || result.operation !== operation) throw new Error("Invalid mutation receipt");
         return result;
       };
       try {
@@ -146,8 +167,13 @@ export class DurableOutbox {
           ? await send("prompt.receipt", { session_id, profile, admission_id: row.admission_id })
           : await send("prompt.submit", row.frozen_payload);
         const ref = receipt.ref as Frame | undefined;
-        if ((ref?.session_id && ref.session_id !== session_id) || (ref?.profile_id && ref.profile_id !== profile) ||
-            (row.admission_id && receipt.admission_id !== row.admission_id)) throw new Error("Invalid admission receipt");
+        // Core's ref.profile_id is a filesystem path. Validate the receipt
+        // against the logical profile and session of the scoped RPC.
+        if ((ref && ref.session_id !== session_id) || (receipt.profile && receipt.profile !== profile) ||
+            (row.admission_id && receipt.admission_id !== row.admission_id) ||
+            (receipt.voice_stopped !== true && (typeof receipt.admission_id !== "string" || !receipt.admission_id.trim()))) {
+          throw new Error("Invalid admission receipt");
+        }
         if (receipt.status === "terminal" || receipt.voice_stopped === true) {
           await this.store.remove(row);
           row = { ...row, paused: undefined };
@@ -173,10 +199,15 @@ export class DurableOutbox {
           await this.store.remove(row);
           throw error;
         }
-        const paused = !checkUnknown && refusal(error);
+        const paused = !checkUnknown && outboxRefusal(error);
         if (paused) {
-          await save({ paused });
-          this.changed(row);
+          if (committed(row)) {
+            await save({ paused });
+            this.changed(row);
+          } else {
+            await check();
+            await this.store.remove(row);
+          }
         }
         if (row.rewind_confirmed && row.op !== "rewind" && error instanceof Error) {
           Object.assign(error, { rewindConfirmed: true, originalBranch: row.branch_result });
@@ -184,7 +215,12 @@ export class DurableOutbox {
         throw error;
       }
     });
-    const promise = (previous ? previous.catch(() => ({})).then(run) : run()).finally(() => {
+  }
+
+  private serial<T>(key: string, task: (check: () => Promise<void>) => Promise<T>): Promise<T> {
+    const previous = this.sending.get(key);
+    const run = () => this.store.lease(key, task);
+    const promise = (previous ? previous.then(run, run) : run()).finally(() => {
       if (this.sending.get(key) === promise) this.sending.delete(key);
     });
     this.sending.set(key, promise);

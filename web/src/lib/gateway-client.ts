@@ -4,8 +4,8 @@ import { runtime } from "./runtime";
 import { isSharedSessionId, launchProfile, setExplicitProfileRouting } from "./session-profile";
 import {
   CanonicalSessionEngine, JsonRpcGatewayError, ROUTE_GUARD_CAPABILITY, RouteUnconfirmedError, SessionBindings,
-  executeSessionAction, isGuardedCanonicalWrite, normalizeCanonicalResult, ownerKey,
-  type CanonicalDescribeState, type Envelope, type Frame, type Operation, type SessionOwner, type WantedSessions,
+  endsTurn, executeSessionAction, isGuardedCanonicalWrite, normalizeCanonicalResult, ownerKey,
+  type CanonicalDescribeState, type Envelope, type Frame, type Operation, type OutboxNotice, type SessionOwner, type WantedSessions,
 } from "@hermes/gateway-client";
 import { gatewayAuthority } from "./connection-scope";
 import { SessionOutbox, operationForWrite } from "./session-outbox";
@@ -52,10 +52,19 @@ export class GatewayClient {
   private typedListeners = new Map<string, Set<(ev: GatewayEvent) => void>>();
   private anyListeners = new Set<(ev: GatewayEvent) => void>();
   private engine?: CanonicalSessionEngine;
-  private wanted: WantedSessions = new Map();
-  private readonly delivery = new SessionOutbox((owner, reason) => {
-    this.emit({ type: "gateway.outbox_paused", payload: { owner, reason } });
-  });
+  private readonly wanted: WantedSessions = new Map();
+  private active?: (owner: SessionOwner) => boolean;
+  setActiveSessionResolver(resolve?: (owner: SessionOwner) => boolean) { this.active = resolve; }
+  private readonly delivery = new SessionOutbox(
+    () => this.emit({ type: "gateway.outbox_paused", payload: {} }),
+    owner => this.emit({ type: "gateway.outbox_refused", payload: { owner } }),
+  );
+  get pausedDeliveries() { return this.delivery.pauses; }
+  async clearPaused(notice: OutboxNotice) {
+    const { owner } = notice;
+    if (ownerKey(owner) !== ownerKey(this.canonical.owner(owner.session_id, owner.profile_id))) throw new Error("Stale owner");
+    await this.delivery.clearPaused(notice);
+  }
   hasSubmissionReceipt(id: string, profile: string, submission: string) {
     return this.delivery.hasReceipt(this.canonical.owner(id, profile), submission);
   }
@@ -302,6 +311,8 @@ export class GatewayClient {
           send: text => ws.send(text),
           ready: settleOpen,
           ambiguous: isSharedSessionId,
+          active: owner => this.active?.(owner) ?? false,
+          replayEndedTurn: () => this.restoreOutbox(ws, true),
           rest: readSessionHistory,
           event: frame => this.dispatchEventFrame(frame),
           restored: (owner, result) => this.emit({ type: "gateway.restored", payload: { owner, result } }),
@@ -491,7 +502,7 @@ export class GatewayClient {
     const ev = parseGatewayFrameParams(params);
     if (ev.type === "gateway.ready") this.noteReady(ev.payload);
     this.emit(ev);
-    if ((ev.type === "message.complete" || ev.type === "turn.failed") && this.ws) this.restoreOutbox(this.ws, true);
+    if (endsTurn(ev.type) && this.ws) this.restoreOutbox(this.ws, true);
   }
 
   /** Core 的事件约定版本；0 表示旧内核，不认识 client_message_id 和 since_seq。 */
@@ -619,23 +630,18 @@ export class GatewayClient {
     if (this.canonical.isCanonicalGateway) {
       const record = result as Frame;
       if (record?.session_id && (method === "session.resume" || method === "session.create")) {
-        this.engine?.remember(this.canonical.owner(String(record.session_id), profile ?? unscoped ?? launchProfile()), record);
+        this.engine?.adoptSnapshot(this.canonical.owner(String(record.session_id), profile ?? unscoped ?? launchProfile()), record);
       }
       setExplicitProfileRouting(true);
-      // Non-native connection just identified as canonical via session.resume/create:
-      // immediately negotiate runtime.describe so subsequent writes enforce route-guard-v1.
-      if (
-        (!wasCanonical || this.canonical.describeState === "pending") &&
-        !this.describePromise &&
-        this.ws?.readyState === WebSocket.OPEN
-      ) {
+      // An external peer can identify itself in its first resume.
+      if ((!wasCanonical || this.canonical.describeState === "pending") &&
+          !this.describePromise && this.ws?.readyState === WebSocket.OPEN) {
         this.probeCanonicalRuntime(this.ws);
       }
     }
     if (method === "session.resume") {
-      this.replayLegacy(result);
-      // This first resume may itself have identified the authority.
       if (this.canonical.isCanonicalGateway) return normalizeCanonicalResult(method, result, rawParams) as T;
+      this.replayLegacy(result);
     }
     return result;
   }

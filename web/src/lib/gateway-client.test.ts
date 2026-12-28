@@ -1437,6 +1437,27 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     client.close();
   });
 
+  it("registers first-resume questions when a non-native server identifies as canonical", async () => {
+    const { client, sent, deliver, events } = await connected();
+    expect(client.isCanonicalGateway).toBe(false);
+    const request = { id: "srq-first", method: "sudo", params: { session_id: "s", command: "whoami" } };
+    const resumed = client.request("session.resume", { session_id: "s", profile: "work" });
+    await Promise.resolve();
+    deliver({ id: sent().at(-1).id, result: {
+      session_id: "s", replay_epoch: "e", subscription_id: "sub", execution_generation: 1, last_sequence: 2,
+      info: { desktop_protocol: "hermes-gateway-v1" }, open_requests: [request],
+    } });
+    await resumed;
+    expect(client.isCanonicalGateway).toBe(true);
+    await vi.waitFor(() => expect(events.filter(e => e.type === "sudo.request")).toHaveLength(1));
+    await expect(client.request("sudo.respond", { session_id: "s", profile: "other", request_id: request.id, password: "" }))
+      .rejects.toThrow();
+    await expect(client.request("sudo.respond", { session_id: "s", profile: "work", request_id: request.id, password: "" }))
+      .resolves.toMatchObject({ status: "ok" });
+    expect(sent().filter(f => f.id === request.id)).toHaveLength(1);
+    client.close();
+  });
+
   it("session.resume 的 open_requests 重新交给界面，并补上 pending_clarify", async () => {
     vi.useFakeTimers();
     const { client, deliver, sent, events } = await connected();

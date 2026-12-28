@@ -171,6 +171,21 @@ export async function recoverSession(input: Recovery) {
     force = true;
   }
   if (snapshot && !force && !input.overflowed() && !snapshot.snapshot_required && !snapshot.truncated) {
+    // With no local stream there is no missed prefix to replay. Let the
+    // normal history query retain its full metadata and inline images.
+    const baseline = snapshot.last_sequence;
+    const epoch = eventReplayEpoch(snapshot);
+    if (input.firstAttach && !window && typeof baseline === "number" &&
+        Number.isSafeInteger(baseline) && baseline >= 0 && epoch) {
+      const owner = { ...cursor.owner, session_id: String(snapshot.session_id) };
+      const tail = cover({ owner, applied: baseline, epoch }, [], snapshot,
+        held.filter(frame => eventReplayEpoch(frame) === epoch &&
+          (!frame.profile || frame.profile === profile)));
+      if (tail) return {
+        snapshot, applied: tail.applied, replayAccepted: false, events: tail.contiguous, rows: undefined,
+        covered: held.length, baseline, cold: true,
+      };
+    }
     // Older external runtimes can have neither a session epoch nor sequence numbers.
     const legacy = !cursor.epoch && snapshot.last_sequence == null && !snapshot.replay_epoch;
     const coverage = cover(cursor, (window?.events ?? []) as Frame[], snapshot, held);
@@ -204,8 +219,9 @@ export async function recoverSession(input: Recovery) {
       // A streaming session may advance while paging. Accept that fence only
       // with the complete same-epoch tail since the pre-page watermark.
       const tail = cover({ owner, applied: Number(before.last_sequence), epoch: String(before.replay_epoch) },
-        [], after, held.filter((frame, index) => index >= start ||
-          (eventReplayEpoch(frame) === before.replay_epoch && Number(sequence(frame)) > Number(before.last_sequence))),
+        [], after, held.filter((frame, index) => eventReplayEpoch(frame) === before.replay_epoch &&
+          (!frame.profile || frame.profile === owner.profile_id) &&
+          (index >= start || Number(sequence(frame)) > Number(before.last_sequence))),
         before.subscription_id);
 
       if (!tail || input.overflowed()) throw new FenceMoved();
@@ -228,7 +244,8 @@ export function resumeResult(recovery: Recovered) {
   return {
     ...snapshot,
     ...(rows ? { messages: rows, messages_omitted: false, partial: snapshot.running === true } : {}),
-    replay: { session_id: snapshot.session_id, events, reset: Boolean(rows), accepted: replayAccepted,
+    replay: { session_id: snapshot.session_id, events, reset: Boolean(rows || recovery.cold),
+      ...(recovery.cold ? { cold: true } : {}), accepted: replayAccepted,
       last_sequence: recovery.baseline ?? snapshot.last_sequence },
   };
 }

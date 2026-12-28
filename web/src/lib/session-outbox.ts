@@ -1,6 +1,6 @@
 import {
   DurableOutbox, IndexedOutbox, resolveGuardedExpectedRoute, RouteUnconfirmedError, ROUTE_GUARD_CAPABILITY, ownerKey, type Envelope, type Frame, type Operation,
-  type OutboxStore, type SessionBindings, type SessionOwner,
+  outboxRefusal, type OutboxNotice, type OutboxStore, type SessionBindings, type SessionOwner,
 } from "@hermes/gateway-client";
 import { runtime } from "./runtime";
 import { invokeCommand } from "./tauri-bridge-parts/ipc-helpers";
@@ -16,15 +16,42 @@ const desktop: OutboxStore = {
   lease: (_owner, task) => task(async () => {}),
 };
 
+function notice(row: Envelope): OutboxNotice {
+  const { owner, submission_id, created_at, version, paused, branch_confirmed, rewind_confirmed } = row;
+  return { owner, submission_id, created_at, version, paused, branch_confirmed, rewind_confirmed };
+}
+
+const sameOperation = (a: OutboxNotice, b: OutboxNotice) =>
+  ownerKey(a.owner) === ownerKey(b.owner) && a.submission_id === b.submission_id;
+
 export class SessionOutbox {
   private instance?: DurableOutbox;
   private readonly confirmed = new Set<string>();
-  constructor(private readonly notify: (owner: SessionOwner, reason: string) => void) {}
+  pauses: OutboxNotice[] = [];
+  constructor(
+    private readonly notify: () => void,
+    private readonly refused: (owner: SessionOwner) => void,
+  ) {}
+
+  private publish(rows: OutboxNotice[]) {
+    this.pauses = rows;
+    this.notify();
+  }
+
+  async clearPaused(target: OutboxNotice) {
+    await this.outbox.clearPaused(target);
+    // Another tab may already have removed it. Retire only the version on screen.
+    const rest = this.pauses.filter(p => !sameOperation(p, target) ||
+      p.created_at !== target.created_at || p.version !== target.version);
+    if (rest.length !== this.pauses.length) this.publish(rest);
+  }
 
   get outbox() {
     const native = runtime.platform === "tauri" && !runtime.isGatewayWebapp();
     return this.instance ??= new DurableOutbox(native ? desktop : new IndexedOutbox(), (row, receipt) => {
-      if (row.paused) this.notify(row.owner, row.paused);
+      const others = this.pauses.filter(p => !sameOperation(p, row));
+      if (row.paused) this.publish([...others, notice(row)]);
+      else if (others.length !== this.pauses.length) this.publish(others);
       if (receipt?.admission_id && receipt.status !== "unknown") {
         if (this.confirmed.size >= 2048) this.confirmed.delete(this.confirmed.values().next().value!);
         this.confirmed.add(JSON.stringify([row.owner_key, row.submission_id]));
@@ -54,17 +81,18 @@ export class SessionOutbox {
 
   async restore(bindings: SessionBindings, recover: (row: Envelope) => Promise<unknown>, receiptsOnly = false) {
     const rows = await this.outbox.pending(bindings.authority);
+    if (!receiptsOnly) this.publish(rows.filter(row => row.paused).map(notice));
     const stalled = new Set<string>();
     for (const row of rows) {
       if (stalled.has(row.owner_key) || (receiptsOnly && !row.admission_id)) continue;
       if (row.paused && !(row.paused === "unknown" && row.admission_id)) {
-        this.notify(row.owner, row.paused);
         if (row.paused === "unknown") stalled.add(row.owner_key);
         continue;
       }
       try {
         await recover(row);
-      } catch {
+      } catch (error) {
+        if (outboxRefusal(error) && !this.pauses.some(p => sameOperation(p, row))) this.refused(row.owner);
         stalled.add(row.owner_key);
       }
     }

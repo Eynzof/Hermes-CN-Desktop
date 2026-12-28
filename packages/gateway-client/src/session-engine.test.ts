@@ -178,6 +178,49 @@ describe("canonical link recovery", () => {
     engine.detach(new Error("end"));
   });
 
+  it.each([false, true])("isolates a rotating profile while its sibling is paging=%s", async paging => {
+    const { receive, reply, sent, engine, link, wanted } = harness([cursor(), cursor("home")]);
+    receive(ready(false));
+    reply(1, { events: [], replay_epoch: "work-e" });
+    reply(2, { events: [], replay_epoch: "home-e" });
+    await flush();
+    reply(3, snapshot());
+    reply(4, snapshot({ replay_epoch: "home-e", subscription_id: "sub2" }));
+    await flush();
+    const gap = (epoch: string) => receive({ method: "event", params: {
+      type: "session.replay_gap", session_id: "s", payload: { replay_epoch: epoch },
+    } });
+    if (paging) {
+      gap("work-e");
+      reply(5, snapshot());
+      await flush();
+      expect(sent[6].method).toBe("session.transcript");
+    }
+    const start = sent.length;
+    gap("home-e");
+    receive({ method: "event", params: delta(1, "home-new") });
+    reply(start, snapshot({ replay_epoch: "home-new", subscription_id: "h2" }));
+    await flush();
+    expect(sent.slice(start).map(call => call.params.profile)).toEqual(["home", "home"]);
+    if (paging) {
+      reply(6, { session_id: "s", rows: [] });
+      await flush();
+      reply(start + 2, snapshot());
+      await flush();
+    }
+    reply(start + 1, { session_id: "s", rows: [] });
+    await flush();
+    reply(sent.length - 1, snapshot({ replay_epoch: "home-new", subscription_id: "h3", last_sequence: 1 }));
+    await flush();
+    receive({ method: "event", params: delta(1) });
+    expect(wanted.get(ownerKey(owner()))).toMatchObject({ applied: 1, epoch: "work-e", needsSnapshot: false });
+    expect(wanted.get(ownerKey(owner("home")))).toMatchObject({ applied: 1, epoch: "home-new" });
+    expect(sent.filter(s => s.method === "session.transcript" && s.params.profile === "work")).toHaveLength(paging ? 1 : 0);
+    expect(link.event).toHaveBeenCalledWith(delta(1));
+    expect(link.failed).not.toHaveBeenCalled();
+    engine.detach(new Error("end"));
+  });
+
   it("rebases a compressed physical reference onto the returned logical owner", async () => {
     const { receive, reply, sent, wanted, engine } = harness();
     receive(ready(false));
@@ -191,6 +234,69 @@ describe("canonical link recovery", () => {
     reply(4, snapshot({ session_id: "logical" }));
     await flush();
     expect([...wanted.keys()]).toEqual([ownerKey(owner("work", "logical"))]);
+    engine.detach(new Error("end"));
+  });
+
+  it("does not renegotiate hello if gateway.ready arrives after the legacy deadline", async () => {
+    vi.useFakeTimers();
+    const { engine, link, receive, sent, reply } = harness();
+    await vi.advanceTimersByTimeAsync(1501);
+    expect(sent.map(s => s.method)).toEqual(["client.capabilities", "session.events.since"]);
+    receive(ready(true));
+    reply(1, { events: [], replay_epoch: "work-e" });
+    await flush();
+    reply(2, snapshot({ open_requests: [question] }));
+    await flush();
+    expect(sent.map(s => s.method)).toEqual(["client.capabilities", "session.events.since", "session.resume"]);
+    expect(link.ready).toHaveBeenCalledExactlyOnceWith(false);
+    expect(link.request).toHaveBeenCalledExactlyOnceWith(question, owner());
+    expect(link.event).toHaveBeenCalledWith(ready(true).params);
+    engine.detach(new Error("end"));
+  });
+
+  it("adopts a warm detached session with a single cold resume and checks its early tail", async () => {
+    const { engine, receive, sent, reply, wanted } = harness([]);
+    receive(ready(false));
+    const attached = engine.resume(owner());
+    receive({ method: "event", params: delta(402) });
+    reply(1, snapshot({ last_sequence: 401, running: true, messages: [], messages_omitted: true }));
+    await flush();
+    expect(sent.map(s => s.method)).toEqual(["client.capabilities", "session.resume"]);
+    expect(await attached).toMatchObject({ replay: { last_sequence: 401, events: [delta(402)] }, messages_omitted: true });
+    expect(wanted.get(ownerKey(owner()))).toMatchObject({ applied: 402, epoch: "work-e" });
+    engine.detach(new Error("end"));
+  });
+
+  it.each(["live", "held"])("a %s terminal error ends the work signal", async phase => {
+    const { engine, wanted, receive, reply } = harness();
+    receive(ready(false));
+    reply(1, { events: [], replay_epoch: "work-e" });
+    await flush();
+    const fail = () => receive({ method: "event", params: { ...delta(1), type: "error" } });
+    if (phase === "held") fail();
+    reply(2, snapshot({ running: true }));
+    await flush();
+    if (phase === "live") fail();
+    expect(wanted.get(ownerKey(owner()))).toMatchObject({ applied: 1, working: false });
+    engine.detach(new Error("end"));
+  });
+
+  it("bounds idle subscriptions by recency while keeping the selected session, open questions and work", async () => {
+    const { engine, link, wanted, receive, reply } = harness([]);
+    receive(ready(false));
+    Object.assign(link, { active: (o: SessionOwner) => o.session_id === "selected" });
+    const add = (id: string, running = false) => engine.remember(owner("work", id), snapshot({ session_id: id, running }));
+    add("selected");
+    add("busy", true);
+    const q = engine.resume(owner());
+    reply(1, snapshot({ open_requests: [question] }));
+    await q;
+    for (let i = 0; i < 64; i++) add(String(i));
+    add("0");
+    add("64");
+    expect(wanted.size).toBe(67);
+    for (const id of ["selected", "busy", "s", "0", "64"]) expect(wanted.has(ownerKey(owner("work", id)))).toBe(true);
+    expect(wanted.has(ownerKey(owner("work", "1")))).toBe(false);
     engine.detach(new Error("end"));
   });
 
@@ -267,6 +373,20 @@ describe("snapshot fence", () => {
     expect(result.events).toEqual([{ ...delta(1), subscription_id: "after" }]);
     expect(result.applied).toBe(1);
     expect(result.baseline).toBe(0);
+  });
+
+  it("ignores foreign frames while paging but retries a same-epoch replay_gap", async () => {
+    const held: Frame[] = [];
+    let pages = 0;
+    const send = (async (method: string) => {
+      if (method === "session.resume") return snapshot();
+      if (++pages === 1) held.push({ session_id: "s", type: "session.replay_gap", payload: { replay_epoch: "work-e" } });
+      held.push(delta(4, "foreign"), { ...delta(4), profile: "other" });
+      return { session_id: "s", rows: [] };
+    }) as Send;
+    const result = await recoverSession({ cursor: cursor(), send, held, forceSnapshot: true, overflowed: () => false });
+    expect(pages).toBe(2);
+    expect(result.applied).toBe(0);
   });
 
   it("discards an overflowed tail only under a fresh, revalidated fence", async () => {

@@ -33,6 +33,8 @@ export function activeAdmissions(result: ReconnectResumeResult, owner?: string) 
   return result.pending.flatMap(raw => {
     if (!raw || typeof raw !== "object") return [];
     const entry = raw as Record<string, unknown>;
+    // Authority ref.profile_id is the absolute profile home. Only entry.profile
+    // can be compared with the logical profile used to scope this resume.
     const ref = entry.ref as Record<string, unknown> | undefined;
     const status = entry.status;
     const admissionId = identifier(entry.admission_id);
@@ -42,8 +44,7 @@ export function activeAdmissions(result: ReconnectResumeResult, owner?: string) 
     if ((status !== "started" && status !== "queued") || (!admissionId && !inputId) ||
         (entry.session_id && entry.session_id !== result.session_id) ||
         (entry.profile && owner && entry.profile !== owner) ||
-        (ref?.session_id && ref.session_id !== result.session_id) ||
-        (ref?.profile_id && owner && ref.profile_id !== owner) ||
+        (ref && ref.session_id !== result.session_id) ||
         (epoch != null && result.authority_epoch != null && epoch !== result.authority_epoch) ||
         (gen != null && result.execution_generation != null && gen !== result.execution_generation)) return [];
     const text = inputId && !entry.automation && !entry.display_kind && typeof entry.text === "string"

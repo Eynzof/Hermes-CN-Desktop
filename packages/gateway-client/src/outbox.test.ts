@@ -1,7 +1,7 @@
-import { IDBFactory } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DurableOutbox, IndexedOutbox, OUTBOX_TTL, OutboxPaused, freezeOperation, ownerKey,
+  DurableOutbox, IndexedOutbox, OUTBOX_TTL, OutboxPaused, activeAdmissions, freezeOperation, ownerKey,
   type Dispatch, type Frame, type Operation,
 } from "./index";
 
@@ -66,18 +66,79 @@ describe("IndexedDB crash-durable outbox", () => {
     expect(await third.pending(owner)).toEqual([]);
   });
 
-  it.each([[4009, "route_mismatch"], [4001, "revision_conflict"]] as const)(
-    "pauses on %s without rotating IDs or replaying mutations", async (code, reason) => {
-      const db = new IDBFactory();
-      const outbox = new DurableOutbox(new IndexedOutbox(db));
-      const send = vi.fn<Dispatch>().mockRejectedValue({ code, data: { reason } });
-      await expect(outbox.enqueue(operation(), send)).rejects.toMatchObject({ code });
-      const next = new DurableOutbox(new IndexedOutbox(db));
-      const [row] = await next.pending(owner);
-      expect(row.paused).toBe(reason);
-      await expect(next.recover(row, send)).rejects.toBeInstanceOf(OutboxPaused);
-      expect(send).toHaveBeenCalledOnce();
+  it.each([
+    ["default", "/abs/path/hermes-home"], ["work", "/abs/path/hermes-home/profiles/work"],
+    ["work", "C:\\Hermes\\profiles\\work"],
+  ])("accepts the authority home for logical profile %s (%s)", async (profile_id, home) => {
+    const current = { ...owner, profile_id };
+    const ref = { profile_id: home, session_id: current.session_id };
+    const receipt = { ref, admission_id: "A", sequence: 1, status: "started", authority_epoch: 3, execution_generation: 1 };
+    const outbox = new DurableOutbox(new IndexedOutbox(new IDBFactory()));
+    await outbox.enqueue({ ...submit(), owner: current }, async () => receipt);
+    const [row] = await outbox.pending(current);
+    expect(row.admission_id).toBe("A");
+    const pending = { ...receipt, text: "hello", input_id: "submit" };
+    expect(activeAdmissions({ session_id: "s", pending: [
+      pending, { ...pending, profile: "other" }, { ...pending, ref: { ...ref, session_id: "other" } },
+    ] }, profile_id)).toEqual([expect.objectContaining({ admissionId: "A", text: "hello" })]);
+    await expect(outbox.recover(row, async () => ({ ...receipt, admission_id: "B", status: "terminal" })))
+      .rejects.toThrow("Invalid admission receipt");
+    await expect(outbox.recover(row, async () => ({ ...receipt, ref: { ...ref, session_id: "other" }, status: "terminal" })))
+      .rejects.toThrow("Invalid admission receipt");
+    await outbox.recover(row, async () => ({ ...receipt, status: "terminal" }));
+    expect(await outbox.pending(current)).toEqual([]);
+  });
+
+  it("rejects an empty admission ID without settling the frozen operation", async () => {
+    const outbox = new DurableOutbox(new IndexedOutbox(new IDBFactory()));
+    await expect(outbox.enqueue(submit(), async () => ({
+      ref: { session_id: "s", profile_id: "/abs/path/hermes-home/profiles/work" },
+      status: "terminal", admission_id: "",
+    }))).rejects.toThrow("Invalid admission receipt");
+    expect(await outbox.pending(owner)).toHaveLength(1);
+  });
+
+  it("retires old uncommitted pauses on reload without dispatching them", async () => {
+    const store = new IndexedOutbox(new IDBFactory());
+    await store.put({ ...freezeOperation(submit()), paused: "unknown" });
+    const outbox = new DurableOutbox(store);
+    expect(await outbox.pending(owner)).toEqual([]);
+    expect(await store.list()).toEqual([]);
+  });
+
+  it.each([[4009, "route_mismatch"], [4001, "revision_conflict"], [4001, "unknown_execution"],
+    [4001, "invalid_params"]] as const)("surfaces %s %s without leaving an uncommitted row", async (code, reason) => {
+    const db = new IDBFactory();
+    const outbox = new DurableOutbox(new IndexedOutbox(db));
+    const send = vi.fn<Dispatch>().mockRejectedValue({ code, data: { reason } });
+    await expect(outbox.enqueue(operation(), send)).rejects.toMatchObject({ code });
+    const next = new DurableOutbox(new IndexedOutbox(db));
+    expect(await next.pending(owner)).toEqual([]);
+    expect(send).toHaveBeenCalledOnce();
+    await next.enqueue(submit(), async () => ({ status: "terminal", admission_id: "B" }));
+  });
+
+  it.each(["branch", "rewind", "admission"])("clears a confirmed %s pause only by the same owner's exact version", async stage => {
+    const db = new IDBFactory();
+    const outbox = new DurableOutbox(new IndexedOutbox(db));
+    const send = vi.fn<Dispatch>(async (method, params) => {
+      if (stage === "branch" && params.operation === "rewind") throw { code: 4001, data: { reason: "revision_conflict" } };
+      if (method === "session.mutate") return mutation(params);
+      if (stage === "rewind") throw { code: 4009, data: { reason: "route_mismatch" } };
+      return { status: "unknown", admission_id: "A" };
     });
+    await expect(outbox.enqueue(operation(), send)).rejects.toBeDefined();
+    const next = new DurableOutbox(new IndexedOutbox(db));
+    const [row] = await next.pending(owner);
+    expect(row.paused).toBe(stage === "branch" ? "revision_conflict" : stage === "rewind" ? "route_mismatch" : "unknown");
+    await expect(next.enqueue(operation(), send)).rejects.toBeInstanceOf(OutboxPaused);
+    await next.clearPaused({ ...row, owner: { ...owner, profile_id: "other" } });
+    await next.clearPaused({ ...row, version: row.version + 1 });
+    expect(await next.pending(owner)).toEqual([row]);
+    await next.clearPaused(row);
+    expect(await next.pending(owner)).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(stage === "branch" ? 2 : 3);
+  });
 
   it("unknown pauses FIFO for this owner and a terminal receipt settles immediately", async () => {
     const changed = vi.fn();
@@ -123,4 +184,33 @@ it("never resurrects a first send cancelled while storage was committing", async
   await expect(outbox.enqueue(submit(), async () => { throw new Error("offline"); })).rejects.toThrow("offline");
   await expect(outbox.enqueue(submit(), async () => { throw cancelled; })).rejects.toThrow("expired");
   expect(await store.list()).toHaveLength(1);
+});
+
+it("reopens IndexedDB after a failed first open", async () => {
+  const factory = new IDBFactory();
+  const open = vi.spyOn(factory, "open").mockImplementationOnce(() => {
+    const request = { error: new Error("temporary database error") } as IDBOpenDBRequest;
+    queueMicrotask(() => request.onerror?.call(request, new Event("error")));
+    return request;
+  });
+  const store = new IndexedOutbox(factory);
+  await expect(store.list()).rejects.toThrow("temporary database error");
+  await expect(store.list()).resolves.toEqual([]);
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])("preserves the task outcome when IndexedDB lease release fails (failed=%s)", async failed => {
+  const store = new IndexedOutbox(new IDBFactory());
+  const transaction = vi.spyOn(IDBDatabase.prototype, "transaction");
+  try {
+    const result = store.lease("sender", async () => {
+      transaction.mockImplementationOnce(() => { throw new Error("release failed"); });
+      if (failed) throw new Error("original");
+      return "sent";
+    });
+    if (failed) await expect(result).rejects.toThrow("original");
+    else await expect(result).resolves.toBe("sent");
+  } finally {
+    transaction.mockRestore();
+  }
 });

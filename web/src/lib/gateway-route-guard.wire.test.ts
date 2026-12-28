@@ -597,6 +597,8 @@ describe("GatewayClient route-guard-v1 wire negotiation & dispatch guards (P0-1,
           } });
         } else if (frame.method === "session.mutate") {
           reply({ result: { session_id: "sid", operation: "rewind", revision: 2 } });
+        } else if (frame.method === "prompt.submit") {
+          reply({ result: { admission_id: "a", ref: { profile_id: "/abs/path/hermes-home", session_id: "sid" }, status: "started" } });
         } else reply({ result: {} });
       });
       let first: WebSocket | undefined;

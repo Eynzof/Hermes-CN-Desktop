@@ -100,7 +100,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.edit"))
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "branch", branched_session_id: "orig-branch", title: "原分支" })
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "rewind", revision: 3, removed: 2 })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-2" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-2" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -180,7 +180,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .fn()
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.edit"))
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "rewind", revision: 4, removed: 2 })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-edit" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-edit" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -271,7 +271,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
         removed: 2,
         target_message: { id: 203, content: "第二轮提问" },
       })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-regen" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-regen" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -479,7 +479,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect((caught as PostRewindSubmitError).submittedText).toBe("编辑后内容");
 
     // Recovery step passes skipRewind=true -> MUST call ONLY prompt.submit with newToken & fresh submissionId (zero second rewind!).
-    const retryRequest = vi.fn().mockResolvedValueOnce({ status: "started", turn_id: "turn-retry" });
+    const retryRequest = vi.fn().mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "turn-retry" });
     const retried = await requestResilientEdit(
       "gw-1",
       {
