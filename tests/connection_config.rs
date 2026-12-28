@@ -228,3 +228,94 @@ async fn test_connection_without_url_is_an_error() {
     let result = test_connection_config(ConnectionConfigInput::default()).await;
     assert!(result.is_err());
 }
+
+#[tokio::test]
+#[serial]
+async fn connection_probes_never_seed_a_different_origin_from_disk_or_env() {
+    use hermes_agent_cn::commands::connection_auth::{connection_auth_me, OauthLoginInput};
+
+    let root = isolate_runtime_root();
+    let saved = MockServer::start().await;
+    let other = MockServer::start().await;
+    let file = serde_json::json!({
+        "version": 3, "mode": "remote", "remote": {
+            "url": saved.uri(), "auth_mode": "oauth",
+            "token": { "encoding": "plain", "value": "saved-token" },
+            "session": { "encoding": "plain", "cookies": [
+                { "name": "hermes_session_at", "value": "saved-session" }
+            ]}
+        }
+    });
+    std::fs::write(root.path().join("connection.json"), file.to_string()).unwrap();
+    Mock::given(path("/api/auth/me"))
+        .and(header("cookie", "hermes_session_at=saved-session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
+        .mount(&saved)
+        .await;
+    assert!(
+        connection_auth_me(OauthLoginInput {
+            remote_url: saved.uri()
+        })
+        .await
+        .unwrap()
+        .ok
+    );
+    let probe = || ConnectionConfigInput {
+        mode: Some("remote".into()),
+        remote_url: Some(other.uri()),
+        ..Default::default()
+    };
+    assert!(test_connection_config(probe()).await.is_err());
+    std::env::set_var("HERMES_DESKTOP_REMOTE_URL", saved.uri());
+    std::env::set_var("HERMES_DESKTOP_REMOTE_TOKEN", "env-token");
+    let result = test_connection_config(probe()).await;
+    std::env::remove_var("HERMES_DESKTOP_REMOTE_URL");
+    std::env::remove_var("HERMES_DESKTOP_REMOTE_TOKEN");
+    assert!(result.is_err());
+    let result = test_connection_config(ConnectionConfigInput {
+        mode: Some("remote".into()),
+        remote_url: Some(other.uri()),
+        remote_auth_mode: Some("oauth".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(result.needs_oauth_login);
+    assert!(
+        !connection_auth_me(OauthLoginInput {
+            remote_url: other.uri()
+        })
+        .await
+        .unwrap()
+        .ok
+    );
+    let requests = other.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), "/api/auth/me");
+    assert!(!requests[0].headers.contains_key("cookie"));
+    hermes_agent_cn::oauth_session::drop_session(&saved.uri());
+    hermes_agent_cn::oauth_session::drop_session(&other.uri());
+}
+
+#[tokio::test]
+#[serial]
+async fn connection_probe_does_not_forward_session_header_on_redirect() {
+    let _root = isolate_runtime_root();
+    let saved = MockServer::start().await;
+    let other = MockServer::start().await;
+    Mock::given(path("/api/status"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", other.uri()))
+        .mount(&saved)
+        .await;
+    let result = test_connection_config(ConnectionConfigInput {
+        mode: Some("remote".into()),
+        remote_url: Some(saved.uri()),
+        remote_token: Some("secret".into()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.http_status, Some(302));
+    assert!(other.received_requests().await.unwrap().is_empty());
+}

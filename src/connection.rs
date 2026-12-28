@@ -30,7 +30,8 @@ pub const ENV_REMOTE_URL: &str = "HERMES_DESKTOP_REMOTE_URL";
 pub const ENV_REMOTE_TOKEN: &str = "HERMES_DESKTOP_REMOTE_TOKEN";
 pub const DEFAULT_LOCAL_DASHBOARD_URL: &str = "http://127.0.0.1:9119";
 const CONNECTION_FILE: &str = "connection.json";
-const CONNECTION_FILE_VERSION: u32 = 3;
+const CREDENTIAL_ORIGIN_VERSION: u32 = 4;
+const CONNECTION_FILE_VERSION: u32 = CREDENTIAL_ORIGIN_VERSION;
 /// Fixed historical boundary: mode "local" means the local-CLI connection only
 /// from schema v2 onward (v1 used it for the managed runtime). Never tie this
 /// to CONNECTION_FILE_VERSION — bumping the writer must not re-migrate v2 files.
@@ -183,6 +184,45 @@ pub struct ConnectionConfig {
     pub remote_session: Option<Vec<PersistedCookie>>,
 }
 
+/// URL parsing canonicalizes DNS names, IPv6 and default ports. Never let
+/// missing or invalid URLs compare equal when selecting credentials.
+fn remote_origin(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str()?,
+        url.port_or_known_default()?
+    ))
+}
+
+pub(crate) fn same_remote_origin(saved: &str, target: &str) -> bool {
+    remote_origin(saved).is_some_and(|origin| Some(origin) == remote_origin(target))
+}
+
+impl ConnectionConfig {
+    pub(crate) fn matches_remote(&self, target: &str) -> bool {
+        self.remote_url
+            .as_deref()
+            .is_some_and(|url| same_remote_origin(url, target))
+    }
+
+    pub(crate) fn token_for(&self, target: &str) -> Option<&str> {
+        self.remote_token
+            .as_deref()
+            .filter(|_| self.matches_remote(target))
+    }
+
+    pub(crate) fn cookies_for(&self, target: &str) -> Option<&[PersistedCookie]> {
+        self.remote_session
+            .as_deref()
+            .filter(|_| self.matches_remote(target))
+    }
+}
+
 /// Renderer-facing config: presence/preview signals only, never the token.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,6 +257,9 @@ struct LocalFileEntry {
 #[derive(Debug, Serialize, Deserialize)]
 struct RemoteFileEntry {
     url: String,
+    /// Both secrets belong to this origin, independently of edits to url.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<TokenFileEntry>,
     /// "token" (default, back-compat) or "oauth". Absent ⇒ token.
@@ -293,18 +336,20 @@ fn read_config_from(path: &PathBuf) -> ConnectionConfig {
         .as_ref()
         .map(|r| r.url.trim().to_string())
         .filter(|url| !url.is_empty());
-    let remote_token = file
-        .remote
-        .as_ref()
+    // Only legacy records can inherit the *original* remote URL as their
+    // binding. Check before returning secrets to boot, probes or settings.
+    let credentials = file.remote.as_ref().filter(|r| match &r.credential_origin {
+        Some(origin) => same_remote_origin(origin, &r.url),
+        None => file.version < CREDENTIAL_ORIGIN_VERSION && remote_origin(&r.url).is_some(),
+    });
+    let remote_token = credentials
         .and_then(|r| r.token.as_ref())
         .filter(|t| t.encoding == "plain")
         .map(|t| t.value.clone())
         .filter(|v| !v.is_empty());
     let remote_auth_mode =
         RemoteAuthMode::from_str_opt(file.remote.as_ref().and_then(|r| r.auth_mode.as_deref()));
-    let remote_session = file
-        .remote
-        .as_ref()
+    let remote_session = credentials
         .and_then(|r| r.session.as_ref())
         .filter(|s| s.encoding == "plain")
         .map(|s| s.cookies.clone());
@@ -335,6 +380,7 @@ fn write_config_to(path: &PathBuf, config: &ConnectionConfig) -> AppResult<()> {
             .map(|url| LocalFileEntry { url: url.clone() }),
         remote: config.remote_url.as_ref().map(|url| RemoteFileEntry {
             url: url.clone(),
+            credential_origin: remote_origin(url),
             token: config.remote_token.as_ref().map(|value| TokenFileEntry {
                 encoding: "plain".to_string(),
                 value: value.clone(),
@@ -787,7 +833,72 @@ mod tests {
     }
 
     #[test]
-    fn v3_oauth_session_roundtrips() {
+    fn credential_origin_covers_scheme_host_and_effective_port() {
+        assert_eq!(
+            remote_origin("HTTPS://GW.Example/a").as_deref(),
+            Some("https://gw.example:443")
+        );
+        assert!(same_remote_origin(
+            "https://GW.example:443/a",
+            "https://gw.example/b"
+        ));
+        assert!(same_remote_origin("http://[::1]", "http://[::1]:80/"));
+        for other in [
+            "https://other.example",
+            "http://gw.example:443",
+            "https://gw.example:444",
+            "file:///bad",
+        ] {
+            assert!(!same_remote_origin("https://gw.example", other));
+        }
+        assert!(!same_remote_origin("", ""));
+    }
+
+    #[test]
+    fn legacy_credentials_upgrade_and_fail_closed_on_origin_edits() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("connection.json");
+        fs::write(
+            &path,
+            r#"{"version":3,"mode":"remote","remote":{
+            "url":"https://GW.example:443/path", "auth_mode":"oauth",
+            "token":{"encoding":"plain","value":"T"},
+            "session":{"encoding":"plain","cookies":[{"name":"hermes_session_at","value":"AT"}]}
+        }}"#,
+        )
+        .unwrap();
+        let legacy = read_config_from(&path);
+        assert_eq!(legacy.remote_token.as_deref(), Some("T"));
+        assert_eq!(
+            legacy.cookies_for("https://gw.example").unwrap()[0].value,
+            "AT"
+        );
+        assert!(legacy.cookies_for("https://other.example").is_none());
+        write_config_to(&path, &legacy).unwrap();
+        let mut file: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            file["remote"]["credential_origin"],
+            "https://gw.example:443"
+        );
+        for url in [
+            "https://other.example",
+            "http://gw.example:443",
+            "https://gw.example:444",
+        ] {
+            file["remote"]["url"] = url.into();
+            fs::write(&path, file.to_string()).unwrap();
+            let read = read_config_from(&path);
+            assert_eq!(read.remote_token, None);
+            assert_eq!(read.remote_session, None);
+        }
+        file["remote"]["credential_origin"] = serde_json::Value::Null;
+        fs::write(&path, file.to_string()).unwrap();
+        assert!(read_config_from(&path).remote_token.is_none());
+    }
+
+    #[test]
+    fn oauth_session_roundtrips() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("connection.json");
         let config = ConnectionConfig {

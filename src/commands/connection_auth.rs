@@ -65,8 +65,7 @@ fn in_flight() -> &'static Mutex<std::collections::HashSet<String>> {
 /// configured oauth remote for this URL (so a fresh login is remembered).
 fn persist_login(base_url: &str, cookies: Vec<PersistedCookie>) {
     let mut config = connection::read_config();
-    let is_target = config.remote_url.as_deref() == Some(base_url);
-    if is_target {
+    if config.matches_remote(base_url) {
         config.remote_session = Some(cookies);
         if config.remote_auth_mode == connection::RemoteAuthMode::Token {
             config.remote_auth_mode = connection::RemoteAuthMode::Oauth;
@@ -127,6 +126,9 @@ pub async fn connection_oauth_login(
         let _ = existing.destroy();
     }
     let window = WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(url))
+        // Browser cookies are not port-scoped. Do not seed a different
+        // gateway's login from a previous webview's persistent store.
+        .incognito(true)
         .title("登录远程 Hermes Agent")
         .inner_size(520.0, 720.0)
         .build()
@@ -276,8 +278,8 @@ pub async fn connection_password_login(
 pub async fn connection_auth_me(input: OauthLoginInput) -> Result<OauthLoginResult, AppError> {
     let base_url = connection::normalize_remote_base_url(&input.remote_url)?;
     let session = oauth_session::session_for(&base_url)?;
-    if let Some(cookies) = connection::read_config().remote_session {
-        session.import_cookies(&cookies);
+    if let Some(cookies) = connection::read_config().cookies_for(&base_url) {
+        session.import_cookies(cookies);
     }
     match session.fetch_me().await {
         Ok(identity) => Ok(OauthLoginResult {
@@ -314,7 +316,7 @@ pub async fn connection_oauth_logout(
 
     // Clear persisted session cookies.
     let mut config = connection::read_config();
-    if config.remote_url.as_deref() == Some(base_url.as_str()) {
+    if config.matches_remote(&base_url) {
         config.remote_session = None;
         let _ = connection::write_config(&config);
     }
@@ -322,7 +324,7 @@ pub async fn connection_oauth_logout(
     // If the live connection uses this session, drop it so REST/WS stop.
     {
         let mut inner = state.inner.lock()?;
-        if inner.api_base_url == base_url {
+        if connection::same_remote_origin(&inner.api_base_url, &base_url) {
             inner.oauth_session = None;
             crate::commands::kanban_events::shutdown();
         }
