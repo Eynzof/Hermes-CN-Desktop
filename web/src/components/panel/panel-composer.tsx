@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CtrlArrowRightIcon, CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
@@ -7,7 +7,13 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { NewChatProfilePicker } from "@/components/panel/new-chat-profile-picker";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import { parseSlashExecution } from "@/lib/slash-catalog";
-import { newChatProfileAtom } from "@/lib/session-profile";
+import {
+  isCurrentProfileGeneration,
+  isExplicitProfileRouting,
+  newChatProfileAtom,
+  useProfileSwitchGeneration,
+} from "@/lib/session-profile";
+import { subscribeUiStore, uiStoreGeneration } from "@/lib/ui-store";
 import { runtime } from "@/lib/runtime";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useGateway } from "@/hooks/use-gateway";
@@ -82,6 +88,8 @@ export function PanelComposer() {
   } = useGateway();
   const createAndSendSession = useCreateAndSendSession();
   const activeProfile = useActiveProfileName();
+  const profileSwitchGen = useProfileSwitchGeneration();
+  const storeGen = useSyncExternalStore(subscribeUiStore, uiStoreGeneration, uiStoreGeneration);
   // 新对话发给哪个档案：默认当前档案；选了别的档案就直接在那个档案里新建，不切换、不重启内核。
   // 只在内置内核下提供（外接的 Hermes 未必认 profile 参数）。
   const profilesQuery = useProfiles();
@@ -121,7 +129,12 @@ export function PanelComposer() {
   const reasoningEffortOverride = isOtherProfile
     ? (otherProfileEffort?.profile === chatProfile ? otherProfileEffort.effort : null)
     : rememberedEffort;
-  const [prefilledDraft, setPrefilledDraft] = useState({ text: "", nonce: 0 });
+  const [prefilledDraft, setPrefilledDraft] = useState<{
+    text: string;
+    nonce: number;
+    profile: string;
+    switchGen: number;
+  }>({ text: "", nonce: 0, profile: "", switchGen: -1 });
   const [prefill, setPrefill] = useAtom(composerPrefillAtom);
   const openPendingMemoryDialog = useSetAtom(openPendingMemoryDialogAtom);
   const composerSubmitShortcut = useAtomValue(composerSubmitShortcutAtom);
@@ -137,9 +150,10 @@ export function PanelComposer() {
     };
   }, []);
   // Pre-warmed draft session (created by the effect below). Holds the backend
-  // session id + the cwd (and profile) it was built for, so send only reuses it
-  // while the requested workspace and profile still match.
-  const draftRef = useRef<{ id: string; cwd: string; profile?: string } | null>(null);
+  // session id + the cwd, resolved chatProfile, and switch generation it was
+  // built for, so a soft profile switch never reuses the previous profile's
+  // warm draft (#2).
+  const draftRef = useRef<{ id: string; cwd: string; profile: string; switchGen: number } | null>(null);
   // 占用分析要看的就是这个提前准备好的会话；它还在建时等它建完。
   const draftReadyRef = useRef<Promise<void>>(Promise.resolve());
   // 在占用分析里关掉技能、工具后加一，换一个按新设置准备的会话。
@@ -176,9 +190,23 @@ export function PanelComposer() {
   );
   const storedDraft = useMemo(
     () => readComposerDraftByKey(newTaskDraftKey),
-    [newTaskDraftKey],
+    [newTaskDraftKey, storeGen, profileSwitchGen],
   );
-  const composerInitial = prefilledDraft.nonce > 0 ? prefilledDraft.text : storedDraft;
+  const prefillMatches =
+    prefilledDraft.nonce > 0 &&
+    prefilledDraft.profile === activeProfile &&
+    prefilledDraft.switchGen === profileSwitchGen;
+  const composerInitial = prefillMatches ? prefilledDraft.text : storedDraft;
+
+  useEffect(() => {
+    setPrefilledDraft((prev) =>
+      prev.nonce === 0 ? prev : { text: "", nonce: 0, profile: "", switchGen: -1 },
+    );
+  }, [activeProfile, profileSwitchGen]);
+
+  useEffect(() => {
+    setRememberedEffort(readNewChatReasoningEffort());
+  }, [activeProfile, storeGen, profileSwitchGen]);
   const enabledSkills = useMemo(
     () => (skillsQuery.data ?? []).filter((skill) => skill.enabled),
     [skillsQuery.data],
@@ -192,11 +220,15 @@ export function PanelComposer() {
 
   useEffect(() => {
     if (!prefill) return;
-    setPrefilledDraft(prefill);
-    wrapperRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setPrefilledDraft({
+      ...prefill,
+      profile: activeProfile,
+      switchGen: profileSwitchGen,
+    });
+    wrapperRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     // Consume the signal so re-renders don't replay it.
     setPrefill(null);
-  }, [prefill, setPrefill]);
+  }, [prefill, setPrefill, activeProfile, profileSwitchGen]);
 
   // Pre-warm: create a draft session as soon as the new-task composer mounts so
   // the backend starts building the agent (tool/model/MCP discovery) while the
@@ -206,21 +238,24 @@ export function PanelComposer() {
   // closed on unmount / workspace change so it never holds an active-session
   // slot. Any failure (e.g. the server's session-slot limit) just leaves
   // draftRef null and send falls back to a normal cold create.
+  const prewarmProfile = profileOverride ?? (isExplicitProfileRouting() ? chatProfile : undefined);
   useEffect(() => {
     if (!shouldPrewarmDraftSession(window.__HERMES_RUNTIME__?.connectionMode)) return;
-    // The composer sends `activeWorkspace`; a draft built for another folder is thrown away on send.
+    // The composer sends `activeWorkspace`; a draft built for another folder or
+    // another profile (including after soft-switch) is thrown away on send (#2).
     const cwd = activeWorkspace || "";
+    const capturedGen = profileSwitchGen;
     let cancelled = false;
     draftReadyRef.current = (async () => {
       try {
         await connect();
-        if (cancelled) return;
-        const id = await createSession({ cwd: cwd || undefined, activate: false, profile: profileOverride });
-        if (cancelled) {
+        if (cancelled || !isCurrentProfileGeneration(capturedGen)) return;
+        const id = await createSession({ cwd: cwd || undefined, activate: false, profile: prewarmProfile });
+        if (cancelled || !isCurrentProfileGeneration(capturedGen)) {
           void closeSession(id).catch(() => {});
           return;
         }
-        draftRef.current = { id, cwd, profile: profileOverride };
+        draftRef.current = { id, cwd, profile: chatProfile, switchGen: capturedGen };
       } catch {
         draftRef.current = null;
       }
@@ -231,7 +266,16 @@ export function PanelComposer() {
       draftRef.current = null;
       if (draft) void closeSession(draft.id).catch(() => {});
     };
-  }, [activeWorkspace, connect, createSession, closeSession, draftRevision, profileOverride]);
+  }, [
+    activeWorkspace,
+    chatProfile,
+    connect,
+    createSession,
+    closeSession,
+    draftRevision,
+    prewarmProfile,
+    profileSwitchGen,
+  ]);
 
   const contextInspector = useMemo<ContextInspector>(() => ({
     key: `new:${chatProfile}:${activeWorkspace}`,
@@ -331,7 +375,13 @@ export function PanelComposer() {
       const draft = draftRef.current;
       const requestedCwd = payload.workspacePath?.trim() || "";
       let options: { createSession: () => Promise<string> } | undefined;
-      if (draft && draft.cwd === requestedCwd && draft.profile === profileOverride) {
+      if (
+        draft &&
+        draft.cwd === requestedCwd &&
+        draft.profile === chatProfile &&
+        draft.switchGen === profileSwitchGen &&
+        isCurrentProfileGeneration(profileSwitchGen)
+      ) {
         // Reuse the pre-warmed draft — its agent has been building for this exact
         // cwd. Claim it (null the ref so unmount cleanup won't close it) and
         // adopt it as the live session, mirroring a normal create.
@@ -377,7 +427,9 @@ export function PanelComposer() {
       if (targetFolder && createdSessionId) {
         assignSessionToFolder(createdSessionId, targetFolder.id, chatProfile);
       }
-      forgetComposerDraftByKey(newTaskDraftKey);
+      if (isCurrentProfileGeneration(profileSwitchGen)) {
+        forgetComposerDraftByKey(newTaskDraftKey);
+      }
       // Let React commit the DetailRoute mount before GooseComposer clears its
       // departing textarea so the home screen never flashes an empty placeholder
       // during route transition commit.
@@ -406,6 +458,7 @@ export function PanelComposer() {
     newTaskDraftKey,
     openPendingMemoryDialog,
     profileOverride,
+    profileSwitchGen,
     targetFolder,
     chatProfile,
   ]);
@@ -419,9 +472,12 @@ export function PanelComposer() {
   }, [hasUsableModel, modelInfoLoading]);
 
   const onDraftChange = useCallback((text: string) => {
-    // A late acknowledgement can reach the old composer after navigation.
-    if (wrapperRef.current) writeComposerDraftByKey(newTaskDraftKey, text);
-  }, [newTaskDraftKey]);
+    // A late acknowledgement can reach the old composer after navigation or a
+    // soft profile switch; fence against the captured switch generation (#2).
+    if (wrapperRef.current && isCurrentProfileGeneration(profileSwitchGen)) {
+      writeComposerDraftByKey(newTaskDraftKey, text);
+    }
+  }, [newTaskDraftKey, profileSwitchGen]);
 
   return (
     <div ref={wrapperRef}>
@@ -453,11 +509,11 @@ export function PanelComposer() {
         </div>
       )}
       <GooseComposer
-        key={`${initialWorkspacePath || "default-workspace"}:${newTaskDraftKey ?? "draft"}`}
+        key={`${initialWorkspacePath || "default-workspace"}:${newTaskDraftKey ?? "draft"}:${profileSwitchGen}:${storeGen}`}
         onSend={onSend}
         onBeforeSend={onBeforeSend}
         initial={composerInitial}
-        initialNonce={prefilledDraft.nonce}
+        initialNonce={prefillMatches ? prefilledDraft.nonce : 0}
         initialWorkspacePath={initialWorkspacePath}
         onDraftChange={onDraftChange}
         placeholder={`说说你想做什么，${submitShortcutHint}…`}

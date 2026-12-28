@@ -75,7 +75,7 @@ impl ShutdownBudget {
         }
     }
 }
-const OWNERSHIP_MARKER_SCHEMA_VERSION: u32 = 1;
+pub(crate) const OWNERSHIP_MARKER_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_DESKTOP_DASHBOARD_PORT: u16 = 9120;
 const DASHBOARD_PORT_FALLBACK_LIMIT: u16 = 20;
 /// How many spawn attempts (initial + retries on a lost bind race) before
@@ -91,9 +91,9 @@ const SPAWN_ATTEMPT_LIMIT: usize = 3;
 /// either started before the flag, and listed here for the exit path even if
 /// its marker could not be written, or not started at all. Only the spawn and
 /// the marker write are inside the lock; the slow gateway preflight is not.
-struct SpawnGate {
-    exiting: bool,
-    spawned: Vec<UnregisteredDashboard>,
+pub(crate) struct SpawnGate {
+    pub(crate) exiting: bool,
+    pub(crate) spawned: Vec<UnregisteredDashboard>,
 }
 
 static SPAWN_GATE: Mutex<SpawnGate> = Mutex::new(SpawnGate {
@@ -101,7 +101,7 @@ static SPAWN_GATE: Mutex<SpawnGate> = Mutex::new(SpawnGate {
     spawned: Vec::new(),
 });
 
-fn spawn_gate() -> std::sync::MutexGuard<'static, SpawnGate> {
+pub(crate) fn spawn_gate() -> std::sync::MutexGuard<'static, SpawnGate> {
     SPAWN_GATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -111,12 +111,12 @@ pub fn mark_app_exiting() {
     spawn_gate().exiting = true;
 }
 
-fn app_exiting() -> bool {
+pub(crate) fn app_exiting() -> bool {
     spawn_gate().exiting
 }
 
 /// Startup stopped this child itself (failed attempt, or exit during startup).
-fn forget_spawned(pid: u32) {
+pub(crate) fn forget_spawned(pid: u32) {
     spawn_gate().spawned.retain(|found| found.pid != pid);
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn reset_app_exiting_for_tests() {
     gate.spawned.clear();
 }
 
-fn app_exiting_error() -> AppError {
+pub(crate) fn app_exiting_error() -> AppError {
     AppError::DashboardStartup("应用正在退出，未启动内核服务".to_string())
 }
 static SESSION_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -245,20 +245,20 @@ fn try_claim_dashboard_ports(dashboard_port: u16, hermes_home: &str) -> Option<V
     claim_port_set(&ports_to_claim(dashboard_port), Path::new(hermes_home))
 }
 
-fn now_millis() -> u128 {
+pub(crate) fn now_millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
 }
 
-fn read_ownership_marker() -> Option<DashboardOwnershipMarker> {
+pub(crate) fn read_ownership_marker() -> Option<DashboardOwnershipMarker> {
     let path = ownership_marker_path();
     let content = fs::read_to_string(path).ok()?;
     serde_json::from_str(&content).ok()
 }
 
-fn write_ownership_marker(marker: &DashboardOwnershipMarker) -> Result<(), String> {
+pub(crate) fn write_ownership_marker(marker: &DashboardOwnershipMarker) -> Result<(), String> {
     let path = ownership_marker_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -334,19 +334,24 @@ fn marker_owner_state(
 // pid_is_running is imported from port_lock.rs (the single canonical
 // implementation, using OpenProcess on Windows and libc::kill on Unix).
 
-fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
+pub(crate) fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
+    let pid = child.id();
     let start = Instant::now();
     while start.elapsed() < timeout {
         match child.try_wait() {
             Ok(Some(_)) => return true,
             Ok(None) => thread::sleep(Duration::from_millis(80)),
-            Err(_) => return true,
+            Err(_) => return pid_has_exited(pid),
         }
     }
-    false
+    match child.try_wait() {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(_) => pid_has_exited(pid),
+    }
 }
 
-fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if pid_has_exited(pid) {
@@ -360,7 +365,7 @@ fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
 /// `kill(pid, 0)` also succeeds for a zombie: a child of this process that
 /// has exited but is not reaped yet because its `Child` is held elsewhere (the
 /// startup task waiting for the dashboard). That process has exited.
-fn pid_has_exited(pid: u32) -> bool {
+pub(crate) fn pid_has_exited(pid: u32) -> bool {
     if !pid_is_running(pid) {
         return true;
     }
@@ -504,7 +509,7 @@ fn request_dashboard_shutdown(
 }
 
 #[cfg(unix)]
-fn signal_process_group(pid: u32, signal: libc::c_int) {
+pub(crate) fn signal_process_group(pid: u32, signal: libc::c_int) {
     if pid == 0 {
         return;
     }
@@ -567,17 +572,34 @@ pub(crate) fn create_dashboard_job(child: &Child) -> Result<DashboardJobHandle, 
 }
 
 #[cfg(windows)]
-fn force_kill_process_tree(pid: u32) {
+pub(crate) fn force_kill_process_tree_until(pid: u32, deadline: Instant) {
     if pid == 0 {
         return;
     }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return;
+    }
     let pid_arg = pid.to_string();
-    let _ = Command::new("taskkill")
+    let Ok(mut child) = Command::new("taskkill")
         .hide_console_window()
         .args(["/PID", &pid_arg, "/T", "/F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn()
+    else {
+        return;
+    };
+    let wait = remaining.min(Duration::from_millis(800));
+    if !wait_for_child_exit(&mut child, wait) {
+        let _ = child.kill();
+        let _ = child.try_wait();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn force_kill_process_tree(pid: u32) {
+    force_kill_process_tree_until(pid, Instant::now() + Duration::from_secs(2));
 }
 
 /// Whether the dashboard we adopted (by PID, without a `Child`) is still
@@ -679,7 +701,22 @@ fn unregistered_from_marker(
 /// Stop a dashboard found by [`own_unregistered_dashboards`] and drop its
 /// marker. No session token is known yet, so this goes straight to signals.
 pub fn stop_unregistered_dashboard(found: &UnregisteredDashboard) -> bool {
-    let stopped = terminate_owned_dashboard_tree(&found.api_base_url, None, Some(found.pid), None);
+    stop_unregistered_dashboard_with_budget(found, ShutdownBudget::Normal)
+}
+
+/// Budget-aware variant of [`stop_unregistered_dashboard`] so OS-shutdown fast
+/// exits never spend Normal teardown timeouts on a still-booting child (#15).
+pub fn stop_unregistered_dashboard_with_budget(
+    found: &UnregisteredDashboard,
+    budget: ShutdownBudget,
+) -> bool {
+    let stopped = terminate_owned_dashboard_tree_with_budget(
+        &found.api_base_url,
+        None,
+        Some(found.pid),
+        None,
+        budget,
+    );
     if stopped {
         forget_spawned(found.pid);
         if let Some(marker) = read_ownership_marker() {
@@ -1549,7 +1586,9 @@ pub fn dev_external_dashboard_enabled() -> bool {
 /// the kernel, HERMES_HOME, gateway pid/lock/status files, and runtime assets
 /// stay under one desktop-owned runtime root. External PATH / shell commands
 /// are not accepted, even in dev mode.
-fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<String>), AppError> {
+pub(crate) fn resolve_hermes_command(
+    allow_external_agent: bool,
+) -> Result<(String, Vec<String>), AppError> {
     if let Some((record, _)) = crate::process::runtime::current_runtime_with_cli() {
         log::info!(
             "Using managed runtime v{} at {}",
@@ -1572,7 +1611,7 @@ fn resolve_hermes_command(allow_external_agent: bool) -> Result<(String, Vec<Str
     )))
 }
 
-fn set_dashboard_working_dir(cmd: &mut Command, home: Option<PathBuf>, profile: &Path) {
+pub(crate) fn set_dashboard_working_dir(cmd: &mut Command, home: Option<PathBuf>, profile: &Path) {
     let working_dir = home.as_deref().unwrap_or_else(|| {
         log::warn!(
             "User home unavailable; starting the dashboard in {}",
@@ -1894,7 +1933,7 @@ async fn dashboard_is_compatible(api_base_url: &str, hermes_home: &str) -> bool 
         && dashboard_matches_hermes_home(api_base_url, hermes_home).await
 }
 
-fn drain_dashboard_output(child: &mut Child) {
+pub(crate) fn drain_dashboard_output(child: &mut Child) {
     if let Some(stdout) = child.stdout.take() {
         spawn_dashboard_log_reader("stdout", stdout);
     }
@@ -2171,6 +2210,8 @@ pub async fn ensure_hermes_dashboard(
                         attached_pid: Some(adopted_marker.dashboard_pid),
                         child: None,
                         port_locks: Some(port_locks),
+                        managed_gateway: None,
+                        drop_stop_suppressed: false,
                     });
                 }
 
@@ -2249,6 +2290,8 @@ pub async fn ensure_hermes_dashboard(
             attached_pid: None,
             child: None,
             port_locks: Some(port_locks),
+            managed_gateway: None,
+            drop_stop_suppressed: false,
         });
     }
 
@@ -2381,6 +2424,8 @@ pub async fn ensure_hermes_dashboard(
                     attached_pid: None,
                     child: Some(child),
                     port_locks: Some(std::mem::take(&mut port_locks)),
+                    managed_gateway: None,
+                    drop_stop_suppressed: false,
                 });
             }
             WaitOutcome::TimedOut => {

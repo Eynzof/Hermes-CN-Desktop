@@ -224,7 +224,9 @@ describe("Phase 1 frontend architecture regression suite", () => {
 
       await flushUiStore();
       expect(setKv).toHaveBeenCalledTimes(1);
-      expect(setKv).toHaveBeenCalledWith({ key: "draft:s1", value: "hello" });
+      expect(setKv).toHaveBeenCalledWith(
+        expect.objectContaining({ key: "draft:s1", value: "hello" }),
+      );
     } finally {
       unsub();
       delete (window as any).hermesDesktop;

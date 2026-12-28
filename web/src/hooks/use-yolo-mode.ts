@@ -16,7 +16,8 @@ export function isYoloModeSupported(): boolean {
   return (
     typeof window !== "undefined" &&
     !!window.hermesDesktop?.setYoloMode &&
-    runtime.isManaged()
+    runtime.isManaged() &&
+    !runtime.isNativeGateway()
   );
 }
 

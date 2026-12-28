@@ -15,8 +15,9 @@ use tauri::Manager;
 
 use hermes_agent_cn::background::{self, CloseWindowBehavior};
 use hermes_agent_cn::bootstrap::{
-    acquire_managed_dashboard, connect_local_backend, connect_remote_backend, finalize_bootstrap,
-    finalize_offline_bootstrap, install_bundled_runtime_for_bootstrap, record_bootstrap_error,
+    acquire_managed_backend, connect_local_backend, connect_remote_backend, finalize_bootstrap,
+    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap,
+    install_bundled_runtime_for_bootstrap, record_bootstrap_error,
 };
 use hermes_agent_cn::commands;
 use hermes_agent_cn::commands::profiles::read_active_profile_sticky;
@@ -44,6 +45,8 @@ fn external_dev_handle(api_base_url: String) -> DashboardHandle {
         attached_pid: None,
         child: None,
         port_locks: None,
+        managed_gateway: None,
+        drop_stop_suppressed: false,
     }
 }
 
@@ -108,7 +111,13 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
             handle.owns_process,
             handle.ownership_marker_path
         );
-        handle.stop_for_app_exit_with_budget(session_token.as_deref(), &hermes_home, budget);
+        if !handle.stop_for_process_exit(session_token.as_deref(), &hermes_home, budget) {
+            log::warn!(
+                "Managed backend did not confirm stop during {} (budget={:?})",
+                reason,
+                budget
+            );
+        }
     }
 
     // Quit while startup (or a restart) was still waiting for the dashboard it
@@ -120,7 +129,9 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
             found.api_base_url,
             found.pid
         );
-        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard(found) {
+        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard_with_budget(
+            found, budget,
+        ) {
             log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
         }
     }
@@ -1103,7 +1114,7 @@ fn main() {
                             )
                         }
                         ConnectionBackend::Managed => {
-                            match acquire_managed_dashboard(
+                            match acquire_managed_backend(
                                 &app_handle,
                                 options,
                                 resource_dir,
@@ -1111,7 +1122,7 @@ fn main() {
                             )
                             .await
                             {
-                                Ok(h) => (h, None, ConnectionMode::Managed),
+                                Ok(b) => (b.handle, b.native_gateway, ConnectionMode::Managed),
                                 // Error already surfaced to the UI via runtime-status.
                                 Err(_) => return,
                             }
@@ -1217,16 +1228,17 @@ fn main() {
                 let profile_for_task = current_profile.clone();
 
                 tauri::async_runtime::spawn(async move {
-                    let handle =
-                        match acquire_managed_dashboard(&app_handle, options, resource_dir, false)
+                    let backend =
+                        match acquire_managed_backend(&app_handle, options, resource_dir, false)
                             .await
                         {
-                            Ok(h) => h,
+                            Ok(b) => b,
                             Err(_) => return,
                         };
-                    finalize_bootstrap(
+                    finalize_bootstrap_with_native_gateway(
                         &app_handle,
-                        handle,
+                        backend.handle,
+                        backend.native_gateway,
                         boot_home_for_task,
                         base_for_task,
                         profile_for_task,
@@ -1245,21 +1257,22 @@ fn main() {
 
             // Managed runtime already present (or update channel not configured):
             // block on the happy path — fast on a normal launch.
-            let handle = match tauri::async_runtime::block_on(acquire_managed_dashboard(
+            let backend = match tauri::async_runtime::block_on(acquire_managed_backend(
                 app.handle(),
                 options,
                 bundled_resource_dir.clone(),
                 false,
             )) {
-                Ok(h) => h,
+                Ok(b) => b,
                 Err(e) => {
                     return Err(Box::new(std::io::Error::other(e)) as Box<dyn std::error::Error>)
                 }
             };
 
-            tauri::async_runtime::block_on(finalize_bootstrap(
+            tauri::async_runtime::block_on(finalize_bootstrap_with_native_gateway(
                 app.handle(),
-                handle,
+                backend.handle,
+                backend.native_gateway,
                 boot_home_str,
                 base_str,
                 current_profile,
@@ -1349,6 +1362,7 @@ fn main() {
             commands::runtime_manager::managed_runtime_install,
             commands::runtime_manager::managed_runtime_start,
             commands::runtime_manager::managed_runtime_stop,
+            commands::runtime_manager::managed_runtime_restart,
             commands::runtime_manager::managed_runtime_uninstall,
             commands::runtime_manager::managed_runtime_reinstall,
             commands::profiles::switch_profile,

@@ -78,6 +78,7 @@ export function WeixinRoute() {
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
+  const flowHomeRef = useRef<string | undefined>(undefined);
   const pollInFlightRef = useRef(false);
   const configured = stateQuery.data?.configured ?? {};
   const status = pollResult?.status ?? flow?.status;
@@ -87,14 +88,22 @@ export function WeixinRoute() {
   const canApplyQr = Boolean(credential && pollResult?.status === "confirmed");
   const canApplyManual = Boolean(accountId.trim() && token.trim());
   const canApplySaved = Boolean(configured.WEIXIN_ACCOUNT_ID?.isSet && configured.WEIXIN_TOKEN?.isSet);
-  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const jumpToQr = () => qrAnchorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
 
   const start = () => {
     begin.reset();
     poll.reset();
     testPlatform.reset();
+    // Clear any prior profile's QR flow before starting a new one so a failed
+    // re-Begin can never leave Profile A's flow paired with Profile B's home.
+    setFlow(null);
+    setPollResult(null);
+    setResult(null);
+    flowHomeRef.current = undefined;
+    const startedHome = stateQuery.data?.hermesHome;
     begin.mutate({ platform: "weixin" }, {
       onSuccess: (next) => {
+        flowHomeRef.current = startedHome;
         setFlow(next);
         setPollResult(null);
         setResult(null);
@@ -174,10 +183,11 @@ export function WeixinRoute() {
     const useSavedCredentials = !canApplyQr && !canApplyManual && canApplySaved;
     apply.mutate({
       platform: "weixin",
-      flowId: flow?.flowId,
+      flowId: canApplyQr ? flow?.flowId : undefined,
       manualCredentials: canApplyQr || useSavedCredentials ? undefined : { accountId, token, baseUrl },
       settings: useSavedCredentials ? {} : settings(),
       restartGateway: true,
+      expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
     }, { onSuccess: setResult });
   };
   const allowedUsersReview = dmPolicy === "open"

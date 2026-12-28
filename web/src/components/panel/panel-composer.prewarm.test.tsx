@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  activeProfile: "default",
   connect: vi.fn(async () => {}),
   createSession: vi.fn<(opts?: { cwd?: string; activate?: boolean; profile?: string }) => Promise<string>>(),
   closeSession: vi.fn(async (_sessionId: string) => {}),
@@ -66,8 +67,8 @@ vi.mock("@/hooks/use-workspace-git-status", () => ({
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
-  useActiveProfileName: () => "default",
-  useProfiles: () => ({ data: [{ name: "default" }] }),
+  useActiveProfileName: () => mocks.activeProfile,
+  useProfiles: () => ({ data: [{ name: "default" }, { name: "work" }] }),
 }));
 
 vi.mock("@/lib/route-preload", () => ({
@@ -84,10 +85,15 @@ vi.mock("@/lib/runtime", async (importOriginal) => {
 });
 
 import { PanelComposer } from "./panel-composer";
+import { __resetSessionProfilesForTests, advanceProfileSwitchGeneration } from "@/lib/session-profile";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { writeWorkspacePath } from "@/lib/workspaces";
+import { composerPrefillAtom } from "@/stores/panel";
+import { getDefaultStore } from "jotai";
 
 beforeEach(() => {
+  mocks.activeProfile = "default";
+  __resetSessionProfilesForTests();
   __resetUiStoreForTests();
   window.__HERMES_RUNTIME__ = {
     ...(window.__HERMES_RUNTIME__ ?? {}),
@@ -185,5 +191,95 @@ describe("PanelComposer prewarm workspace reuse", () => {
     expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
     expect(mocks.closeSession).toHaveBeenCalledTimes(1);
     expect(await mocks.createAndSendSession.mock.results[0]?.value).toBe("draft-2");
+  });
+
+  it("closes previous profile's prewarmed draft and resets composer draft on soft profile switch (#2)", async () => {
+    window.__HERMES_RUNTIME__ = {
+      ...(window.__HERMES_RUNTIME__ ?? {}),
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "default",
+    } as typeof window.__HERMES_RUNTIME__;
+    writeWorkspacePath("/workspace/project-a");
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createSession).toHaveBeenLastCalledWith({
+      cwd: "/workspace/project-a",
+      activate: false,
+      profile: "default",
+    });
+
+    const inputDefault = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    fireEvent.change(inputDefault, { target: { value: "default-only draft" } });
+
+    // Soft-switch activeProfile from default -> work without unmounting PanelComposer.
+    mocks.activeProfile = "work";
+    window.__HERMES_RUNTIME__!.currentProfile = "work";
+    advanceProfileSwitchGeneration();
+    __resetUiStoreForTests({});
+    rerender(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(2));
+    expect(mocks.closeSession).toHaveBeenCalledWith("draft-1");
+    expect(mocks.createSession).toHaveBeenLastCalledWith({
+      cwd: undefined,
+      activate: false,
+      profile: "work",
+    });
+
+    const inputWork = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    expect(inputWork.value).toBe("");
+    fireEvent.change(inputWork, { target: { value: "work prompt" } });
+    fireEvent.keyDown(inputWork, { key: "Enter" });
+
+    await waitFor(() => expect(mocks.createAndSendSession).toHaveBeenCalledTimes(1));
+    expect(mocks.adoptCreatedSession).toHaveBeenCalledWith("draft-2");
+    expect(mocks.adoptCreatedSession).not.toHaveBeenCalledWith("draft-1");
+  });
+
+  it("clears consumed prefilledDraft when soft-switching profiles with PanelComposer mounted (#2)", async () => {
+    window.__HERMES_RUNTIME__ = {
+      ...(window.__HERMES_RUNTIME__ ?? {}),
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "default",
+    } as typeof window.__HERMES_RUNTIME__;
+
+    getDefaultStore().set(composerPrefillAtom, { text: "default-prefill-secret", nonce: 1 });
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      const input = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+      expect(input.value).toBe("default-prefill-secret");
+    });
+
+    // Soft-switch default -> work without unmounting PanelComposer.
+    mocks.activeProfile = "work";
+    window.__HERMES_RUNTIME__!.currentProfile = "work";
+    advanceProfileSwitchGeneration();
+    __resetUiStoreForTests({});
+    rerender(
+      <MemoryRouter initialEntries={["/"]}>
+        <PanelComposer />
+      </MemoryRouter>,
+    );
+
+    const inputWork = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    expect(inputWork.value).toBe("");
   });
 });

@@ -63,6 +63,10 @@ pub struct BackgroundServiceSnapshot {
     pub sleep_guard: SleepGuardStatus,
     pub autostart: AutostartStatus,
     pub active_turns: usize,
+    /// `true` when the backend is running but live `/api/status` activity
+    /// probing failed or omitted `active_agents`, so callers must treat active
+    /// work as unknown and prompt fail-closed before restarting (#11).
+    pub active_turns_unknown: bool,
     pub activities: Vec<Activity>,
     pub tray_available: bool,
 }
@@ -98,6 +102,90 @@ fn hermes_home_of(state: &State<'_, AppState>) -> AppResult<String> {
     Ok(inner.hermes_home.clone())
 }
 
+/// Result of probing live Gateway `/api/status` for active agent turns (#11).
+/// Never collapses a failed/incomplete probe on a running backend to `0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveActivityProbe {
+    Known(usize),
+    Unknown,
+}
+
+/// Probe live Gateway `/api/status` (bounded 1.5s timeout) so callers checking
+/// before a managed restart observe fresh browser Webapp / IM active turns
+/// instead of waiting for the 10s watchdog poll (#11).
+pub(crate) async fn probe_live_active_agents(state: &AppState) -> LiveActivityProbe {
+    let (running, api_base_url, native_gateway, session_token) = {
+        let Ok(inner) = state.inner.lock() else {
+            return LiveActivityProbe::Unknown;
+        };
+        let running = inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty();
+        (
+            running,
+            inner.api_base_url.clone(),
+            inner.native_gateway.clone(),
+            inner.session_token.clone(),
+        )
+    };
+    if !running || api_base_url.trim().is_empty() {
+        return LiveActivityProbe::Known(0);
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(1500))
+        .no_proxy()
+        .build()
+    else {
+        return LiveActivityProbe::Unknown;
+    };
+    let url = format!("{}/api/status", api_base_url.trim_end_matches('/'));
+    let mut req = client.get(url);
+    if let Some(native) = native_gateway.as_ref() {
+        let Ok(ticket) = native
+            .mint_ticket(
+                crate::process::gateway_control::GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Duration::from_millis(1000),
+            )
+            .await
+        else {
+            return LiveActivityProbe::Unknown;
+        };
+        req = req.header("X-Hermes-Gateway-Ticket", ticket);
+    } else if let Some(tok) = session_token.as_deref().filter(|t| !t.is_empty()) {
+        req = req
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("X-Hermes-Session-Token", tok);
+    }
+    let Ok(resp) = req.send().await else {
+        return LiveActivityProbe::Unknown;
+    };
+    if !resp.status().is_success() {
+        return LiveActivityProbe::Unknown;
+    }
+    let Ok(payload) = resp.json::<serde_json::Value>().await else {
+        return LiveActivityProbe::Unknown;
+    };
+    parse_live_active_agents_payload(&payload)
+}
+
+fn parse_live_active_agents_payload(payload: &serde_json::Value) -> LiveActivityProbe {
+    // Core M2 exposes `active_agents_known: false` whenever runtime state is
+    // unreadable or unparseable instead of silently collapsing to 0 (#11).
+    if payload
+        .get("active_agents_known")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        return LiveActivityProbe::Unknown;
+    }
+    match payload
+        .get("active_agents")
+        .and_then(serde_json::Value::as_u64)
+    {
+        Some(active_agents) => LiveActivityProbe::Known(active_agents as usize),
+        None => LiveActivityProbe::Unknown,
+    }
+}
+
 #[tauri::command]
 pub async fn background_status(state: State<'_, AppState>) -> AppResult<BackgroundServiceSnapshot> {
     let (hermes_home, connection_mode, api_base_url, owns_process, running, pid, last_error) = {
@@ -125,6 +213,11 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
         )
     };
 
+    let (live_agents_fresh, active_turns_unknown) = match probe_live_active_agents(&state).await {
+        LiveActivityProbe::Known(n) => (n, false),
+        LiveActivityProbe::Unknown => (0, true),
+    };
+
     let kernel_version = if connection_mode == ConnectionMode::Managed {
         crate::process::runtime::read_current_record().map(|r| r.kernel_version)
     } else {
@@ -136,8 +229,9 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
 
     let settings = background::read_settings(&hermes_home);
     let live = background::live_telemetry();
-    let active_turns = crate::turn_notify::active_turn_count();
+    let active_turns = background::total_active_turns().max(live_agents_fresh);
     let activities = crate::update_activity::snapshot().unwrap_or_default();
+    let active_turns = active_turns.max(activities.len());
     let autostart = crate::autostart::status();
     let sleep_guard = crate::prevent_sleep::status();
 
@@ -171,6 +265,7 @@ pub async fn background_status(state: State<'_, AppState>) -> AppResult<Backgrou
         sleep_guard,
         autostart,
         active_turns,
+        active_turns_unknown,
         activities,
         tray_available: crate::tray::is_installed(),
     })
@@ -256,4 +351,83 @@ pub fn background_cancel_quit(app: AppHandle, input: Option<CancelQuitInput>) {
 #[tauri::command]
 pub fn take_pending_tray_route() -> Option<String> {
     crate::tray::take_pending_tray_route()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DashboardHandle;
+
+    #[tokio::test]
+    async fn probe_live_active_agents_distinguishes_stopped_known_and_unknown() {
+        let stopped = AppState::new();
+        assert_eq!(
+            probe_live_active_agents(&stopped).await,
+            LiveActivityProbe::Known(0)
+        );
+
+        let (base_ok, _) = crate::kanban_exit::tests::fake_dashboard(|_| {
+            (
+                200,
+                r#"{"active_agents":3,"gateway_running":true}"#.to_string(),
+            )
+        });
+        let ok_state = AppState::new();
+        {
+            let mut inner = ok_state.inner.lock().unwrap();
+            inner.api_base_url = base_ok.clone();
+            inner.dashboard_handle = Some(DashboardHandle::local(base_ok, None));
+        }
+        assert_eq!(
+            probe_live_active_agents(&ok_state).await,
+            LiveActivityProbe::Known(3)
+        );
+
+        // Missing `active_agents` field on a running backend must report Unknown, never 0 (#11).
+        let (base_missing, _) = crate::kanban_exit::tests::fake_dashboard(|_| {
+            (200, r#"{"gateway_running":true}"#.to_string())
+        });
+        let missing_state = AppState::new();
+        {
+            let mut inner = missing_state.inner.lock().unwrap();
+            inner.api_base_url = base_missing.clone();
+            inner.dashboard_handle = Some(DashboardHandle::local(base_missing, None));
+        }
+        assert_eq!(
+            probe_live_active_agents(&missing_state).await,
+            LiveActivityProbe::Unknown
+        );
+
+        // HTTP 500 on a running backend must report Unknown, never 0 (#11).
+        let (base_err, _) = crate::kanban_exit::tests::fake_dashboard(|_| (500, "{}".to_string()));
+        let err_state = AppState::new();
+        {
+            let mut inner = err_state.inner.lock().unwrap();
+            inner.api_base_url = base_err.clone();
+            inner.dashboard_handle = Some(DashboardHandle::local(base_err, None));
+        }
+        assert_eq!(
+            probe_live_active_agents(&err_state).await,
+            LiveActivityProbe::Unknown
+        );
+
+        // Core degraded state (`active_agents: 0, active_agents_known: false`) must report Unknown (#11).
+        let (base_degraded, _) = crate::kanban_exit::tests::fake_dashboard(|_| {
+            (
+                200,
+                r#"{"active_agents":0,"active_agents_known":false,"gateway_running":true}"#
+                    .to_string(),
+            )
+        });
+        let degraded_state = AppState::new();
+        {
+            let mut inner = degraded_state.inner.lock().unwrap();
+            inner.api_base_url = base_degraded.clone();
+            inner.dashboard_handle = Some(DashboardHandle::local(base_degraded, None));
+        }
+        assert_eq!(
+            probe_live_active_agents(&degraded_state).await,
+            LiveActivityProbe::Unknown
+        );
+    }
 }

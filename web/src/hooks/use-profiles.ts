@@ -17,8 +17,12 @@ import {
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
 import { forceExistingGatewayReconnect, getGatewayClient } from "@/lib/gateway-client";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
-import { isExplicitProfileRouting } from "@/lib/session-profile";
-import { reloadUiStore } from "@/lib/ui-store";
+import {
+  advanceProfileSwitchGeneration,
+  isCurrentProfileGeneration,
+  isExplicitProfileRouting,
+} from "@/lib/session-profile";
+import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import {
@@ -203,6 +207,7 @@ export type SwitchProfileMode = "electron-restart" | "gateway-soft" | "web-stick
 export interface SwitchProfileMutationResult {
   mode: SwitchProfileMode;
   profileName: string;
+  switchGeneration?: number;
 }
 
 export function useSetActiveProfile() {
@@ -213,8 +218,14 @@ export function useSetActiveProfile() {
   const setSwitching = useSetAtom(profileSwitchingAtom);
   const mutateRef = useRef<((name: string) => void) | null>(null);
 
-  const syncProfileCaches = async (name: string) => {
+  const syncProfileCaches = async (name: string, expectedGeneration?: number) => {
+    if (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) {
+      return;
+    }
     await reloadUiStore();
+    if (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) {
+      return;
+    }
     resetRememberedChatPaths();
     // 1) 同步 atom：所有 queryKey 含 profileId 的 hook 会自动以新 key 抓数据
     setActive(name);
@@ -233,36 +244,55 @@ export function useSetActiveProfile() {
 
   const mutation = useMutation<SwitchProfileMutationResult, Error, string>({
     mutationFn: async (name: string) => {
-      // Prefer the desktop IPC path when available — it actually restarts
-      // the dashboard subprocess so the switch takes effect immediately.
+      // Flush pending debounced UI store writes (drafts, preferences) to the
+      // departing profile before switching `hermes_home` in Rust (#2).
+      await flushUiStore().catch(() => {});
+      // Prefer the desktop IPC path when available. On a unified Managed Gateway
+      // (v1.1 M2), switch_profile persists the sticky profile in place with
+      // `softSwitched: true` — zero backend restart and zero `/api/ws` teardown.
       if (window.hermesDesktop?.switchProfile) {
-        // 主进程会 stop+spawn dashboard，期间所有 REST/WS 请求都会失败。
-        // 持有过渡态守护直到新内核就绪且本地缓存/UI store 完成刷新，避免
-        // 断连瞬间闪现 OfflineShell 或旧档案脏数据。
-        const transitionToken = beginRuntimeTransition({
-          kind: "profile-switch",
-          targetName: name,
-          overlayMode: "always",
-          onRetry: () => mutateRef.current?.(name),
-        });
+        const expectSoft = isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway;
+        // Legacy dashboard restarts subprocess; cover UI with transition guard +
+        // overlay until the new kernel is ready. Unified Managed Gateway soft
+        // switches in place with zero restart or overlay.
+        const transitionToken = expectSoft
+          ? null
+          : beginRuntimeTransition({
+              kind: "profile-switch",
+              targetName: name,
+              overlayMode: "always",
+              onRetry: () => mutateRef.current?.(name),
+            });
         let transitionSettled = false;
-        setSwitching({ active: true, targetName: name });
+        if (!expectSoft) {
+          setSwitching({ active: true, targetName: name });
+        }
         try {
           const result = await window.hermesDesktop.switchProfile({ name });
+          if (result.ok && result.softSwitched) {
+            const switchGeneration = advanceProfileSwitchGeneration();
+            runtime.applySwitchProfileResult(result);
+            for (const key of PROFILE_AWARE_QUERY_KEYS) {
+              void qc.cancelQueries({ queryKey: [key] });
+            }
+            // `onSuccess` invokes `syncProfileCaches(name, switchGeneration)` for `gateway-soft`.
+            return { mode: "gateway-soft", profileName: name, switchGeneration };
+          }
           if (result.ok || result.recoveredPreviousProfile) resetGatewaySessions();
           if (result.ok) {
+            const switchGeneration = advanceProfileSwitchGeneration();
             runtime.applySwitchProfileResult(result);
             await verifyBackendVersion(result.apiBaseUrl, { connectionMode: runtime.getConnectionMode() });
             assertCompatible();
             forceExistingGatewayReconnect("profile-switch");
-            await syncProfileCaches(name);
-            return { mode: "electron-restart", profileName: name };
+            await syncProfileCaches(name, switchGeneration);
+            return { mode: "electron-restart", profileName: name, switchGeneration };
           }
           if (result.recoveredPreviousProfile) {
             forceExistingGatewayReconnect("profile-switch-recovery");
           }
           const message = result.error || "切换档案失败";
-          if (runtime.isBackendReady()) {
+          if (transitionToken !== null && runtime.isBackendReady()) {
             failRuntimeTransition(transitionToken, {
               kind: "profile-switch",
               targetName: name,
@@ -277,7 +307,7 @@ export function useSetActiveProfile() {
           // switch failed cleanly (config invalid, etc.). Surface as error.
           throw new Error(message);
         } catch (error) {
-          if (!transitionSettled && runtime.isBackendReady()) {
+          if (transitionToken !== null && !transitionSettled && runtime.isBackendReady()) {
             failRuntimeTransition(transitionToken, {
               kind: "profile-switch",
               targetName: name,
@@ -289,8 +319,10 @@ export function useSetActiveProfile() {
           }
           throw error;
         } finally {
-          setSwitching({ active: false });
-          if (!transitionSettled) {
+          if (!expectSoft) {
+            setSwitching({ active: false });
+          }
+          if (transitionToken !== null && !transitionSettled) {
             endRuntimeTransition(transitionToken);
           }
         }
@@ -298,7 +330,11 @@ export function useSetActiveProfile() {
       // Canonical multiplexed gateway serves all profiles without restarting;
       // native_http.py refuses POST /api/profiles/active (403), so switch locally.
       if (isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway) {
-        return { mode: "gateway-soft", profileName: name };
+        const switchGeneration = advanceProfileSwitchGeneration();
+        for (const key of PROFILE_AWARE_QUERY_KEYS) {
+          void qc.cancelQueries({ queryKey: [key] });
+        }
+        return { mode: "gateway-soft", profileName: name, switchGeneration };
       }
       // Web / dev fallback: write sticky default and let the user restart.
       // 上游路由是 POST /api/profiles/active（旧代码误用 PUT 会 405）。
@@ -307,7 +343,7 @@ export function useSetActiveProfile() {
     },
     onSuccess: async (result, name) => {
       if (result.mode === "electron-restart") return;
-      await syncProfileCaches(name);
+      await syncProfileCaches(name, result.switchGeneration);
     },
   });
 

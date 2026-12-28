@@ -378,3 +378,29 @@ describe("installGlobalUiStoreBridge (__HERMES_UI_STORE__)", () => {
     expect((globalThis as any).__HERMES_UI_STORE__.get("theme", "light")).toBe("light");
   });
 });
+
+describe("debounced writes across soft profile switch (#2)", () => {
+  it("stamps originating profile and flushes before reloadUiStore so writes never cross into the new profile", async () => {
+    const bridge = installBridge(fakeBridge({ kv: { draft: "default-initial" } }));
+    (window as any).__HERMES_RUNTIME__ = { currentProfile: "default" };
+    const { initUiStore, reloadUiStore, writeUiValueDebounced, readUiValue } = await loadUiStore();
+    await initUiStore();
+
+    // Schedule a debounced write on profile `default` (long delay so it hasn't fired yet).
+    writeUiValueDebounced("draft", "typed-in-default", 5_000);
+
+    // Switch runtime profile to `work` and reload UI store.
+    (window as any).__HERMES_RUNTIME__.currentProfile = "work";
+    bridge.uiStoreSnapshot.mockResolvedValueOnce(fakeBridge({ kv: { draft: "work-saved" } }));
+    await reloadUiStore();
+
+    // Pending debounced write from `default` must have flushed tagged with `profile: "default"`.
+    expect(bridge.uiStoreSetKv).toHaveBeenCalledWith({
+      key: "draft",
+      value: "typed-in-default",
+      profile: "default",
+    });
+    // Reloaded in-memory cache must hold `work`'s snapshot, never `default`'s draft.
+    expect(readUiValue("draft", "")).toBe("work-saved");
+  });
+});

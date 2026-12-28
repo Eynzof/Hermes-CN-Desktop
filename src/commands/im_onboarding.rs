@@ -30,6 +30,12 @@ static HTTP: LazyLock<Client> = LazyLock::new(|| {
 static FLOWS: LazyLock<Mutex<HashMap<String, FlowState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Maps each `flow_id` to the canonical `HERMES_HOME` active when the QR /
+/// onboarding flow was created so a stale flow from Profile A can never write
+/// credentials into Profile B even if the frontend sends `expected_hermes_home = B`.
+static FLOW_HOMES: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 const FEISHU_ACCOUNTS_BASE: &str = "https://accounts.feishu.cn";
 const FEISHU_OPEN_BASE: &str = "https://open.feishu.cn";
 const LARK_ACCOUNTS_BASE: &str = "https://accounts.larksuite.com";
@@ -219,7 +225,7 @@ pub struct ImOnboardingApplyInput {
     pub manual_credentials: Option<ImManualCredentials>,
     pub settings: BTreeMap<String, String>,
     pub restart_gateway: Option<bool>,
-    /// 页面以为自己在给哪个档案保存。带了就核对，对不上不写；飞书和微信不带。
+    /// 页面以为自己在给哪个档案保存；必须非空并与当前档案一致，否则拒绝写入。
     pub expected_hermes_home: Option<String>,
 }
 
@@ -417,14 +423,40 @@ fn same_path(left: &str, right: &str) -> bool {
     left == right
 }
 
-/// 扫码或验证密钥期间用户可能切了档案：不能把密钥写进另一个档案。
-fn ensure_same_home(expected: Option<&str>, current: &str) -> Result<(), AppError> {
-    match expected {
-        Some(expected) if !same_path(expected, current) => Err(AppError::InvalidRequest(
-            "还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。".to_string(),
-        )),
-        _ => Ok(()),
+fn bind_flow_home(flow_id: &str, hermes_home: &str) {
+    if let Ok(mut homes) = FLOW_HOMES.lock() {
+        homes.insert(flow_id.to_string(), hermes_home.to_string());
     }
+}
+
+fn ensure_flow_matches_home(flow_id: Option<&str>, current: &str) -> Result<(), AppError> {
+    let Some(flow_id) = flow_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let origin = FLOW_HOMES.lock()?.get(flow_id).cloned();
+    if let Some(origin) = origin {
+        if !same_path(&origin, current) {
+            return Err(AppError::InvalidRequest(
+                "还没有保存：扫码流程属于其他档案，请切回原档案或重新扫码。".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 扫码或验证密钥期间用户可能切了档案：必须明确指定目标档案，且不能写进另一个档案。
+fn ensure_same_home(expected: Option<&str>, current: &str) -> Result<(), AppError> {
+    let Some(expected) = expected.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(AppError::InvalidRequest(
+            "还没有保存：缺少目标档案归属。请刷新接入页后重试。".to_string(),
+        ));
+    };
+    if !same_path(expected, current) {
+        return Err(AppError::InvalidRequest(
+            "还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn expires_at_ms_from(timeout: Duration) -> u64 {
@@ -2087,38 +2119,76 @@ async fn restart_gateway(state: &State<'_, AppState>, requested: bool) -> ImRest
             message: Some("未请求重启 Gateway。".to_string()),
         };
     }
-    let (api_base_url, hermes_home, dashboard_owned, dashboard_home) = match state.inner.lock() {
-        Ok(inner) => (
-            inner.api_base_url.clone(),
-            inner.hermes_home.clone(),
-            inner
-                .dashboard_handle
-                .as_ref()
-                .map(|handle| handle.owns_process)
-                .unwrap_or(false),
-            inner.dashboard_handle.as_ref().and_then(|handle| {
-                handle
-                    .ownership_marker_path
+    let (api_base_url, hermes_home, dashboard_owned, is_unified_gateway, ownership_marker_path) =
+        match state.inner.lock() {
+            Ok(inner) => (
+                inner.api_base_url.clone(),
+                inner.hermes_home.clone(),
+                inner
+                    .dashboard_handle
                     .as_ref()
-                    .and_then(|path| fs::read_to_string(path).ok())
-                    .and_then(|content| {
-                        serde_json::from_str::<crate::process::dashboard::DashboardOwnershipMarker>(
-                            &content,
-                        )
-                        .ok()
-                    })
-                    .map(|marker| marker.hermes_home)
-            }),
-        ),
-        Err(_) => {
-            return ImRestartResult {
+                    .map(|handle| handle.owns_process)
+                    .unwrap_or(false),
+                inner
+                    .dashboard_handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.managed_gateway.is_some()),
+                inner
+                    .dashboard_handle
+                    .as_ref()
+                    .and_then(|handle| handle.ownership_marker_path.clone()),
+            ),
+            Err(_) => {
+                return ImRestartResult {
+                    requested: true,
+                    ok: false,
+                    status: None,
+                    message: Some("无法读取桌面端运行状态。".to_string()),
+                }
+            }
+        };
+    // Perform ownership marker disk I/O strictly outside `AppState::inner` mutex (#16).
+    let dashboard_home = ownership_marker_path
+        .as_deref()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|content| {
+            serde_json::from_str::<crate::process::dashboard::DashboardOwnershipMarker>(&content)
+                .ok()
+        })
+        .map(|marker| marker.hermes_home);
+
+    // Unified Managed Gateway (v1.1 M2): restart the single Desktop-supervised
+    // Managed Gateway in place instead of spawning a second detached gateway.
+    if is_unified_gateway {
+        return match crate::commands::runtime_manager::restart_dashboard(state).await {
+            Ok(()) => {
+                crate::supervisor::resume_after_manual_restart();
+                let pid = state.inner.lock().ok().and_then(|inner| {
+                    inner
+                        .dashboard_handle
+                        .as_ref()
+                        .and_then(|h| h.child.as_ref().map(|c| c.id()).or(h.attached_pid))
+                });
+                ImRestartResult {
+                    requested: true,
+                    ok: true,
+                    status: None,
+                    message: Some(match pid {
+                        Some(pid) => {
+                            format!("已通过统一托管生命周期重启桌面端 Gateway（PID {pid}）。")
+                        }
+                        None => "已通过统一托管生命周期重启桌面端 Gateway。".to_string(),
+                    }),
+                }
+            }
+            Err(err) => ImRestartResult {
                 requested: true,
                 ok: false,
                 status: None,
-                message: Some("无法读取桌面端运行状态。".to_string()),
-            }
-        }
-    };
+                message: Some(format!("重启桌面端托管 Gateway 失败：{err}")),
+            },
+        };
+    }
 
     if let Err(message) = validate_managed_gateway_target(
         &api_base_url,
@@ -2173,14 +2243,18 @@ pub async fn im_onboarding_state(
 #[tauri::command]
 pub async fn im_onboarding_begin(
     input: ImOnboardingBeginInput,
+    state: State<'_, AppState>,
 ) -> Result<ImOnboardingBeginResult, AppError> {
-    match input.platform {
+    let origin_home = state.inner.lock()?.hermes_home.clone();
+    let result = match input.platform {
         ImPlatform::Feishu => begin_feishu(&input).await,
         ImPlatform::Weixin => begin_weixin(&input).await,
         ImPlatform::Dingtalk => dingtalk::begin().await,
         ImPlatform::Wecom => wecom::begin().await,
         ImPlatform::Qqbot => qq::begin().await,
-    }
+    }?;
+    bind_flow_home(&result.flow_id, &origin_home);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -2211,6 +2285,7 @@ where
 {
     let expected_home = input.expected_hermes_home.as_deref();
     ensure_same_home(expected_home, hermes_home)?;
+    ensure_flow_matches_home(input.flow_id.as_deref(), hermes_home)?;
     let path = env_path(hermes_home);
     let existing_env = parse_env(&path)?;
     let patch = apply_patch_from_input_with_existing(input, Some(&existing_env))?;
@@ -2238,6 +2313,8 @@ where
         }
     }
 
+    ensure_same_home(expected_home, &current_home()?)?;
+    ensure_flow_matches_home(input.flow_id.as_deref(), &current_home()?)?;
     let backup = write_env_patch(&path, input.platform, &patch)?;
     if input.platform == ImPlatform::Weixin {
         write_weixin_account_store(hermes_home, &patch)?;
@@ -2315,8 +2392,14 @@ mod tests {
         ensure_same_home(Some(&home(&scanned)), &home(&scanned)).unwrap();
         let err = ensure_same_home(Some(&home(&scanned)), &home(&other)).unwrap_err();
         assert!(err.to_string().contains("还没有保存"), "{err}");
-        // 飞书和微信不带这个字段，行为不变。
-        ensure_same_home(None, &home(&other)).unwrap();
+        // 缺少或空白 expected_hermes_home 一律拒绝，防止跨档案误写（#1/#11）。
+        let missing = ensure_same_home(None, &home(&other)).unwrap_err();
+        assert!(
+            missing.to_string().contains("缺少目标档案归属"),
+            "{missing}"
+        );
+        let blank = ensure_same_home(Some("   "), &home(&other)).unwrap_err();
+        assert!(blank.to_string().contains("缺少目标档案归属"), "{blank}");
         let feishu: ImOnboardingApplyInput =
             serde_json::from_value(serde_json::json!({ "platform": "feishu", "settings": {} }))
                 .unwrap();
@@ -2929,6 +3012,64 @@ mod tests {
             "should reject missing client_id: {}",
             err
         );
+    }
+
+    #[tokio::test]
+    async fn verify_and_apply_rejects_flow_bound_to_another_profile_even_if_expected_home_matches_current(
+    ) {
+        let home_a = TempDir::new().unwrap();
+        let home_b = TempDir::new().unwrap();
+        let home_a_str = home_a.path().to_string_lossy().to_string();
+        let home_b_str = home_b.path().to_string_lossy().to_string();
+        let flow_id = "feishu-cross-profile-flow-test".to_string();
+        {
+            FLOWS.lock().unwrap().insert(
+                flow_id.clone(),
+                FlowState::Feishu(FeishuFlow {
+                    device_code: "dev-a".to_string(),
+                    domain: "feishu".to_string(),
+                    interval_seconds: 5,
+                    expires_at: Instant::now() + Duration::from_secs(600),
+                    expires_at_ms: expires_at_ms_from(Duration::from_secs(600)),
+                    credential: Some(FeishuCredential {
+                        app_id: "cli_profile_a".to_string(),
+                        app_secret: "secret_profile_a".to_string(),
+                        domain: "feishu".to_string(),
+                        open_id: Some("ou_profile_a".to_string()),
+                        bot_name: Some("Bot A".to_string()),
+                        bot_open_id: None,
+                    }),
+                }),
+            );
+            bind_flow_home(&flow_id, &home_a_str);
+        }
+
+        // Simulate a buggy or raced caller on Profile B submitting Profile A's
+        // flow_id together with expected_hermes_home = B while current home is B.
+        let input = ImOnboardingApplyInput {
+            platform: ImPlatform::Feishu,
+            flow_id: Some(flow_id.clone()),
+            manual_credentials: None,
+            settings: BTreeMap::from([("FEISHU_ALLOW_ALL_USERS".to_string(), "false".to_string())]),
+            restart_gateway: Some(false),
+            expected_hermes_home: Some(home_b_str.clone()),
+        };
+
+        let err =
+            verify_and_apply_env_patch(&input, &home_b_str, "", None, || Ok(home_b_str.clone()))
+                .await
+                .expect_err("flow created on Profile A must be rejected on Profile B");
+        assert!(
+            err.to_string().contains("属于其他档案"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !home_b.path().join(".env").exists(),
+            "Profile B .env must not be written by Profile A's flow"
+        );
+
+        FLOWS.lock().unwrap().remove(&flow_id);
+        FLOW_HOMES.lock().unwrap().remove(&flow_id);
     }
 }
 
