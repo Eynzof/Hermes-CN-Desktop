@@ -359,4 +359,30 @@ describe("SubagentPanelContent modern redesign", () => {
     expect(container.querySelector('[data-model-brand="deepseek"]')).toBeTruthy();
     expect(container.querySelector('[data-model-brand="gemini"]')).toBeTruthy();
   });
+
+  it("prefers entry.errorText over an earlier non-error timeline result summary when delegation fails", () => {
+    const { container } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[]}
+        cliDelegations={[
+          cliEntry({
+            id: "multi-turn-fail",
+            agent: "codex",
+            status: "failed",
+            promptExcerpt: "多轮执行后异常退出",
+            timeline: [
+              { kind: "result", numTurns: 1, outputTokens: 120, isError: false },
+            ],
+            errorText: "sandbox terminated with exit code 137",
+          }),
+        ]}
+      />,
+    );
+
+    expect(container.textContent).toContain("sandbox terminated with exit code 137");
+    expect(container.querySelector('[data-error="true"]')?.textContent).toContain(
+      "sandbox terminated with exit code 137",
+    );
+  });
 });

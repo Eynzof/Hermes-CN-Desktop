@@ -292,7 +292,8 @@ function resolveToolFailure(params: {
     Boolean(errorText) ||
     statusFailed ||
     resultObj?.success === false ||
-    Boolean(resultObj?.error) ||
+    resultObj?.error === true ||
+    (typeof resultObj?.error === "object" && resultObj.error !== null) ||
     (exitCode !== undefined && exitCode !== 0);
 
   return { failed, errorText };

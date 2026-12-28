@@ -380,16 +380,16 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
     () => prepareSubagentTrace(cliStreamEntries(entry), mappedStatus),
     [entry, mappedStatus],
   );
+  const traceLastSummary = trace.summaries.at(-1);
   const lastSummary =
-    trace.summaries.at(-1) ??
-    (entry.errorText
+    entry.errorText && traceLastSummary?.isError !== true
       ? {
           at: entry.completedAt ?? entry.startedAt,
           kind: "summary" as const,
           text: entry.errorText,
           isError: true,
         }
-      : undefined);
+      : traceLastSummary;
 
   const metaParts = open
     ? [

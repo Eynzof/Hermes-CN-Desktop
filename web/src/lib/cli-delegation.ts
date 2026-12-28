@@ -123,8 +123,10 @@ const GEMINI_VALUE_FLAGS = new Set([
 const GEMINI_SANDBOX_VALUES = new Set([
   "true", "false", "1", "0", "docker", "podman", "seatbelt", "sandbox-exec", "none", "auto", "default",
 ]);
+const isGeminiSandboxValue = (value: string) => GEMINI_SANDBOX_VALUES.has(value.toLowerCase());
 const GEMINI_OPTIONAL_VALUE_FLAGS: ReadonlyMap<string, (value: string) => boolean> = new Map([
-  ["--sandbox", (value) => GEMINI_SANDBOX_VALUES.has(value.toLowerCase())],
+  ["--sandbox", isGeminiSandboxValue],
+  ["-s", isGeminiSandboxValue],
 ]);
 
 const PUNCT = "|&;()<>";
@@ -503,9 +505,7 @@ function classifyDsh(words: string[], args: TerminalArgs): CliDelegationSpec | n
   const { values, positionals, flagsSeen } = parseFlagWalk(scan, DSH_VALUE_FLAGS);
 
   const profile = values.get("--profile") ?? values.get("-p");
-  const fromDefault = values.get("--from-default-profile");
-  const isHeadless =
-    headlessIndex >= 0 || profile === "headless" || fromDefault === "headless";
+  const isHeadless = headlessIndex >= 0 || profile === "headless";
   if (!isHeadless) return null;
 
   const resumeId = values.get("--session-id");
@@ -539,15 +539,14 @@ function classifyDsh(words: string[], args: TerminalArgs): CliDelegationSpec | n
 
 function classifyGemini(words: string[], args: TerminalArgs): CliDelegationSpec | null {
   const rest = words.slice(1);
-  const preTokens = new Set(preDoubleDashTokens(rest));
-  for (const flag of VERSION_HELP_FLAGS) if (preTokens.has(flag)) return null;
-  for (const flag of GEMINI_EXCLUDED_FLAGS) if (preTokens.has(flag)) return null;
-
   const { values, positionals, flagsSeen } = parseFlagWalk(
     rest,
     GEMINI_VALUE_FLAGS,
     GEMINI_OPTIONAL_VALUE_FLAGS,
   );
+  for (const flag of VERSION_HELP_FLAGS) if (flagsSeen.has(flag)) return null;
+  for (const flag of GEMINI_EXCLUDED_FLAGS) if (flagsSeen.has(flag)) return null;
+
   const printMode = flagsSeen.has("-p") || flagsSeen.has("--prompt");
   if (!printMode) {
     const firstIdx = findFirstPositionalIndex(rest, GEMINI_VALUE_FLAGS, GEMINI_OPTIONAL_VALUE_FLAGS);
@@ -569,7 +568,7 @@ function classifyGemini(words: string[], args: TerminalArgs): CliDelegationSpec 
   const approvalMode = values.get("--approval-mode");
   if (approvalMode) flags.approval_mode = approvalMode;
   if (flagsSeen.has("-y") || flagsSeen.has("--yolo") || approvalMode === "yolo") flags.yolo = true;
-  const sandboxVal = values.get("--sandbox");
+  const sandboxVal = values.get("--sandbox") ?? values.get("-s");
   if (sandboxVal) flags.sandbox = sandboxVal;
   else if (flagsSeen.has("--sandbox") || flagsSeen.has("-s")) flags.sandbox = true;
   if (resumeId) flags.resume_session = resumeId;

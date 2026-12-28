@@ -379,6 +379,22 @@ describe("回退路径（旧内核）", () => {
       status: "failed",
       errorText: "missing GEMINI_API_KEY",
     });
+
+    route(
+      ev("tool.complete", {
+        tool_id: "call-canon-blank-err",
+        name: "terminal",
+        args: { command: "codex exec 'check whitespace error'" },
+        result: JSON.stringify({ output: "ok", error: "   ", exit_code: 0 }),
+      }),
+    );
+    expect(list()[3]).toMatchObject({
+      id: "call-canon-blank-err",
+      agent: "codex",
+      status: "completed",
+      exitCode: 0,
+    });
+    expect(list()[3]!.errorText).toBeUndefined();
   });
 
   it("message.start 不清空（后台委派跨回合存续）", () => {
