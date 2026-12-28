@@ -222,7 +222,7 @@
   position: fixed;
   inset: 0;
   background: color-mix(in srgb, var(--h-color-fg-default) 32%, transparent);
-  z-index: var(--h-z-modal);
+  z-index: var(--h-z-dialog-overlay);
 }
 
 .dialogContent {
@@ -236,7 +236,7 @@
   border: 1px solid var(--h-color-border-strong);
   background: var(--h-bg-elevated);
   box-shadow: var(--h-shadow-modal);
-  z-index: calc(var(--h-z-modal) + 1);
+  z-index: var(--h-z-dialog);
   padding: 20px;
   display: flex;
   flex-direction: column;

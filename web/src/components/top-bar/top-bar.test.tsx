@@ -34,7 +34,12 @@ describe("TopBar", () => {
     const titleBlock = css.match(/\.title\s*\{[^}]*\}/)?.[0] ?? "";
     const titleGroupBlock = css.match(/\.titleGroup\s*\{[^}]*\}/)?.[0] ?? "";
 
-    expect(topBarBlock).toContain("height: var(--h-shell-topbar-h, 44px);");
+    const spacing = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../../../../packages/shared-ui/src/tokens/spacing.css"),
+      "utf8",
+    );
+    expect(topBarBlock).toContain("height: var(--h-shell-top-strip-h);");
+    expect(spacing).toContain("--h-shell-top-strip-h: 44px;");
     expect(innerBlock).toContain("width: 100%;");
     expect(innerBlock).not.toContain("max-width:");
     expect(innerBlock).toContain("padding-right: calc(var(--h-floating-toolbar-w, 220px) + 24px);");

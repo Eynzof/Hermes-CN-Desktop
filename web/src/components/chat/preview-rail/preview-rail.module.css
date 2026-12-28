@@ -913,7 +913,7 @@
 }
 
 .diffLine[data-kind="del"] {
-  background: var(--h-danger-soft, var(--h-warn-soft));
+  background: var(--h-err-soft);
   color: var(--h-danger);
 }
 

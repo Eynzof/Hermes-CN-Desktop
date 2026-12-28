@@ -616,7 +616,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
               </dl>
               {state.error && <pre>{state.error.code}: {state.error.detail}</pre>}
               {state.warnings.map((warning, index) => <pre key={index}>{warning.detail}</pre>)}
-              <Link to="/logs">查看日志</Link>
+              <Link to={showHubTabs ? "/logs" : "/debug"}>查看日志</Link>
             </section>
           </div>
         )}

@@ -263,27 +263,31 @@ function CommentComposer({
   pending,
   running,
 }: {
-  onRequeue?: (body: string) => void;
-  onSubmit: (body: string) => void;
+  onRequeue?: () => Promise<unknown>;
+  onSubmit: (body: string) => Promise<unknown>;
   pending: boolean;
   running?: boolean;
 }) {
   const [body, setBody] = useState("");
-  const submit = () => {
-    const trimmed = body.trim();
-    if (trimmed && !pending) {
-      onSubmit(trimmed);
-      setBody("");
+  const [postedNote, setPostedNote] = useState("");
+  const trimmed = body.trim();
+  const alreadyPosted = !!postedNote && postedNote === trimmed;
+  const submit = async (requeue = false) => {
+    if (!trimmed || pending || (alreadyPosted && !requeue)) return;
+    try {
+      // Posting a note and reclaiming its task are separate writes. Retry only the missing one.
+      if (!alreadyPosted) await onSubmit(trimmed);
+      if (requeue && onRequeue) {
+        setPostedNote(trimmed);
+        await onRequeue();
+      }
+      setPostedNote("");
+      setBody((current) => current === body ? "" : current);
+    } catch {
+      // The mutation reports the error. Keep the draft available for retry.
     }
   };
-  const requeue = () => {
-    const trimmed = body.trim();
-    if (trimmed && !pending && onRequeue) {
-      onRequeue(trimmed);
-      setBody("");
-    }
-  };
-  const empty = !body.trim() || pending;
+  const empty = !trimmed || pending;
   const sendLabel = running ? K.send : K.comment;
   return (
     <div className={s.stack}>
@@ -297,18 +301,18 @@ function CommentComposer({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              submit();
+              void submit();
             }
           }}
         />
-        <button type="button" className={s.composerSend} aria-label={sendLabel} title={sendLabel} disabled={empty} onClick={submit}>
+        <button type="button" className={s.composerSend} aria-label={sendLabel} title={sendLabel} disabled={empty || alreadyPosted} onClick={() => void submit()}>
           <CtrlArrowUpIcon size={16} />
         </button>
       </div>
       {running && onRequeue ? (
         <div className={s.rowBetween}>
-          <span className={s.hint}>{K.deliveredLive}</span>
-          <Button size="xs" variant="outline" disabled={empty} onClick={requeue} leadingIcon={<ImResetIcon size={12} />}>
+          <span className={s.hint}>{alreadyPosted ? "备注已发送，重试只会重新入队。" : K.deliveredLive}</span>
+          <Button size="xs" variant="outline" disabled={empty} onClick={() => void submit(true)} leadingIcon={<ImResetIcon size={12} />}>
             {K.requeueWithNote}
           </Button>
         </div>
@@ -317,7 +321,8 @@ function CommentComposer({
   );
 }
 
-function DescriptionSection({ body, onSave }: { body: null | string | undefined; onSave: (body: string) => void }) {
+function DescriptionSection({ body, onSave }: { body: null | string | undefined; onSave: (body: string) => Promise<unknown> }) {
+  const save = useMutation({ mutationFn: onSave });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   return (
@@ -327,6 +332,7 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
         <button
           type="button"
           className={s.iconButton}
+          disabled={save.isPending}
           aria-label={editing ? K.cancelEdit : K.editDescription}
           title={editing ? K.cancelEdit : K.editDescription}
           onClick={() => {
@@ -340,14 +346,19 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
     >
       {editing ? (
         <div className={s.stack}>
-          <Textarea aria-label={K.description} rows={5} value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <Textarea aria-label={K.description} disabled={save.isPending} rows={5} value={draft} onChange={(event) => setDraft(event.target.value)} />
           <div className={s.rowEnd}>
             <Button
               size="xs"
               variant="soft"
-              onClick={() => {
-                onSave(draft);
-                setEditing(false);
+              loading={save.isPending}
+              onClick={async () => {
+                try {
+                  await save.mutateAsync(draft);
+                  setEditing(false);
+                } catch (err) {
+                  kanbanNotify({ kind: "error", message: errText(err) });
+                }
               }}
             >
               {K.save}
@@ -519,11 +530,11 @@ function FeedTabs({
   commentPending: boolean;
   detail: KanbanTaskDetail;
   log: null | WorkerLog;
-  onComment: (body: string) => void;
-  onRequeue: (body: string) => void;
+  onComment: (body: string) => Promise<unknown>;
+  onRequeue: () => Promise<unknown>;
   running: boolean;
 }) {
-  const [tab, setTab] = useState<FeedTab>("comments");
+  const [selectedTab, setTab] = useState<FeedTab>("comments");
   const hasLog = !!log?.exists && !!log.content;
   const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog;
   const tabs = (
@@ -536,6 +547,7 @@ function FeedTabs({
   ).filter(
     (t) => t.id === "comments" || (t.id === "activity" ? detail.events.length > 0 : t.id === "runs" ? detail.runs.length > 0 : hasLog),
   );
+  const tab = tabs.some((item) => item.id === selectedTab) ? selectedTab : "comments";
   const help = (
     <span className={s.helpIcon} title={running ? K.commentsHelpRunning : K.commentsHelp} aria-label={running ? K.commentsHelpRunning : K.commentsHelp}>
       <SysHelpIcon size={12} />
@@ -698,10 +710,7 @@ export function TaskDrawer({
 
   // 运行中任务的“附带备注重新入队”：发备注，再收回，调度器带着备注重跑。
   const requeueMut = useMutation({
-    mutationFn: async (body: string) => {
-      await addComment(id!, body);
-      await reclaimTask(id!);
-    },
+    mutationFn: (taskId: string) => reclaimTask(taskId),
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
     onSuccess: () => {
       kanbanNotify({ kind: "info", message: K.notePosted });
@@ -827,7 +836,11 @@ export function TaskDrawer({
                   />
                 </Section>
               ) : null}
-              <DescriptionSection body={task.body} onSave={(body) => void mutate(() => patchTask(task.id, { body }))()} />
+              <DescriptionSection
+                key={`description:${task.id}`}
+                body={task.body}
+                onSave={(body) => patchTask(task.id, { body }).then(invalidate)}
+              />
               {task.result ? (
                 <Section label={K.result}>
                   <TaskMarkdown text={task.result} />
@@ -839,11 +852,12 @@ export function TaskDrawer({
                 </Section>
               ) : null}
               <FeedTabs
+                key={task.id}
                 commentPending={commentMut.isPending || requeueMut.isPending}
                 detail={detail}
                 log={log ?? null}
-                onComment={(body) => commentMut.mutate(body)}
-                onRequeue={(body) => requeueMut.mutate(body)}
+                onComment={commentMut.mutateAsync}
+                onRequeue={() => requeueMut.mutateAsync(task.id)}
                 running={running}
               />
             </div>

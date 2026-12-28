@@ -24,7 +24,8 @@ vi.mock("@/components/panel/panel-composer", () => ({
 }));
 
 vi.mock("@/components/panel/first-run-checklist", () => ({
-  FirstRunChecklist: () => <div data-testid="first-run-checklist" />,
+  FirstRunChecklist: ({ sessionsCount }: { sessionsCount: number }) =>
+    <div data-testid="first-run-checklist">{sessionsCount}</div>,
 }));
 
 function makeSession(id: string, title: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -50,6 +51,15 @@ describe("PanelRoute 首页精简画布", () => {
     state.sessions = [];
     state.isLoading = false;
     getDefaultStore().set(chatRuntimeBySessionAtom, {});
+  });
+
+  it("已关闭的本地空草稿不计入首次引导和今日完成数", () => {
+    state.sessions = [makeSession("local-empty", "", {
+      source: "gui", end_reason: "client_close", message_count: 0, input_tokens: 0, output_tokens: 0,
+    })];
+    render(<MemoryRouter><PanelRoute /></MemoryRouter>);
+    expect(screen.getByTestId("first-run-checklist").textContent).toBe("0");
+    expect(screen.getByText(/随时可以开始第一件事/)).toBeTruthy();
   });
 
   it("移除重复的最近对话表格与当前状态卡片，仅保留清爽 Hero + 输入框 + 新手清单", () => {

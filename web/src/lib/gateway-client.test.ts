@@ -673,6 +673,37 @@ describe("GatewayClient", () => {
       client.close();
     });
 
+    it.each(["ticket", "version"])("keeps a synchronous retry from the %s error listener", async (gate) => {
+      const pending = new Promise<never>(() => {});
+      if (gate === "ticket") {
+        vi.spyOn(runtime, "isGatewayWebapp").mockReturnValue(true);
+        vi.spyOn(webappAuth, "connectWebappWithTicket")
+          .mockImplementationOnce(async (_, hooks) => {
+            await Promise.resolve();
+            hooks.onRetryableError();
+            throw new Error("offline");
+          })
+          .mockReturnValue(pending);
+      } else {
+        vi.spyOn(runtime, "platform", "get").mockReturnValue("tauri");
+        vi.spyOn(versionCheck, "getVersionCheckState").mockReturnValue({ kind: "unavailable", reason: "offline" });
+        vi.spyOn(versionCheck, "ensureBackendCompatible")
+          .mockRejectedValueOnce(new Error("offline")).mockReturnValue(pending);
+      }
+      const client = new GatewayClient();
+      let retry: Promise<void> | undefined;
+      client.onState((state) => {
+        if (state === "error") retry = client.connect();
+      });
+      const first = client.connect();
+      await expect(first).rejects.toThrow("offline");
+      expect(retry).toBeDefined();
+      expect(retry).not.toBe(first);
+      expect(client.connect()).toBe(retry);
+      client.close();
+      await expect(retry).rejects.toThrow();
+    });
+
     it("invalidates an old ticket before a new dial and ignores a late auth rejection", async () => {
       vi.spyOn(runtime, "isGatewayWebapp").mockReturnValue(true);
       let oldHooks!: Parameters<typeof webappAuth.connectWebappWithTicket>[1];
@@ -1236,7 +1267,7 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     });
 
     const locked = client.request("clarify.respond", {
-      session_id: "s1", request_id: "srq-000000000001", question_id: "q1", answer: "A",
+      session_id: "s1", profile: "reviewer", request_id: "srq-000000000001", question_id: "q1", answer: "A",
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     const frame = sent().at(-1);
@@ -1244,6 +1275,7 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     expect(frame).toMatchObject({ method: "clarify.lock", params: { request_id: "srq-000000000001", question_id: "q1", answer: "A" } });
     expect(frame.params).not.toHaveProperty("session_id");
     deliver({ jsonrpc: "2.0", id: frame.id, result: { status: "ok", remaining: [] } });
+    expect(frame.params.profile).toBe("reviewer");
     await expect(locked).resolves.toEqual({ status: "ok", remaining: [] });
     client.close();
   });

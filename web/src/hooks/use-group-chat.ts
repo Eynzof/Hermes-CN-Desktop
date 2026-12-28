@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
-import { useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { GroupAttachmentManifestEntry } from "@/lib/group-chat/attachments";
 import { readComposerDraft, writeComposerDraft } from "@/lib/composer-drafts";
@@ -31,6 +31,7 @@ import {
   updateGroupMembers,
 } from "@/lib/group-chat/client";
 import { applyLogDelta, changedRoomIds, mergeLocalEvent, type GroupLogData } from "@/lib/group-chat/sync";
+import { isGroupNotFound } from "@/lib/group-chat/labels";
 import { memberLabel, type GroupRosterEntry } from "@/lib/group-chat/roster";
 import {
   groupRoomsSnapshotAtom,
@@ -95,11 +96,16 @@ function summarizeGroupState(state: GroupsStateResult): GroupRoomRuntimeSummary 
   };
 }
 
+function liveGroupRooms(rooms: GroupRoom[]) {
+  return rooms.filter((room) => room.disbanded_at == null);
+}
+
 export function useGroupRooms() {
   const setSnapshot = useSetAtom(groupRoomsSnapshotAtom);
   const query = useQuery({
     queryKey: groupQueryKeys.list,
     queryFn: fetchGroupRooms,
+    select: liveGroupRooms,
     staleTime: 5_000,
   });
   useEffect(() => {
@@ -328,6 +334,8 @@ export function useGroupsLiveSync() {
 export function useGroupRoom(roomId: string | undefined) {
   const queryClient = useQueryClient();
   const setSummaries = useSetAtom(groupRoomSummariesAtom);
+  const rooms = useAtomValue(groupRoomsSnapshotAtom);
+  const listed = !rooms || rooms.some((room) => room.room_id === roomId && room.disbanded_at == null);
   const enabled = !!roomId;
 
   const state = useQuery<GroupsStateResult>({
@@ -338,10 +346,15 @@ export function useGroupRoom(roomId: string | undefined) {
   });
 
   useEffect(() => {
-    if (!state.data) return;
+    // A stale state response can arrive after the list already removed the room.
+    if (!listed || !roomId || state.data?.room.room_id !== roomId ||
+        state.data.room.disbanded_at != null || isGroupNotFound(state.error)) return;
     const summary = summarizeGroupState(state.data);
-    setSummaries((prev) => ({ ...prev, [summary.roomId]: summary }));
-  }, [setSummaries, state.data]);
+    setSummaries((prev) => ({ ...prev, [roomId]: summary }));
+    return () => {
+      setSummaries((prev) => prev[roomId] === summary ? withoutSummary(prev, roomId) : prev);
+    };
+  }, [listed, roomId, setSummaries, state.data, state.error]);
 
   const log = useQuery<GroupLogData>({
     queryKey: groupQueryKeys.log(roomId ?? ""),
@@ -448,9 +461,31 @@ export function useSendGroupMessage(roomId: string | undefined) {
   });
 }
 
+function withoutSummary(summaries: Record<string, GroupRoomRuntimeSummary>, id: string) {
+  if (!summaries[id]) return summaries;
+  const next = { ...summaries };
+  delete next[id];
+  return next;
+}
+
+function useDisbandSuccess() {
+  const queryClient = useQueryClient();
+  const setSummaries = useSetAtom(groupRoomSummariesAtom);
+  const setSnapshot = useSetAtom(groupRoomsSnapshotAtom);
+  return ({ tombstone }: Awaited<ReturnType<typeof disbandGroupRoom>>) => {
+    // Use the receipt, since the open room may have changed while disbanding.
+    const id = tombstone.room_id;
+    const remove = (rooms?: GroupRoom[]) => rooms?.filter((room) => room.room_id !== id);
+    setSummaries((prev) => withoutSummary(prev, id));
+    setSnapshot(remove);
+    queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, remove);
+    void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
+  };
+}
+
 /** 停止、继续、审批、重试、丢弃、改名、设置、改成员、解散：成功后刷新这个群。 */
 export function useGroupRoomActions(roomId: string | undefined) {
-  const queryClient = useQueryClient();
+  const onDisband = useDisbandSuccess();
   const refresh = useRoomRefresh(roomId);
   const onSuccess = () => void refresh();
   const need = () => {
@@ -496,13 +531,7 @@ export function useGroupRoomActions(roomId: string | undefined) {
   });
   const disband = useMutation({
     mutationFn: () => disbandGroupRoom(need()),
-    onSuccess: () => {
-      const id = roomId;
-      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
-        rooms?.filter((room) => room.room_id !== id),
-      );
-      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
-    },
+    onSuccess: onDisband,
   });
 
   return { stop, resume, approve, retry, discard, rename, context, members, disband };
@@ -510,6 +539,7 @@ export function useGroupRoomActions(roomId: string | undefined) {
 
 /** 侧栏快捷管理用：按 roomId 直接改名或解散任意群。 */
 export function useGroupSidebarMutations() {
+  const onDisband = useDisbandSuccess();
   const queryClient = useQueryClient();
   const rename = useMutation({
     mutationFn: ({ roomId, name }: { roomId: string; name: string }) => renameGroupRoom(roomId, name),
@@ -523,12 +553,7 @@ export function useGroupSidebarMutations() {
   });
   const disband = useMutation({
     mutationFn: (roomId: string) => disbandGroupRoom(roomId),
-    onSuccess: (_result, roomId) => {
-      queryClient.setQueryData<GroupRoom[]>(groupQueryKeys.list, (rooms) =>
-        rooms?.filter((r) => r.room_id !== roomId),
-      );
-      void queryClient.invalidateQueries({ queryKey: groupQueryKeys.list });
-    },
+    onSuccess: onDisband,
   });
   return { rename, disband };
 }

@@ -18,6 +18,9 @@
 // Every event is tagged with connectionId so a stale relay from a previous
 // connection can never deliver into this socket.
 
+// Bound each side of a stalled IPC handshake. Dropping frames would corrupt the RPC stream.
+const MAX_PREOPEN_FRAMES = 1024;
+
 interface RelayMessagePayload {
   connectionId: string;
   data: string;
@@ -155,6 +158,7 @@ export class GatewayRelaySocket {
       // Rust may emit gateway.ready while the open reply is still in transit.
       for (const data of this.incoming.splice(0)) this.receive(data);
     } catch (error) {
+      if (this.readyState === GatewayRelaySocket.OPEN) this.closeRelay();
       this.settleClosed(relayClose(error), true);
     } finally {
       this.opening = false;
@@ -163,13 +167,25 @@ export class GatewayRelaySocket {
     }
   }
 
+  private overflow() {
+    const error = new Error("Gateway relay pre-open queue overflow");
+    if (this.opening) this.closeRelay();
+    this.settleClosed(relayClose(error), true);
+    return error;
+  }
+
   private receive(data: string) {
-    if (this.readyState === GatewayRelaySocket.CONNECTING) this.incoming.push(data);
-    else if (this.readyState === GatewayRelaySocket.OPEN) this.onmessage?.({ data });
+    if (this.readyState === GatewayRelaySocket.CONNECTING) {
+      if (this.incoming.length >= MAX_PREOPEN_FRAMES) this.overflow();
+      else this.incoming.push(data);
+    } else if (this.readyState === GatewayRelaySocket.OPEN) this.onmessage?.({ data });
   }
 
   send(data: string): void {
     if (this.readyState >= GatewayRelaySocket.CLOSING) throw new Error("Relay socket is not open");
+    if (this.readyState === GatewayRelaySocket.CONNECTING && this.outgoing.length >= MAX_PREOPEN_FRAMES) {
+      throw this.overflow();
+    }
     this.outgoing.push(data);
     if (this.readyState === GatewayRelaySocket.OPEN) void this.flush();
   }

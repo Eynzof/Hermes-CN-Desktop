@@ -15,6 +15,8 @@ import { WorkbenchGroupsPane } from "./workbench-groups-pane";
 
 const h = vi.hoisted(() => ({
   rooms: [] as GroupRoom[],
+  listError: null as Error | null,
+  refetch: vi.fn(),
   renameMutate: vi.fn(),
   disbandMutateAsync: vi.fn(),
   confirm: vi.fn(async (_opts?: { body?: string }) => true),
@@ -24,7 +26,9 @@ vi.mock("@/hooks/use-group-chat", () => ({
   useGroupsLiveSync: () => undefined,
   useGroupCapabilities: () => ({ data: { methods: ["groups.create"], driver: true }, isError: false }),
   useGroupGatewayState: () => ({ phase: "running", holdWrites: false, checking: false }),
-  useGroupRooms: () => ({ isLoading: false, isError: false, data: h.rooms }),
+  useGroupRooms: () => ({
+    isLoading: false, isError: !!h.listError, error: h.listError, data: h.rooms, refetch: h.refetch,
+  }),
   useGroupSidebarMutations: () => ({
     rename: { mutate: h.renameMutate, isPending: false },
     disband: { mutateAsync: h.disbandMutateAsync, isPending: false },
@@ -75,6 +79,8 @@ describe("WorkbenchGroupsPane", () => {
   beforeEach(() => {
     __resetUiStoreForTests();
     resetAllGroupNavMemoryForTests();
+    h.listError = null;
+    h.refetch.mockReset();
     h.renameMutate.mockReset();
     h.disbandMutateAsync.mockReset().mockResolvedValue({});
     h.confirm.mockReset().mockResolvedValue(true);
@@ -88,6 +94,33 @@ describe("WorkbenchGroupsPane", () => {
   afterEach(() => {
     vi.useRealTimers();
     cleanup();
+  });
+
+  it("群列表错误可重试，不显示空态", () => {
+    h.listError = new Error("连接超时");
+    h.rooms = [];
+    renderPane();
+    expect(screen.queryByText("还没有群聊")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("群聊列表加载失败");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(h.refetch).toHaveBeenCalledOnce();
+  });
+
+  it("重命名和解散失败提示原因，保留当前群", async () => {
+    h.renameMutate.mockImplementationOnce((_, callbacks) => callbacks?.onError(new Error("名称重复")));
+    h.disbandMutateAsync.mockRejectedValueOnce(new Error("权限不足"));
+    renderPane();
+    const menu = () => fireEvent.contextMenu(screen.getByText("Q1 新产品发布评审会").closest('[data-testid="workbench-group-row"]')!);
+    menu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+    const input = screen.getByLabelText("重命名群聊");
+    fireEvent.change(input, { target: { value: "新名称" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("alert").textContent).toContain("名称重复");
+    menu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "解散群聊" }));
+    expect((await screen.findByText(/解散群聊失败/)).textContent).toContain("权限不足");
+    expect(screen.getByTestId("loc").textContent).toBe("/groups/r1");
   });
 
   it("按进行中 / 已置顶 / 最近群聊分区展示，并支持搜索群名或成员名与状态筛选", () => {
@@ -159,7 +192,7 @@ describe("WorkbenchGroupsPane", () => {
     const renameInput = screen.getByLabelText("重命名群聊") as HTMLInputElement;
     fireEvent.change(renameInput, { target: { value: "后端架构评审会" } });
     fireEvent.keyDown(renameInput, { key: "Enter" });
-    expect(h.renameMutate).toHaveBeenCalledWith({ roomId: "r2", name: "后端架构评审会" });
+    expect(h.renameMutate.mock.calls[0][0]).toEqual({ roomId: "r2", name: "后端架构评审会" });
 
     // 打开设置面板并跳转
     fireEvent.contextMenu(screen.getByText("架构与选型圆桌讨论").closest('[data-testid="workbench-group-row"]')!);

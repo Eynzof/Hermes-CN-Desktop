@@ -13,7 +13,7 @@ import type { BackupExportResult, BackupImportResult } from "@hermes/protocol";
 import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
 import { forceExistingGatewayReconnect } from "@/lib/gateway-client";
-import { reloadUiStore } from "@/lib/ui-store";
+import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
@@ -73,6 +73,7 @@ export function BackupRoute() {
     try {
       const api = window.hermesDesktop?.exportProfileBackup;
       if (!api) throw new Error("导出备份只能在桌面端使用。");
+      await flushUiStore();
       const result = await api();
       setLastExport(result);
       if (result.canceled) {
@@ -100,11 +101,6 @@ export function BackupRoute() {
     setError("");
     setLastImport(null);
     setLastExport(null);
-    setSwitching({
-      active: true,
-      title: "正在恢复档案备份…",
-      body: "正在重启工作台内核并载入恢复的档案配置。",
-    });
     try {
       const api = window.hermesDesktop?.importProfileBackup;
       if (!api) throw new Error("导入备份只能在桌面端使用。");
@@ -118,6 +114,9 @@ export function BackupRoute() {
       const target = result.targetProfileName ?? "restored";
       setMessage(result.ok ? `已恢复到新档案 ${target}。` : `备份已导入为档案 ${target}，但新档案没能启动，已切回原来的档案。`);
 
+      // Native import owns the file picker and the offline restart transition.
+      // Only block the UI once a restored or recovered profile needs reconnecting.
+      setSwitching({ active: true, title: "正在重新连接内核…", body: "正在载入档案配置。" });
       try {
         runtime.applyBackupImportResult(result);
         resetGatewaySessions();
@@ -139,18 +138,20 @@ export function BackupRoute() {
         }
       } catch (err) {
         setConnectionWarning(err instanceof Error ? `重新连接内核失败：${err.message}` : "重新连接内核失败。");
+      } finally {
+        setSwitching({ active: false });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "导入备份失败");
     } finally {
-      setSwitching({ active: false });
       setImporting(false);
     }
   };
 
   const busy = exporting || importing;
 
-  if (runtime.isAttached()) {
+  const webapp = runtime.isGatewayWebapp();
+  if (webapp || runtime.isAttached()) {
     return (
       <SectionShell
         title="备份与迁移"
@@ -158,7 +159,9 @@ export function BackupRoute() {
         tabs={<BackupMigrationHubTabs active="backup" />}
       >
         <Alert tone="info" size="sm">
-          当前正在使用外部 Hermes，桌面端无法替它备份或恢复。请到那台 Hermes 所在的机器上操作。
+          {webapp
+            ? "备份与恢复仅在桌面端可用。请在桌面应用中打开“备份与迁移”。"
+            : "当前正在使用外部 Hermes，桌面端无法替它备份或恢复。请到那台 Hermes 所在的机器上操作。"}
         </Alert>
       </SectionShell>
     );

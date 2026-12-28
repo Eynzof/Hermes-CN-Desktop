@@ -27,7 +27,7 @@ import {
   useGroupSidebarMutations,
   useGroupsLiveSync,
 } from "@/hooks/use-group-chat";
-import { isGroupsUnsupported } from "@/lib/group-chat/labels";
+import { groupErrorText, isGroupsUnsupported } from "@/lib/group-chat/labels";
 import { memberLabel } from "@/lib/group-chat/roster";
 import {
   extractGroupRouteRoomId,
@@ -98,6 +98,7 @@ export function WorkbenchGroupsPane() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filter, setFilter] = useState<GroupSidebarFilter>("all");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [renamingRoomId, setRenamingRoomId] = useState<string | null>(null);
   const [menuState, setMenuState] = useState<GroupContextMenuState | null>(null);
 
@@ -115,7 +116,7 @@ export function WorkbenchGroupsPane() {
   const liveRooms = useMemo(
     () =>
       (rooms.data ?? [])
-        .filter((room) => !room.disbanded_at)
+        .filter((room) => room.disbanded_at == null)
         .sort((a, b) => b.updated_at - a.updated_at),
     [rooms.data],
   );
@@ -274,14 +275,15 @@ export function WorkbenchGroupsPane() {
         })
       : false;
     if (!ok) return;
+    setActionError("");
     try {
       await mutations.disband.mutateAsync(room.room_id);
       forgetRememberedGroupRooms([room.room_id]);
       if (activeRoomId === room.room_id) {
         navigate(nextActiveGroupDestination(room.room_id, liveRooms, uiState.archivedIds));
       }
-    } catch {
-      // Errors surface via React Query; keep current list intact.
+    } catch (error) {
+      setActionError(`解散群聊失败：${groupErrorText(error)}`);
     }
   };
 
@@ -302,7 +304,10 @@ export function WorkbenchGroupsPane() {
       onOpenMenu={(x, y) => setMenuState({ room, x, y })}
       onCommitRename={(nextName) => {
         setRenamingRoomId(null);
-        mutations.rename.mutate({ roomId: room.room_id, name: nextName });
+        setActionError("");
+        mutations.rename.mutate({ roomId: room.room_id, name: nextName }, {
+          onError: (error) => setActionError(`重命名群聊失败：${groupErrorText(error)}`),
+        });
       }}
       onCancelRename={() => setRenamingRoomId(null)}
       onCancelArchive={() => archiveQueue.cancelArchive(room.room_id)}
@@ -454,10 +459,23 @@ export function WorkbenchGroupsPane() {
         </div>
       ) : null}
 
+      {actionError && (
+        <div role="alert" className={s.empty}>
+          {actionError}
+          <button type="button" className={s.emptyActionBtn} onClick={() => setActionError("")}>关闭</button>
+        </div>
+      )}
+      {rooms.isError && (
+        <div role="alert" className={s.empty}>
+          群聊列表加载失败：{groupErrorText(rooms.error)}
+          <button type="button" className={s.emptyActionBtn} disabled={rooms.isFetching} onClick={() => void rooms.refetch()}>重试</button>
+        </div>
+      )}
+
       <div className={s.scrollY}>
         {rooms.isLoading ? (
           <div className={s.empty}>正在加载群聊…</div>
-        ) : liveRooms.length === 0 ? (
+        ) : rooms.isError && liveRooms.length === 0 ? null : liveRooms.length === 0 ? (
           <div className={s.emptyPane}>
             <NavGroupsIcon size={20} aria-hidden="true" />
             <span>还没有群聊</span>

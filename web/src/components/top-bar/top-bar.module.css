@@ -1,6 +1,6 @@
 .topBar {
   width: 100%;
-  height: var(--h-shell-topbar-h, 44px);
+  height: var(--h-shell-top-strip-h);
   background: transparent;
   border-bottom: 1px solid var(--h-line-soft);
   font-family: var(--h-font-ui);

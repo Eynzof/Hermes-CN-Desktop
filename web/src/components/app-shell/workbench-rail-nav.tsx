@@ -480,13 +480,16 @@ export function WorkbenchRailNav({
 
   const groupDotTone = useMemo<"working" | "pending" | null>(() => {
     let hasWorking = false;
+    const liveIds = knownGroupRooms && new Set(knownGroupRooms
+      .filter((room) => room.disbanded_at == null).map((room) => room.room_id));
     for (const summary of Object.values(groupSummaries)) {
+      if (liveIds && !liveIds.has(summary.roomId)) continue;
       if (archivedGroupIds.has(summary.roomId) || mutedGroupIds.has(summary.roomId)) continue;
       if (summary.pendingCount > 0) return "pending";
       if (summary.working) hasWorking = true;
     }
     return hasWorking ? "working" : null;
-  }, [archivedGroupIds, groupSummaries, mutedGroupIds]);
+  }, [archivedGroupIds, groupSummaries, knownGroupRooms, mutedGroupIds]);
 
   const [order, setOrder] = useState<RailNavItemId[]>(readRailNavOrder);
   const [draggingId, setDraggingId] = useState<RailNavItemId | null>(null);
