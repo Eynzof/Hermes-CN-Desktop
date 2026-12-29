@@ -27,6 +27,7 @@ import {
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
+  resolveComposerSkillCandidates,
   parseLeadingSlashCommand,
   type ComposerSkillCandidate,
 } from "@/lib/composer-skills";
@@ -37,6 +38,7 @@ import {
 } from "@/lib/builtin-commands";
 import {
   filterSlashCatalog,
+  getSlashCatalogSkillRegistry,
   type SlashCommandEntry,
 } from "@/lib/slash-catalog";
 import {
@@ -473,7 +475,7 @@ export function GooseComposer({
     scopeKey: modelPicker?.profileScope ?? voiceProfile ?? undefined,
   });
   const submitText = selectedSkill
-    ? buildSkillCommandText(selectedSkill.skill.name, value)
+    ? buildSkillCommandText(selectedSkill.commandToken, value)
     : value.trim();
   const displayedTextLength = value.length;
   const busyQueueMode = loading && busySubmitMode === "queue";
@@ -543,16 +545,26 @@ export function GooseComposer({
     [showCompressCommand, slashToken],
   );
   const skillsAvailable = Boolean(skillPicker && !skillPicker.disabled);
+  const slashSkillRegistry = useMemo(
+    () => getSlashCatalogSkillRegistry(slashCatalog?.commands, slashCatalog?.rawCatalog),
+    [slashCatalog?.commands, slashCatalog?.rawCatalog],
+  );
+  const dispatchableSkillTokens = useMemo(
+    () => (skillPicker
+      ? resolveComposerSkillCandidates(skillPicker.skills, slashSkillRegistry).map((item) => item.commandToken)
+      : undefined),
+    [skillPicker, slashSkillRegistry],
+  );
   const skillCandidates = useMemo(() => {
     if (!skillsAvailable || !skillPicker) return [];
     if (skillToken) {
-      return filterComposerSkills(skillPicker.skills, skillToken.query);
+      return filterComposerSkills(skillPicker.skills, skillToken.query, 30, slashSkillRegistry);
     }
     if (slashToken && !builtinSlash) {
-      return filterTopLevelSlashSkills(skillPicker.skills, slashToken.query);
+      return filterTopLevelSlashSkills(skillPicker.skills, slashToken.query, 12, slashSkillRegistry);
     }
     return [];
-  }, [builtinSlash, skillPicker, skillToken, skillsAvailable, slashToken]);
+  }, [builtinSlash, skillPicker, skillToken, skillsAvailable, slashSkillRegistry, slashToken]);
   // Command mode only: rank top-level commands (from Core's commands.catalog when
   // wired, else built-in fallback). A fully-typed "/compress" sets builtinSlash,
   // the panel closes, and Enter runs the command immediately.
@@ -1117,7 +1129,7 @@ export function GooseComposer({
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: reasoningPicker?.value ?? undefined,
-      skillCommandNames: skillPicker?.skills.map((skill) => skill.name),
+      skillCommandNames: dispatchableSkillTokens,
       ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
     };
 

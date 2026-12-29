@@ -1,26 +1,30 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
 import { ConfirmProvider } from "@/lib/use-confirm";
 
 const state = vi.hoisted(() => ({
   skills: [] as SkillInfo[],
+  dataUpdatedAt: 1000,
   mgmtProfile: null as string | null,
   deleteMutateAsync: vi.fn(),
+  fetchSkillsFresh: vi.fn(),
   refetch: vi.fn(),
 }));
 
 vi.mock("@/hooks/use-skills", () => ({
   useSkills: () => ({
     data: state.skills,
+    dataUpdatedAt: state.dataUpdatedAt,
     error: null,
     isError: false,
     isFetching: false,
     isLoading: false,
     refetch: state.refetch,
   }),
+  fetchSkillsFresh: (...args: unknown[]) => state.fetchSkillsFresh(...args),
   useToggleSkill: () => ({
     mutateAsync: vi.fn(),
     isPending: false,
@@ -87,11 +91,17 @@ function renderSkills(initialUrl = "/skills") {
   };
 }
 
+beforeEach(() => {
+  state.fetchSkillsFresh.mockImplementation(async () => state.skills);
+});
+
 afterEach(() => {
   cleanup();
   state.skills = [];
+  state.dataUpdatedAt = 1000;
   state.mgmtProfile = null;
   state.deleteMutateAsync.mockReset();
+  state.fetchSkillsFresh.mockReset();
   state.refetch.mockReset();
 });
 
@@ -228,5 +238,167 @@ describe("SkillsRoute safe deletion (Core P-215 DELETE /api/skills)", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("Skill is pinned and cannot be deleted.");
     });
+  });
+
+  it("blocks deletion for whitespace-padded names ('dash ') and mismatched slash names ('user/legacy') with explanation (P0-1)", () => {
+    state.skills = [
+      {
+        name: "dash ",
+        description: "Trailing space skill",
+        category: "custom",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/custom/first",
+      },
+      {
+        name: "dash",
+        description: "Clean sibling",
+        category: "custom",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/custom/other",
+      },
+      {
+        name: "user/legacy",
+        description: "Mismatched slash name",
+        category: "custom",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/custom/pretty",
+      },
+      {
+        name: "a/one",
+        description: "Exact relative path duplicate",
+        category: "a",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/a/one",
+      },
+    ];
+
+    renderSkills();
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+
+    // First selected is "dash " -> blocked, explanation shown
+    expect(screen.queryByRole("button", { name: /^删除/ })).toBeNull();
+    expect(screen.getByText(/首尾空格/)).toBeTruthy();
+
+    // "user/legacy" -> blocked, explanation shown
+    fireEvent.click(screen.getByText("user/legacy"));
+    expect(screen.queryByRole("button", { name: /^删除/ })).toBeNull();
+    expect(screen.getByText(/路径不一致/)).toBeTruthy();
+
+    // "a/one" -> exact relative path match IS deletable
+    fireEvent.click(screen.getByText("a/one"));
+    expect(screen.getByRole("button", { name: /删除/ })).toBeTruthy();
+  });
+
+  it("aborts with 0 DELETEs on A->B->A scope round-trip while confirm dialog is open (P0-2)", async () => {
+    state.mgmtProfile = null; // default
+    state.skills = [
+      {
+        name: "return-skill",
+        description: "Return test",
+        category: "devops",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/return-skill",
+      },
+    ];
+    state.fetchSkillsFresh.mockResolvedValue(state.skills);
+
+    const { rerenderLive } = renderSkills();
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    await screen.findByRole("dialog");
+
+    // Scope round-trip: default -> work -> default
+    state.mgmtProfile = "work";
+    rerenderLive(1);
+    state.mgmtProfile = null;
+    rerenderLive(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("已取消删除");
+    });
+    expect(state.deleteMutateAsync).not.toHaveBeenCalled();
+    expect(state.fetchSkillsFresh).not.toHaveBeenCalled();
+  });
+
+  it("aborts with 0 DELETEs when SkillsRoute unmounts while global ConfirmDialog stays open (P0-2)", async () => {
+    state.skills = [
+      {
+        name: "mount-skill",
+        description: "Unmount test",
+        category: "devops",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/mount-skill",
+      },
+    ];
+    state.fetchSkillsFresh.mockResolvedValue(state.skills);
+
+    function Shell({ showSkills }: { showSkills: boolean }) {
+      return (
+        <MemoryRouter initialEntries={["/skills"]}>
+          <ConfirmProvider>
+            {showSkills ? <SkillsRoute /> : <div data-testid="other-route">Other</div>}
+          </ConfirmProvider>
+        </MemoryRouter>
+      );
+    }
+
+    const view = render(<Shell showSkills />);
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    await screen.findByRole("dialog");
+
+    // Unmount SkillsRoute while ConfirmProvider keeps the dialog alive
+    view.rerender(<Shell showSkills={false} />);
+    expect(screen.getByTestId("other-route")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(state.deleteMutateAsync).not.toHaveBeenCalled();
+    expect(state.fetchSkillsFresh).not.toHaveBeenCalled();
+  });
+
+  it("aborts with 0 DELETEs when fresh re-check finds same name replaced at a different source_path (P0-2)", async () => {
+    state.skills = [
+      {
+        name: "original",
+        description: "Original body",
+        category: "custom",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/original",
+      },
+    ];
+    // Fresh non-cached GET returns the same name now pointing to replacement/other!
+    state.fetchSkillsFresh.mockResolvedValueOnce([
+      {
+        name: "original",
+        description: "Replaced body",
+        category: "replacement",
+        enabled: true,
+        provenance: "agent",
+        source_path: "/tmp/.hermes/skills/replacement/other",
+      },
+    ]);
+
+    renderSkills();
+    fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
+    fireEvent.click(screen.getByRole("button", { name: /删除/ }));
+    await screen.findByRole("dialog");
+
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("已取消删除");
+    });
+    expect(state.fetchSkillsFresh).toHaveBeenCalledWith("default", expect.any(AbortSignal));
+    expect(state.deleteMutateAsync).not.toHaveBeenCalled();
   });
 });

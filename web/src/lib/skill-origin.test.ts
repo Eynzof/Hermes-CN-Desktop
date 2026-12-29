@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
-import { isSkillDeletable, isUserSkill, resolveSkillOrigin, skillDirectory } from "./skill-origin";
+import {
+  isSkillDeletable,
+  isUserSkill,
+  resolveSkillOrigin,
+  skillDeleteBlockReason,
+  skillDirectory,
+} from "./skill-origin";
 
 function skill(overrides: Partial<SkillInfo>): SkillInfo {
   return {
@@ -53,5 +59,60 @@ describe("skill origin", () => {
     expect(isSkillDeletable(skill({ origin: "user" }))).toBe(true);
     expect(isSkillDeletable(skill({ origin: "builtin" }))).toBe(false);
     expect(isSkillDeletable(skill({ origin: "external" }))).toBe(false);
+  });
+
+  it("blocks leading/trailing whitespace names and mismatched slash names while allowing exact path-disambiguated duplicates (P0-1)", () => {
+    // Trailing/leading whitespace: Core strips query param and could delete sibling "dash"
+    const trailingSpace = skill({
+      name: "dash ",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/first",
+    });
+    const leadingSpace = skill({
+      name: " dash",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/lead",
+    });
+    expect(isSkillDeletable(trailingSpace)).toBe(false);
+    expect(isSkillDeletable(leadingSpace)).toBe(false);
+    expect(skillDeleteBlockReason(trailingSpace)).toContain("首尾空格");
+
+    // Standalone YAML name containing `/` that does not match directory path
+    const mismatchedSlash = skill({
+      name: "user/legacy",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/custom/pretty",
+      skill_file: "/tmp/.hermes/skills/custom/pretty/SKILL.md",
+    });
+    expect(isSkillDeletable(mismatchedSlash)).toBe(false);
+    expect(skillDeleteBlockReason(mismatchedSlash)).toContain("路径不一致");
+
+    // Nested suffix mismatch must also be rejected
+    const nestedMismatch = skill({
+      name: "a/one",
+      provenance: "agent",
+      source_path: "/tmp/.hermes/skills/nested/a/one",
+    });
+    expect(isSkillDeletable(nestedMismatch)).toBe(false);
+
+    // Same-tier duplicate whose relative path matches `a/one` stays deletable (POSIX + Windows)
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "a/one",
+          provenance: "agent",
+          source_path: "/tmp/.hermes/skills/a/one",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isSkillDeletable(
+        skill({
+          name: "a/one",
+          provenance: "agent",
+          source_path: "C:\\Users\\enzo\\.hermes\\skills\\a\\one",
+        }),
+      ),
+    ).toBe(true);
   });
 });

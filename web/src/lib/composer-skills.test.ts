@@ -7,9 +7,11 @@ import {
   filterTopLevelSlashSkills,
   getLeadingSlashToken,
   getSkillNamespaceToken,
+  isReservedSlashCommandToken,
   parseLeadingSlashCommand,
   replaceLeadingSlashToken,
   resolveComposerSkillCommand,
+  slugifySkillName,
 } from "./composer-skills";
 
 function skill(overrides: Partial<SkillInfo>): SkillInfo {
@@ -157,5 +159,53 @@ describe("composer skill slash helpers", () => {
     expect(filterTopLevelSlashSkills(skills, "custom").map((item) => item.skill.name)).toEqual([
       "my-custom",
     ]);
+  });
+
+  it("aligns slug normalization, built-in collision guards, and duplicate filtering with Core agent/skill_commands.py (P1-1)", () => {
+    expect(slugifySkillName("dev_probe")).toBe("dev-probe");
+    expect(slugifySkillName("review.me")).toBe("reviewme");
+    expect(slugifySkillName("My Display")).toBe("my-display");
+    expect(slugifySkillName("user/legacy")).toBe("userlegacy");
+    expect(slugifySkillName("小说拆条")).toBe("小说拆条");
+
+    expect(isReservedSlashCommandToken("queue")).toBe(true);
+    expect(isReservedSlashCommandToken("q")).toBe(true);
+    expect(isReservedSlashCommandToken("compress")).toBe(true);
+    expect(isReservedSlashCommandToken("dev-probe")).toBe(false);
+
+    // Offline fallback (no rawCatalog): normalizes slugs, excludes built-in collisions (queue),
+    // excludes same-tier path duplicates (dup/one) and normalized slug collisions (foo_bar vs foo-bar).
+    const offlineSkills = [
+      skill({ name: "normal-cmd", provenance: "agent" }),
+      skill({ name: "dev_probe", provenance: "agent" }),
+      skill({ name: "review.me", provenance: "agent" }),
+      skill({ name: "My Display", provenance: "agent" }),
+      skill({ name: "queue", provenance: "agent" }),
+      skill({ name: "dup/one", provenance: "agent", source_path: "/tmp/.hermes/skills/dup/one" }),
+      skill({ name: "foo_bar", provenance: "agent" }),
+      skill({ name: "foo-bar", provenance: "agent" }),
+    ];
+
+    const filtered = filterTopLevelSlashSkills(offlineSkills, "", 20);
+    expect(filtered.map((c) => c.commandToken)).toEqual([
+      "normal-cmd",
+      "dev-probe",
+      "reviewme",
+      "my-display",
+    ]);
+    expect(filtered.map((c) => c.command)).toEqual([
+      "/skill normal-cmd",
+      "/skill dev-probe",
+      "/skill reviewme",
+      "/skill my-display",
+    ]);
+
+    // Never allow a Core built-in command token to slip through resolveComposerSkillCommand
+    expect(resolveComposerSkillCommand("/skill queue run-check", ["queue", "normal-cmd"])).toBeNull();
+    expect(resolveComposerSkillCommand("/skill My Display run-check", ["My Display"])).toBeNull();
+    expect(resolveComposerSkillCommand("/skill my-display run-check", ["my-display"])).toEqual({
+      name: "my-display",
+      arg: "run-check",
+    });
   });
 });

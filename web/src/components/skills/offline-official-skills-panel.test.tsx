@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OfficialSkillItem } from "@hermes/protocol";
 
@@ -34,6 +34,7 @@ vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
 }));
 
+import { __resetOfflineOfficialInstallStoreForTests } from "./offline-official-install-store";
 import { OfflineOfficialSkillsPanel } from "./offline-official-skills-panel";
 
 function officialSkill(overrides: Partial<OfficialSkillItem>): OfficialSkillItem {
@@ -54,6 +55,7 @@ function officialSkill(overrides: Partial<OfficialSkillItem>): OfficialSkillItem
 
 afterEach(() => {
   cleanup();
+  __resetOfflineOfficialInstallStoreForTests();
   hookState.supported = true;
   hookState.skills = [];
   hookState.isLoading = false;
@@ -175,5 +177,87 @@ describe("OfflineOfficialSkillsPanel", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("skill-a");
     expect(alert.textContent).toContain("Target directory already exists");
+  });
+
+  it("keeps in-flight install disabled across tab unmount/remount so duplicate POST never fires (P1-2)", async () => {
+    hookState.skills = [
+      officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
+    ];
+    let resolveInstall!: (v: unknown) => void;
+    hookState.installMutateAsync.mockImplementation(
+      () => new Promise((resolve) => { resolveInstall = resolve; }),
+    );
+
+    const view = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
+    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+    expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
+
+    // Simulate switching away to "我的技能" (unmount) and back (remount) while POST is still pending
+    view.unmount();
+    render(<OfflineOfficialSkillsPanel profileOverride="default" />);
+
+    const remountedBtn = screen.getByRole("button", { name: /安装 skill-a/ }) as HTMLButtonElement;
+    expect(remountedBtn.disabled).toBe(true);
+    fireEvent.click(remountedBtn);
+    expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
+
+    resolveInstall({
+      ok: true,
+      name: "skill-a",
+      identifier: "official/devops/skill-a",
+      install_path: "devops/skill-a",
+      already_installed: false,
+      message: "Installed",
+    });
+    await waitFor(() => expect(remountedBtn.disabled).toBe(false));
+  });
+
+  it("isolates install feedback per profile so late profile A resolution never erases profile B notice (P1-2)", async () => {
+    hookState.skills = [
+      officialSkill({ name: "skill-a", identifier: "official/devops/skill-a", installed: false }),
+    ];
+    let resolveDefault!: (v: unknown) => void;
+    let resolveWork!: (v: unknown) => void;
+    hookState.installMutateAsync.mockImplementation(({ profile }: { profile: string }) => {
+      if (profile === "default") {
+        return new Promise((resolve) => { resolveDefault = resolve; });
+      }
+      return new Promise((resolve) => { resolveWork = resolve; });
+    });
+
+    const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
+    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+
+    // Switch to work and install same skill; work resolves first
+    rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
+    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+
+    resolveWork({
+      ok: true,
+      name: "skill-a",
+      identifier: "official/devops/skill-a",
+      install_path: "devops/skill-a",
+      already_installed: false,
+      message: "Installed work",
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/已离线安装.*skill-a.*work/)).toBeTruthy();
+    });
+
+    // Late default resolution must NOT erase work's visible banner or show default's banner under work
+    await act(async () => {
+      resolveDefault({
+        ok: true,
+        name: "skill-a",
+        identifier: "official/devops/skill-a",
+        install_path: "devops/skill-a",
+        already_installed: false,
+        message: "Installed default",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/已离线安装.*skill-a.*work/)).toBeTruthy();
+    expect(screen.queryByText(/已离线安装.*skill-a.*default/)).toBeNull();
   });
 });

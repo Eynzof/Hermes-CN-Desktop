@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ChatSearchIcon,
   CtrlCheckIcon,
@@ -17,17 +17,17 @@ import {
   translateCategory,
   translateSkill,
 } from "@/lib/skill-translations";
+import {
+  clearOfflineInstallFeedback,
+  offlineInstallKey,
+  setOfflineInstallFeedback,
+  startOfflineInstallDeduped,
+  useOfflineInstallSnapshot,
+} from "./offline-official-install-store";
 import { formatOfficialSkillInstallError } from "./skill-errors";
 import s from "./offline-official-skills-panel.module.css";
 
 type InstallFilter = "all" | "available" | "installed";
-
-interface FeedbackNotice {
-  owner: string;
-  tone: "success" | "danger" | "info";
-  text: string;
-  installedSkillName?: string;
-}
 
 export interface OfflineOfficialSkillsPanelProps {
   profileOverride?: string | null;
@@ -43,13 +43,11 @@ export function OfflineOfficialSkillsPanel({
 
   const catalogQuery = useOfficialOfflineSkills(profileOverride);
   const installMutation = useInstallOfficialSkill(profileOverride);
+  const { inFlightKeys, feedbackByProfile } = useOfflineInstallSnapshot();
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<InstallFilter>("all");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
-  const [installingKeys, setInstallingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const installingKeysRef = useRef<Set<string>>(new Set());
-  const [feedback, setFeedback] = useState<FeedbackNotice | null>(null);
 
   const skills = useMemo<OfficialSkillItem[]>(
     () => (catalogQuery.data?.supported ? catalogQuery.data.skills : []),
@@ -109,27 +107,25 @@ export function OfflineOfficialSkillsPanel({
     });
   }, [effectiveCategory, search, skills, statusFilter]);
 
-  const installKeyOf = (owner: string, identifier: string) => `${owner}:${identifier}`;
   const isInstalling = (identifier: string) =>
-    installingKeys.has(installKeyOf(targetProfile, identifier));
+    inFlightKeys.has(offlineInstallKey(targetProfile, identifier));
 
   const handleInstall = async (item: OfficialSkillItem) => {
     const owner = targetProfile;
-    const key = installKeyOf(owner, item.identifier);
-    if (installingKeysRef.current.has(key)) return;
-
-    installingKeysRef.current.add(key);
-    setInstallingKeys(new Set(installingKeysRef.current));
-    if (feedback?.owner === owner) setFeedback(null);
-
     const displayName = translateSkill(item.name, item.description).displayName;
-    try {
-      const result = await installMutation.mutateAsync({
+
+    const work = startOfflineInstallDeduped(owner, item.identifier, () =>
+      installMutation.mutateAsync({
         identifier: item.identifier,
         profile: owner,
-      });
-      setFeedback({
-        owner,
+      }),
+    );
+    if (!work) return;
+
+    clearOfflineInstallFeedback(owner);
+    try {
+      const result = await work;
+      setOfflineInstallFeedback(owner, {
         tone: result.already_installed ? "info" : "success",
         text: result.already_installed
           ? `「${displayName}」已在档案「${owner}」中安装。`
@@ -137,18 +133,14 @@ export function OfflineOfficialSkillsPanel({
         installedSkillName: result.name || item.name,
       });
     } catch (error) {
-      setFeedback({
-        owner,
+      setOfflineInstallFeedback(owner, {
         tone: "danger",
         text: formatOfficialSkillInstallError(displayName, error),
       });
-    } finally {
-      installingKeysRef.current.delete(key);
-      setInstallingKeys(new Set(installingKeysRef.current));
     }
   };
 
-  const visibleFeedback = feedback?.owner === targetProfile ? feedback : null;
+  const visibleFeedback = feedbackByProfile.get(targetProfile) ?? null;
 
   return (
     <section className={s.page} aria-label="内置官方技能库（离线）">
@@ -199,7 +191,7 @@ export function OfflineOfficialSkillsPanel({
                   查看已安装技能
                 </Button>
               ) : null}
-              <Button variant="ghost" size="xs" onClick={() => setFeedback(null)}>
+              <Button variant="ghost" size="xs" onClick={() => clearOfflineInstallFeedback(targetProfile)}>
                 关闭
               </Button>
             </>

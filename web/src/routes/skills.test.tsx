@@ -35,6 +35,7 @@ vi.mock("@/hooks/use-skills", () => ({
     reset: vi.fn(),
   }),
   useDeleteSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  fetchSkillsFresh: vi.fn(async () => mockSkillsState.skills),
   useOfficialOfflineSkills: () => ({
     data: { supported: true, skills: [] },
     isLoading: false,

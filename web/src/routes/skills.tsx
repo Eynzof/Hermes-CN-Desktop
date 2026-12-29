@@ -22,11 +22,11 @@ import {
 import {
   useBundledSkills,
   useCopyBuiltinSkill,
-  useDeleteSkill,
   useSkills,
   useSwitchBundledSkills,
   useToggleSkill,
 } from "@/hooks/use-skills";
+import { useSafeSkillDelete } from "@/hooks/use-safe-skill-delete";
 import {
   useActiveProfileName,
   useManagementProfile,
@@ -42,15 +42,12 @@ import {
   translateSkill,
 } from "@/lib/skill-translations";
 import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
-import { getProfileSwitchGeneration } from "@/lib/session-profile";
-import { useConfirm } from "@/lib/use-confirm";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
 import { CopySkillDialog } from "@/components/skills/copy-skill-dialog";
 import { OfflineOfficialSkillsPanel } from "@/components/skills/offline-official-skills-panel";
-import { formatSkillDeleteError } from "@/components/skills/skill-errors";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
-import { isSkillDeletable, isUserSkill } from "@/lib/skill-origin";
+import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
 import {
   CategorySwitch,
   SkillDetail,
@@ -166,10 +163,8 @@ export function SkillsRoute() {
     }, { replace: true });
   }, [awaitingDeepLink, scope, setSearchParams]);
 
-  const { confirm } = useConfirm();
-  const { data: skills, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
+  const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
   const toggleSkill = useToggleSkill(scope);
-  const deleteSkill = useDeleteSkill(scope);
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
@@ -195,13 +190,20 @@ export function SkillsRoute() {
   const [toggleErrors, setToggleErrors] = useState<Array<{ key: string; owner: string; message: string }>>([]);
   const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
   const pendingToggleKeysRef = useRef<Set<string>>(new Set());
-  const [pendingDeleteKeys, setPendingDeleteKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingDeleteKeysRef = useRef<Set<string>>(new Set());
   const selectedFromQuery = searchParams.get("skill");
 
   const managedProfileName = scope || active;
-  const managedProfileRef = useRef(managedProfileName);
-  managedProfileRef.current = managedProfileName;
+  const { handleDeleteSkill, isSkillDeletePending } = useSafeSkillDelete({
+    scope,
+    managedProfileName,
+    essential,
+    skillsDataUpdatedAt: dataUpdatedAt ?? 0,
+    refetch,
+    onDeleted: (deletedName) => {
+      setSelectedName((current) => (current === deletedName ? null : current));
+    },
+    onFeedback: setUserActionMessage,
+  });
 
   useEffect(() => {
     setUserActionMessage(null);
@@ -338,8 +340,6 @@ export function SkillsRoute() {
   const toggleKeyOf = (owner: string, skillName: string) => `${owner}:${skillName}`;
   const isSkillTogglePending = (skillName: string): boolean =>
     pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName));
-  const isSkillDeletePending = (skillName: string): boolean =>
-    pendingDeleteKeys.has(toggleKeyOf(managedProfileName, skillName));
 
   const handleToggleSkill = async (sk: SkillInfo) => {
     const owner = managedProfileName;
@@ -357,59 +357,6 @@ export function SkillsRoute() {
     } finally {
       pendingToggleKeysRef.current.delete(key);
       setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
-    }
-  };
-
-  const handleDeleteSkill = async (sk: SkillInfo) => {
-    const owner = managedProfileName;
-    const key = toggleKeyOf(owner, sk.name);
-    if (!isSkillDeletable(sk, essential) || pendingDeleteKeysRef.current.has(key)) return;
-    const startGeneration = getProfileSwitchGeneration();
-    const displayName = translateSkill(sk.name, sk.description).displayName;
-    const confirmed = await confirm({
-      title: `删除技能「${displayName}」？`,
-      body: (
-        <>
-          将从档案 <code>{owner}</code> 永久删除技能 <code>{sk.name}</code>，此操作无法撤销。
-        </>
-      ),
-      confirmLabel: "确认删除",
-      cancelLabel: "取消",
-      danger: true,
-      focusMessage: true,
-    });
-    if (!confirmed) return;
-    if (
-      managedProfileRef.current !== owner ||
-      getProfileSwitchGeneration() !== startGeneration
-    ) {
-      setUserActionMessage({
-        tone: "error",
-        text: `确认期间目标档案已切换，已取消删除档案「${owner}」中的技能「${sk.name}」。`,
-      });
-      return;
-    }
-    pendingDeleteKeysRef.current.add(key);
-    setPendingDeleteKeys(new Set(pendingDeleteKeysRef.current));
-    setUserActionMessage(null);
-    try {
-      await deleteSkill.mutateAsync({ name: sk.name, profile: owner });
-      if (managedProfileRef.current === owner) {
-        if (selectedName === sk.name) setSelectedName(null);
-        setUserActionMessage({
-          tone: "ok",
-          text: `已从档案「${owner}」删除技能「${sk.name}」。`,
-        });
-      }
-    } catch (err) {
-      const { message, shouldRefetch } = formatSkillDeleteError(sk.name, err);
-      if (shouldRefetch) void refetch();
-      if (managedProfileRef.current === owner) {
-        setUserActionMessage({ tone: "error", text: message });
-      }
-    } finally {
-      pendingDeleteKeysRef.current.delete(key);
-      setPendingDeleteKeys(new Set(pendingDeleteKeysRef.current));
     }
   };
 
@@ -740,6 +687,7 @@ export function SkillsRoute() {
               essential={isRequiredCoreSkill(selected, essential)}
               pending={isSkillTogglePending(selected.name)}
               deletable={tab === "user" && isSkillDeletable(selected, essential)}
+              deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
               deleting={isSkillDeletePending(selected.name)}
               onToggle={() => void handleToggleSkill(selected)}
               onDelete={() => void handleDeleteSkill(selected)}

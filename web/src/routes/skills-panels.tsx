@@ -175,6 +175,7 @@ export interface SkillDetailProps {
   essential: boolean;
   pending?: boolean;
   deletable?: boolean;
+  deleteBlockReason?: string | null;
   deleting?: boolean;
   onToggle: () => void;
   onDelete?: () => void;
@@ -184,6 +185,7 @@ export function SkillDetail({
   essential,
   pending = false,
   deletable = false,
+  deleteBlockReason = null,
   deleting = false,
   skill,
   tab,
@@ -294,6 +296,12 @@ export function SkillDetail({
                 ? `${lockReason} 如需参考或改写，可复制一份到“我的技能”。`
                 : "内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。"}
             </span>
+          </div>
+        )}
+        {tab === "user" && !deletable && deleteBlockReason && (
+          <div className={s.readonlyNotice}>
+            <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
+            <span>{deleteBlockReason}</span>
           </div>
         )}
       </div>

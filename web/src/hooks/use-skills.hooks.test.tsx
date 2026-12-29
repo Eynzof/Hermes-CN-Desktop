@@ -312,4 +312,82 @@ describe("useSkills window-focus refresh (#770)", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("uses exact invalidation so skills focus refresh never double-fetches official-offline catalog, and throttles HTTP 500 bursts (P1-3)", async () => {
+    let now = 200_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      let officialCalls = 0;
+      let listCalls = 0;
+      transportMocks.fetchJSON.mockImplementation((path: string) => {
+        if (path.startsWith("/api/skills/hub/official")) {
+          officialCalls += 1;
+          return Promise.resolve({ skills: [] });
+        }
+        listCalls += 1;
+        return Promise.resolve([]);
+      });
+
+      const { wrapper } = createWrapper();
+      // Mount both useSkills and useOfficialOfflineSkills (exact SkillsRoute setup)
+      const { rerender } = renderHook(
+        ({ profile }: { profile: string }) => {
+          const list = useSkills(profile);
+          const official = useOfficialOfflineSkills(profile);
+          return { list, official };
+        },
+        { wrapper, initialProps: { profile: "default" } },
+      );
+
+      await waitFor(() => expect(officialCalls).toBe(1));
+      await waitFor(() => expect(listCalls).toBe(1));
+
+      // Switch to work, wait 2.1s, focus ONCE -> official catalog must fire ONLY 1 GET (not 2!)
+      rerender({ profile: "work" });
+      await waitFor(() => expect(officialCalls).toBe(2));
+      await waitFor(() => expect(listCalls).toBe(2));
+
+      now += SKILLS_FOCUS_REFETCH_MIN_GAP_MS + 100;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(officialCalls).toBe(3));
+      await waitFor(() => expect(listCalls).toBe(3));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(officialCalls).toBe(3);
+
+      // Now simulate HTTP 500 on official catalog and burst focus at 0ms, 40ms, 80ms -> ONLY 1 GET!
+      transportMocks.fetchJSON.mockImplementation((path: string) => {
+        if (path.startsWith("/api/skills/hub/official")) {
+          officialCalls += 1;
+          return Promise.reject(new Error("HTTP 500: Internal Server Error"));
+        }
+        listCalls += 1;
+        return Promise.resolve([]);
+      });
+
+      now += SKILLS_FOCUS_REFETCH_MIN_GAP_MS + 100;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(officialCalls).toBe(4));
+
+      now += 40;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      now += 40;
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(officialCalls).toBe(4);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

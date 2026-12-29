@@ -39,7 +39,7 @@ import { submitRecoverablePrompt } from "@/lib/prompt-delivery";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-prompt";
-import { resolveComposerSkillCommand } from "@/lib/composer-skills";
+import { isReservedSlashCommandToken, resolveComposerSkillCommand } from "@/lib/composer-skills";
 import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import {
   rememberAnnouncedWorkspace,
@@ -370,7 +370,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           payload.text,
           payload.skillCommandNames,
         );
-        if (skillCommand) {
+        if (skillCommand && !isReservedSlashCommandToken(skillCommand.name)) {
           const dispatched = await dispatchCommand(
             sessionId,
             skillCommand.name,

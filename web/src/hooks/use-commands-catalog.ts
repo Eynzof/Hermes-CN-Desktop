@@ -14,6 +14,13 @@ export interface UseCommandsCatalogOptions {
 
 const CATALOG_CACHE_TTL_MS = 60_000;
 const catalogCache = new Map<string, { data: CommandsCatalogResult | null; fetchedAt: number }>();
+const invalidationListeners = new Set<() => void>();
+
+/** Clear cached Core `commands.catalog` snapshots after skill mutations so `/` stays in sync. */
+export function invalidateCommandsCatalogCache(): void {
+  catalogCache.clear();
+  for (const listener of invalidationListeners) listener();
+}
 
 /**
  * Fetch Core's `commands.catalog` over the gateway and build the localized
@@ -90,6 +97,16 @@ export function useCommandsCatalog({
     }
     void fetchCatalog(false);
   }, [cacheKey, fetchCatalog]);
+
+  useEffect(() => {
+    const onInvalidate = () => {
+      void fetchCatalog(true);
+    };
+    invalidationListeners.add(onInvalidate);
+    return () => {
+      invalidationListeners.delete(onInvalidate);
+    };
+  }, [fetchCatalog]);
 
   const commands = useMemo<SlashCommandEntry[]>(
     () =>

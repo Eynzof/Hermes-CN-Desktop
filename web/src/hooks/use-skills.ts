@@ -3,7 +3,9 @@ import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey 
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
   BundledSkillsStatus,
   MutationOkResponse,
@@ -42,6 +44,35 @@ export interface DeleteSkillInput {
   profile?: string;
 }
 
+// Per-QueryClient last request start timestamps (includes mounts, manual refetches,
+// focus refreshes, AND failed HTTP 500 attempts) so rapid focus bursts never bypass
+// the 2,000ms throttle window.
+const lastAttemptByClient = new WeakMap<QueryClient, Map<string, number>>();
+const inFlightOfficialInstalls = new Map<string, Promise<OfficialSkillInstallResponse>>();
+
+function getLastAttemptMap(qc: QueryClient): Map<string, number> {
+  let map = lastAttemptByClient.get(qc);
+  if (!map) {
+    map = new Map();
+    lastAttemptByClient.set(qc, map);
+  }
+  return map;
+}
+
+function recordQueryAttempt(qc: QueryClient, keySignature: string): void {
+  getLastAttemptMap(qc).set(keySignature, Date.now());
+}
+
+function lastQueryActivityAt(
+  qc: QueryClient,
+  queryKey: QueryKey,
+  keySignature: string,
+): number {
+  const state = qc.getQueryState(queryKey);
+  const recorded = getLastAttemptMap(qc).get(keySignature) ?? 0;
+  return Math.max(recorded, state?.dataUpdatedAt ?? 0, state?.errorUpdatedAt ?? 0);
+}
+
 export function isUnsupportedSkillEndpointError(error: unknown): boolean {
   return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
 }
@@ -77,10 +108,27 @@ function explicitProfilePath(path: string, profile: string): string {
 }
 
 /**
+ * Non-cached fresh `GET /api/skills?profile=<profile>` fetch used before
+ * destructive skill deletion (P0-2) to re-verify target identity and protection
+ * flags against live Core state.
+ */
+export async function fetchSkillsFresh(
+  profile: string,
+  signal?: AbortSignal,
+): Promise<SkillInfo[]> {
+  return fetchJSON(
+    explicitProfilePath("/api/skills", profile),
+    { signal },
+    SkillsResponse,
+  );
+}
+
+/**
  * TanStack Query v5 default focusManager only listens to `visibilitychange`,
  * which does not fire on desktop window switch when the app stays visible behind
- * Finder/Terminal. Subscribe to `window` `focus` with a minimum gap so external
- * skill edits refresh cleanly without thrashing.
+ * Finder/Terminal. Subscribe to `window` `focus` with an exact-key invalidation
+ * and a shared 2,000ms attempt-based throttle so external skill edits refresh
+ * cleanly without cross-key bleed or 500-retry bursts.
  */
 function useFocusRefreshQuery(
   qc: QueryClient,
@@ -93,8 +141,10 @@ function useFocusRefreshQuery(
     const onFocus = () => {
       const state = qc.getQueryState(queryKey);
       if (!state || state.fetchStatus === "fetching") return;
-      if (Date.now() - state.dataUpdatedAt < SKILLS_FOCUS_REFETCH_MIN_GAP_MS) return;
-      void qc.invalidateQueries({ queryKey, refetchType: "active" });
+      const last = lastQueryActivityAt(qc, queryKey, keySignature);
+      if (Date.now() - last < SKILLS_FOCUS_REFETCH_MIN_GAP_MS) return;
+      recordQueryAttempt(qc, keySignature);
+      void qc.invalidateQueries({ queryKey, exact: true, refetchType: "active" });
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -109,17 +159,27 @@ export function useSkills(profileOverride?: string | null) {
   const active = useActiveProfileName();
   const eff = profileOverride || active;
   const queryKey = ["skills", eff] as const;
+  const keySignature = JSON.stringify(queryKey);
 
   useFocusRefreshQuery(qc, queryKey, true);
 
   return useQuery<SkillInfo[]>({
     queryKey,
-    queryFn: ({ signal }) =>
-      fetchJSON(scopedPath("/api/skills", eff, profileOverride), { signal }, SkillsResponse),
+    queryFn: ({ signal }) => {
+      recordQueryAttempt(qc, keySignature);
+      return fetchJSON(scopedPath("/api/skills", eff, profileOverride), { signal }, SkillsResponse);
+    },
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
-    refetchOnWindowFocus: (query) =>
-      Date.now() - query.state.dataUpdatedAt >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
+    refetchOnWindowFocus: (query) => {
+      if (query.state.fetchStatus === "fetching") return false;
+      const last = Math.max(
+        getLastAttemptMap(qc).get(keySignature) ?? 0,
+        query.state.dataUpdatedAt,
+        query.state.errorUpdatedAt,
+      );
+      return Date.now() - last >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS;
+    },
   });
 }
 
@@ -137,7 +197,10 @@ export function useToggleSkill(profileOverride?: string | null) {
       );
     },
     // 失效所有档案的 skills query（含 scoped 与活跃），两边都会重新拉。
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
+    onSuccess: () => {
+      invalidateCommandsCatalogCache();
+      return qc.invalidateQueries({ queryKey: ["skills"] });
+    },
   });
 }
 
@@ -179,7 +242,10 @@ export function useSwitchBundledSkills(profileOverride?: string | null) {
         BundledSkillsStatus,
       );
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
+    onSuccess: () => {
+      invalidateCommandsCatalogCache();
+      return qc.invalidateQueries({ queryKey: ["skills"] });
+    },
   });
 }
 
@@ -197,12 +263,14 @@ export function useOfficialOfflineSkills(
   const eff = explicitProfile(profileOverride || active);
   const enabled = options?.enabled ?? true;
   const queryKey = ["skills", eff, "official-offline"] as const;
+  const keySignature = JSON.stringify(queryKey);
 
   useFocusRefreshQuery(qc, queryKey, enabled);
 
   return useQuery<OfficialOfflineCatalogState>({
     queryKey,
     queryFn: async ({ signal }) => {
+      recordQueryAttempt(qc, keySignature);
       try {
         const data = await fetchJSON(
           explicitProfilePath("/api/skills/hub/official?offline_only=true", eff),
@@ -231,8 +299,15 @@ export function useOfficialOfflineSkills(
     retry: false,
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
-    refetchOnWindowFocus: (query) =>
-      Date.now() - query.state.dataUpdatedAt >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
+    refetchOnWindowFocus: (query) => {
+      if (query.state.fetchStatus === "fetching") return false;
+      const last = Math.max(
+        getLastAttemptMap(qc).get(keySignature) ?? 0,
+        query.state.dataUpdatedAt,
+        query.state.errorUpdatedAt,
+      );
+      return Date.now() - last >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS;
+    },
   });
 }
 
@@ -244,13 +319,23 @@ export function useInstallOfficialSkill(profileOverride?: string | null) {
   return useMutation<OfficialSkillInstallResponse, Error, InstallOfficialSkillInput>({
     mutationFn: ({ identifier, profile }) => {
       const targetProfile = explicitProfile(profile || eff);
-      return postJSON(
+      const dedupeKey = `${targetProfile}::${identifier}`;
+      const existing = inFlightOfficialInstalls.get(dedupeKey);
+      if (existing) return existing;
+      const req = postJSON(
         explicitProfilePath("/api/skills/hub/official/install", targetProfile),
         { identifier, profile: targetProfile },
         OfficialSkillInstallResponse,
-      );
+      ).finally(() => {
+        inFlightOfficialInstalls.delete(dedupeKey);
+      });
+      inFlightOfficialInstalls.set(dedupeKey, req);
+      return req;
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
+    onSuccess: () => {
+      invalidateCommandsCatalogCache();
+      return qc.invalidateQueries({ queryKey: ["skills"] });
+    },
   });
 }
 
@@ -261,6 +346,11 @@ export function useDeleteSkill(profileOverride?: string | null) {
   const eff = explicitProfile(profileOverride || active);
   return useMutation<SkillDeleteResponse, Error, DeleteSkillInput>({
     mutationFn: ({ name, profile }) => {
+      if (hasBoundaryWhitespace(name)) {
+        return Promise.reject(
+          new Error("技能名称包含首尾空格，为避免误删同名技能已拒绝发送删除请求。"),
+        );
+      }
       const targetProfile = explicitProfile(profile || eff);
       return deleteJSON(
         explicitProfilePath(`/api/skills?name=${encodeURIComponent(name)}`, targetProfile),
@@ -270,6 +360,7 @@ export function useDeleteSkill(profileOverride?: string | null) {
     },
     onSuccess: (_result, input) => {
       const targetProfile = explicitProfile(input.profile || eff);
+      invalidateCommandsCatalogCache();
       return Promise.all([
         qc.invalidateQueries({ queryKey: ["skills"] }),
         qc.invalidateQueries({ queryKey: ["skill-markdown", targetProfile, input.name] }),
@@ -301,10 +392,13 @@ export function useCopyBuiltinSkill(profileOverride?: string | null) {
         SkillWriteResponse,
       );
     },
-    onSuccess: (_result, input) => Promise.all([
-      qc.invalidateQueries({ queryKey: ["skills", effectiveProfile] }),
-      qc.invalidateQueries({ queryKey: ["skill-markdown", effectiveProfile, input.name] }),
-    ]),
+    onSuccess: (_result, input) => {
+      invalidateCommandsCatalogCache();
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: ["skills", effectiveProfile] }),
+        qc.invalidateQueries({ queryKey: ["skill-markdown", effectiveProfile, input.name] }),
+      ]);
+    },
   });
 }
 
