@@ -48,6 +48,8 @@ interface TurnNavigatorProps {
   onSelectTurn: (turnId: string) => void;
   onJumpToLatest?: () => void;
   scrollMode?: TurnNavigatorScrollMode;
+  /** False for hidden keep-alive pooled timelines so global hotkeys only bind to the active chat. */
+  active?: boolean;
 }
 
 const MAX_SUMMARY_LENGTH = 240;
@@ -215,6 +217,42 @@ export function formatTurnTime(timestamp: number): string {
   return Number.isFinite(timestamp) ? TURN_TIME_FORMATTER.format(new Date(timestamp)) : "";
 }
 
+export function formatTurnDayGroup(timestamp: number, now: Date = new Date()): string {
+  if (!Number.isFinite(timestamp)) return "";
+  const date = new Date(timestamp);
+  const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOf(now) - startOf(date)) / 86_400_000);
+  if (diffDays === 0) return "今天";
+  if (diffDays === 1) return "昨天";
+  const md = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === now.getFullYear() ? md : `${date.getFullYear()}年${md}`;
+}
+
+export interface TurnDayGroup {
+  key: string;
+  label: string;
+  turns: TurnNavigatorItem[];
+}
+
+export function groupTurnsByDay(turns: readonly TurnNavigatorItem[], now: Date = new Date()): TurnDayGroup[] {
+  const groups: TurnDayGroup[] = [];
+  for (const turn of turns) {
+    const d = Number.isFinite(turn.createdAt) ? new Date(turn.createdAt) : null;
+    const key = d ? `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}` : "unknown";
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.turns.push(turn);
+    else groups.push({ key, label: formatTurnDayGroup(turn.createdAt, now), turns: [turn] });
+  }
+  return groups;
+}
+
+export function stepTurnId(turns: readonly TurnNavigatorItem[], activeTurnId: string | null | undefined, direction: -1 | 1): string | null {
+  if (!turns.length) return null;
+  const idx = activeTurnId ? turns.findIndex((t) => t.id === activeTurnId) : -1;
+  if (idx < 0) return (direction < 0 ? turns[turns.length - 1] : turns[0])?.id ?? null;
+  return turns[Math.max(0, Math.min(turns.length - 1, idx + direction))]?.id ?? null;
+}
+
 export function filterTurnNavigatorItems(turns: TurnNavigatorItem[], query: string): TurnNavigatorItem[] {
   const trimmed = query.trim().toLowerCase().replace(/第\s*(\d+)\s*轮/g, "第$1轮");
   if (!trimmed) return turns;
@@ -254,7 +292,7 @@ interface InteractionState {
 }
 
 export const TurnNavigator = memo(function TurnNavigator({
-  turns, activeTurnId = null, activeTurnStore, onSelectTurn, onJumpToLatest, scrollMode,
+  turns, activeTurnId = null, activeTurnStore, onSelectTurn, onJumpToLatest, scrollMode, active = true,
 }: TurnNavigatorProps) {
   const subscribedTurnId = useSyncExternalStore(
     activeTurnStore ? activeTurnStore.subscribe : noopSubscribe,
@@ -296,6 +334,7 @@ export const TurnNavigator = memo(function TurnNavigator({
   const hasUnread = scrollMode === "unread";
   const showStandaloneJump = !hasMultipleTurns && Boolean(onJumpToLatest) && scrollMode !== undefined && !isAtBottom;
   const filteredTurns = useMemo(() => filterTurnNavigatorItems(turns, searchQuery), [searchQuery, turns]);
+  const groupedTurns = useMemo(() => groupTurnsByDay(filteredTurns), [filteredTurns]);
 
   const clearHoverTimers = useCallback(() => {
     const state = ix.current;
@@ -413,6 +452,33 @@ export const TurnNavigator = memo(function TurnNavigator({
     if (buttonTop < track.scrollTop) track.scrollTop = Math.max(0, buttonTop - 16);
     else if (buttonBottom > track.scrollTop + track.clientHeight) track.scrollTop = buttonBottom - track.clientHeight + 16;
   }, [resolvedActiveTurnId, turns.length]);
+
+  useEffect(() => {
+    if (!active || !hasMultipleTurns) return;
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.closest('[aria-modal="true"]') && !rootRef.current?.contains(activeEl)) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "g") {
+        if (activeEl?.closest('[data-part="find-bar"]')) return;
+        event.preventDefault();
+        clearHoverTimers();
+        ix.current.highlightSource = "init";
+        setHighlightedTurnId(activeTurnIdRef.current ?? turnsRef.current[0]?.id ?? null);
+        setPopoverMode("pinned");
+        window.requestAnimationFrame(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); });
+        return;
+      }
+      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        const targetId = stepTurnId(turnsRef.current, activeTurnIdRef.current, event.key === "ArrowUp" ? -1 : 1);
+        if (!targetId) return;
+        event.preventDefault();
+        onSelectTurn(targetId);
+      }
+    };
+    document.addEventListener("keydown", handleGlobalKeyDown);
+    return () => document.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [active, clearHoverTimers, hasMultipleTurns, onSelectTurn]);
 
   useEffect(() => {
     if (!directoryOpen) return;
@@ -697,27 +763,30 @@ export const TurnNavigator = memo(function TurnNavigator({
             {filteredTurns.length === 0 ? (
               <div className={s.directoryEmpty}>没有找到匹配的消息</div>
             ) : (
-              filteredTurns.map((turn) => {
-                const active = turn.id === resolvedActiveTurnId;
-                const highlighted = turn.id === highlightedTurnId;
-                const timeLabel = formatTurnTime(turn.createdAt);
-                return (
-                  <button
-                    key={turn.id}
-                    ref={(node) => { if (node) directoryItemRefs.current.set(turn.id, node); else directoryItemRefs.current.delete(turn.id); }}
-                    type="button"
-                    className={s.directoryItem}
-                    data-active={active ? "true" : undefined}
-                    data-highlighted={highlighted ? "true" : undefined}
-                    aria-current={active ? "true" : undefined}
-                    onMouseEnter={() => { ix.current.highlightSource = "list"; setHighlightedTurnId(turn.id); }}
-                    onClick={() => { onSelectTurn(turn.id); closeDirectory(false); }}
-                  >
-                    <span className={s.directoryItemText}>{turn.summary}</span>
-                    {timeLabel ? <span className={s.directoryItemTime}>{timeLabel}</span> : null}
-                  </button>
-                );
-              })
+              groupedTurns.map((group) => (
+                <div key={group.key} className={s.directoryDayGroup} data-day-group={group.key}>
+                  {group.label ? <div className={s.directoryDayHeader} role="presentation">{group.label}</div> : null}
+                  {group.turns.map((turn) => {
+                    const activeTurn = turn.id === resolvedActiveTurnId;
+                    const highlighted = turn.id === highlightedTurnId;
+                    const timeLabel = formatTurnTime(turn.createdAt);
+                    return (
+                      <button
+                        key={turn.id}
+                        ref={(node) => { if (node) directoryItemRefs.current.set(turn.id, node); else directoryItemRefs.current.delete(turn.id); }}
+                        type="button" className={s.directoryItem}
+                        data-active={activeTurn ? "true" : undefined} data-highlighted={highlighted ? "true" : undefined}
+                        aria-current={activeTurn ? "true" : undefined}
+                        onMouseEnter={() => { ix.current.highlightSource = "list"; setHighlightedTurnId(turn.id); }}
+                        onClick={() => { onSelectTurn(turn.id); closeDirectory(false); }}
+                      >
+                        <span className={s.directoryItemText}>{turn.summary}</span>
+                        {timeLabel ? <span className={s.directoryItemTime}>{timeLabel}</span> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
             )}
           </div>
         </div>

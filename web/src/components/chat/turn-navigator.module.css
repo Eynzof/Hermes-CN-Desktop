@@ -316,6 +316,23 @@
   border-radius: 0 0 var(--h-radius-xl) var(--h-radius-xl);
 }
 
+.directoryDayGroup {
+  display: flex;
+  flex-direction: column;
+}
+
+.directoryDayHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 12px;
+  background: var(--h-bg-elevated);
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .directoryItem {
   display: flex;
   align-items: center;
