@@ -20,6 +20,7 @@ export function WeixinRecoveryBanners({
   onRetryClearHome: () => void;
   onRetryEnable: () => void;
 }) {
+  const isRestoreError = enableError?.kind === "restore";
   return (
     <>
       {pauseError ? (
@@ -43,16 +44,24 @@ export function WeixinRecoveryBanners({
         </div>
       ) : null}
       {enableError ? (
-        <div className={s.errorBox} role="alert" data-testid="weixin-enable-error">
+        <div
+          className={s.errorBox}
+          role="alert"
+          data-testid={isRestoreError ? "weixin-restore-enable-error" : "weixin-enable-error"}
+        >
           <SysFailIcon size={16} />
-          <span>微信凭据已保存，但重新启用平台失败：{enableError.message}</span>
+          <span>
+            {isRestoreError
+              ? `新微信凭据保存失败，原机器人与 Home 频道未改动，但恢复原机器人启用状态失败：${enableError.message}`
+              : `微信凭据已保存，但重新启用平台失败：${enableError.message}`}
+          </span>
           <button
             className={s.inlineBtn}
             type="button"
             onClick={onRetryEnable}
             disabled={busy}
           >
-            重试启用
+            {isRestoreError ? "重试恢复启用" : "重试启用"}
           </button>
         </div>
       ) : null}
