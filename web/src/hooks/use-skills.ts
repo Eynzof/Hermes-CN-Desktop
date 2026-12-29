@@ -178,6 +178,7 @@ export function useSkills(profileOverride?: string | null) {
   return useQuery<SkillInfo[]>({
     queryKey,
     queryFn: async ({ signal }) => {
+      const requestStartedAt = Date.now();
       recordQueryAttempt(qc, keySignature);
       const prev = qc.getQueryData<SkillInfo[]>(queryKey);
       const next = await fetchJSON(
@@ -186,7 +187,10 @@ export function useSkills(profileOverride?: string | null) {
         SkillsResponse,
       );
       if (prev !== undefined && enabledSkillsSignature(prev) !== enabledSkillsSignature(next)) {
-        invalidateCommandsCatalogForProfile(eff, { fromSkillsSync: true });
+        invalidateCommandsCatalogForProfile(eff, {
+          fromSkillsSync: true,
+          skillsRequestStartedAt: requestStartedAt,
+        });
       }
       return next;
     },
