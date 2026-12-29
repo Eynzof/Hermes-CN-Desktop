@@ -4,6 +4,7 @@ pub use app::run_with_extensions;
 pub mod autostart;
 pub mod background;
 pub mod bootstrap;
+pub mod bundled_skills_ledger;
 pub mod clipboard_media;
 pub mod coding_agents;
 pub mod commands;

@@ -16,21 +16,21 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { checkBundle, JUNK_DIRS, JUNK_FILES, validSkillName } from "./vendor-curated-skills.mjs";
+import { checkBundle, JUNK_DIRS, JUNK_FILES, sha256, validSkillName } from "./vendor-curated-skills.mjs";
 
 function usage() {
   console.log(`Usage: node scripts/stage-bundled-skills.mjs [options]
 
 Copies Hermes-CN-Core bundled skills into static/bundled-skills so Tauri
-bundles them into the desktop installer. By default this stages Core skills
-only; pass --with-curated (or --curated <dir>) to opt in to overlaying
-verified curated skills into an isolated subdirectory without overwriting
-Core skills on name conflicts.
+bundles them into the desktop installer. The default is Core-only. Use
+--curated-out static/bundled-curated-skills for the desktop ledger. Core
+scans its entire tree, so only custom non-production outputs may use overlays.
 
 Options:
   --source <dir>          Hermes-CN-Core checkout (default: ../Hermes-CN-Core, fallback: ../hermes-agent-cn)
   --skills <dir>          Existing Core skills directory to copy
-  --with-curated          Opt in to overlaying curated skills from curated-skills/ (default: off)
+  --curated-out <dir>     Stage a separate verified bundle, excluding Core names
+  --with-curated          Enable curated skills (legacy overlay for custom --out)
   --curated <dir>         Explicit curated skills root (implies --with-curated; errors if missing)
   --curated-subdir <name> Target subdirectory inside --out for curated skills (default: curated)
   --no-curated            Explicitly disable curated skills overlay
@@ -53,6 +53,8 @@ function hasFlag(argv, flag) {
 }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const coreResource = join(repoRoot, "static/bundled-skills");
+const curatedResource = join(repoRoot, "static/bundled-curated-skills");
 
 function defaultSourceRoot() {
   const preferred = resolve(repoRoot, "../Hermes-CN-Core");
@@ -280,41 +282,49 @@ function writeExclusiveGeneratedFile(path, content, rootDir) {
   writeFileSync(path, content, { flag: "wx" });
 }
 
-function swapDirAtomic(stagedDir, outDir, backupDir) {
-  const outStat = assertMissingOrRealDirectory(outDir, "output directory");
-  if (outStat !== null) {
-    renameSync(outDir, backupDir);
-    try {
-      renameSync(stagedDir, outDir);
-    } catch (swapErr) {
-      try {
-        renameSync(backupDir, outDir);
-      } catch (rollbackErr) {
-        throw new Error(
-          `failed to swap staged output (${swapErr.message}) AND rollback failed (${rollbackErr.message}); backup preserved at ${backupDir}`,
-        );
+// Keep the old trees until both directory renames succeed. If the second
+// publish fails, restore the first too (its conflict set may have changed).
+function publishDirectories(outputs) {
+  const undo = [];
+  try {
+    for (const { staged, dest, backup } of outputs) {
+      if (assertMissingOrRealDirectory(dest, "output directory")) {
+        renameSync(dest, backup);
+        undo.push(() => renameSync(backup, dest));
       }
-      throw swapErr;
+      renameSync(staged, dest);
+      undo.push(() => renameSync(dest, staged));
     }
-    rmSync(backupDir, { recursive: true, force: true });
-  } else {
-    renameSync(stagedDir, outDir);
+  } catch (err) {
+    const failures = [];
+    for (const restore of undo.reverse()) {
+      try {
+        restore();
+      } catch (rollbackErr) {
+        failures.push(rollbackErr.message);
+      }
+    }
+    if (failures.length) {
+      const backups = outputs.map((o) => o.backup).filter(existsSync);
+      throw new Error(`failed to publish (${err.message}) and roll back (${failures.join(", ")}); backups preserved at ${backups.join(", ")}`);
+    }
+    throw err;
   }
 }
 
 export function stageBundledSkills(options = {}) {
   const sourceRoot = resolve(options.sourceRoot ?? defaultSourceRoot());
   const sourceSkills = resolve(options.sourceSkills ?? join(sourceRoot, "skills"));
-  const outDir = resolve(options.outDir ?? join(repoRoot, "static/bundled-skills"));
+  const outDir = resolve(options.outDir ?? coreResource);
+  const curatedOutDir = options.curatedOutDir ? resolve(options.curatedOutDir) : null;
   const hasExplicitCuratedDir = options.curatedDir !== undefined && options.curatedDir !== null;
-  // Explicit opt-in: default false so release builds stay Core-only until Rust ledger wiring lands.
-  const includeCurated =
-    options.includeCurated ?? (hasExplicitCuratedDir ? true : false);
+  const includeCurated = options.includeCurated ?? (hasExplicitCuratedDir || !!curatedOutDir);
+  const overlay = includeCurated && !curatedOutDir;
   const curatedDir = includeCurated
     ? resolve(options.curatedDir ?? join(repoRoot, "curated-skills"))
     : null;
-  const curatedSubdir = options.curatedSubdir ?? "curated";
-  const verifyCurated = options.verifyCurated ?? true;
+  const curatedSubdir = curatedOutDir ? null : options.curatedSubdir ?? "curated";
+  const verifyCurated = !!curatedOutDir || (options.verifyCurated ?? true);
   const log = options.quiet ? () => {} : (msg) => console.log(msg);
   const warn = options.quiet ? () => {} : (msg) => console.warn(msg);
 
@@ -322,6 +332,12 @@ export function stageBundledSkills(options = {}) {
     throw new Error(`core skills source must not be a symlink: ${sourceSkills}`);
   }
   assertMissingOrRealDirectory(outDir, "output directory");
+  if (pathsOverlap(outDir, curatedResource)) {
+    throw new Error("Core output must not overlap the desktop curated resource");
+  }
+  if (curatedOutDir && !includeCurated) {
+    throw new Error("--curated-out cannot be combined with --no-curated");
+  }
   if (pathsOverlap(sourceSkills, outDir)) {
     throw new Error(`source skills and output directory overlap: ${sourceSkills} vs ${outDir}`);
   }
@@ -331,7 +347,10 @@ export function stageBundledSkills(options = {}) {
   }
 
   if (includeCurated) {
-    if (!validSkillName(curatedSubdir)) {
+    if (overlay && pathsOverlap(outDir, coreResource)) {
+      throw new Error("Core scans all of bundled-skills; use --curated-out static/bundled-curated-skills");
+    }
+    if (overlay && !validSkillName(curatedSubdir)) {
       throw new Error(`invalid curated subdir name: "${curatedSubdir}"`);
     }
     if (!curatedDir || isSymlink(curatedDir) || !isDirectory(curatedDir)) {
@@ -342,6 +361,14 @@ export function stageBundledSkills(options = {}) {
     }
     if (pathsOverlap(curatedDir, sourceSkills)) {
       throw new Error(`curated skills and core skills directories overlap: ${curatedDir} vs ${sourceSkills}`);
+    }
+    if (curatedOutDir) {
+      assertMissingOrRealDirectory(curatedOutDir, "curated output directory");
+      for (const other of [outDir, coreResource, sourceSkills, curatedDir]) {
+        if (pathsOverlap(curatedOutDir, other)) {
+          throw new Error(`curated output directory overlap: ${curatedOutDir} vs ${other}`);
+        }
+      }
     }
     const manifestPath = join(curatedDir, "manifest.json");
     const vendorDir = join(curatedDir, "vendor");
@@ -361,18 +388,21 @@ export function stageBundledSkills(options = {}) {
     }
   }
 
-  const outParent = dirname(outDir);
-  assertMissingOrRealDirectory(outParent, "output parent directory");
-  mkdirSync(outParent, { recursive: true });
+  // A private sibling for each output keeps renames on the same filesystem.
+  const outputs = [];
+  function prepareOutput(dest) {
+    const parent = dirname(dest);
+    assertMissingOrRealDirectory(parent, "output parent directory");
+    mkdirSync(parent, { recursive: true });
+    const txn = mkdtempSync(join(parent, ".stage-bundled-skills-"));
+    const staged = join(txn, "out");
+    outputs.push({ txn, staged, dest, backup: join(txn, "out.old") });
+    return staged;
+  }
 
-  // Build the entire staged tree in a private sibling temp dir and validate all conflicts
-  // BEFORE touching any existing outDir, then atomically swap into place.
-  const txnDir = mkdtempSync(join(outParent, ".stage-bundled-skills-"));
-  const stagedOut = join(txnDir, "out");
-  const backupOut = join(txnDir, "out.old");
-  let preserveTxn = false;
-
+  let published = false;
   try {
+    const stagedOut = prepareOutput(outDir);
     copyCoreNoSymlinks(sourceSkills, stagedOut);
 
     const coreIndex = indexSkillsTree(stagedOut);
@@ -384,7 +414,7 @@ export function stageBundledSkills(options = {}) {
       const manifestPath = join(curatedDir, "manifest.json");
       const vendorDir = join(curatedDir, "vendor");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-      const curatedOutRoot = join(stagedOut, curatedSubdir);
+      const curatedOutRoot = curatedOutDir ? prepareOutput(curatedOutDir) : join(stagedOut, curatedSubdir);
       assertMissingOrRealDirectory(curatedOutRoot, "curated target directory");
       const outManifestPath = join(curatedOutRoot, "manifest.json");
       if (lstatOrNull(outManifestPath) !== null) {
@@ -396,6 +426,11 @@ export function stageBundledSkills(options = {}) {
 
       const stagedLowerNames = new Map();
       const stagedManifestSkills = [];
+      // The ledger installs flat under skills/. A Core category or file at
+      // that path is just as much a conflict as another skill with that name.
+      const coreRoots = new Map(curatedOutDir
+        ? readdirSync(stagedOut).map((name) => [name.toLowerCase(), name])
+        : []);
       for (const skill of manifest.skills || []) {
         if (!validSkillName(skill.name)) {
           throw new Error(`invalid curated skill name in manifest: "${skill.name}"`);
@@ -407,7 +442,7 @@ export function stageBundledSkills(options = {}) {
         const fmName = extractFrontmatterName(join(srcSkillDir, "SKILL.md"));
         const lowerDir = skill.name.toLowerCase();
         const lowerFm = fmName ? fmName.toLowerCase() : null;
-        const conflictByName = coreIndex.byLowerName.get(lowerDir);
+        const conflictByName = coreIndex.byLowerName.get(lowerDir) ?? coreRoots.get(lowerDir);
         const conflictByFm = lowerFm ? coreIndex.byLowerName.get(lowerFm) : undefined;
         const dstSkillDir = join(curatedOutRoot, skill.name);
 
@@ -440,7 +475,7 @@ export function stageBundledSkills(options = {}) {
           license: skill.license,
           category: skill.category,
           hash: skill.hash,
-          stagedPath: `${curatedSubdir}/${skill.name}`,
+          stagedPath: curatedOutDir ? skill.name : `${curatedSubdir}/${skill.name}`,
         });
       }
 
@@ -466,14 +501,34 @@ export function stageBundledSkills(options = {}) {
         ) {
           throw new Error(`staged curated skill payload missing or invalid for "${s.name}"`);
         }
+        if (curatedOutDir) {
+          for (const file of s.files) {
+            const bytes = readFileSync(join(stagedSkillDir, file.path));
+            if (bytes.length !== file.bytes || sha256(bytes) !== file.sha256) {
+              throw new Error(`staged curated payload mismatch: ${s.name}/${file.path}`);
+            }
+          }
+        }
       }
-      curatedManifestWritten = `${curatedSubdir}/manifest.json`;
+      curatedManifestWritten = curatedOutDir ? "manifest.json" : `${curatedSubdir}/manifest.json`;
     }
 
     const sourceCommit = isDirectory(join(sourceRoot, ".git"))
       ? capture("git", ["rev-parse", "HEAD"], { cwd: sourceRoot })
       : "";
 
+    // A separate ledger bundle must leave even Core's provenance files
+    // identical to an ordinary Core-only run.
+    const describeCurated = (enabled) => ({
+      enabled,
+      source: enabled ? curatedDir : null,
+      ...(enabled && curatedOutDir && { outputDir: curatedOutDir }),
+      subdir: enabled ? curatedSubdir : null,
+      manifestPath: enabled ? curatedManifestWritten : null,
+      stagedCount: enabled ? stagedCurated.length : 0,
+      staged: enabled ? stagedCurated : [],
+      skippedConflicts: enabled ? skippedConflicts : [],
+    });
     const provenance = {
       schemaVersion: 1,
       core: {
@@ -482,15 +537,7 @@ export function stageBundledSkills(options = {}) {
         skillsDir: sourceSkills,
         skillCount: coreIndex.discovered.length,
       },
-      curated: {
-        enabled: includeCurated,
-        source: includeCurated ? curatedDir : null,
-        subdir: includeCurated ? curatedSubdir : null,
-        manifestPath: curatedManifestWritten,
-        stagedCount: stagedCurated.length,
-        staged: stagedCurated,
-        skippedConflicts,
-      },
+      curated: describeCurated(overlay),
     };
 
     writeExclusiveGeneratedFile(
@@ -507,10 +554,10 @@ export function stageBundledSkills(options = {}) {
         sourceCommit ? `sourceCommit=${sourceCommit}` : null,
         `skills=${sourceSkills}`,
         `coreSkills=${coreIndex.discovered.length}`,
-        includeCurated ? `curatedSource=${curatedDir}` : "curatedSource=disabled",
-        includeCurated ? `curatedSubdir=${curatedSubdir}` : null,
-        includeCurated ? `curatedStaged=${stagedCurated.length}` : null,
-        includeCurated ? `curatedSkippedConflicts=${skippedConflicts.length}` : null,
+        overlay ? `curatedSource=${curatedDir}` : "curatedSource=disabled",
+        overlay ? `curatedSubdir=${curatedSubdir}` : null,
+        overlay ? `curatedStaged=${stagedCurated.length}` : null,
+        overlay ? `curatedSkippedConflicts=${skippedConflicts.length}` : null,
         "",
       ]
         .filter(Boolean)
@@ -518,25 +565,21 @@ export function stageBundledSkills(options = {}) {
       stagedOut,
     );
 
-    try {
-      swapDirAtomic(stagedOut, outDir, backupOut);
-    } catch (err) {
-      if (existsSync(backupOut)) preserveTxn = true;
-      throw err;
-    }
+    publishDirectories(outputs);
+    published = true;
 
     log(`staged bundled skills at ${outDir}`);
     log(`core source: ${sourceSkills} (${coreIndex.discovered.length} skills)`);
     if (includeCurated) {
       log(
-        `curated source: ${curatedDir} -> ${curatedSubdir}/ (${stagedCurated.length} staged, ${skippedConflicts.length} skipped conflicts)`,
+        `curated source: ${curatedDir} -> ${curatedOutDir ?? curatedSubdir}/ (${stagedCurated.length} staged, ${skippedConflicts.length} skipped conflicts)`,
       );
     }
 
-    return provenance;
+    return { ...provenance, curated: describeCurated(includeCurated) };
   } finally {
-    if (!preserveTxn) {
-      rmSync(txnDir, { recursive: true, force: true });
+    for (const { txn, backup } of outputs) {
+      if (published || !existsSync(backup)) rmSync(txn, { recursive: true, force: true });
     }
   }
 }
@@ -557,11 +600,12 @@ if (isMain) {
     argValue(argv, "--skills", process.env.HERMES_BUNDLED_SKILLS_SOURCE ?? join(sourceRoot, "skills")),
   );
   const explicitCuratedArg = argValue(argv, "--curated", null);
+  const curatedOutput = argValue(argv, "--curated-out");
   const withCuratedFlag = hasFlag(argv, "--with-curated");
   const noCuratedFlag = hasFlag(argv, "--no-curated");
   const envOptIn = process.env.HERMES_WITH_CURATED_SKILLS === "1";
 
-  const includeCurated = !noCuratedFlag && (withCuratedFlag || explicitCuratedArg !== null || envOptIn);
+  const includeCurated = !noCuratedFlag && (withCuratedFlag || explicitCuratedArg !== null || envOptIn || !!curatedOutput);
   const curatedDir = includeCurated
     ? resolve(
         repoRoot,
@@ -575,6 +619,7 @@ if (isMain) {
     sourceRoot,
     sourceSkills,
     curatedDir,
+    curatedOutDir: curatedOutput && resolve(repoRoot, curatedOutput),
     curatedSubdir,
     includeCurated,
     outDir,

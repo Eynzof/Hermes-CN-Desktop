@@ -13,6 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::commands::restart::{self, RespawnOutcome};
 use crate::error::{AppError, AppResult};
+use crate::profile_name::{profile_has_core_identity, profile_is_tombstoned};
 use crate::state::AppState;
 
 const BACKUP_SCHEMA_VERSION: u32 = 1;
@@ -23,15 +24,6 @@ const MAX_BACKUP_MANIFEST_BYTES: u64 = 1024 * 1024;
 const SKIP_MISSED_ON_RESUME: &str = "skip_missed_on_resume";
 const RESTORED_CRON_PAUSED_REASON: &str =
     "备份恢复副本默认暂停，避免与原档案重复执行；可在定时任务页按需恢复";
-/// Exact Core profile identity markers (`hermes_constants.py::_PROFILE_IDENTITY_MARKERS`).
-const CORE_PROFILE_IDENTITY_MARKERS: &[&str] = &[
-    "config.yaml",
-    ".env",
-    "SOUL.md",
-    "profile.yaml",
-    "auth.json",
-    "state.db",
-];
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 #[allow(dead_code)]
 const SECRET_FILES: &[&str] = &[".env", "auth.json", ".anthropic_oauth.json"];
@@ -525,6 +517,7 @@ fn should_skip_nested_entry(name: &str) -> bool {
 // These paths are created by the profile's Core services. A dependency lockfile
 // or a lock with the same basename in a user project must survive a restore.
 const PROFILE_RUNTIME_LOCKS: &[&str] = &[
+    crate::bundled_skills_ledger::LOCK_FILE,
     "gateway.lock",
     "auth.lock",
     ".backup.lock",
@@ -1367,29 +1360,6 @@ struct SoftSwitchRestoreOutcome {
     error: Option<String>,
 }
 
-/// Mirrors Core `hermes_constants.py::named_profile_has_identity`: a directory
-/// under `profiles/` is served by Core only if it carries at least one identity
-/// marker file or symlink.
-fn profile_has_core_identity(profile_home: &Path) -> bool {
-    if !profile_home.is_dir() {
-        return false;
-    }
-    CORE_PROFILE_IDENTITY_MARKERS.iter().any(|marker| {
-        let path = profile_home.join(marker);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) => meta.file_type().is_symlink() || meta.is_file(),
-            Err(_) => false,
-        }
-    })
-}
-
-fn profile_is_tombstoned(target_home: &Path) -> bool {
-    let (Some(parent), Some(name)) = (target_home.parent(), target_home.file_name()) else {
-        return false;
-    };
-    fs::symlink_metadata(parent.join(".deleted").join(name)).is_ok()
-}
-
 fn check_unified_managed_gateway_locked(
     inner: &crate::state::AppStateInner,
     base: &Path,
@@ -1954,6 +1924,7 @@ where
         ));
     }
 
+    crate::app::seed_managed_profile(state, target_home.clone());
     match switch_plan {
         RestoreSwitchPlan::Refuse(reason) => {
             return Ok(base_result(

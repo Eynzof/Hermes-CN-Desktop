@@ -1,4 +1,4 @@
-//! Standalone 6-state hash-ledger reconciliation engine for bundled curated skills.
+//! 6-state hash-ledger reconciliation engine for bundled curated skills.
 //!
 //! Tracks each bundled skill installed into a profile's `skills/` root via an external
 //! ledger (`<state_dir>/skills-bundled-ledger.json`) and per-skill provenance metadata
@@ -2859,7 +2859,7 @@ struct StateLockGuard {
 
 impl Drop for StateLockGuard {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        let _ = FileExt::unlock(&self.file);
     }
 }
 
@@ -2868,8 +2868,6 @@ static STATE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, &'static Mutex<()>>>> =
 
 fn acquire_state_lock(state_dir: &Path) -> Result<StateLockGuard, String> {
     assert_not_symlink(state_dir)?;
-    std::fs::create_dir_all(state_dir)
-        .map_err(|e| format!("failed to create state dir {}: {e}", state_dir.display()))?;
     let key = canonical_root_key(state_dir);
     let in_proc_mutex: &'static Mutex<()> = {
         let mut map = STATE_LOCKS
@@ -2914,6 +2912,25 @@ pub fn seed_at(
     bundle: &[BundledSkill],
     now_ms: u64,
 ) -> SeedReport {
+    if let Err(err) = std::fs::create_dir_all(state_dir) {
+        return SeedReport {
+            errors: vec![format!(
+                "failed to create state dir {}: {err}",
+                state_dir.display()
+            )],
+            ..Default::default()
+        };
+    }
+    seed_existing_at(skills_root, state_dir, bundle, now_ms, |_| true)
+}
+
+fn seed_existing_at(
+    skills_root: &Path,
+    state_dir: &Path,
+    bundle: &[BundledSkill],
+    now_ms: u64,
+    eligible: fn(&Path) -> bool,
+) -> SeedReport {
     let mut report = SeedReport::default();
 
     let _lock = match acquire_state_lock(state_dir) {
@@ -2924,16 +2941,29 @@ pub fn seed_at(
         }
     };
 
+    // Bundle validation and the file lock can both take time. Never resurrect a
+    // profile that was deleted or opted out while this worker was waiting.
+    if !eligible(state_dir) {
+        report.errors.push(format!(
+            "profile is no longer eligible: {}",
+            state_dir.display()
+        ));
+        return report;
+    }
     if let Err(err) = assert_not_symlink(skills_root) {
         report.errors.push(err);
         return report;
     }
-    if let Err(err) = std::fs::create_dir_all(skills_root) {
-        report.errors.push(format!(
-            "failed to create skills root {}: {err}",
-            skills_root.display()
-        ));
-        return report;
+    if let Err(err) = std::fs::create_dir(skills_root) {
+        if err.kind() != std::io::ErrorKind::AlreadyExists
+            || !matches!(inspect_target(skills_root), Ok(TargetKind::Dir))
+        {
+            report.errors.push(format!(
+                "failed to create skills root {}: {err}",
+                skills_root.display()
+            ));
+            return report;
+        }
     }
 
     let mut bundle_names_lower = HashSet::new();
@@ -3432,14 +3462,33 @@ fn lock_for_root(skills_root: &Path) -> Option<Arc<Mutex<RootSeedState>>> {
     )
 }
 
-/// Runs reconciliation at most once per canonical `skills_root` per process against an on-disk
-/// curated bundle.
+/// The packaged manifest sits beside the skill directories. Keep all mutable
+/// state in the owning profile, outside Core's recursive skills scan.
 pub fn ensure_seeded_from_dir(
+    profile_home: &Path,
+    curated_source_dir: &Path,
+) -> Option<SeedReport> {
+    ensure_seeded_from_paths(
+        &profile_home.join("skills"),
+        profile_home,
+        curated_source_dir,
+        &curated_source_dir.join("manifest.json"),
+    )
+}
+
+/// Explicit source paths for the un-staged vendor tree and test fixtures.
+/// Reconcile at most once per canonical skills root per process.
+pub fn ensure_seeded_from_paths(
     skills_root: &Path,
     state_dir: &Path,
     vendor_dir: &Path,
     manifest_path: &Path,
 ) -> Option<SeedReport> {
+    use crate::profile_name::can_seed_curated_skills;
+
+    if !can_seed_curated_skills(state_dir) {
+        return None;
+    }
     let root_lock = lock_for_root(skills_root)?;
     let mut state = root_lock.lock().ok()?;
     if state.seeded {
@@ -3465,7 +3514,16 @@ pub fn ensure_seeded_from_dir(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let mut report = seed_at(skills_root, state_dir, &bundle, now_ms);
+    let reconcile = |now| {
+        seed_existing_at(
+            skills_root,
+            state_dir,
+            &bundle,
+            now,
+            can_seed_curated_skills,
+        )
+    };
+    let mut report = reconcile(now_ms);
 
     // If Phase 1 finalized an interrupted retirement for a skill that has since returned in
     // `bundle`, it was intentionally deferred for that first round until the ledger and intent
@@ -3476,7 +3534,7 @@ pub fn ensure_seeded_from_dir(
             .iter()
             .any(|name| bundle.iter().any(|s| s.name == *name));
     if needs_reconverge {
-        let follow_up = seed_at(skills_root, state_dir, &bundle, now_ms.saturating_add(1));
+        let follow_up = reconcile(now_ms.saturating_add(1));
         report.installed.extend(follow_up.installed);
         report.updated.extend(follow_up.updated);
         report.trashed.extend(follow_up.trashed);

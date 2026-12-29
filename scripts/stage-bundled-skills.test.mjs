@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { extractFrontmatterName, pathsOverlap, stageBundledSkills } from "./stage-bundled-skills.mjs";
-import { DEFAULT_CURATED_DIR, syncLocalBundle } from "./vendor-curated-skills.mjs";
+import { contentHash, DEFAULT_CURATED_DIR, sha256, syncLocalBundle } from "./vendor-curated-skills.mjs";
 
 const stageScript = fileURLToPath(new URL("./stage-bundled-skills.mjs", import.meta.url));
 
@@ -38,7 +41,7 @@ test("P1 #2 regression: default stage-bundled-skills CLI is Core-only; --with-cu
     "productivity/sample/SKILL.md": "---\nname: sample\ndescription: Sample.\n---\n# Sample\n",
   });
 
-  // Default invocation (as release-desktop.yml calls it) MUST remain Core-only
+  // Calling the CLI without curated options MUST remain Core-only.
   const resDefault = spawnSync(
     process.execPath,
     [stageScript, "--source", join(tmp, "core"), "--skills", coreSkills, "--out", outDefault],
@@ -73,6 +76,111 @@ test("P1 #2 regression: default stage-bundled-skills CLI is Core-only; --with-cu
   assert.equal(provOptIn.curated.stagedCount, 26);
   assert.equal(existsSync(join(outOptIn, "curated/manifest.json")), true);
   assert.equal(existsSync(join(outOptIn, "curated/evidence-gate/SKILL.md")), true);
+});
+
+test("--curated-out publishes a separate verified bundle and filters both kinds of Core name conflicts", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-stage-separate-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const core = join(tmp, "source/skills");
+  const out = join(tmp, "static/bundled-skills");
+  const curated = join(tmp, "static/bundled-curated-skills");
+  const manifest = JSON.parse(readFileSync(join(DEFAULT_CURATED_DIR, "manifest.json")));
+  writeTree(core, { "category/official/SKILL.md": "# Core" });
+  writeTree(out, { "curated/stale/SKILL.md": "# previously staged" });
+  writeTree(curated, { "retired/SKILL.md": "# retired" });
+  const stage = () => {
+    const result = spawnSync(process.execPath, [
+      stageScript, "--skills", core, "--out", out, "--curated-out", curated,
+    ], { encoding: "utf8", env: { ...process.env, HERMES_WITH_CURATED_SKILLS: "1" } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(out, "category/official/SKILL.md"), "utf8"), "# Core");
+    assert.equal(existsSync(join(out, "curated")), false);
+    assert.equal(existsSync(join(out, "manifest.json")), false);
+    assert.equal(existsSync(join(curated, "category")), false);
+    return JSON.parse(readFileSync(join(curated, "manifest.json")));
+  };
+
+  const first = stage();
+  const coreOnly = join(tmp, "core-only");
+  stageBundledSkills({ sourceSkills: core, outDir: coreOnly, quiet: true });
+  for (const file of ["README.generated.txt", "staged-sources.json"]) {
+    assert.deepEqual(readFileSync(join(out, file)), readFileSync(join(coreOnly, file)));
+  }
+  assert.deepEqual(first, manifest);
+  assert.equal(first.skills.length, 26);
+  assert.deepEqual(readdirSync(curated).sort(), ["manifest.json", ...first.skills.map((s) => s.name)].sort());
+  for (const skill of first.skills) {
+    assert.equal(existsSync(join(out, skill.name)), false);
+    const files = skill.files.map(({ path, bytes, sha256: digest }) => {
+      const data = readFileSync(join(curated, skill.name, path));
+      assert.equal(data.length, bytes);
+      assert.equal(sha256(data), digest);
+      return { path, data };
+    });
+    for (const path of ["SKILL.md", skill.licenseFile, ...(skill.notice ?? [])]) {
+      assert.ok(files.some((file) => file.path === path && file.data.length > 0));
+    }
+    assert.equal(contentHash(files), skill.hash);
+  }
+
+  writeTree(core, {
+    "category/other/SKILL.md": "---\nname: Evidence-Gate # alias\n---\n# Core alias",
+    "category/MYSQL/SKILL.md": "# Core directory name",
+    "architecture/another-skill/SKILL.md": "# Core category",
+  });
+  const second = stage();
+  const conflicts = ["architecture", "evidence-gate", "mysql"];
+  assert.deepEqual(second.skills, first.skills.filter((s) => !conflicts.includes(s.name)));
+  for (const name of conflicts) assert.equal(existsSync(join(curated, name)), false);
+  assert.equal(readFileSync(join(out, "category/MYSQL/SKILL.md"), "utf8"), "# Core directory name");
+});
+
+test("independent staging rejects overlapping outputs and preserves both old trees on validation failure", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-stage-preserve-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const sourceSkills = join(tmp, "skills");
+  const curatedDir = join(tmp, "curated");
+  const outDir = join(tmp, "out");
+  const curatedOutDir = join(tmp, "other-out");
+  writeTree(sourceSkills, { "official/SKILL.md": "# Core" });
+  writeTree(outDir, { "old": "Core" });
+  writeTree(curatedOutDir, { "old": "curated" });
+  cpSync(DEFAULT_CURATED_DIR, curatedDir, { recursive: true });
+  const options = { sourceSkills, outDir, curatedDir, curatedOutDir, quiet: true };
+  for (const dir of [outDir, join(outDir, "nested"), tmp, sourceSkills, curatedDir]) {
+    assert.throws(() => stageBundledSkills({ ...options, curatedOutDir: dir }), /overlap/);
+  }
+  assert.throws(() => stageBundledSkills({ ...options, outDir: undefined, curatedOutDir: undefined }), /Core scans/);
+  writeFileSync(join(curatedDir, "vendor/evidence-gate/LICENSE"), "tampered");
+  assert.throws(() => stageBundledSkills({ ...options, verifyCurated: false }), /integrity check/);
+  assert.equal(readFileSync(join(outDir, "old"), "utf8"), "Core");
+  assert.equal(readFileSync(join(curatedOutDir, "old"), "utf8"), "curated");
+});
+
+test("a failed second publish rolls back both trees, including the first rename", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-stage-rollback-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const sourceSkills = join(tmp, "source");
+  const outDir = join(tmp, "core");
+  const curatedOutDir = join(tmp, "curated");
+  writeTree(sourceSkills, { "official/SKILL.md": "# Core" });
+  writeTree(outDir, { old: "old Core" });
+  writeTree(curatedOutDir, { old: "old curated" });
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === curatedOutDir && from.endsWith("out")) throw new Error("publish failed");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => stageBundledSkills({ sourceSkills, outDir, curatedOutDir, quiet: true }), /publish failed/);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(join(outDir, "old"), "utf8"), "old Core");
+  assert.equal(readFileSync(join(curatedOutDir, "old"), "utf8"), "old curated");
+  assert.deepEqual(readdirSync(tmp).sort(), ["core", "curated", "source"]);
 });
 
 test("P1 #13 regression: frontmatter BOM/inline comments and case-insensitive Core conflicts win without overwriting Core manifest.json", (t) => {

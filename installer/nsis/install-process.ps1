@@ -20,7 +20,7 @@ if ($Action -eq 'DrainManagedGateway') {
     })
     if (-not $roots.Count) { exit 0 }
 } elseif ($Action -eq 'CheckResources') {
-    $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'webapp-dist', 'bundled-skills', 'bundled-plugins') {
+    $resourceDirs = foreach ($name in 'bundled-runtime', 'dashboard', 'webapp-dist', 'bundled-skills', 'bundled-curated-skills', 'bundled-plugins') {
         $dir = Join-Path $root $name
         if (Test-Path -LiteralPath $dir -PathType Container) { $dir }
     }

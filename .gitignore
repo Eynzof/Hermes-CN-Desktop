@@ -29,6 +29,8 @@ static/webapp-dist/*
 !static/webapp-dist/.gitkeep
 static/bundled-skills/*
 !static/bundled-skills/.gitkeep
+static/bundled-curated-skills/*
+!static/bundled-curated-skills/.gitkeep
 static/bundled-plugins/*
 !static/bundled-plugins/.gitkeep
 

@@ -1,10 +1,4 @@
 //! Integration, regression, and cross-language hash parity tests for `src/bundled_skills_ledger.rs`.
-//!
-//! Includes the standalone module directly via `#[path]` so it compiles and executes in CI
-//! without touching `src/lib.rs` or `src/main.rs`.
-
-#[path = "../src/bundled_skills_ledger.rs"]
-mod bundled_skills_ledger;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,13 +6,13 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bundled_skills_ledger::{
-    content_hash, ensure_seeded_from_dir, hash_dir, load_bundle_from_dir, read_ledger, seed_at,
-    valid_license_file, valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES,
+use fs2::FileExt;
+use hermes_agent_cn::bundled_skills_ledger::{
+    self, content_hash, ensure_seeded_from_paths, hash_dir, load_bundle_from_dir, read_ledger,
+    seed_at, valid_license_file, valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES,
     LEDGER_FILE, LOCK_FILE, MANIFEST_VERSION, MAX_MANIFEST_BYTES, MAX_TOTAL_BYTES, META_FILE,
     TRASH_DIR, TXN_ROOT_DIR,
 };
-use fs2::FileExt;
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -375,7 +369,7 @@ fn p1_3_corrupt_or_incomplete_manifest_fails_closed_without_trashing_managed_ski
 
     assert!(load_bundle_from_dir(&broken_vendor, &broken_manifest).is_err());
 
-    let report = ensure_seeded_from_dir(
+    let report = ensure_seeded_from_paths(
         &sb.skills_root(),
         sb.state_dir(),
         &broken_vendor,
@@ -400,7 +394,7 @@ fn p1_3_corrupt_or_incomplete_manifest_fails_closed_without_trashing_managed_ski
         .expect("explicit valid empty manifest loads as Ok([])");
     assert!(loaded_empty.is_empty());
 
-    let retry = ensure_seeded_from_dir(
+    let retry = ensure_seeded_from_paths(
         &sb.skills_root(),
         sb.state_dir(),
         &broken_vendor,
@@ -672,7 +666,7 @@ fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
             assert!(Instant::now() < deadline, "child timed out waiting release");
             thread::sleep(Duration::from_millis(10));
         }
-        file.unlock().expect("child unlock");
+        FileExt::unlock(&file).expect("child unlock");
         return;
     }
 
@@ -1732,7 +1726,7 @@ fn r6_p2_1_repo_migration_upgrade_recovery_and_p2_2_same_process_reconverge() {
     assert_eq!(ledger.skills["migrated"].repo, "new-org/skill");
     assert_eq!(ledger.skills["migrated"].hash, v2.hash);
 
-    // R6 P2 #2: `ensure_seeded_from_dir` finishes an interrupted retirement AND re-installs a
+    // R6 P2 #2: `ensure_seeded_from_paths` finishes an interrupted retirement AND re-installs a
     // returned skill in the bundle in a SINGLE call without permanently caching an incomplete state.
     let sb2 = Sandbox::new();
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1766,8 +1760,8 @@ fn r6_p2_1_repo_migration_upgrade_recovery_and_p2_2_same_process_reconverge() {
     )
     .unwrap();
 
-    // Single `ensure_seeded_from_dir` call must finalize retirement AND re-install `mysql`!
-    let r_once = ensure_seeded_from_dir(
+    // Single `ensure_seeded_from_paths` call must finalize retirement AND re-install `mysql`!
+    let r_once = ensure_seeded_from_paths(
         &sb2.skills_root(),
         sb2.state_dir(),
         &vendor_dir,
@@ -1935,7 +1929,7 @@ fn p1_9_concurrent_ensure_seeded_serializes_on_canonical_root() {
     let m1 = manifest_path.clone();
     let t1 = thread::spawn(move || {
         b1.wait();
-        let res = ensure_seeded_from_dir(&root_a, &s1, &v1, &m1);
+        let res = ensure_seeded_from_paths(&root_a, &s1, &v1, &m1);
         assert!(root_a.join("evidence-gate/SKILL.md").is_file());
         res.is_some()
     });
@@ -1944,7 +1938,7 @@ fn p1_9_concurrent_ensure_seeded_serializes_on_canonical_root() {
     let s2 = state;
     let t2 = thread::spawn(move || {
         b2.wait();
-        let res = ensure_seeded_from_dir(&root_b, &s2, &vendor_dir, &manifest_path);
+        let res = ensure_seeded_from_paths(&root_b, &s2, &vendor_dir, &manifest_path);
         assert!(root_b.join("evidence-gate/SKILL.md").is_file());
         res.is_some()
     });
@@ -2216,17 +2210,17 @@ fn cross_language_hash_parity_matches_curated_skills_manifest_byte_for_byte() {
     }
 
     let sb = Sandbox::new();
-    let first = ensure_seeded_from_dir(
+    let first = ensure_seeded_from_paths(
         &sb.skills_root(),
         sb.state_dir(),
         &vendor_dir,
         &manifest_path,
     )
-    .expect("first ensure_seeded_from_dir call runs");
+    .expect("first ensure_seeded_from_paths call runs");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
     assert_eq!(first.installed.len(), 26);
 
-    let second = ensure_seeded_from_dir(
+    let second = ensure_seeded_from_paths(
         &sb.skills_root(),
         sb.state_dir(),
         &vendor_dir,

@@ -1195,6 +1195,7 @@ async fn do_config_migration_import(
                     ));
                 }
                 commit_migrated_profile_state(state, &target_profile, &target_home_string)?;
+                crate::app::seed_managed_profile(state, target_home);
                 Ok(ConfigMigrationImportResult {
                     ok: true,
                     target_profile_name: Some(target_profile),

@@ -459,6 +459,87 @@ pub(super) fn profile_hermes_home(base: &Path, profile: &str) -> PathBuf {
     }
 }
 
+pub(super) fn seed_curated_skills_on_startup(
+    backend: &crate::connection::ConnectionBackend,
+    base: PathBuf,
+    resources: Option<PathBuf>,
+) -> Option<std::thread::JoinHandle<()>> {
+    if !matches!(backend, crate::connection::ConnectionBackend::Managed) {
+        return None;
+    }
+    spawn_curated_skills(base, resources, true)
+}
+
+/// A managed restore, migration, or first switch can publish a new profile
+/// after the startup scan. Never enumerate siblings for these single-home events.
+pub(crate) fn seed_managed_profile(state: &AppState, home: PathBuf) {
+    use tauri::Manager;
+
+    let Some(app) = state.desktop.get() else {
+        return;
+    };
+    let managed = state
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.connection_mode == crate::connection::ConnectionMode::Managed);
+    if managed {
+        spawn_curated_skills(home, app.path().resource_dir().ok(), false);
+    }
+}
+
+fn spawn_curated_skills(
+    home: PathBuf,
+    resources: Option<PathBuf>,
+    include_named: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("desktop-curated-skills".into())
+        .spawn(move || {
+            let Some(source) = runtime::bundled_curated_skills_dir(resources.as_deref()) else {
+                return;
+            };
+            let seed = |profile: &Path| {
+                if let Some(report) =
+                    crate::bundled_skills_ledger::ensure_seeded_from_dir(profile, &source)
+                {
+                    if !report.errors.is_empty() {
+                        log::warn!(
+                            "Curated skills for {}: {:?}",
+                            profile.display(),
+                            report.errors
+                        );
+                    }
+                }
+            };
+            seed(&home);
+            if !include_named {
+                return;
+            }
+            let profiles = home.join("profiles");
+            if !fs::symlink_metadata(&profiles).is_ok_and(|m| m.is_dir()) {
+                return;
+            }
+            match fs::read_dir(&profiles) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => seed(&entry.path()),
+                            Err(err) => {
+                                log::warn!("Cannot inspect profile for curated skills: {err}")
+                            }
+                        }
+                    }
+                }
+                Err(err) => log::warn!(
+                    "Cannot enumerate {} for curated skills: {err}",
+                    profiles.display()
+                ),
+            }
+        })
+        .map_err(|err| log::warn!("Cannot start curated skills worker: {err}"))
+        .ok()
+}
+
 /// Resolve the Vite dev-server URL when the desktop runs against it: the
 /// explicit `HERMES_DESKTOP_DEV_URL` override wins, otherwise any debug build
 /// (tauri dev / cargo run) assumes the standard 9545 dev server. `None` in
@@ -625,6 +706,218 @@ fn write_panic_record(
     )?;
     writeln!(file, "{}", std::backtrace::Backtrace::force_capture())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod curated_skills_tests {
+    use super::*;
+    use crate::bundled_skills_ledger::{read_ledger, LEDGER_FILE, LOCK_FILE, META_FILE};
+    use crate::connection::{
+        ConnectionBackend, LocalBackend, RemoteAuth, RemoteBackend, RemoteSource,
+    };
+    use serial_test::serial;
+    use tempfile::TempDir;
+
+    const SKILL: &str = "skills/evidence-gate";
+
+    // Use an actual manifest entry, in the flat layout produced by --curated-out.
+    fn stage(resources: &Path) -> PathBuf {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("curated-skills");
+        let bundle = resources.join("bundled-curated-skills");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
+        manifest["skills"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["name"] == "evidence-gate");
+        let target = bundle.join("evidence-gate");
+        fs::create_dir_all(&target).unwrap();
+        for file in ["SKILL.md", "LICENSE"] {
+            fs::copy(
+                source.join("vendor/evidence-gate").join(file),
+                target.join(file),
+            )
+            .unwrap();
+        }
+        fs::write(bundle.join("manifest.json"), manifest.to_string()).unwrap();
+        bundle
+    }
+
+    fn start(base: &Path, resources: &Path) {
+        seed_curated_skills_on_startup(
+            &ConnectionBackend::Managed,
+            base.into(),
+            Some(resources.into()),
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+    }
+
+    fn profile(base: &Path, name: &str, marker: &str) -> PathBuf {
+        let home = base.join("profiles").join(name);
+        fs::create_dir_all(&home).unwrap();
+        if !marker.is_empty() {
+            fs::write(home.join(marker), "").unwrap();
+        }
+        home
+    }
+
+    #[test]
+    #[serial]
+    fn only_live_profiles_get_their_own_skills_and_ledger() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("hermes-home");
+        stage(tmp.path());
+        let mut live = vec![base.clone()];
+        for (i, marker) in [
+            "config.yaml",
+            ".env",
+            "SOUL.md",
+            "profile.yaml",
+            "auth.json",
+            "state.db",
+        ]
+        .iter()
+        .enumerate()
+        {
+            live.push(profile(&base, &format!("work-{i}"), marker));
+        }
+        let skipped = [
+            profile(&base, "empty", ""),
+            profile(&base, "ghost", "cron.log"),
+            profile(&base, "deleted", "config.yaml"),
+            profile(&base, "opt-out", "profile.yaml"),
+            profile(&base, ".staging", "auth.json"),
+            profile(&base, "default", ".env"),
+            profile(&base, "Upper", "state.db"),
+        ];
+        profile(&base, ".deleted", "deleted");
+        fs::write(base.join("profiles/opt-out/.no-bundled-skills"), "").unwrap();
+        let broken = profile(&base, "broken", ".env");
+        fs::write(broken.join(LEDGER_FILE), "{").unwrap();
+        let foreign = profile(&base, "foreign", "SOUL.md");
+        fs::create_dir_all(foreign.join(SKILL)).unwrap();
+        fs::write(foreign.join(SKILL).join("SKILL.md"), "user").unwrap();
+        let deleted = profile(&base, "removed-skill", "config.yaml");
+        fs::write(
+            deleted.join(LEDGER_FILE),
+            r#"{"skills":{"evidence-gate":{"state":"deleted"}}}"#,
+        )
+        .unwrap();
+
+        start(&base, tmp.path());
+        for home in live {
+            assert!(
+                home.join(SKILL).join(META_FILE).is_file(),
+                "{}",
+                home.display()
+            );
+            let ledger = read_ledger(&home.join(LEDGER_FILE)).unwrap();
+            assert_eq!(ledger.skills["evidence-gate"].state, "managed");
+        }
+        for home in skipped {
+            for entry in ["skills", LOCK_FILE, LEDGER_FILE] {
+                assert!(
+                    !home.join(entry).exists(),
+                    "unexpected {entry} in {}",
+                    home.display()
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(broken.join(LEDGER_FILE)).unwrap(), "{");
+        assert!(!broken.join(SKILL).exists());
+        assert_eq!(
+            fs::read_to_string(foreign.join(SKILL).join("SKILL.md")).unwrap(),
+            "user"
+        );
+        assert!(!foreign.join(SKILL).join(META_FILE).exists());
+        assert!(!deleted.join(SKILL).exists());
+    }
+
+    #[test]
+    #[serial]
+    fn external_connections_and_missing_or_bad_manifests_leave_homes_alone() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("hermes-home");
+        fs::create_dir(&base).unwrap();
+        let bundle = stage(tmp.path());
+        for backend in [
+            ConnectionBackend::Local(LocalBackend {
+                base_url: "http://localhost".into(),
+            }),
+            ConnectionBackend::Remote(RemoteBackend {
+                base_url: "https://example.invalid".into(),
+                auth: RemoteAuth::Token(String::new()),
+                source: RemoteSource::Settings,
+            }),
+        ] {
+            assert!(seed_curated_skills_on_startup(
+                &backend,
+                base.clone(),
+                Some(tmp.path().into())
+            )
+            .is_none());
+        }
+        let manifest = bundle.join("manifest.json");
+        fs::remove_file(&manifest).unwrap();
+        start(&base, tmp.path());
+        fs::write(&manifest, "{").unwrap();
+        start(&base, tmp.path());
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+        stage(tmp.path());
+        start(&base, tmp.path());
+        assert!(base.join(SKILL).join("SKILL.md").is_file());
+    }
+
+    #[test]
+    #[serial]
+    fn single_profile_work_does_not_seed_siblings_or_wait_on_the_startup_thread() {
+        use fs2::FileExt;
+        let tmp = TempDir::new().unwrap();
+        stage(tmp.path());
+        let base = tmp.path().join("hermes-home");
+        let home = profile(&base, "imported", "profile.yaml");
+        let sibling = profile(&base, "later", "state.db");
+        let lock = fs::File::create(home.join(LOCK_FILE)).unwrap();
+        lock.lock_exclusive().unwrap();
+        let worker = spawn_curated_skills(home.clone(), Some(tmp.path().into()), false).unwrap();
+        assert!(!home.join("skills").exists());
+        profile(&base, ".deleted", "imported");
+        FileExt::unlock(&lock).unwrap();
+        worker.join().unwrap();
+        assert!(!home.join("skills").exists());
+        assert!(!sibling.join("skills").exists());
+        fs::remove_file(base.join("profiles/.deleted/imported")).unwrap();
+        spawn_curated_skills(home.clone(), Some(tmp.path().into()), false)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(home.join(SKILL).join("SKILL.md").is_file());
+        assert!(!sibling.join("skills").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn never_follow_profile_directory_links_but_accept_a_dangling_identity_marker() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new().unwrap();
+        stage(tmp.path());
+        let base = tmp.path().join("hermes-home");
+        let live = profile(&base, "linked-marker", "");
+        symlink("missing", live.join(".env")).unwrap();
+        let outside = profile(&tmp.path().join("other"), "elsewhere", "SOUL.md");
+        symlink(&outside, base.join("profiles/linked")).unwrap();
+        start(&base, tmp.path());
+        assert!(live.join(SKILL).join("SKILL.md").is_file());
+        assert!(!outside.join("skills").exists());
+        let second = tmp.path().join("second");
+        fs::create_dir(&second).unwrap();
+        symlink(outside.parent().unwrap(), second.join("profiles")).unwrap();
+        start(&second, tmp.path());
+        assert!(!outside.join(LOCK_FILE).exists());
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

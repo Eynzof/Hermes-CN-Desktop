@@ -140,6 +140,7 @@
   !insertmacro RemoveHermesBundledResource "dashboard"
   !insertmacro RemoveHermesBundledResource "webapp-dist"
   !insertmacro RemoveHermesBundledResource "bundled-skills"
+  !insertmacro RemoveHermesBundledResource "bundled-curated-skills"
   !insertmacro RemoveHermesBundledResource "bundled-plugins"
   !insertmacro WipeHermesUserDataIfConfirmed
 !macroend
