@@ -160,6 +160,19 @@ describe("tauri-bridge bootstrap splash overlay", () => {
   });
 });
 
+it("skips the live feedback bridge on cold demo startup", async () => {
+  window.history.replaceState(null, "", "/?demo=1");
+  const overlay = showBootstrapOverlay("starting");
+  try {
+    overlay.update("error", "startup failed");
+    await vi.dynamicImportSettled();
+    expect(invoke).not.toHaveBeenCalledWith("feedback_get_config");
+  } finally {
+    overlay.dismiss();
+    window.history.replaceState(null, "", "/");
+  }
+});
+
 it("submits only reviewed data before React mounts and retains the anonymous receipt", async () => {
   const { screen, fireEvent } = await import("@testing-library/dom");
   const { receipts } = await import("./feedback");

@@ -75,13 +75,13 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.appearanceHeader}>
           <div className={s.appearanceHeaderText}>
             <h3>界面主题与排版</h3>
-            <p>在社区浅色与社区深色之间切换界面外观。</p>
+            <p>切换浅色或深色界面外观。</p>
           </div>
         </div>
 
         <AppearanceRow
           label="主题"
-          sub="提供「社区浅色」与「社区深色」两套主题，统一作用于主界面与预览区。"
+          sub="提供「社区浅色」与「社区深色」两套主题。"
           right={
             <ThemeSkinPicker
               value={config.theme}
@@ -91,21 +91,21 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
         />
         <AppearanceRow
           label="界面缩放"
-          sub="整体放大或缩小界面，文字、间距和图标一起缩放，适合高分屏或 4K 显示器。默认 100%。"
+          sub="整体放大或缩小界面，适合高分屏或 4K 显示器（默认 100%）。"
           right={
             <RadioGroup value={config.scale} options={interfaceScaleOptions} onChange={(v) => update({ scale: v as ThemeConfig["scale"] })} />
           }
         />
         <AppearanceRow
           label="密度"
-          sub="调整列表和卡片的上下间距。默认为“舒适”。"
+          sub="调整列表与卡片的间距（默认舒适）。"
           right={
             <RadioGroup value={config.density} options={[{ value: "compact", label: "紧凑" }, { value: "comfortable", label: "舒适" }]} onChange={(v) => update({ density: v as ThemeConfig["density"] })} />
           }
         />
         <AppearanceRow
           label="对话字号"
-          sub="只调整对话正文的字号，代码块、工具日志和输入框不受影响。"
+          sub="仅调整对话正文的字号，不影响代码块与输入框。"
           right={
             <div className={s.fontSizeControlStack}>
               <RadioGroup
@@ -131,9 +131,8 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
         <div className={s.appearanceHeader}>
           <div className={s.appearanceHeaderText}>
             <h3>助手形象与动效</h3>
-            <p>名称和头像只影响桌面端的显示，不会改变模型本身；清空名称或移除头像即可恢复默认。</p>
+            <p>自定义助手名称和头像，清空即可恢复默认。</p>
           </div>
-          <span className={s.appearanceMeta}>仅本机生效</span>
         </div>
 
         <AppearanceRow
@@ -206,8 +205,8 @@ export function ThemeSection({ showHeading = true }: SettingsSectionProps) {
           label="小团子动效"
           sub={
             assistantAvatarDataUrl
-              ? "动效仅作用于内置小团子头像，当前自定义上传图片保持静态；移除自定义头像后生效。"
-              : "控制内置小团子头像的眨眼、目光追随与状态反馈；自定义上传头像始终静态，自动遵循系统“减弱动态效果”。"
+              ? "当前使用自定义图片头像，移除后可启用默认小团子动效。"
+              : "控制默认小团子头像的眨眼与状态动效；上传自定义头像后不生效。"
           }
           right={
             <RadioGroup

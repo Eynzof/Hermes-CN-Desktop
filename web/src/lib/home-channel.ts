@@ -20,19 +20,19 @@ export const HOME_CHANNEL_CAPABILITY_LABELS: Record<HomeChannelCapabilityKey, st
 };
 
 export const HOME_CHANNEL_REASON_LABELS: Record<string, string> = {
-  home_unset: "尚未设置 Home 频道",
-  shared_bot: "共享 Bot 不支持此能力",
-  other_bot_owned: "当前档案自持其他 Bot，主动发送不能借用默认 Bot",
-  no_matching_route: "没有匹配本会话和话题的有效路由",
-  primary_bot_unavailable: "默认档案的 Bot 不可用",
-  not_configured: "当前档案缺少可用的平台配置",
-  adapter_offline: "当前档案的适配器不在线",
-  different_bot: "会话属于其他 Bot 或已路由到其他档案",
-  different_profile: "会话属于其他 Bot 或已路由到其他档案",
+  home_unset: "尚未设置默认通知频道",
+  shared_bot: "共享机器人不支持此能力",
+  other_bot_owned: "当前档案使用独立机器人，不能借用默认机器人主动发送",
+  no_matching_route: "该对话或话题未绑定到当前档案",
+  primary_bot_unavailable: "默认档案的机器人当前不可用",
+  not_configured: "当前档案尚未配置该平台",
+  adapter_offline: "当前档案的消息通道不在线",
+  different_bot: "该对话属于其他机器人或已绑定到其他档案",
+  different_profile: "该对话属于其他机器人或已绑定到其他档案",
 };
 
 export const OLD_KERNEL_HOME_CHANNEL_MESSAGE =
-  "当前内核版本暂不支持桌面端配置 Home 频道，升级内核后可用。";
+  "当前内核版本暂不支持桌面端配置默认通知频道，升级内核后可用。";
 
 export function normalizeExplicitProfile(profile?: string | null): string {
   const trimmed = typeof profile === "string" ? profile.trim() : "";
@@ -158,20 +158,20 @@ export function formatHomeChannelLiveStatus(
     if (state === "connecting") {
       return {
         tone: "info",
-        text: `${verb}，网关正在处理热更新（连接中，不代表外部 IM 已送达）。`,
+        text: `${verb}，网关正在重连并同步配置。`,
       };
     }
     return {
       tone: "ok",
-      text: `${verb}，已通知运行中的网关热更新（仅表示配置生效，不保证外部 IM 最终送达）。`,
+      text: `${verb}，新配置已立即生效。`,
     };
   }
 
   return {
     tone: "warn",
     text: detail
-      ? `${verb}，本次未收到网关热生效确认（${detail}），必要时请重启网关。`
-      : `${verb}，本次未收到网关热生效确认，重启网关后将按新配置生效。`,
+      ? `${verb}，当前未收到网关生效确认（${detail}），必要时请重启网关。`
+      : `${verb}，重启网关后将按新配置生效。`,
   };
 }
 
@@ -278,8 +278,8 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
           status,
           code,
           message: reasonSummary
-            ? `该目标的三项能力均不可达，无法设为 Home 频道（${reasonSummary}）。`
-            : "该目标的三项能力均不可达，无法设为 Home 频道。",
+            ? `该目标的三项能力均不可用，无法设为默认通知频道（${reasonSummary}）。`
+            : "该目标的三项能力均不可用，无法设为默认通知频道。",
           unsupported: false,
           reachability,
           reasons,
@@ -289,7 +289,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
         return {
           status,
           code,
-          message: "该会话或话题不在当前档案的可选频道中，请刷新列表后重试。",
+          message: "该对话或话题不在当前档案的可选频道中，请刷新列表后重试。",
           unsupported: false,
         };
       }
@@ -305,7 +305,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
         return {
           status,
           code,
-          message: "请求格式不符合要求：清空操作不能携带请求体。",
+          message: "清空请求格式不正确，请刷新页面后重试。",
           unsupported: false,
         };
       }
@@ -313,7 +313,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
         return {
           status,
           code,
-          message: "当前档案目录或配置文件包含符号链接或重定向，出于安全限制已拒绝写入。",
+          message: "当前档案目录或配置文件状态异常，出于安全限制已拒绝写入。",
           unsupported: false,
         };
       }
@@ -321,7 +321,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
         return {
           status,
           code,
-          message: "频道标识包含不支持的字符或变量插值，无法保存。",
+          message: "频道标识包含不支持的字符，无法保存。",
           unsupported: false,
         };
       }
@@ -372,7 +372,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
       return {
         status,
         code: "service_unavailable",
-        message: `内核当前无法读写 Home 频道配置（${text}），请稍后重试。`,
+        message: `内核当前无法读写默认通知频道配置（${text}），请稍后重试。`,
         unsupported: false,
       };
     }
@@ -396,7 +396,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
     return {
       status,
       code: "service_unavailable",
-      message: "内核当前无法完成 Home 频道读取或写入，请稍后重试。",
+      message: "内核当前无法完成默认通知频道读取或写入，请稍后重试。",
       unsupported: false,
     };
   }
@@ -404,7 +404,7 @@ export function parseHomeChannelError(error: unknown): ParsedHomeChannelError {
   return {
     status,
     code: null,
-    message: rawBody || "Home 频道请求失败，请稍后重试。",
+    message: rawBody || "默认通知频道请求失败，请稍后重试。",
     unsupported: false,
   };
 }

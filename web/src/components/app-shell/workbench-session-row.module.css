@@ -361,6 +361,29 @@
   color: var(--h-sidebar-fg-active);
 }
 
+.titleExpandChip {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+  color: var(--h-sidebar-fg-active);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  animation: workbenchStatusTooltipFade var(--h-duration-fast) ease-out;
+}
+
 .topRestMeta {
   flex: 0 0 auto;
   display: inline-flex;

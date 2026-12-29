@@ -599,8 +599,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     // 1. Click clear -> confirm dialog appears -> cancel does NOT send DELETE and keeps drafts.
     fireEvent.click(sttClearBtn);
     const dialog1 = await screen.findByRole("dialog");
-    expect(dialog1.textContent).toContain("VOICE_TOOLS_OPENAI_KEY");
+    expect(dialog1.textContent).toContain("语音识别 (STT)、回复朗读 (TTS)");
     expect(dialog1.textContent).toContain("work");
+    expect(dialog1.textContent).not.toContain("VOICE_TOOLS_OPENAI_KEY");
     fireEvent.click(within(dialog1).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(mockDeleteJSON).not.toHaveBeenCalled();
@@ -633,7 +634,7 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     });
     expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
     expect((screen.getAllByLabelText("API Key")[1] as HTMLInputElement).value).toBe("");
-    expect(screen.getByText(/已清除.*VOICE_TOOLS_OPENAI_KEY/)).toBeTruthy();
+    expect(screen.getByText(/已清除当前档案的语音 API Key/)).toBeTruthy();
   });
 
   it("never deletes Profile B's env key or leaks feedback when soft-switching A->B while clear-key confirm dialog is open", async () => {
@@ -885,9 +886,10 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     fireEvent.change(screen.getAllByLabelText("API Key")[0]!, { target: { value: "sk-openai-pending" } });
     fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
 
-    // P2-6: confirm copy honestly mentions fallback key (OPENAI_API_KEY).
+    // P2-6: confirm copy honestly mentions fallback OpenAI key without leaking raw env var names.
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("OPENAI_API_KEY");
+    expect(dialog.textContent).toContain("通用 OpenAI 密钥");
+    expect(dialog.textContent).not.toContain("OPENAI_API_KEY");
     fireEvent.click(within(dialog).getByRole("button", { name: /确认清除/ }));
     await waitFor(() => expect(mockDeleteJSON).toHaveBeenCalledTimes(1));
 

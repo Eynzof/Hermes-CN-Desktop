@@ -1,4 +1,5 @@
 import { createHermesPyramidSvgElement } from "@/components/brand/hermes-pyramid-vector";
+import { hasDemoUrlParam } from "@/demo/flag";
 import { installBootstrapFeedback } from "./bootstrap-feedback";
 import type { ExportDebugBundleResult } from "../runtime";
 import {
@@ -309,7 +310,7 @@ export function showBootstrapOverlay(
         copyButton.disabled = false;
         sub.textContent = "启动失败";
         panel.style.marginBlock = "auto";
-        if (!feedbackInstalled) {
+        if (!feedbackInstalled && !hasDemoUrlParam()) {
           feedbackInstalled = true;
           void installBootstrapFeedback(actions, detail, copyButton.style.cssText).catch(() => {
             // A missing or disabled feedback command must never block local export.

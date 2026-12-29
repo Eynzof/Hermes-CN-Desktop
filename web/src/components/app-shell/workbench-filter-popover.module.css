@@ -144,7 +144,7 @@
   color: var(--h-text);
   background: var(--h-fill-selected);
   border-color: var(--h-line-strong);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .statusBadge,
@@ -195,7 +195,7 @@
   color: var(--h-text);
   background: var(--h-fill-selected);
   border-color: var(--h-line-strong);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .channelCount {

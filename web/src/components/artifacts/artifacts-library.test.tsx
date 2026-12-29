@@ -1271,4 +1271,131 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     expect(requestedPaths.some((p) => p.includes("profile=work") && p.includes("project=proj-a"))).toBe(false);
     expect((screen.getByLabelText("按项目筛选") as HTMLSelectElement).value).toBe("");
   });
+
+  it("UI-06: caches counts_by_kind per profile during tab switches (no count drop/jitter) and auto-closes drawer when filter hides selected slug", async () => {
+    const deferredSlidesRef: { resolve: (() => void) | null } = { resolve: null };
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.9",
+          release_date: "2026-12-29",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 1,
+          capabilities: { artifacts: true, report_export: true },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        if (path.includes("kind=slides")) {
+          return new Promise((resolve) => {
+            deferredSlidesRef.resolve = () =>
+              resolve({
+                items: [],
+                total: 0,
+                projects: ["alpha"],
+                counts_by_kind: { markdown: 4, page: 1, code: 1 },
+                indexed_at: "2026-12-29T00:00:00Z",
+              });
+          });
+        }
+        return {
+          items: [
+            {
+              slug: "doc-1",
+              title: "技术方案文档",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: "摘要",
+              project: "alpha",
+              session_id: "s1",
+              session_title: "方案会话",
+              profile: "default",
+              entry_file: "doc.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 256,
+              file_count: 1,
+              created_at: "2026-12-29T00:00:00Z",
+              updated_at: "2026-12-29T00:00:00Z",
+            },
+          ],
+          total: 6,
+          projects: ["alpha"],
+          counts_by_kind: { markdown: 4, page: 1, code: 1 },
+          indexed_at: "2026-12-29T00:00:00Z",
+        };
+      }
+      if (path === "/api/artifacts/doc-1") {
+        return {
+          slug: "doc-1",
+          title: "技术方案文档",
+          kind: "markdown",
+          source: "published",
+          icon: "doc",
+          summary: "摘要",
+          project: "alpha",
+          session_id: "s1",
+          session_title: "方案会话",
+          profile: "default",
+          entry_file: "doc.md",
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 256,
+          file_count: 1,
+          created_at: "2026-12-29T00:00:00Z",
+          updated_at: "2026-12-29T00:00:00Z",
+          versions: [{ version: 1, label: null, entry_file: "doc.md", file_count: 1, size_bytes: 256, sha256: "d1", created_at: "2026-12-29T00:00:00Z" }],
+          current_files: [{ path: "doc.md", mime_type: "text/markdown", size_bytes: 256, sha256: "d1" }],
+        };
+      }
+      if (path.includes("/doc-1/versions/1/content")) {
+        return {
+          slug: "doc-1",
+          version: 1,
+          path: "doc.md",
+          mime_type: "text/markdown",
+          size_bytes: 256,
+          encoding: "utf-8",
+          content: "# 技术方案",
+          sha256: "d1",
+        };
+      }
+      return {};
+    });
+
+    renderLibrary();
+
+    // Wait for initial load and open drawer on doc-1
+    fireEvent.click(await screen.findByTestId("artifact-gallery-card-doc-1"));
+    expect(await screen.findByTestId("artifacts-preview-drawer")).toBeTruthy();
+
+    const allTab = screen.getByRole("tab", { name: /全部/ });
+    const docTab = screen.getByRole("tab", { name: /文档/ });
+    expect(allTab.textContent).toContain("6");
+    expect(docTab.textContent).toContain("4");
+
+    // Switch to 幻灯片 while request is still pending -> cached counts MUST remain rendered (no -44px jump)
+    fireEvent.click(screen.getByRole("tab", { name: /幻灯片/ }));
+    await waitFor(() => expect(deferredSlidesRef.resolve).not.toBeNull());
+    expect(allTab.textContent).toContain("6");
+    expect(docTab.textContent).toContain("4");
+
+    // Resolve empty slides response -> drawer auto-closes because doc-1 is no longer in filtered results
+    deferredSlidesRef.resolve?.();
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifacts-preview-drawer")).toBeNull();
+    });
+    expect(allTab.textContent).toContain("6");
+    expect(docTab.textContent).toContain("4");
+  });
 });

@@ -162,7 +162,7 @@ export function SoulRoute() {
 
   return (
     <SectionShell
-      title="档案与人格"
+      title="人格设定"
       sub={subtitle}
       tabs={<ProfilesPersonaHubTabs active="soul" end={refreshButton} />}
     >

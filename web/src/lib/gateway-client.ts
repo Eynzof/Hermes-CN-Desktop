@@ -22,11 +22,8 @@ import {
   GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
   type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocket, type GatewaySocketFactory,
 } from "./gateway-client-types";
-
-export {
-  GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike,
-  type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory,
-};
+import { getDemoGatewayClient, isDemoMode } from "@/demo/flag";
+export { GatewayRpcError, parseGatewayFrameParams, type ConnectionState, type GatewayClientLike, type GatewayConnectOptions, type GatewayDispatchObserver, type GatewayRequestOptions, type GatewaySocketFactory };
 
 const DEFAULT_RPC_TIMEOUT_MS = 120_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -785,15 +782,8 @@ function asGatewayError(error: unknown): never {
 let instance: GatewayClient | null = null;
 
 export function getGatewayClient(): GatewayClientLike {
-  if (instance) return instance;
-  instance = new GatewayClient();
-  return instance;
+  return getDemoGatewayClient() ?? (instance ??= new GatewayClient());
 }
-
-export function forceExistingGatewayReconnect(reason = "runtime-restart"): void {
-  instance?.forceReconnect(reason);
-}
-
-export function closeExistingGateway(): void {
-  instance?.close();
-}
+export function forceExistingGatewayReconnect(reason = "runtime-restart"): void { if (!isDemoMode()) instance?.forceReconnect(reason); }
+export function closeExistingGateway(): void { if (!isDemoMode()) instance?.close(); }
+export function suspendLiveGatewayForDemo(): void { instance?.disableAutoReconnect(); instance?.close(); }

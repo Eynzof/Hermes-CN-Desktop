@@ -118,7 +118,8 @@ describe("ProfileSelector localized Chinese display", () => {
 
     const trigger = screen.getByTestId("profile-selector-trigger");
     expect(trigger.textContent).toContain("默认档案");
-    expect(trigger.getAttribute("title")).toContain("默认档案 (default)");
+    expect(trigger.getAttribute("aria-label")).toContain("默认档案 (default)");
+    expect(trigger.getAttribute("title")).toBeNull();
 
     fireEvent.click(trigger);
 

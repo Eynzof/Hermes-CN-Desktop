@@ -174,16 +174,16 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
     return "回复朗读还没有可用的语音合成服务商。请到“语音”设置选择 Edge TTS（需 edge-tts 依赖）、OpenAI、ElevenLabs 或本地 TTS。";
   }
   if (lower.includes("groq_api_key")) {
-    return "Groq 语音识别需要配置 GROQ_API_KEY，请到“语音”设置填写 API Key。";
+    return "Groq 语音识别需要配置 API Key，请到「语音」设置填写。";
   }
   if (lower.includes("voice_tools_openai_key") || lower.includes("openai_api_key")) {
-    return "OpenAI 语音功能需要配置 VOICE_TOOLS_OPENAI_KEY，请到“语音”设置填写 API Key。";
+    return "OpenAI 语音功能需要配置 API Key，请到「语音」设置填写。";
   }
   if (lower.includes("elevenlabs_api_key")) {
-    return "ElevenLabs 语音功能需要配置 ELEVENLABS_API_KEY，请到“语音”设置填写 API Key。";
+    return "ElevenLabs 语音功能需要配置 API Key，请到「语音」设置填写。";
   }
   if (lower.includes("xai_api_key") || lower.includes("no xai credentials")) {
-    return "xAI 语音识别需要配置 XAI_API_KEY 或完成 xAI OAuth，请到“语音”设置填写 API Key。";
+    return "xAI 语音识别需要配置 API Key 或登录 xAI 账号，请到「语音」设置完成配置。";
   }
   if (lower.includes("edge-tts")) {
     return "Edge TTS 依赖不可用；macOS 不自带 edge-tts，请安装该依赖，或到“语音”设置切换其他朗读服务商。";

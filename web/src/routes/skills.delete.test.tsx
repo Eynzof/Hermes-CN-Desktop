@@ -230,7 +230,7 @@ describe("SkillsRoute safe deletion (Core P-215 DELETE /api/skills)", () => {
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("Core cn.17");
+      expect(screen.getByRole("alert").textContent).toContain("升级内核");
     });
 
     // 409 server refusal

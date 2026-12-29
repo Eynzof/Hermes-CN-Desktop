@@ -400,7 +400,7 @@ export function ContextInspectorContent({
         </div>
         {span.contextGroups?.length ? (
           <div className={s.sectionCard}>
-            <SectionHeader title="6 分组占用拆解" onJump={() => setActiveTab("groups")} />
+            <SectionHeader title="上下文分组占用" onJump={() => setActiveTab("groups")} />
             <div className={s.chipRow}>
               {span.contextGroups.map((g) => (
                 <span key={g.id} className={s.contextChip}>
@@ -423,7 +423,7 @@ export function ContextInspectorContent({
   if (activeTab === "groups") {
     return (
       <div className={s.sectionCard}>
-        <SectionHeader title="上下文分项清单 (P-151)" />
+        <SectionHeader title="上下文分项清单" />
         {span.contextGroups?.length ? (
           <div className={s.subList}>
             {span.contextGroups.map((group) => (
@@ -448,7 +448,7 @@ export function ContextInspectorContent({
             ))}
           </div>
         ) : (
-          <p className={s.noteText}>离线历史会话未返回 6 分组明细。</p>
+          <p className={s.noteText}>历史对话未记录分组明细。</p>
         )}
       </div>
     );

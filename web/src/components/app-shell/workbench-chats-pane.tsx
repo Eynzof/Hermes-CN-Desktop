@@ -22,6 +22,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { CtrlPlusIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
+import { Collapsible } from "@/components/ui/collapsible";
 import { isSessionActiveStatus, type SessionVisualState } from "@/lib/session-activity";
 import {
   folderGroupOrderKey,
@@ -618,48 +619,50 @@ export function WorkbenchChatsPane({
                     onNewChat={() => navigate("/")}
                     onResetOrder={() => onResetGroupOrder(RECENT_GROUP_KEY)}
                   />
-                  {uncategorizedCollapsed ? null : recent.length === 0 ? (
-                    pinnedTopItems.length === 0 && active.length === 0 ? (
-                      <div className={s.empty}>还没有对话</div>
-                    ) : null
-                  ) : (
-                    <SortableContext
-                      items={recent.map((sess) => sessionDragId(sess))}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      {recent.map((sess, index) => {
-                        const dayBreak = recentDayBreaks.get(index);
-                        return (
-                          <Fragment key={`sort-rec:${sessionRowKey(sess)}`}>
-                            {dayBreak ? (
-                              <div
-                                className={r.recentDayHeading}
-                                data-recent-day-heading="true"
-                                data-day-label={dayBreak.label}
-                                data-first-heading={index === 0 ? "true" : undefined}
+                  <Collapsible open={!uncategorizedCollapsed} speed="fast">
+                    {recent.length === 0 ? (
+                      pinnedTopItems.length === 0 && active.length === 0 ? (
+                        <div className={s.empty}>还没有对话</div>
+                      ) : null
+                    ) : (
+                      <SortableContext
+                        items={recent.map((sess) => sessionDragId(sess))}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        {recent.map((sess, index) => {
+                          const dayBreak = recentDayBreaks.get(index);
+                          return (
+                            <Fragment key={`sort-rec:${sessionRowKey(sess)}`}>
+                              {dayBreak ? (
+                                <div
+                                  className={r.recentDayHeading}
+                                  data-recent-day-heading="true"
+                                  data-day-label={dayBreak.label}
+                                  data-first-heading={index === 0 ? "true" : undefined}
+                                >
+                                  <span className={r.recentDayHeadingText}>{dayBreak.label}</span>
+                                </div>
+                              ) : null}
+                              <SortableSessionItem
+                                session={sess}
+                                groupKey={RECENT_GROUP_KEY}
+                                currentFolderId={null}
+                                disabled={uncategorizedCollapsed || Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
+                                dropIndicator={sessionDropIndicatorFor(
+                                  RECENT_GROUP_KEY,
+                                  scopedSessionKey({ id: sess.id, profile: sess.profile }),
+                                  index,
+                                  recent,
+                                )}
                               >
-                                <span className={r.recentDayHeadingText}>{dayBreak.label}</span>
-                              </div>
-                            ) : null}
-                            <SortableSessionItem
-                              session={sess}
-                              groupKey={RECENT_GROUP_KEY}
-                              currentFolderId={null}
-                              disabled={Boolean(pendingArchiveIds?.has(sessionRowKey(sess)))}
-                              dropIndicator={sessionDropIndicatorFor(
-                                RECENT_GROUP_KEY,
-                                scopedSessionKey({ id: sess.id, profile: sess.profile }),
-                                index,
-                                recent,
-                              )}
-                            >
-                              {renderRow(sess, { allowQuickArchive: true })}
-                            </SortableSessionItem>
-                          </Fragment>
-                        );
-                      })}
-                    </SortableContext>
-                  )}
+                                {renderRow(sess, { allowQuickArchive: true })}
+                              </SortableSessionItem>
+                            </Fragment>
+                          );
+                        })}
+                      </SortableContext>
+                    )}
+                  </Collapsible>
                 </section>
               )}
             </DroppableRecentSection>

@@ -186,7 +186,7 @@ export function FilesRenderer({
               onClick={() => void handleReveal()}
             >
               <DocFolderOpenIcon size={12} aria-hidden="true" />
-              在访达/资源管理器显示
+              打开所在文件夹
             </button>
           ) : null}
         </div>

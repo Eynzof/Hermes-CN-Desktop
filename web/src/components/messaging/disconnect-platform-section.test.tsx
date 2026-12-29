@@ -99,7 +99,7 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
     // 1. Click disconnect -> cancel -> no requests sent.
     fireEvent.click(screen.getByRole("button", { name: "停用并清除凭证" }));
     expect(await screen.findByText("停用飞书并清除凭证？")).toBeTruthy();
-    expect(screen.getByText(/不会影响或删除历史对话记录/)).toBeTruthy();
+    expect(screen.getByText(/不会删除历史对话记录/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
 
@@ -124,7 +124,7 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
       expect.anything(),
     );
     expect(onDisconnected).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText(/已停用飞书、清除本集成受支持的凭据配置项并清空 Home 频道绑定/)).toBeTruthy();
+    expect(await screen.findByText(/已停用飞书、清除凭证配置并清空默认通知频道绑定/)).toBeTruthy();
   });
 
   it("aborts without sending any request if profile or connection switches while confirmation dialog is open", async () => {
@@ -208,11 +208,10 @@ describe("<DisconnectPlatformSection /> (Loop C T2-1)", () => {
 
     const status = await screen.findByRole("status");
     expect(status.getAttribute("data-tone")).toBe("warn");
-    expect(status.textContent).toContain("凭据配置项");
+    expect(status.textContent).toContain("凭证配置");
     expect(status.textContent).toContain("升级内核");
-    expect(status.textContent).toContain("account");
-    // P2-4: Intro & confirmation copy accurately scope cleanup instead of promising unconditional removal.
-    expect(screen.getByText(/受支持的相关配置项/).textContent).toContain("在当前内核支持时清空 Home 频道绑定");
+    expect(status.textContent).toContain("停用后不会自动重连");
+    expect(screen.getByText(/清除已保存的账号凭证与相关配置/).textContent).toContain("清空默认通知频道绑定");
   });
 
   it("P0: unmounting while disconnect step 1 PUT is in flight aborts step 2 DELETE", async () => {

@@ -313,7 +313,7 @@ export function ConnectionSection({
       if (mode === "local" && result.needsOauthLogin) {
         setMessage({
           tone: "error",
-          text: "这个 Hermes 需要登录。当前版本请改用“远程服务器上的 Hermes”连接同一地址，1.0 起可以在本机模式下直接登录。",
+          text: "这个 Hermes 需要登录，请改用「远程服务器上的 Hermes」连接同一地址。",
           remoteLoginUrl: trimmedLocalUrl,
         });
       } else {
@@ -437,7 +437,7 @@ export function ConnectionSection({
     ? `环境变量指定了连接远程 Hermes（${config?.remoteUrl ?? "远程地址"}），要先取消这些环境变量，才能在这里修改。`
     : effectiveMode === "managed"
       ? "可以使用桌面端自带的内置内核，也可以连接本机或远程服务器上已有的 Hermes。"
-      : "这里只显示连接的是哪个 Hermes，能否连通请看上方的实时检测结果。";
+      : "当前已配置外部 Hermes，点击「测试连接」可检查连通状态。";
   const connectionBadge = !connectionLoaded ? "读取中" : envOverride ? "环境变量" : modeLabel(effectiveMode);
 
   return (
@@ -766,7 +766,7 @@ export function ConnectionSection({
           <div className={ks.webAccessHeader}>
             <div>
               <h3>网页访问</h3>
-              <p>通过浏览器安全访问当前 Hermes，平滑承接本机浏览器伴侣与后续远程网页访问能力。</p>
+              <p>在浏览器中安全访问当前 Hermes，无需手动粘贴令牌。</p>
             </div>
           </div>
           <div className={ks.webAccessRow}>

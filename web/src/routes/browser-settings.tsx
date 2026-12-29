@@ -30,18 +30,18 @@ function browserStatusBadge(row: ToolsetProviderRow): string {
   if (row.status === "ready") return "已就绪";
   if (row.managed_nous_feature) return "订阅托管";
   const lower = `${row.name} ${row.badge} ${row.tag}`.toLowerCase();
-  if (lower.includes("lightpanda")) return "免费 · 免Chromium";
+  if (lower.includes("lightpanda")) return "免费 · 免安装 Chromium";
   if (lower.includes("recommended") || lower.includes("local")) return "推荐 · 免费";
-  if (lower.includes("paid")) return "云端 · 需Key";
+  if (lower.includes("paid")) return "云端 · 需密钥";
   return "待配置";
 }
 
 function browserRowNote(row: ToolsetProviderRow): string {
   const lower = row.name.toLowerCase();
   if (row.managed_nous_feature) return "通过 Nous 订阅托管云浏览器，无需自备 API Key。";
-  if (lower.includes("lightpanda")) return "轻量无头浏览器；速度快，但仅支持文本与 DOM，不支持网页截图。";
+  if (lower.includes("lightpanda")) return "轻量后台浏览器；速度快，但仅支持文本与网页结构，不支持网页截图。";
   if (lower.includes("local") || lower.includes("chromium")) return "完整支持截图、点击、填表与登录态复用，无需 API Key。";
-  if (lower.includes("firecrawl")) return "复用与联网检索共享的 FIRECRAWL_API_KEY，免本地装浏览器。";
+  if (lower.includes("firecrawl")) return "与联网检索共享同一个 Firecrawl 密钥，免本地安装浏览器。";
   if (lower.includes("browserbase")) return "支持隐身模式、代理与会话保活；需填写 API Key 与 Project ID。";
   if (lower.includes("browser use") || lower.includes("browser-use")) return "Browser Use 托管云浏览器实例。";
   return row.tag || row.badge || "浏览器自动化后端";
@@ -160,8 +160,7 @@ export function BrowserSettingsRoute() {
             <div className={s.row}>
               <div className={s.rowText}>
                 <div className={s.rowLabel}>
-                  <span>启用浏览器自动化工具集</span>
-                  <code className={s.mono}>browser</code>
+                  <span>启用浏览器自动化</span>
                 </div>
                 <div className={s.rowSub}>选择本地浏览器或云浏览器引擎，管理运行依赖与本机档案复用。</div>
               </div>
@@ -217,7 +216,7 @@ export function BrowserSettingsRoute() {
               <div className={s.inlineKeyBox}>
                 <div className={s.inlineKeyHead}>
                   <div className={s.rowText}>
-                    <strong>本地运行依赖（{activeRow.post_setup}）</strong>
+                    <strong>本地运行依赖</strong>
                     <div className={s.rowSub}>
                       {activeRow.status === "ready"
                         ? "托管浏览器依赖已就绪，可直接执行网页操作。"
@@ -261,7 +260,7 @@ export function BrowserSettingsRoute() {
                 layout="inline"
                 actions={(
                   <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => navigate("/subscriptions")}>
-                    前往「模型 → 账号订阅」
+                    前往「账号订阅」
                   </Button>
                 )}
               >
@@ -294,7 +293,6 @@ export function BrowserSettingsRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>使用已有浏览器档案</span>
-                    <code className={s.mono}>browser.use_real_profile</code>
                   </div>
                   <div className={s.rowSub}>复用本机浏览器 Cookie 与登录态。</div>
                 </div>
@@ -311,9 +309,8 @@ export function BrowserSettingsRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>自动关闭占用中的原浏览器进程</span>
-                    <code className={s.mono}>browser.real_profile_autoclose</code>
                   </div>
-                  <div className={s.rowSub}>避免因浏览器目录锁冲突导致启动失败。</div>
+                  <div className={s.rowSub}>避免因浏览器目录被占用导致启动失败。</div>
                 </div>
                 <button
                   type="button"
@@ -328,7 +325,7 @@ export function BrowserSettingsRoute() {
 
           <details className={s.collapse}>
             <summary className={s.collapseSummary}>
-              <span>高级浏览器参数（有头模式 / 私有 URL / CDP 调试地址）</span>
+              <span>高级浏览器参数</span>
               <span>展开</span>
             </summary>
             <div className={s.collapseBody}>
@@ -336,7 +333,6 @@ export function BrowserSettingsRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>显示浏览器窗口</span>
-                    <code className={s.mono}>browser.headed</code>
                   </div>
                   <div className={s.rowSub}>开启后可在屏幕上观察浏览器实时操作过程。</div>
                 </div>
@@ -352,8 +348,7 @@ export function BrowserSettingsRoute() {
               <div className={s.row}>
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
-                    <span>允许访问私有 / 局域网 URL</span>
-                    <code className={s.mono}>browser.allow_private_urls</code>
+                    <span>允许访问私有 / 局域网网址</span>
                   </div>
                   <div className={s.rowSub}>访问 127.0.0.1 或内网测试站点时开启。</div>
                 </div>
@@ -369,8 +364,7 @@ export function BrowserSettingsRoute() {
               <div className={s.row}>
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
-                    <span>CDP 远程调试地址</span>
-                    <code className={s.mono}>browser.cdp_url</code>
+                    <span>远程调试地址（CDP）</span>
                   </div>
                   <div className={s.rowSub}>连接已开启远程调试端口的浏览器（如 http://127.0.0.1:9222）。</div>
                 </div>
@@ -385,7 +379,7 @@ export function BrowserSettingsRoute() {
                   <Button
                     type="button"
                     variant="outline"
-                    size="sm"
+                    size="md"
                     disabled={patchConfig.isPending || effectiveCdp === savedCdpUrl}
                     onClick={() =>
                       void patchBrowserField("cdp_url", effectiveCdp.trim()).then(() => setCdpDraft(null))

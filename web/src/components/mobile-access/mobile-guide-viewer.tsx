@@ -49,11 +49,11 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
             官方手机 App 中文图文连接教程
           </h3>
           <p className={s.cardSub}>
-            以下 4 张界面截图均取自官方 {OFFICIAL_MOBILE_APP_INFO.appName} 实机，全部内置离线资源，点击任意截图可放大查看中英文按钮对照。
+            以下 4 张界面截图均取自官方 {OFFICIAL_MOBILE_APP_INFO.appName} 实机，点击任意截图可放大查看中英文按钮对照。
           </p>
         </div>
         <Badge tone="info" size="md">
-          内置离线图文 · 4 步完成
+          4 步图文教程
         </Badge>
       </div>
 

@@ -68,7 +68,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     renderCard("feishu", "default");
 
     const notice = await screen.findByTestId("home-channel-unsupported");
-    expect(notice.textContent).toContain("当前内核版本暂不支持桌面端配置 Home 频道");
+    expect(notice.textContent).toContain("当前内核版本暂不支持桌面端配置默认通知频道");
     expect(vi.mocked(fetchJSON)).toHaveBeenCalledWith(
       "/api/messaging/channels?profile=default&platform=feishu",
       expect.anything(),
@@ -114,10 +114,10 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     renderCard("qqbot", "research");
 
     expect(await screen.findByText("尚未设置")).toBeTruthy();
-    expect(screen.getByText(/首条获准的私聊会自动设为 Home 频道/)).toBeTruthy();
-    expect(screen.getAllByText("共享 Bot 不支持此能力").length).toBe(2);
+    expect(screen.getByText(/首条获准的私聊会自动设为默认通知频道/)).toBeTruthy();
+    expect(screen.getAllByText("共享机器人不支持此能力").length).toBe(2);
 
-    const saveBtn = screen.getByRole("button", { name: "设为 Home 频道" }) as HTMLButtonElement;
+    const saveBtn = screen.getByRole("button", { name: "设为默认通知频道" }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
     fireEvent.click(saveBtn);
 
@@ -127,7 +127,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
       { platform: "qqbot", chat_id: "500", thread_id: null },
       expect.anything(),
     );
-    expect(await screen.findByText(/未收到网关热生效确认/)).toBeTruthy();
+    expect(await screen.findByText(/重启网关后将按新配置生效/)).toBeTruthy();
   });
 
   it("distinguishes same chat_id with different thread_id via composite key and preserves auto_first_dm & out-of-cap Home display", async () => {
@@ -186,9 +186,9 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     expect(screen.getByText("oc_legacy_outside_cap")).toBeTruthy();
     expect(screen.getByText("omt_old")).toBeTruthy();
     expect(screen.getByText(/未出现在近期候选列表中/)).toBeTruthy();
-    expect(screen.getByText("当前档案的适配器不在线")).toBeTruthy();
+    expect(screen.getByText("当前档案的消息通道不在线")).toBeTruthy();
 
-    const select = screen.getByRole("combobox", { name: "飞书 Home 频道候选目标" }) as HTMLSelectElement;
+    const select = screen.getByRole("combobox", { name: "飞书 默认通知频道候选目标" }) as HTMLSelectElement;
     const options = Array.from(select.options);
     expect(options).toHaveLength(2);
     expect(options[0]!.value).not.toBe(options[1]!.value);
@@ -196,7 +196,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     expect(options[1]!.text).toContain("omt_2");
 
     fireEvent.change(select, { target: { value: options[1]!.value } });
-    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    fireEvent.click(screen.getByRole("button", { name: "设为默认通知频道" }));
 
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON)).toHaveBeenCalledWith(
@@ -204,7 +204,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
       { platform: "feishu", chat_id: "oc_group", thread_id: "omt_2" },
       expect.anything(),
     );
-    expect(await screen.findByText(/网关正在处理热更新（连接中/)).toBeTruthy();
+    expect(await screen.findByText(/网关正在重连并同步配置/)).toBeTruthy();
   });
 
   it("displays structured 409 channel_unreachable reasons when PUT fails", async () => {
@@ -248,10 +248,10 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     );
 
     renderCard("feishu", "research");
-    fireEvent.click(await screen.findByRole("button", { name: "设为 Home 频道" }));
+    fireEvent.click(await screen.findByRole("button", { name: "设为默认通知频道" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("没有匹配本会话和话题的有效路由");
+    expect(alert.textContent).toContain("该对话或话题未绑定到当前档案");
   });
 
   it("requires useConfirm() before clearing Home and aborts if profile switches while confirm dialog is open", async () => {
@@ -282,8 +282,8 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     renderCard("weixin", "default");
 
     // 1. Open confirm dialog, switch profile before clicking confirm -> DELETE must NOT fire.
-    fireEvent.click(await screen.findByRole("button", { name: "清空 Home 频道" }));
-    expect(await screen.findByText("清空微信 Home 频道？")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "清空默认通知频道" }));
+    expect(await screen.findByText("清空微信默认通知频道？")).toBeTruthy();
     await act(async () => {
       advanceProfileSwitchGeneration();
     });
@@ -294,8 +294,8 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
     expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
 
     // 2. Re-open confirm dialog on stable generation and confirm -> DELETE fires with empty body.
-    fireEvent.click(screen.getByRole("button", { name: "清空 Home 频道" }));
-    expect(await screen.findByText("清空微信 Home 频道？")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "清空默认通知频道" }));
+    expect(await screen.findByText("清空微信默认通知频道？")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "清空" }));
     await waitFor(() => expect(vi.mocked(deleteJSON)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(deleteJSON)).toHaveBeenCalledWith(
@@ -339,11 +339,11 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
 
     renderCard("feishu", "default");
     expect(await screen.findByTestId("home-channel-remote-readonly")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "设为 Home 频道" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "清空 Home 频道" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("combobox", { name: "飞书 Home 频道候选目标" }) as HTMLSelectElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
-    fireEvent.click(screen.getByRole("button", { name: "清空 Home 频道" }));
+    expect((screen.getByRole("button", { name: "设为默认通知频道" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "清空默认通知频道" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("combobox", { name: "飞书 默认通知频道候选目标" }) as HTMLSelectElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "设为默认通知频道" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空默认通知频道" }));
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
     expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
 
@@ -359,8 +359,8 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
       renderCard("feishu", "default");
       expect(await screen.findByText("旧群")).toBeTruthy();
       expect(screen.queryByTestId("home-channel-remote-readonly")).toBeNull();
-      expect((screen.getByRole("button", { name: "设为 Home 频道" }) as HTMLButtonElement).disabled).toBe(false);
-      expect((screen.getByRole("button", { name: "清空 Home 频道" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "设为默认通知频道" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByRole("button", { name: "清空默认通知频道" }) as HTMLButtonElement).disabled).toBe(false);
     } finally {
       delete window.__HERMES_UI_SURFACE__;
     }
@@ -414,11 +414,11 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
 
     renderCard("feishu", "default");
     const select = (await screen.findByRole("combobox", {
-      name: "飞书 Home 频道候选目标",
+      name: "飞书 默认通知频道候选目标",
     })) as HTMLSelectElement;
 
     // 1. Save >256-char candidate -> body must omit `name`.
-    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    fireEvent.click(screen.getByRole("button", { name: "设为默认通知频道" }));
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putJSON).mock.calls[0]?.[1]).toEqual({
       platform: "feishu",
@@ -429,7 +429,7 @@ describe("<HomeChannelCard /> (H200 Batch 3)", () => {
 
     // 2. Save ${SECRET_TOKEN} candidate -> body must omit `name`.
     fireEvent.change(select, { target: { value: select.options[1]!.value } });
-    fireEvent.click(screen.getByRole("button", { name: "设为 Home 频道" }));
+    fireEvent.click(screen.getByRole("button", { name: "设为默认通知频道" }));
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
     expect(vi.mocked(putJSON).mock.calls[1]?.[1]).toEqual({
       platform: "feishu",

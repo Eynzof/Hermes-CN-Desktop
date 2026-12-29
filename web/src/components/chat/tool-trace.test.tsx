@@ -345,6 +345,47 @@ describe("ToolActivity (DSH Harness style)", () => {
     expect(toolItemRoot.style.getPropertyValue("--disclosure-progress")).toBe("0");
     expect(container.querySelector("pre")).toBeNull();
   });
+
+  it("marks expanded tool items with data-expanded and failed status for vertical rail styling", () => {
+    render(
+      <ToolActivity
+        entries={[
+          {
+            kind: "tool",
+            tool: makeTool({
+              tool_id: "t-ok",
+              name: "read_file",
+              arguments: { path: "src/a.ts" },
+              summary: JSON.stringify({ content: "ok" }),
+            }),
+          },
+          {
+            kind: "tool",
+            tool: makeTool({
+              tool_id: "t-fail",
+              name: "terminal",
+              status: "error",
+              arguments: { command: "exit 1" },
+              summary: JSON.stringify({ error: "boom", exit_code: 1 }),
+            }),
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /运行了 2 个工具/ }));
+    const okRow = screen.getByRole("button", { name: /^读取文件/ });
+    const okItem = okRow.closest<HTMLElement>("[data-status]")!;
+    expect(okItem.getAttribute("data-expanded")).toBeNull();
+
+    fireEvent.click(okRow);
+    expect(okItem.getAttribute("data-expanded")).toBe("true");
+
+    const failRow = screen.getByRole("button", { name: /^运行命令/ });
+    const failItem = failRow.closest<HTMLElement>("[data-status]")!;
+    expect(failItem.getAttribute("data-status")).toBe("error");
+    expect(failItem.getAttribute("data-expanded")).toBe("true");
+  });
 });
 
 describe("SystemNoticeText smooth expand/collapse", () => {

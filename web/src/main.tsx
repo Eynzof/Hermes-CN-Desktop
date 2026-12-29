@@ -3,9 +3,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, HashRouter } from "react-router-dom";
 import { Provider as JotaiProvider, getDefaultStore } from "jotai";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_THEME_CONFIG, applyPlatformToDOM, applyThemeToDOM, normalizeThemeConfig, themeAtom, type ThemeConfig } from "@hermes/shared-ui";
-import { queryClient } from "./lib/query-client";
+import { DemoModeRouterHost, DemoQueryClientProvider } from "./demo/demo-mode-root";
+import { hasDemoUrlParam } from "./demo/flag";
 import { applyHostOSToDOM, runtime } from "./lib/runtime";
 import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
@@ -70,7 +70,9 @@ async function bootstrap() {
   const jotaiStore = getDefaultStore();
   jotaiStore.set(themeAtom, initialTheme);
 
-  await fetchDevToken();
+  if (!hasDemoUrlParam()) {
+    await fetchDevToken();
+  }
   // Pause every poll while the window is hidden (P0-6). Must run before any
   // query mounts so TanStack's refetchInterval follows it from the start.
   installAppVisibility();
@@ -99,15 +101,15 @@ async function bootstrap() {
     <StrictMode>
       <FeedbackHost />
       <ErrorBoundary>
-        <QueryClientProvider client={queryClient}>
+        <DemoQueryClientProvider>
           <JotaiProvider store={jotaiStore}>
             <ConfirmProvider>
               <Router>
-                <App />
+                <DemoModeRouterHost renderApp={(remountKey) => <App key={remountKey} />} />
               </Router>
             </ConfirmProvider>
           </JotaiProvider>
-        </QueryClientProvider>
+        </DemoQueryClientProvider>
       </ErrorBoundary>
     </StrictMode>
   );
@@ -144,7 +146,7 @@ function renderBootstrapError(error: unknown): void {
     "height:32px;padding:0 16px;border-radius:6px;border:none;background:var(--h-accent,#171716);color:var(--h-accent-contrast,#fff);font-size:12px;cursor:pointer;";
   btn.addEventListener("click", () => window.location.reload());
   card.append(title, msg, btn);
-  if (window.__TAURI_INTERNALS__) {
+  if (window.__TAURI_INTERNALS__ && !hasDemoUrlParam()) {
     const local = document.createElement("button");
     local.type = "button";
     local.style.cssText = btn.style.cssText;

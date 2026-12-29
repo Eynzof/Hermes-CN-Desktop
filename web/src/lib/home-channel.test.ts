@@ -82,10 +82,10 @@ describe("home-channel URL, payload, and key helpers", () => {
     for (const [code, label] of Object.entries(HOME_CHANNEL_REASON_LABELS)) {
       expect(homeChannelReasonText(code)).toBe(label);
     }
-    expect(homeChannelReasonText("shared_bot")).toBe("共享 Bot 不支持此能力");
-    expect(homeChannelReasonText("other_bot_owned")).toContain("主动发送不能借用默认 Bot");
-    expect(homeChannelReasonText("different_bot")).toBe("会话属于其他 Bot 或已路由到其他档案");
-    expect(homeChannelReasonText("different_profile")).toBe("会话属于其他 Bot 或已路由到其他档案");
+    expect(homeChannelReasonText("shared_bot")).toBe("共享机器人不支持此能力");
+    expect(homeChannelReasonText("other_bot_owned")).toContain("不能借用默认机器人主动发送");
+    expect(homeChannelReasonText("different_bot")).toBe("该对话属于其他机器人或已绑定到其他档案");
+    expect(homeChannelReasonText("different_profile")).toBe("该对话属于其他机器人或已绑定到其他档案");
   });
 
   it("formats hot_served / live status honestly without claiming external delivery", () => {
@@ -94,14 +94,14 @@ describe("home-channel URL, payload, and key helpers", () => {
       live: { applied: true, state: "connected" },
     });
     expect(hotOk.tone).toBe("ok");
-    expect(hotOk.text).toContain("不保证外部 IM 最终送达");
+    expect(hotOk.text).toContain("新配置已立即生效");
 
     const connecting = formatHomeChannelLiveStatus({
       hot_served: true,
       live: { applied: true, state: "connecting" },
     });
     expect(connecting.tone).toBe("info");
-    expect(connecting.text).toContain("连接中");
+    expect(connecting.text).toContain("重连并同步配置");
 
     const cold = formatHomeChannelLiveStatus(
       {
@@ -158,7 +158,7 @@ describe("home-channel error parsing & old-kernel detection", () => {
     expect(parsed.code).toBe("channel_unreachable");
     expect(parsed.reachability).toEqual({ cron: false, send_message: false, notices: false });
     expect(parsed.reasons?.cron).toBe("no_matching_route");
-    expect(parsed.message).toContain("没有匹配本会话和话题的有效路由");
+    expect(parsed.message).toContain("该对话或话题未绑定到当前档案");
   });
 
   it("parses 422 validation array detail and plain string detail", () => {

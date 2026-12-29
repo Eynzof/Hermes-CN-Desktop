@@ -39,7 +39,7 @@ const KNOWN: Record<string, Omit<SourceMeta, "key">> = {
   mobile: { label: MOBILE_ORIGIN_LABEL, group: "builtin", tone: "mobile" },
   cli: { label: "CLI", group: "builtin", tone: "cli" },
   tui: { label: "TUI", group: "builtin", tone: "tui" },
-  dashboard: { label: "Dashboard 嵌入", group: "builtin", tone: "dashboard" },
+  dashboard: { label: "内置网页", group: "builtin", tone: "dashboard" },
   api: { label: "API", group: "builtin", tone: "cli" },
   cron: { label: "定时任务", group: "builtin", tone: "cli" },
   wechat: { label: "微信", group: "im", tone: "wechat" },
@@ -159,7 +159,7 @@ export function mobileSessionTooltip(
 ): string {
   const initiated = isMobileInitiatedSession(session);
   const lastActive = isMobileLastActiveSession(session);
-  if (initiated && lastActive) return "来自手机端发起，最近也在手机端活跃";
+  if (initiated && lastActive) return "由手机端发起，最近也在手机端活跃";
   if (initiated) return "由手机端发起";
   if (lastActive) return "最近在手机端活跃";
   return "来自手机端";
@@ -222,7 +222,7 @@ export function groupSourcesByCategory(
   const groupOrder: SourceGroup[] = ["builtin", "im", "webhook"];
   const groupLabels: Record<SourceGroup, string> = {
     builtin: "内置",
-    im: "即时通讯",
+    im: "消息平台",
     webhook: "自定义 Webhook",
   };
   const buckets: Record<SourceGroup, SourceMeta[]> = {

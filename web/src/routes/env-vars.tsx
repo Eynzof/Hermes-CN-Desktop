@@ -265,76 +265,6 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
                       ) : null}
                     </div>
                     <div className={s.rowSub}>{translated.description}</div>
-
-                    {isEditing ? (
-                      <div className={s.inlineKeyRow} style={{ marginTop: 8 }}>
-                        <Input
-                          className={s.inlineKeyInput}
-                          type={info.is_password ? "password" : "text"}
-                          aria-label={`编辑 ${key}`}
-                          value={editValue}
-                          placeholder={`输入 ${key} 的新值`}
-                          onChange={(event) => setEditValue(event.target.value)}
-                        />
-                        <Button
-                          type="button"
-                          variant="solid"
-                          tone="accent"
-                          size="xs"
-                          loading={setEnv.isPending}
-                          onClick={() => void handleSave(key)}
-                        >
-                          保存
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => {
-                            setEditingKey(null);
-                            setEditValue("");
-                          }}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    ) : null}
-
-                    {isConfirming ? (
-                      <div style={{ marginTop: 8 }}>
-                        <Alert
-                          tone="warning"
-                          layout="inline"
-                          actions={(
-                            <div className={s.rowActions}>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                tone="danger"
-                                size="xs"
-                                loading={deleteEnv.isPending}
-                                onClick={() => void handleDelete(key)}
-                              >
-                                确认删除
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                onClick={() => setConfirmDeleteKey(null)}
-                              >
-                                取消
-                              </Button>
-                            </div>
-                          )}
-                        >
-                          <p>
-                            确定删除 <code>{key}</code>？
-                            {deps ? `该凭证被 ${deps.join("、")} 共享。` : "删除后依赖它的服务将不可用。"}
-                          </p>
-                        </Alert>
-                      </div>
-                    ) : null}
                   </div>
 
                   <div className={s.envRowControls}>
@@ -395,6 +325,76 @@ function EnvVarsSectionInner({ profile }: { profile: string }) {
                       </>
                     )}
                   </div>
+
+                  {isEditing ? (
+                    <div className={`${s.envRowExtra} ${s.inlineKeyRow}`}>
+                      <Input
+                        className={s.inlineKeyInput}
+                        type={info.is_password ? "password" : "text"}
+                        aria-label={`编辑 ${key}`}
+                        value={editValue}
+                        placeholder={`输入 ${key} 的新值`}
+                        onChange={(event) => setEditValue(event.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        variant="solid"
+                        tone="accent"
+                        size="md"
+                        loading={setEnv.isPending}
+                        onClick={() => void handleSave(key)}
+                      >
+                        保存
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="md"
+                        onClick={() => {
+                          setEditingKey(null);
+                          setEditValue("");
+                        }}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {isConfirming ? (
+                    <div className={s.envRowExtra}>
+                      <Alert
+                        tone="warning"
+                        layout="inline"
+                        actions={(
+                          <div className={s.rowActions}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              tone="danger"
+                              size="xs"
+                              loading={deleteEnv.isPending}
+                              onClick={() => void handleDelete(key)}
+                            >
+                              确认删除
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setConfirmDeleteKey(null)}
+                            >
+                              取消
+                            </Button>
+                          </div>
+                        )}
+                      >
+                        <p>
+                          确定删除 <code>{key}</code>？
+                          {deps ? `该凭证被 ${deps.join("、")} 共享。` : "删除后依赖它的服务将不可用。"}
+                        </p>
+                      </Alert>
+                    </div>
+                  ) : null}
                 </div>
               );
             })

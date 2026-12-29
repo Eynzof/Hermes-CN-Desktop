@@ -192,11 +192,11 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
     const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = channelsQuery.targetProfile;
     const ok = await confirm({
-      title: `清空${label} Home 频道？`,
+      title: `清空${label}默认通知频道？`,
       body: (
         <>
-          将清空档案「{displayProfile}」下 {label} 的默认 Home 频道绑定及旧环境变量。
-          清空后不会删除任何历史对话，后续符合条件的首条获准私聊仍可自动设为 Home 频道。
+          将清空档案「{displayProfile}」下 {label} 的默认通知频道绑定。
+          清空后不会删除任何历史对话，后续首条获准的私聊仍可自动设为默认通知频道。
         </>
       ),
       confirmLabel: "清空",
@@ -229,14 +229,14 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
   return (
     <section
       className={s.card}
-      aria-label={`${label} Home 频道配置`}
+      aria-label={`${label} 默认通知频道配置`}
       data-testid={`home-channel-card-${platform}`}
     >
       <div className={s.head}>
         <div className={s.headCopy}>
-          <h3>默认通知频道（Home 频道）</h3>
+          <h3>默认通知频道</h3>
           <p>
-            决定定时任务汇报、主动消息与系统通知默认发往哪个 {label} 会话（当前档案：{displayProfile}）。
+            决定定时任务汇报、主动消息与系统通知默认发往哪个 {label} 对话（当前档案：{displayProfile}）。
           </p>
         </div>
         {!channelsQuery.unsupported ? (
@@ -259,12 +259,12 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
         </div>
       ) : channelsQuery.isLoading ? (
         <div className={s.notice} role="status">
-          <span>正在读取 {label} 的 Home 频道与候选会话…</span>
+          <span>正在读取 {label} 的默认通知频道与候选对话…</span>
         </div>
       ) : channelsQuery.isError ? (
         <div className={s.notice} data-tone="error" role="alert">
           <SysFailIcon size={16} aria-hidden="true" />
-          <span>{channelsQuery.parsedError?.message ?? "读取 Home 频道失败，请稍后重试。"}</span>
+          <span>{channelsQuery.parsedError?.message ?? "读取默认通知频道失败，请稍后重试。"}</span>
         </div>
       ) : (
         <>
@@ -272,7 +272,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
             <div className={s.notice} data-tone="info" role="status" data-testid="home-channel-remote-readonly">
               <SysInfoIcon size={16} aria-hidden="true" />
               <span>
-                当前已连接远程 Hermes，本页为只读状态，不会修改远程主机的 Home 频道配置；如需修改请在远程主机或已鉴权的网页端操作。
+                当前连接的是远程 Hermes，本页为只读状态；如需修改请在远程主机或网页端操作。
               </span>
             </div>
           ) : null}
@@ -292,7 +292,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                     onClick={() => void handleClear()}
                     disabled={isRemote || busy}
                   >
-                    {clearHome.isPending ? "正在清空…" : "清空 Home 频道"}
+                    {clearHome.isPending ? "正在清空…" : "清空默认通知频道"}
                   </button>
                 </div>
                 <div className={s.idRow}>
@@ -309,12 +309,12 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                   <ReachabilityStrip
                     reachability={row.reachability}
                     reasons={row.reasons}
-                    label="当前 Home 频道能力可达性"
+                    label="当前默认通知频道能力状态"
                   />
                 ) : null}
                 {!currentHomeInCandidates ? (
                   <p className={s.footnote}>
-                    当前 Home 频道未出现在近期候选列表中（可能超出列表上限），仍保持当前绑定，可直接保留或清空。
+                    当前默认通知频道未出现在近期候选列表中（可能超出列表上限），仍保持当前绑定，可直接保留或清空。
                   </p>
                 ) : null}
               </>
@@ -326,7 +326,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                   </div>
                 </div>
                 <p className={s.footnote}>
-                  未配置时，首条获准的私聊会自动设为 Home 频道；你也可以在下方直接选择目标会话保存。
+                  未配置时，首条获准的私聊会自动设为默认通知频道；你也可以在下方直接选择目标对话保存。
                 </p>
               </>
             )}
@@ -336,10 +336,10 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
             {candidates.length > 0 ? (
               <>
                 <label className={s.pickerLabel}>
-                  <span>选择或更换 Home 频道</span>
+                  <span>选择或更换默认通知频道</span>
                   <select
                     className={s.select}
-                    aria-label={`${label} Home 频道候选目标`}
+                    aria-label={`${label} 默认通知频道候选目标`}
                     value={effectiveSelectedKey}
                     onChange={(event) => {
                       setSelectedKey(event.target.value);
@@ -366,7 +366,7 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                   <ReachabilityStrip
                     reachability={selectedCandidate.reachability}
                     reasons={selectedCandidate.reasons}
-                    label="所选候选目标能力可达性"
+                    label="所选候选目标能力状态"
                   />
                 ) : null}
 
@@ -377,18 +377,18 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
                     onClick={() => void handleSave()}
                     disabled={!canSaveSelected}
                   >
-                    {setHome.isPending ? "正在保存…" : "设为 Home 频道"}
+                    {setHome.isPending ? "正在保存…" : "设为默认通知频道"}
                   </button>
                   {selectedCandidate && !hasAnyReachableCapability(selectedCandidate.reachability) ? (
                     <span className={s.footnote}>
-                      该候选的三项能力均不可用，暂时不能设为 Home 频道。
+                      该候选的三项能力均不可用，暂时不能设为默认通知频道。
                     </span>
                   ) : null}
                 </div>
               </>
             ) : (
               <p className={s.footnote}>
-                暂无可选的 {label} 会话或精确路由。先在 {label} 里向机器人发送一条消息后点击刷新。
+                暂无可选的 {label} 对话。先在 {label} 里向机器人发送一条消息后点击刷新。
               </p>
             )}
           </div>
@@ -414,10 +414,6 @@ export function HomeChannelCard({ platform, platformLabel, profile }: HomeChanne
               </div>
             </div>
           ) : null}
-
-          <p className={s.footnote}>
-            能力状态来自当前网关与本机配置预检，不保证外部消息平台最终送达。
-          </p>
         </>
       )}
     </section>

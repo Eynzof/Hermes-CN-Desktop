@@ -22,6 +22,7 @@ export interface StepWelcomeProps {
   backendReady: boolean;
   replay: boolean;
   onStart: () => void;
+  onEnterDemo?: () => void;
   onOpenExternalConnection: () => void;
   onOpenCommunity: () => void;
 }
@@ -30,6 +31,7 @@ export function StepWelcome({
   backendReady,
   replay,
   onStart,
+  onEnterDemo,
   onOpenExternalConnection,
   onOpenCommunity,
 }: StepWelcomeProps) {
@@ -149,16 +151,32 @@ export function StepWelcome({
       </section>
 
       <div className={s.welcomeCta}>
-        <Button
-          variant="solid"
-          tone="accent"
-          size="lg"
-          className={s.primaryCtaBtn}
-          trailingIcon={<CtrlArrowRightIcon size={16} />}
-          onClick={onStart}
-        >
-          {replay ? "继续查看模型配置" : "开始 2 分钟上手设置"}
-        </Button>
+        <div className={s.welcomeCtaRow}>
+          <Button
+            variant="solid"
+            tone="accent"
+            size="lg"
+            className={s.primaryCtaBtn}
+            trailingIcon={<CtrlArrowRightIcon size={16} />}
+            onClick={onStart}
+          >
+            {replay ? "继续查看模型配置" : "开始 2 分钟上手设置"}
+          </Button>
+          {onEnterDemo ? (
+            <Button
+              variant="outline"
+              size="lg"
+              className={s.secondaryCtaBtn}
+              data-testid="onboarding-enter-demo-btn"
+              onClick={onEnterDemo}
+            >
+              先逛逛演示模式
+            </Button>
+          ) : null}
+        </div>
+        {onEnterDemo ? (
+          <span className={s.demoHint}>免配模型，30 秒看研发、周报、配图与多智能体完整形态</span>
+        ) : null}
 
         <div className={s.engineStatus} data-ready={backendReady ? "true" : "false"} role="status">
           <span className={s.engineDot} aria-hidden="true" />

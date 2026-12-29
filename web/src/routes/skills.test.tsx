@@ -74,17 +74,38 @@ describe("SkillsRoute tabs", () => {
       <MemoryRouter><ConfirmProvider><SkillsRoute /></ConfirmProvider></MemoryRouter>,
     );
 
-    const official = html.indexOf("官方技能库（离线）");
+    const official = html.indexOf("官方技能库");
     const market = html.indexOf("技能市场");
     const stats = html.indexOf(">统计<");
     const mine = html.indexOf("我的技能");
     expect(official).toBeGreaterThan(-1);
+    expect(html).not.toContain("官方技能库（离线）");
     expect(market).toBeGreaterThan(official);
     expect(stats).toBeGreaterThan(market);
     expect(mine).toBeGreaterThan(stats);
     expect(html).toContain('role="tablist" aria-label="技能页面"');
     expect(html.match(/role="tab"/g)).toHaveLength(5);
     expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
+  });
+
+  it("deep-links to ?tab=official|market|stats|user directly from URL", () => {
+    mockSkillsState.skills = [];
+    mockSkillsState.bundled = null;
+    const officialHtml = ReactDOMServer.renderToStaticMarkup(
+      <MemoryRouter initialEntries={["/skills?tab=official"]}>
+        <ConfirmProvider><SkillsRoute /></ConfirmProvider>
+      </MemoryRouter>,
+    );
+    expect(officialHtml).toContain('aria-label="官方技能库"');
+    expect(officialHtml).not.toContain("Offline Official Skills");
+
+    const marketHtml = ReactDOMServer.renderToStaticMarkup(
+      <MemoryRouter initialEntries={["/skills?tab=market"]}>
+        <ConfirmProvider><SkillsRoute /></ConfirmProvider>
+      </MemoryRouter>,
+    );
+    expect(marketHtml).toContain("去哪找好用的技能？");
+    expect(marketHtml).not.toContain("Skill Market");
   });
 
   it("locks the 3 required core skills, translates artifacts into productivity, and skips them on bulk disable", () => {

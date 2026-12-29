@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { feedbackPanelAtom } from "@/stores/feedback";
+import { __resetDemoFlagForTests, setDemoModeSnapshotInternal } from "@/demo/flag";
+import { FeedbackHost } from "./feedback-modal";
 import { OfflineShell } from "@/routes/offline-shell";
 import { HelpMenu } from "../app-shell/help-menu";
 import { ErrorNotice } from "../chat/timeline/message-system-notices";
@@ -26,6 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  __resetDemoFlagForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   getDefaultStore().set(feedbackPanelAtom, null);
@@ -37,9 +40,19 @@ it.each(["/", "/about"])("opens the feedback form from offline %s without sendin
     backendRecoveryDetail: "private runtime details",
   });
   render(<MemoryRouter initialEntries={[path]}><OfflineShell /></MemoryRouter>);
+  if (path === "/") expect(screen.getByTestId("offline-enter-demo-btn")).toBeTruthy();
   fireEvent.click(screen.getByText("一键反馈"));
   expect(panel()).toMatchObject({ view: "submit", seed: { category: "startup_failure" } });
   expect(JSON.stringify(panel())).not.toContain("private");
+});
+
+it("drops live feedback state while entering the offline demo before the bridge switches", () => {
+  setDemoModeSnapshotInternal({ entering: true });
+  getDefaultStore().set(feedbackPanelAtom, { view: "submit", seed: { description: "private draft" } });
+  render(<FeedbackHost />);
+  expect(panel()).toBeNull();
+  expect(window.hermesDesktop?.prepareFeedbackPreview).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it.each([["反馈问题", "submit"], ["查看进度 · 我的反馈", "receipts"]])("opens %s from Help", (label, view) => {

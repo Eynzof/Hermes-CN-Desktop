@@ -14,6 +14,11 @@ import type {
 } from "@hermes/protocol";
 import { PanelResizeHandle, usePanelWidth } from "@/components/chat/panel-resize";
 import {
+  hasBlockingOverlay,
+  isEditableTarget,
+  registerGlobalShortcut,
+} from "@/lib/shortcut-registry";
+import {
   createInitialRailMotionState,
   prefersReducedMotion,
   RAIL_MOVE_FALLBACK_BUFFER_MS,
@@ -43,6 +48,7 @@ export interface GroupCollabRailProps {
   live: ReadonlyMap<string, GroupMemberLive>;
   busy: boolean;
   open: boolean;
+  onClose?: () => void;
   activeTab: GroupCollabTab;
   onSelectTab: (tab: GroupCollabTab) => void;
   attachments: readonly GroupAggregatedAttachment[];
@@ -60,6 +66,7 @@ export function GroupCollabRail({
   live,
   busy,
   open,
+  onClose,
   activeTab,
   onSelectTab,
   attachments,
@@ -125,6 +132,25 @@ export function GroupCollabRail({
       if (innerRaf) window.cancelAnimationFrame(innerRaf);
     };
   }, [activeMotion.snap]);
+
+  useEffect(() => {
+    if (!open || !onClose) return;
+    return registerGlobalShortcut({
+      id: "group-collab-rail.escape",
+      priority: 10,
+      allowInEditable: false,
+      handler: (event) => {
+        if (event.key !== "Escape") return;
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented) return;
+        if (isEditableTarget(document.activeElement)) return;
+        if (hasBlockingOverlay()) return;
+        event.preventDefault();
+        onClose();
+        return true;
+      },
+    });
+  }, [open, onClose]);
 
   const handleShellTransitionEnd = useCallback(
     (event: ReactTransitionEvent<HTMLDivElement>) => {

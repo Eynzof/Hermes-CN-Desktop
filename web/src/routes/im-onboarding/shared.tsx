@@ -248,7 +248,7 @@ const HERO_COPY: Record<ImPlatform, { kicker: string; sub: string }> = {
   },
   qqbot: {
     kicker: "QQ · QQ Bot",
-    sub: "用手机 QQ 扫一次码绑定官方机器人，通过无状态预检后自动保存并建立纯出站长连接。",
+    sub: "用手机 QQ 扫一次码绑定官方机器人，校验通过后自动保存并连接。",
   },
 };
 
@@ -268,7 +268,7 @@ export function Hero({ platform, stateSub }: {
             <ImPlatformIcon platform={platform} size={24} />
           </span>
           <div className={s.heroCopy}>
-            <h1>将<em>{IM_PLATFORM_LABELS[platform]}</em>接入中文社区桌面版</h1>
+            <h1>{IM_PLATFORM_LABELS[platform]}<em>接入</em></h1>
             <p className={s.sub}>{sub}</p>
           </div>
         </div>
@@ -280,8 +280,8 @@ export function Hero({ platform, stateSub }: {
         <div className={s.errorBox} role="alert" data-testid="im-remote-mode-banner">
           <SysFailIcon size={16} />
           <div>
-            <b>当前已连接远程 Hermes，本页不会修改远程服务器</b>
-            <span>消息接入向导仅管理本机配置与托管网关，已禁止写入本机 <code>.env</code>。如需为远程主机配置消息平台，请在远程服务器操作，或在「连接」中切回本机内置内核。</span>
+            <b>当前连接的是远程 Hermes，本页不会修改远程服务器</b>
+            <span>消息接入向导仅管理本机配置。如需为远程主机配置消息平台，请在远程服务器操作，或在「连接」中切回本机内置内核。</span>
           </div>
         </div>
       ) : null}
@@ -395,7 +395,7 @@ export function FlowSteps({ platform, status, saved, connected = false }: {
     weixin: [["环境检查", "确认能启动", true], ["扫码绑定", "用微信确认", scanned], ["访问范围", "设置可用用户", confirmed], ["保存验证", "重启后自动检查", saved]],
     dingtalk: [["扫码创建", "用手机钉钉", confirmed || saved || connected], ["自动保存", "验证并启动", saved || connected], ["连上钉钉", "通常十几秒", connected], ["试发消息", "说一句你好", false]],
     wecom: [["扫码创建", "用手机企业微信", confirmed || saved || connected], ["验证保存", "预检并启动", saved || connected], ["连上企微", "长连接就绪", connected], ["私聊配对", "发“你好”并允许", false]],
-    qqbot: [["扫码绑定", "用手机 QQ", confirmed || saved || connected], ["两步预检", "校验并启动", saved || connected], ["连上 QQ", "长连接就绪", connected], ["试发消息", "私聊发你好", false]],
+    qqbot: [["扫码绑定", "用手机 QQ", confirmed || saved || connected], ["校验保存", "校验并启动", saved || connected], ["连上 QQ", "长连接就绪", connected], ["试发消息", "私聊发你好", false]],
   };
   const items = steps[platform];
   const current = items.findIndex(([, , done]) => !done);
@@ -451,12 +451,11 @@ export function PolicyCard({ active, warning, title, desc, onClick }: { active?:
   );
 }
 
-export function Field({ label, desc, meta, children }: { label: string; desc: string; meta: string; children: ReactNode }) {
+export function Field({ label, desc, meta, children }: { label: string; desc: string; meta?: string; children: ReactNode }) {
   return (
-    <label className={s.field}>
+    <label className={s.field} title={meta}>
       <span className={s.fieldLabel}><b>{label}</b><small>{desc}</small></span>
       <span className={s.fieldControl}>{children}</span>
-      <code>{meta}</code>
     </label>
   );
 }
@@ -739,7 +738,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         label: "诊断",
         tone: "warn",
         title: "企业微信常见错误排查",
-        summary: "按内核错误码给出人话排查路径，不会显示任何明文密钥。",
+        summary: "按常见错误给出排查建议，不会显示任何明文密钥。",
         sections: [
           {
             title: "常见错误码",
@@ -748,7 +747,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
               "wecom_ws_disconnected（长连接断开）：暂时连不上 openws.work.weixin.qq.com，等待自动重连或检查网络/代理",
               "wecom_kicked（连接被顶掉）：另一端用同一个 Bot ID 连上了企业微信，先停掉其他机器或 CLI 网关后再重启",
               "私聊没回复 / 收到配对提示：扫码不返回个人账号，先私聊发“你好”再回到本页点“允许”",
-              "群聊不回复：确认已开启“允许在群聊中 @机器人”（WECOM_GROUP_POLICY=open）并 @ 机器人",
+              "群聊不回复：确认已开启“允许在群聊中 @机器人”并 @ 机器人",
             ],
           },
           {
@@ -795,7 +794,7 @@ export function railPanels(platform: ImPlatform): RailPanelConfig[] {
         label: "诊断",
         tone: "warn",
         title: "QQ 常见错误与 IP 白名单排查",
-        summary: "按 Core cn.14 精确错误码给出中文排查路径，绝不显示明文 AppSecret。",
+        summary: "按常见错误给出中文排查建议，不会显示明文 AppSecret。",
         sections: [
           {
             title: "常见错误码",
@@ -929,7 +928,7 @@ export function ReviewTable({ rows }: { rows: Array<[string, string, string]> })
   return (
     <section className={`${s.section} ${s.reviewSection}`}>
       <table className={s.reviewTable}>
-        <thead><tr><th>产品项</th><th>将写入的配置</th><th>状态</th></tr></thead>
+        <thead><tr><th>配置项</th><th>设置值</th><th>状态</th></tr></thead>
         <tbody>{rows.map(([a, b, c]) => <tr key={a}><td>{a}</td><td><code>{b}</code></td><td>{c}</td></tr>)}</tbody>
       </table>
     </section>
@@ -945,7 +944,6 @@ export function ApplyResult({ result }: { result: ImOnboardingApplyResult | null
       <Icon size={16} />
       <div>
         <b>配置已保存到当前档案：{profileDisplay.format(result.currentProfile)}</b>
-        <span>配置文件：<code>{result.envPath}</code>{result.backupPath ? <> · 备份：<code>{result.backupPath}</code></> : null}</span>
         <span>{result.restart.message}</span>
       </div>
     </div>
@@ -1026,8 +1024,8 @@ export function PlatformOpenNotice({
       <SysFailIcon size={16} />
       <span>
         {unsure
-          ? "这里读不准谁能用，以内核设置为准：可能找得到机器人的人都能用。想确保逐个允许："
-          : "现在找得到机器人的人都能用，不用你允许。想改成逐个允许："}在环境设置里关掉“{platformLabel}允许所有人”，并去掉允许名单里的 *（也检查 GATEWAY_ALLOW_ALL_USERS、GATEWAY_ALLOWED_USERS，以及 config.yaml 里的 allowed_users 和 allow_all_users），保存后重启网关。
+          ? "这里读不准谁能用，以内核设置为准：可能找得到机器人的人都能用。想改成逐个允许："
+          : "现在找得到机器人的人都能用，不用你允许。想改成逐个允许："}在密钥与环境变量中关闭“{platformLabel}允许所有人”并移除允许名单里的 *，保存后重启网关。
         {gatewayStart.message ? ` ${gatewayStart.message}` : null}
       </span>
       <Link className={s.inlineBtn} to="/env-vars">打开环境设置</Link>

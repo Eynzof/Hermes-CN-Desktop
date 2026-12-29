@@ -2,10 +2,9 @@ import { useMemo, useState } from "react";
 import {
   ChatSearchIcon,
   CtrlCheckIcon,
-  DocDownloadIcon,
+  CtrlPlusIcon,
   ImRefreshIcon,
   SysInfoIcon,
-  SysOfflineIcon,
 } from "@hermes/icons";
 import type { OfficialSkillItem } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
@@ -123,13 +122,18 @@ export function OfflineOfficialSkillsPanel({
     if (!work) return;
 
     clearOfflineInstallFeedback(owner);
+    const otherProfile = owner !== explicitProfile(activeProfile);
     try {
       const result = await work;
       setOfflineInstallFeedback(owner, {
         tone: result.already_installed ? "info" : "success",
         text: result.already_installed
-          ? `「${displayName}」已在档案「${owner}」中安装。`
-          : `已离线安装「${displayName}」到档案「${owner}」，可在「我的技能」中查看、启停或删除。`,
+          ? otherProfile
+            ? `「${displayName}」已在档案「${owner}」中启用。`
+            : `「${displayName}」已启用。`
+          : otherProfile
+            ? `已在档案「${owner}」启用「${displayName}」，可在「我的技能」中管理。`
+            : `已启用「${displayName}」，可在「我的技能」中管理。`,
         installedSkillName: result.name || item.name,
       });
     } catch (error) {
@@ -143,23 +147,18 @@ export function OfflineOfficialSkillsPanel({
   const visibleFeedback = feedbackByProfile.get(targetProfile) ?? null;
 
   return (
-    <section className={s.page} aria-label="内置官方技能库（离线）">
+    <section className={s.page} aria-label="官方技能库">
       <header className={s.hero}>
         <div className={s.heroText}>
-          <span className={s.eyebrow}>
-            <SysOfflineIcon size={12} aria-hidden="true" />
-            Offline Official Skills
-          </span>
-          <h1 className={s.heroTitle}>内置官方技能库（离线）</h1>
+          <h1 className={s.heroTitle}>官方技能库</h1>
           <p className={s.heroDesc}>
-            仅展示随当前内核本地打包的官方可选技能，一键离线安装到档案 <code>{targetProfile}</code>
-            （全程零联网）。安装后自动出现在「我的技能」中。
+            随应用附带的官方扩展技能，启用后可在「我的技能」中管理。
           </p>
         </div>
         <div className={s.heroActions}>
           {catalogQuery.data?.supported ? (
             <span className={s.summaryMeta}>
-              共 {skills.length} 个 · 已安装 {installedCount} 个
+              共 {skills.length} 个 · 已启用 {installedCount} 个
             </span>
           ) : null}
           <Button
@@ -188,7 +187,7 @@ export function OfflineOfficialSkillsPanel({
                   size="xs"
                   onClick={() => onOpenInstalledSkill(visibleFeedback.installedSkillName!)}
                 >
-                  查看已安装技能
+                  前往「我的技能」查看
                 </Button>
               ) : null}
               <Button variant="ghost" size="xs" onClick={() => clearOfflineInstallFeedback(targetProfile)}>
@@ -202,13 +201,13 @@ export function OfflineOfficialSkillsPanel({
       ) : null}
 
       {catalogQuery.isLoading ? (
-        <LoadingState variant="block" label="正在读取本地官方技能目录…" />
+        <LoadingState variant="block" label="正在读取官方技能目录…" />
       ) : catalogQuery.isError ? (
         <Alert
           tone="danger"
           size="md"
           layout="inline"
-          title="离线官方技能目录加载失败"
+          title="官方技能目录加载失败"
           actions={(
             <Button
               variant="outline"
@@ -227,14 +226,13 @@ export function OfflineOfficialSkillsPanel({
           tone="info"
           size="md"
           icon={<SysInfoIcon size={16} />}
-          title="当前内核版本暂不支持离线官方技能库"
+          title="当前内核版本暂不支持官方技能库"
         >
-          内置官方可选技能目录与零联网安装需要 Hermes Core cn.17 及以上版本。
-          当前已安装的「内置技能」和「我的技能」不受影响，升级内核后即可在此一键离线安装。
+          请先升级内核，升级后即可在此一键启用官方技能。现有的「内置技能」和「我的技能」不受影响。
         </Alert>
       ) : skills.length === 0 ? (
         <div className={s.emptyPane}>
-          当前内核未打包离线官方可选技能，请确认内核版本或点击「刷新目录」重试。
+          暂无可启用的官方技能，请稍后点击「刷新目录」重试。
         </div>
       ) : (
         <>
@@ -243,13 +241,13 @@ export function OfflineOfficialSkillsPanel({
               <ChatSearchIcon size={16} className={s.searchIcon} aria-hidden="true" />
               <input
                 type="search"
-                placeholder="搜索离线官方技能名称、分类、标签或描述…"
+                placeholder="搜索官方技能…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                aria-label="搜索离线官方技能"
+                aria-label="搜索官方技能"
               />
             </div>
-            <div className={s.seg} role="group" aria-label="安装状态筛选">
+            <div className={s.seg} role="group" aria-label="启用状态筛选">
               <button
                 type="button"
                 data-active={statusFilter === "all"}
@@ -262,14 +260,14 @@ export function OfflineOfficialSkillsPanel({
                 data-active={statusFilter === "available"}
                 onClick={() => setStatusFilter("available")}
               >
-                未安装 {availableCount}
+                未启用 {availableCount}
               </button>
               <button
                 type="button"
                 data-active={statusFilter === "installed"}
                 onClick={() => setStatusFilter("installed")}
               >
-                已安装 {installedCount}
+                已启用 {installedCount}
               </button>
             </div>
           </div>
@@ -299,9 +297,9 @@ export function OfflineOfficialSkillsPanel({
           </div>
 
           {filtered.length === 0 ? (
-            <div className={s.emptyPane}>没有匹配的离线官方技能，请调整搜索关键词或分类筛选。</div>
+            <div className={s.emptyPane}>没有匹配的官方技能，请调整搜索关键词或分类筛选。</div>
           ) : (
-            <div className={s.grid} role="list" aria-label="离线官方技能列表">
+            <div className={s.grid} role="list" aria-label="官方技能列表">
               {filtered.map((item) => {
                 const tr = translateSkill(item.name, item.description);
                 const installing = isInstalling(item.identifier);
@@ -321,7 +319,7 @@ export function OfflineOfficialSkillsPanel({
                         {item.installed ? (
                           <Badge tone="success" variant="soft" size="md">
                             <CtrlCheckIcon size={12} aria-hidden="true" />
-                            已安装
+                            已启用
                           </Badge>
                         ) : (
                           <Button
@@ -330,16 +328,16 @@ export function OfflineOfficialSkillsPanel({
                             size="sm"
                             loading={installing}
                             disabled={installing}
-                            leadingIcon={installing ? undefined : <DocDownloadIcon size={12} />}
-                            aria-label={`安装 ${item.name}`}
+                            leadingIcon={installing ? undefined : <CtrlPlusIcon size={12} />}
+                            aria-label={`启用 ${item.name}`}
                             onClick={() => void handleInstall(item)}
                           >
-                            {installing ? "安装中…" : "安装"}
+                            {installing ? "启用中…" : "启用"}
                           </Button>
                         )}
                       </div>
                     </div>
-                    <p className={s.cardDesc}>{tr.description || "官方内置可选技能"}</p>
+                    <p className={s.cardDesc}>{tr.description || "官方扩展技能"}</p>
                     <div className={s.cardMeta}>
                       <Badge tone="neutral" variant="soft" size="sm">
                         {translateCategory(cat)}

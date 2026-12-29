@@ -36,17 +36,17 @@ export function formatOfficialSkillInstallError(displayName: string, error: unkn
   const { status, detail } = parseSkillHttpError(error);
   if (status === 404 || status === 405 || status === 501) {
     if (status === 404 && /official skill|not found/i.test(detail) && !/^not found$/i.test(detail)) {
-      return `未在本地官方技能包中找到「${displayName}」：${detail}`;
+      return `未在官方技能库中找到「${displayName}」：${detail}`;
     }
-    return "当前内核版本不支持离线官方技能安装，请升级到 Core cn.17 或更新版本。";
+    return "当前内核版本暂不支持启用官方技能，请升级内核后再试。";
   }
   if (status === 409) {
-    return `无法安装「${displayName}」：目标目录或同名技能存在冲突（${detail}）。`;
+    return `无法启用「${displayName}」：目标目录或同名技能存在冲突（${detail}）。`;
   }
   if (status === 422) {
-    return `无法离线安装「${displayName}」：${detail}`;
+    return `无法启用「${displayName}」：${detail}`;
   }
-  return `安装「${displayName}」失败：${detail}`;
+  return `启用「${displayName}」失败：${detail}`;
 }
 
 export function formatSkillDeleteError(skillName: string, error: unknown): {
@@ -56,7 +56,7 @@ export function formatSkillDeleteError(skillName: string, error: unknown): {
   const { status, detail } = parseSkillHttpError(error);
   if (status === 405 || status === 501 || (status === 404 && /^not found$/i.test(detail))) {
     return {
-      message: "当前内核版本不支持在界面删除技能，请升级到 Core cn.17 或更新版本，或前往技能目录手动删除。",
+      message: "当前内核版本不支持在界面删除技能，请升级内核，或前往技能目录手动删除。",
       shouldRefetch: false,
     };
   }
@@ -109,7 +109,7 @@ export function formatSkillLockError(
   const verb = nextLocked ? "锁定" : "解锁";
   if (isUnsupportedLockEndpointError(error)) {
     return {
-      message: "当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。",
+      message: "当前内核版本不支持防改写锁定，请升级内核。",
       unsupported: true,
       shouldRefetch: false,
     };

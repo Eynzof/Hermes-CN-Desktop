@@ -239,7 +239,6 @@
   position: relative;
   width: 100%;
   min-width: 0;
-  padding-bottom: 24px;
 }
 
 .assistantName {
@@ -734,30 +733,37 @@
 }
 
 .messageActions {
-  position: absolute;
-  bottom: 0;
+  margin-top: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   color: var(--h-text-3);
   font-size: 10px;
+  line-height: 1.4;
 }
 
 .messageRow[data-role="user"] .messageActions {
-  right: 0;
+  justify-content: flex-end;
 }
 
-.messageRow[data-role="assistant"] .messageActions {
-  left: 0;
+.messageRow[data-role="assistant"] .messageActions,
+.messageRow[data-role="teammate"] .messageActions {
+  justify-content: flex-start;
 }
 
 .messageActionsControls {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
+}
+
+.messageActionsControls > span {
+  white-space: nowrap;
 }
 
 .messageActions button {
@@ -767,6 +773,8 @@
   cursor: pointer;
   font-size: 10px;
   padding: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .messageActions button:hover {
@@ -996,17 +1004,13 @@
   animation: fadeIn 0.3s ease;
 }
 
-.thinkingTimer {
-  margin-left: auto;
-  font-family: var(--h-font-mono);
-  font-size: 12px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
-  color: var(--h-text-3);
-  white-space: nowrap;
-  flex: 0 0 auto;
+.progressClock {
+  margin-left: auto; flex: 0 0 auto; white-space: nowrap; color: var(--h-text-3);
+  font-family: var(--h-font-mono); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums;
 }
-
+.progressBlock[data-clock-state="offline"] .thinkingDot { animation: none; background: var(--h-text-3); }
+.progressBlock[data-stuck="true"] .thinkingDot { animation: none; background: var(--h-status-warning-dot); }
+.progressBlock[data-stuck="true"] .thinkingLabel, .progressBlock[data-stuck="true"] .progressClock { color: var(--h-warn); }
 .toolChain {
   display: flex;
   flex-direction: column;

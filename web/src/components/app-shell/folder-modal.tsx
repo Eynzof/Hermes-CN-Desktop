@@ -346,7 +346,7 @@ export function FolderDeleteModal({
           </div>
           <p className={s.deleteDesc}>
             {sessionCount > 0
-              ? `仅移除文件夹本身，其中的 ${sessionCount} 个对话会自动回到下方「最近对话」时间线，对话历史、记忆与磁盘目录均不受任何影响。`
+              ? `仅移除文件夹本身，其中的 ${sessionCount} 个对话会自动回到下方「未归类」列表，对话历史、记忆与磁盘目录均不受任何影响。`
               : "仅移除此空文件夹本身，不会影响任何对话或本地目录。"}
           </p>
           <div className={s.footer}>

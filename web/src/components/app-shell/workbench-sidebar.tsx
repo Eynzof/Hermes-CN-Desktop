@@ -10,14 +10,13 @@ import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
+import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
+import { useWorkbenchFrozenLists } from "@/hooks/use-hover-frozen-order";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import {
-  prefetchSessionMessages,
-  useAllProfilesSessions,
-  useArchiveSession,
-  useDeleteSessions,
-  useUnarchiveSession,
+  prefetchSessionMessages, useAllProfilesSessions, useArchiveSession, useDeleteSessions, useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
 import {
@@ -29,85 +28,42 @@ import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
 import { useSessionBranch } from "@/hooks/use-session-branch";
 import {
-  chatSessionSummaryMapAtom,
-  deriveSessionVisualState,
-  findSummaryForSession,
-  isSessionActiveStatus,
-  sessionIdMatches,
-  type SessionVisualState,
+  chatSessionSummaryMapAtom, deriveSessionVisualState, findSummaryForSession,
+  isSessionActiveStatus, sessionIdMatches, type SessionVisualState,
 } from "@/lib/session-activity";
 import {
-  isLegacyBareKeyOwner,
-  isSessionPinned,
-  readPinnedSessionIds,
-  readSessionTitleOverrides,
-  subscribeSessionUiStateChanges,
-  unpinScopedSessions,
-  unpinSessions,
+  isLegacyBareKeyOwner, isSessionPinned, readPinnedSessionIds, readSessionTitleOverrides,
+  subscribeSessionUiStateChanges, unpinScopedSessions, unpinSessions,
 } from "@/lib/session-ui-state";
 import {
-  assignSessionToFolder,
-  createSessionFolder,
-  deleteSessionFolder,
-  expandSessionFolder,
-  folderNewChatRoute,
-  readSessionGroupingState,
-  resetFolderGroupSessionOrder,
-  resolveSessionFolderId,
-  saveFolderGroupSessionOrder,
-  savePinnedTopOrder,
-  subscribeSessionFoldersChanges,
-  toggleFolderCollapsed,
-  unassignSessionFromFolder,
-  updateSessionFolder,
-  type SessionFolder,
-  type SessionGroupingStateV1,
+  assignSessionToFolder, createSessionFolder, deleteSessionFolder, expandSessionFolder,
+  folderNewChatRoute, readSessionGroupingState, resetFolderGroupSessionOrder, resolveSessionFolderId,
+  saveFolderGroupSessionOrder, savePinnedTopOrder, subscribeSessionFoldersChanges, toggleFolderCollapsed,
+  unassignSessionFromFolder, updateSessionFolder, type SessionFolder, type SessionGroupingStateV1,
 } from "@/lib/session-folders";
 import { deriveSidebarSessionLists } from "@/lib/sidebar-session-lists";
 import { copyTextToClipboard } from "@/lib/workbench-clipboard";
 import { resolveWorkbenchRowSummary } from "@/lib/workbench-session-summary";
 import {
-  readWorkbenchDisplayMode,
-  readWorkbenchSortMode,
-  writeWorkbenchDisplayMode,
-  writeWorkbenchSortMode,
-  type WorkbenchDisplayMode,
-  type WorkbenchSortMode,
+  readWorkbenchDisplayMode, readWorkbenchSortMode, writeWorkbenchDisplayMode, writeWorkbenchSortMode,
+  type WorkbenchDisplayMode, type WorkbenchSortMode,
 } from "@/lib/workbench-view-prefs";
-import {
-  useSessionRowActions,
-  type SessionFolderMoveTarget,
-} from "@/components/session-actions";
+import { useSessionRowActions, type SessionFolderMoveTarget } from "@/components/session-actions";
 import { AgentRosterSection } from "@/components/bots/agent-roster-section";
 import { useAgents } from "@/hooks/use-agents";
 import { isAgentTaskLocation } from "./agent-route-memory";
 import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
-import {
-  usePendingArchiveQueue,
-  type PendingArchiveCommitMeta,
-} from "./use-pending-archive-queue";
+import { usePendingArchiveQueue, type PendingArchiveCommitMeta } from "./use-pending-archive-queue";
 import { useSessionOrganize } from "./use-session-organize";
 import { useWorkbenchSessionFilters } from "./use-workbench-session-filters";
 import { mergeWorkbenchBotSessions } from "./workbench-bot-sessions";
 import { buildWorkbenchGroupingLists } from "./workbench-grouping-helpers";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 import { WorkbenchGroupsPane } from "./workbench-groups-pane";
-import {
-  WorkbenchChatsPane,
-  type RenderRowOptions,
-} from "./workbench-chats-pane";
-import {
-  WorkbenchSidebarOverlays,
-  type FolderModalState,
-  type SessionContextMenuState,
-} from "./workbench-sidebar-overlays";
-import {
-  WORKBENCH_RECENT_LIMIT,
-  isClosedHomeDraft,
-  type WorkbenchRailView,
-  type WorkbenchStatusFilter,
-} from "./workbench-chat-helpers";
+import { WorkbenchChatsPane, type RenderRowOptions } from "./workbench-chats-pane";
+import { WorkbenchSidebarOverlays, type FolderModalState, type SessionContextMenuState } from "./workbench-sidebar-overlays";
+import { WORKBENCH_RECENT_LIMIT, isClosedHomeDraft, type WorkbenchRailView, type WorkbenchStatusFilter } from "./workbench-chat-helpers";
 import s from "./workbench-sidebar.module.css";
 
 export interface WorkbenchSidebarProps {
@@ -122,6 +78,9 @@ export function WorkbenchSidebar({
   const navigate = useNavigate();
   const location = useLocation();
   const setActiveId = useSetAtom(activeSessionIdAtom);
+  const hoverFreezeEnabled = useFeatureEnabled("sidebarHoverFreeze");
+  const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
+  const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
@@ -140,7 +99,9 @@ export function WorkbenchSidebar({
   const [folderMenuAnchor, setFolderMenuAnchor] = useState<FolderRowMenuAnchor | null>(null);
   const [folderModalState, setFolderModalState] = useState<FolderModalState>(null);
   const [deletingFolder, setDeletingFolder] = useState<SessionFolder | null>(null);
+  const [orderResetNonce, setOrderResetNonce] = useState(0);
 
+  const bumpOrderReset = useCallback(() => setOrderResetNonce((n) => n + 1), []);
   const handleDisplayModeChange = useCallback((next: WorkbenchDisplayMode) => setDisplayMode(writeWorkbenchDisplayMode(next)), []);
   const handleSortModeChange = useCallback((next: WorkbenchSortMode) => setSortMode(writeWorkbenchSortMode(next)), []);
 
@@ -350,25 +311,36 @@ export function WorkbenchSidebar({
   );
 
   const { pinnedTopItems, recent } = useMemo(
-    () =>
-      buildWorkbenchGroupingLists({
-        grouping,
-        rawPinned,
-        rawNonPinned,
-        useManualOrder: sortMode === "manual",
-        ownerOf,
-        folderIdOf,
-      }),
+    () => buildWorkbenchGroupingLists({ grouping, rawPinned, rawNonPinned, useManualOrder: sortMode === "manual", ownerOf, folderIdOf }),
     [folderIdOf, grouping, ownerOf, rawNonPinned, rawPinned, sortMode],
   );
 
-  const organize = useSessionOrganize({
-    folders: grouping.folders,
-    uncategorizedSessions: recent,
-    ownerOf,
-    profile,
-  });
+  const organize = useSessionOrganize({ folders: grouping.folders, uncategorizedSessions: recent, ownerOf, profile });
   const { showFeedbackToast } = organize;
+
+  const {
+    orderFrozen,
+    containerProps: freezeContainerProps,
+    displayedFilteredSessions,
+    displayedActive,
+    displayedPinnedTopItems,
+    displayedRecent,
+  } = useWorkbenchFrozenLists({
+    enabled: hoverFreezeEnabled && activeRailView === "chats" && (!sidebarCollapsed || sidebarPeeking),
+    publishVisible: activeRailView === "chats",
+    menuOpen: Boolean(sessionContextMenu || folderMenuAnchor),
+    resetKey: `${profile}|${statusFilter}|${originFilter}|${channelFilter ?? ""}|${searchQuery}|${sortMode}|${orderResetNonce}`,
+    isFilteredView,
+    filteredSessions,
+    active,
+    pinnedTopItems,
+    recent,
+    collapsedFolderIds: collapsedFolderSet,
+    uncategorizedCollapsed: organize.uncategorizedCollapsed,
+    activeSessionId,
+    activeOwner,
+    ownerOf,
+  });
 
   const nowMinute = Math.floor(Date.now() / 60_000);
   const now = useMemo(() => new Date(Math.max(Date.now(), nowMinute * 60_000)), [nowMinute]);
@@ -402,15 +374,22 @@ export function WorkbenchSidebar({
     [folderById, ownerOf, pinnedSessionIds, showFeedbackToast],
   );
 
-  const handleReorderPinnedTop = useCallback((nextTopIds: string[]) => savePinnedTopOrder(nextTopIds), []);
+  const handleReorderPinnedTop = useCallback((nextTopIds: string[]) => {
+    savePinnedTopOrder(nextTopIds);
+    bumpOrderReset();
+  }, [bumpOrderReset]);
   const handleReorderGroup = useCallback(
     (groupKey: string, nextIds: string[]) => {
       saveFolderGroupSessionOrder(groupKey, nextIds);
       if (sortMode !== "manual") setSortMode(writeWorkbenchSortMode("manual"));
+      bumpOrderReset();
     },
-    [sortMode],
+    [bumpOrderReset, sortMode],
   );
-  const handleResetGroupOrder = useCallback((groupKey: string) => resetFolderGroupSessionOrder(groupKey), []);
+  const handleResetGroupOrder = useCallback((groupKey: string) => {
+    resetFolderGroupSessionOrder(groupKey);
+    bumpOrderReset();
+  }, [bumpOrderReset]);
 
   const handleCopySessionId = useCallback(
     (sess: SessionSummary) => {
@@ -651,7 +630,12 @@ export function WorkbenchSidebar({
     : false;
 
   return (
-    <aside className={s.sidebar} data-rail-view={activeRailView}>
+    <aside
+      className={s.sidebar}
+      data-rail-view={activeRailView}
+      data-order-frozen={orderFrozen ? "true" : undefined}
+      {...freezeContainerProps}
+    >
       <div className={s.pane} data-rail-view={activeRailView}>
         {activeRailView === "agents" ? (
           <div className={s.paneBody} data-testid="workbench-agents-pane">
@@ -718,10 +702,10 @@ export function WorkbenchSidebar({
             sortMode={sortMode}
             onSortModeChange={handleSortModeChange}
             isFilteredView={isFilteredView}
-            filteredSessions={filteredSessions}
-            active={active}
-            pinnedTopItems={pinnedTopItems}
-            recent={recent}
+            filteredSessions={displayedFilteredSessions}
+            active={displayedActive}
+            pinnedTopItems={displayedPinnedTopItems}
+            recent={displayedRecent}
             allFolders={grouping.folders}
             collapsedFolderIds={collapsedFolderSet}
             openFolderMenuId={folderMenuAnchor?.folder.id ?? null}

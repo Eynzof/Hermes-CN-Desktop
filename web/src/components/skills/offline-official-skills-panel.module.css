@@ -135,6 +135,7 @@
   height: 24px;
   padding: 0 12px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--h-text-2);
   border: 0;
   border-radius: var(--h-radius-xs);
@@ -174,6 +175,7 @@
   background: var(--h-bg-pane);
   color: var(--h-text-2);
   font-size: 12px;
+  font-weight: 500;
   font-family: var(--h-font-ui);
   cursor: pointer;
   transition: border-color 0.12s, background-color 0.12s, color 0.12s;

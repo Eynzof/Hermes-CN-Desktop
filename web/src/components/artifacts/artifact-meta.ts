@@ -5,6 +5,7 @@ import {
   type ArtifactSource,
   type ArtifactThemeMode,
 } from "@hermes/protocol";
+import { resolveDemoArtifactFileUrl } from "@/demo/flag";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
 
@@ -86,6 +87,10 @@ export function resolveArtifactFileUrl(
     profile?: string | null;
   },
 ): string {
+  const demoUrl = resolveDemoArtifactFileUrl(options.slug, options.version, options.path);
+  if (demoUrl !== null) {
+    return demoUrl;
+  }
   if (sandboxInfo) {
     return buildArtifactSandboxUrl(sandboxInfo, options);
   }

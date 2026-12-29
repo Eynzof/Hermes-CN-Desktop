@@ -1,8 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useStore } from "jotai";
+import type { SessionDetail, SessionsResponse } from "@hermes/protocol";
 import type { ComposerAttachment, ComposerSubmitPayload } from "@/components/chat/composer-types";
+import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
 import { humanizeGatewayError } from "@/lib/gateway-result";
+import { runtime } from "@/lib/runtime";
+import { archiveSessionRequest } from "@/lib/session-bulk-ops";
+import { resolvePersistentSessionId } from "@/lib/session-map";
+import { explicitProfile, launchProfile } from "@/lib/session-profile";
 import { RouteMismatchError } from "@/lib/session-route";
+import { forgetArchivedSession } from "@/stores/archive-undo";
 import {
   canSteerQueuedEntry,
   rebindQueuedPromptsRoute,
@@ -29,6 +45,10 @@ interface UseDetailSendQueueArgs {
   currentRouteProvider?: string;
   /** True when the active gateway requires route-guard-v1 expected_route tokens (P1-5). */
   supportsRouteGuard?: boolean;
+  /** Optional explicit archived flag (defaults to inspecting TanStack Query session caches). */
+  isArchived?: boolean;
+  /** Optional custom unarchive performer (defaults to `archiveSessionRequest` + cache invalidation). */
+  unarchiveSession?: (target: { id: string; profile: string }) => Promise<unknown>;
   submitPayload: (
     payload: ComposerSubmitPayload,
     updateAttachment?: undefined,
@@ -49,6 +69,75 @@ interface UseDetailSendQueueArgs {
   onPrefillQueuedEntry: (entry: { text: string; attachments?: ComposerAttachment[] }) => void;
 }
 
+/**
+ * Inspect profile-scoped TanStack Query caches to determine whether a session is currently archived.
+ * Never scans unscoped `["sessions"]` keys across profiles so equal session IDs in sibling profiles
+ * cannot falsely trigger an unarchive on an active conversation.
+ */
+export function isSessionArchivedInCache(
+  queryClient: QueryClient | undefined,
+  sessionId: string | undefined,
+  ownerProfile?: string,
+): boolean {
+  if (!queryClient || !sessionId) return false;
+  const persistentId = resolvePersistentSessionId(sessionId) ?? sessionId;
+  const profile = explicitProfile(ownerProfile);
+
+  const detailByProfile = queryClient.getQueryData<SessionDetail>(["session", profile, persistentId]);
+  if (typeof detailByProfile?.archived === "boolean") return detailByProfile.archived;
+
+  if (persistentId !== sessionId) {
+    const detailByTask = queryClient.getQueryData<SessionDetail>(["session", profile, sessionId]);
+    if (typeof detailByTask?.archived === "boolean") return detailByTask.archived;
+  }
+
+  const scopedProfile = runtime.isManaged() ? profile : launchProfile();
+  let sawArchivedRow = false;
+  for (const [queryKey, page] of queryClient.getQueriesData<SessionsResponse>({
+    queryKey: ["sessions", scopedProfile],
+  })) {
+    const row = page?.sessions.find(
+      (item) =>
+        (item.id === persistentId || item.id === sessionId) &&
+        (!item.profile || explicitProfile(item.profile) === profile),
+    );
+    if (!row) continue;
+    // Presence in an active-only list or an explicit non-archived row proves the session is live.
+    if (queryKey[4] === "active" || row.archived !== true) {
+      return false;
+    }
+    sawArchivedRow = true;
+  }
+  return sawArchivedRow;
+}
+
+function patchUnarchivedSessionCaches(
+  queryClient: QueryClient | undefined,
+  sessionId: string,
+  profile: string,
+): void {
+  if (!queryClient) return;
+  const scope = runtime.isManaged() ? profile : launchProfile();
+  queryClient.setQueryData<SessionDetail>(["session", profile, sessionId], (current) =>
+    current ? { ...current, archived: false } : current,
+  );
+  for (const [queryKey, data] of queryClient.getQueriesData<SessionsResponse>({
+    queryKey: ["sessions", scope],
+  })) {
+    if (!data) continue;
+    if (!data.sessions.some((row) => row.id === sessionId && row.archived)) continue;
+    queryClient.setQueryData<SessionsResponse>(queryKey, {
+      ...data,
+      sessions: data.sessions.map((row) =>
+        row.id === sessionId ? { ...row, archived: false } : row,
+      ),
+    });
+  }
+  void queryClient.invalidateQueries({ queryKey: ["sessions", scope] });
+  void queryClient.invalidateQueries({ queryKey: ["sessions-search", scope] });
+  void queryClient.invalidateQueries({ queryKey: ["session", profile, sessionId] });
+}
+
 export function useDetailSendQueue({
   queueKey,
   taskId,
@@ -61,17 +150,147 @@ export function useDetailSendQueue({
   currentRouteModel,
   currentRouteProvider,
   supportsRouteGuard = false,
+  isArchived: isArchivedProp,
+  unarchiveSession: unarchiveSessionProp,
   submitPayload,
   redirectSession,
   timelineRef,
   onPrefillQueuedEntry,
 }: UseDetailSendQueueArgs) {
   const store = useStore();
+  const queryClient = useContext(QueryClientContext);
   const queuedPrompts = useQueuedPrompts(queueKey);
   const drainingRef = useRef(false);
   const previousTurnRef = useRef({ queueKey, taskId, busy: runtimeIsBusy, normalCompletions });
   const userInterruptedRef = useRef(false);
+  const unarchiveInFlightRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const [drainError, setDrainError] = useState<string | undefined>(undefined);
+  const [isUnarchiving, setIsUnarchiving] = useState(false);
+  const [unarchiveError, setUnarchiveError] = useState<string | undefined>(undefined);
+  const [locallyUnarchivedKey, setLocallyUnarchivedKey] = useState<string | null>(null);
+  const [cachedArchived, setCachedArchived] = useState<boolean>(() =>
+    typeof isArchivedProp === "boolean"
+      ? isArchivedProp
+      : isSessionArchivedInCache(queryClient, taskId, ownerProfile),
+  );
+
+  const persistentSessionId = useMemo(
+    () => (taskId ? resolvePersistentSessionId(taskId) ?? taskId : undefined),
+    [taskId],
+  );
+  const resolvedOwnerProfile = explicitProfile(ownerProfile);
+  const sessionUnarchiveKey = persistentSessionId
+    ? `${resolvedOwnerProfile}:${persistentSessionId}`
+    : null;
+  const currentSessionKeyRef = useRef<string | null>(sessionUnarchiveKey);
+  currentSessionKeyRef.current = sessionUnarchiveKey;
+
+  // Reactively observe data writes to `["session", ...]` and `["sessions", ...]` in TanStack Query.
+  // Only react to data events (`updated`/`added`/`removed`) and bail out unless the boolean changed
+  // so observer lifecycle notifications never trigger redundant re-renders.
+  useEffect(() => {
+    if (typeof isArchivedProp === "boolean") {
+      setCachedArchived(isArchivedProp);
+      return;
+    }
+    const sync = () => {
+      const next = isSessionArchivedInCache(queryClient, taskId, ownerProfile);
+      setCachedArchived((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    if (!queryClient || !taskId) return;
+    const cache = queryClient.getQueryCache();
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" && event.type !== "added" && event.type !== "removed") return;
+      const rootKey = event.query?.queryKey?.[0];
+      if (rootKey !== "session" && rootKey !== "sessions") return;
+      sync();
+    });
+  }, [isArchivedProp, ownerProfile, queryClient, taskId]);
+
+  const detectedArchived = typeof isArchivedProp === "boolean" ? isArchivedProp : cachedArchived;
+
+  const isArchived = detectedArchived && locallyUnarchivedKey !== sessionUnarchiveKey;
+
+  useEffect(() => {
+    setUnarchiveError(undefined);
+    setIsUnarchiving(
+      sessionUnarchiveKey ? unarchiveInFlightRef.current.has(sessionUnarchiveKey) : false,
+    );
+  }, [sessionUnarchiveKey]);
+
+  useEffect(() => {
+    if (!detectedArchived && locallyUnarchivedKey === sessionUnarchiveKey) {
+      setLocallyUnarchivedKey(null);
+    }
+  }, [detectedArchived, locallyUnarchivedKey, sessionUnarchiveKey]);
+
+  /**
+   * Automatically restore an archived session back to the active list when the user
+   * replies (direct idle send, queued drain, or immediate steer) or clicks manual restore.
+   * Deduplicated per `(profile, sessionId)` and guarded against stale cross-session settlement.
+   */
+  const unarchiveNow = useCallback(async (force = false): Promise<boolean> => {
+    if (!persistentSessionId || !sessionUnarchiveKey) return false;
+    const capturedKey = sessionUnarchiveKey;
+    const capturedSessionId = persistentSessionId;
+    const capturedProfile = resolvedOwnerProfile;
+    const archivedNow =
+      force ||
+      (typeof isArchivedProp === "boolean"
+        ? isArchivedProp
+        : isSessionArchivedInCache(queryClient, taskId, ownerProfile));
+    if (!archivedNow || locallyUnarchivedKey === capturedKey) return false;
+
+    const existing = unarchiveInFlightRef.current.get(capturedKey);
+    if (existing) return existing;
+
+    const run = (async () => {
+      if (currentSessionKeyRef.current === capturedKey) {
+        setIsUnarchiving(true);
+        setUnarchiveError(undefined);
+      }
+      try {
+        if (unarchiveSessionProp) {
+          await unarchiveSessionProp({ id: capturedSessionId, profile: capturedProfile });
+        } else {
+          const fence = captureConnectionFence();
+          if (!isConnectionFenceValid(fence)) return false;
+          await archiveSessionRequest(capturedSessionId, capturedProfile, false, fence);
+          if (!isConnectionFenceValid(fence)) return false;
+        }
+        forgetArchivedSession(capturedSessionId, capturedProfile);
+        patchUnarchivedSessionCaches(queryClient, capturedSessionId, capturedProfile);
+        if (currentSessionKeyRef.current === capturedKey) {
+          setLocallyUnarchivedKey(capturedKey);
+        }
+        return true;
+      } catch (error) {
+        if (currentSessionKeyRef.current === capturedKey) {
+          setUnarchiveError(`恢复已归档对话失败：${humanizeGatewayError(error)}`);
+        }
+        return false;
+      } finally {
+        unarchiveInFlightRef.current.delete(capturedKey);
+        if (currentSessionKeyRef.current === capturedKey) {
+          setIsUnarchiving(false);
+        }
+      }
+    })();
+
+    unarchiveInFlightRef.current.set(capturedKey, run);
+    return run;
+  }, [
+    isArchivedProp,
+    locallyUnarchivedKey,
+    ownerProfile,
+    persistentSessionId,
+    queryClient,
+    resolvedOwnerProfile,
+    sessionUnarchiveKey,
+    taskId,
+    unarchiveSessionProp,
+  ]);
 
   // Pause auto-drain & steering whenever:
   // 1. An existing/pre-upgrade queue entry has no routeToken under route-guard-v1 (P1-5),
@@ -117,6 +336,7 @@ export function useDetailSendQueue({
       clearPromptNoticesForQueueEntry(store, ownerProfile, taskId, entry.id);
     };
     try {
+      void unarchiveNow();
       await submitPayload(
         {
           ...entry,
@@ -140,7 +360,17 @@ export function useDetailSendQueue({
     } finally {
       drainingRef.current = false;
     }
-  }, [currentRouteToken, enabledSkillNames, ownerProfile, queueKey, store, submitPayload, supportsRouteGuard, taskId]);
+  }, [
+    currentRouteToken,
+    enabledSkillNames,
+    ownerProfile,
+    queueKey,
+    store,
+    submitPayload,
+    supportsRouteGuard,
+    taskId,
+    unarchiveNow,
+  ]);
 
   const onContinueWithCurrentRoute = useCallback(() => {
     if (!queueKey || !currentRouteToken) return;
@@ -194,7 +424,7 @@ export function useDetailSendQueue({
   ]);
 
   // Auto-drain the next queued prompt when the agent settles (busy → idle),
-  // unless an explicit Stop interrupted the turn or external route drift paused the queue.
+  // and auto-unarchive archived sessions when a direct idle send transitions idle → busy.
   useEffect(() => {
     const previous = previousTurnRef.current;
     previousTurnRef.current = { queueKey, taskId, busy: runtimeIsBusy, normalCompletions };
@@ -205,6 +435,7 @@ export function useDetailSendQueue({
     const wasBusy = previous.busy;
     if (runtimeIsBusy && !wasBusy) {
       userInterruptedRef.current = false;
+      void unarchiveNow();
       return;
     }
     const interrupted = userInterruptedRef.current;
@@ -221,7 +452,16 @@ export function useDetailSendQueue({
     })) {
       void drainEntry(queuedPrompts[0]!);
     }
-  }, [drainEntry, hasExternalRouteDrift, normalCompletions, queueKey, queuedPrompts, runtimeIsBusy, taskId]);
+  }, [
+    drainEntry,
+    hasExternalRouteDrift,
+    normalCompletions,
+    queueKey,
+    queuedPrompts,
+    runtimeIsBusy,
+    taskId,
+    unarchiveNow,
+  ]);
 
   // 「立即发送」：空闲时照旧直接发送；回复进行中则把纯文字消息即时送达
   // agent（session.redirect，Claude Desktop 式 steering）。没送达（回合恰好
@@ -247,6 +487,7 @@ export function useDetailSendQueue({
     setSteerNotice(undefined);
     setDrainError(undefined);
     setSteeringQueuedId(entry.id);
+    void unarchiveNow();
     void redirectSession(runtimeSessionId ?? taskId, entry.text, ownerProfile)
       .then((status) => {
         if (status === "rejected") {
@@ -270,6 +511,7 @@ export function useDetailSendQueue({
     supportsRouteGuard,
     taskId,
     timelineRef,
+    unarchiveNow,
   ]);
 
   const onQueueSendNow = useCallback((id: string) => {
@@ -310,6 +552,10 @@ export function useDetailSendQueue({
     steerNotice,
     drainError,
     routeDriftHold,
+    isArchived,
+    isUnarchiving,
+    unarchiveError,
+    unarchiveNow,
     steerQueuedEntry,
     onQueueSendNow,
     onQueueEdit,

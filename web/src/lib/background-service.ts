@@ -2,6 +2,7 @@ import type {
   BackgroundGatewayStatus,
   BackgroundSettings,
   CloseWindowBehavior,
+  HostOS,
   PlatformConnectionSummary,
 } from "@/lib/runtime";
 import type { CronJob, PlatformStatus } from "@hermes/protocol";
@@ -21,23 +22,28 @@ export interface CloseBehaviorOption {
   description: string;
 }
 
-export const CLOSE_BEHAVIOR_OPTIONS: readonly CloseBehaviorOption[] = [
-  {
-    value: "keep-background",
-    label: "保持后台常驻（推荐）",
-    description: "关闭主窗口与 ⌘Q 仅退回状态栏/系统托盘，持续守护 IM 消息网关与定时任务；仅在托盘点击「停止后台服务并完全退出」时彻底停机。",
-  },
-  {
-    value: "hide-only",
-    label: "仅隐藏界面",
-    description: "点击窗口关闭按钮隐藏到托盘，但使用 ⌘Q 退出快捷键时会进入退出流程。",
-  },
-  {
-    value: "quit-all",
-    label: "停止后台并完全退出",
-    description: "关闭主窗口即进入退出流程（仅建议不需要 IM 网关与计划任务的用户选择）。",
-  },
-];
+export function getCloseBehaviorOptions(hostOs: HostOS = "macos"): readonly CloseBehaviorOption[] {
+  const quitKey = hostOs === "macos" ? "⌘Q" : "退出快捷键";
+  return [
+    {
+      value: "keep-background",
+      label: "保持后台常驻（推荐）",
+      description: `关闭窗口或按 ${quitKey} 时退回状态栏托盘，继续保持消息网关与定时任务在线；仅在托盘点击「停止后台服务并完全退出」时彻底停止。`,
+    },
+    {
+      value: "hide-only",
+      label: "仅隐藏界面",
+      description: `关闭窗口时隐藏到托盘，使用 ${quitKey} 时进入退出流程。`,
+    },
+    {
+      value: "quit-all",
+      label: "停止后台并完全退出",
+      description: "关闭主窗口即进入退出流程（适合不使用消息网关与定时任务的用户）。",
+    },
+  ];
+}
+
+export const CLOSE_BEHAVIOR_OPTIONS: readonly CloseBehaviorOption[] = getCloseBehaviorOptions("macos");
 
 const IM_PLATFORM_META: Record<string, { label: string; route: string }> = {
   feishu: { label: "飞书", route: "/im/feishu" },
@@ -113,15 +119,15 @@ export function watchdogPhaseLabel(phase: BackgroundGatewayStatus["watchdogPhase
 } {
   switch (phase) {
     case "running":
-      return { label: "守护运行中", tone: "ok", detail: "Watchdog 实时巡检，异常退出自动拉起" };
+      return { label: "守护运行中", tone: "ok", detail: "后台自动巡检，异常退出时会自动拉起" };
     case "starting":
-      return { label: "正在启动 / 重连", tone: "warn", detail: "正在拉起消息网关或执行退避重试" };
+      return { label: "正在启动 / 重连", tone: "warn", detail: "正在启动或重连消息网关" };
     case "paused":
-      return { label: "自动重连已暂停", tone: "error", detail: "连续重试达上限，可点击「立即唤醒重连」或「重启网关」恢复" };
+      return { label: "自动重连已暂停", tone: "error", detail: "连续重试已达上限，可点击「立即唤醒重连」或「重启网关」恢复" };
     case "stopped":
-      return { label: "已手动停止", tone: "idle", detail: "网关被手动停止，点击「重启网关」可重新上线" };
+      return { label: "已手动停止", tone: "idle", detail: "网关已手动停止，点击「重启网关」可重新上线" };
     default:
-      return { label: "待命（未启用 IM 通道）", tone: "idle", detail: "配置飞书/微信/企微/钉钉/QQ 或智能体群聊后自动托管" };
+      return { label: "待命（未接入消息平台）", tone: "idle", detail: "接入飞书、微信、企业微信、钉钉或 QQ 后自动保活" };
   }
 }
 
@@ -190,7 +196,7 @@ export function formatTimestampLabel(value: number | string | null | undefined):
 export function wakeReasonLabel(reason: string | null | undefined): string {
   switch (reason) {
     case "system_resume":
-      return "系统盒盖/休眠唤醒";
+      return "系统合盖或休眠唤醒";
     case "network_online":
       return "网络恢复在线";
     case "manual":

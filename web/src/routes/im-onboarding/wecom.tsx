@@ -322,8 +322,8 @@ export function WecomRoute() {
                   <input type="password" value={botSecret} onChange={(e) => setBotSecret(e.target.value)} placeholder={last(configured.WECOM_SECRET)} autoComplete="off" />
                 </Field>
                 <div className={s.advancedHint}>
-                  <b>保存前真实 WS 预检</b>
-                  <span>点击“验证并保存”会先用 Bot ID 和 Secret 连一次企业微信长连接确认有效，校验失败不会修改 <code>.env</code> 也不会重启网关。</span>
+                  <b>保存前自动校验连接</b>
+                  <span>点击“验证并保存”会先用 Bot ID 和 Secret 测试企业微信连接，校验失败不会改动已有配置或重启网关。</span>
                 </div>
                 <div className={s.sectionActions}>
                   <button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !botId.trim() || !botSecret.trim()}>
@@ -363,7 +363,7 @@ export function WecomRoute() {
               />
               <span>
                 <b>允许在群聊中 <code>@机器人</code></b>
-                {" "}（开启后写入 <code>WECOM_GROUP_POLICY=open</code>；关闭时默认保持安全策略 <code>pairing</code>。注意：企业微信群聊仅支持被动回复，无法主动推送通知或定时任务。）
+                {" "}（开启后允许群聊触发，关闭时默认需要配对确认。注意：企业微信群聊仅支持被动回复，无法主动推送通知或定时任务。）
               </span>
             </label>
             <QrSaveFeedback

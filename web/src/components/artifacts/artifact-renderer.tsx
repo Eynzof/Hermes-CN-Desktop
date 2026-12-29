@@ -488,7 +488,7 @@ export function ArtifactRenderer({
               title={artifact?.file_path ?? undefined}
             >
               <DocFolderOpenIcon size={12} aria-hidden="true" />
-              在访达显示
+              打开所在文件夹
             </button>
           ) : null}
 
@@ -511,7 +511,7 @@ export function ArtifactRenderer({
               title={artifact.session_title ?? artifact.session_id}
             >
               <ImChatBubbleIcon size={12} aria-hidden="true" />
-              回到原会话
+              回到原对话
             </button>
           ) : null}
 

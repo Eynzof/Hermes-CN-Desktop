@@ -73,6 +73,13 @@ export function ArtifactsLibrary() {
     profile: libraryProfile,
     list: [],
   });
+  const [knownCountsState, setKnownCountsState] = useState<{
+    profile: string;
+    counts: Record<string, number> | undefined;
+  }>({
+    profile: libraryProfile,
+    counts: undefined,
+  });
 
   const projectFilter =
     projectFilterState.profile === libraryProfile ? projectFilterState.value : "";
@@ -82,6 +89,8 @@ export function ArtifactsLibrary() {
   );
   const knownProjects =
     knownProjectsState.profile === libraryProfile ? knownProjectsState.list : [];
+  const knownCountsByKind =
+    knownCountsState.profile === libraryProfile ? knownCountsState.counts : undefined;
 
   const selectedVersion =
     versionState.identity === selectedIdentity ? versionState.version : null;
@@ -113,6 +122,7 @@ export function ArtifactsLibrary() {
       setLightboxIndex(null);
       setProjectFilterState({ profile: activeProfile, value: "" });
       setKnownProjectsState({ profile: activeProfile, list: [] });
+      setKnownCountsState({ profile: activeProfile, counts: undefined });
       setSearchParams(
         (prev) => {
           if (!prev.has("slug") && !prev.has("profile")) return prev;
@@ -195,7 +205,13 @@ export function ArtifactsLibrary() {
     }
   }, [latestProjects, libraryProfile]);
   const projects = latestProjects?.length ? latestProjects : knownProjects;
-  const countsByKind = latestPage?.counts_by_kind ?? firstPage?.counts_by_kind;
+  const latestCountsByKind = latestPage?.counts_by_kind ?? firstPage?.counts_by_kind;
+  useEffect(() => {
+    if (latestCountsByKind) {
+      setKnownCountsState({ profile: libraryProfile, counts: latestCountsByKind });
+    }
+  }, [latestCountsByKind, libraryProfile]);
+  const countsByKind = latestCountsByKind ?? knownCountsByKind;
   const totalCount = Math.max(latestPage?.total ?? firstPage?.total ?? 0, items.length);
   const pageCount = pages?.length ?? 0;
 
@@ -245,6 +261,27 @@ export function ArtifactsLibrary() {
     },
     [setSearchParams, urlProfile],
   );
+
+  const filterKey = `${libraryProfile}|${category}|${sourceFilter}|${projectFilter}|${debouncedQuery}`;
+  const prevFilterKeyRef = useRef(filterKey);
+  const pendingFilterVerifyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      pendingFilterVerifyRef.current = filterKey;
+    }
+    if (
+      pendingFilterVerifyRef.current === filterKey &&
+      listQuery.isSuccess &&
+      !listQuery.isFetching
+    ) {
+      pendingFilterVerifyRef.current = null;
+      if (selectedSlug && !items.some((item) => item.slug === selectedSlug)) {
+        selectArtifact(null);
+      }
+    }
+  }, [filterKey, items, listQuery.isFetching, listQuery.isSuccess, selectArtifact, selectedSlug]);
 
   // Close the right preview drawer on Escape unless an IME composition,
   // editable input, or inner overlay (export popover, confirm dialog, lightbox,

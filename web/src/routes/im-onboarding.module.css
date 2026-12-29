@@ -367,7 +367,7 @@
   font-size: 10px;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1232px) {
   .contextRail {
     width: 100%;
     height: 56px;

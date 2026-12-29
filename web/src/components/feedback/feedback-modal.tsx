@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import { Button, Dialog } from "@hermes/shared-ui";
+import { useDemoModeSnapshot } from "@/demo/flag";
 import { debugBus } from "@/lib/debug-bus";
 import {
   feedbackCategories, feedbackError, previewInput, rememberSubmission,
@@ -13,7 +14,14 @@ import s from "./feedback.module.css";
 
 export function FeedbackHost() {
   const [panel, setPanel] = useAtom(feedbackPanelAtom);
-  if (!panel) return null;
+  // This host survives an App remount so it can report crashes. Do not carry
+  // live drafts, diagnostic previews or receipts into the demo sandbox.
+  const demo = useDemoModeSnapshot();
+  const isolated = demo.entering || demo.active || demo.exitingTargetPath !== null;
+  useEffect(() => {
+    if (isolated && panel) setPanel(null);
+  }, [isolated, panel, setPanel]);
+  if (!panel || isolated) return null;
   const close = () => setPanel(null);
   return panel.view === "receipts"
     ? <MyFeedbackDrawer onClose={close} />

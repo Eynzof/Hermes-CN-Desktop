@@ -528,7 +528,7 @@ function GroupRoom() {
               {driverDown ? (
                 <div className={s.warn}>群聊服务没有运行，成员暂时不会回复。重启 Hermes 后再试。</div>
               ) : null}
-              {driver?.last_error ? <div className={s.warn}>有成员没能加入讨论：{driver.last_error}</div> : null}
+              {driver?.last_error ? <div className={s.warn}>有成员未能加入讨论：{groupErrorText(driver.last_error)}</div> : null}
               <GroupPendingActions
                 actions={driver?.pending_actions ?? []}
                 members={members}
@@ -597,6 +597,7 @@ function GroupRoom() {
         live={live}
         busy={working}
         open={collabOpen}
+        onClose={() => setCollabOpen(false)}
         activeTab={collabTab}
         onSelectTab={setCollabTab}
         attachments={aggregatedAttachments}

@@ -10,6 +10,7 @@ import {
   UiUpdateIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
@@ -66,6 +67,32 @@ function InlineCodeText({ text }: { text: string }) {
   );
 }
 
+function ReleaseVersionDetails({
+  currentVersion,
+  version,
+}: {
+  currentVersion: string | null | undefined;
+  version: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={s.componentDetails} data-open={open ? "true" : undefined}>
+      <button
+        type="button"
+        className={s.componentDetailsTrigger}
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <CollapsibleChevron open={open} size={12} />
+        <span>版本详情</span>
+      </button>
+      <Collapsible open={open} speed="fast">
+        <p>{currentVersion || "未安装"} → {version}</p>
+      </Collapsible>
+    </div>
+  );
+}
+
 export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {}) {
   const updates = useSoftwareUpdate();
   const { state, busy } = updates;
@@ -75,7 +102,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
   const [advanced, setAdvanced] = useState(false);
   const [activeTrack, setActiveTrack] = useState<ChangelogTrack>("desktop");
   const trackTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const advancedRef = useRef<HTMLDetailsElement>(null);
+  const advancedRef = useRef<HTMLElement>(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -339,10 +366,10 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
                 }
               />
             </div>
-            <details className={s.componentDetails}>
-              <summary>版本详情</summary>
-              <p>{target.currentVersion || "未安装"} → {target.version}</p>
-            </details>
+            <ReleaseVersionDetails
+              currentVersion={target.currentVersion}
+              version={target.version}
+            />
           </section>
         ))}
 
@@ -558,18 +585,25 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
         </div>
       </section>
 
-      <details
+      <section
         ref={advancedRef}
         className={s.advanced}
-        open={advanced}
-        onToggle={(event) => setAdvanced(event.currentTarget.open)}
+        data-open={advanced ? "true" : undefined}
+        data-testid="updates-advanced-section"
       >
-        <summary>
+        <button
+          type="button"
+          className={s.advancedTrigger}
+          aria-expanded={advanced}
+          data-testid="updates-advanced-toggle"
+          onClick={() => setAdvanced((prev) => !prev)}
+        >
           <UiSlidersIcon size={16} />
           <span>高级更新选项</span>
           <small>更新渠道、下载源和组件管理</small>
-        </summary>
-        {advanced && (
+          <CollapsibleChevron open={advanced} size={12} className={s.advancedChevron} />
+        </button>
+        <Collapsible open={advanced}>
           <div className={s.advancedBody}>
             <p className={s.meta}>选择更新渠道、更换下载源，或单独管理各个组件。</p>
             <ManagedRuntimePanel advancedUpdates />
@@ -617,8 +651,8 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
               <Link to={showHubTabs ? "/logs" : "/debug"}>查看日志</Link>
             </section>
           </div>
-        )}
-      </details>
+        </Collapsible>
+      </section>
       </section>
     </SectionShell>
   );

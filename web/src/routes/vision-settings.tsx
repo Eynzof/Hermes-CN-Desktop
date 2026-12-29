@@ -154,10 +154,9 @@ export function VisionSettingsRoute() {
               <div className={s.row}>
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
-                    <span>启用图片理解工具集</span>
-                    <code className={s.mono}>vision</code>
+                    <span>启用图片理解</span>
                   </div>
-                  <div className={s.rowSub}>控制 <code>vision_analyze</code> 工具是否向当前档案暴露。</div>
+                  <div className={s.rowSub}>允许助手识别和理解对话中的图片与截图。</div>
                 </div>
                 <button
                   type="button"
@@ -179,9 +178,8 @@ export function VisionSettingsRoute() {
                 <div className={s.rowText}>
                   <div className={s.rowLabel}>
                     <span>图片输入模式</span>
-                    <code className={s.mono}>agent.image_input_mode</code>
                   </div>
-                  <div className={s.rowSub}>控制对话里的图片附件直接发给主模型，还是先经视觉模型解析为文字。</div>
+                  <div className={s.rowSub}>控制对话里的图片附件直接发给主模型，还是先经看图模型解析为文字。</div>
                 </div>
                 <div className={s.rowActions}>
                   <Select
@@ -214,9 +212,7 @@ export function VisionSettingsRoute() {
           <section className={s.card}>
             <div className={s.cardHead}>
               <div className={s.cardHeadMeta}>
-                <h3 className={s.cardTitle}>
-                  辅助视觉模型 <code className={s.mono}>auxiliary.vision</code>
-                </h3>
+                <h3 className={s.cardTitle}>辅助看图模型</h3>
                 <p className={s.cardSub}>负责解析图片附件与浏览器截图，可复用已配置的多模态服务商或自定义地址。</p>
               </div>
               <span className={s.badge}>{describeAuxiliarySlot(config, "vision")}</span>

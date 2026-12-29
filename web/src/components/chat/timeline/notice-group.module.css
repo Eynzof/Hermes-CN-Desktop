@@ -1,0 +1,129 @@
+/* Consecutive system notice folding, unread divider, and CapAtTop streaming indicator.
+   Strict 4px spatial grid, soft-radius tokens, zero hardcoded colors. */
+
+.noticeGroup {
+  --disclosure-progress: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin: 8px 0;
+}
+
+.noticeGroupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.noticeGroupToggle:hover,
+.noticeGroupToggle:focus-visible {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+}
+
+.noticeGroupChevron {
+  flex: 0 0 auto;
+  color: var(--h-text-4);
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(calc(var(--disclosure-progress, 0) * 90deg));
+}
+
+.noticeGroupOlder,
+.noticeGroupRecent {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.noticeGroupCollapse {
+  width: 100%;
+}
+
+/* ── Unread divider ("以下为新消息") ───────────────────────────────────── */
+
+.unreadDivider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 16px 0 12px;
+  color: var(--h-info);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.unreadDividerLine {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--h-info-border);
+}
+
+.unreadDividerLabel {
+  flex: 0 0 auto;
+  padding: 0 8px;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-info-soft);
+  color: var(--h-info);
+}
+
+/* ── CapAtTop streaming continuation pill ("新内容持续生成中 ↓") ──────── */
+
+.streamingCappedWrap {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--h-timeline-bottom-inset, 0px) + 16px);
+  transform: translateX(-50%);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.streamingCappedButton {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-elevated);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-float);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.streamingCappedButton:hover,
+.streamingCappedButton:focus-visible {
+  background: var(--h-bg-soft);
+  border-color: var(--h-accent-border);
+}
+
+.streamingCappedDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-status-success-dot);
+}

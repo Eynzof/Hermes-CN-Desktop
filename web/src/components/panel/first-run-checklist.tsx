@@ -36,6 +36,7 @@ import {
 } from "@/lib/workspaces";
 import { WorkspacePickerModal } from "@/components/composer/workspace-picker";
 import { composerPrefillAtom } from "@/stores/panel";
+import { enterDemoMode, isDemoMode } from "@/demo/flag";
 import { formatFriendlyModelLabel } from "@/components/onboarding/onboarding-presets";
 import s from "./first-run-checklist.module.css";
 
@@ -153,14 +154,33 @@ export function FirstRunChecklist({
           </div>
         </div>
 
-        <button
-          type="button"
-          className={s.dismissBtn}
-          onClick={() => dismissOnboardingChecklist()}
-        >
-          <span>我知道了，收起</span>
-          <CtrlCloseIcon size={12} aria-hidden="true" />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {!isDemoMode() ? (
+            <button
+              type="button"
+              className={s.dismissBtn}
+              data-testid="checklist-enter-demo-btn"
+              onClick={() =>
+                void enterDemoMode({
+                  returnPath: "/",
+                  enteredFromGuide: false,
+                  hadConfiguredModel: progress.hasModel,
+                  navigate,
+                })
+              }
+            >
+              <span>先逛逛演示模式</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={s.dismissBtn}
+            onClick={() => dismissOnboardingChecklist()}
+          >
+            <span>我知道了，收起</span>
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {!sessionsCount && <MemoryBridgeHint />}
