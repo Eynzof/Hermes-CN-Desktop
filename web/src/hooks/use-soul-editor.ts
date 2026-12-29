@@ -170,7 +170,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
           if (draft.content !== textRef.current && draft.content !== content) setPendingDraft(draft);
           else {
             draftWritten.current = false;
-            await store.clearDraft();
+            await trackDraftWrite(store.clearDraft());
           }
         } catch {
           // 同上。
@@ -225,7 +225,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
       setConflict(null);
       if (textRef.current === content) {
         draftWritten.current = false;
-        void store.clearDraft().catch(() => undefined);
+        void trackDraftWrite(store.clearDraft()).catch(() => undefined);
       }
       qc.setQueryData<ProfileSoulResponse>(["soul", profile], { content, exists: true });
       refreshIndex();
@@ -308,7 +308,7 @@ export function useSoulEditor(profile: string, options: { saveSource?: SoulVersi
     pendingDraftRef.current = null;
     setPendingDraft(null);
     draftWritten.current = false;
-    void store.clearDraft().catch(() => undefined);
+    void trackDraftWrite(store.clearDraft()).catch(() => undefined);
   }, [store]);
 
   /** 外部修改冲突：theirs = 载入外部版本，放弃编辑器里的改动；mine = 保留我的改动，之后保存会覆盖。 */
