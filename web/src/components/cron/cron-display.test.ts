@@ -30,9 +30,11 @@ describe("humanizeSchedule", () => {
     expect(humanizeSchedule("0 */2 * * *")).toEqual({ label: "每 2 小时", raw: "0 */2 * * *" });
     expect(humanizeSchedule("0 */1 * * *")).toEqual({ label: "每小时", raw: "0 */1 * * *" });
     expect(humanizeSchedule("20 * * * *")).toEqual({ label: "每小时 :20", raw: "20 * * * *" });
+    expect(humanizeSchedule("* * * * *")).toEqual({ label: "每分钟", raw: "* * * * *" });
+    expect(humanizeSchedule("00 */3 * * *")).toEqual({ label: "每 3 小时", raw: "00 */3 * * *" });
   });
 
-  it("formats interval strings, keywords, and every_minutes objects", () => {
+  it("formats interval strings, keywords, and every_minutes / minutes objects", () => {
     expect(humanizeSchedule("every 30m")).toEqual({ label: "每 30 分钟", raw: "every 30m" });
     expect(humanizeSchedule("every 1h")).toEqual({ label: "每小时", raw: "every 1h" });
     expect(humanizeSchedule("every 12h")).toEqual({ label: "每 12 小时", raw: "every 12h" });
@@ -44,9 +46,13 @@ describe("humanizeSchedule", () => {
       label: "每 45 分钟",
       raw: "every 45m",
     });
+    expect(humanizeSchedule(makeJob({ schedule: { kind: "interval", minutes: 20 } }))).toEqual({
+      label: "每 20 分钟",
+      raw: "every 20m",
+    });
   });
 
-  it("formats once schedules cleanly", () => {
+  it("formats once schedules cleanly including run_at, once at prefix, and ISO strings", () => {
     const job = makeJob({
       schedule: { kind: "once", value: "2026-12-30T09:30:00" },
     });
@@ -54,6 +60,25 @@ describe("humanizeSchedule", () => {
     expect(result.label.startsWith("单次 · ")).toBe(true);
     expect(result.label).toContain("09:30");
     expect(result.raw).toBe("2026-12-30T09:30:00");
+
+    const runAtJob = makeJob({
+      schedule: { kind: "once", run_at: "2026-12-31T14:20:00" },
+    });
+    const runAtResult = humanizeSchedule(runAtJob);
+    expect(runAtResult.label.startsWith("单次 · ")).toBe(true);
+    expect(runAtResult.label).toContain("14:20");
+    expect(runAtResult.raw).toBe("2026-12-31T14:20:00");
+    expect(rawScheduleExpr(runAtJob)).toBe("2026-12-31T14:20:00");
+
+    const prefixed = humanizeSchedule("once at 2026-12-30T08:15:00");
+    expect(prefixed.label.startsWith("单次 · ")).toBe(true);
+    expect(prefixed.label).toContain("08:15");
+    expect(prefixed.raw).toBe("once at 2026-12-30T08:15:00");
+
+    const iso = humanizeSchedule("2026-12-30T18:45:00");
+    expect(iso.label.startsWith("单次 · ")).toBe(true);
+    expect(iso.label).toContain("18:45");
+    expect(iso.raw).toBe("2026-12-30T18:45:00");
   });
 
   it("falls back to raw expression for unsupported, complex, or malformed inputs", () => {
@@ -78,6 +103,8 @@ describe("lastStatusBadge", () => {
   it("maps known last_status values to clean badges and returns null when unrun", () => {
     expect(lastStatusBadge(makeJob({ last_status: null }))).toBeNull();
     expect(lastStatusBadge(makeJob({ last_status: "ok" }))).toEqual({ label: "成功", tone: "success" });
+    expect(lastStatusBadge(makeJob({ last_status: "success" }))).toEqual({ label: "成功", tone: "success" });
+    expect(lastStatusBadge(makeJob({ last_status: "delivery_failed" }))).toEqual({ label: "投递失败", tone: "danger" });
     expect(lastStatusBadge(makeJob({ last_status: "error" }))).toEqual({ label: "失败", tone: "danger" });
     expect(lastStatusBadge(makeJob({ last_status: "cancelled" }))).toEqual({ label: "已取消", tone: "warning" });
     expect(lastStatusBadge(makeJob({ last_status: "blocked_config" }))).toEqual({ label: "被拦截", tone: "danger" });

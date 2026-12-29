@@ -84,9 +84,12 @@ export function rawScheduleExpr(job: CronJob): string {
   if (schedule && typeof schedule === "object") {
     const raw = text(schedule.display) || text(schedule.expr) || text(schedule.value);
     if (raw) return raw;
-    const everyMinutes = (schedule as { every_minutes?: unknown }).every_minutes;
-    if (typeof everyMinutes === "number" && Number.isFinite(everyMinutes) && everyMinutes > 0) {
-      return `every ${everyMinutes}m`;
+    const runAt = text((schedule as { run_at?: unknown }).run_at);
+    if (schedule.kind === "once" && runAt) return runAt;
+    const obj = schedule as { every_minutes?: unknown; minutes?: unknown };
+    const minutes = obj.every_minutes ?? obj.minutes;
+    if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) {
+      return `every ${minutes}m`;
     }
   }
   return "未设置";
@@ -130,6 +133,9 @@ function parseStep(part: string, min: number, max: number): number | null {
   return Number.isInteger(value) && value >= min && value <= max ? value : null;
 }
 
+const ONCE_PREFIX_RE = /^once\s+at\s+/i;
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
 function humanizeCronExpr(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower === "@daily" || lower === "@midnight") return "每天 00:00";
@@ -137,6 +143,12 @@ function humanizeCronExpr(raw: string): string {
   if (lower === "@weekly") return "每周日 00:00";
   if (lower === "@monthly") return "每月 1 日 00:00";
   if (lower === "@yearly" || lower === "@annually") return "每年 1 月 1 日 00:00";
+
+  const strippedOnce = raw.replace(ONCE_PREFIX_RE, "").trim();
+  if (ISO_DATETIME_RE.test(strippedOnce)) {
+    const date = parseTime(strippedOnce);
+    if (date) return `单次 · ${formatTime(date.getTime())}`;
+  }
 
   const interval = raw.match(INTERVAL_RE);
   if (interval) {
@@ -156,13 +168,17 @@ function humanizeCronExpr(raw: string): string {
 
   if (monPart !== "*") return raw;
 
+  if (minPart === "*" && hourPart === "*" && domPart === "*" && dowPart === "*") {
+    return "每分钟";
+  }
+
   const minStep = parseStep(minPart, 1, 59);
   if (minStep !== null && hourPart === "*" && domPart === "*" && dowPart === "*") {
     return minStep === 1 ? "每分钟" : `每 ${minStep} 分钟`;
   }
 
   const hourStep = parseStep(hourPart, 1, 23);
-  if (minPart === "0" && hourStep !== null && domPart === "*" && dowPart === "*") {
+  if (parseIntInRange(minPart, 0, 59) === 0 && hourStep !== null && domPart === "*" && dowPart === "*") {
     return hourStep === 1 ? "每小时" : `每 ${hourStep} 小时`;
   }
 
@@ -207,19 +223,23 @@ export function humanizeSchedule(input: CronJob | string): { label: string; raw:
   const schedule = input.schedule;
   if (schedule && typeof schedule === "object") {
     if (schedule.kind === "once") {
+      const runAt = text((schedule as { run_at?: unknown }).run_at);
       const candidate =
+        runAt ||
         text(schedule.value) ||
         text(schedule.expr) ||
         text(input.next_run_at) ||
         (input.next_run != null ? input.next_run : "") ||
-        raw;
-      const date = parseTime(candidate);
+        raw.replace(ONCE_PREFIX_RE, "").trim();
+      const normalized = typeof candidate === "string" ? candidate.replace(ONCE_PREFIX_RE, "").trim() : candidate;
+      const date = parseTime(normalized);
       if (date) return { label: `单次 · ${formatTime(date.getTime())}`, raw };
-      return { label: raw === "未设置" ? "单次任务" : `单次 · ${raw}`, raw };
+      return { label: raw === "未设置" ? "单次任务" : `单次 · ${raw.replace(ONCE_PREFIX_RE, "").trim()}`, raw };
     }
-    const everyMinutes = (schedule as { every_minutes?: unknown }).every_minutes;
-    if (typeof everyMinutes === "number" && Number.isFinite(everyMinutes) && everyMinutes > 0) {
-      const label = everyMinutes === 1 ? "每分钟" : `每 ${everyMinutes} 分钟`;
+    const obj = schedule as { every_minutes?: unknown; minutes?: unknown };
+    const minutes = obj.every_minutes ?? obj.minutes;
+    if (typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0) {
+      const label = minutes === 1 ? "每分钟" : `每 ${minutes} 分钟`;
       if (!text(input.schedule_display) && !text(schedule.display) && !text(schedule.expr) && !text(schedule.value)) {
         return { label, raw };
       }
@@ -263,9 +283,10 @@ export function statusTone(job: CronJob): CronStatusTone {
 export function lastStatusBadge(job: CronJob): { label: string; tone: "success" | "danger" | "warning" | "neutral" } | null {
   const status = text(job.last_status);
   if (!status) return null;
-  if (status === "ok" || status === "completed") return { label: "成功", tone: "success" };
+  if (status === "ok" || status === "completed" || status === "success") return { label: "成功", tone: "success" };
   if (status === "blocked_config" || status === "blocked") return { label: "被拦截", tone: "danger" };
   if (status === "cancelled") return { label: "已取消", tone: "warning" };
+  if (status === "delivery_failed") return { label: "投递失败", tone: "danger" };
   if (status === "error" || status === "failed") return { label: "失败", tone: "danger" };
   return { label: status, tone: "neutral" };
 }

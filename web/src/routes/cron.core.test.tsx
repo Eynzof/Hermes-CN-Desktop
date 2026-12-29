@@ -230,11 +230,132 @@ describe("Scheme A layout, unread badge, and inline controls", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await openJob("每日巡检");
     fireEvent.click(drawerButton("删除"));
-    const dialogs = screen.getAllByRole("dialog");
-    const confirmDialog = dialogs[dialogs.length - 1]!;
+    const confirmDialog = screen.getByRole("dialog", { name: "删除定时任务" });
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(api.del).toHaveBeenCalledWith("/api/cron/jobs/j%231?profile=work"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("guards unsaved form edits on close/cancel and blocks close while saving", async () => {
+    const save = deferred();
+    api.post.mockReturnValue(save.promise);
+    setup();
+    await screen.findByRole("list", { name: "定时任务列表" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    await screen.findByRole("dialog", { name: "新建定时任务" });
+    fireEvent.change(drawer().getByLabelText("名称（可选）"), { target: { value: "草稿任务" } });
+
+    // Clicking close prompts discard confirmation instead of closing immediately.
+    fireEvent.click(drawerButton("关闭抽屉"));
+    const discardDialog = await screen.findByRole("dialog", { name: "放弃未保存的修改" });
+    fireEvent.click(within(discardDialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "放弃未保存的修改" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "新建定时任务" })).toBeTruthy();
+
+    // While saving, close button is disabled and Esc cannot dismiss the drawer.
+    fireEvent.change(drawer().getByLabelText("运行计划"), { target: { value: "0 9 * * *" } });
+    fireEvent.change(drawer().getByLabelText("任务内容"), { target: { value: "内容" } });
+    fireEvent.click(drawerButton("创建任务"));
+    await waitFor(() => expect(drawerButton("关闭抽屉").hasAttribute("disabled")).toBe(true));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "新建定时任务" }), { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "新建定时任务" })).toBeTruthy();
+    save.resolve({ ...job, id: "saved-1", name: "草稿任务", profile: "default" });
+    await drawer().findByRole("heading", { name: "草稿任务" });
+  });
+
+  it("clears editingJob when following a deep link while editing", async () => {
+    setup();
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+    fireEvent.click(screen.getByRole("link", { name: "查看新结果", hidden: true }));
+    await screen.findByRole("dialog");
+    expect(drawer().getByRole("tab", { name: /^运行记录/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("dialog", { name: "编辑定时任务" })).toBeNull();
+  });
+
+  it("polls cron-jobs every 3s when closed with an active job and shares cancel state across row and drawer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      job = { ...job, live_execution: live };
+      const cancelReq = deferred();
+      api.post.mockReturnValue(cancelReq.promise);
+      setup();
+      await screen.findByRole("list", { name: "定时任务列表" });
+      const initialJobsCalls = paths().filter(p => p === jobsPath).length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_100); });
+      expect(paths().filter(p => p === jobsPath).length).toBeGreaterThan(initialJobsCalls);
+      expect(paths().filter(p => p.includes("/runs?"))).toEqual([]);
+
+      // Clicking Stop on the row disables Stop both on the row and inside the drawer.
+      fireEvent.click(screen.getByRole("button", { name: "停止 每日巡检" }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/cancel?profile=work", {}));
+      await openJob();
+      expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(true);
+      cancelReq.resolve({ job_id: job.id, success: true, cancelled: true, execution_id: live.id });
+      await drawer().findByText(/已请求停止本次运行/);
+      expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows loading state in drawer while deep-linked job list is still fetching", async () => {
+    const pendingJobs = deferred();
+    api.get.mockImplementation((path) => {
+      if (path === jobsPath) return pendingJobs.promise;
+      if (path === "/api/profiles") return { profiles };
+      if (path === runsPath) return { runs: [], limit: 30 };
+      throw new Error("Unexpected GET " + path);
+    });
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/cron?job=work%3Aj%231"]}>
+            <ConfirmProvider><CronRoute /></ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await screen.findByRole("dialog");
+    expect(drawer().getByText("正在加载定时任务…")).toBeTruthy();
+    expect(drawer().queryByText("未找到对应的定时任务。")).toBeNull();
+    pendingJobs.resolve([job]);
+    await drawer().findByRole("heading", { name: job.name! });
+  });
+
+  it("prevents synchronous duplicate action triggers on rapid double clicks", async () => {
+    const req = deferred();
+    api.post.mockReturnValue(req.promise);
+    setup();
+    await openJob();
+    const runBtn = drawerButton("立即运行");
+    fireEvent.click(runBtn);
+    fireEvent.click(runBtn);
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    req.resolve(job);
+  });
+
+  it("ignores ArrowDown task switching while focus is inside a confirm dialog or scroll region", async () => {
+    const other: CronJob = { ...job, id: "j2", name: "晚间任务" };
+    api.get.mockImplementation((path) => {
+      if (path === jobsPath) return [job, other];
+      if (path === "/api/profiles") return { profiles };
+      if (path.includes("/runs?")) return { runs: [], limit: 30 };
+      throw new Error("Unexpected GET " + path);
+    });
+    setup();
+    await openJob();
+    const body = screen.getByRole("dialog").querySelector("[data-scroll-region='true']");
+    expect(body).not.toBeNull();
+    fireEvent.keyDown(body!, { key: "ArrowDown" });
+    expect(drawer().getByRole("heading", { name: "每日巡检" })).toBeTruthy();
+    fireEvent.click(drawerButton("删除"));
+    const confirmDialog = await screen.findByRole("dialog", { name: "删除定时任务" });
+    fireEvent.keyDown(confirmDialog, { key: "ArrowDown" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "删除定时任务" })).toBeNull());
+    expect(drawer().getByRole("heading", { name: "每日巡检" })).toBeTruthy();
   });
 });
 

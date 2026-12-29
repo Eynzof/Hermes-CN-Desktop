@@ -18,6 +18,7 @@ import {
   Drawer,
   IconButton,
   Input,
+  LoadingState,
   Select,
   Switch,
   Tabs,
@@ -26,7 +27,6 @@ import {
 import {
   cronEnvironment,
   cronJobProfile,
-  useCancelCronRun,
   usePendingCronActions,
   useRefreshActiveCronJob,
   type useCronRuns,
@@ -67,12 +67,20 @@ export interface CronFormState {
   monitorUrl: string;
 }
 
+export interface CronCancelView {
+  disabled: boolean;
+  message?: string;
+  error?: boolean;
+}
+
 interface CronJobDrawerProps {
   open: boolean;
   mode: CronDrawerMode;
   tab: CronDrawerTab;
   job: CronJob | null;
+  jobsLoading: boolean;
   active: ReturnType<typeof import("./cron-display").activeCronRun>;
+  cancel: CronCancelView;
   runsQuery: ReturnType<typeof useCronRuns>;
   historyResetSeq: number;
   feedback?: CronFeedback;
@@ -81,6 +89,7 @@ interface CronJobDrawerProps {
   onTabChange: (tab: CronDrawerTab) => void;
   onPauseResume: (job: CronJob) => void;
   onTrigger: (job: CronJob) => void;
+  onStop: (job: CronJob, active: ReturnType<typeof import("./cron-display").activeCronRun>) => void;
   onDelete: (job: CronJob) => void;
   onEdit: (job: CronJob) => void;
   form: CronFormState;
@@ -109,24 +118,36 @@ function stateBadgeTone(job: CronJob, active: boolean): "live" | "success" | "wa
 }
 
 export function CronJobDrawer(props: CronJobDrawerProps) {
-  const { open, mode, job } = props;
+  const { open, mode, job, saving, jobsLoading } = props;
   const showForm = mode === "form";
 
   return (
     <Drawer.Root open={open} onOpenChange={(next) => { if (!next) props.onClose(); }}>
       <Drawer.Portal>
         <Drawer.Overlay />
-        <Drawer.Content side="right" size="lg" className={s.drawerContent}>
+        <Drawer.Content
+          side="right"
+          size="lg"
+          className={s.drawerContent}
+          onEscapeKeyDown={(event) => {
+            if (showForm && saving) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (showForm && saving) event.preventDefault();
+          }}
+          onInteractOutside={(event) => {
+            if (showForm && saving) event.preventDefault();
+          }}
+        >
           {showForm ? (
             <DrawerFormView
               form={props.form}
               editingJob={props.editingJob}
               profiles={props.profiles}
               activeProfile={props.activeProfile}
-              saving={props.saving}
+              saving={saving}
               feedback={props.feedback}
               onDismissFeedback={props.onDismissFeedback}
-              onClose={props.onClose}
               onFormChange={props.onFormChange}
               onCancel={props.onCancelForm}
               onSubmit={props.onSubmitForm}
@@ -136,6 +157,7 @@ export function CronJobDrawer(props: CronJobDrawerProps) {
               key={cronJobKey(job)}
               job={job}
               active={props.active}
+              cancel={props.cancel}
               tab={props.tab}
               runsQuery={props.runsQuery}
               historyResetSeq={props.historyResetSeq}
@@ -144,6 +166,7 @@ export function CronJobDrawer(props: CronJobDrawerProps) {
               onTabChange={props.onTabChange}
               onPauseResume={() => props.onPauseResume(job)}
               onTrigger={() => props.onTrigger(job)}
+              onStop={() => props.onStop(job, props.active)}
               onDelete={() => props.onDelete(job)}
               onEdit={() => props.onEdit(job)}
             />
@@ -158,9 +181,13 @@ export function CronJobDrawer(props: CronJobDrawerProps) {
                     </IconButton>
                   </Drawer.Close>
                 </div>
-                <Drawer.Description className={s.drawerSub}>未找到对应的定时任务。</Drawer.Description>
+                <Drawer.Description className={s.drawerSub}>
+                  {jobsLoading ? "正在加载任务详情…" : "未找到对应的定时任务。"}
+                </Drawer.Description>
               </Drawer.Header>
-              <Drawer.Body className={s.drawerBody} />
+              <Drawer.Body className={s.drawerBody} data-scroll-region="true">
+                {jobsLoading ? <LoadingState variant="block" label="正在加载定时任务…" /> : null}
+              </Drawer.Body>
             </>
           )}
         </Drawer.Content>
@@ -172,6 +199,7 @@ export function CronJobDrawer(props: CronJobDrawerProps) {
 interface DrawerDetailViewProps {
   job: CronJob;
   active: ReturnType<typeof import("./cron-display").activeCronRun>;
+  cancel: CronCancelView;
   tab: CronDrawerTab;
   runsQuery: ReturnType<typeof useCronRuns>;
   historyResetSeq: number;
@@ -180,6 +208,7 @@ interface DrawerDetailViewProps {
   onTabChange: (tab: CronDrawerTab) => void;
   onPauseResume: () => void;
   onTrigger: () => void;
+  onStop: () => void;
   onDelete: () => void;
   onEdit: () => void;
 }
@@ -187,6 +216,7 @@ interface DrawerDetailViewProps {
 function DrawerDetailView({
   job,
   active,
+  cancel,
   tab,
   runsQuery,
   historyResetSeq,
@@ -195,6 +225,7 @@ function DrawerDetailView({
   onTabChange,
   onPauseResume,
   onTrigger,
+  onStop,
   onDelete,
   onEdit,
 }: DrawerDetailViewProps) {
@@ -202,7 +233,6 @@ function DrawerDetailView({
   const schedulable = canScheduleCronJob(job);
   const { triggering, changingSchedule, deleting } = usePendingCronActions(job);
   const busy = triggering || changingSchedule || deleting;
-  const cancel = useCancelCronRun(job, active);
   useRefreshActiveCronJob(job, triggering || Boolean(active));
 
   const title = titleOf(job);
@@ -257,7 +287,7 @@ function DrawerDetailView({
                 size="sm"
                 leadingIcon={<ChatStopIcon size={12} />}
                 title="只停止这次执行，后续计划不变"
-                onClick={cancel.stop}
+                onClick={onStop}
                 disabled={cancel.disabled}
               >
                 停止本次
@@ -270,7 +300,7 @@ function DrawerDetailView({
                 leadingIcon={<AiTurboIcon size={12} />}
                 title={paused ? "立即执行一次，并恢复后续计划" : "立即执行一次"}
                 disabled={busy}
-                onClick={() => { cancel.reset(); onTrigger(); }}
+                onClick={onTrigger}
               >
                 {paused ? "恢复并立即运行" : "立即运行"}
               </Button>
@@ -292,7 +322,7 @@ function DrawerDetailView({
         </div>
       </Drawer.Header>
 
-      <Drawer.Body className={s.drawerBody}>
+      <Drawer.Body className={s.drawerBody} data-scroll-region="true">
         <div className={s.drawerAlerts}>
           {feedback ? (
             <Alert
@@ -421,7 +451,6 @@ interface DrawerFormViewProps {
   saving: boolean;
   feedback?: CronFeedback;
   onDismissFeedback: () => void;
-  onClose: () => void;
   onFormChange: (patch: Partial<CronFormState>) => void;
   onCancel: () => void;
   onSubmit: () => void;
@@ -450,7 +479,7 @@ function DrawerFormView({
         <div className={s.drawerHeaderTop}>
           <Drawer.Title className={s.drawerTitle}>{editing ? "编辑定时任务" : "新建定时任务"}</Drawer.Title>
           <Drawer.Close asChild>
-            <IconButton variant="ghost" size="sm" aria-label="关闭抽屉">
+            <IconButton variant="ghost" size="sm" aria-label="关闭抽屉" disabled={saving}>
               <CtrlCloseIcon size={16} />
             </IconButton>
           </Drawer.Close>
@@ -460,7 +489,7 @@ function DrawerFormView({
         </Drawer.Description>
       </Drawer.Header>
 
-      <Drawer.Body className={s.drawerBody}>
+      <Drawer.Body className={s.drawerBody} data-scroll-region="true">
         {feedback ? (
           <div className={s.drawerAlerts}>
             <Alert

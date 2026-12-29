@@ -1,9 +1,7 @@
-import { useEffect } from "react";
 import type { CronJob } from "@hermes/protocol";
 import { ChatPlayIcon, ChatStopIcon } from "@hermes/icons";
 import { Badge, Button, IconButton, StatusDot, Switch } from "@hermes/shared-ui";
-import { cronJobProfile, useCancelCronRun, usePendingCronActions } from "@/hooks/use-cron";
-import { cronJobKey } from "@/lib/cron-results";
+import { cronJobProfile, usePendingCronActions } from "@/hooks/use-cron";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import {
   canScheduleCronJob,
@@ -29,7 +27,8 @@ interface CronJobRowProps {
   onOpenRuns: () => void;
   onPauseResume: () => void;
   onTrigger: () => void;
-  onStopNotice: (key: string, feedback: { tone: "info" | "error"; message: string }) => void;
+  onStop: () => void;
+  stopDisabled: boolean;
 }
 
 export function CronJobRow({
@@ -41,20 +40,14 @@ export function CronJobRow({
   onOpenRuns,
   onPauseResume,
   onTrigger,
-  onStopNotice,
+  onStop,
+  stopDisabled,
 }: CronJobRowProps) {
-  const key = cronJobKey(job);
   const title = titleOf(job);
   const paused = isPaused(job);
   const schedulable = canScheduleCronJob(job);
   const { triggering, changingSchedule, deleting } = usePendingCronActions(job);
   const busy = triggering || changingSchedule || deleting;
-  const cancel = useCancelCronRun(job, active);
-
-  useEffect(() => {
-    if (!cancel.message) return;
-    onStopNotice(key, { tone: cancel.error ? "error" : "info", message: cancel.message });
-  }, [cancel.error, cancel.message, key, onStopNotice]);
   const schedule = humanizeSchedule(job);
   const profile = cronJobProfile(job);
   const deliver = deliveryLabel(text(job.deliver));
@@ -141,8 +134,8 @@ export function CronJobRow({
             leadingIcon={<ChatStopIcon size={12} />}
             aria-label={`停止 ${title}`}
             title="只停止这次执行，后续计划不变"
-            disabled={cancel.disabled}
-            onClick={cancel.stop}
+            disabled={stopDisabled}
+            onClick={onStop}
           >
             停止
           </Button>
@@ -153,10 +146,7 @@ export function CronJobRow({
             aria-label={paused ? `恢复并立即运行 ${title}` : `立即运行 ${title}`}
             title={paused ? "恢复并立即运行" : "立即运行"}
             disabled={busy}
-            onClick={() => {
-              cancel.reset();
-              onTrigger();
-            }}
+            onClick={onTrigger}
           >
             <ChatPlayIcon size={12} />
           </IconButton>

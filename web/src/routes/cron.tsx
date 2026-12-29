@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { AiCronIcon, ChatSearchIcon, CtrlPlusIcon, ImRefreshIcon } from "@hermes/icons";
-import type { CronJob } from "@hermes/protocol";
+import { CronCancelResponse, type CronJob } from "@hermes/protocol";
 import {
   Alert,
   Button,
@@ -14,6 +15,8 @@ import {
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import {
   cronJobProfile,
+  inactiveCronExecution,
+  isMissingCronEndpoint,
   useCreateCronJob,
   useCronAction,
   useCronJobs,
@@ -23,6 +26,7 @@ import {
 } from "@/hooks/use-cron";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
 import { cronJobKey } from "@/lib/cron-results";
+import { postJSON } from "@/lib/transport";
 import { useConfirm } from "@/lib/use-confirm";
 import {
   CRON_STATUS_FILTERS,
@@ -60,7 +64,48 @@ function emptyForm(profile: string): CronFormState {
   };
 }
 
+interface CancelEntry {
+  pending: boolean;
+  cancelled?: boolean;
+  requestedId?: string | null;
+  hasResult?: boolean;
+  error?: unknown;
+}
+
+function deriveCancelView(job: CronJob, active: { id?: string | null } | null, entry?: CancelEntry) {
+  if (!entry) return { disabled: false, message: undefined, error: false };
+  const finished = inactiveCronExecution(job, entry.requestedId);
+  const stopping = Boolean(
+    entry.cancelled && !finished && active && (!active.id || !entry.requestedId || active.id === entry.requestedId),
+  );
+  const disabled = entry.pending || stopping;
+  let message: string | undefined;
+  if (entry.error) {
+    message = isMissingCronEndpoint(entry.error)
+      ? "当前内核不支持「停止本次」，请升级内核。"
+      : `停止本次运行失败：${actionError(entry.error)}`;
+  } else if (entry.hasResult) {
+    if (!entry.cancelled && !finished) message = "当前无进行中的执行。";
+    else if (stopping) message = "已请求停止本次运行，后续计划不变。";
+    else message = "本次运行已结束。";
+  }
+  return { disabled, message, error: Boolean(entry.error) };
+}
+
+function isSameForm(a: CronFormState, b: CronFormState): boolean {
+  return (
+    a.profile === b.profile &&
+    a.name === b.name &&
+    a.schedule === b.schedule &&
+    a.prompt === b.prompt &&
+    a.deliver === b.deliver &&
+    a.continuity === b.continuity &&
+    a.monitorUrl === b.monitorUrl
+  );
+}
+
 export function CronRoute() {
+  const qc = useQueryClient();
   const jobsQuery = useCronJobs();
   const profilesQuery = useProfiles();
   const activeProfile = useActiveProfileName();
@@ -86,12 +131,20 @@ export function CronRoute() {
   const { unseen, markSeen } = useUnseenCronJobs();
   const [editingJob, setEditingJob] = useState<CronJob | null>(null);
   const [form, setForm] = useState<CronFormState>(() => emptyForm(activeProfile || "default"));
+  const [initialForm, setInitialForm] = useState<CronFormState>(() => emptyForm(activeProfile || "default"));
   const [feedback, setFeedback] = useState<CronFeedback | null>(null);
   const [receipts, setReceipts] = useState<Record<string, CronFeedback | undefined>>({});
+  const [cancelStates, setCancelStates] = useState<Record<string, CancelEntry | undefined>>({});
+  const [pendingTriggerKeys, setPendingTriggerKeys] = useState<Record<string, true | undefined>>({});
   const [inlineReceiptKey, setInlineReceiptKey] = useState<string | null>(null);
   const latestRequests = useRef(new Map<string, Promise<CronJob>>());
+  const inFlightActionsRef = useRef(new Set<string>());
+  const cancelInFlightRef = useRef(new Set<string>());
+  const discardConfirmingRef = useRef(false);
   const selectedKeyRef = useRef<string | null>(selectedKey);
   selectedKeyRef.current = selectedKey;
+  const saving = createJob.isPending || updateJob.isPending;
+  const isFormDirty = drawerOpen && drawerMode === "form" && !isSameForm(form, initialForm);
 
   const jobs = jobsQuery.data ?? [];
   const profiles = profilesQuery.data ?? [];
@@ -142,6 +195,7 @@ export function CronRoute() {
     setQuery("");
     setProfileFilter("all");
     setStatusFilter("all");
+    setEditingJob(null);
     setSelectedKey(linkedJob);
     setDrawerMode("detail");
     setDrawerTab("runs");
@@ -173,16 +227,37 @@ export function CronRoute() {
     [runsQuery.data, selectedJob],
   );
 
-  // Support ↑ / ↓ switching between tasks while the detail drawer is open.
+  // Poll only cron-jobs (zero /runs N+1) when any job is active or triggering outside the open drawer.
+  const needsListPolling = useMemo(() => {
+    const selectedPolledInDrawer = drawerOpen && drawerMode === "detail" && selectedJob !== null
+      && (Boolean(selectedActive) || Boolean(pendingTriggerKeys[cronJobKey(selectedJob)]));
+    return jobs.some((job) => {
+      const key = cronJobKey(job);
+      if (selectedPolledInDrawer && selectedKey === key) return false;
+      return Boolean(activeCronRun(job, [])) || Boolean(pendingTriggerKeys[key]);
+    });
+  }, [drawerMode, drawerOpen, jobs, pendingTriggerKeys, selectedActive, selectedJob, selectedKey]);
+
+  useEffect(() => {
+    if (!needsListPolling) return;
+    const timer = window.setInterval(() => {
+      void qc.invalidateQueries({ queryKey: ["cron-jobs"] }, { cancelRefetch: false });
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [needsListPolling, qc]);
+
+  // Support ↑ / ↓ switching between tasks while the detail drawer is the sole top dialog.
   useEffect(() => {
     if (!drawerOpen || drawerMode !== "detail" || filteredJobs.length <= 1) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      if (document.querySelectorAll('[role="dialog"]').length > 1) return;
       const target = event.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
-        if (target.closest('[role="tab"], [role="switch"], [role="radiogroup"]')) return;
+        if (target.closest('[data-scroll-region="true"], [role="tablist"], [role="tab"], [role="switch"], [role="radiogroup"]')) return;
       }
       const idx = filteredJobs.findIndex((job) => cronJobKey(job) === selectedKey);
       if (idx < 0) return;
@@ -214,17 +289,17 @@ export function CronRoute() {
   };
 
   const openCreate = () => {
+    const next = emptyForm(activeProfile || "default");
     setEditingJob(null);
-    setForm(emptyForm(activeProfile || "default"));
+    setForm(next);
+    setInitialForm(next);
     setDrawerMode("form");
     setDrawerOpen(true);
     setFeedback(null);
   };
 
   const openEdit = (job: CronJob) => {
-    setEditingJob(job);
-    setSelectedKey(cronJobKey(job));
-    setForm({
+    const next: CronFormState = {
       profile: cronJobProfile(job),
       name: job.name ?? "",
       schedule: rawScheduleExpr(job),
@@ -232,11 +307,34 @@ export function CronRoute() {
       deliver: job.deliver || "local",
       continuity: isContinuityEnabled(job),
       monitorUrl: job.monitor_url ?? "",
-    });
+    };
+    setEditingJob(job);
+    setSelectedKey(cronJobKey(job));
+    setForm(next);
+    setInitialForm(next);
     setDrawerMode("form");
     setDrawerOpen(true);
     setFeedback(null);
   };
+
+  const confirmDiscardIfDirty = useCallback(async (afterClose: () => void) => {
+    if (saving || discardConfirmingRef.current) return;
+    if (isFormDirty) {
+      discardConfirmingRef.current = true;
+      try {
+        const confirmed = await confirm({
+          title: "放弃未保存的修改",
+          body: "表单中有尚未保存的修改，确定放弃并关闭吗？",
+          confirmLabel: "放弃修改",
+          danger: true,
+        });
+        if (!confirmed) return;
+      } finally {
+        discardConfirmingRef.current = false;
+      }
+    }
+    afterClose();
+  }, [confirm, isFormDirty, saving]);
 
   const handleSubmitForm = () => {
     const schedule = form.schedule.trim();
@@ -290,6 +388,13 @@ export function CronRoute() {
 
   const handleAction = async (job: CronJob, action: "pause" | "resume" | "trigger", fromRow = false) => {
     const key = cronJobKey(job);
+    const guardKey = `${key}:${action}`;
+    if (inFlightActionsRef.current.has(guardKey)) return;
+    inFlightActionsRef.current.add(guardKey);
+    if (action === "trigger") {
+      setCancelStates((current) => ({ ...current, [key]: undefined }));
+      setPendingTriggerKeys((current) => ({ ...current, [key]: true }));
+    }
     const request = cronAction.mutateAsync({ id: job.id, profile: cronJobProfile(job), action });
     latestRequests.current.set(key, request);
     setFeedback(null);
@@ -311,17 +416,59 @@ export function CronRoute() {
     } catch (err) {
       const label = action === "pause" ? "暂停" : action === "resume" ? "恢复" : "运行";
       receipt = { tone: "error", message: `${label}定时任务失败：${actionError(err)}` };
+    } finally {
+      inFlightActionsRef.current.delete(guardKey);
+      if (action === "trigger") {
+        setPendingTriggerKeys((current) => ({ ...current, [key]: undefined }));
+      }
     }
     if (latestRequests.current.get(key) !== request) return;
     latestRequests.current.delete(key);
     setReceipts((current) => ({ ...current, [key]: receipt }));
   };
 
-  const handleStopNotice = useCallback((key: string, nextFeedback: { tone: "info" | "error"; message: string }) => {
+  const handleCancelRun = useCallback(async (job: CronJob, active: { id?: string | null } | null, fromRow = false) => {
+    const key = cronJobKey(job);
+    const currentView = deriveCancelView(job, active, cancelStates[key]);
+    if (!active || currentView.disabled || cancelInFlightRef.current.has(key)) return;
+    cancelInFlightRef.current.add(key);
+    const profile = cronJobProfile(job);
     setFeedback(null);
-    setInlineReceiptKey(key);
-    setReceipts((current) => ({ ...current, [key]: nextFeedback }));
-  }, []);
+    if (fromRow) setInlineReceiptKey(key);
+    setReceipts((current) => ({ ...current, [key]: undefined }));
+    setCancelStates((current) => ({
+      ...current,
+      [key]: { pending: true, requestedId: active.id },
+    }));
+    try {
+      const result = await postJSON(
+        `/api/cron/jobs/${encodeURIComponent(job.id)}/cancel?profile=${encodeURIComponent(profile || "default")}`,
+        {},
+        CronCancelResponse,
+      );
+      if (result.success === false || result.job_id !== job.id) {
+        throw new Error(result.detail || "停止请求未确认");
+      }
+      setCancelStates((current) => ({
+        ...current,
+        [key]: {
+          pending: false,
+          hasResult: true,
+          cancelled: result.cancelled,
+          requestedId: result.execution_id ?? active.id,
+        },
+      }));
+    } catch (err) {
+      setCancelStates((current) => ({
+        ...current,
+        [key]: { pending: false, hasResult: false, error: err, requestedId: active.id },
+      }));
+    } finally {
+      cancelInFlightRef.current.delete(key);
+      void qc.invalidateQueries({ queryKey: ["cron-jobs"] });
+      void qc.invalidateQueries({ queryKey: ["cron-runs", profile, job.id] });
+    }
+  }, [cancelStates, qc]);
 
   const handleDelete = async (job: CronJob) => {
     const confirmed = await confirm({
@@ -348,9 +495,20 @@ export function CronRoute() {
     );
   };
 
+  const selectedCancelView = selectedJob
+    ? deriveCancelView(selectedJob, selectedActive, cancelStates[cronJobKey(selectedJob)])
+    : { disabled: false, message: undefined, error: false };
+  const inlineCancelView = inlineReceiptKey
+    ? (() => {
+      const targetJob = jobs.find((item) => cronJobKey(item) === inlineReceiptKey);
+      if (!targetJob) return undefined;
+      const view = deriveCancelView(targetJob, activeCronRun(targetJob, []), cancelStates[inlineReceiptKey]);
+      return view.message ? { tone: (view.error ? "error" : "info") as CronFeedback["tone"], message: view.message } : undefined;
+    })()
+    : undefined;
   const drawerFeedback = feedback ?? (drawerMode === "detail" && selectedKey ? receipts[selectedKey] : undefined);
   const pageFeedback = !drawerOpen
-    ? (feedback ?? (inlineReceiptKey ? receipts[inlineReceiptKey] : undefined))
+    ? (feedback ?? (inlineReceiptKey ? (receipts[inlineReceiptKey] ?? inlineCancelView) : undefined))
     : undefined;
 
   const activeCount = jobs.filter((job) => matchesStatus(job, "active")).length;
@@ -449,6 +607,7 @@ export function CronRoute() {
                   setFeedback(null);
                   if (inlineReceiptKey) {
                     setReceipts((current) => ({ ...current, [inlineReceiptKey]: undefined }));
+                    setCancelStates((current) => ({ ...current, [inlineReceiptKey]: undefined }));
                     setInlineReceiptKey(null);
                   }
                 }}
@@ -529,18 +688,21 @@ export function CronRoute() {
             {filteredJobs.map((job) => {
               const key = cronJobKey(job);
               const isSelected = drawerOpen && drawerMode === "detail" && selectedKey === key;
+              const rowActive = isSelected ? selectedActive : activeCronRun(job, []);
+              const rowCancel = deriveCancelView(job, rowActive, cancelStates[key]);
               return (
                 <CronJobRow
                   key={key}
                   job={job}
                   selected={isSelected}
                   unseen={unseenKeys.has(key)}
-                  active={isSelected ? selectedActive : activeCronRun(job, [])}
+                  active={rowActive}
                   onOpenDetail={() => openJobDrawer(job, "detail")}
                   onOpenRuns={() => openJobDrawer(job, "runs")}
                   onPauseResume={() => void handleAction(job, isPaused(job) ? "resume" : "pause", true)}
                   onTrigger={() => void handleAction(job, "trigger", true)}
-                  onStopNotice={handleStopNotice}
+                  onStop={() => void handleCancelRun(job, rowActive, true)}
+                  stopDisabled={rowCancel.disabled}
                 />
               );
             })}
@@ -553,7 +715,9 @@ export function CronRoute() {
         mode={drawerMode}
         tab={drawerTab}
         job={selectedJob}
+        jobsLoading={jobsQuery.isLoading || (Boolean(selectedKey) && jobsQuery.isFetching)}
         active={selectedActive}
+        cancel={selectedCancelView}
         runsQuery={runsQuery}
         historyResetSeq={historyResetSeq}
         feedback={drawerFeedback}
@@ -562,8 +726,11 @@ export function CronRoute() {
           if (selectedKey) setReceipts((current) => ({ ...current, [selectedKey]: undefined }));
         }}
         onClose={() => {
-          setDrawerOpen(false);
-          setEditingJob(null);
+          void confirmDiscardIfDirty(() => {
+            setDrawerOpen(false);
+            setEditingJob(null);
+            setFeedback(null);
+          });
         }}
         onTabChange={(nextTab) => {
           setDrawerTab(nextTab);
@@ -571,22 +738,25 @@ export function CronRoute() {
         }}
         onPauseResume={(job) => void handleAction(job, isPaused(job) ? "resume" : "pause")}
         onTrigger={(job) => void handleAction(job, "trigger")}
+        onStop={(job, active) => void handleCancelRun(job, active)}
         onDelete={(job) => void handleDelete(job)}
         onEdit={openEdit}
         form={form}
         editingJob={editingJob}
         profiles={profiles.map((profile) => profile.name)}
         activeProfile={activeProfile || "default"}
-        saving={createJob.isPending || updateJob.isPending}
+        saving={saving}
         onFormChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
         onCancelForm={() => {
-          if (editingJob) {
-            setEditingJob(null);
-            setDrawerMode("detail");
-          } else {
-            setDrawerOpen(false);
-          }
-          setFeedback(null);
+          void confirmDiscardIfDirty(() => {
+            if (editingJob) {
+              setEditingJob(null);
+              setDrawerMode("detail");
+            } else {
+              setDrawerOpen(false);
+            }
+            setFeedback(null);
+          });
         }}
         onSubmitForm={handleSubmitForm}
       />

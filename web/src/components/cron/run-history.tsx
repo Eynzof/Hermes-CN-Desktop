@@ -52,7 +52,7 @@ export function RunHistory({ job, query }: RunHistoryProps) {
       ) : null}
 
       {runs.length > 0 ? (
-        <div className={s.runList}>
+        <div className={s.runList} data-scroll-region="true">
           {runs.map(run => {
             const { label, tone, title } = describeRun(run, job);
             return (
@@ -127,11 +127,11 @@ function RunOutput({ content }: { content: string }) {
   return (
     <>
       {!showAll && response ? (
-        <div className={s.outputMarkdown}>
+        <div className={s.outputMarkdown} data-scroll-region="true">
           <MarkdownText text={response} />
         </div>
       ) : (
-        <pre className={s.outputPre}>{content || "（没有输出）"}</pre>
+        <pre className={s.outputPre} data-scroll-region="true">{content || "（没有输出）"}</pre>
       )}
       {response ? (
         <Button

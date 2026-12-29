@@ -110,6 +110,7 @@
 
 /* Full-width scannable list card */
 .listCard {
+  min-width: 0;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-pane);
@@ -119,7 +120,7 @@
 
 .listHeader {
   display: grid;
-  grid-template-columns: minmax(180px, 2.2fr) minmax(88px, 1fr) minmax(104px, 1.05fr) minmax(96px, 0.9fr) minmax(156px, auto);
+  grid-template-columns: minmax(152px, 2.1fr) minmax(72px, 0.95fr) minmax(88px, 1.05fr) minmax(80px, 0.9fr) minmax(140px, auto);
   align-items: center;
   gap: 12px;
   height: 36px;
@@ -141,7 +142,7 @@
 
 .listRow {
   display: grid;
-  grid-template-columns: minmax(180px, 2.2fr) minmax(88px, 1fr) minmax(104px, 1.05fr) minmax(96px, 0.9fr) minmax(156px, auto);
+  grid-template-columns: minmax(152px, 2.1fr) minmax(72px, 0.95fr) minmax(88px, 1.05fr) minmax(80px, 0.9fr) minmax(140px, auto);
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
@@ -753,7 +754,7 @@
   border-radius: 0;
 }
 
-@media (max-width: 960px) {
+@container section-body (max-width: 760px) {
   .listHeader {
     display: none;
   }
@@ -775,7 +776,9 @@
   .searchBox {
     width: 100%;
   }
+}
 
+@media (max-width: 640px) {
   .statsGrid,
   .formGrid {
     grid-template-columns: 1fr;
