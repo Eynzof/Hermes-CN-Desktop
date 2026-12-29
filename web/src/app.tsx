@@ -16,6 +16,8 @@ import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
 import { AppShell } from "@/components/app-shell/app-shell";
+import { WorkbenchStartupGates } from "@/components/app-shell/workbench-extension-slots";
+import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
 import { CommandPalette } from "@/components/command-palette";
 import { CronResultNotifier } from "@/hooks/use-cron-results";
 import { KanbanRuntime } from "@/components/kanban/runtime";
@@ -117,9 +119,11 @@ function withSuspense(node: ReactNode) {
 function BackendApp() {
   useBootstrapActiveProfile();
   const { pathname } = useLocation();
+  const extensions = useWorkbenchExtensions();
   const bound = (node: ReactNode) => withBoundary(node, pathname);
   return (
     <>
+      <WorkbenchStartupGates>
       <AppShell>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
@@ -181,10 +185,20 @@ function BackendApp() {
             <Route path="/about" element={bound(<AdvancedRoute />)} />
             <Route path="/advanced/*" element={bound(<AdvancedRoute />)} />
             <Route path="/settings" element={<Navigate to="/common" replace />} />
+            {extensions.flatMap((ext) =>
+              (ext.routes ?? []).map((route) => (
+                <Route
+                  key={`${ext.id}:${route.path}`}
+                  path={route.path}
+                  element={bound(withSuspense(route.element))}
+                />
+              )),
+            )}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
       </AppShell>
+      </WorkbenchStartupGates>
       <ProfileSwitchOverlay />
       <RuntimeUpdateOverlay />
       <ConnectionAuthBanner />

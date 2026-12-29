@@ -83,6 +83,7 @@ import {
   useRememberGroupRoute,
 } from "./use-active-top-tab";
 import { RailBrandHeader } from "./shell-brand-header";
+import { WorkbenchAccountSlots, WorkbenchKnowledgeRailSlot, useHasActiveKnowledgeRailSlot } from "./workbench-extension-slots";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
 
@@ -459,6 +460,7 @@ export function WorkbenchRailNav({
   const navigate = useNavigate();
   const location = useLocation();
   const activeTab = useActiveTopTab();
+  const knowledgeSlotActive = useHasActiveKnowledgeRailSlot();
   const activeProfile = useActiveProfileName();
   useRememberChatRoute(activeProfile);
   useRememberGroupRoute(activeProfile);
@@ -565,13 +567,14 @@ export function WorkbenchRailNav({
       if (item.id === "groups") return activeRailView === "groups" || p.startsWith("/groups");
       return (
         activeRailView === "chats" &&
+        !knowledgeSlotActive &&
         !p.startsWith("/kanban") &&
         !p.startsWith("/artifacts") &&
         !p.startsWith("/agents") &&
         !p.startsWith("/groups")
       );
     },
-    [activeRailView, activeTab, location.pathname],
+    [activeRailView, activeTab, knowledgeSlotActive, location.pathname],
   );
 
   const destinationFor = useCallback(
@@ -692,7 +695,7 @@ export function WorkbenchRailNav({
               return (
                 <Fragment key={item.id}>
                   {showGroupDivider ? (
-                    <ComingSoonRailButton railDragging={isRailDragging} />
+                    <WorkbenchKnowledgeRailSlot fallback={<ComingSoonRailButton railDragging={isRailDragging} />} />
                   ) : null}
                   <div className={s.railSlot}>
                     {showGroupDivider ? (
@@ -713,7 +716,7 @@ export function WorkbenchRailNav({
                 </Fragment>
               );
             })}
-            {dividerIndex < 0 ? <ComingSoonRailButton railDragging={isRailDragging} /> : null}
+            {dividerIndex < 0 ? <WorkbenchKnowledgeRailSlot fallback={<ComingSoonRailButton railDragging={isRailDragging} />} /> : null}
           </nav>
         </SortableContext>
       </DndContext>
@@ -721,6 +724,7 @@ export function WorkbenchRailNav({
       <div className={s.railDivider} aria-hidden="true" />
 
       <div className={s.railUtilities} role="group" aria-label="工作台快捷操作" data-no-drag>
+        <WorkbenchAccountSlots />
         <button
           type="button"
           className={s.railBtn}
