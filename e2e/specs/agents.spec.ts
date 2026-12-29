@@ -126,6 +126,7 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   ).toHaveAttribute("data-active", "true");
   // 切到「对话」栏，智能体常驻会话不得混入普通对话列表；再切回「智能体」原地恢复该常驻对话。
   await page.locator('[data-rail-item="chats"]').click();
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId("workbench-chats-pane")).toBeVisible();
   await expect(
     page.getByTestId("workbench-chats-pane").locator('[data-bot-session="true"]'),

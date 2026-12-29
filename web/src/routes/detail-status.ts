@@ -9,7 +9,7 @@ export function historyLoadFailureStatus(
 ): string | undefined {
   if (!failed || renderedCount > 0) return undefined;
   const reason = error instanceof Error && error.message ? `（${error.message}）` : "";
-  return `历史消息加载失败${reason}。对话记录没有被删除，请稍后重新打开这个对话，或到「高级 → 诊断与日志 → 运行日志」查看原因。`;
+  return `历史消息加载失败${reason}。对话记录没有被删除，请稍后重新打开这个对话，或到「高级 → 观测与诊断 → 运行日志」查看原因。`;
 }
 
 // 错误已由时间线错误卡展示；provider_wait/retry/stalled 在流式回复时已写入 ProgressBlock，不重复展示。

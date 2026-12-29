@@ -572,6 +572,20 @@ export function shouldSupersedeRoute(
   if (current.origin === "history_fallback" && incoming.origin !== "history_fallback") {
     return true;
   }
+  // Persisted REST detail reflects completed DB turns only and must not clobber a live
+  // gateway WS/RPC model switch (e.g. mid-turn deferred switch applied in memory).
+  if (
+    incoming.origin === "rest_detail" &&
+    originPriority(current.origin) > originPriority("rest_detail")
+  ) {
+    return false;
+  }
+  if (
+    current.origin === "rest_detail" &&
+    originPriority(incoming.origin) > originPriority("rest_detail")
+  ) {
+    return true;
+  }
   if (incoming.requestSeq !== undefined && incoming.requestSeq < current.observedSeq) {
     return false;
   }

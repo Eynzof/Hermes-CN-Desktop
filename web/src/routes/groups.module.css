@@ -186,13 +186,15 @@
 
 .templateFoot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   padding-top: 4px;
 }
 
 .templateModeChip {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   height: 20px;
@@ -202,6 +204,7 @@
   color: var(--h-text-2);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .templateMatchRight {
@@ -232,6 +235,7 @@
   color: var(--h-text-3);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ── Inline Configurator Card ────────────────────────────────────────────── */
@@ -564,6 +568,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+@container section-body (max-width: 780px) {
+  .templateGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 960px) {

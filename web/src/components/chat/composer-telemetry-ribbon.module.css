@@ -466,3 +466,10 @@
     display: none;
   }
 }
+
+@container hermes-composer (max-width: 280px) {
+  .ribbon {
+    margin-left: -12px;
+    margin-right: -12px;
+  }
+}

@@ -575,14 +575,14 @@ export function WorkbenchRailNav({
     }
     if (item.id === "chats") {
       onSelectRailView("chats");
-      if (!isChatRoutePath(location.pathname) || isAgentTask) {
+      if (!isChatRoutePath(location.pathname) || isAgentTask || activeRailView !== "chats") {
         navigate(destinationFor(item), { state: null });
       }
       return;
     }
     if (item.id === "agents") {
       onSelectRailView("agents");
-      if (!isAgentRail) {
+      if (!isAgentRail || activeRailView !== "agents") {
         const dest = destinationFor(item);
         navigate(
           dest,

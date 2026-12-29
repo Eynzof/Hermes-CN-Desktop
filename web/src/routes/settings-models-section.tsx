@@ -269,7 +269,7 @@ function parseExtraBody(value: string): Record<string, unknown> {
   if (!trimmed) return {};
   const parsed = JSON.parse(trimmed) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("extra_body 必须是 JSON 对象");
+    throw new Error("额外请求参数必须是 JSON 对象");
   }
   return parsed as Record<string, unknown>;
 }
@@ -2786,9 +2786,9 @@ function AuxiliaryModelsPanel({
                   onChange={(event) => updateForm({ baseUrl: event.target.value })}
                 />
               </Field>
-              <Field label="内联 API Key" className={s.fieldRow}>
+              <Field label="独立 API 密钥" className={s.fieldRow}>
                 <Input
-                  aria-label="内联 API Key"
+                  aria-label="独立 API 密钥"
                   mono
                   type="password"
                   value={form.apiKey}
@@ -2809,7 +2809,7 @@ function AuxiliaryModelsPanel({
                 </Field>
               )}
               <label className={`${s.fieldRow} ${s.auxExtraBodyField}`}>
-                <div className={s.fieldLabel}>extra_body JSON</div>
+                <div className={s.fieldLabel}>额外请求参数（JSON）</div>
                 <Textarea
                   className={s.auxJsonArea}
                   mono

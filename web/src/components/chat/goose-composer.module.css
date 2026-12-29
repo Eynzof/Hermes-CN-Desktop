@@ -1,11 +1,11 @@
 .wrapper {
   width: 100%;
+  container: hermes-composer / inline-size;
   pointer-events: none;
 }
 
 .box {
   position: relative;
-  container: hermes-composer / inline-size;
   width: 100%;
   pointer-events: auto;
   border: 1px solid var(--h-line-strong);
@@ -1986,6 +1986,25 @@ button.toolButton:hover:not(:disabled),
 
   .toolButton[data-role="model-picker"] > :not(:first-child) {
     display: none;
+  }
+}
+
+@container hermes-composer (max-width: 280px) {
+  .box {
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-bottom: 8px;
+  }
+
+  .toolbar {
+    gap: 4px;
+    align-items: flex-end;
+  }
+
+  .leftTools {
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 4px;
   }
 }
 

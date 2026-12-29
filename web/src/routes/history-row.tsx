@@ -141,7 +141,7 @@ export function HistorySessionRow({
       </span>
       <HistorySourceBadge meta={meta} session={session} />
       <HistoryModelCell model={session.model} />
-      <span className={s.cellMono} title={workspacePath || undefined}>
+      <span className={`${s.cellMono} ${s.colWorkspace}`} title={workspacePath || undefined}>
         {workspaceName || "—"}
       </span>
       <span className={s.cellTimestamp}>{updatedDisplay}</span>
@@ -157,7 +157,6 @@ export function HistorySessionRow({
               type="button"
               className={s.cellMore}
               aria-label="对话操作"
-              title="对话操作"
               onClick={(event) => event.stopPropagation()}
             >
               <ChatMoreIcon size={16} />
@@ -183,7 +182,7 @@ export function HistorySessionRow({
           aria-label="对话操作"
           aria-haspopup="menu"
           aria-expanded="false"
-          title={live ? "对话进行中，暂时无法操作" : "对话操作"}
+          title={live ? "对话进行中，暂时无法操作" : undefined}
           disabled={menuDisabled}
           onClick={(event) => {
             event.stopPropagation();

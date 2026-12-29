@@ -28,6 +28,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container: chat-column / inline-size;
 }
 
 /* Full-width bottom floating composer dock: timeline extends full height
@@ -289,5 +290,11 @@
 @media (max-width: 720px) {
   .composerArea {
     padding: 0 16px;
+  }
+}
+
+@container chat-column (max-width: 380px) {
+  .composerArea {
+    padding: 0 8px;
   }
 }

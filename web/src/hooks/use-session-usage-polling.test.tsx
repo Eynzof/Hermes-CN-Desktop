@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildComposerContextUsage } from "@/lib/context-usage";
 import { normalizeCanonicalResult } from "@hermes/gateway-client";
 import { SessionUsageResult } from "@hermes/protocol";
-import { readSessionRouteFromStore } from "@/stores/session-route";
+import {
+  readSessionRouteFromStore,
+  recordSessionRouteAtom,
+} from "@/stores/session-route";
 import { useSessionUsagePolling, usageNeedsResume } from "./use-session-usage-polling";
 
 type Listener = (event: { type: string; session_id?: string; replay_epoch?: string; payload?: unknown }) => void;
@@ -198,5 +201,61 @@ describe("useSessionUsagePolling", () => {
     act(() => emit("message.complete", "gw-shared", { usage: { context_used: 20 } }));
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["session"] });
+  });
+
+  it("preserves a live ws_event mid-turn model switch when message.complete reports the finished turn's non-wire usage.model (H259)", async () => {
+    const store = createStore();
+    const queryClient = new QueryClient();
+    const getSessionUsage = vi.fn(async (): Promise<SessionUsageResult> => ({
+      context_used: 100,
+      model: "fake-model",
+      provider: "custom",
+    }));
+
+    const scopedWrapper = ({ children }: PropsWithChildren) => (
+      <Provider store={store}>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </Provider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useSessionUsagePolling({
+          gatewaySessionId: "gw-midturn",
+          restSessionId: "rest-midturn",
+          ownerProfile: "default",
+          runtimeIsBusy: true,
+          getSessionUsage,
+        }),
+      { wrapper: scopedWrapper },
+    );
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(readSessionRouteFromStore(store, "default", ["gw-midturn", "rest-midturn"])?.route.model).toBe("fake-model");
+
+    // Mid-turn ws_event announces switch to gpt-6.2-sol.
+    act(() => {
+      store.set(recordSessionRouteAtom, {
+        profile: "default",
+        sessionIds: ["gw-midturn", "rest-midturn"],
+        route: {
+          model: "gpt-6.2-sol",
+          provider: "openai",
+          source: "session_pick",
+          revision: 0,
+          token: "",
+          pending: null,
+          conflict: null,
+        },
+        fromWireRouteView: false,
+        origin: "ws_event",
+      });
+    });
+
+    // Turn ends: message.complete carries the finished turn's telemetry with historical model="fake-model".
+    act(() => emit("message.complete", "gw-midturn", { usage: { context_used: 1200, model: "fake-model", provider: "custom" } }));
+    expect(result.current[0]?.context_used).toBe(1200);
+    expect(result.current[0]?.model).toBeUndefined();
+    expect(readSessionRouteFromStore(store, "default", ["gw-midturn", "rest-midturn"])?.route.model).toBe("gpt-6.2-sol");
   });
 });

@@ -88,7 +88,6 @@ export function WorkbenchFilterPopover({
           data-testid="workbench-filter-trigger"
           data-active={open || hasNonDefaultSetting ? "true" : undefined}
           aria-label="筛选与显示设置"
-          title="筛选与显示设置"
         >
           <DocFilterIcon size={16} aria-hidden="true" />
           {hasNonDefaultSetting ? (

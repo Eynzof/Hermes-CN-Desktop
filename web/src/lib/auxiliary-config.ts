@@ -440,11 +440,11 @@ export function buildAuxiliarySlotPatch(
       try {
         const parsed = JSON.parse(extraRaw);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return { error: "extra_body 必须是 JSON 对象。" };
+          return { error: "额外请求参数必须是 JSON 对象。" };
         }
         nextSlot.extra_body = parsed;
       } catch {
-        return { error: "extra_body 不是合法的 JSON。" };
+        return { error: "额外请求参数不是合法的 JSON。" };
       }
     } else if ("extra_body" in existing) {
       nextSlot.extra_body = {};

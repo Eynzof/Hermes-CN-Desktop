@@ -46,7 +46,7 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
           disabled={disabled}
           data-active={thinkingOn || open ? "true" : undefined}
           data-state={open ? "open" : undefined}
-          title={triggerTitle}
+          aria-label={triggerTitle}
           aria-haspopup="menu"
           aria-expanded={open}
         >

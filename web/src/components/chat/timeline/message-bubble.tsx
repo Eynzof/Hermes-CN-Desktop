@@ -260,7 +260,6 @@ export const MessageBubble = memo(function MessageBubble({
       ref={avatarBtnRef}
       type="button"
       className={s.avatarButton}
-      title={`查看 ${assistantDisplayName} 资料`}
       aria-label={`查看 ${assistantDisplayName} 资料`}
     >
       {avatarContent}

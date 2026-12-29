@@ -64,7 +64,7 @@ test('MODEL-004 辅助模型、智能审批、图片输入模式及配置恢复'
     await app.getByRole('combobox', { name: '模型', exact: true }).press('Enter');
     await app.getByRole('textbox', { name: '调用超时（秒）', exact: true }).fill('45');
     await app.getByRole('button', { name: '高级设置', exact: false }).click();
-    const json = app.getByRole('textbox', { name: 'extra_body JSON', exact: true });
+    const json = app.getByRole('textbox', { name: '额外请求参数（JSON）', exact: true });
     await json.fill('{broken');
     await app.getByRole('button', { name: '保存辅助任务', exact: true }).click();
     await expect(app.getByText(/出错了：.*JSON/)).toBeVisible();
