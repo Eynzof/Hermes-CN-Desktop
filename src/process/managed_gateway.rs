@@ -1,10 +1,12 @@
 //! A managed Gateway outlives the desktop. Its control endpoint is the
 //! authority for readiness, identity and restarts.
 
+mod launch;
+pub(crate) use launch::ensure_with;
+
 use super::lifecycle::{self, Identified, LifecycleLock};
-use super::managed_env::{bundled_env, managed_gateway_cli_env};
+use super::managed_env::{LaunchEnv, PolicySnapshot};
 use super::process_util::Peer;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,9 +28,10 @@ const PLANNED_STOP_MARKER_FILENAME: &str = ".gateway-planned-stop.json";
 const RUNNING: i32 = i32::MIN;
 const PLANNED_DRAIN: i32 = 75;
 
-#[derive(Clone)]
 pub struct ManagedGatewayMeta {
+    pub(crate) pending: Option<Box<launch::PendingChild>>,
     pub(crate) peer: Peer,
+    pub(crate) policy: PolicySnapshot,
     exit_code: Arc<AtomicI32>,
     pub gateway_home: PathBuf,
     pub host_state_dir: PathBuf,
@@ -277,10 +280,14 @@ struct Provenance {
     local_dirty_hash: Option<String>,
     executable_path: PathBuf,
     bundled_env_hash: String,
+    // A new directory at the same spelling cannot prove the old peer used it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_file_id: Option<(u64, u64)>,
     peer: Peer,
 }
 
 impl Provenance {
+    #[cfg(all(test, unix))]
     fn current(instance_id: String, peer: Peer) -> Option<Self> {
         Some(Self::from_record(
             runtime::read_current_record()?,
@@ -289,16 +296,17 @@ impl Provenance {
         ))
     }
 
+    #[cfg(all(test, unix))]
     fn from_record(record: runtime::RuntimeInstallRecord, instance_id: String, peer: Peer) -> Self {
-        let mut hash = Sha256::new();
-        for (key, path) in bundled_env() {
-            hash.update(key.as_bytes());
-            hash.update([0]);
-            if let Some(path) = path {
-                hash.update(path.as_os_str().as_encoded_bytes());
-            }
-            hash.update([0]);
-        }
+        Self::with_env(record, instance_id, peer, &LaunchEnv::for_drain())
+    }
+
+    fn with_env(
+        record: runtime::RuntimeInstallRecord,
+        instance_id: String,
+        peer: Peer,
+        env: &LaunchEnv,
+    ) -> Self {
         Self {
             instance_id,
             runtime_version: record.runtime_version,
@@ -307,10 +315,19 @@ impl Provenance {
             artifact_sha256: record.artifact_sha256,
             local_dirty_hash: record.local_dirty_hash,
             executable_path: canonicalize_loose(Path::new(&record.executable_path)),
-            bundled_env_hash: format!("{:x}", hash.finalize()),
+            bundled_env_hash: env.hash.clone(),
+            policy_file_id: env.policy.file_id(),
             peer,
         }
     }
+}
+
+pub(crate) fn recorded_owner_alive() -> bool {
+    let path = runtime::managed_host_state_dir().join("managed-gateway-owner.json");
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Provenance>(&bytes).ok())
+        .is_some_and(|owner| !owner.peer.exited() && owner.peer.verify())
 }
 
 const FLOOR: &str = "1.0.3-cn.15";
@@ -346,8 +363,14 @@ pub(crate) fn check_release(version: &str) -> Result<(), AppError> {
 
 /// The probe cannot migrate a live profile or interfere with a running owner.
 pub(crate) async fn validate_candidate(program: &Path) -> Result<(), AppError> {
+    let env = LaunchEnv::acquire()?;
+    probe_with(program, &env).await
+}
+
+pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(), AppError> {
+    snapshot.validate()?;
     let disposable = tempfile::tempdir().map_err(|e| AppError::FileError(e.to_string()))?;
-    let env = managed_gateway_cli_env(
+    let env = snapshot.cli(
         disposable.path(),
         &disposable.path().join("runtime"),
         &disposable.path().join("locks"),
@@ -355,6 +378,7 @@ pub(crate) async fn validate_candidate(program: &Path) -> Result<(), AppError> {
     let result = probe_gateway_tickets(program, &[], &env, MANAGED_GATEWAY_PROBE_TIMEOUT)
         .await
         .map_err(|e| incompatible(format!("无法确认网关能力：{e}")))?;
+    snapshot.validate()?;
     if !result.supports_managed_gateway_v1() {
         return Err(incompatible("缺少托管网关能力"));
     }
@@ -364,15 +388,21 @@ pub(crate) async fn validate_candidate(program: &Path) -> Result<(), AppError> {
 /// Check the installed runtime without syncing resources into a live tree.
 /// Raw discovery remains available for an explicitly requested drain.
 pub(crate) async fn validate_current() -> Result<(), AppError> {
+    let env = LaunchEnv::acquire()?;
+    validate_current_with(&env).await
+}
+
+pub(crate) async fn validate_current_with(env: &LaunchEnv) -> Result<(), AppError> {
     let record =
         runtime::read_current_record().ok_or_else(|| incompatible("未找到托管内核记录"))?;
     check_release(&record.runtime_version)?;
-    validate_candidate(Path::new(&record.executable_path)).await
+    probe_with(Path::new(&record.executable_path), env).await
 }
 
 /// Discovery is sufficient for a verified drain, but protocol 1 also exists
 /// on cn.14. Only admit() may turn a discovery into a desktop connection.
 struct LiveOwner {
+    env: Arc<LaunchEnv>,
     meta: ManagedGatewayMeta,
     binary: Option<Provenance>,
     source: OwnerSource,
@@ -401,7 +431,10 @@ impl LiveOwner {
         // A competing starter and every deferred replacement must pass here.
         if self.source != OwnerSource::Launched {
             check_release(&binary.runtime_version)?;
-            validate_candidate(&binary.executable_path).await?;
+            if self.env.policy.explicit() && self.source != OwnerSource::Current {
+                return Err(AppError::ProfileNotOwner);
+            }
+            probe_with(&binary.executable_path, &self.env).await?;
             let identity = lifecycle::checked_identity(&self.meta)
                 .await
                 .map_err(|e| AppError::DashboardProbe(e.to_string()))?;
@@ -409,6 +442,7 @@ impl LiveOwner {
                 return Err(AppError::NotReady);
             }
         }
+        self.env.validate()?;
         let native_gateway = self.meta.native_client.clone();
         let handle = DashboardHandle {
             api_base_url: native_gateway.endpoint().api_origin.clone(),
@@ -443,12 +477,23 @@ impl LiveOwner {
     }
 }
 
-pub(crate) async fn attach_for_boot(
+#[cfg(all(test, unix))]
+async fn attach_for_boot(
     lock: &LifecycleLock,
     resources: Option<&Path>,
     install: bool,
 ) -> Result<Option<ManagedBackend>, AppError> {
-    let Some(mut live) = discover_existing(lock).await? else {
+    let env = LaunchEnv::acquire()?;
+    attach_for_boot_with(lock, resources, install, &env).await
+}
+
+pub(crate) async fn attach_for_boot_with(
+    lock: &LifecycleLock,
+    resources: Option<&Path>,
+    install: bool,
+    env: &Arc<LaunchEnv>,
+) -> Result<Option<ManagedBackend>, AppError> {
+    let Some(mut live) = discover_with(lock, env).await? else {
         return Ok(None);
     };
     let replace = install
@@ -457,7 +502,7 @@ pub(crate) async fn attach_for_boot(
     // Preserve a healthy unknown owner. An incompatible installation may
     // still be repaired from a validated bundle if the owner is idle.
     if (!replace && live.source != OwnerSource::Stale)
-        || (live.source == OwnerSource::Unknown && validate_current().await.is_ok())
+        || (live.source == OwnerSource::Unknown && validate_current_with(env).await.is_ok())
     {
         return live.admit(lock).await.map(Some);
     }
@@ -477,7 +522,7 @@ pub(crate) async fn attach_for_boot(
             }
         }
     } else {
-        validate_current().await?;
+        validate_current_with(env).await?;
         None
     };
     // Boot has no responsive UI to answer a drain prompt. Only a compatible
@@ -485,6 +530,7 @@ pub(crate) async fn attach_for_boot(
     if !lifecycle::idle(&live.meta).await {
         return live.admit(lock).await.map(Some);
     }
+    env.validate()?;
     if let Err(e) = lifecycle::drain(lock, &live.meta, None).await {
         if live.meta.peer.verify() {
             log::warn!("Deferring gateway replacement after drain failure: {e}");
@@ -507,8 +553,15 @@ pub(crate) async fn discover_for_drain(
 }
 
 async fn discover_existing(lock: &LifecycleLock) -> Result<Option<LiveOwner>, AppError> {
+    discover_with(lock, &LaunchEnv::for_drain()).await
+}
+
+async fn discover_with(
+    lock: &LifecycleLock,
+    env: &Arc<LaunchEnv>,
+) -> Result<Option<LiveOwner>, AppError> {
     match lock.ready().await? {
-        Some(ready) => discover(lock, ready, None).await.map(Some),
+        Some(ready) => discover(lock, ready, None, env).await.map(Some),
         None => Ok(None),
     }
 }
@@ -517,6 +570,7 @@ async fn discover(
     lock: &LifecycleLock,
     ready: Identified,
     launched: Option<Launched>,
+    env: &Arc<LaunchEnv>,
 ) -> Result<LiveOwner, AppError> {
     let Identified { endpoint, peer } = ready;
     let instance_id = endpoint.instance_id.clone();
@@ -524,11 +578,12 @@ async fn discover(
     let (source, binary, exit_code) = if let Some(child) = launched.filter(|c| c.pid == peer.pid) {
         // Record exactly the release we probed and launched, even if the
         // current pointer changed while the new gateway was starting.
-        let launched = Provenance::from_record(child.record, instance_id.clone(), peer.clone());
+        let launched = Provenance::with_env(child.record, instance_id.clone(), peer.clone(), env);
         lifecycle::write_record(&owner_path, &launched)?;
         (OwnerSource::Launched, Some(launched), child.exit_code)
     } else {
-        let current = Provenance::current(instance_id.clone(), peer.clone());
+        let current = runtime::read_current_record()
+            .map(|r| Provenance::with_env(r, instance_id.clone(), peer.clone(), env));
         let stored = fs::read(&owner_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Provenance>(&bytes).ok())
@@ -563,13 +618,15 @@ async fn discover(
         endpoint,
         binary.as_ref().map(|record| record.executable_path.clone()),
         vec![],
-        managed_gateway_cli_env(
+        env.cli(
             &lock.home,
             &runtime::gateway_runtime_dir(),
             &runtime::gateway_lock_dir(),
         ),
     ));
     let meta = ManagedGatewayMeta {
+        pending: None,
+        policy: env.policy.clone(),
         gateway_home: lock.home.clone(),
         host_state_dir: lock.host.clone(),
         instance_id,
@@ -579,6 +636,7 @@ async fn discover(
     };
     lifecycle::recover_freeze(lock, &meta).await;
     Ok(LiveOwner {
+        env: env.clone(),
         meta,
         binary,
         source,
@@ -628,10 +686,19 @@ pub async fn ensure_managed_backend() -> Result<ManagedBackend, AppError> {
 }
 
 pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend, AppError> {
+    let env = LaunchEnv::acquire()?;
+    ensure_with(lock, &env, Ok).await
+}
+
+pub(crate) async fn acquire_pending(
+    lock: &LifecycleLock,
+    env: &Arc<LaunchEnv>,
+) -> Result<ManagedBackend, AppError> {
+    env.validate()?;
     if process_util::app_exiting() {
         return Err(process_util::app_exiting_error());
     }
-    if let Some(live) = discover_existing(lock).await? {
+    if let Some(live) = discover_with(lock, env).await? {
         return live.admit(lock).await;
     }
     let (record, _) = runtime::current_runtime_with_cli().ok_or_else(|| {
@@ -640,7 +707,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
         ))
     })?;
     check_release(&record.runtime_version)?;
-    validate_candidate(Path::new(&record.executable_path)).await?;
+    probe_with(Path::new(&record.executable_path), env).await?;
     let gateway_home = runtime::hermes_home_dir();
     ensure_not_global_cli_home(&gateway_home)?;
 
@@ -652,7 +719,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
     let _ = fs::create_dir_all(&host_state_dir);
     let _ = fs::create_dir_all(&gateway_lock_dir);
 
-    if let Some(live) = discover_existing(lock).await? {
+    if let Some(live) = discover_with(lock, env).await? {
         return live.admit(lock).await;
     }
     let spawn_args = ["--profile", "default", "gateway", "run"];
@@ -695,7 +762,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
             crate::connection::ConnectionMode::Managed.as_str(),
         );
 
-    for (key, path) in bundled_env() {
+    for (key, path) in &env.entries {
         if let Some(path) = path {
             cmd.env(key, path);
         } else {
@@ -711,55 +778,7 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = {
-        let gate = process_util::spawn_gate();
-        if *gate {
-            return Err(process_util::app_exiting_error());
-        }
-        spawn_detached(&mut cmd)
-            .map_err(|e| AppError::DashboardStartup(crate::spawn_error::describe(&cmd, &e)))?
-    };
-    crate::path_resolver::mark_applied_to_runtime(&effective_path);
-    let pid = child.id();
-    let status = Arc::new(AtomicI32::new(RUNNING));
-    let exit = status.clone();
-    // Reap without coupling the gateway lifetime to Tokio shutdown or Drop.
-    std::thread::spawn(move || {
-        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-        exit.store(code, Ordering::Release);
-    });
-
-    let start = Instant::now();
-    let mut exited_since = None;
-    loop {
-        // Probe even when our launcher already exited. A competing gateway
-        // may have won the Core lock or a platform launcher delegated to it.
-        if let Some(ready) = lock.ready().await? {
-            let launched = Launched {
-                pid,
-                exit_code: status,
-                record,
-            };
-            return discover(lock, ready, Some(launched))
-                .await?
-                .admit(lock)
-                .await;
-        }
-        let code = status.load(Ordering::Acquire);
-        if code != RUNNING
-            && exited_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2)
-        {
-            return Err(AppError::DashboardStartup(format!(
-                "托管网关提前退出（{code}），请检查日志"
-            )));
-        }
-        if start.elapsed() >= MANAGED_GATEWAY_READY_TIMEOUT {
-            return Err(AppError::DashboardStartup(
-                "托管网关启动超时，请检查日志".into(),
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await
 }
 
 #[cfg(test)]

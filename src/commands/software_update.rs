@@ -1,6 +1,6 @@
 //! User-facing update transaction. Legacy component APIs remain available.
 use std::fs;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::{app_update, runtime_manager};
 use crate::connection::ConnectionMode;
-use crate::process::{runtime, ui_update};
+use crate::process::{managed_env::LaunchEnv, runtime, ui_update};
 use crate::state::AppState;
 use crate::update_activity::Activity;
 use crate::update_operation::UpdateOperation;
@@ -577,8 +577,8 @@ pub fn software_update_cancel() -> SoftwareUpdateState {
     read_record().state
 }
 
-async fn apply_runtime(
-    app: &AppHandle,
+async fn apply_runtime<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     state: &State<'_, AppState>,
     candidate: runtime::RuntimeUpdateManifest,
 ) -> Result<(), String> {
@@ -590,13 +590,17 @@ async fn apply_runtime(
         .await
         .map_err(|e| e.to_string())?;
     let running = managed_running(state)?;
-    let staged = runtime::stage_update(Some(candidate), false).await?;
+    let preflight = LaunchEnv::acquire().map_err(|e| e.to_string())?;
+    let staged = preflight
+        .stage(runtime::stage_update(Some(candidate), false))
+        .await?;
     staged.stage_resources(app.path().resource_dir().ok().as_deref())?;
-    let result = runtime_manager::replace_runtime(
+    let result = runtime_manager::replace_runtime_with(
         state,
         &lock,
         runtime_manager::Replacement::Install(staged),
         running,
+        &preflight,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -611,7 +615,8 @@ async fn apply_runtime(
         Ok(())
     };
     if let Err(error) = verified {
-        rollback_locked(state, &lock, running)
+        // Verification and automatic rollback belong to the same update.
+        rollback_with(state, &lock, running, &preflight)
             .await
             .map_err(|e| format!("更新失败：{error}；原内核恢复失败：{e}"))?;
         return Err(format!("更新失败，已恢复原内核：{error}"));
@@ -624,12 +629,24 @@ async fn rollback_locked(
     lock: &crate::process::lifecycle::LifecycleLock,
     running: bool,
 ) -> Result<(), String> {
-    let target = runtime::stage_rollback().await?;
-    let result = runtime_manager::replace_runtime(
+    let preflight = LaunchEnv::acquire().map_err(|e| e.to_string())?;
+    rollback_with(state, lock, running, &preflight).await
+}
+
+async fn rollback_with(
+    state: &AppState,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    running: bool,
+    preflight: &Arc<LaunchEnv>,
+) -> Result<(), String> {
+    preflight.validate().map_err(|e| e.to_string())?;
+    let target = preflight.stage(runtime::stage_rollback()).await?;
+    let result = runtime_manager::replace_runtime_with(
         state,
         lock,
         runtime_manager::Replacement::Rollback(target),
         running,
+        preflight,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -824,6 +841,25 @@ pub async fn software_update_rollback(
         r.state.completed_at = Some(now());
         r.state.reload_required = component == "ui";
     }))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) async fn test_runtime_change(
+    app: &AppHandle<tauri::test::MockRuntime>,
+    state: &State<'_, AppState>,
+    update: Option<runtime::RuntimeUpdateManifest>,
+) -> Result<(), String> {
+    let _operation = UpdateOperation::begin()?;
+    if let Some(candidate) = update {
+        return apply_runtime(app, state, candidate).await;
+    }
+    let _guard = super::restart::RestartGuard::try_begin(state)
+        .unwrap()
+        .unwrap();
+    let lock = crate::process::lifecycle::LifecycleLock::acquire()
+        .await
+        .unwrap();
+    rollback_locked(state, &lock, managed_running(state)?).await
 }
 
 #[cfg(test)]

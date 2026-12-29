@@ -1006,11 +1006,57 @@ pub(crate) mod curated_skills_tests {
         let branch = |src: &'static str, begin: &str, end: &str| {
             src.split_once(begin).unwrap().1.split_once(end).unwrap().0
         };
-        let switch = branch(
-            connection,
-            "inner.connection_mode = ConnectionMode::Managed;",
-            "Ok(ApplyConnectionResult",
+        // The already-managed fast path has its own scan. It must not satisfy
+        // the assertion for a new connection or hide a scan on failed handoff.
+        let apply = branch(connection, "async fn apply_managed(", "\n}");
+        let after_fast_path = apply.split_once("if already_managed {").unwrap().1;
+        let (_, handoff) = after_fast_path.split_once("\n    }").unwrap();
+        let (call, outcome) = handoff.split_once("if !result.ok {").unwrap();
+        assert!(call
+            .trim_start()
+            .starts_with("let result = apply_managed_with(state,"));
+        assert!(call.trim_end().ends_with(".await?;"));
+        assert!(!call.contains("seed_managed_homes("));
+        let (failure, success) = outcome.split_once('}').unwrap();
+        assert_eq!(failure.trim(), "return Ok(result);");
+        let switch = success.split_once("Ok(result)").unwrap().0;
+
+        let delegate = branch(connection, "async fn apply_managed_with<", "\n}");
+        let (acquire, published) = delegate
+            .split_once("crate::bootstrap::publish_managed_switch(state, backend).await?;")
+            .unwrap();
+        assert!(!acquire.contains("ok: true"));
+        assert!(published
+            .trim_start()
+            .starts_with("Ok(ApplyConnectionResult {"));
+        assert!(published.contains("ok: true,"));
+
+        let bootstrap = include_str!("../bootstrap.rs");
+        let entry = branch(bootstrap, "async fn publish_managed_switch(", "\n}");
+        assert!(entry
+            .trim_end()
+            .ends_with("publish_managed(state, backend, LaunchGate::ExplicitSwitch).await"));
+        let publish = branch(bootstrap, "async fn publish_managed(", "\n}");
+        let commit = branch(
+            publish,
+            "let mut inner = state.inner.lock()?;",
+            "drop(inner);",
         );
+        assert!(!commit.contains(".await"));
+        let switching = branch(commit, "let previous = if switching {", "} else {");
+        let mode = "inner.connection_mode = ConnectionMode::Managed;";
+        assert!(publish.contains("let switching = matches!(gate, LaunchGate::ExplicitSwitch);"));
+        assert!(switching
+            .split_once(mode)
+            .unwrap()
+            .0
+            .contains("commit_explicit_switch()?;"));
+        assert!(commit
+            .split_once(mode)
+            .unwrap()
+            .1
+            .contains("restart::adopt_backend(&mut inner,"));
+        assert!(publish.trim_end().ends_with("Ok(urls)"));
         let reinstall = branch(
             runtime,
             "fn managed_runtime_reinstall(",

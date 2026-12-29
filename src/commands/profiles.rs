@@ -54,7 +54,7 @@ impl SwitchProfileResult {
     }
 }
 
-fn profile_hermes_home(base: &str, profile: &str) -> PathBuf {
+pub(crate) fn profile_hermes_home(base: &str, profile: &str) -> PathBuf {
     if profile == "default" {
         PathBuf::from(base)
     } else {
@@ -66,7 +66,7 @@ fn active_profile_sticky_path(base: &str) -> PathBuf {
     Path::new(base).join("active_profile")
 }
 
-fn write_active_profile_sticky(base: &str, profile: &str) -> Result<(), AppError> {
+pub(crate) fn write_active_profile_sticky(base: &str, profile: &str) -> Result<(), AppError> {
     let path = active_profile_sticky_path(base);
     let result = if profile == "default" {
         match fs::remove_file(&path) {

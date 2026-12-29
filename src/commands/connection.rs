@@ -675,6 +675,61 @@ pub async fn apply_connection_config(
     result
 }
 
+/// Keep the active connection intact through preparation and admission.
+pub(crate) async fn apply_managed_with<Fut>(
+    state: &AppState,
+    acquire: impl FnOnce(String) -> Fut,
+) -> Result<ApplyConnectionResult, AppError>
+where
+    Fut: std::future::Future<
+        Output = Result<crate::process::managed_gateway::ManagedBackend, String>,
+    >,
+{
+    crate::desktop_control::require_explicit_switch_allowed()?;
+    let hermes_home_base = runtime::hermes_home_dir().to_string_lossy().to_string();
+    let current_profile = crate::commands::profiles::read_active_profile_sticky(&hermes_home_base);
+    let mut hermes_home = if current_profile == "default" {
+        runtime::hermes_home_dir()
+    } else {
+        runtime::hermes_home_dir()
+            .join("profiles")
+            .join(&current_profile)
+    };
+    if current_profile != "default" && !hermes_home.exists() {
+        log::warn!(
+            "saved managed profile {} points to missing {}; falling back to default",
+            current_profile,
+            hermes_home.display()
+        );
+        hermes_home = runtime::hermes_home_dir();
+        let _ = std::fs::remove_file(runtime::hermes_home_dir().join("active_profile"));
+    }
+    let hermes_home = hermes_home.to_string_lossy().to_string();
+
+    let backend = match acquire(hermes_home).await {
+        Ok(backend) => backend,
+        Err(err) => {
+            return Ok(ApplyConnectionResult {
+                ok: false,
+                mode: "managed".to_string(),
+                error: Some(format!("本地内核启动失败：{}", err)),
+                ..Default::default()
+            })
+        }
+    };
+    let (api_base_url, gateway_url) =
+        crate::bootstrap::publish_managed_switch(state, backend).await?;
+
+    Ok(ApplyConnectionResult {
+        ok: true,
+        mode: "managed".to_string(),
+        api_base_url: Some(api_base_url),
+        gateway_url: Some(gateway_url),
+        session_token: None,
+        error: None,
+    })
+}
+
 pub(crate) async fn detach_current_backend(state: &AppState) -> Result<(), AppError> {
     let home = state
         .inner
@@ -1051,9 +1106,7 @@ pub(crate) async fn apply_managed(
         )
     };
     if already_managed {
-        crate::desktop_control::set_managed_runtime_desired_state(
-            crate::desktop_control::ManagedRuntimeDesiredState::Running,
-        )?;
+        crate::desktop_control::commit_explicit_switch()?;
         crate::supervisor::ensure_managed_background_tasks_started(app);
         crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
         crate::supervisor::resume_after_manual_restart();
@@ -1067,87 +1120,19 @@ pub(crate) async fn apply_managed(
         });
     }
 
-    let hermes_home_base = runtime::hermes_home_dir().to_string_lossy().to_string();
-    let mut current_profile =
-        crate::commands::profiles::read_active_profile_sticky(&hermes_home_base);
-    let mut hermes_home = if current_profile == "default" {
-        runtime::hermes_home_dir()
-    } else {
-        runtime::hermes_home_dir()
-            .join("profiles")
-            .join(&current_profile)
-    };
-    if current_profile != "default" && !hermes_home.exists() {
-        log::warn!(
-            "saved managed profile {} points to missing {}; falling back to default",
-            current_profile,
-            hermes_home.display()
-        );
-        current_profile = "default".to_string();
-        hermes_home = runtime::hermes_home_dir();
-        let _ = std::fs::remove_file(runtime::hermes_home_dir().join("active_profile"));
+    let result = apply_managed_with(state, |home| async move {
+        let resources = app.path().resource_dir().ok();
+        crate::bootstrap::acquire_managed_backend_for_switch(app, &home, resources, true).await
+    })
+    .await?;
+    if !result.ok {
+        return Ok(result);
     }
-    let hermes_home = hermes_home.to_string_lossy().to_string();
-
-    detach_current_backend(state).await?;
-    let resource_dir = app.path().resource_dir().ok();
-
-    let backend = match crate::bootstrap::acquire_managed_backend(
-        app,
-        &hermes_home,
-        resource_dir,
-        true,
-    )
-    .await
-    {
-        Ok(backend) => backend,
-        Err(err) => {
-            return Ok(ApplyConnectionResult {
-                ok: false,
-                mode: "managed".to_string(),
-                error: Some(format!("本地内核启动失败：{}", err)),
-                ..Default::default()
-            })
-        }
-    };
-    let handle = backend.handle;
-    let native_gateway = backend.native_gateway;
-
-    let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, None);
-    let api_base_url = handle.api_base_url.clone();
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.invalidate_backend();
-        inner.api_base_url = api_base_url.clone();
-        inner.gateway_url = gateway_url.clone();
-        inner.session_token = None;
-        inner.oauth_session = None;
-        inner.native_gateway = Some(native_gateway);
-        inner.hermes_home = hermes_home.clone();
-        inner.hermes_home_base = hermes_home_base;
-        inner.current_profile = current_profile;
-        inner.connection_mode = ConnectionMode::Managed;
-        inner.yolo_mode = false;
-        inner.last_runtime_error = None;
-        inner.dashboard_handle = Some(handle);
-    }
-
     log::info!("Connection switched back to desktop managed runtime");
-    crate::desktop_control::set_managed_runtime_desired_state(
-        crate::desktop_control::ManagedRuntimeDesiredState::Running,
-    )?;
     crate::supervisor::ensure_managed_background_tasks_started(app);
     crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
     crate::supervisor::resume_after_manual_restart();
-    Ok(ApplyConnectionResult {
-        ok: true,
-        mode: "managed".to_string(),
-        api_base_url: Some(api_base_url),
-        gateway_url: Some(gateway_url),
-        session_token: None,
-        error: None,
-    })
+    Ok(result)
 }
 
 #[cfg(test)]
