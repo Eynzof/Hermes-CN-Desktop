@@ -683,4 +683,79 @@ describe("debounced writes across soft profile switch (#2)", () => {
     expect(isUiStoreReady()).toBe(true);
     expect(readUiValue("owner", "")).toBe("beta-11");
   });
+
+  it("keeps writes locked whenever runtime advances past hydrated (profile, generation) even after releasing an older lock token (R9 P0)", async () => {
+    const bridge = installBridge({
+      kv: { "hermes.active-profile": "beta", owner: "beta-9" },
+      profile: "beta",
+      profileGeneration: 9,
+    });
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      currentProfile: "beta",
+      profileGeneration: 9,
+    };
+
+    const {
+      initUiStore,
+      reloadUiStoreForProfile,
+      beginProfileReconciliationLock,
+      releaseProfileReconciliationLock,
+      isProfileAuthorityLocked,
+      isUiStoreReady,
+      writeUiValue,
+      subscribeUiStore,
+    } = await loadUiStore();
+    const { applyRuntimeConfigUpdate } = await import("./runtime-transition");
+    await initUiStore();
+    expect(isProfileAuthorityLocked()).toBe(false);
+    expect(isUiStoreReady()).toBe(true);
+
+    // Restore commits at gen 10 and locks.
+    const token10 = beginProfileReconciliationLock(10, "restored-work");
+    expect(token10).not.toBeNull();
+
+    // Runtime observes winning alpha@11 BEFORE alpha's switch_profile reply arrives.
+    let notified = 0;
+    const unsub = subscribeUiStore(() => { notified += 1; });
+    applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__ as any, {
+      currentProfile: "alpha",
+      profileGeneration: 11,
+      backendReady: true,
+    });
+    expect(notified).toBeGreaterThan(0);
+
+    // Releasing the superseded gen 10 token MUST NOT expose stale hydrated beta@9!
+    releaseProfileReconciliationLock(token10);
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+    expect(writeUiValue("probe", "blocked")).toBe(false);
+    expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
+
+    // Only hydrating matching alpha@11 unlocks the store.
+    bridge.uiStoreSnapshot.mockResolvedValueOnce({
+      kv: { "hermes.active-profile": "alpha", owner: "alpha-11" },
+      profile: "alpha",
+      profileGeneration: 11,
+    });
+    const hydrated = await reloadUiStoreForProfile({
+      expectedProfile: "alpha",
+      expectedNativeGeneration: 11,
+    });
+    expect(hydrated).toMatchObject({ ok: true, profile: "alpha", profileGeneration: 11 });
+    expect(isProfileAuthorityLocked()).toBe(false);
+    expect(isUiStoreReady()).toBe(true);
+
+    // Same-profile generation bump (alpha@11 -> alpha@12) also locks until alpha@12 hydrates.
+    applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__ as any, {
+      currentProfile: "alpha",
+      profileGeneration: 12,
+      backendReady: true,
+    });
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+    unsub();
+  });
 });

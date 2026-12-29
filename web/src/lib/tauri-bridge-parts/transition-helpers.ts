@@ -8,15 +8,13 @@ import type {
 } from "@hermes/protocol";
 import {
   applyRuntimeConfigUpdate,
+  attachProfileReconciliationLockToken,
   isProfileGenerationSupersededByLock,
   runWithRuntimeTransition,
 } from "../runtime-transition";
 import { queryClient } from "../query-client";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "../session-profile";
-import {
-  attachProfileReconciliationLockToken,
-  beginProfileReconciliationLock,
-} from "../ui-store";
+import { beginProfileReconciliationLock } from "../ui-store";
 import { assertCompatible, verifyBackendVersion } from "../version-check";
 import { ensureInvoke, invokeCommand } from "./ipc-helpers";
 

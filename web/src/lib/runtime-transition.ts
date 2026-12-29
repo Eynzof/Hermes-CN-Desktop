@@ -101,6 +101,32 @@ let errorState: TransitionErrorState | null = null;
 let currentSnapshot: RuntimeTransitionSnapshot = IDLE_SNAPSHOT;
 let minLockedProfileGeneration: number | undefined;
 const listeners = new Set<() => void>();
+const runtimeAuthorityListeners = new Set<() => void>();
+const resultReconcileTokens = new WeakMap<object, number>();
+
+/** Subscribe to authoritative runtime profile/generation updates (R9 P0). */
+export function subscribeRuntimeAuthorityChanges(listener: () => void): () => void {
+  runtimeAuthorityListeners.add(listener);
+  return () => { runtimeAuthorityListeners.delete(listener); };
+}
+
+function notifyRuntimeAuthorityChanged(): void {
+  runtimeAuthorityListeners.forEach((listener) => listener());
+}
+
+/** Attach an operation-scoped reconciliation lock token without mutating the receipt object (R8 P1). */
+export function attachProfileReconciliationLockToken(target: object, token: number): void {
+  resultReconcileTokens.set(target, token);
+}
+
+/** Claim and detach the bridge-acquired reconciliation lock token for a receipt, if any (R8 P1). */
+export function claimProfileReconciliationLockToken(target: unknown): number | null {
+  if (!target || typeof target !== "object") return null;
+  const token = resultReconcileTokens.get(target);
+  if (token === undefined) return null;
+  resultReconcileTokens.delete(target);
+  return token;
+}
 
 /** Synchronized by `ui-store.ts` whenever a reconciliation lock or unresolved authority state updates (R8 P0). */
 export function setReconciliationMinProfileGeneration(minGen: number | undefined): void {
@@ -387,8 +413,13 @@ export function applyRuntimeConfigUpdate(
   ) {
     return false;
   }
+  const prevProfile = active.currentProfile;
+  const prevGen = active.profileGeneration;
   Object.assign(active, config);
   active.backendRestarting = config.backendRestarting === true;
+  if (active.currentProfile !== prevProfile || active.profileGeneration !== prevGen) {
+    notifyRuntimeAuthorityChanged();
+  }
   if (config.backendReady) {
     active.backendRecoveryReason = undefined;
     active.backendRecoveryDetail = undefined;

@@ -2,6 +2,7 @@ import type { HermesMessageMetadata } from "@hermes/protocol";
 import {
   isProfileGenerationSupersededByLock,
   setReconciliationMinProfileGeneration,
+  subscribeRuntimeAuthorityChanges,
 } from "./runtime-transition";
 
 export interface UiStoreSnapshot {
@@ -67,6 +68,9 @@ let loadSeq = 0;
 type UiStoreState = "uninitialized" | "loading" | "ready" | "failed";
 
 let storeProfile: string | undefined;
+let storeProfileGeneration: number | undefined;
+let loadingProfile: string | undefined;
+let loadingProfileGeneration: number | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let storeReadable = false;
@@ -80,7 +84,6 @@ interface ActiveReconcileLock {
   expectedProfile?: string;
 }
 let activeReconcileLock: ActiveReconcileLock | null = null;
-const resultReconcileTokens = new WeakMap<object, number>();
 let initPromise: Promise<UiStoreLoadResult> | null = null;
 
 export type UiStoreLoadResult =
@@ -167,16 +170,56 @@ function activeStoreProfile(): string | undefined {
   return storeProfile ?? currentRuntimeProfile();
 }
 
+function isHydratedStoreMismatchedWithRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  const rt = window.__HERMES_RUNTIME__;
+  if (!rt || rt.platform !== "tauri" || rt.connectionMode !== "managed") return false;
+  const liveProfile = rt.currentProfile?.trim() || undefined;
+  const liveGen = typeof rt.profileGeneration === "number" ? rt.profileGeneration : undefined;
+  if (typeof liveGen === "number" && (typeof storeProfileGeneration !== "number" || storeProfileGeneration < liveGen)) {
+    return true;
+  }
+  if (liveProfile && storeProfile && storeProfile !== liveProfile) return true;
+  return false;
+}
+
 function isReconciliationLocked(): boolean {
   return profileAuthorityUnresolved || activeReconcileLock !== null;
+}
+
+export function getUiStoreProfileSyncState(
+  targetProfile?: string,
+  targetGen?: number,
+): "synced" | "hydrating" | "failed" | "stale" {
+  const normalized = targetProfile?.trim() || undefined;
+  if (
+    storeState === "ready" &&
+    initialized &&
+    storeReadable &&
+    !isHydratedStoreMismatchedWithRuntime() &&
+    (!normalized || storeProfile === normalized) &&
+    (typeof targetGen !== "number" || (typeof storeProfileGeneration === "number" && storeProfileGeneration >= targetGen))
+  ) {
+    return "synced";
+  }
+  if (
+    storeState === "loading" &&
+    initPromise !== null &&
+    (!normalized || loadingProfile === normalized) &&
+    (typeof targetGen !== "number" || loadingProfileGeneration === targetGen)
+  ) {
+    return "hydrating";
+  }
+  if (storeState === "failed" && !profileAuthorityUnresolved && (!normalized || storeProfile === normalized)) {
+    return "failed";
+  }
+  return "stale";
 }
 
 function effectiveMinNativeGeneration(): number | undefined {
   const lockGen = activeReconcileLock?.minGeneration;
   const unresolvedGen = profileAuthorityUnresolved ? unresolvedMinGeneration : undefined;
-  if (typeof lockGen === "number" && typeof unresolvedGen === "number") {
-    return Math.max(lockGen, unresolvedGen);
-  }
+  if (typeof lockGen === "number" && typeof unresolvedGen === "number") return Math.max(lockGen, unresolvedGen);
   return lockGen ?? unresolvedGen;
 }
 
@@ -184,27 +227,10 @@ function syncLockMinGeneration(): void {
   setReconciliationMinProfileGeneration(effectiveMinNativeGeneration());
 }
 
-/** Attach an operation-scoped reconciliation lock token without mutating the receipt object (R8 P1). */
-export function attachProfileReconciliationLockToken(target: object, token: number): void {
-  resultReconcileTokens.set(target, token);
-}
-
-/** Claim and detach the bridge-acquired reconciliation lock token for a receipt, if any (R8 P1). */
-export function claimProfileReconciliationLockToken(target: unknown): number | null {
-  if (!target || typeof target !== "object") return null;
-  const token = resultReconcileTokens.get(target);
-  if (token === undefined) return null;
-  resultReconcileTokens.delete(target);
-  return token;
-}
-
 function canMutateUiStore(): boolean {
-  if (isReconciliationLocked()) return false;
+  if (isReconciliationLocked() || isHydratedStoreMismatchedWithRuntime()) return false;
   if (storeState === "ready") return true;
   if (storeState === "loading" || storeState === "failed") return false;
-  // In native Tauri mode, wait until initial hydration finishes before accepting writes.
-  // In bare web/jsdom unit tests without a native uiStoreSnapshot bridge, preserve
-  // legacy pre-init in-memory mutations.
   return typeof bridge()?.uiStoreSnapshot !== "function";
 }
 
@@ -285,45 +311,22 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     typeof options?.expectedNativeGeneration === "number"
       ? options.expectedNativeGeneration
       : undefined;
+  loadingProfile = expectedProfile;
+  loadingProfileGeneration = explicitNativeGen ?? currentRuntimeProfileGeneration();
   const isSuperseded = (snapshotProfile?: string, snapshotGen?: number) => {
-    if (seq !== loadSeq) return true;
-    if (options?.isStale?.()) return true;
+    if (seq !== loadSeq || options?.isStale?.()) return true;
     const liveProfile = currentRuntimeProfile();
     const liveNativeGen = currentRuntimeProfileGeneration();
     const minLockedGen = effectiveMinNativeGeneration();
     if (expectedProfile && liveProfile && liveProfile !== expectedProfile) return true;
     if (expectedProfile && snapshotProfile && snapshotProfile !== expectedProfile) return true;
-    if (
-      typeof explicitNativeGen === "number" &&
-      typeof liveNativeGen === "number" &&
-      liveNativeGen > explicitNativeGen
-    ) {
-      return true;
-    }
-    if (
-      typeof explicitNativeGen === "number" &&
-      typeof snapshotGen === "number" &&
-      snapshotGen !== explicitNativeGen
-    ) {
-      return true;
-    }
-    if (
-      typeof snapshotGen === "number" &&
-      typeof liveNativeGen === "number" &&
-      snapshotGen < liveNativeGen
-    ) {
-      return true;
-    }
+    if (typeof explicitNativeGen === "number" && typeof liveNativeGen === "number" && liveNativeGen > explicitNativeGen) return true;
+    if (typeof explicitNativeGen === "number" && typeof snapshotGen === "number" && snapshotGen !== explicitNativeGen) return true;
+    if (typeof snapshotGen === "number" && typeof liveNativeGen === "number" && snapshotGen < liveNativeGen) return true;
     if (typeof minLockedGen === "number") {
       if (typeof explicitNativeGen === "number" && explicitNativeGen < minLockedGen) return true;
       if (typeof snapshotGen === "number" && snapshotGen < minLockedGen) return true;
-      if (
-        typeof explicitNativeGen !== "number" &&
-        typeof snapshotGen !== "number" &&
-        typeof bridge()?.uiStoreSnapshot === "function"
-      ) {
-        return true;
-      }
+      if (typeof explicitNativeGen !== "number" && typeof snapshotGen !== "number" && typeof bridge()?.uiStoreSnapshot === "function") return true;
     }
     if (
       activeReconcileLock?.expectedProfile &&
@@ -403,14 +406,15 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       failureError = error instanceof Error ? error.message : String(error);
     }
     if (isSuperseded(snapshotProfile, snapshotGen)) {
-      if (initPromise === run) {
-        initPromise = null;
-      }
-      if (seq === loadSeq && !isUiStoreReady()) {
-        // No newer reload replaced this one (e.g. snapshot owner/generation mismatch):
-        // keep store fail-closed until a valid recovery load succeeds (R6 P2).
-        storeReadable = false;
-        storeState = "failed";
+      if (initPromise === run) initPromise = null;
+      if (seq === loadSeq) {
+        loadingProfile = undefined;
+        loadingProfileGeneration = undefined;
+        if (!isUiStoreReady()) {
+          storeReadable = false;
+          storeState = "failed";
+          storeProfileGeneration = undefined;
+        }
       }
       return { ok: false, reason: "stale" };
     }
@@ -419,9 +423,12 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       storeReadable = false;
       initialized = true;
       storeState = "failed";
+      loadingProfile = undefined;
+      loadingProfileGeneration = undefined;
       activeReconcileLock = null;
       syncLockMinGeneration();
       storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
+      storeProfileGeneration = undefined;
       generation += 1;
       installGlobalUiStoreBridge();
       notify();
@@ -433,21 +440,20 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       window.__HERMES_RUNTIME__?.connectionMode === "managed";
     const authoritativeOwner =
       snapshotProfile ?? (managedDesktop ? currentRuntimeProfile() : undefined);
-    if (authoritativeOwner) {
-      nextKv = { ...nextKv, "hermes.active-profile": authoritativeOwner };
-    }
-    if (options?.kvOverrides) {
-      nextKv = { ...nextKv, ...clone(options.kvOverrides) };
-    }
+    if (authoritativeOwner) nextKv = { ...nextKv, "hermes.active-profile": authoritativeOwner };
+    if (options?.kvOverrides) nextKv = { ...nextKv, ...clone(options.kvOverrides) };
     kvCache = nextKv;
     storeReadable = true;
     initialized = true;
     storeState = "ready";
+    loadingProfile = undefined;
+    loadingProfileGeneration = undefined;
     profileAuthorityUnresolved = false;
     unresolvedMinGeneration = undefined;
     activeReconcileLock = null;
     syncLockMinGeneration();
     storeProfile = authoritativeOwner ?? expectedProfile ?? currentRuntimeProfile();
+    storeProfileGeneration = snapshotGen ?? explicitNativeGen ?? currentRuntimeProfileGeneration();
     generation += 1;
     installGlobalUiStoreBridge();
     notify();
@@ -476,26 +482,21 @@ export async function reloadUiStoreForProfile(
   ) {
     return { ok: false, reason: "stale" };
   }
-  // Flush any pending debounced writes under their captured originating profile
-  // BEFORE entering `loading` state so previously accepted edits stay bound to their
-  // original owner while new edits during loading are blocked (#2, R6 P2).
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   storeReadable = false;
   storeState = "loading";
-  return loadUiStoreInternal(options);
+  const pending = loadUiStoreInternal(options);
+  notify();
+  return pending;
 }
 
 export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void> {
   await reloadUiStoreForProfile(options);
 }
 
-/** Engage an operation-scoped reconciliation lock before bridge/authority awaits (R7 P1-1, R8 P0/P1). */
-export function beginProfileReconciliationLock(
-  expectedNativeGen?: number,
-  expectedProfile?: string,
-): number | null {
+export function beginProfileReconciliationLock(expectedNativeGen?: number, expectedProfile?: string): number | null {
   const liveGen = currentRuntimeProfileGeneration();
   if (
     (typeof expectedNativeGen === "number" && typeof liveGen === "number" && liveGen > expectedNativeGen) ||
@@ -505,12 +506,10 @@ export function beginProfileReconciliationLock(
   }
   loadSeq += 1;
   initPromise = null;
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
   const token = nextReconcileLockToken++;
-  activeReconcileLock = {
-    token,
-    minGeneration: expectedNativeGen,
-    expectedProfile: expectedProfile?.trim() || undefined,
-  };
+  activeReconcileLock = { token, minGeneration: expectedNativeGen, expectedProfile: expectedProfile?.trim() || undefined };
   syncLockMinGeneration();
   notify();
   return token;
@@ -524,24 +523,14 @@ export function releaseProfileReconciliationLock(token: number | null): void {
   notify();
 }
 
-/** Escalate an owned reconciliation lock into unresolved failed state; no-op if unowned or superseded (R7 P1-2). */
-export function failProfileReconciliationLock(
-  token: number | null,
-  expectedNativeGen?: number,
-): boolean {
+export function failProfileReconciliationLock(token: number | null, expectedNativeGen?: number): boolean {
   if (token === null) return false;
   const liveGen = currentRuntimeProfileGeneration();
-  if (
-    typeof expectedNativeGen === "number" &&
-    typeof liveGen === "number" &&
-    liveGen > expectedNativeGen
-  ) {
+  if (typeof expectedNativeGen === "number" && typeof liveGen === "number" && liveGen > expectedNativeGen) {
     releaseProfileReconciliationLock(token);
     return false;
   }
-  if (activeReconcileLock?.token !== token) {
-    return false;
-  }
+  if (activeReconcileLock?.token !== token) return false;
   invalidateUiStoreForReconciliation(expectedNativeGen ?? activeReconcileLock.minGeneration);
   return true;
 }
@@ -552,6 +541,9 @@ export function invalidateUiStoreForReconciliation(minNativeGen?: number): void 
   debouncedWrites.clear();
   initPromise = null;
   loadSeq += 1;
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
+  storeProfileGeneration = undefined;
   kvCache = {};
   initialized = true;
   storeReadable = false;
@@ -570,14 +562,12 @@ export function invalidateUiStoreForReconciliation(minNativeGen?: number): void 
   notify();
 }
 
-/** True while profile ownership is loading, failed hydration, or awaiting reconciliation (R6 P1/P2, R7 P1-1). */
 export function isProfileAuthorityLocked(): boolean {
-  return isReconciliationLocked() || storeState === "loading" || storeState === "failed";
+  return isReconciliationLocked() || storeState === "loading" || storeState === "failed" || isHydratedStoreMismatchedWithRuntime();
 }
 
-/** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
 export function isUiStoreReady(): boolean {
-  return storeState === "ready" && initialized && storeReadable && !isReconciliationLocked();
+  return storeState === "ready" && initialized && storeReadable && !isReconciliationLocked() && !isHydratedStoreMismatchedWithRuntime();
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -717,6 +707,9 @@ export function __resetUiStoreForTests(
   activeReconcileLock = null;
   syncLockMinGeneration();
   storeProfile = currentRuntimeProfile();
+  storeProfileGeneration = currentRuntimeProfileGeneration();
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
   generation += 1;
   loadSeq += 1;
   initPromise = null;
@@ -780,4 +773,7 @@ function installGlobalUiStoreBridge(): void {
   };
 }
 
+subscribeRuntimeAuthorityChanges(() => {
+  notify();
+});
 installGlobalUiStoreBridge();

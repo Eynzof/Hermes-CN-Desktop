@@ -15,6 +15,7 @@ import { Alert, Button } from "@hermes/shared-ui";
 import { runtime } from "@/lib/runtime";
 import {
   applyRuntimeConfigUpdate,
+  claimProfileReconciliationLockToken,
   isProfileGenerationSupersededByLock,
 } from "@/lib/runtime-transition";
 import { resetRememberedChatPaths } from "@/lib/chat-route-memory";
@@ -26,9 +27,9 @@ import {
 } from "@/lib/session-profile";
 import {
   beginProfileReconciliationLock,
-  claimProfileReconciliationLockToken,
   failProfileReconciliationLock,
   flushUiStore,
+  getUiStoreProfileSyncState,
   isUiStoreReady,
   releaseProfileReconciliationLock,
   reloadUiStoreForProfile,
@@ -163,7 +164,7 @@ export function BackupRoute() {
 
       type AuthorityCheckOutcome =
         | { kind: "ok" }
-        | { kind: "superseded" }
+        | { kind: "superseded"; live?: Partial<NonNullable<Window["__HERMES_RUNTIME__"]>> }
         | { kind: "error"; message: string };
 
       const verifyAuthoritativeNative = async (expectedProfile?: string): Promise<AuthorityCheckOutcome> => {
@@ -205,16 +206,78 @@ export function BackupRoute() {
             if (window.__HERMES_RUNTIME__ && live) {
               applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__, live);
             }
-            return { kind: "superseded" };
+            return { kind: "superseded", live };
           }
         }
         return isSupersededLocally() ? { kind: "superseded" } : { kind: "ok" };
       };
 
+      const settleSupersededRestore = async (
+        token: number | null,
+        liveOverride?: Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>,
+      ): Promise<void> => {
+        const winProfile =
+          liveOverride?.currentProfile?.trim() || window.__HERMES_RUNTIME__?.currentProfile?.trim();
+        const winGen =
+          typeof liveOverride?.profileGeneration === "number"
+            ? liveOverride.profileGeneration
+            : window.__HERMES_RUNTIME__?.profileGeneration;
+        const syncState = getUiStoreProfileSyncState(winProfile, winGen);
+        if (!winProfile || syncState === "synced" || syncState === "hydrating" || syncState === "failed") {
+          releaseProfileReconciliationLock(token);
+          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          return;
+        }
+        // Runtime already moved to a newer winning profile whose switch reply is still in transit
+        // or was rejected/lost while ui_store still holds an older owner. Upgrade the lock
+        // atomically (zero unlock gap) and actively hydrate the winner before unlocking (R9 P0).
+        const winToken = beginProfileReconciliationLock(winGen, winProfile);
+        if (winToken === null) {
+          releaseProfileReconciliationLock(token);
+          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          return;
+        }
+        const winSwitchGen = advanceProfileSwitchGeneration();
+        for (const key of PROFILE_AWARE_QUERY_KEYS) {
+          void queryClient.cancelQueries({ queryKey: [key] });
+        }
+        void queryClient.invalidateQueries({ queryKey: ["memory"] });
+        const winLoad = await reloadUiStoreForProfile({
+          expectedProfile: winProfile,
+          expectedNativeGeneration: winGen,
+          isStale: () =>
+            !isCurrentProfileGeneration(winSwitchGen) ||
+            runtime.isProfileGenerationStale(winGen) ||
+            isProfileGenerationSupersededByLock(winGen),
+          kvOverrides: { "hermes.active-profile": winProfile },
+        });
+        if (
+          !isCurrentProfileGeneration(winSwitchGen) ||
+          (!winLoad.ok && winLoad.reason === "stale") ||
+          runtime.isProfileGenerationStale(winGen)
+        ) {
+          releaseProfileReconciliationLock(winToken);
+          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          return;
+        }
+        if (!winLoad.ok || !isUiStoreReady()) {
+          setNeedsReconcile(true);
+          setError(
+            `备份已恢复为新档案 ${target}，但期间已切换至档案 ${winProfile} 且读取本地界面配置（ui_store）失败，已锁定写入，请点击“重新同步档案状态”或刷新页面。`,
+          );
+          return;
+        }
+        resetRememberedChatPaths();
+        setWebappActiveProfile(winProfile);
+        setActiveProfile(winProfile);
+        setManagementProfile(null);
+        await queryClient.invalidateQueries();
+        setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至档案 ${winProfile}，已保留当前档案。`);
+      };
+
       const expectedRestoredProfile = result.ok && result.targetProfileName ? result.targetProfileName : undefined;
       if (isSupersededLocally()) {
-        releaseProfileReconciliationLock(bridgeReconcileToken);
-        setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+        await settleSupersededRestore(bridgeReconcileToken);
         return;
       }
 
@@ -229,7 +292,7 @@ export function BackupRoute() {
           expectedRestoredProfile,
         );
         if (acquired === null) {
-          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          await settleSupersededRestore(null);
           return;
         }
         reconcileToken = acquired;
@@ -240,13 +303,12 @@ export function BackupRoute() {
 
       const authorityOutcome = await verifyAuthoritativeNative(expectedRestoredProfile);
       if (authorityOutcome.kind === "superseded") {
-        releaseProfileReconciliationLock(reconcileToken);
-        setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+        await settleSupersededRestore(reconcileToken, authorityOutcome.live);
         return;
       }
       if (authorityOutcome.kind === "error") {
         if (!failProfileReconciliationLock(reconcileToken, result.profileGeneration)) {
-          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          await settleSupersededRestore(reconcileToken);
           return;
         }
         setNeedsReconcile(true);
@@ -264,8 +326,7 @@ export function BackupRoute() {
         const switchGeneration = advanceProfileSwitchGeneration();
         try {
           if (window.__HERMES_RUNTIME__ && !runtime.applyBackupImportResult(result)) {
-            releaseProfileReconciliationLock(reconcileToken);
-            setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+            await settleSupersededRestore(reconcileToken);
             return;
           }
           for (const key of PROFILE_AWARE_QUERY_KEYS) {
@@ -284,7 +345,7 @@ export function BackupRoute() {
             (!storeLoad.ok && storeLoad.reason === "stale") ||
             runtime.isProfileGenerationStale(result.profileGeneration)
           ) {
-            releaseProfileReconciliationLock(reconcileToken);
+            await settleSupersededRestore(reconcileToken);
             return;
           }
           if (!storeLoad.ok || !isUiStoreReady()) {
@@ -319,8 +380,7 @@ export function BackupRoute() {
       setSwitching(overlayState);
       try {
         if (window.__HERMES_RUNTIME__ && !runtime.applyBackupImportResult(result)) {
-          releaseProfileReconciliationLock(reconcileToken);
-          setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+          await settleSupersededRestore(reconcileToken);
           return;
         }
         resetGatewaySessions();
@@ -343,7 +403,7 @@ export function BackupRoute() {
             (!storeLoad.ok && storeLoad.reason === "stale") ||
             runtime.isProfileGenerationStale(result.profileGeneration)
           ) {
-            releaseProfileReconciliationLock(reconcileToken);
+            await settleSupersededRestore(reconcileToken);
             return;
           }
           if (!storeLoad.ok || !isUiStoreReady()) {
