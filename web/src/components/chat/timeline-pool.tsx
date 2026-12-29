@@ -72,10 +72,12 @@ const MemoTimelineSlot = memo(
           findOpen: false,
           findExternal: undefined,
           pendingApproval: undefined,
+          hasPendingOverlay: false,
           emptyState: undefined,
           retryWait: undefined,
           onRetryNow: undefined,
           onRetryError: undefined,
+          onCompress: undefined,
           loading: false,
         };
 

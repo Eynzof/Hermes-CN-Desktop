@@ -19,3 +19,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--h-text-2);
 }
+
+.overflowCollapsible {
+  border-top: 1px solid var(--h-line-soft);
+}

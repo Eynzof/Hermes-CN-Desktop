@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import {
   errorNoticeSignature,
   presentError,
@@ -168,6 +169,42 @@ function ActionButtonInner({
   );
 }
 
+function ErrorDetailDisclosure({ detail }: { detail: string }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+
+  return (
+    <div
+      ref={rootRef}
+      className={s.errorDetail}
+      data-open={open ? "true" : undefined}
+      data-testid="error-detail-disclosure"
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className={ns.errorDetailToggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <CollapsibleChevron open={open} lockstep size={12} />
+        <span>详情</span>
+      </button>
+      <Collapsible
+        open={open}
+        speed="fast"
+        progressTargetRef={rootRef}
+        anchorRef={triggerRef}
+      >
+        <pre id={panelId}>{detail}</pre>
+      </Collapsible>
+    </div>
+  );
+}
+
 export interface ErrorNoticeProps {
   text: string;
   onRetry?: () => void;
@@ -279,10 +316,7 @@ export function ErrorNotice({
       </div>
       <div className={s.systemNoticeText}>{shown.hint}</div>
       {shown.detail && shown.detail !== shown.title ? (
-        <details className={s.errorDetail}>
-          <summary>详情</summary>
-          <pre>{shown.detail}</pre>
-        </details>
+        <ErrorDetailDisclosure detail={shown.detail} />
       ) : null}
       {primaryAction || secondaryAction ? (
         <div className={ns.actionsRow} data-testid="error-notice-actions">

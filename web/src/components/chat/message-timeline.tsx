@@ -31,6 +31,7 @@ import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { buildReadAnchorKey, hasRestorableOpenPlacement, useTimelineReadAnchor } from "@/lib/read-anchor";
 import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
+import { foldTimelineErrorSegments } from "./timeline/error-folding";
 import { NoticeGroup, StreamingCappedPill, UnreadDivider, partitionTimelineNotices } from "./timeline/notice-group";
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import { MessageBubble, type TimelineMessageActionsProps } from "./timeline/message-bubble";
@@ -91,6 +92,8 @@ export interface MessageTimelineProps {
   /** Invoke `session.retry_now` immediately when the user clicks "立即重试". */
   onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
   pendingApproval?: ReactNode;
+  /** Explicit override for whether `pendingApproval` currently displays an active overlay (preserves emptyState when always mounted). */
+  hasPendingOverlay?: boolean;
   turnStartedAt?: number;
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
@@ -98,6 +101,8 @@ export interface MessageTimelineProps {
   ownerProfile?: string | null;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
+  /** 上下文超限错误卡一键执行 `/compress`。 */
+  onCompress?: () => void;
   /** 会话内查找栏（⌘F / Ctrl+F）状态（独立浮条模式）。 */
   findOpen?: boolean;
   findFocusNonce?: number;
@@ -150,8 +155,8 @@ const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : us
 export function MessageTimeline({
   jumpRef, pinRef,
   messages, deliveryNotices, onEditDeliveryNotice, onDismissDeliveryNotice,
-  loading = false, statusMessage, retryWait, onRetryNow, pendingApproval,
-  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError,
+  loading = false, statusMessage, retryWait, onRetryNow, pendingApproval, hasPendingOverlay,
+  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError, onCompress,
   findOpen = false, findFocusNonce = 0, onCloseFind, findExternal, messageActions, emptyState,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true, sessionKey, sessionId, profile,
@@ -633,7 +638,7 @@ export function MessageTimeline({
       >
         <div ref={messagesRef} className={s.messages} data-part="timeline-messages">
           {loading ? <MessageSkeleton /> : null}
-          {!loading && visibleMessages.length === 0 && !statusMessage && !pendingApproval ? (
+          {!loading && visibleMessages.length === 0 && !statusMessage && !(hasPendingOverlay ?? Boolean(pendingApproval)) ? (
             emptyState ?? (
               <div className={s.empty}>
                 <div className={s.emptyTitle}>还没有消息</div>
@@ -682,49 +687,51 @@ export function MessageTimeline({
             }
             const hasStreamingAssistant = streamingAssistantIndex >= mountedWindowStart;
             const liveStatusMessage = hasStreamingAssistant ? statusMessage?.trim() || undefined : undefined;
-            const segments = partitionTimelineNotices(mountedMessages, mountedWindowStart, {
-              getDayKey: formatDay,
-              unreadDividerMessageId: readAnchor.unreadDividerMessageId,
-            });
+            const deliveryNoticeIds = deliveryNotices?.length ? new Set(deliveryNotices.map((n) => n.messageId)) : undefined;
+            const segments = foldTimelineErrorSegments(
+              partitionTimelineNotices(mountedMessages, mountedWindowStart, { getDayKey: formatDay, unreadDividerMessageId: readAnchor.unreadDividerMessageId }),
+              { getDayKey: formatDay, unreadDividerMessageId: readAnchor.unreadDividerMessageId, deliveryNoticeMessageIds: deliveryNoticeIds },
+            );
             const activeFindQuery = effectiveFindOpen ? effectiveFindQuery : "";
 
-            const renderMessageItem = (message: ChatMessage, index: number, suppressLeadingMeta = false) => {
-              const previous = visibleMessages[index - 1];
-              const showDate = !suppressLeadingMeta && (!previous || formatDay(previous.createdAt) !== formatDay(message.createdAt));
-              const showUnread = !suppressLeadingMeta && readAnchor.unreadDividerMessageId === message.id;
+            const renderMessageItem = (
+              message: ChatMessage, index: number, suppressLeadingMeta = false,
+              meta?: { firstIndex?: number; repeatCount?: number; foldedIds?: readonly string[] },
+            ) => {
+              const leadIndex = meta?.firstIndex ?? index;
+              const leadMessage = visibleMessages[leadIndex] ?? message;
+              const previous = visibleMessages[leadIndex - 1];
+              const showDate = !suppressLeadingMeta && (!previous || formatDay(previous.createdAt) !== formatDay(leadMessage.createdAt));
+              const showUnread = !suppressLeadingMeta && readAnchor.unreadDividerMessageId === leadMessage.id;
               const isLast = index === visibleMessages.length - 1;
               const isStreamingTarget = index === streamingAssistantIndex;
               const isLatestAssistant = index === latestAssistantIndex;
-              const retry = isLast && message.role === "system" && message.error ? onRetryError : undefined;
+              const isErrorNotice = message.role === "system" && Boolean(message.error);
               const isUserTurn = message.role === "user" && !isSkillInvocationText(message.text);
               const isStreaming = message.status === "streaming";
               const isEditing = editingMessageId === message.id;
+              const matchIds = meta?.foldedIds;
               return (
                 <div
-                  key={message.id}
-                  className={s.timelineItem}
-                  data-part="timeline-item"
-                  data-message-id={message.id}
-                  data-turn-anchor={isUserTurn ? "true" : undefined}
-                  data-turn-id={isUserTurn ? message.id : undefined}
-                  data-streaming={isStreaming ? "true" : undefined}
-                  data-editing={isEditing ? "true" : undefined}
+                  key={message.id} className={s.timelineItem} data-part="timeline-item" data-message-id={message.id}
+                  data-turn-anchor={isUserTurn ? "true" : undefined} data-turn-id={isUserTurn ? message.id : undefined}
+                  data-streaming={isStreaming ? "true" : undefined} data-editing={isEditing ? "true" : undefined}
                 >
-                  {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(message.createdAt)}</div> : null}
+                  {showDate ? <div className={s.dateSeparator} data-part="date-separator">{formatDay(leadMessage.createdAt)}</div> : null}
                   {showUnread ? <UnreadDivider /> : null}
                   <MessageBubble
                     sessionId={sessionId} profile={profile} message={message} messageIndex={index}
-                    isLatestAssistant={isLatestAssistant}
+                    isLatestAssistant={isLatestAssistant} isLatestError={isErrorNotice ? isLast : undefined} errorRepeatCount={meta?.repeatCount}
                     turnStartedAt={isLast || isStreamingTarget ? turnStartedAt : undefined}
                     sessionUsage={isLast || isStreamingTarget ? sessionUsage : undefined}
                     progressModel={isLast || isStreamingTarget ? progressModel : undefined}
                     liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
                     retryWait={isStreamingTarget ? retryWait : undefined}
                     onRetryNow={isStreamingTarget ? onRetryNow : undefined}
-                    speech={speechControls} onRetry={retry} actionPlan={actionPlans?.get(message.id)}
-                    actions={messageActions} editing={isEditing} onStartEdit={handleStartEdit} onCancelEdit={handleCancelEdit}
+                    speech={speechControls} onRetry={isLast && isErrorNotice ? onRetryError : undefined} onCompress={isLast && isErrorNotice ? onCompress : undefined}
+                    actionPlan={actionPlans?.get(message.id)} actions={messageActions} editing={isEditing} onStartEdit={handleStartEdit} onCancelEdit={handleCancelEdit}
                   />
-                  {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
+                  {deliveryNotices?.filter((notice) => matchIds ? matchIds.includes(notice.messageId) : notice.messageId === message.id).map((notice) => (
                     <PromptActions key={notice.messageId} notice={notice} onEdit={onEditDeliveryNotice} onDismiss={onDismissDeliveryNotice} />
                   ))}
                 </div>
@@ -735,7 +742,7 @@ export function MessageTimeline({
               <>
                 {segments.map((segment) => {
                   if (segment.kind === "message") {
-                    return renderMessageItem(segment.message, segment.index);
+                    return renderMessageItem(segment.message, segment.index, false, segment);
                   }
                   const firstMessage = visibleMessages[segment.firstIndex]!;
                   const prevBeforeGroup = visibleMessages[segment.firstIndex - 1];

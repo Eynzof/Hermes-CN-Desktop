@@ -1,13 +1,20 @@
+// @vitest-environment jsdom
 import ReactDOMServer from "react-dom/server";
+import { cleanup, fireEvent, render as rtlRender, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "jotai";
 
 import { MessageTimeline } from "./message-timeline";
 import type { ChatMessage } from "./chat-types";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime, setSessionErrorAtom } from "@/stores/chat";
 
-const render = (messages: ChatMessage[], onRetryError?: () => void) =>
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const renderHtml = (messages: ChatMessage[], onRetryError?: () => void) =>
   ReactDOMServer.renderToStaticMarkup(
     <MemoryRouter>
       <MessageTimeline messages={messages} onRetryError={onRetryError} />
@@ -17,30 +24,148 @@ const render = (messages: ChatMessage[], onRetryError?: () => void) =>
 const errorNotice = (id: string, text: string, createdAt = 2_000): ChatMessage =>
   ({ id, role: "system", createdAt, text, error: true, status: "error" });
 
-describe("P0-3 error card", () => {
-  it("shows an actionable Chinese summary and folds the original text under 详情", () => {
-    const html = render([
+describe("P0-3 error card & H252 timeline error wiring", () => {
+  it("shows an actionable Chinese summary and folds the original text under Collapsible 详情 (no native details)", () => {
+    const messages: ChatMessage[] = [
       { id: "u1", role: "user", createdAt: 1_000, text: "你好" },
       errorNotice("e1", "Error code: 429 - Too Many Requests"),
-    ], () => {});
+    ];
+    const html = renderHtml(messages, () => {});
     expect(html).toContain("请求太频繁，被模型服务限流了");
-    expect(html).toMatch(/<details[^>]*><summary>详情<\/summary><pre>Error code: 429 - Too Many Requests<\/pre><\/details>/);
+    expect(html).not.toContain("<details");
+    expect(html).toContain("详情");
+    expect(html).toMatch(/aria-expanded="false"/);
     expect(html).toMatch(/重试<\/button>/);
+
+    // Interactive toggle expands Monoid <Collapsible> and reveals the raw detail text
+    rtlRender(
+      <MemoryRouter>
+        <MessageTimeline messages={messages} onRetryError={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const detailBtn = screen.getByRole("button", { name: "详情" });
+    expect(detailBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Error code: 429 - Too Many Requests")).toBeNull();
+    fireEvent.click(detailBtn);
+    expect(detailBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Error code: 429 - Too Many Requests")).toBeTruthy();
+    expect(document.querySelector('[data-collapsible="true"]')).toBeTruthy();
   });
 
-  it("offers 重试 only on the latest error", () => {
-    const html = render([
+  it("offers 重试 only on the latest error and settles historical non-retry CTAs", () => {
+    const html = renderHtml([
       errorNotice("e1", "timeout", 1_000),
       { id: "u2", role: "user", createdAt: 1_500, text: "再来" },
       { id: "a2", role: "assistant", createdAt: 1_600, status: "complete", text: "好" },
     ], () => {});
     expect(html).not.toMatch(/重试<\/button>/);
+
+    // Historical 401 before newer turns settles ALL actions (including 检查 API Key / 账号订阅)
+    rtlRender(
+      <MemoryRouter>
+        <MessageTimeline
+          messages={[
+            errorNotice("e-old", "401 invalid_api_key", 1_000),
+            { id: "u2", role: "user", createdAt: 1_500, text: "再来" },
+            { id: "a2", role: "assistant", createdAt: 1_600, status: "complete", text: "好" },
+          ]}
+          onRetryError={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("模型服务拒绝了 API Key")).toBeTruthy();
+    expect(screen.queryByTestId("error-notice-actions")).toBeNull();
+    expect(screen.queryByRole("button", { name: "检查 API Key" })).toBeNull();
   });
 
-  it("does not offer 重试 for configuration errors", () => {
-    const html = render([errorNotice("e1", "401 invalid_api_key")], () => {});
+  it("does not offer 重试 for configuration errors while keeping latest non-retry CTA visible", () => {
+    const html = renderHtml([errorNotice("e1", "401 invalid_api_key")], () => {});
     expect(html).toContain("模型服务拒绝了 API Key");
     expect(html).not.toMatch(/重试<\/button>/);
+    expect(html).toContain("检查 API Key");
+  });
+
+  it("folds consecutive identical errors into ×N, settles earlier distinct errors, and wires /compress", () => {
+    const onRetryError = vi.fn();
+    const onCompress = vi.fn();
+    const day1 = new Date("2026-12-28T10:00:00Z").getTime();
+
+    const { rerender } = rtlRender(
+      <MemoryRouter>
+        <MessageTimeline
+          messages={[
+            { id: "u1", role: "user", createdAt: day1, text: "跑一下" },
+            errorNotice("e1", "429 Too Many Requests", day1 + 1_000),
+            errorNotice("e2", "rate_limit exceeded", day1 + 2_000),
+            errorNotice("e3", "429 quota exceeded", day1 + 3_000),
+          ]}
+          onRetryError={onRetryError}
+          onCompress={onCompress}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("error-repeat-badge").textContent).toBe("×3");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetryError).toHaveBeenCalledTimes(1);
+
+    // Appending a different tail error (context length) settles the previous ×3 run and wires onCompress on the tail
+    rerender(
+      <MemoryRouter>
+        <MessageTimeline
+          messages={[
+            { id: "u1", role: "user", createdAt: day1, text: "跑一下" },
+            errorNotice("e1", "429 Too Many Requests", day1 + 1_000),
+            errorNotice("e2", "rate_limit exceeded", day1 + 2_000),
+            errorNotice("e3", "429 quota exceeded", day1 + 3_000),
+            errorNotice("e4", "This model's maximum context length is 128000 tokens", day1 + 4_000),
+          ]}
+          onRetryError={onRetryError}
+          onCompress={onCompress}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("error-repeat-badge").textContent).toBe("×3");
+    // Only the latest error keeps active action buttons
+    expect(screen.getAllByTestId("error-notice-actions")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "压缩上下文 (/compress)" }));
+    expect(onCompress).toHaveBeenCalledTimes(1);
+  });
+
+  it("coexists cleanly with NoticeGroup, UnreadDivider, dateSeparator, and PromptActions boundaries", () => {
+    const day1 = new Date("2026-12-27T10:00:00Z").getTime();
+    const day2 = new Date("2026-12-28T10:00:00Z").getTime();
+
+    rtlRender(
+      <MemoryRouter>
+        <MessageTimeline
+          unreadDividerMessageId="e-unread"
+          messages={[
+            { id: "n1", role: "system", createdAt: day1, text: "系统提示 1", status: "complete" },
+            { id: "n2", role: "system", createdAt: day1 + 100, text: "系统提示 2", status: "complete" },
+            { id: "n3", role: "system", createdAt: day1 + 200, text: "系统提示 3", status: "complete" },
+            { id: "n4", role: "system", createdAt: day1 + 300, text: "系统提示 4", status: "complete" },
+            errorNotice("e-day1", "429 Too Many Requests", day1 + 400),
+            errorNotice("e-day2-a", "429 Too Many Requests", day2),
+            errorNotice("e-unread", "429 Too Many Requests", day2 + 100),
+            errorNotice("e-unread-2", "429 rate limit", day2 + 200),
+          ]}
+          onRetryError={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    // Routine notices still group cleanly into H250 NoticeGroup
+    expect(screen.getByTestId("notice-group")).toBeTruthy();
+    // Day boundary separated e-day1 from e-day2-a; UnreadDivider separated e-day2-a from [e-unread, e-unread-2]
+    expect(screen.getByTestId("unread-divider")).toBeTruthy();
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(3);
+    // Only the post-unread pair folded into ×2 and kept the Retry action
+    expect(screen.getByTestId("error-repeat-badge").textContent).toBe("×2");
+    expect(screen.getAllByTestId("error-notice-actions")).toHaveLength(1);
   });
 
   it("records a session error once, as a timeline card", () => {

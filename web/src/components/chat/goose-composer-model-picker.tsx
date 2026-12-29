@@ -20,8 +20,6 @@ import {
   ChatStarIcon,
   CtrlArrowRightIcon,
   CtrlCheckIcon,
-  CtrlChevronDownIcon,
-  CtrlChevronUpIcon,
   CtrlCloseIcon,
   DocTreeIcon,
   ImRefreshIcon,
@@ -57,6 +55,7 @@ import {
 import { formatDurationMs } from "@/lib/format";
 import { classicModeAtom } from "@/stores/ui";
 import { Link, useInRouterContext } from "react-router-dom";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
 import { formatMoaPresetLabel, isMoaProvider, MOA_PROVIDER_SLUG } from "@/lib/moa-display";
@@ -417,7 +416,9 @@ function ModelPickerBody({
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter") return;
-    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled'));
+    const rows = Array.from(list.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled')).filter(
+      (row) => !row.closest('[inert], [aria-hidden="true"]'),
+    );
     if (!rows.length) return;
     event.preventDefault();
     const index = rows.findIndex(row => row.id === highlight);
@@ -440,7 +441,7 @@ function ModelPickerBody({
       const list = listRef.current;
       const rows = Array.from(
         list?.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled') ?? [],
-      );
+      ).filter((row) => !row.closest('[inert], [aria-hidden="true"]'));
       const targetRow =
         (pending.preferredOptionId
           ? rows.find((row) => row.id === pending.preferredOptionId)
@@ -455,7 +456,10 @@ function ModelPickerBody({
       }
       return;
     }
-    if (highlight && !listRef.current?.contains(document.getElementById(highlight))) setHighlight(undefined);
+    const highlightedEl = highlight ? document.getElementById(highlight) : null;
+    if (highlight && (!highlightedEl || !listRef.current?.contains(highlightedEl) || highlightedEl.closest('[inert], [aria-hidden="true"]'))) {
+      setHighlight(undefined);
+    }
   });
 
   function renderRow(candidate: Candidate, group: GroupKey) {
@@ -610,18 +614,30 @@ function ModelPickerBody({
     group: "subscription" | "api_local",
     groups: ReturnType<typeof groupPickerRows>,
   ) {
-    return groups.map(({ slug, total, rows }) => {
-      const visibleRows = rows.filter(c => activeGroup !== "all" || !pinnedVisibleKeys.has(c.key));
-      if (visibleRows.length === 0) return null;
+    return groups.map(({ slug, total, previewRows, overflowRows }) => {
+      const leadRows = previewRows.filter(c => activeGroup !== "all" || !pinnedVisibleKeys.has(c.key));
+      const extraRows = overflowRows.filter(c => activeGroup !== "all" || !pinnedVisibleKeys.has(c.key));
+      if (leadRows.length === 0 && extraRows.length === 0) return null;
+      const providerName = (leadRows[0] ?? extraRows[0])!.providerName;
+      const isExpanded = filtering || expandedProviders.has(slug);
       return (
         <Fragment key={slug}>
-          {visibleRows.map(candidate => renderRow(candidate, group))}
-          {!filtering && total > MAX_MODELS_PER_PROVIDER && (
+          {leadRows.map(candidate => renderRow(candidate, group))}
+          {extraRows.length > 0 ? (
+            <Collapsible
+              open={isExpanded}
+              speed="fast"
+              className={mpStyles.overflowCollapsible}
+            >
+              {extraRows.map(candidate => renderRow(candidate, group))}
+            </Collapsible>
+          ) : null}
+          {!filtering && total > MAX_MODELS_PER_PROVIDER && extraRows.length > 0 && (
             <button
               type="button"
               className={s.mpExpand}
-              aria-expanded={expandedProviders.has(slug)}
-              aria-label={`${rows[0].providerName} ${expandedProviders.has(slug) ? "收起" : "显示全部"}（${total}）`}
+              aria-expanded={isExpanded}
+              aria-label={`${providerName} ${isExpanded ? "收起" : "显示全部"}（${total}）`}
               onClick={() => setExpandedProviders(prev => {
                 const next = new Set(prev);
                 if (next.has(slug)) next.delete(slug);
@@ -629,12 +645,8 @@ function ModelPickerBody({
                 return next;
               })}
             >
-              <span>{expandedProviders.has(slug) ? "收起" : `展开 ${rows[0].providerName} 全部 ${total} 个模型`}</span>
-              {expandedProviders.has(slug) ? (
-                <CtrlChevronUpIcon size={12} aria-hidden="true" />
-              ) : (
-                <CtrlChevronDownIcon size={12} aria-hidden="true" />
-              )}
+              <span>{isExpanded ? "收起" : `展开 ${providerName} 全部 ${total} 个模型`}</span>
+              <CollapsibleChevron open={isExpanded} size={12} />
             </button>
           )}
         </Fragment>

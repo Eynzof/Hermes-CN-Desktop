@@ -49,10 +49,8 @@ import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estim
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
-import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
-import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
+import { DetailComposerBanners } from "./detail-composer-banners";
 import { currentRouteObservationSeq, useMidTurnRouteControls } from "@/stores/session-route";
-import { BtwPanel } from "@/components/chat/btw-panel";
 import { useBtwSession } from "@/components/chat/btw-session";
 import { extractRecallHistory } from "@/components/chat/use-composer-recall";
 import { dismissPromptNotice, pullPromptNoticeToComposer } from "@/lib/prompt-recovery";
@@ -112,7 +110,6 @@ import { useDetailFindController } from "./use-detail-find-controller";
 import { useDetailH232Controls } from "./use-detail-h232-controls";
 import { useDetailSendQueue } from "./use-detail-send-queue";
 import type { ComposerTelemetryProps } from "@/components/chat/composer-types";
-import { QueuePanel } from "@/components/composer/queue-panel";
 import {
   composerQueueStorageKey,
   enqueueQueuedPrompt,
@@ -971,6 +968,14 @@ export function DetailRoute() {
     void onSend(retryPayload, { updateAttachment: () => {} });
   }, [chatMessages, onSend, ownerProfile, restSessionId, runtimeSessionId, taskId]);
 
+  // 上下文超限错误卡一键执行 `/compress`：走现有斜杠命令发送路径，不留脏草稿。
+  const compressFromError = useCallback(() => {
+    if (!taskId || runtimeIsBusy || stop) return;
+    void onSend({ text: "/compress", attachments: [] }, { updateAttachment: () => {} }).catch((error) => {
+      appendNotice({ sessionId: runtimeSessionId ?? taskId, text: `压缩上下文失败：${humanizeGatewayError(error)}`, level: "error" });
+    });
+  }, [appendNotice, onSend, runtimeIsBusy, runtimeSessionId, stop, taskId]);
+
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const enabledSkillNames = useMemo(() => enabledSkills.map((skill) => skill.name), [enabledSkills]);
   const onPrefillQueuedEntry = useCallback((entry: { text: string; attachments?: ComposerAttachment[] }) => {
@@ -1275,21 +1280,23 @@ export function DetailRoute() {
                       statusMessage: timelineStatus,
                       retryWait: runtimeIsBusy ? runtime.retryWait : undefined,
                       onRetryNow: runtimeIsBusy ? onRetryNow : undefined,
-                      pendingApproval:
-                        pendingApproval || pendingClarification || pendingSecret ? (
-                          <DetailPendingOverlays
-                            pendingApproval={pendingApproval}
-                            pendingSecret={pendingSecret}
-                            pendingClarification={pendingClarification}
-                            ownerProfile={ownerProfile}
-                          />
-                        ) : undefined,
+                      pendingApproval: (
+                        <DetailPendingOverlays
+                          pendingApproval={pendingApproval}
+                          pendingSecret={pendingSecret}
+                          pendingClarification={pendingClarification}
+                          ownerProfile={ownerProfile}
+                          sessionId={runtimeSessionId ?? taskId}
+                        />
+                      ),
+                      hasPendingOverlay: Boolean(pendingApproval || pendingClarification || pendingSecret),
                       turnStartedAt: runtimeIsBusy ? runtime.turnStartedAt : undefined,
                       sessionUsage: runtimeIsBusy ? sessionUsage : undefined,
                       progressModel: runtimeIsBusy ? model || undefined : undefined,
                       autoTts,
                       ownerProfile,
                       onRetryError: runtimeIsBusy || h232.composerLocked ? undefined : retryLastPrompt,
+                      onCompress: runtimeIsBusy || stop || h232.composerLocked ? undefined : compressFromError,
                       findExternal: find.timelineFindExternal,
                       messageActions: h232.guardTimelineActions(timelineMessageActions),
                       emptyState:
@@ -1308,41 +1315,18 @@ export function DetailRoute() {
           <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
             <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
             <div className={s.composerArea} data-part="composer-area">
-              {visibleRouteConflict ? (
-                <RouteConflictBanner
-                  conflict={visibleRouteConflict}
-                  activeModel={model ?? authoritativeRoute?.model ?? ""}
-                  onDismiss={() => setDismissedConflictKey(conflictKey)}
-                />
-              ) : null}
-              {routeMismatchRecovery.mismatch ? (
-                <RouteMismatchBanner
-                  mismatch={routeMismatchRecovery.mismatch}
-                  busy={routeMismatchRecovery.busy}
-                  error={routeMismatchRecovery.error}
-                  onSwitchAndSend={() => void routeMismatchRecovery.switchAndSend()}
-                  onUseActualAndSend={() => void routeMismatchRecovery.useActualAndSend()}
-                  onDismiss={routeMismatchRecovery.dismiss}
-                />
-              ) : null}
-              {routeMismatchRecovery.paused && (
-                <PausedDeliveryBanner notice={routeMismatchRecovery.paused} onDismiss={routeMismatchRecovery.clearPaused} />
-              )}
-              {!h232.composerLocked && <QueuePanel
-                entries={sendQueue.queuedPrompts}
-                busy={runtimeIsBusy}
-                editingId={null}
-                sendingId={sendQueue.steeringQueuedId}
-                notice={sendQueue.steerNotice}
-                errorNotice={sendQueue.drainError}
-                routeDriftHold={sendQueue.routeDriftHold}
-                onSendNow={sendQueue.onQueueSendNow}
-                onEdit={sendQueue.onQueueEdit}
-                onDelete={sendQueue.onQueueDelete}
-              />}
-              {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
-              <BtwPanel items={btw.items} open={btw.open} loadingCount={btw.loadingCount} onSetOpen={btw.setOpen} onDismiss={btw.dismiss} onClearAll={btw.clearAll} onRetry={btw.ask} onFork={btw.forkItem} />
-              {h232.imSurfaceDock}
+              <DetailComposerBanners
+                visibleRouteConflict={visibleRouteConflict}
+                activeModel={model ?? authoritativeRoute?.model ?? ""}
+                onDismissConflict={() => setDismissedConflictKey(conflictKey)}
+                routeMismatchRecovery={routeMismatchRecovery}
+                sendQueue={sendQueue}
+                btw={btw}
+                runtimeIsBusy={runtimeIsBusy}
+                stopWaiting={stop?.waiting}
+                composerLocked={h232.composerLocked}
+                imSurfaceDock={h232.imSurfaceDock}
+              />
               {!h232.composerLocked && <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""} draftControllerRef={draftControllerRef}
                 recallHistory={recallHistory} onCancelPendingRoute={canCancelPendingRoute ? onCancelPendingRoute : undefined}
@@ -1361,6 +1345,7 @@ export function DetailRoute() {
               modelPicker={{
                 selected: contextSelection,
                 pendingRoute,
+                sessionBusy: runtimeIsBusy,
                 profileScope: ownerProfile,
                 sessionModelStatus: effectiveModelStatus,
                 onRetrySessionModel: () => {

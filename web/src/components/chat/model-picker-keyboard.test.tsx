@@ -87,3 +87,68 @@ it.each(["成功", "失败"])("切换确认%s时处理紧接着按下的发送�
     expect((composer as HTMLTextAreaElement).value).toBe("保留草稿");
   }
 });
+
+it("uses Collapsible for provider overflow models, auto-expands on search, and keeps keyboard navigation working (H252 P0-3)", async () => {
+  const manyOptions: ModelOptionsResult = {
+    provider: "custom-big",
+    model: "m-1",
+    providers: [
+      {
+        slug: "custom-big",
+        name: "大厂模型",
+        authenticated: true,
+        models: ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7", "m-8"],
+      },
+    ],
+  };
+  const select = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <GooseComposer
+          modelPicker={{
+            selected: { provider: "custom-big", model: "m-1" },
+            initialOptions: manyOptions,
+            loadOptions: async () => manyOptions,
+            onSelect: select,
+          }}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /模型.*m-1/ }));
+  const dialog = await screen.findByRole("dialog");
+  const search = within(dialog).getByLabelText("搜索模型或服务商");
+  const list = within(dialog).getByRole("listbox");
+
+  // Initially collapsed: 5 leading models visible, m-8 hidden, toggle aria-expanded="false"
+  expect(within(list).getAllByRole("option")).toHaveLength(5);
+  expect(within(list).queryByRole("option", { name: /m-8/ })).toBeNull();
+  const expandBtn = within(dialog).getByRole("button", { name: /大厂模型 显示全部/ });
+  expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+
+  // Expand via Collapsible: all 8 rows mounted inside [data-collapsible="true"] and navigable via ArrowDown
+  fireEvent.click(expandBtn);
+  expect(within(dialog).getByRole("button", { name: /大厂模型 收起/ }).getAttribute("aria-expanded")).toBe("true");
+  expect(dialog.querySelector('[data-collapsible="true"]')).toBeTruthy();
+  const expandedRows = within(list).getAllByRole("option");
+  expect(expandedRows).toHaveLength(8);
+  for (let i = 0; i < 8; i += 1) {
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+  }
+  expect(search.getAttribute("aria-activedescendant")).toBe(expandedRows[7]!.id);
+
+  // Collapse back, then search for overflow model m-8 -> auto-expands & Enter selects it
+  fireEvent.click(within(dialog).getByRole("button", { name: /大厂模型 收起/ }));
+  await waitFor(() => expect(within(list).queryByRole("option", { name: /m-8/ })).toBeNull());
+  fireEvent.change(search, { target: { value: "m-8" } });
+  const matched = await within(list).findByRole("option", { name: /m-8/ });
+  expect(matched).toBeTruthy();
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(search.getAttribute("aria-activedescendant")).toBe(matched.id);
+  fireEvent.keyDown(search, { key: "Enter" });
+  await waitFor(() =>
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ provider: "custom-big", model: "m-8" })),
+  );
+});

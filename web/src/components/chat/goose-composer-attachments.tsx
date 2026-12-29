@@ -7,7 +7,7 @@ import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import { isVoiceSetupErrorMessage } from "@/lib/voice";
-import type { ComposerAttachment } from "./composer-types";
+import type { ComposerAttachment, ComposerModelSelection } from "./composer-types";
 import { formatVoiceElapsed, type ComposerVoiceStatus } from "./use-composer-voice";
 import s from "./goose-composer.module.css";
 import a from "./goose-composer-attachments.module.css";
@@ -556,6 +556,62 @@ export function ComposerRecallHint({ visible }: { visible: boolean }) {
   return (
     <div className={a.recallHint} role="status" data-testid="composer-recall-hint">
       回忆历史消息 · Esc 返回草稿
+    </div>
+  );
+}
+
+export interface ClosedModelSwitchFailure {
+  selection: ComposerModelSelection;
+  asDefault: boolean;
+  message: string;
+}
+
+export function ComposerModelSwitchErrorBanner({
+  failure,
+  disabled,
+  onRetry,
+  onReopenPicker,
+  onConfigureProvider,
+  onDismiss,
+}: {
+  failure: ClosedModelSwitchFailure | null;
+  disabled?: boolean;
+  onRetry: () => void;
+  onReopenPicker: () => void;
+  onConfigureProvider?: (providerId: string) => void;
+  onDismiss: () => void;
+}) {
+  if (!failure) return null;
+  return (
+    <div className={a.modelSwitchError} role="alert" data-testid="composer-model-switch-error">
+      <span className={a.modelSwitchErrorText}>
+        切换模型失败（{failure.selection.model}）：{failure.message}
+      </span>
+      <span className={a.modelSwitchErrorActions}>
+        <button type="button" className={a.retryButton} disabled={disabled} onClick={onRetry}>
+          重试
+        </button>
+        <button type="button" className={a.expandButton} disabled={disabled} onClick={onReopenPicker}>
+          重选模型
+        </button>
+        {failure.selection.provider && onConfigureProvider ? (
+          <button
+            type="button"
+            className={a.expandButton}
+            onClick={() => onConfigureProvider(failure.selection.provider!)}
+          >
+            模型设置
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={a.removeButton}
+          aria-label="关闭模型切换错误提示"
+          onClick={onDismiss}
+        >
+          ×
+        </button>
+      </span>
     </div>
   );
 }

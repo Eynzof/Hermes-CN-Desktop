@@ -252,7 +252,7 @@ export function ProgressBlock({
     elapsedSeconds >= LONG_THINKING_THRESHOLD_S;
 
   const baseLabel = retryWait
-    ? formatRetryWaitLabel(retryWait, retryRemainingSeconds, retryingNow)
+    ? formatRetryWaitLabel(retryWait, retryRemainingSeconds, retryingNow, effectiveNowMs)
     : trimmedStatus
       ? localizeProgressLabel(trimmedStatus)
       : explicitWait

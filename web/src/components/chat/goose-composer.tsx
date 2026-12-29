@@ -2,21 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import { useAtomValue } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
-  AiGitBranchIcon,
   AiSkillsIcon,
   AiVoiceIcon,
-  ChatMentionIcon,
   ChatStopIcon,
   CtrlCloseIcon,
   CtrlPlusIcon,
   DocFolderIcon,
-  DocHtmlIcon,
-  DocMarkdownIcon,
-  ImChatBubbleIcon,
-  NavAgentIcon,
   SysWarnIcon,
 } from "@hermes/icons";
-import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
+import { LoadingIndicator } from "@hermes/shared-ui";
 import { fileNameFromPath } from "@/lib/composer-prompt";
 import { truncateMiddle } from "@/lib/truncate-middle";
 import {
@@ -46,7 +40,6 @@ import {
   getActiveMentionToken,
   getMentionCandidates,
   type MentionCandidate,
-  type MentionKind,
 } from "@/lib/composer-mentions";
 import type { ContextInspector } from "@/hooks/use-context-inventory";
 import { contextUsageRisk } from "@/lib/context-usage";
@@ -95,6 +88,7 @@ import {
   AttachmentTray,
   attachmentIdentity,
   ComposerErrorMessage,
+  ComposerModelSwitchErrorBanner,
   ComposerRecallHint,
   createFileAttachment,
   createPathAttachment,
@@ -105,7 +99,9 @@ import {
   uniquePaths,
   usePastedTextAttachments,
   VoiceRecordingCapsule,
+  type ClosedModelSwitchFailure,
 } from "./goose-composer-attachments";
+import { extractModelSelectError, useComposerClassicMode } from "./use-composer-classic-mode";
 export { ComposerErrorMessage };
 import { freeSelectionProblem } from "@/lib/opencode-free-selection";
 import { ContextIndicator, contextRiskText } from "./goose-composer-context";
@@ -129,6 +125,7 @@ import { ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { RouteMismatchError } from "@/lib/session-route";
 import { ComposerModelButton } from "./goose-composer-reasoning";
 import { ComposerWorkspacePill } from "./composer-workspace-pill";
+import { ComposerPopupPanels } from "./goose-composer-popups";
 import { useComposerModelOptions } from "./use-composer-model-options";
 import { recordDetailComposerDeparture, useComposerSendLanding } from "./send-transition";
 import s from "./goose-composer.module.css";
@@ -230,18 +227,6 @@ function messageFromError(error: unknown): string {
   return error instanceof Error ? error.message : String(error || "发送失败");
 }
 
-function MentionIcon({ kind }: { kind: MentionKind }) {
-  switch (kind) {
-    case "folder": return <DocFolderIcon aria-hidden="true" />;
-    case "url": return <DocHtmlIcon aria-hidden="true" />;
-    case "git": return <AiGitBranchIcon aria-hidden="true" />;
-    case "session": return <ImChatBubbleIcon aria-hidden="true" />;
-    case "file": return <DocMarkdownIcon aria-hidden="true" />;
-    case "agent": return <NavAgentIcon aria-hidden="true" />;
-    default: return <ChatMentionIcon aria-hidden="true" />;
-  }
-}
-
 export function GooseComposer({
   onSend,
   onBeforeSend,
@@ -322,6 +307,9 @@ export function GooseComposer({
   }, [loading]);
   const [workspaceChanging, setWorkspaceChanging] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const modelOpenRef = useRef(modelOpen);
+  modelOpenRef.current = modelOpen;
+  const [closedModelError, setClosedModelError] = useState<ClosedModelSwitchFailure | null>(null);
   const [modelSearch, setModelSearch] = useState("");
   const [failedProvider, setFailedProvider] = useState<string>();
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -425,7 +413,9 @@ export function GooseComposer({
     setSubmitError("");
     setWorkspaceError("");
     setWorkspacePickerOpen(false);
+    modelOpenRef.current = false;
     setModelOpen(false);
+    setClosedModelError(null);
     setSelectedSkill(null);
     setDismissedSlashToken("");
     setDismissedMentionToken("");
@@ -607,10 +597,16 @@ export function GooseComposer({
     ? `继续描述给 ${selectedSkill.displayName} 的任务…`
     : placeholder ?? `发送消息，${submitHint}…`;
 
-  // Make `initial` reactive so external prefill (e.g. quick-start recipes) takes
-  // effect after mount. We focus the textarea on non-empty external pushes so
-  // the user can keep typing without an extra click.
+  // Make `initial` reactive so external prefill (e.g. quick-start recipes or failed-notice edit merge)
+  // takes effect after mount and clears stale folded paste cards without disturbing manual pastes.
+  const prevInitialRef = useRef({ initial, initialNonce });
   useEffect(() => {
+    const prev = prevInitialRef.current;
+    const isExternalOverride =
+      (initialNonce > 0 && initialNonce !== prev.initialNonce) ||
+      (initial !== prev.initial && initial !== valueRef.current);
+    prevInitialRef.current = { initial, initialNonce };
+    if (isExternalOverride) pasted.clear();
     recall.resetRecall();
     isRecallingRef.current = false;
     setValue(initial);
@@ -628,10 +624,13 @@ export function GooseComposer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial, initialNonce]);
 
+  const classicMode = useComposerClassicMode({
+    loading, disabled, onStop, isBig, value, draftScopeKey, imeComposingRef, textareaRef,
+    hasActiveComposerOverlay: skillPanelOpen || mentionPanelOpen || modelOpen || workspacePickerOpen || Boolean(urlDialog) || voiceStatus !== "idle" || recall.isRecalling,
+  });
+
   useEffect(() => {
-    if (autoFocus) {
-      textareaRef.current?.focus();
-    }
+    if (autoFocus) textareaRef.current?.focus();
   }, [autoFocus]);
 
   useEffect(() => {
@@ -645,10 +644,6 @@ export function GooseComposer({
   useEffect(() => {
     valueRef.current = value;
     if (!isRecallingRef.current) onDraftChange?.(value);
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 196)}px`;
   }, [onDraftChange, value]);
 
   useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
@@ -1156,7 +1151,7 @@ export function GooseComposer({
         } else {
           onDraftChange?.("");
           setValue("");
-          if (textareaRef.current) textareaRef.current.style.height = "";
+          classicMode.resetHeightAfterSend();
           setSelectionStart(0);
           setSelectionEnd(0);
         }
@@ -1430,6 +1425,7 @@ export function GooseComposer({
   const modelSwitchPending = useRef(false);
   const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
   const closeModelPicker = useCallback(() => {
+    modelOpenRef.current = false;
     sendAfterModelSwitch.current = null;
     setModelOpen(false);
   }, []);
@@ -1438,8 +1434,10 @@ export function GooseComposer({
   const toggleModelPicker = () => {
     if (!modelPicker || modelPickerDisabled) return;
     const next = !modelOpen;
+    modelOpenRef.current = next;
     setModelOpen(next);
     if (next) {
+      setClosedModelError(null);
       if (failedProvider) {
         setFailedProvider(undefined);
         setModelError("");
@@ -1448,29 +1446,47 @@ export function GooseComposer({
     }
   };
 
+  const reopenModelPickerAfterError = () => {
+    if (!modelPicker || modelPickerDisabled) return;
+    setClosedModelError(null);
+    modelOpenRef.current = true;
+    setModelOpen(true);
+    void refreshOnPickerOpen();
+  };
+
   const selectModel = async (selection: ComposerModelSelection, asDefault = false) => {
     const select = asDefault ? modelPicker?.onSelectAndSetDefault : modelPicker?.onSelect;
     if (!select || modelPickerDisabled || modelSwitchPending.current) return;
+    const switchEpoch = draftScopeEpochRef.current;
     modelSwitchPending.current = true;
     setSwitchingModel(true);
     setFailedProvider(undefined);
     setModelError("");
+    setClosedModelError(null);
     try {
       await runWithComposerFocusRestore(async () => {
-        await select(selection);
+        const result = await select(selection);
+        const returnedError = extractModelSelectError(result);
+        if (returnedError) throw new Error(returnedError);
+        if (draftScopeEpochRef.current !== switchEpoch) return;
         selectedModelRef.current = selection;
+        modelOpenRef.current = false;
         setModelOpen(false);
         void sendAfterModelSwitch.current?.();
       }, composerBoxRef.current, textareaRef.current);
     } catch (error) {
+      if (draftScopeEpochRef.current !== switchEpoch) return;
       if (error instanceof ModelSelectionCancelled) {
+        modelOpenRef.current = false;
         setModelOpen(false);
         return;
       }
       const message = messageFromError(error);
       setFailedProvider(selection.provider);
       const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(message);
-      setModelError(unknownRoute ? `找不到对应的服务商，请到“模型”页检查服务商名称或 provider_key。内核提示：${message}` : message);
+      const formatted = unknownRoute ? `找不到对应的服务商，请到“模型”页检查服务商名称或 provider_key。内核提示：${message}` : message;
+      setModelError(formatted);
+      if (!modelOpenRef.current) setClosedModelError({ selection, asDefault, message: formatted });
     } finally {
       modelSwitchPending.current = false;
       sendAfterModelSwitch.current = null;
@@ -1633,6 +1649,8 @@ export function GooseComposer({
           onClick={syncTextareaSelection}
           onSelect={syncTextareaSelection}
           onPaste={handlePaste}
+          onBlur={classicMode.handleTextareaBlur}
+          data-keep-multiline-on-blur={classicMode.keepMultilineOnBlur ? "true" : undefined}
           placeholder={loading ? resolvedLoadingPlaceholder : resolvedPlaceholder}
           rows={1}
           className={s.textarea}
@@ -1640,131 +1658,25 @@ export function GooseComposer({
           aria-label="输入消息"
         />
 
-        {skillPanelOpen ? (
-          <div className={s.skillPanel} role="listbox" aria-label={skillToken ? "选择技能" : "斜杠命令"}>
-            <div className={s.skillPanelHead}>
-              <span>
-                <AiSkillsIcon aria-hidden="true" />
-                {skillToken ? "选择技能" : "斜杠命令"}
-              </span>
-              <small>Enter / Tab 选择，Esc 关闭</small>
-            </div>
-            {skillToken && skillPicker?.loading && totalCandidates === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用的技能…" />
-            ) : skillToken && skillPicker?.error && totalCandidates === 0 ? (
-              <div className={s.skillPanelState} data-tone="error">
-                {skillPicker.error}
-              </div>
-            ) : skillToken && totalCandidates === 0 ? (
-              <div className={s.skillPanelState}>没有匹配的技能</div>
-            ) : totalCandidates > 0 ? (
-              <div ref={slashListRef} className={s.skillList}>
-                {commandCandidates.length > 0 && skillCandidates.length > 0 && !skillToken ? (
-                  <div className={s.skillGroupHead} role="presentation">命令</div>
-                ) : null}
-                {commandCandidates.map((candidate, index) => (
-                  <button
-                    key={`cmd-${candidate.token}`}
-                    type="button"
-                    className={s.skillOption}
-                    data-active={index === skillActiveIndex}
-                    data-kind="command"
-                    role="option"
-                    aria-selected={index === skillActiveIndex}
-                    onMouseEnter={() => setSkillActiveIndex(index)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => commitCommandSelection(candidate)}
-                  >
-                    <span className={s.skillCommand}>
-                      {candidate.command}
-                      {candidate.argsHint ? ` ${candidate.argsHint}` : ""}
-                    </span>
-                    <span className={s.skillMain}>
-                      <span className={s.skillName}>{candidate.displayName}</span>
-                      <span className={s.skillDesc}>{candidate.description}</span>
-                    </span>
-                    <span className={s.skillMeta}>
-                      {candidate.category}
-                    </span>
-                  </button>
-                ))}
-                {skillCandidates.length > 0 && !skillToken ? (
-                  <div className={s.skillGroupHead} role="presentation">技能</div>
-                ) : null}
-                {skillCandidates.map((candidate, index) => {
-                  const combinedIndex = commandCandidates.length + index;
-                  return (
-                    <button
-                      key={candidate.skill.name}
-                      type="button"
-                      className={s.skillOption}
-                      data-active={combinedIndex === skillActiveIndex}
-                      data-kind="skill"
-                      role="option"
-                      aria-selected={combinedIndex === skillActiveIndex}
-                      onMouseEnter={() => setSkillActiveIndex(combinedIndex)}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => commitSkillSelection(candidate)}
-                    >
-                      <span className={s.skillCommand}>{candidate.command}</span>
-                      <span className={s.skillMain}>
-                        <span className={s.skillName}>{candidate.displayName}</span>
-                        <span className={s.skillDesc}>{candidate.description}</span>
-                      </span>
-                      <span className={s.skillMeta}>
-                        {candidate.originLabel} · {candidate.categoryLabel}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {mentionPanelOpen ? (
-          <div className={s.skillPanel} role="listbox" aria-label="插入引用">
-            <div className={s.skillPanelHead}>
-              <span>
-                <ChatMentionIcon aria-hidden="true" />
-                插入引用
-              </span>
-              <small>Enter / Tab 选择，Esc 关闭</small>
-            </div>
-            {mentionLoading && mentionCandidates.length === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在搜索…" />
-            ) : mentionCandidates.length === 0 ? (
-              <div className={s.skillPanelState}>没有匹配的引用</div>
-            ) : (
-              <div ref={mentionListRef} className={s.skillList}>
-                {mentionCandidates.map((candidate, index) => (
-                  <button
-                    key={`${candidate.kind}-${candidate.insertText}-${index}`}
-                    type="button"
-                    className={s.skillOption}
-                    data-active={index === mentionActiveIndex}
-                    data-kind="mention"
-                    role="option"
-                    aria-selected={index === mentionActiveIndex}
-                    onMouseEnter={() => setMentionActiveIndex(index)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => commitMentionSelection(candidate)}
-                  >
-                    <span className={s.skillCommand}>
-                      <MentionIcon kind={candidate.kind} />
-                    </span>
-                    <span className={s.skillMain}>
-                      <span className={s.skillName}>{candidate.display}</span>
-                      {candidate.meta ? (
-                        <span className={s.skillDesc}>{candidate.meta}</span>
-                      ) : null}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
+        <ComposerPopupPanels
+          skillPanelOpen={skillPanelOpen}
+          isSkillMode={Boolean(skillToken)}
+          skillPicker={skillPicker}
+          commandCandidates={commandCandidates}
+          skillCandidates={skillCandidates}
+          skillActiveIndex={skillActiveIndex}
+          slashListRef={slashListRef}
+          onSkillHover={setSkillActiveIndex}
+          onSelectCommand={commitCommandSelection}
+          onSelectSkill={commitSkillSelection}
+          mentionPanelOpen={mentionPanelOpen}
+          mentionLoading={mentionLoading}
+          mentionCandidates={mentionCandidates}
+          mentionActiveIndex={mentionActiveIndex}
+          mentionListRef={mentionListRef}
+          onMentionHover={setMentionActiveIndex}
+          onSelectMention={commitMentionSelection}
+        />
 
         {!selectedSkill && hints && hints.length > 0 && value.length === 0 ? (
           <div className={s.hintRow}>
@@ -1785,6 +1697,14 @@ export function GooseComposer({
             </button>
           </div>
         )}
+        <ComposerModelSwitchErrorBanner
+          failure={modelOpen ? null : closedModelError}
+          disabled={modelPickerDisabled || switchingModel}
+          onRetry={() => { if (closedModelError) void selectModel(closedModelError.selection, closedModelError.asDefault); }}
+          onReopenPicker={reopenModelPickerAfterError}
+          onConfigureProvider={modelPicker?.onConfigureProvider}
+          onDismiss={() => setClosedModelError(null)}
+        />
         <ComposerRecallHint visible={recall.isRecalling} />
         {queueHint && <div className={s.hintRow} role="status">{queueHint}</div>}
         {submitError ? (
@@ -1932,12 +1852,14 @@ export function GooseComposer({
                 className={s.sendButton}
                 type="button"
                 data-mode="stop"
+                data-classic-stop={classicMode.alwaysShowStopButton ? "true" : undefined}
                 onClick={() => void onStop()}
                 disabled={disabled}
                 aria-label="停止回复"
                 title="停止回复"
               >
                 <StopIcon />
+                {classicMode.alwaysShowStopButton ? <span>停止</span> : null}
               </button>
             ) : null}
             {(!loading || busySubmitMode || !onStop) && (
@@ -1982,6 +1904,7 @@ export function GooseComposer({
           onRetrySessionModel={modelPicker?.onRetrySessionModel}
           selected={modelPicker?.selected}
           pendingRoute={modelPicker?.pendingRoute}
+          sessionBusy={modelPicker?.sessionBusy ?? loading}
           switchingModel={switchingModel}
           onSelectModel={(selection) => void selectModel(selection)}
           onSelectAndSetDefault={modelPicker?.onSelectAndSetDefault

@@ -602,11 +602,9 @@ export function useMidTurnRouteControls({
   // Promote deferred next-turn reasoning effort per (ownerProfile, sessionKey) whenever idle,
   // including when returning to a session that settled while the user was viewing another chat.
   const sessionKey = sessionRouteKey(ownerProfile, restSessionId ?? taskId ?? runtimeSessionId) ?? "";
-  const wasBusyByKeyRef = useRef<Map<string, boolean>>(new Map());
   const promotingKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!sessionKey) return;
-    wasBusyByKeyRef.current.set(sessionKey, runtimeIsBusy);
     if (runtimeIsBusy || !pendingReasoning || promotingKeysRef.current.has(sessionKey)) return;
     promotingKeysRef.current.add(sessionKey);
     const { effort: targetEffort, deferredOnServer, previousEffort } = pendingReasoning;
