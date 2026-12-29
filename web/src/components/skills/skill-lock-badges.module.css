@@ -1,0 +1,45 @@
+.agentLockBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-color-warning-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-color-warning-bg);
+  color: var(--h-color-warning-fg);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lockInfoNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--h-color-warning-fg);
+}
+
+.lockUnsupportedNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--h-text-3);
+}
+
+.readonlyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}

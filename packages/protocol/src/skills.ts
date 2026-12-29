@@ -45,12 +45,36 @@ export const SkillContentResponse = z.object({
 });
 export type SkillContentResponse = z.infer<typeof SkillContentResponse>;
 
+/** PUT /api/skills/content（Core cn.16）：覆盖写入指定技能的 SKILL.md。 */
+export const SkillContentUpdateRequest = z.object({
+  name: z.string(),
+  content: z.string(),
+  profile: z.string().optional(),
+});
+export type SkillContentUpdateRequest = z.infer<typeof SkillContentUpdateRequest>;
+
+/** PUT /api/skills/lock（Core cn.16）：锁定/解锁技能以防助手自动改写（仍允许用户手动编辑）。 */
+export const SkillLockRequest = z.object({
+  name: z.string(),
+  locked: z.boolean(),
+  profile: z.string().optional(),
+});
+export type SkillLockRequest = z.infer<typeof SkillLockRequest>;
+
+export const SkillLockResponse = z.object({
+  ok: z.boolean(),
+  name: z.string(),
+  locked: z.boolean(),
+});
+export type SkillLockResponse = z.infer<typeof SkillLockResponse>;
+
 export const SkillWriteResponse = z.object({
   success: z.boolean(),
   message: z.string().optional(),
   path: z.string().optional(),
   skill_md: z.string().optional(),
   category: z.string().optional(),
+  system_prompt_preview: z.string().optional(),
 }).passthrough();
 export type SkillWriteResponse = z.infer<typeof SkillWriteResponse>;
 

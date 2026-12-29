@@ -3,6 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invalidateAttachedSessions } from "@/lib/session-map";
+import {
+  __bumpSkillSaveSeqForTests,
+  __resetSkillSaveGuardForTests,
+  isSkillSaveUnverified404,
+} from "@/lib/skill-save-guard";
 
 const transportMocks = vi.hoisted(() => ({
   fetchJSON: vi.fn(),
@@ -28,10 +34,13 @@ vi.mock("@/hooks/use-profiles", () => ({
 
 import {
   SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
+  useCopyBuiltinSkill,
   useDeleteSkill,
   useInstallOfficialSkill,
+  useLockSkill,
   useOfficialOfflineSkills,
   useSkills,
+  useUpdateSkillContent,
 } from "./use-skills";
 
 function createWrapper() {
@@ -54,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  __resetSkillSaveGuardForTests();
 });
 
 describe("useOfficialOfflineSkills", () => {
@@ -403,5 +413,333 @@ describe("useSkills window-focus refresh (#770)", () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+});
+
+describe("useLockSkill & useUpdateSkillContent", () => {
+  it("PUTs /api/skills/lock with profile scoping and invalidates only the owning profile's skills cache", async () => {
+    transportMocks.putJSON
+      .mockResolvedValueOnce({ ok: true, name: "my-skill", locked: true })
+      .mockResolvedValueOnce({ ok: true, name: "my-skill", locked: false });
+
+    const { qc, wrapper } = createWrapper();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    // Default profile
+    const defaultHook = renderHook(() => useLockSkill(), { wrapper });
+    await act(async () => {
+      await defaultHook.result.current.mutateAsync({ name: "my-skill", locked: true });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenNthCalledWith(
+      1,
+      "/api/skills/lock",
+      { name: "my-skill", locked: true },
+      expect.anything(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+
+    // Managed secondary profile "work"
+    invalidateSpy.mockClear();
+    const workHook = renderHook(() => useLockSkill("work"), { wrapper });
+    await act(async () => {
+      await workHook.result.current.mutateAsync({ name: "my-skill", locked: false });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenNthCalledWith(
+      2,
+      "/api/skills/lock?profile=work",
+      { name: "my-skill", locked: false, profile: "work" },
+      expect.anything(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+  });
+
+  it("PUTs /api/skills/content with profile isolation and refreshes only owning profile's skills and markdown caches", async () => {
+    const newContent = "---\nname: my-skill\ndescription: Updated desc.\n---\n# Updated\n";
+    transportMocks.putJSON.mockResolvedValueOnce({
+      success: true,
+      message: "Skill 'my-skill' updated (full rewrite).",
+      path: "/tmp/.hermes/profiles/work/skills/my-skill",
+    });
+
+    const { qc, wrapper } = createWrapper();
+    qc.setQueryData(["skill-markdown", "default", "my-skill"], {
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Default.\n---\n# Default\n",
+      path: "/tmp/.hermes/skills/my-skill/SKILL.md",
+    });
+    qc.setQueryData(["skill-markdown", "work", "my-skill"], {
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Old work.\n---\n# Old work\n",
+      path: "/tmp/.hermes/profiles/work/skills/my-skill/SKILL.md",
+    });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    const { result } = renderHook(() => useUpdateSkillContent("work"), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        name: "my-skill",
+        content: newContent,
+        profile: "work",
+      });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenCalledWith(
+      "/api/skills/content?profile=work",
+      { name: "my-skill", content: newContent, profile: "work" },
+      expect.anything(),
+    );
+
+    // Work cache updated + invalidated; default cache untouched!
+    expect(qc.getQueryData(["skill-markdown", "work", "my-skill"])).toEqual({
+      name: "my-skill",
+      content: newContent,
+      path: "/tmp/.hermes/profiles/work/skills/my-skill/SKILL.md",
+    });
+    expect(qc.getQueryData(["skill-markdown", "default", "my-skill"])).toEqual({
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Default.\n---\n# Default\n",
+      path: "/tmp/.hermes/skills/my-skill/SKILL.md",
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skill-markdown", "work", "my-skill"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+  });
+
+  it("blocks concurrent double PUT for the same (profile, skill) across separate hook mounts (R1 P1-3)", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { wrapper } = createWrapper();
+    const mount1 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const mount2 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+
+    const firstPromise = mount1.result.current.mutateAsync({
+      name: "dup-save",
+      content: "---\nname: dup-save\ndescription: v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Unmount first hook and immediately try saving same skill from second mount -> MUST reject without 2nd PUT
+    mount1.unmount();
+    await expect(
+      mount2.result.current.mutateAsync({
+        name: "dup-save",
+        content: "---\nname: dup-save\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      }),
+    ).rejects.toThrow(/尚未完成/);
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ success: true });
+    await act(async () => {
+      await firstPromise;
+    });
+  });
+
+  it("drops stale out-of-order PUT completion so it never rolls back newer cached markdown (R1 P1-3)", async () => {
+    let resolveStale!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    const newerContent = "---\nname: order-skill\ndescription: Newer v2.\n---\n# v2\n";
+    qc.setQueryData(["skill-markdown", "default", "order-skill"], {
+      name: "order-skill",
+      content: newerContent,
+      path: "/tmp/.hermes/skills/order-skill/SKILL.md",
+    });
+
+    const { result } = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const stalePromise = result.current.mutateAsync({
+      name: "order-skill",
+      content: "---\nname: order-skill\ndescription: Stale v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Simulate a newer save sequence having superseded the in-flight stale request
+    __bumpSkillSaveSeqForTests("default", "order-skill");
+
+    resolveStale({ success: true });
+    await act(async () => {
+      await stalePromise;
+    });
+
+    // Newer cached content MUST NOT be rolled back to stale v1!
+    expect(qc.getQueryData(["skill-markdown", "default", "order-skill"])).toEqual({
+      name: "order-skill",
+      content: newerContent,
+      path: "/tmp/.hermes/skills/order-skill/SKILL.md",
+    });
+  });
+
+  it("keeps single-flight save lock stable across WebSocket reconnects (invalidateAttachedSessions) (R2 P1-3)", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { wrapper } = createWrapper();
+    const hook1 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const hook2 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+
+    const p1 = hook1.result.current.mutateAsync({
+      name: "ws-skill",
+      content: "---\nname: ws-skill\ndescription: v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Simulate WebSocket disconnect/reconnect incrementing attachmentGeneration()
+    invalidateAttachedSessions();
+
+    // Concurrent second PUT MUST STILL be rejected (single-flight key did NOT drift!)
+    await expect(
+      hook2.result.current.mutateAsync({
+        name: "ws-skill",
+        content: "---\nname: ws-skill\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      }),
+    ).rejects.toThrow(/尚未完成/);
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ success: true });
+    await act(async () => {
+      await p1;
+    });
+  });
+
+  it("persists 404 save guard and invalidates target profile even if the hook unmounts before PUT rejects (R4 P1-1)", async () => {
+    let reject404!: (err: Error) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          reject404 = reject;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    qc.setQueryData(["skills", "default"], [
+      { name: "gone-skill", description: "Gone", category: "devops", enabled: true, provenance: "agent" },
+    ]);
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    const { result, unmount } = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const savePromise = result.current
+      .mutateAsync({
+        name: "gone-skill",
+        content: "---\nname: gone-skill\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      })
+      .catch((err) => err);
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Switch away (unmount hook) BEFORE PUT returns 404!
+    unmount();
+
+    reject404(new Error('HTTP 404: {"detail":"Skill \'gone-skill\' not found."}'));
+    const err = await savePromise;
+    expect(err).toBeInstanceOf(Error);
+
+    expect(isSkillSaveUnverified404("default", "gone-skill")).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+  });
+
+  it("invalidates only the initiating variables.profile on late copy completion after switching active profile (R4 P2)", async () => {
+    let resolvePost!: (v: unknown) => void;
+    transportMocks.fetchJSON.mockResolvedValueOnce({
+      name: "maps",
+      content: "---\nname: maps\ndescription: Maps.\n---\n# Maps\n",
+      path: "/tmp/.hermes/skills/maps/SKILL.md",
+    });
+    transportMocks.postJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    profileMocks.active = "default";
+
+    const { result, rerender } = renderHook(() => useCopyBuiltinSkill(null), { wrapper });
+    const copyPromise = result.current.mutateAsync({
+      sourceName: "maps",
+      name: "maps-custom",
+      category: "productivity",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.postJSON).toHaveBeenCalledTimes(1));
+
+    // Switch active profile to "work" and rerender hook while POST is in flight!
+    profileMocks.active = "work";
+    rerender();
+
+    resolvePost({ success: true });
+    await act(async () => {
+      await copyPromise;
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skill-markdown", "default", "maps-custom"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["skills", "work"] }),
+    );
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["skill-markdown", "work", "maps-custom"] }),
+    );
   });
 });

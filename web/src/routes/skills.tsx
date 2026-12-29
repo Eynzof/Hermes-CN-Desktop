@@ -21,12 +21,13 @@ import {
 } from "@hermes/shared-ui";
 import {
   useBundledSkills,
-  useCopyBuiltinSkill,
   useSkills,
   useSwitchBundledSkills,
-  useToggleSkill,
 } from "@/hooks/use-skills";
 import { useSafeSkillDelete } from "@/hooks/use-safe-skill-delete";
+import { useSkillEditorSession } from "@/hooks/use-skill-editor-session";
+import { useSkillLockController } from "@/hooks/use-skill-lock";
+import { useSkillToggleController } from "@/hooks/use-skill-toggle";
 import {
   useActiveProfileName,
   useManagementProfile,
@@ -39,12 +40,15 @@ import {
   resolveSkillCategory,
   skillTranslations,
   translateCategory,
-  translateSkill,
 } from "@/lib/skill-translations";
 import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
 import { CopySkillDialog } from "@/components/skills/copy-skill-dialog";
+import {
+  suggestedSkillCopyName,
+  useSkillCopyDialog,
+} from "@/components/skills/use-skill-copy-dialog";
 import { OfflineOfficialSkillsPanel } from "@/components/skills/offline-official-skills-panel";
 import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
 import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
@@ -57,7 +61,7 @@ import {
   type SkillLang,
   type SkillTab,
 } from "./skills-panels";
-export { CategorySwitch };
+export { CategorySwitch, suggestedSkillCopyName };
 import s from "./skills.module.css";
 
 type Tab = SkillTab;
@@ -69,18 +73,6 @@ export function childPath(parent: string | undefined, child: string): string | n
   if (!normalized) return null;
   const separator = normalized.includes("\\") ? "\\" : "/";
   return `${normalized}${separator}${child}`;
-}
-
-export function suggestedSkillCopyName(source: string, existing: readonly string[]): string {
-  const occupied = new Set(existing);
-  const base = `${source}-custom`.slice(0, 64).replace(/[._-]+$/, "") || "custom-skill";
-  if (!occupied.has(base)) return base;
-  for (let suffix = 2; suffix < 10_000; suffix += 1) {
-    const marker = `-${suffix}`;
-    const candidate = `${base.slice(0, 64 - marker.length).replace(/[._-]+$/, "")}${marker}`;
-    if (!occupied.has(candidate)) return candidate;
-  }
-  return "custom-skill";
 }
 
 export function resolveSkillsManagementScope(
@@ -164,7 +156,6 @@ export function SkillsRoute() {
   }, [awaitingDeepLink, scope, setSearchParams]);
 
   const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
-  const toggleSkill = useToggleSkill(scope);
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
@@ -176,23 +167,42 @@ export function SkillsRoute() {
     }
     return set;
   }, [bundledStatus, skills]);
-  const copyBuiltinSkill = useCopyBuiltinSkill(scope);
   const [tab, setTab] = useState<Tab>("builtin");
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("zh");
-  const [copyDialogOpen, setCopyDialogOpen] = useState(false);
-  const [copySourceName, setCopySourceName] = useState("");
-  const [copyName, setCopyName] = useState("");
-  const [copyValidationError, setCopyValidationError] = useState("");
   const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  const [toggleErrors, setToggleErrors] = useState<Array<{ key: string; owner: string; message: string }>>([]);
-  const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingToggleKeysRef = useRef<Set<string>>(new Set());
+  const pendingDeepLinkSkillRef = useRef<string | null>(null);
   const selectedFromQuery = searchParams.get("skill");
 
   const managedProfileName = scope || active;
+  const managedProfileRef = useRef(managedProfileName);
+  managedProfileRef.current = managedProfileName;
+  const {
+    handleToggleSkill,
+    isSkillTogglePending,
+    visibleToggleErrors,
+    dismissToggleErrors,
+  } = useSkillToggleController({
+    scope,
+    managedProfileName,
+    essential,
+  });
+  const {
+    editingTarget,
+    editorDirtyRef,
+    handleEditorDirtyChange,
+    startEditing,
+    clearEditing,
+    runAfterDiscardGuard,
+  } = useSkillEditorSession({
+    managedProfileName,
+    onRestoredDraft: (restoredName) => {
+      setTab("user");
+      setSelectedName(restoredName);
+    },
+  });
   const { handleDeleteSkill, isSkillDeletePending } = useSafeSkillDelete({
     scope,
     managedProfileName,
@@ -201,15 +211,14 @@ export function SkillsRoute() {
     refetch,
     onDeleted: (deletedName) => {
       setSelectedName((current) => (current === deletedName ? null : current));
+      clearEditing(deletedName);
     },
     onFeedback: setUserActionMessage,
   });
 
   useEffect(() => {
     setUserActionMessage(null);
-    toggleSkill.reset?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope]);
+  }, [scope, active]);
 
   const effectiveSkills = useMemo(
     () =>
@@ -238,19 +247,32 @@ export function SkillsRoute() {
   )?.path;
   const userSkillsPath = childPath(managedProfilePath, "skills");
 
-  const selectCopySource = (sourceName: string) => {
-    setCopySourceName(sourceName);
-    setCopyName(suggestedSkillCopyName(sourceName, (skills ?? []).map((skill) => skill.name)));
-    setCopyValidationError("");
-    copyBuiltinSkill.reset();
-  };
-
-  const openCopyDialog = () => {
-    const first = builtin[0];
-    if (!first) return;
-    selectCopySource(first.name);
-    setCopyDialogOpen(true);
-  };
+  const copyDialog = useSkillCopyDialog({
+    scope,
+    effectiveProfile: managedProfileName,
+    skills,
+    builtin,
+    refetch,
+    onCopied: (name, copiedProfile) => {
+      if (copiedProfile !== managedProfileRef.current) return;
+      if (editorDirtyRef.current) {
+        setUserActionMessage({
+          tone: "ok",
+          text: `已创建 ${name}，当前有未保存修改，已保留在当前编辑页。`,
+        });
+        return;
+      }
+      clearEditing();
+      setSelectedName(name);
+      setFilter("all");
+      setSearch("");
+      setTab("user");
+      setUserActionMessage({
+        tone: "ok",
+        text: `已创建 ${name}，可以打开目录继续编辑。`,
+      });
+    },
+  });
 
   const openUserSkillsDirectory = async () => {
     setUserActionMessage(null);
@@ -278,87 +300,50 @@ export function SkillsRoute() {
     }
   };
 
-  const submitSkillCopy = async () => {
-    const name = copyName.trim();
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) {
-      setCopyValidationError("名称只能用小写字母、数字、点、下划线或连字符，长度 1–64 位，并以字母或数字开头。");
-      return;
-    }
-    if ((skills ?? []).some((skill) => skill.name === name)) {
-      setCopyValidationError("已经有同名的技能了，请换一个名称。");
-      return;
-    }
-    const source = builtin.find((skill) => skill.name === copySourceName);
-    if (!source) {
-      setCopyValidationError("请选择要复制的内置技能。");
-      return;
-    }
-    setCopyValidationError("");
-    try {
-      await copyBuiltinSkill.mutateAsync({
-        sourceName: source.name,
-        name,
-        category: source.category,
-      });
-      await refetch();
-      setSelectedName(name);
-      setFilter("all");
-      setSearch("");
-      setTab("user");
-      setCopyDialogOpen(false);
-      setUserActionMessage({
-        tone: "ok",
-        text: `已创建 ${name}，可以打开目录继续编辑。`,
-      });
-    } catch {
-      // Mutation state renders the backend's validated error below.
-    }
-  };
-
   useEffect(() => {
-    if (!selectedFromQuery || !skills?.length) return;
+    if (!selectedFromQuery) {
+      pendingDeepLinkSkillRef.current = null;
+      return;
+    }
+    if (!skills?.length) return;
     if (urlProfile && urlProfile !== active && scope !== urlProfile) return;
     const target = skills.find((sk) => sk.name === selectedFromQuery);
     if (!target) return;
-    setTab(isUserSkill(target) ? "user" : "builtin");
-    setFilter("all");
-    setSearch("");
-    setSelectedName(target.name);
-    setSearchParams(
-      (prev) => {
-        if (!prev.has("skill")) return prev;
-        const next = new URLSearchParams(prev);
-        next.delete("skill");
-        return next;
-      },
-      { replace: true },
-    );
-  }, [active, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
+    if (pendingDeepLinkSkillRef.current === target.name) return;
 
-  const visibleToggleErrors = toggleErrors.filter((entry) => entry.owner === managedProfileName);
+    const stripSkillQuery = () => {
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("skill")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("skill");
+          return next;
+        },
+        { replace: true },
+      );
+    };
 
-  const toggleKeyOf = (owner: string, skillName: string) => `${owner}:${skillName}`;
-  const isSkillTogglePending = (skillName: string): boolean =>
-    pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName));
-
-  const handleToggleSkill = async (sk: SkillInfo) => {
-    const owner = managedProfileName;
-    const key = toggleKeyOf(owner, sk.name);
-    if (isRequiredCoreSkill(sk, essential) || pendingToggleKeysRef.current.has(key)) return;
-    pendingToggleKeysRef.current.add(key);
-    setToggleErrors((prev) => prev.filter((entry) => entry.key !== key));
-    setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
-    try {
-      await toggleSkill.mutateAsync({ name: sk.name, enabled: !sk.enabled });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || "未知错误");
-      const message = `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`;
-      setToggleErrors((prev) => [...prev.filter((entry) => entry.key !== key), { key, owner, message }]);
-    } finally {
-      pendingToggleKeysRef.current.delete(key);
-      setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
+    if (editingTarget && editingTarget.profile === managedProfileName && editingTarget.skill.name === target.name) {
+      stripSkillQuery();
+      return;
     }
-  };
+
+    pendingDeepLinkSkillRef.current = target.name;
+    runAfterDiscardGuard(
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        setTab(isUserSkill(target) ? "user" : "builtin");
+        setFilter("all");
+        setSearch("");
+        setSelectedName(target.name);
+        stripSkillQuery();
+      },
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        stripSkillQuery();
+      },
+    );
+  }, [active, editingTarget, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
 
   // 过滤 + 搜索
   const filtered = useMemo(() => {
@@ -404,9 +389,33 @@ export function SkillsRoute() {
     });
   }, [filtered]);
 
-  // 选中态：默认选第一个
-  const selected =
-    filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null;
+  // 编辑中保持当前编辑项聚焦，避免搜索、筛选、停用或 404 重拉静默卸载脏编辑器。
+  const activeEditingTarget =
+    editingTarget && editingTarget.profile === managedProfileName ? editingTarget : null;
+  const liveEditingSkill = activeEditingTarget
+    ? (effectiveSkills.find((sk) => sk.name === activeEditingTarget.skill.name) ?? null)
+    : null;
+  const editingTargetMissing = Boolean(activeEditingTarget && !liveEditingSkill);
+
+  // 选中态：编辑中锁定当前目标，否则默认选第一个
+  const selected = activeEditingTarget
+    ? (liveEditingSkill ?? activeEditingTarget.skill)
+    : (filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null);
+
+  const {
+    handleToggleLock,
+    isSkillLockPending,
+    visibleLockErrors,
+    dismissLockErrors,
+    lockUnsupported,
+  } = useSkillLockController({
+    scope,
+    managedProfileName,
+    selectedSkillName: selected?.name ?? null,
+    skills: effectiveSkills,
+    listStaleOrFailed: isError,
+    refetch,
+  });
 
   const tabActions = (
     <div className={s.tabActions}>
@@ -415,7 +424,7 @@ export function SkillsRoute() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={openCopyDialog}
+          onClick={() => runAfterDiscardGuard(() => copyDialog.openCopyDialog())}
           disabled={builtin.length === 0}
           leadingIcon={<CtrlPlusIcon size={12} />}
         >
@@ -458,9 +467,12 @@ export function SkillsRoute() {
         ] satisfies readonly PageTabItem<Tab>[]}
         value={tab}
         onValueChange={(nextTab) => {
-          setTab(nextTab);
-          setSelectedName(null);
-          if (nextTab !== "user") setUserActionMessage(null);
+          if (nextTab === tab) return;
+          runAfterDiscardGuard(() => {
+            setTab(nextTab);
+            setSelectedName(null);
+            if (nextTab !== "user") setUserActionMessage(null);
+          });
         }}
         end={tabActions}
       />
@@ -470,12 +482,19 @@ export function SkillsRoute() {
           <ProfileScopeBanner
             scope={scope}
             profileNames={profileNames}
-            onSelect={(name) => setMgmt(name && name !== active ? name : null)}
+            onSelect={(name) => {
+              const nextScope = name && name !== active ? name : null;
+              if (nextScope === scope) return;
+              runAfterDiscardGuard(() => {
+                setMgmt(nextScope);
+              });
+            }}
           />
         </div>
       )}
 
-      {visibleToggleErrors.length > 0 && (tab === "builtin" || tab === "user") && (
+      {(visibleToggleErrors.length > 0 || visibleLockErrors.length > 0) &&
+        (tab === "builtin" || tab === "user") && (
         <div className={s.scopeRail}>
           <Alert
             tone="error"
@@ -487,8 +506,8 @@ export function SkillsRoute() {
                 variant="ghost"
                 size="xs"
                 onClick={() => {
-                  setToggleErrors((prev) => prev.filter((entry) => entry.owner !== managedProfileName));
-                  toggleSkill.reset?.();
+                  dismissToggleErrors();
+                  dismissLockErrors();
                 }}
               >
                 关闭
@@ -496,6 +515,9 @@ export function SkillsRoute() {
             )}
           >
             {visibleToggleErrors.map((entry) => (
+              <div key={entry.key}>{entry.message}</div>
+            ))}
+            {visibleLockErrors.map((entry) => (
               <div key={entry.key}>{entry.message}</div>
             ))}
           </Alert>
@@ -526,6 +548,31 @@ export function SkillsRoute() {
         </div>
       )}
 
+      {isError && (Boolean(skills?.length) || Boolean(activeEditingTarget)) && (tab === "builtin" || tab === "user") && (
+        <div className={s.scopeRail}>
+          <Alert
+            tone="error"
+            size="sm"
+            layout="inline"
+            role="alert"
+            actions={(
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={isFetching}
+                loading={isFetching}
+                onClick={() => void refetch()}
+              >
+                重试
+              </Button>
+            )}
+          >
+            技能列表刷新失败：{error instanceof Error ? error.message : "未知错误"}
+          </Alert>
+        </div>
+      )}
+
       {/* 主体 */}
       {tab === "official" ? (
         <OfflineOfficialSkillsPanel
@@ -543,7 +590,7 @@ export function SkillsRoute() {
         <SkillUsageStats profileOverride={scope} />
       ) : isLoading ? (
         <LoadingState variant="page" label="正在加载技能…" />
-      ) : isError ? (
+      ) : isError && !skills?.length && !activeEditingTarget ? (
         <div className={s.statePane} role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <span>技能加载失败：{error instanceof Error ? error.message : "未知错误"}</span>
@@ -552,12 +599,12 @@ export function SkillsRoute() {
             </Button>
           </div>
         </div>
-      ) : tab === "user" && user.length === 0 ? (
+      ) : tab === "user" && user.length === 0 && !activeEditingTarget ? (
         <UserEmptyState
           canCopy={builtin.length > 0}
           canOpen={Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath)}
           message=""
-          onCopy={openCopyDialog}
+          onCopy={() => copyDialog.openCopyDialog()}
           onOpen={() => void openUserSkillsDirectory()}
         />
       ) : (
@@ -650,7 +697,12 @@ export function SkillsRoute() {
                           key={sk.name}
                           skill={sk}
                           active={selected?.name === sk.name}
-                          onSelect={() => setSelectedName(sk.name)}
+                          onSelect={() => {
+                            if (sk.name === selected?.name) return;
+                            runAfterDiscardGuard(() => {
+                              setSelectedName(sk.name);
+                            });
+                          }}
                           onToggle={() => void handleToggleSkill(sk)}
                           showBuiltinTag={tab === "builtin" && selected?.name === sk.name}
                           essential={required}
@@ -683,14 +735,37 @@ export function SkillsRoute() {
               tab={tab}
               lang={lang}
               setLang={setLang}
+              profileName={managedProfileName}
               profileOverride={scope}
               essential={isRequiredCoreSkill(selected, essential)}
               pending={isSkillTogglePending(selected.name)}
-              deletable={tab === "user" && isSkillDeletable(selected, essential)}
+              lockPending={isSkillLockPending(selected.name)}
+              lockUnsupported={lockUnsupported}
+              editingSeed={activeEditingTarget?.skill.name === selected.name ? activeEditingTarget : null}
+              targetMissing={editingTargetMissing && activeEditingTarget?.skill.name === selected.name}
+              listStaleOrFailed={isError}
+              listFetching={isFetching}
+              listDataUpdatedAt={dataUpdatedAt ?? 0}
+              deletable={tab === "user" && !editingTargetMissing && isSkillDeletable(selected, essential)}
               deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
               deleting={isSkillDeletePending(selected.name)}
               onToggle={() => void handleToggleSkill(selected)}
+              onToggleLock={(loadedPath, capturedPath) =>
+                void handleToggleLock(selected, loadedPath, capturedPath)
+              }
               onDelete={() => void handleDeleteSkill(selected)}
+              onStartEdit={(initialContent, capturedPath) => {
+                setUserActionMessage(null);
+                startEditing(selected, initialContent, capturedPath);
+              }}
+              onCancelEdit={() => clearEditing(selected.name)}
+              onSavedEdit={(msg) => {
+                clearEditing(selected.name);
+                setUserActionMessage({ tone: "ok", text: msg });
+              }}
+              onEditorDirtyChange={handleEditorDirtyChange}
+              onCopyBuiltin={tab === "builtin" ? () => copyDialog.openCopyDialog(selected.name) : undefined}
+              onRefetchSkills={() => void refetch()}
             />
           ) : (
             <section className={s.detail}>
@@ -701,31 +776,17 @@ export function SkillsRoute() {
       )}
 
       <CopySkillDialog
-        open={copyDialogOpen}
-        onOpenChange={(open) => {
-          setCopyDialogOpen(open);
-          if (!open) {
-            setCopyValidationError("");
-            copyBuiltinSkill.reset();
-          }
-        }}
+        open={copyDialog.open}
+        onOpenChange={copyDialog.handleOpenChange}
         builtinSkills={builtin}
-        sourceName={copySourceName}
-        onSelectSource={selectCopySource}
-        copyName={copyName}
-        onCopyNameChange={(nextName) => {
-          setCopyName(nextName);
-          setCopyValidationError("");
-          copyBuiltinSkill.reset();
-        }}
-        validationError={copyValidationError}
-        submitError={
-          copyBuiltinSkill.isError
-            ? (copyBuiltinSkill.error instanceof Error ? copyBuiltinSkill.error.message : "复制技能失败。")
-            : ""
-        }
-        submitting={copyBuiltinSkill.isPending}
-        onSubmit={() => void submitSkillCopy()}
+        sourceName={copyDialog.sourceName}
+        onSelectSource={copyDialog.selectSource}
+        copyName={copyDialog.copyName}
+        onCopyNameChange={copyDialog.handleCopyNameChange}
+        validationError={copyDialog.validationError}
+        submitError={copyDialog.submitError}
+        submitting={copyDialog.submitting}
+        onSubmit={() => void copyDialog.submit()}
       />
     </main>
   );

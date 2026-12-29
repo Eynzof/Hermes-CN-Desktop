@@ -83,3 +83,98 @@ export function formatSkillDeleteError(skillName: string, error: unknown): {
     shouldRefetch: false,
   };
 }
+
+function isRouteNotFoundDetail(detail: string): boolean {
+  const trimmed = detail.trim();
+  return !trimmed || /^(?:not found|http 404:?)$/i.test(trimmed);
+}
+
+export function isUnsupportedLockEndpointError(error: unknown): boolean {
+  const { status, detail } = parseSkillHttpError(error);
+  if (status === 405 || status === 501) return true;
+  if (status === 404 && isRouteNotFoundDetail(detail)) return true;
+  return false;
+}
+
+export function formatSkillLockError(
+  skillName: string,
+  nextLocked: boolean,
+  error: unknown,
+): {
+  message: string;
+  unsupported: boolean;
+  shouldRefetch: boolean;
+} {
+  const { status, detail } = parseSkillHttpError(error);
+  const verb = nextLocked ? "锁定" : "解锁";
+  if (isUnsupportedLockEndpointError(error)) {
+    return {
+      message: "当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。",
+      unsupported: true,
+      shouldRefetch: false,
+    };
+  }
+  if (status === 404) {
+    return {
+      message: `技能「${skillName}」已不存在，已为你刷新列表。`,
+      unsupported: false,
+      shouldRefetch: true,
+    };
+  }
+  if (status === 500) {
+    return {
+      message: `${verb}技能「${skillName}」失败：服务端无法写入锁定记录（${detail}）。`,
+      unsupported: false,
+      shouldRefetch: false,
+    };
+  }
+  return {
+    message: `${verb}技能「${skillName}」失败：${detail}`,
+    unsupported: false,
+    shouldRefetch: false,
+  };
+}
+
+export function formatSkillContentSaveError(
+  skillName: string,
+  error: unknown,
+): {
+  message: string;
+  shouldRefetch: boolean;
+  unsupported: boolean;
+} {
+  const { status, detail } = parseSkillHttpError(error);
+  if (status === 405 || status === 501 || (status === 404 && isRouteNotFoundDetail(detail))) {
+    return {
+      message: "当前内核版本不支持页内保存 SKILL.md，请升级内核或前往技能目录手动编辑。",
+      shouldRefetch: false,
+      unsupported: true,
+    };
+  }
+  if (status === 400) {
+    return {
+      message: `保存失败，SKILL.md 格式或内容未通过内核校验：${detail}`,
+      shouldRefetch: false,
+      unsupported: false,
+    };
+  }
+  if (status === 404) {
+    return {
+      message: `保存失败：技能「${skillName}」已不存在，已为你刷新列表。`,
+      shouldRefetch: true,
+      unsupported: false,
+    };
+  }
+  if (status === 500) {
+    return {
+      message: `保存失败：内核写入 SKILL.md 时发生错误（${detail}）。`,
+      shouldRefetch: false,
+      unsupported: false,
+    };
+  }
+  return {
+    message: `保存技能「${skillName}」失败：${detail}`,
+    shouldRefetch: false,
+    unsupported: false,
+  };
+}

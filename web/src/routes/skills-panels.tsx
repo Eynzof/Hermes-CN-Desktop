@@ -1,16 +1,23 @@
+import { useEffect, useRef } from "react";
 import {
   ChatCopyIcon,
   ChatDeleteIcon,
+  ChatEditIcon,
   CtrlPlusIcon,
   DocFolderIcon,
   NavExternalIcon,
   NavUserIcon,
+  SysInfoIcon,
   SysLockIcon,
+  SysShieldIcon,
+  SysShieldOkIcon,
+  SysUnlockIcon,
   UiLanguageIcon,
 } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
-import { Button, LoadingState } from "@hermes/shared-ui";
+import { Alert, Button, LoadingState } from "@hermes/shared-ui";
 import { useSkillMarkdown } from "@/hooks/use-skills";
+import type { EditingSkillTarget } from "@/hooks/use-skill-editor-session";
 import { Pill, Dot } from "@/components/ui/pill";
 import {
   resolveSkillCategory,
@@ -22,9 +29,15 @@ import { requiredSkillLockReason } from "@/lib/required-skills";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
+  detectSkillPathConflict,
+  isSkillEditable,
+  isSkillLockable,
   resolveSkillOrigin,
   skillDirectory,
 } from "@/lib/skill-origin";
+import { SkillEditorPanel } from "@/components/skills/skill-editor-panel";
+import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
+import lockStyles from "@/components/skills/skill-lock-badges.module.css";
 import s from "./skills.module.css";
 
 export type SkillTab = "builtin" | "official" | "market" | "stats" | "user";
@@ -107,6 +120,10 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential, pending
   const isTranslated = skill.name in skillTranslations;
   const effectiveEnabled = essential || skill.enabled;
   const lockReason = essential ? requiredSkillLockReason(skill.name) : undefined;
+  const rowCanEdit = !essential && isSkillEditable(skill);
+  const agentLockTooltip = rowCanEdit
+    ? "已开启防改写锁定：禁止助手自动改写，仍允许你手动编辑"
+    : "桌面端默认保持内置/必选技能只读，锁定后同时禁止助手自动改写；如需修改请先复制为我的技能";
 
   return (
     <div
@@ -127,6 +144,16 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential, pending
       <div className={s.skillRowHead}>
         <span className={s.skillRowName}>{tr.displayName}</span>
         <span className={s.skillToggleSlot} onClick={(e) => e.stopPropagation()}>
+          {skill.locked ? (
+            <span
+              className={lockStyles.agentLockBadge}
+              data-testid={`skill-row-locked-${skill.name}`}
+              title={agentLockTooltip}
+            >
+              <SysShieldOkIcon size={12} aria-hidden="true" />
+              防改写
+            </span>
+          ) : null}
           {essential ? (
             <>
               <span className={s.requiredBadge} title={lockReason}>
@@ -171,19 +198,41 @@ export interface SkillDetailProps {
   tab: SkillTab;
   lang: SkillLang;
   setLang: (l: SkillLang) => void;
+  profileName: string;
   profileOverride?: string | null;
   essential: boolean;
   pending?: boolean;
+  lockPending?: boolean;
+  lockUnsupported?: boolean;
+  editingSeed?: EditingSkillTarget | null;
+  targetMissing?: boolean;
+  listStaleOrFailed?: boolean;
+  listFetching?: boolean;
+  listDataUpdatedAt?: number;
   deletable?: boolean;
   deleteBlockReason?: string | null;
   deleting?: boolean;
   onToggle: () => void;
+  onToggleLock?: (loadedContentPath: string | null, capturedEditPath: string | null) => void;
   onDelete?: () => void;
+  onStartEdit?: (initialContent: string, capturedPath: string) => void;
+  onCancelEdit?: () => void;
+  onSavedEdit?: (message: string) => void;
+  onEditorDirtyChange?: (dirty: boolean) => void;
+  onCopyBuiltin?: () => void;
+  onRefetchSkills?: () => void;
 }
 
 export function SkillDetail({
   essential,
   pending = false,
+  lockPending = false,
+  lockUnsupported = false,
+  editingSeed = null,
+  targetMissing = false,
+  listStaleOrFailed = false,
+  listFetching = false,
+  listDataUpdatedAt = 0,
   deletable = false,
   deleteBlockReason = null,
   deleting = false,
@@ -191,9 +240,17 @@ export function SkillDetail({
   tab,
   lang,
   setLang,
+  profileName,
   profileOverride,
   onToggle,
+  onToggleLock,
   onDelete,
+  onStartEdit,
+  onCancelEdit,
+  onSavedEdit,
+  onEditorDirtyChange,
+  onCopyBuiltin,
+  onRefetchSkills,
 }: SkillDetailProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
@@ -203,11 +260,44 @@ export function SkillDetail({
   const lockReason = essential ? requiredSkillLockReason(skill.name) : undefined;
   const markdownQuery = useSkillMarkdown(skill.name, profileOverride);
   const markdown = markdownQuery.data;
+  const markdownReady = Boolean(markdown && markdown.name === skill.name);
+  const canEdit = !essential && isSkillEditable(skill);
+  const canLock = isSkillLockable(skill);
+  const capturedEditPath =
+    editingSeed?.capturedPath ?? getParkedSkillDraft(profileName, skill.name)?.capturedPath ?? null;
+  const pathConflict = detectSkillPathConflict(
+    skill,
+    markdownReady ? markdown?.path : null,
+    capturedEditPath,
+  );
+  // Deduplicated one-shot list refresh when an initial path conflict is detected (R2 P2-1).
+  const autoRefetchedConflictRef = useRef<string | null>(null);
+  const conflictSignature = pathConflict
+    ? `${profileName}::${skill.name}::${skill.skill_file ?? skill.source_path ?? ""}::${markdownReady ? (markdown?.path ?? "") : ""}::${capturedEditPath ?? ""}`
+    : null;
+  useEffect(() => {
+    if (!conflictSignature || !onRefetchSkills) {
+      autoRefetchedConflictRef.current = null;
+      return;
+    }
+    if (autoRefetchedConflictRef.current === conflictSignature) return;
+    autoRefetchedConflictRef.current = conflictSignature;
+    onRefetchSkills();
+  }, [conflictSignature, onRefetchSkills]);
+
+  // Keep an active editor mounted even across transient editable -> bundled -> editable flickers (R2 P1-5).
+  const targetReadOnly = Boolean(editingSeed && !canEdit);
+  const showEditor = Boolean(editingSeed);
   const skillFile = markdown?.path || skill.skill_file || "";
   const resolvedSourcePath =
     skill.source_path || (markdown?.path ? skillDirectory(markdown.path) : "");
   const sourcePath =
     resolvedSourcePath || (markdownQuery.isError ? "内核没有返回来源目录" : "正在读取来源目录…");
+  const lockToggleTitle = skill.locked
+    ? "解除防改写锁定，允许助手自动更新此技能"
+    : canEdit
+      ? "锁定防改写：禁止助手自动改写，仍允许你手动编辑"
+      : "锁定防改写：禁止助手自动改写（内置/必选技能在桌面端默认只读，如需修改请先复制为我的技能）";
 
   return (
     <section className={s.detail}>
@@ -227,8 +317,8 @@ export function SkillDetail({
             <Pill>分类 · {cnCategory}</Pill>
             {skill.locked ? (
               <Pill tone="warn">
-                <SysLockIcon size={12} aria-hidden="true" />
-                已锁定
+                <SysShieldOkIcon size={12} aria-hidden="true" />
+                防改写已锁
               </Pill>
             ) : null}
             {skill.pinned ? <Pill>已固定</Pill> : null}
@@ -259,13 +349,50 @@ export function SkillDetail({
                 {pending ? "处理中…" : skill.enabled ? "停用" : "启用"}
               </button>
             )}
+            {canLock && onToggleLock ? (
+              lockUnsupported ? (
+                <button
+                  type="button"
+                  className={s.btn}
+                  disabled
+                  title="当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。"
+                >
+                  <SysShieldIcon size={12} aria-hidden="true" />
+                  防改写锁不可用
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={s.btn}
+                  disabled={lockPending || deleting}
+                  aria-busy={lockPending || undefined}
+                  onClick={() =>
+                    onToggleLock(markdownReady ? (markdown?.path ?? null) : null, capturedEditPath)
+                  }
+                  title={lockToggleTitle}
+                >
+                  {skill.locked ? (
+                    <SysUnlockIcon size={12} aria-hidden="true" />
+                  ) : (
+                    <SysShieldIcon size={12} aria-hidden="true" />
+                  )}
+                  {lockPending
+                    ? skill.locked
+                      ? "解锁中…"
+                      : "锁定中…"
+                    : skill.locked
+                      ? "解除锁定"
+                      : "锁定防改写"}
+                </button>
+              )
+            ) : null}
             {deletable && onDelete ? (
               <Button
                 type="button"
                 variant="outline"
                 tone="danger"
                 size="md"
-                disabled={pending || deleting}
+                disabled={pending || deleting || showEditor}
                 loading={deleting}
                 leadingIcon={deleting ? undefined : <ChatDeleteIcon size={12} />}
                 onClick={onDelete}
@@ -289,15 +416,44 @@ export function SkillDetail({
         )}
 
         {tab === "builtin" && (
-          <div className={s.readonlyNotice}>
-            <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
-            <span>
-              {essential
-                ? `${lockReason} 如需参考或改写，可复制一份到“我的技能”。`
-                : "内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。"}
-            </span>
+          <div className={lockStyles.readonlyRow}>
+            <div className={s.readonlyNotice}>
+              <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
+              <span>
+                {essential
+                  ? `${lockReason} 如需参考或改写，可复制一份到“我的技能”。`
+                  : "内置只读技能，仅支持启停；如需修改请复制一份到“我的技能”。"}
+              </span>
+            </div>
+            {onCopyBuiltin ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                leadingIcon={<CtrlPlusIcon size={12} />}
+                onClick={onCopyBuiltin}
+              >
+                复制为我的技能
+              </Button>
+            ) : null}
           </div>
         )}
+        {skill.locked ? (
+          <div className={lockStyles.lockInfoNotice} role="note">
+            <SysShieldOkIcon size={12} aria-hidden="true" />
+            <span>
+              {canEdit
+                ? "已开启防改写锁定：禁止助手自动改写或整理此技能，仍允许你手动编辑 SKILL.md（与「系统必选」的不可停用无关）。"
+                : "桌面端默认保持内置/必选技能只读，锁定后同时禁止助手自动改写；如需修改请先复制为我的技能。"}
+            </span>
+          </div>
+        ) : null}
+        {lockUnsupported ? (
+          <div className={lockStyles.lockUnsupportedNotice} role="status">
+            <SysInfoIcon size={12} aria-hidden="true" />
+            <span>当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。</span>
+          </div>
+        ) : null}
         {tab === "user" && !deletable && deleteBlockReason && (
           <div className={s.readonlyNotice}>
             <SysLockIcon size={12} className={s.readonlyLock} aria-hidden="true" />
@@ -353,29 +509,102 @@ export function SkillDetail({
           <div className={s.secHead}>
             <h2>SKILL.md</h2>
             <div className={s.secHeadRight}>
-              {markdown?.content ? (
+              {!showEditor && markdown?.content ? (
                 <CopyButton text={markdown.content} className={s.btn}>
                   <ChatCopyIcon size={12} />
                   复制 Markdown
                 </CopyButton>
               ) : null}
+              {!showEditor && canEdit && onStartEdit ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<ChatEditIcon size={12} />}
+                  disabled={
+                    markdownQuery.isLoading ||
+                    markdownQuery.isError ||
+                    !markdownReady ||
+                    Boolean(pathConflict) ||
+                    deleting
+                  }
+                  onClick={() => {
+                    if (!markdown || !markdownReady || pathConflict) return;
+                    onStartEdit(markdown.content, markdown.path);
+                  }}
+                >
+                  编辑 SKILL.md
+                </Button>
+              ) : null}
+              {!showEditor && !canEdit && tab === "builtin" && onCopyBuiltin ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  leadingIcon={<CtrlPlusIcon size={12} />}
+                  onClick={onCopyBuiltin}
+                >
+                  复制为我的技能
+                </Button>
+              ) : null}
             </div>
           </div>
-          <div className={s.markdownCard} aria-busy={markdownQuery.isFetching}>
-            {markdownQuery.isLoading ? (
-              <LoadingState variant="block" label="正在读取 SKILL.md…" />
-            ) : markdownQuery.isError ? (
-              <div className={s.markdownState} data-tone="error">
-                读取失败：{markdownQuery.error instanceof Error ? markdownQuery.error.message : "未知错误"}
-              </div>
-            ) : markdown?.content ? (
-              <div className={s.skillMarkdown}>
-                <MarkdownText text={markdownWithoutFrontmatter(markdown.content)} />
-              </div>
-            ) : (
-              <div className={s.markdownState}>SKILL.md 是空的。</div>
-            )}
-          </div>
+          {!showEditor && pathConflict ? (
+            <Alert
+              tone="error"
+              size="sm"
+              role="alert"
+              actions={
+                onRefetchSkills ? (
+                  <Button type="button" variant="outline" size="xs" onClick={onRefetchSkills}>
+                    刷新列表
+                  </Button>
+                ) : undefined
+              }
+            >
+              {pathConflict}
+            </Alert>
+          ) : null}
+          {showEditor && editingSeed ? (
+            <SkillEditorPanel
+              key={`${profileName}::${skill.name}`}
+              skill={skill}
+              displayName={tr.displayName}
+              baselineContent={editingSeed.initialContent}
+              latestDiskContent={markdownReady && markdown ? markdown.content : null}
+              initialDraft={editingSeed.initialDraft}
+              capturedPath={editingSeed.capturedPath}
+              latestContentPath={markdownReady ? (markdown?.path ?? null) : null}
+              profileName={profileName}
+              profileOverride={profileOverride}
+              targetMissing={targetMissing}
+              targetReadOnly={targetReadOnly}
+              listStaleOrFailed={listStaleOrFailed}
+              listFetching={listFetching}
+              listDataUpdatedAt={listDataUpdatedAt}
+              restoredFromPark={editingSeed.restoredFromPark}
+              onDirtyChange={onEditorDirtyChange ?? (() => {})}
+              onSaved={onSavedEdit ?? (() => {})}
+              onCancel={onCancelEdit ?? (() => {})}
+              onRefetchSkills={onRefetchSkills}
+            />
+          ) : (
+            <div className={s.markdownCard} aria-busy={markdownQuery.isFetching}>
+              {markdownQuery.isLoading ? (
+                <LoadingState variant="block" label="正在读取 SKILL.md…" />
+              ) : markdownQuery.isError ? (
+                <div className={s.markdownState} data-tone="error">
+                  读取失败：{markdownQuery.error instanceof Error ? markdownQuery.error.message : "未知错误"}
+                </div>
+              ) : markdown?.content ? (
+                <div className={s.skillMarkdown}>
+                  <MarkdownText text={markdownWithoutFrontmatter(markdown.content)} />
+                </div>
+              ) : (
+                <div className={s.markdownState}>SKILL.md 是空的。</div>
+              )}
+            </div>
+          )}
         </section>
 
         <section className={s.sec}>
