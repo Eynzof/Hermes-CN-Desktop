@@ -199,20 +199,39 @@ test("cnbAssetUrl maps desktop, ui, and runtime tags to configured public CNB re
   assert.equal(isBinaryAsset("stable-darwin-arm64.json"), false);
 });
 
-test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize, metadata, or ?upstream=github", async () => {
+test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize, untrusted redirect, metadata, or ?upstream=github", async () => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const target = String(url);
-    calls.push({ url: target, method: init?.method || "GET", cf: init?.cf });
-    if (target.startsWith("https://cnb.cool/") && init?.method === "HEAD") {
+    const range = init?.headers instanceof Headers ? init.headers.get("range") : init?.headers?.range;
+    calls.push({ url: target, method: init?.method || "GET", range, redirect: init?.redirect, cf: init?.cf });
+    if (target.startsWith("https://cnb.cool/") && init?.method === "GET" && range === "bytes=0-0") {
       if (target.includes("synced.zip")) {
-        return new Response(null, { status: 200, headers: { "content-length": "2048" } });
+        const res = new Response("x", {
+          status: 206,
+          headers: { "content-length": "1", "content-range": "bytes 0-0/2048" },
+        });
+        Object.defineProperty(res, "url", { value: "https://asset.cnb.cool/assets/t/token123" });
+        return res;
       }
       if (target.includes("huge.zip")) {
-        return new Response(null, { status: 200, headers: { "content-length": String(MAX_ASSET_BYTES + 1) } });
+        const res = new Response("x", {
+          status: 206,
+          headers: { "content-length": "1", "content-range": `bytes 0-0/${MAX_ASSET_BYTES + 1}` },
+        });
+        Object.defineProperty(res, "url", { value: "https://asset.cnb.cool/assets/t/huge" });
+        return res;
       }
-      return new Response(null, { status: 404 });
+      if (target.includes("evil-redirect.zip")) {
+        const res = new Response("x", {
+          status: 206,
+          headers: { "content-length": "1", "content-range": "bytes 0-0/2048" },
+        });
+        Object.defineProperty(res, "url", { value: "https://evil.example/payload.zip" });
+        return res;
+      }
+      return new Response("not found", { status: 404 });
     }
     return init?.method === "HEAD"
       ? new Response(null, { status: 200, headers: { "content-length": "15" } })
@@ -237,9 +256,11 @@ test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize
       hit.headers.get("location"),
       "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/ui-v1.0.7-qa.1/synced.zip",
     );
-    const probeCall = calls.find((c) => c.url.startsWith("https://cnb.cool/") && c.method === "HEAD");
-    assert.equal(probeCall?.cf?.cacheTtl, 300);
-    assert.equal(probeCall?.cf?.cacheTtlByStatus?.["200-299"], 300);
+    const probeCall = calls.find((c) => c.url.startsWith("https://cnb.cool/"));
+    assert.equal(probeCall?.method, "GET");
+    assert.equal(probeCall?.range, "bytes=0-0");
+    assert.equal(probeCall?.redirect, "follow");
+    assert.equal(probeCall?.cf, undefined);
 
     // CNB fallback uses short edge TTL (never 30d immutable) so PoPs pick up CNB after backfill
     const miss = await worker.fetch(new Request("https://mirror.example/runtime-v1.0.3-cn.15/missing.zip"), env);
@@ -251,6 +272,11 @@ test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize
     assert.equal(huge.status, 200);
     assert.equal(huge.headers.get("x-mirror-upstream"), "github");
     assert.equal(huge.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+
+    const evil = await worker.fetch(new Request("https://mirror.example/v1.0.7/evil-redirect.zip"), env);
+    assert.equal(evil.status, 200);
+    assert.equal(evil.headers.get("x-mirror-upstream"), "github");
+    assert.equal(evil.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
 
     // JSON manifests bypass CNB probe and keep 30d immutable caching
     calls.length = 0;
