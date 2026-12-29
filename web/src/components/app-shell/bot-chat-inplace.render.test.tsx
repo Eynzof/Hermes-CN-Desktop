@@ -12,6 +12,8 @@ import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat"
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { __resetRailNavOrderForTests } from "@/lib/rail-nav-order";
+import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
+import { rememberSessionTitleOverride } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetWorkbenchSessionOrderForTests } from "@/lib/workbench-session-order";
 import { __resetWorkbenchViewPrefsForTests } from "@/lib/workbench-view-prefs";
@@ -186,10 +188,12 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
-function renderWorkbench(initialPath = "/") {
+function renderWorkbench(initialPath = "/", seedRoster = true) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  qc.setQueryData(agentRosterKey, h.rosterProfiles);
-  return render(
+  if (seedRoster) {
+    qc.setQueryData(agentRosterKey, h.rosterProfiles);
+  }
+  const view = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
         <ShellToolbarSlotProvider>
@@ -205,6 +209,7 @@ function renderWorkbench(initialPath = "/") {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, qc };
 }
 
 function resetStores() {
@@ -213,6 +218,7 @@ function resetStores() {
   store.set(subagentsBySessionAtom, {});
   store.set(cliDelegationsBySessionAtom, {});
   __resetRailNavOrderForTests();
+  __resetSessionProfilesForTests();
   __resetUiStoreForTests();
   __resetWorkbenchSessionOrderForTests();
   __resetWorkbenchViewPrefsForTests();
@@ -400,5 +406,57 @@ describe("H241 Complete UI-Level Decoupling between「对话」and「智能体�
     });
     expect(screen.getByTestId("location").textContent).toBe("/models");
     expect(screen.getByRole("button", { name: "模型" }).getAttribute("data-active")).toBe("true");
+  });
+
+  it("recovers cleanly when cold-refreshing directly on an agent /tasks/:id before roster loads and then clicking 对话", () => {
+    const savedRoster = h.rosterProfiles;
+    h.rosterProfiles = [];
+
+    const { qc } = renderWorkbench("/tasks/bot-memo-2?profile=memo", false);
+
+    // Before roster hydrates, route is temporarily treated as a regular chat.
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
+
+    // Roster arrives asynchronously.
+    act(() => {
+      h.rosterProfiles = savedRoster;
+      qc.setQueryData(agentRosterKey, savedRoster);
+    });
+
+    // Rail immediately switches to 智能体 and purges the wrongly remembered agent session from 对话 memory.
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+
+    // Clicking 对话 MUST navigate cleanly to "/" with ONLY 对话 highlighted (never locked on bot-memo-2).
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-chats-pane")).toBeTruthy();
+  });
+
+  it("resolves queryless /tasks/:id agent ownership via sessionProfileOf fallback", () => {
+    rememberSessionProfile("bot-memo-2", "memo");
+    renderWorkbench("/tasks/bot-memo-2");
+
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+  });
+
+  it("keeps regular chats visible in 对话 even when renamed to 'Bot Chat' or titled 'Bot Chat' under a non-agent profile", () => {
+    rememberSessionTitleOverride("s-reg-1", "Bot Chat", "default");
+    h.sessions = [
+      ...h.sessions,
+      makeSession("s-default-bot-title", "Bot Chat", "default"),
+    ];
+
+    const { container } = renderWorkbench("/");
+
+    expect(container.querySelector('[data-session-id="s-reg-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s-default-bot-title"]')).not.toBeNull();
+    // Genuine agent canonical session under memo remains strictly excluded.
+    expect(container.querySelector('[data-session-id="bot-memo-2"]')).toBeNull();
   });
 });

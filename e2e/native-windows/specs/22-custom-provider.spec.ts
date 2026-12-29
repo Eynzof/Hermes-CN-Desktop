@@ -3,7 +3,6 @@ import { test, expect, route, api, chat, deepseekKey, baseline } from '../fixtur
 test('MODEL-003 自定义官方端点添加修改、错误凭证、真实调用及删除', async ({ app }, testInfo) => {
   const name = `E2E DeepSeek ${Date.now()}`;
   await route(app, '/models');
-  await app.getByRole('tab', { name: /^主模型/ }).click();
   await app.getByRole('button', { name: '本地部署', exact: true }).click();
   const local = app.getByRole('dialog');
   await local.getByRole('button', { name: /^Ollama/ }).click();
@@ -48,7 +47,6 @@ test('MODEL-003 自定义官方端点添加修改、错误凭证、真实调用�
     throw error;
   } finally {
     await route(app, '/models');
-  await app.getByRole('tab', { name: /^主模型/ }).click();
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
     const current = app.getByRole('button', { name: '设为当前模型', exact: true });
     if ((await api(app, '/api/model/info')).provider !== 'deepseek') await current.click();

@@ -33,9 +33,10 @@ export function matchBotCanonicalAgent(
   agents: readonly Agent[],
   fallbackProfile: string,
 ): Agent | undefined {
-  const owner = session.profile ?? sessionProfileOf(session.id) ?? fallbackProfile;
+  const explicitOwner = session.profile ?? sessionProfileOf(session.id);
+  const owner = explicitOwner ?? fallbackProfile;
   for (const agent of agents) {
-    if (agent.name === owner && isAgentChatActive(agent, session.id)) {
+    if ((!explicitOwner || agent.name === owner) && isAgentChatActive(agent, session.id)) {
       return agent;
     }
     if (session.title === BOT_CHAT_TITLE && agent.name === owner) {
@@ -57,10 +58,12 @@ export function isBotCanonicalSession(
   if (matchBotCanonicalAgent(session, agents, fallbackProfile)) {
     return true;
   }
-  if (session.title === BOT_CHAT_TITLE) {
+  const owner = session.profile ?? sessionProfileOf(session.id) ?? fallbackProfile;
+  // When the agent roster has loaded (`agents.length > 0`), require the session's
+  // owner to match an actual Agent so ordinary chats titled "Bot Chat" are never hidden.
+  if (agents.length === 0 && session.title === BOT_CHAT_TITLE) {
     return true;
   }
-  const owner = session.profile ?? sessionProfileOf(session.id) ?? fallbackProfile;
   const remembered = rememberedAgentCanonicalSession(owner);
   if (remembered && sessionIdMatches(remembered, session.id)) {
     return true;
@@ -87,18 +90,30 @@ export function mergeWorkbenchBotSessions(params: {
 }): MergedWorkbenchSessionsResult {
   const { rawSessions, titleOverrides, agents, activeProfile, summaryBySession } = params;
 
-  const baseMerged = mergeLiveRuntimeSummaries(
-    rawSessions.map((sess) => {
-      const owner = sess.profile ?? sessionProfileOf(sess.id) ?? activeProfile;
-      const override = resolveSessionTitleOverride(titleOverrides, sess.id, owner);
-      return override ? { ...sess, title: override } : sess;
-    }),
-    summaryBySession,
-  );
+  const originalTitleByKey = new Map<string, string | null | undefined>();
+  const regularRawSessions: SessionSummary[] = [];
+  for (const sess of rawSessions) {
+    const owner = sess.profile ?? sessionProfileOf(sess.id) ?? activeProfile;
+    originalTitleByKey.set(`${owner}\0${sess.id}`, sess.title);
+    // Check original backend title BEFORE applying user titleOverrides so renaming
+    // a regular conversation to "Bot Chat" never hides it from the「对话」list.
+    if (isBotCanonicalSession(sess, agents, activeProfile)) {
+      continue;
+    }
+    const override = resolveSessionTitleOverride(titleOverrides, sess.id, owner);
+    regularRawSessions.push(override ? { ...sess, title: override } : sess);
+  }
+
+  const baseMerged = mergeLiveRuntimeSummaries(regularRawSessions, summaryBySession);
 
   const out: SessionSummary[] = [];
   for (const sess of baseMerged) {
-    if (isBotCanonicalSession(sess, agents, activeProfile)) {
+    const owner = sess.profile ?? sessionProfileOf(sess.id) ?? activeProfile;
+    const key = `${owner}\0${sess.id}`;
+    const candidate = originalTitleByKey.has(key)
+      ? { ...sess, title: originalTitleByKey.get(key) ?? null }
+      : sess;
+    if (isBotCanonicalSession(candidate, agents, activeProfile)) {
       continue;
     }
     out.push(sess);

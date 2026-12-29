@@ -3,7 +3,7 @@ import { test, expect, route, api, sendChat, native, baseline } from '../fixture
 test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行', async ({ app }, testInfo) => {
   const original = await api(app, '/api/model/moa');
   const name = `e2e-moa-${Date.now()}`;
-  const go = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^MoA/ }).click(); };
+  const go = async () => { await route(app, '/models/moa'); };
   await go();
   await app.getByPlaceholder('如 review、fast').fill(name);
   await app.getByRole('button', { name: '新建预设（复制当前）', exact: true }).click();
@@ -103,7 +103,6 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await expect(picker).toBeHidden();
     await expect(app.getByRole('button', { name: `模型 ${baseline.model}`, exact: true })).toBeVisible();
     await route(app, '/models');
-    await app.getByRole('tab', { name: /^主模型/ }).click();
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
     const set = app.getByRole('button', { name: '设为当前模型', exact: true });
     if ((await api(app, '/api/model/info')).provider !== 'deepseek') await set.click();

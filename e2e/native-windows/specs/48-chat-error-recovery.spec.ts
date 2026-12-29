@@ -7,7 +7,6 @@ test('CHAT-012 真实官方认证失败提示、原问题保留及修正凭证�
   const prompt = `不要使用工具，只回复 ${marker}。`;
   const saveKey = async (key: string) => {
     await route(app, '/models');
-    await app.getByRole('tab', { name: /^主模型/ }).click();
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
     await app.getByRole('textbox', { name: 'DEEPSEEK_API_KEY', exact: true }).fill(key);
     await app.getByRole('button', { name: '保存配置', exact: true }).click();

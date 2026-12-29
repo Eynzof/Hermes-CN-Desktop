@@ -418,7 +418,7 @@ export function CapabilitySidebar() {
                         <Icon size={16} />
                       </span>
                       <span className={s.itemLabel}>{item.label}</span>
-                      {item.path === "/memory" && pendingMemoryCount > 0 ? (
+                      {item.path === "/memory" && pendingMemoryCount > 0 && !expanded ? (
                         <span
                           className={s.itemBadge}
                           data-testid="sidebar-memory-pending-badge"
@@ -483,6 +483,15 @@ export function CapabilitySidebar() {
                                 {...getPrefetchHandlers(sub.path)}
                               >
                                 <span className={s.subItemLabel}>{sub.label}</span>
+                                {sub.path === "/memory" && pendingMemoryCount > 0 ? (
+                                  <span
+                                    className={s.itemBadge}
+                                    data-testid="sidebar-memory-sub-pending-badge"
+                                    aria-label={`${pendingMemoryCount} 条待审记忆`}
+                                  >
+                                    {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
+                                  </span>
+                                ) : null}
                               </Link>
                             );
                           })}

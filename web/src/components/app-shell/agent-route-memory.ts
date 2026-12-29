@@ -11,6 +11,7 @@ import {
 import { extractChatRouteSessionId } from "@/lib/chat-route-memory";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { sessionIdMatches } from "@/lib/session-activity";
+import { sessionProfileOf } from "@/lib/session-profile";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 
 export interface WorkbenchLocationState {
@@ -52,6 +53,33 @@ export function usePassiveAgents(): readonly Agent[] {
   return useMemo(() => (roster.length === 0 ? EMPTY_AGENTS : toAgents(roster)), [roster]);
 }
 
+export function parsePathToLocation(path: string): { pathname: string; search: string } {
+  const hashStripped = path.split("#", 1)[0] || "/";
+  const queryIdx = hashStripped.indexOf("?");
+  if (queryIdx === -1) {
+    return { pathname: hashStripped || "/", search: "" };
+  }
+  return {
+    pathname: hashStripped.slice(0, queryIdx) || "/",
+    search: hashStripped.slice(queryIdx),
+  };
+}
+
+export function resolveAgentTaskOwner(
+  location: { pathname: string; search: string },
+  activeProfile?: string | null,
+): { taskId: string; owner: string; explicitProfile: string | null } | null {
+  const taskId = extractChatRouteSessionId(location.pathname);
+  if (!taskId) return null;
+  const explicitProfile = new URLSearchParams(location.search).get("profile")?.trim() || null;
+  const owner =
+    explicitProfile ||
+    sessionProfileOf(taskId) ||
+    activeProfile?.trim() ||
+    "default";
+  return { taskId, owner, explicitProfile };
+}
+
 /**
  * Returns true when `location` is viewing an Agent's persistent `/tasks/:taskId` chat:
  * - Explicitly flagged via router `location.state.railView === "agents"`, OR
@@ -62,16 +90,12 @@ export function isAgentTaskLocation(
   agents: readonly Agent[],
   activeProfile?: string | null,
 ): boolean {
-  const taskId = extractChatRouteSessionId(location.pathname);
-  if (!taskId) return false;
+  const resolved = resolveAgentTaskOwner(location, activeProfile);
+  if (!resolved) return false;
+  const { taskId, owner } = resolved;
 
   const stateRailView = (location.state as WorkbenchLocationState | null)?.railView;
   if (stateRailView === "agents") return true;
-
-  const owner =
-    new URLSearchParams(location.search).get("profile")?.trim() ||
-    activeProfile?.trim() ||
-    "default";
 
   for (const agent of agents) {
     if (agent.name === owner && isAgentChatActive(agent, taskId)) {

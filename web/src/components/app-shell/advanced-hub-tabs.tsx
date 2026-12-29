@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import s from "./hub-end-strip.module.css";
 import {
   AiTerminalIcon,
   DocFileConfigIcon,
@@ -107,20 +108,29 @@ export const UPDATES_ABOUT_TABS: readonly AdvancedHubTabMeta<UpdatesAboutTabId>[
   { value: "about", label: "关于", path: "/about", icon: SysInfoIcon },
 ];
 
+function HubEndActionStrip({ end }: { end?: ReactNode }) {
+  if (!end) return null;
+  return (
+    <div className={s.root} data-testid="hub-end-action-strip">
+      <div className={s.inner}>{end}</div>
+    </div>
+  );
+}
+
 // H241: All 17 Advanced pages are now directly visible in AdvancedSidebar;
-// retain these compatibility exports as no-op pass-throughs for external callers.
+// retain these compatibility exports with right-aligned `end` strip support.
 export function PreferencesTabs({ end }: { active: PreferencesTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function EngineTabs({ end }: { active: EngineTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function DiagnosticsTabs({ end }: { active: DiagnosticsTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function UpdatesAboutTabs({ end }: { active: UpdatesAboutTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }

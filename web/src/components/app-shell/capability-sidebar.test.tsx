@@ -179,11 +179,15 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
     expect(screen.getByRole("link", { name: "外置记忆" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "OpenViking" }).getAttribute("data-active")).toBe("true");
     expect(screen.queryByRole("link", { name: "Hindsight" })).toBeNull();
-    expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
+    // While subtree is expanded, show the pending badge only on the 内置记忆 child (not duplicated on parent).
+    expect(screen.queryByTestId("sidebar-memory-pending-badge")).toBeNull();
+    expect(screen.getByTestId("sidebar-memory-sub-pending-badge").textContent).toBe("5");
 
-    // Manual collapse hides subtree
+    // Manual collapse hides subtree and surfaces the pending badge on the parent 记忆系统 row.
     fireEvent.click(screen.getByTestId("sidebar-expand-memory"));
     expect(screen.queryByTestId("sidebar-subtree-memory")).toBeNull();
+    expect(screen.queryByTestId("sidebar-memory-sub-pending-badge")).toBeNull();
+    expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
   });
 
   it("supports pinning/unpinning secondary config items to Level-1 rail", () => {

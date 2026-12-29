@@ -11,7 +11,7 @@ test('MODEL-009 本地部署模型发现、无密钥探测、64K 真实推理与
   await info.attach('real-local-model-provenance', { body: JSON.stringify({ prepared, fixture }, null, 2), contentType: 'application/json' });
   const name = `E2E Local ${Date.now()}`;
   const startedAt = new Date().toISOString();
-  const goModels = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^主模型/ }).click(); };
+  const goModels = async () => { await route(app, '/models'); };
   const dialog = app.getByRole('dialog', { name: '添加本地部署服务商', exact: true });
   let added = false;
   try {

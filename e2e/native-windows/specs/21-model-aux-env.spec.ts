@@ -11,7 +11,6 @@ test('MODEL-002 模型平台搜索刷新、会话模型选择和全部思考档�
   const original = (await api(app, '/api/config')).agent?.reasoning_effort || 'medium';
   const labels: Record<string, string> = { none: '关闭思考', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大' };
   await route(app, '/models');
-  await app.getByRole('tab', { name: /^主模型/ }).click();
   await app.getByPlaceholder('搜索服务商…').fill('unmatched-platform-unique');
   await expect(app.getByText('没有找到匹配的服务商', { exact: true })).toBeVisible();
   await app.getByPlaceholder('搜索服务商…').fill('DeepSeek');
@@ -50,7 +49,7 @@ test('MODEL-004 辅助模型、智能审批、图片输入模式及配置恢复'
   const before = await api(app, '/api/config');
   const task = before.auxiliary?.approval || {};
   const imageMode = before.agent?.image_input_mode || 'auto';
-  const go = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^辅助模型/ }).click(); };
+  const go = async () => { await route(app, '/models/auxiliary'); };
   await go();
   const image = app.getByRole('combobox').first();
   for (const mode of ['text', 'native', 'auto']) {
@@ -99,7 +98,6 @@ test('MODEL-007 高级环境变量设置、取消替换、查看隐藏与删除'
   expect(vars[key].is_set, 'Only use an unconfigured fixture key').toBe(false);
   const value = `e2e-not-a-real-provider-key-${Date.now()}`;
   await route(app, '/models');
-  await app.getByRole('tab', { name: /^主模型/ }).click();
   await app.getByRole('button', { name: /高级环境变量/ }).click();
   const row = app.getByText(new RegExp(`${key} ·`)).locator('..').locator('..');
   try {

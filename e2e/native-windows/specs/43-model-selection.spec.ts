@@ -3,7 +3,6 @@ import { test, expect, route, api, chat, sendChat, baseline } from '../fixtures'
 test('MODEL-008 官方模型刷新搜索、默认模型及会话模型切换后真实 Flash 调用', async ({ app }, testInfo) => {
   const models = async () => {
     await route(app, '/models');
-    await app.getByRole('tab', { name: /^主模型/ }).click();
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();
   };
   const saveModel = async (model: string) => {

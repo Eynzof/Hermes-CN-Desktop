@@ -34,6 +34,7 @@ import {
   rememberAgentPath,
   resetAllAgentNavMemoryForTests,
   resetRememberedAgentPaths,
+  resolveAgentTaskOwner,
   usePassiveAgents,
 } from "./agent-route-memory";
 import {
@@ -254,6 +255,21 @@ function useNavScopeGuard(activeProfile: string | null | undefined) {
   return { connectionScope, normalizedProfile, prevScopeRef };
 }
 
+function purgeAgentTaskFromChatMemory(
+  location: { pathname: string; search: string },
+  normalizedProfile: string,
+): void {
+  const target = resolveAgentTaskOwner(location, normalizedProfile);
+  if (!target) return;
+  const forgetTargets = target.explicitProfile
+    ? [{ id: target.taskId, profile: target.owner }]
+    : [
+        { id: target.taskId, profile: target.owner },
+        { id: target.taskId, profile: normalizedProfile },
+      ];
+  forgetRememberedChatSessions(forgetTargets);
+}
+
 /**
  * Syncs top-tab and `对话` rail route memory for the current location, resetting
  * remembered chat routes whenever the active profile or backend connection changes.
@@ -281,6 +297,9 @@ export function useRememberTopTabPath(activeProfile: string | null | undefined):
       ) {
         return;
       }
+    }
+    if (isAgentChat) {
+      purgeAgentTaskFromChatMemory(location, normalizedProfile);
     }
     rememberTopTabPath(normalizedProfile, `${location.pathname}${location.search}`, {
       isAgentChat,
@@ -316,9 +335,12 @@ export function useRememberChatRoute(activeProfile: string | null | undefined): 
         return;
       }
     }
-    if (isAgentChat) return;
+    if (isAgentChat) {
+      purgeAgentTaskFromChatMemory(location, normalizedProfile);
+      return;
+    }
     rememberChatPath(normalizedProfile, `${location.pathname}${location.search}`);
-  }, [connectionScope, isAgentChat, location.pathname, location.search, normalizedProfile, prevScopeRef]);
+  }, [connectionScope, isAgentChat, location, normalizedProfile, prevScopeRef]);
 }
 
 /**

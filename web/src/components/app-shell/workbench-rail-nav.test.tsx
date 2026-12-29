@@ -22,6 +22,7 @@ const railState = vi.hoisted(() => ({
   activeProfile: "default",
   preloadRoute: vi.fn(),
   statusOnline: true,
+  statusLoading: false,
   gatewayState: "running" as string | undefined,
   pendingMemoryCount: 0,
   lastDndOnDragStart: null as null | ((event: DragStartEvent) => void),
@@ -44,10 +45,12 @@ vi.mock("@dnd-kit/core", async () => {
 
 vi.mock("@/hooks/use-status", () => ({
   useStatus: () => ({
-    data: railState.statusOnline
-      ? { version: "1.0.9", gateway_state: railState.gatewayState }
-      : undefined,
-    isError: !railState.statusOnline,
+    data:
+      railState.statusOnline && !railState.statusLoading
+        ? { version: "1.0.9", gateway_state: railState.gatewayState }
+        : undefined,
+    isError: !railState.statusOnline && !railState.statusLoading,
+    isLoading: railState.statusLoading,
   }),
 }));
 
@@ -99,6 +102,7 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     railState.activeProfile = "default";
     railState.preloadRoute.mockReset();
     railState.statusOnline = true;
+    railState.statusLoading = false;
     railState.gatewayState = "running";
     railState.pendingMemoryCount = 0;
     railState.lastDndOnDragStart = null;
@@ -221,6 +225,13 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
 
     cleanup();
     railState.statusOnline = true;
+    railState.statusLoading = true;
+    renderRail("/");
+    expect(screen.queryByTestId("rail-advanced-status-dot")).toBeNull();
+
+    cleanup();
+    railState.statusOnline = true;
+    railState.statusLoading = false;
     railState.gatewayState = "error";
     renderRail("/");
     const warnDot = screen.getByTestId("rail-advanced-status-dot");

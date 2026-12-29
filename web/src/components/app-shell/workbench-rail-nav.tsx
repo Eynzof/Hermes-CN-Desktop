@@ -72,6 +72,7 @@ import {
   agentRailDestination,
   isAgentRailLocation,
   isAgentTaskLocation,
+  parsePathToLocation,
   usePassiveAgents,
 } from "./agent-route-memory";
 import { isAgentChatActive } from "@/components/bots/agent-roster-section";
@@ -83,7 +84,6 @@ import {
 } from "./rail-shortcuts";
 import {
   TOP_TABS,
-  chatRailDestination,
   getRememberedChatPath,
   groupRailDestination,
   isChatRoutePath,
@@ -366,7 +366,7 @@ export function WorkbenchRailNav({
   useRememberAgentRoute(activeProfile);
   useRememberGroupRoute(activeProfile);
 
-  const { data: status, isError: statusError } = useStatus();
+  const { data: status, isError: statusError, isLoading: statusLoading } = useStatus();
   const pendingMemorySummary = useMemoryPendingSummary();
   const pendingMemoryCount = pendingMemorySummary.data?.pendingCount ?? 0;
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
@@ -458,13 +458,13 @@ export function WorkbenchRailNav({
     };
   }, [contextMenu]);
 
-  const gatewayOnline = Boolean(status) && !statusError;
+  const gatewayOffline = Boolean(statusError) || (!statusLoading && !status);
   const rawGatewayState = status?.gateway_state?.trim().toLowerCase() ?? "";
   const gatewayErrored =
     rawGatewayState === "error" ||
     rawGatewayState === "failed" ||
     rawGatewayState === "crashed";
-  const advancedStatusDot: { tone: "offline" | "busy"; label: string } | null = !gatewayOnline
+  const advancedStatusDot: { tone: "offline" | "busy"; label: string } | null = gatewayOffline
     ? { tone: "offline", label: "内核离线或连接异常" }
     : gatewayErrored
       ? { tone: "busy", label: "消息网关状态异常" }
@@ -518,10 +518,23 @@ export function WorkbenchRailNav({
         );
       }
       if (item.id === "chats") {
+        const safeRememberedChat = () => {
+          const remembered = getRememberedChatPath(activeProfile);
+          if (
+            remembered &&
+            !isAgentTaskLocation(parsePathToLocation(remembered), passiveAgents, activeProfile)
+          ) {
+            return remembered;
+          }
+          return "/";
+        };
         if (isAgentTask) {
-          return getRememberedChatPath(activeProfile) ?? "/";
+          return safeRememberedChat();
         }
-        return chatRailDestination(activeProfile, `${location.pathname}${location.search}`);
+        if (isChatRoutePath(location.pathname)) {
+          return `${location.pathname}${location.search}`;
+        }
+        return safeRememberedChat();
       }
       if (item.id === "agents") {
         return agentRailDestination(activeProfile, location, passiveAgents);

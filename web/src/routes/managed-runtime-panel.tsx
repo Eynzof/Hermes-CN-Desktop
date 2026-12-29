@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
+import { useGatewayRestartAction } from "@/hooks/use-gateway-restart";
 import {
   ChatDeleteIcon,
   ChatPlayIcon,
@@ -13,6 +15,7 @@ import {
 } from "@hermes/icons";
 import type { RuntimeControlResult, UpdateConfig, UpdateCredentialStatus } from "@hermes/protocol";
 import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
+import { gatewayRestartButtonLabel, gatewayRestartTitle } from "@/lib/gateway-restart";
 import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-presentation";
 import { runVerifiedConnectionSwitch } from "@/lib/connection-fence";
 import { useConfirm } from "@/lib/use-confirm";
@@ -42,8 +45,25 @@ type RuntimeAction =
   | "reinstall"
   | "switch";
 
+function StandaloneGatewayRestartButton({ disabled }: { disabled: boolean }) {
+  const gatewayRestart = useGatewayRestartAction();
+  return (
+    <Button
+      variant="outline"
+      onClick={() => void gatewayRestart.restart()}
+      disabled={disabled || gatewayRestart.locked}
+      title={gatewayRestartTitle(gatewayRestart.phase, gatewayRestart.message)}
+      aria-busy={gatewayRestart.busy}
+    >
+      {gatewayRestart.busy ? <LoadingIndicator size="xs" /> : <ImResetIcon size={12} />}
+      {gatewayRestart.phase === "idle" ? "重启网关" : gatewayRestartButtonLabel(gatewayRestart.phase)}
+    </Button>
+  );
+}
+
 export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }: { compact?: boolean; advancedUpdates?: boolean }) {
   const desktop = typeof window === "undefined" ? undefined : window.hermesDesktop;
+  const queryClient = useContext(QueryClientContext);
   const [control, setControl] = useState<RuntimeControlResult | null>(null);
   const [busy, setBusy] = useState<RuntimeAction | null>(null);
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
@@ -268,6 +288,8 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     desiredState,
   });
   const anyBusy = busy !== null || updates.busy;
+  const standaloneOfflineKernel =
+    typeof window !== "undefined" && window.__HERMES_RUNTIME__?.backendReady === false;
 
   return (
     <section className={s.panel} data-compact={compact ? "true" : undefined}>
@@ -343,6 +365,9 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
             {busy === "stop" ? <LoadingIndicator size="xs" /> : <ChatStopIcon size={12} />}
             停止内核
           </Button>
+        )}
+        {standaloneOfflineKernel && presentation.showStop && queryClient && (
+          <StandaloneGatewayRestartButton disabled={anyBusy} />
         )}
         {presentation.showSwitch && (
           <Button variant="solid" tone="accent" onClick={() => void switchToManaged()} disabled={anyBusy}>

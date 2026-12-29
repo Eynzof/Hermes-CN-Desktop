@@ -111,18 +111,31 @@ test("新建智能体：进名册、打开常驻对话、假模型回复、@ 补
   await dialog.getByRole("button", { name: "创建并开始对话" }).click();
 
   await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${NEW}$`), { timeout: 30_000 });
-  // H116 方案 A：打开常驻对话留在「对话」页原地展示，顶部呈现轻量 Bot 身份条，左二轨保持「对话」列表并高亮该 Bot 会话。
+  // H241 界面解耦：打开常驻对话原地留在「智能体」栏，顶部呈现轻量 Bot 身份条，左二轨保持「智能体」列表并高亮该智能体。
   const botHeader = page.getByTestId("bot-chat-identity-bar");
   await expect(botHeader).toBeVisible();
   await expect(botHeader).toContainText(NEW_TITLE);
   await expect(botHeader).toContainText(`@${NEW}`);
   await expect(botHeader).toContainText("常驻对话");
-  await expect(page.locator('[data-rail-item="chats"]')).toHaveAttribute("data-active", "true");
+  await expect(page.locator('[data-rail-item="agents"]')).toHaveAttribute("data-active", "true");
+  await expect(page.locator('[data-rail-item="chats"]')).not.toHaveAttribute("data-active", "true");
   await expect(
     page
-      .getByTestId("workbench-chats-pane")
-      .locator(`[data-bot-session="true"][data-agent-name="${NEW}"]`),
-  ).toBeVisible();
+      .getByTestId("workbench-agents-pane")
+      .locator(`[title="和 ${NEW_TITLE} 的常驻对话"]`),
+  ).toHaveAttribute("data-active", "true");
+  // 切到「对话」栏，智能体常驻会话不得混入普通对话列表；再切回「智能体」原地恢复该常驻对话。
+  await page.locator('[data-rail-item="chats"]').click();
+  await expect(page.getByTestId("workbench-chats-pane")).toBeVisible();
+  await expect(
+    page.getByTestId("workbench-chats-pane").locator('[data-bot-session="true"]'),
+  ).toHaveCount(0);
+  await expect(
+    page.getByTestId("workbench-chats-pane").getByText(NEW_TITLE, { exact: true }),
+  ).toHaveCount(0);
+  await page.locator('[data-rail-item="agents"]').click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/[^?]+\\?profile=${NEW}$`));
+  await expect(page.locator('[data-rail-item="agents"]')).toHaveAttribute("data-active", "true");
 
   // 常驻对话里发一句，假模型照原话回。
   await composer(page).fill("bot-chat-e2e-hello");

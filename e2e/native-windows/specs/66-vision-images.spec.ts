@@ -16,8 +16,8 @@ test('CHAT-013 原生像素识别及官方主模型调用本地辅助视觉', as
   const originalContext = Number(before.model_context_length || 0);
   const name = `E2E Vision ${Date.now()}`;
   const startedAt = new Date().toISOString();
-  const mainModels = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^主模型/ }).click(); };
-  const auxiliary = async () => { await route(app, '/models'); await app.getByRole('tab', { name: /^辅助模型/ }).click(); };
+  const mainModels = async () => { await route(app, '/models'); };
+  const auxiliary = async () => { await route(app, '/models/auxiliary'); };
   const useDeepSeek = async () => {
     await mainModels();
     await app.getByRole('button', { name: /^DeepSeek(?: 当前| 已保存密钥)?$/ }).click();

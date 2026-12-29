@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import s from "./hub-end-strip.module.css";
 import {
   AiBackupIcon,
   AiContextIcon,
@@ -107,9 +108,19 @@ export const BACKUP_MIGRATION_TABS: readonly ConfigHubTabMeta<BackupMigrationTab
   { value: "migration", label: "配置迁移", path: "/config-migration", icon: AiMigrationIcon },
 ];
 
+function HubEndActionStrip({ end }: { end?: ReactNode }) {
+  if (!end) return null;
+  return (
+    <div className={s.root} data-testid="hub-end-action-strip">
+      <div className={s.inner}>{end}</div>
+    </div>
+  );
+}
+
 // H241: Config hub pages are now directly visible in CapabilitySidebar (with
 // auto-expanding subtrees for Models & Memory). Keep compatibility exports as
-// no-op wrappers so routes such as `soul.tsx` never render redundant Level-3 tabs.
+// lightweight wrappers so external callers (e.g. `soul.tsx` passing `end`) keep
+// right-aligned action bar geometry without rendering redundant Level-3 tabs.
 export function ModelsHubTabs({
   end,
 }: {
@@ -117,21 +128,21 @@ export function ModelsHubTabs({
   counts?: Partial<Record<ModelsHubTabId, number | string>>;
   end?: ReactNode;
 }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function WebBrowserHubTabs({ end }: { active: WebBrowserTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function MediaHubTabs({ end }: { active: MediaTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function ProfilesPersonaHubTabs({ end }: { active: ProfilesPersonaTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
 
 export function BackupMigrationHubTabs({ end }: { active: BackupMigrationTabId; end?: ReactNode }) {
-  return end ? <>{end}</> : null;
+  return <HubEndActionStrip end={end} />;
 }
