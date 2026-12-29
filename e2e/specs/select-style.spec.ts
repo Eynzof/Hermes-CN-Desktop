@@ -82,7 +82,7 @@ test("定时任务 → 新建：同一张表单里的下拉框和输入框一样
   await page.goto("/cron");
   await page.getByRole("button", { name: /新建(?:定时)?任务/ }).first().click();
 
-  const detail = page.getByRole("main", { name: "定时任务详情" });
+  const detail = page.getByRole("dialog", { name: "新建定时任务" });
   const profile = detail.getByRole("combobox", { name: "档案" });
   const deliver = detail.getByRole("combobox", { name: "发送目标" });
   const name = detail.getByRole("textbox", { name: "名称（可选）" });

@@ -59,15 +59,17 @@ test('CRON-002 网页变化监控、无变化零模型调用和连续运行记�
     expect(JSON.stringify(b)).toContain(first);
     expect(totalCalls()).toBeGreaterThan(beforeUnchanged);
     expect(requests).toBe(3);
-    await app.getByRole('button', { name: '刷新', exact: true }).click();
-    await expect(app.getByRole('complementary', { name: '运行历史记录' })).toContainText(/3/);
+    await app.getByRole('tab', { name: /^运行记录/ }).click();
+    await app.getByRole('button', { name: '刷新运行记录', exact: true }).click();
+    await expect(app.getByRole('tab', { name: '运行记录 (3)', exact: true })).toBeVisible();
+    await expect(app.getByLabel('运行历史记录')).toContainText(/3/);
     await testInfo.attach('monitor-continuity', { body: JSON.stringify({ job, first: a, unchanged, changed: b, sourceRequests: requests, callsBeforeUnchanged: beforeUnchanged, callsAfterChanged: totalCalls() }, null, 2), contentType: 'application/json' });
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (jobId) {
       await app.getByRole('button', { name: '删除', exact: true }).click();
-      await app.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
+      await app.getByRole('dialog', { name: '删除定时任务', exact: true }).getByRole('button', { name: '删除', exact: true }).click();
       await expect.poll(async () => (await api(app, '/api/cron/jobs')).some((j: any) => j.id === jobId)).toBe(false);
     }
   }

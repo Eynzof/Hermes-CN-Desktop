@@ -47,7 +47,7 @@ test('CRON-004 同一秒快速重复执行网页监控必须各自保留历史',
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (jobId) {
       await app.getByRole('button', { name: '删除', exact: true }).click();
-      await app.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
+      await app.getByRole('dialog', { name: '删除定时任务', exact: true }).getByRole('button', { name: '删除', exact: true }).click();
       await expect.poll(async () => (await api(app, '/api/cron/jobs')).some((j: any) => j.id === jobId)).toBe(false);
     }
   }
