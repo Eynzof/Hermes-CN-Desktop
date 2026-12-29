@@ -61,7 +61,10 @@ pub fn finalize_offline_bootstrap(app: &tauri::AppHandle) {
         inner.last_runtime_error = None;
     }
     emit_runtime_status(app, "ready-offline", "内核未启动，已进入桌面引导");
-    log::info!("Hermes Agent 中文社区桌面版 ready (managed runtime offline)");
+    log::info!(
+        "{} ready (managed runtime offline)",
+        crate::identity::APP_IDENTITY.window_title
+    );
 }
 
 async fn install_bundled_runtime_for_bootstrap(
@@ -674,5 +677,5 @@ pub async fn finalize_bootstrap_with_native_gateway(
     }
 
     emit_runtime_status(app, "ready", "");
-    log::info!("Hermes Agent 中文社区桌面版 ready");
+    log::info!("{} ready", crate::identity::APP_IDENTITY.window_title);
 }
