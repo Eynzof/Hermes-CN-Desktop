@@ -68,3 +68,80 @@
   background: var(--h-line-soft);
   flex-shrink: 0;
 }
+
+.bellBtn {
+  position: relative;
+}
+
+.bellBtn[data-dnd="true"] {
+  color: var(--h-text-3);
+}
+
+.bellBtn[data-urgent-pulse="true"] {
+  color: var(--h-err);
+}
+
+.bellBtn[data-urgent-pulse="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-err);
+  opacity: 0;
+  pointer-events: none;
+  animation: bellUrgentPulse 2.4s ease-out infinite;
+}
+
+@keyframes bellUrgentPulse {
+  0% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bellBtn[data-urgent-pulse="true"]::after {
+    animation: none;
+    display: none;
+  }
+}
+
+.urgentBadge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: var(--h-err);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.unreadDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--h-accent);
+  border: 1px solid var(--h-bg-elevated);
+  pointer-events: none;
+}

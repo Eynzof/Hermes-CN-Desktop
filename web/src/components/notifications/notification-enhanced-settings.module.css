@@ -1,0 +1,270 @@
+/* Monoid 1.13 Enhanced Notification Controls + Live Interactive Preview Card
+   + Card Container wrapping base NotificationSection (UI-22a).
+   Strict 4px grid & --h-* token palette. */
+
+.stack {
+  max-width: 820px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.groupTitle {
+  margin: 0;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-text-3);
+}
+
+.card {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  overflow: hidden;
+}
+
+.baseCardBody {
+  padding: 4px 16px;
+}
+
+.controlRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.controlRow:last-child {
+  border-bottom: 0;
+}
+
+.controlCopy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.controlLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--h-text);
+}
+
+.controlSub {
+  font-size: 12px;
+  color: var(--h-text-3);
+  line-height: 1.5;
+}
+
+.controlRight {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.presetGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+}
+
+.presetBtn {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.presetBtn:hover {
+  color: var(--h-text);
+}
+
+.presetBtn[data-active="true"] {
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-rest);
+}
+
+.dndActiveBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--h-warn-border);
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.dndActiveLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dndClearBtn {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--h-warn-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dndClearBtn:hover {
+  background: var(--h-bg-soft);
+}
+
+/* Live interactive notification preview card */
+.previewWrap {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--h-bg-soft);
+}
+
+.previewToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.previewMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--h-text-3);
+}
+
+.previewStatusPill {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.previewStatusPill[data-tone="warn"] {
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.previewStatusPill[data-tone="danger"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.previewToast {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-raised);
+}
+
+.previewToast[data-muted="true"] {
+  opacity: 0.65;
+}
+
+.previewIconBox {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.previewIconBox[data-slot="urgent"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.previewToastBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.previewToastHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.previewToastTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.previewToastTime {
+  font-size: 11px;
+  color: var(--h-text-3);
+}
+
+.previewToastCopy {
+  margin: 0;
+  font-size: 12px;
+  color: var(--h-text-2);
+  line-height: 1.5;
+}
+
+.previewSlotFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--h-text-3);
+}
