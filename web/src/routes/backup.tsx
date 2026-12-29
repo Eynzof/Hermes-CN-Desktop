@@ -123,13 +123,11 @@ export function BackupRoute() {
       const target = result.targetProfileName ?? "restored";
 
       if (result.ok && result.softSwitched) {
+        // Unified Managed Gateway soft-switches in place with zero blocking overlay,
+        // matching useSetActiveProfile() (#985) so a superseded restore can never wedge
+        // profileSwitchingAtom in loading (R3 P1-1).
         const switchGeneration = advanceProfileSwitchGeneration();
         setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
-        setSwitching({
-          active: true,
-          title: "正在软切换到新恢复的档案…",
-          body: "正在载入新档案配置，其他档案正在进行的会话不会中断。",
-        });
         try {
           runtime.applyBackupImportResult(result);
           for (const key of PROFILE_AWARE_QUERY_KEYS) {
@@ -148,10 +146,6 @@ export function BackupRoute() {
         } catch (err) {
           if (!isCurrentProfileGeneration(switchGeneration)) return;
           setConnectionWarning(err instanceof Error ? `刷新档案状态失败：${err.message}` : "刷新档案状态失败。");
-        } finally {
-          if (isCurrentProfileGeneration(switchGeneration)) {
-            setSwitching({ active: false });
-          }
         }
         return;
       }
@@ -160,8 +154,11 @@ export function BackupRoute() {
 
       // Native import owns the file picker and the offline restart transition.
       // Only block the UI once a restored or recovered profile needs reconnecting.
+      // Bind overlay cleanup to this specific overlayState instance so a superseded
+      // restore always releases its own overlay without clobbering a newer owner (R3 P1-1).
       let switchGeneration: number | undefined;
-      setSwitching({ active: true, title: "正在重新连接内核…", body: "正在载入档案配置。" });
+      const overlayState = { active: true, title: "正在重新连接内核…", body: "正在载入档案配置。" };
+      setSwitching(overlayState);
       try {
         runtime.applyBackupImportResult(result);
         resetGatewaySessions();
@@ -195,9 +192,7 @@ export function BackupRoute() {
         if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
         setConnectionWarning(err instanceof Error ? `重新连接内核失败：${err.message}` : "重新连接内核失败。");
       } finally {
-        if (switchGeneration === undefined || isCurrentProfileGeneration(switchGeneration)) {
-          setSwitching({ active: false });
-        }
+        setSwitching((current) => (current === overlayState ? { active: false } : current));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "导入备份失败");

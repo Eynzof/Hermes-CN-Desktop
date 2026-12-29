@@ -195,4 +195,48 @@ describe("MemoryBackendsPanel deactivate external memory (T2-1)", () => {
       expect(mocks.setProvider).toHaveBeenCalledWith({ provider: "", profile: "alpha" }),
     );
   });
+
+  it("aborts deactivation and warns if the active provider on the same profile changes while confirm dialog is open (R3 P1-4)", async () => {
+    const { createStore, Provider } = await import("jotai");
+    const { activeProfileAtom } = await import("@/stores/ui");
+    let resolveConfirm!: (ok: boolean) => void;
+    mocks.confirm.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }),
+    );
+
+    const store = createStore();
+    store.set(activeProfileAtom, "alpha");
+    const view = render(
+      <Provider store={store}>
+        <MemoryRouter>
+          <MemoryBackendsPanel view="config" />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "停用外置记忆" }));
+    await waitFor(() => expect(resolveConfirm).toBeTypeOf("function"));
+
+    // While OpenViking's dialog is open on alpha, a refetch updates alpha's active backend to hindsight.
+    mocks.active = "hindsight";
+    mocks.providersRefetch.mockResolvedValueOnce({ data: { active: "hindsight", options: [] } });
+    view.rerender(
+      <Provider store={store}>
+        <MemoryRouter>
+          <MemoryBackendsPanel view="config" />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    await act(async () => {
+      resolveConfirm(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT disconnect Hindsight!
+    expect(mocks.setProvider).not.toHaveBeenCalled();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("已变更");
+  });
 });

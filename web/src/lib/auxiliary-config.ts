@@ -71,8 +71,72 @@ function normalizeAuxRouteProvider(value: unknown): string {
   return provider === "auto" ? "" : provider;
 }
 
-function normalizeAuxRouteBaseUrl(value: unknown): string {
-  return typeof value === "string" ? value.trim().replace(/\/+$/, "").toLowerCase() : "";
+/**
+ * Exact mirror of Core `hermes_cli/route_identity.py::normalize_route_base_url`:
+ * lowercases ONLY scheme and host (preserving IPv6 brackets/zone, userinfo, query,
+ * and case-sensitive path segments), strips default ports (http:80 / https:443),
+ * and strips one trailing `/` from path only when there is no `?` query delimiter.
+ */
+export function normalizeRouteBaseUrl(value: unknown): string {
+  const raw = typeof value === "string" ? value : "";
+  if (!raw) return "";
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) <= 0x20) return raw;
+  }
+  const beforeFragment = raw.split("#", 1)[0] ?? raw;
+  const qIndex = beforeFragment.indexOf("?");
+  const hadQueryDelimiter = qIndex >= 0;
+  const withoutQuery = hadQueryDelimiter ? beforeFragment.slice(0, qIndex) : beforeFragment;
+  const rawQuery = hadQueryDelimiter ? beforeFragment.slice(qIndex + 1) : "";
+
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(withoutQuery);
+  if (!schemeMatch) return raw;
+  const rest = withoutQuery.slice(schemeMatch[0].length);
+  const slashIndex = rest.indexOf("/");
+  const rawAuthority = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
+  let rawPath = slashIndex >= 0 ? rest.slice(slashIndex) : "";
+  if (!rawAuthority) return raw;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (!parsed.hostname) return raw;
+  const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+
+  // Extract raw userinfo and host:port preserving exact userinfo & IPv6 zone case.
+  const atIndex = rawAuthority.lastIndexOf("@");
+  const userinfo = atIndex >= 0 ? rawAuthority.slice(0, atIndex + 1) : "";
+  const routeHost = atIndex >= 0 ? rawAuthority.slice(atIndex + 1) : rawAuthority;
+
+  let rawHostname = parsed.hostname;
+  if (routeHost.startsWith("[")) {
+    const closeBracket = routeHost.indexOf("]");
+    if (closeBracket < 0) return raw;
+    rawHostname = routeHost.slice(1, closeBracket);
+  }
+  let host: string;
+  const pctIndex = rawHostname.indexOf("%");
+  if (pctIndex >= 0) {
+    host = `${rawHostname.slice(0, pctIndex).toLowerCase()}%${rawHostname.slice(pctIndex + 1)}`;
+  } else {
+    host = rawHostname.toLowerCase();
+  }
+  if (routeHost.startsWith("[") || host.includes(":")) {
+    host = `[${host}]`;
+  }
+  const defaultPort =
+    (scheme === "http" && parsed.port === "80") ||
+    (scheme === "https" && parsed.port === "443");
+  const portSuffix = parsed.port && !defaultPort ? `:${parsed.port}` : "";
+
+  if (rawPath.endsWith("/") && !hadQueryDelimiter) {
+    rawPath = rawPath.slice(0, -1);
+  }
+  const querySuffix = rawQuery ? `?${rawQuery}` : hadQueryDelimiter ? "?" : "";
+  return `${scheme}://${userinfo}${host}${portSuffix}${rawPath}${querySuffix}`;
 }
 
 /**
@@ -84,10 +148,110 @@ export function hasAuxiliaryRouteChanged(
   nextProvider: string,
   nextBaseUrl: string,
 ): boolean {
+  const oldUrl = normalizeRouteBaseUrl(
+    typeof existingSlot.base_url === "string" ? existingSlot.base_url.trim() : "",
+  );
+  const newUrl = normalizeRouteBaseUrl(nextBaseUrl.trim());
   return (
     normalizeAuxRouteProvider(existingSlot.provider) !== normalizeAuxRouteProvider(nextProvider) ||
-    normalizeAuxRouteBaseUrl(existingSlot.base_url) !== normalizeAuxRouteBaseUrl(nextBaseUrl)
+    oldUrl !== newUrl
   );
+}
+
+const slotLocks = new Map<string, Promise<void>>();
+const slotRevisions = new Map<string, number>();
+const profileBusyCounts = new Map<string, number>();
+const busyListeners = new Map<string, Set<() => void>>();
+
+function notifyAuxiliaryProfileBusy(profile: string): void {
+  busyListeners.get(profile)?.forEach((listener) => listener());
+}
+
+export function isAuxiliaryProfileBusy(profile: string): boolean {
+  return (profileBusyCounts.get(profile) ?? 0) > 0;
+}
+
+export function subscribeAuxiliaryProfileBusy(profile: string, listener: () => void): () => void {
+  let set = busyListeners.get(profile);
+  if (!set) {
+    set = new Set();
+    busyListeners.set(profile, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = busyListeners.get(profile);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) busyListeners.delete(profile);
+  };
+}
+
+export interface AuxiliaryMutationContext {
+  isLatest(taskId: AuxiliaryTaskId): boolean;
+}
+
+/**
+ * Serialize batch resets and single-slot edits per `(profile, slot)` in canonical
+ * lock order so overlapping multi-step PUTs (route change + `api_mode` / `extra_body`
+ * follow-up) never interleave or overwrite a newer save (R3 P1-2).
+ */
+export async function runSerializedAuxiliaryMutation<T>(
+  profile: string,
+  taskIds: readonly AuxiliaryTaskId[],
+  fn: (ctx: AuxiliaryMutationContext) => Promise<T>,
+): Promise<T> {
+  const uniqueSorted = Array.from(new Set(taskIds)).sort();
+  const keys = uniqueSorted.map((id) => `${profile}:${id}`);
+  profileBusyCounts.set(profile, (profileBusyCounts.get(profile) ?? 0) + 1);
+  notifyAuxiliaryProfileBusy(profile);
+
+  const releases: Array<() => void> = [];
+  const waitList: Promise<void>[] = [];
+  try {
+    // Phase 1 (synchronous, zero awaits): reserve every lock in canonical order atomically
+    // so a single-slot edit started in the same tick cannot jump ahead of a multi-slot batch reset.
+    for (const key of keys) {
+      const prev = slotLocks.get(key) ?? Promise.resolve();
+      let release!: () => void;
+      const next = new Promise<void>((resolve) => { release = resolve; });
+      const chained = prev.then(() => next);
+      slotLocks.set(key, chained);
+      releases.push(() => {
+        release();
+        if (slotLocks.get(key) === chained) {
+          slotLocks.delete(key);
+        }
+      });
+      waitList.push(prev);
+    }
+    // Phase 2: await all predecessor promises before executing the serialized body.
+    for (const prev of waitList) {
+      await prev;
+    }
+
+    const myRevisions = new Map<AuxiliaryTaskId, number>();
+    for (const id of uniqueSorted) {
+      const key = `${profile}:${id}`;
+      const nextRev = (slotRevisions.get(key) ?? 0) + 1;
+      slotRevisions.set(key, nextRev);
+      myRevisions.set(id, nextRev);
+    }
+
+    return await fn({
+      isLatest: (id) => slotRevisions.get(`${profile}:${id}`) === myRevisions.get(id),
+    });
+  } finally {
+    for (let i = releases.length - 1; i >= 0; i -= 1) {
+      releases[i]?.();
+    }
+    const remaining = Math.max(0, (profileBusyCounts.get(profile) ?? 1) - 1);
+    if (remaining === 0) {
+      profileBusyCounts.delete(profile);
+    } else {
+      profileBusyCounts.set(profile, remaining);
+    }
+    notifyAuxiliaryProfileBusy(profile);
+  }
 }
 
 /**
@@ -145,8 +309,12 @@ export function buildAuxiliarySlotPatch(
   const supportsTimeout = def?.supportsTimeout !== false;
   const supportsExtraBody = def?.supportsExtraBody !== false;
   const existing = getAuxiliarySlot(config, task);
+  // Never echo cached credential fields back from GET — Core `_deep_merge` preserves
+  // them on same-route updates and `drop_carried_route_state` clears them on route
+  // changes; echoing them lets a stale form resurrect cleared keys (R3 P1-2).
+  const { api_key: _ak, api: _api, key_env: _ke, api_key_env: _ake, ...nonSecretExisting } = existing;
   const nextSlot: Record<string, any> = {
-    ...existing,
+    ...nonSecretExisting,
     provider: form.provider.trim() || "auto",
     model: form.provider === "auto" ? "" : form.model.trim(),
     base_url: form.baseUrl.trim(),

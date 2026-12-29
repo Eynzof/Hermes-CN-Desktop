@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
@@ -17,6 +17,9 @@ import {
   getAuxiliarySlot,
   hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
+  isAuxiliaryProfileBusy,
+  runSerializedAuxiliaryMutation,
+  subscribeAuxiliaryProfileBusy,
 } from "@/lib/auxiliary-config";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
@@ -64,8 +67,13 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   );
   const { hash, search } = useLocation();
   const { sub, counts } = useModelsHubMeta();
-  const { data: config, isLoading } = useConfig(true, profile);
+  const { data: config, isLoading, refetch: refetchConfig } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
+  const profileBusy = useSyncExternalStore(
+    useCallback((listener) => subscribeAuxiliaryProfileBusy(profile, listener), [profile]),
+    useCallback(() => isAuxiliaryProfileBusy(profile), [profile]),
+    () => false,
+  );
 
   const locationKey = `${search}${hash}`;
   const prevLocationKeyRef = useRef(locationKey);
@@ -128,53 +136,89 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   const handleResetOwned = async () => {
     setResetFeedback(null);
     const startGen = getProfileSwitchGeneration();
-    const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter(
-      (task) =>
-        task.supportsExtraBody !== false &&
-        hasNonEmptyExtraBody(getAuxiliarySlot(config, task.id).extra_body),
-    );
-    const extraBodyTaskIds = new Set<string>(tasksWithExtraBody.map((task) => task.id));
+    const ownedTaskIds = AUXILIARY_OWNED_TASKS.map((task) => task.id);
     try {
-      // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body
-      // without wiping slot-specific fields like review.api_mode or background_review.enabled.
-      const basePatch = buildOwnedAuxiliaryResetPatch();
-      const auxiliary = Object.fromEntries(
-        Object.entries(basePatch.auxiliary as Record<string, Record<string, unknown>>).map(
-          ([taskId, slot]) => {
-            const def = AUXILIARY_TASK_BY_ID[taskId as AuxiliaryTaskId];
-            return [
-              taskId,
-              {
-                ...slot,
-                api_key: "",
-                ...(def?.supportsExtraBody !== false
-                  ? { extra_body: extraBodyTaskIds.has(taskId) ? "" : {} }
-                  : {}),
-              },
-            ];
-          },
-        ),
-      );
-      await patchConfig.mutateAsync({ auxiliary });
-      const followUpAuxiliary: Record<string, Record<string, unknown>> = {};
-      for (const task of tasksWithExtraBody) {
-        followUpAuxiliary[task.id] = { ...(followUpAuxiliary[task.id] ?? {}), extra_body: {} };
-      }
-      for (const task of AUXILIARY_OWNED_TASKS) {
-        if (!task.supportsApiMode) continue;
-        const slot = getAuxiliarySlot(config, task.id);
-        const existingApiMode = typeof slot.api_mode === "string" ? slot.api_mode.trim() : "";
-        if (existingApiMode && hasAuxiliaryRouteChanged(slot, "auto", "")) {
-          followUpAuxiliary[task.id] = {
-            ...(followUpAuxiliary[task.id] ?? {}),
-            api_mode: existingApiMode,
-          };
+      await runSerializedAuxiliaryMutation(profile, ownedTaskIds, async (ctx) => {
+        const latestConfig =
+          (typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined) ?? config;
+        const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter(
+          (task) =>
+            task.supportsExtraBody !== false &&
+            hasNonEmptyExtraBody(getAuxiliarySlot(latestConfig, task.id).extra_body),
+        );
+        const extraBodyTaskIds = new Set<string>(tasksWithExtraBody.map((task) => task.id));
+        const expectedApiModes = new Map<AuxiliaryTaskId, string>();
+        for (const task of AUXILIARY_OWNED_TASKS) {
+          if (!task.supportsApiMode) continue;
+          const slot = getAuxiliarySlot(latestConfig, task.id);
+          const existingApiMode = typeof slot.api_mode === "string" ? slot.api_mode.trim() : "";
+          if (existingApiMode && hasAuxiliaryRouteChanged(slot, "auto", "")) {
+            expectedApiModes.set(task.id, existingApiMode);
+          }
         }
-      }
-      if (Object.keys(followUpAuxiliary).length > 0) {
-        if (!isSameProfileScope(startGen)) return;
-        await patchConfig.mutateAsync({ auxiliary: followUpAuxiliary });
-      }
+
+        // T5 guardrail: reset ONLY the background tasks owned by this page and clear inline secrets/extra_body
+        // without wiping slot-specific fields like review.api_mode or background_review.enabled.
+        const basePatch = buildOwnedAuxiliaryResetPatch();
+        const auxiliary = Object.fromEntries(
+          Object.entries(basePatch.auxiliary as Record<string, Record<string, unknown>>).map(
+            ([taskId, slot]) => {
+              const def = AUXILIARY_TASK_BY_ID[taskId as AuxiliaryTaskId];
+              return [
+                taskId,
+                {
+                  ...slot,
+                  api_key: "",
+                  ...(def?.supportsExtraBody !== false
+                    ? { extra_body: extraBodyTaskIds.has(taskId) ? "" : {} }
+                    : {}),
+                },
+              ];
+            },
+          ),
+        );
+        await patchConfig.mutateAsync({ auxiliary });
+
+        const followUpAuxiliary: Record<string, Record<string, unknown>> = {};
+        for (const task of tasksWithExtraBody) {
+          if (!ctx.isLatest(task.id)) continue;
+          followUpAuxiliary[task.id] = { ...(followUpAuxiliary[task.id] ?? {}), extra_body: {} };
+        }
+        if (expectedApiModes.size > 0) {
+          const postStep1 =
+            typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined;
+          for (const [taskId, existingApiMode] of expectedApiModes.entries()) {
+            if (!ctx.isLatest(taskId)) continue;
+            const liveSlot = postStep1 ? getAuxiliarySlot(postStep1, taskId) : undefined;
+            if (!liveSlot || !hasAuxiliaryRouteChanged(liveSlot, "auto", "")) {
+              followUpAuxiliary[taskId] = {
+                ...(followUpAuxiliary[taskId] ?? {}),
+                api_mode: existingApiMode,
+              };
+            }
+          }
+        }
+        if (Object.keys(followUpAuxiliary).length > 0) {
+          await patchConfig.mutateAsync({ auxiliary: followUpAuxiliary });
+        }
+        if (expectedApiModes.size > 0 && typeof refetchConfig === "function") {
+          const readback = await refetchConfig();
+          if (readback?.isError || readback?.error) {
+            throw new Error("批量重置已提交，但回读确认失败，请刷新核对。");
+          }
+          if (readback?.data !== undefined) {
+            for (const [taskId, expectedMode] of expectedApiModes.entries()) {
+              const persistedMode = String(getAuxiliarySlot(readback.data, taskId).api_mode ?? "").trim();
+              if (persistedMode !== expectedMode) {
+                throw new Error(
+                  `批量重置后 ${taskId}.api_mode 未保留：期望 ${expectedMode}，实际回读为 ${persistedMode || "空"}。`,
+                );
+              }
+            }
+          }
+        }
+      });
+
       if (!isScopeActive(startGen)) return;
       setResetFeedback({
         tone: "ok",
@@ -243,6 +287,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 variant="outline"
                 size="sm"
                 loading={patchConfig.isPending}
+                disabled={patchConfig.isPending || profileBusy}
                 onClick={() => void handleResetOwned()}
               >
                 全部改回自动（仅本页 {AUXILIARY_OWNED_TASKS.length} 项）

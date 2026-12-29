@@ -8,6 +8,7 @@ import { ModelsAuxiliaryRoute } from "./models-auxiliary";
 const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   patchConfig: vi.fn(),
+  refetchConfig: undefined as (() => Promise<{ data?: Record<string, unknown>; isError?: boolean; error?: unknown }>) | undefined,
 }));
 
 /** Exact replica of Core `hermes_cli/config.py:_deep_merge` (replace_keys={"providers"}). */
@@ -27,7 +28,11 @@ function coreDeepMerge(base: Record<string, any>, override: Record<string, any>)
 
 vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => "default" }));
 vi.mock("@/hooks/use-config", () => ({
-  useConfig: () => ({ data: mocks.config, isLoading: false }),
+  useConfig: () => ({
+    data: mocks.config,
+    isLoading: false,
+    ...(mocks.refetchConfig ? { refetch: mocks.refetchConfig } : {}),
+  }),
   usePatchConfig: () => ({ mutateAsync: mocks.patchConfig, isPending: false }),
 }));
 vi.mock("@/hooks/use-models-hub-meta", () => ({
@@ -72,6 +77,7 @@ beforeEach(() => {
     },
   };
   mocks.patchConfig.mockReset().mockResolvedValue({ ok: true });
+  mocks.refetchConfig = undefined;
 });
 
 afterEach(() => {
@@ -453,5 +459,248 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     await waitFor(() => expect(persisted.auxiliary.review.provider).toBe("auto"));
     await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
     expect(persisted.auxiliary.review.key_env).toBeUndefined();
+  });
+
+  it("treats URL path case change (/Api/V1 -> /api/v1) as route change matching Core route_identity.py and preserves review.api_mode (R3 P1-3)", async () => {
+    /** Exact Core `route_identity.py::normalize_route_base_url` (scheme/host lowercased, path case-sensitive). */
+    const coreNormalizeUrl = (raw: unknown): string => {
+      const text = String(raw ?? "").trim();
+      if (!text) return "";
+      const u = new URL(text);
+      const scheme = u.protocol.slice(0, -1).toLowerCase();
+      const host = u.hostname.toLowerCase();
+      const defaultPort = (scheme === "http" && u.port === "80") || (scheme === "https" && u.port === "443");
+      const port = u.port && !defaultPort ? `:${u.port}` : "";
+      const path = u.pathname.endsWith("/") && !u.search ? u.pathname.slice(0, -1) : u.pathname;
+      return `${scheme}://${host}${port}${path}${u.search}`;
+    };
+    const coreRouteOf = (slot: Record<string, any>): [string, string] => {
+      const p = String(slot?.provider ?? "").trim().toLowerCase();
+      return [p === "auto" ? "" : p, coreNormalizeUrl(slot?.base_url)];
+    };
+    const corePutExact = (existing: Record<string, any>, patch: Record<string, any>) => {
+      const merged = coreDeepMerge(existing, patch);
+      const oldSlot = existing.auxiliary?.review;
+      const newSlot = merged.auxiliary?.review;
+      if (oldSlot && newSlot) {
+        const oldR = coreRouteOf(oldSlot);
+        const newR = coreRouteOf(newSlot);
+        if (oldR[0] !== newR[0] || oldR[1] !== newR[1]) {
+          for (const f of ["api_key", "api", "key_env", "api_key_env", "api_mode"]) {
+            if (f in newSlot && newSlot[f] === oldSlot[f]) delete newSlot[f];
+          }
+        }
+      }
+      return merged;
+    };
+
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/Api/V1",
+          api_key: "sk-old",
+          key_env: "OLD_KEY",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
+      persisted = corePutExact(persisted, patch);
+      mocks.config = structuredClone(persisted);
+      return { ok: true };
+    });
+
+    render(<AuxiliarySlotEditor taskId="review" />);
+    const baseUrlInput = screen.getByPlaceholderText("可选，OpenAI 兼容地址") as HTMLInputElement;
+    fireEvent.change(baseUrlInput, { target: { value: "https://api.deepseek.com/api/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+
+    await waitFor(() => expect(persisted.auxiliary.review.base_url).toBe("https://api.deepseek.com/api/v1"));
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(persisted.auxiliary.review.key_env).toBeUndefined();
+
+    // Verify readback check catches silent api_mode drops and reports an error alert instead of success (R3 P1-3).
+    cleanup();
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/Api/V1",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    mocks.patchConfig.mockReset().mockResolvedValue({ ok: true });
+    mocks.refetchConfig = vi.fn().mockResolvedValue({
+      data: {
+        auxiliary: {
+          review: {
+            provider: "deepseek",
+            model: "deepseek-v4-flash",
+            base_url: "https://api.deepseek.com/api/v1",
+            api_mode: "",
+          },
+        },
+      },
+      isError: false,
+      error: null,
+    });
+    render(<AuxiliarySlotEditor taskId="review" />);
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    const mismatchAlert = await screen.findByRole("alert");
+    expect(mismatchAlert.textContent).toContain("api_mode");
+  });
+
+  it("completes alpha review.api_mode follow-up after profile switch and serializes batch reset vs editor save (R3 P1-2)", async () => {
+    const { createStore, Provider } = await import("jotai");
+    const { activeProfileAtom } = await import("@/stores/ui");
+    const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
+
+    const routeOf = (slot: Record<string, any>): [string, string] => {
+      const p = String(slot?.provider ?? "").trim().toLowerCase();
+      return [p === "auto" ? "" : p, String(slot?.base_url ?? "").trim().replace(/\/+$/, "")];
+    };
+    const corePut = (existing: Record<string, any>, patch: Record<string, any>) => {
+      const merged = coreDeepMerge(existing, patch);
+      const oldSlot = existing.auxiliary?.review;
+      const newSlot = merged.auxiliary?.review;
+      if (oldSlot && newSlot) {
+        const o = routeOf(oldSlot);
+        const n = routeOf(newSlot);
+        if (o[0] !== n[0] || o[1] !== n[1]) {
+          for (const f of ["api_key", "api", "key_env", "api_key_env", "api_mode"]) {
+            if (f in newSlot && newSlot[f] === oldSlot[f]) delete newSlot[f];
+          }
+        }
+      }
+      return merged;
+    };
+
+    // 1. Switch alpha -> beta while alpha's Step 1 reset response is held: alpha MUST still complete Step 2 on disk!
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/v1",
+          key_env: "OLD_KEY",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    let releaseStep1!: (v: { ok: boolean }) => void;
+    mocks.patchConfig.mockReset()
+      .mockImplementationOnce((patch: Record<string, any>) => {
+        persisted = corePut(persisted, patch);
+        return new Promise<{ ok: boolean }>((resolve) => { releaseStep1 = resolve; });
+      })
+      .mockImplementation(async (patch: Record<string, any>) => {
+        persisted = corePut(persisted, patch);
+        mocks.config = structuredClone(persisted);
+        return { ok: true };
+      });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "alpha");
+    const view = render(
+      <Provider store={store}>
+        <AuxiliarySlotEditor taskId="review" />
+      </Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "改回自动" }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
+
+    // Switch active profile to beta and unmount alpha while Step 1 is still pending.
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      store.set(activeProfileAtom, "beta");
+    });
+    view.unmount();
+
+    await act(async () => {
+      releaseStep1({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(persisted.auxiliary.review.provider).toBe("auto");
+    expect(persisted.auxiliary.review.key_env).toBeUndefined();
+
+    // 2. Batch reset held after Step 1 while user saves codex_responses: must serialize and NEVER revert to anthropic_messages!
+    cleanup();
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://api.deepseek.com/v1",
+          key_env: "OLD_KEY",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    persisted = structuredClone(mocks.config) as Record<string, any>;
+    let releaseBatchStep1!: (v: { ok: boolean }) => void;
+    mocks.patchConfig.mockReset()
+      .mockImplementationOnce((patch: Record<string, any>) => {
+        persisted = corePut(persisted, patch);
+        return new Promise<{ ok: boolean }>((resolve) => { releaseBatchStep1 = resolve; });
+      })
+      .mockImplementation(async (patch: Record<string, any>) => {
+        persisted = corePut(persisted, patch);
+        mocks.config = structuredClone(persisted);
+        return { ok: true };
+      });
+
+    render(
+      <MemoryRouter initialEntries={["/models/auxiliary?focus=review"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
+    await waitFor(() => expect(mocks.patchConfig).toHaveBeenCalledTimes(1));
+
+    // Editor Save button must be disabled while batch reset holds the slot lock.
+    const saveBtn = screen.getByRole("button", { name: /保存「代码与会话审查」/ }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+
+    await act(async () => {
+      releaseBatchStep1({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    await waitFor(() => expect(saveBtn.disabled).toBe(false));
+
+    // 3. Direct programmatic serialization: even if a second mutation on alpha:review is queued
+    // while batch reset is mid-flight, FIFO serialization guarantees Step 2 never overwrites the newer save.
+    const { runSerializedAuxiliaryMutation, normalizeRouteBaseUrl } = await import("@/lib/auxiliary-config");
+    expect(normalizeRouteBaseUrl("HTTPS://API.DeepSeek.COM:443/Api/V1/")).toBe("https://api.deepseek.com/Api/V1");
+    expect(normalizeRouteBaseUrl("https://api.deepseek.com/api/v1")).toBe("https://api.deepseek.com/api/v1");
+    expect(normalizeRouteBaseUrl("https://api.deepseek.com/Api/V1")).not.toBe(
+      normalizeRouteBaseUrl("https://api.deepseek.com/api/v1"),
+    );
+
+    const events: string[] = [];
+    let unblockFirst!: () => void;
+    const first = runSerializedAuxiliaryMutation("alpha", ["review", "curator"], async () => {
+      events.push("batch-step1");
+      await new Promise<void>((resolve) => { unblockFirst = resolve; });
+      events.push("batch-step2");
+    });
+    const second = runSerializedAuxiliaryMutation("alpha", ["review"], async () => {
+      events.push("editor-save-codex");
+    });
+    await waitFor(() => expect(events).toEqual(["batch-step1"]));
+    unblockFirst();
+    await Promise.all([first, second]);
+    expect(events).toEqual(["batch-step1", "batch-step2", "editor-save-codex"]);
   });
 });

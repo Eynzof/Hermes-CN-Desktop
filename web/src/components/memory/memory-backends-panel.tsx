@@ -81,6 +81,9 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
   const active = providersQuery.data?.active ?? "";
   const hasActiveExternal = Boolean(active);
   const isSelectedActive = active === selected || Boolean(selectedStatus?.active);
+  const liveActiveProvider = active || (!isConfigView && selectedStatus?.active ? selected : "");
+  const liveActiveProviderRef = useRef(liveActiveProvider);
+  liveActiveProviderRef.current = liveActiveProvider;
 
   const activeStatus = VISIBLE_MEMORY_PROVIDERS.includes(active as VisibleMemoryProvider)
     ? statusQueries[active as VisibleMemoryProvider].data
@@ -162,23 +165,57 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
   const handleDeactivateExternal = async () => {
     if (!canDeactivate || deactivatingRef.current || setProvider.isPending) return;
     // Capture target profile, active provider, and switch generation BEFORE opening confirm
-    // so a soft profile switch while the dialog is open can never deactivate the new profile (P0-2).
+    // so neither a soft profile switch (P0-2) nor a backend swap on the same profile (R3 P1-4)
+    // while the dialog is open can disconnect an unintended provider.
     const targetProfile = profile;
     const capturedStoreProfile = initialStoreProfileRef.current;
     const startGen = getProfileSwitchGeneration();
-    const capturedActiveProvider = active || (!isConfigView && selectedStatus?.active ? selected : "");
+    const capturedActiveProvider = liveActiveProviderRef.current;
+    const capturedLabel = activeLabel || capturedActiveProvider;
     if (!capturedActiveProvider) return;
     deactivatingRef.current = true;
     setDeactivating(true);
     try {
       const confirmed = await confirm({
         title: "停用外置记忆",
-        body: `停用「${activeLabel || "当前外置记忆后端"}」后，当前档案将切回仅使用内置记忆（MEMORY.md / USER.md）。已保存的外置后端配置不会被删除，后续可随时重新启用。`,
+        body: `停用「${capturedLabel}」后，当前档案将切回仅使用内置记忆（MEMORY.md / USER.md）。已保存的外置后端配置不会被删除，后续可随时重新启用。`,
         confirmLabel: "确认停用",
         cancelLabel: "取消",
         danger: true,
       });
       if (!confirmed || !isScopeActive(startGen, capturedStoreProfile)) return;
+      if (liveActiveProviderRef.current !== capturedActiveProvider) {
+        const currentLabel =
+          MEMORY_BACKEND_META[liveActiveProviderRef.current as VisibleMemoryProvider]?.label ??
+          liveActiveProviderRef.current;
+        setActionError(
+          liveActiveProviderRef.current
+            ? `当前档案的外置记忆后端在确认期间已变更为「${currentLabel}」，已取消停用「${capturedLabel}」。`
+            : "当前档案已切回仅使用内置记忆，无需重复停用。",
+        );
+        return;
+      }
+      const freshProviders = await providersQuery.refetch();
+      if (!isScopeActive(startGen, capturedStoreProfile)) return;
+      if (freshProviders?.isError || freshProviders?.error) {
+        setActionError(
+          `确认期间无法核对最新外置记忆状态（${message(freshProviders.error ?? "请求失败")}），已取消停用。`,
+        );
+        return;
+      }
+      if (freshProviders?.data !== undefined) {
+        const latestActive = freshProviders.data.active ?? "";
+        if (latestActive !== capturedActiveProvider) {
+          const latestLabel =
+            MEMORY_BACKEND_META[latestActive as VisibleMemoryProvider]?.label ?? latestActive;
+          setActionError(
+            latestActive
+              ? `当前档案的外置记忆后端已变更为「${latestLabel}」，已取消停用「${capturedLabel}」。`
+              : "当前档案已切回仅使用内置记忆，无需重复停用。",
+          );
+          return;
+        }
+      }
       setActionError("");
       await setProvider.mutateAsync({ provider: "", profile: targetProfile });
       if (!isScopeActive(startGen, capturedStoreProfile)) return;

@@ -1571,18 +1571,117 @@ fn commit_restored_profile_state(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct ManagedImportContext {
+    base: PathBuf,
+    previous_profile: String,
+    previous_home: PathBuf,
+    backend_generation: u64,
+}
+
+/// Capture managed connection ownership, root path, and backend generation
+/// BEFORE opening the async file picker so a `Managed -> Local/Remote` switch
+/// while the picker is pending can never write secrets into the wrong home (R3 P0).
+fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportContext> {
+    let inner = state.inner.lock()?;
+    crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
+    if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
+        return Err(AppError::NotReady);
+    }
+    if inner
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| !h.is_managed())
+    {
+        return Err(AppError::FileError(
+            "当前连接的是外部附着网关，不支持本机托管 Profile 备份恢复。".to_string(),
+        ));
+    }
+    let base = PathBuf::from(&inner.hermes_home_base);
+    if let Some(meta) = inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.as_ref())
+    {
+        if !same_path(&meta.gateway_home, &base) {
+            return Err(AppError::FileError(
+                "当前托管网关的 HERMES_HOME 根目录不一致，无法执行本机 Profile 备份恢复。"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(ManagedImportContext {
+        base,
+        previous_profile: inner.current_profile.clone(),
+        previous_home: PathBuf::from(&inner.hermes_home),
+        backend_generation: inner.backend_generation,
+    })
+}
+
+/// Re-verify under the state lock that the desktop is STILL connected to the
+/// exact same managed root and backend generation captured before the picker.
+fn verify_managed_import_context_locked(
+    inner: &crate::state::AppStateInner,
+    ctx: &ManagedImportContext,
+) -> Result<(), String> {
+    if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+        return Err(
+            "恢复期间连接模式已离开内置托管模式，已中止导入且未向当前连接目录写入任何文件。"
+                .to_string(),
+        );
+    }
+    if inner
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| !h.is_managed())
+    {
+        return Err("恢复期间当前连接已变为外部附着网关，已中止导入且未写入任何文件。".to_string());
+    }
+    if inner.hermes_home_base.trim().is_empty()
+        || !same_path(Path::new(&inner.hermes_home_base), &ctx.base)
+    {
+        return Err(
+            "恢复期间托管根目录（HERMES_HOME）已变更，已中止导入且未写入任何文件。".to_string(),
+        );
+    }
+    if inner.backend_generation != ctx.backend_generation {
+        return Err("恢复期间后端连接已切换或重建，已中止导入以避免写入错误目录。".to_string());
+    }
+    if let Some(meta) = inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.as_ref())
+    {
+        if !same_path(&meta.gateway_home, &ctx.base) {
+            return Err(
+                "当前托管网关的 HERMES_HOME 根目录与捕获的托管目录不一致，已中止导入。".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn backup_import_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     input: Option<BackupImportInput>,
 ) -> Result<BackupImportResult, AppError> {
-    {
-        let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
-    }
+    run_backup_import_profile(&state, input, move || choose_backup_zip(app)).await
+}
+
+async fn run_backup_import_profile<F, Fut>(
+    state: &AppState,
+    input: Option<BackupImportInput>,
+    pick_zip: F,
+) -> Result<BackupImportResult, AppError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Option<PathBuf>>>,
+{
+    let ctx = capture_managed_import_context(state)?;
     let preserve_cron_enabled = input.map(|v| v.preserve_cron_enabled).unwrap_or(false);
-    let Some(zip_path) = choose_backup_zip(app).await? else {
+    let Some(zip_path) = pick_zip().await? else {
         return Ok(BackupImportResult {
             ok: false,
             canceled: true,
@@ -1590,17 +1689,24 @@ pub async fn backup_import_profile(
         });
     };
 
-    let (base, previous_profile, previous_home) = {
+    // Checkpoint 1 (immediately after file picker returns, BEFORE any staging/writes):
+    // abort if connection mode, managed root, or backend generation changed while picking.
+    {
         let inner = state.inner.lock()?;
-        if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
-            return Err(AppError::NotReady);
+        if let Err(reason) = verify_managed_import_context_locked(&inner, &ctx) {
+            return Ok(BackupImportResult {
+                ok: false,
+                canceled: false,
+                backup_path: Some(zip_path.to_string_lossy().to_string()),
+                error: Some(reason),
+                ..Default::default()
+            });
         }
-        (
-            PathBuf::from(&inner.hermes_home_base),
-            inner.current_profile.clone(),
-            PathBuf::from(&inner.hermes_home),
-        )
-    };
+    }
+
+    let base = ctx.base.clone();
+    let previous_profile = ctx.previous_profile.clone();
+    let previous_home = ctx.previous_home.clone();
 
     let manifest = match read_backup_manifest(&zip_path) {
         Ok(manifest) => manifest,
@@ -1652,19 +1758,38 @@ pub async fn backup_import_profile(
     };
 
     let imported_entries = stats.top_level_entries.clone();
-    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
         let _ = fs::remove_dir_all(&staging);
         return Err(AppError::ProfileSwitchInFlight);
     };
     let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
 
+    // Checkpoint 2 (after acquiring RestartGuard + LifecycleLock, BEFORE stop/rename publish):
+    // abort and discard staging if ownership, root, or backend generation changed during extract.
     let switch_plan = {
         let inner = state.inner.lock()?;
+        if let Err(reason) = verify_managed_import_context_locked(&inner, &ctx) {
+            let _ = fs::remove_dir_all(&staging);
+            return Ok(BackupImportResult {
+                ok: false,
+                canceled: false,
+                target_profile_name: Some(target_profile),
+                hermes_home: Some(target_home.to_string_lossy().to_string()),
+                backup_path: Some(zip_path.to_string_lossy().to_string()),
+                imported_entries,
+                file_count: stats.file_count,
+                total_bytes: stats.total_bytes,
+                warnings: stats.warnings,
+                error: Some(reason),
+                paused_cron_jobs,
+                ..Default::default()
+            });
+        }
         plan_restore_switch_locked(&inner, &base)
     };
 
     if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
-        if let Err(err) = restart::stop_current_dashboard(&state, &lock).await {
+        if let Err(err) = restart::stop_current_dashboard(state, &lock).await {
             let _ = fs::remove_dir_all(&staging);
             return Err(err);
         }
@@ -1676,7 +1801,7 @@ pub async fn backup_import_profile(
         Err(err) => {
             let _ = fs::remove_dir_all(&staging);
             if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
-                super::runtime_manager::resume_current(&state, &lock).await?;
+                super::runtime_manager::resume_current(state, &lock).await?;
             }
             return Ok(BackupImportResult {
                 ok: false,
@@ -1724,7 +1849,7 @@ pub async fn backup_import_profile(
 
     if let Err(reason) = validate_restored_profile_servable(&base, &target_profile, &target_home) {
         if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
-            super::runtime_manager::resume_current(&state, &lock).await?;
+            super::runtime_manager::resume_current(state, &lock).await?;
         }
         return Ok(base_result(
             false,
@@ -1751,7 +1876,7 @@ pub async fn backup_import_profile(
         }
         RestoreSwitchPlan::UnifiedSoftSwitch => {
             let outcome =
-                soft_switch_restored_profile(&state, &base, &target_profile, &target_home)?;
+                soft_switch_restored_profile(state, &base, &target_profile, &target_home)?;
             if outcome.ok {
                 let mut result = base_result(
                     true,
@@ -1787,7 +1912,7 @@ pub async fn backup_import_profile(
                     None,
                 ));
             }
-            restart::stop_current_dashboard(&state, &lock).await?;
+            restart::stop_current_dashboard(state, &lock).await?;
         }
         RestoreSwitchPlan::ManagedRestartFallback => {}
     }
@@ -1795,7 +1920,7 @@ pub async fn backup_import_profile(
     let target_home_string = target_home.to_string_lossy().to_string();
     let previous_home_string = previous_home.to_string_lossy().to_string();
     let respawn =
-        restart::resume_locked(&state, &lock, &target_home_string, &previous_home_string).await;
+        restart::resume_locked(state, &lock, &target_home_string, &previous_home_string).await;
 
     match respawn {
         Ok(respawn) => match respawn.outcome {
@@ -1804,7 +1929,7 @@ pub async fn backup_import_profile(
                     write_active_profile_sticky(&base, &target_profile).err().map(|err| {
                         format!("已恢复并切换，但写入 active_profile 失败：{}", err)
                     });
-                commit_restored_profile_state(&state, &target_profile, &target_home_string)?;
+                commit_restored_profile_state(state, &target_profile, &target_home_string)?;
                 let mut result = base_result(
                     true,
                     respawn.api_base_url,
@@ -2750,5 +2875,110 @@ mod tests {
         assert!(
             validate_restored_profile_servable(tmp.path(), "restored-atomic", &target).is_err()
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r3_p0_picker_mode_switch_to_local_never_writes_secrets_to_local_home() {
+        let tmp = TempDir::new().unwrap();
+        let source_home = tmp.path().join("source");
+        let managed_home = tmp.path().join("managed");
+        let local_home = tmp.path().join("local-attached");
+        let zip_path = tmp.path().join("backup.zip");
+        fs::create_dir_all(&managed_home).unwrap();
+        fs::create_dir_all(&local_home).unwrap();
+        write(&source_home.join("config.yaml"), "model: secret-model\n");
+        write(&source_home.join(".env"), "API_KEY=dummy-placeholder\n");
+        export_profile_backup_to_path(&source_home, "work", &zip_path).unwrap();
+
+        let state = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+
+        let state_ref = &state;
+        let local_home_clone = local_home.clone();
+        let zip_clone = zip_path.clone();
+        let result = run_backup_import_profile(state_ref, None, move || {
+            // Simulate Managed -> Local switch (connection.rs:1004-1020) while picker is open.
+            let mut inner = state_ref.inner.lock().unwrap();
+            inner.invalidate_backend();
+            inner.connection_mode = crate::connection::ConnectionMode::Local;
+            inner.hermes_home = local_home_clone.to_string_lossy().to_string();
+            inner.hermes_home_base = local_home_clone.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            inner.native_gateway = None;
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local(
+                "http://127.0.0.1:9120".to_string(),
+                Some("local-token".to_string()),
+            ));
+            drop(inner);
+            async move { Ok(Some(zip_clone)) }
+        })
+        .await
+        .unwrap();
+
+        assert!(
+            !result.ok,
+            "import must abort when switched to Local during picker"
+        );
+        assert!(
+            !local_home.join("profiles").exists(),
+            "must NEVER publish .env or config.yaml into the attached Local home"
+        );
+        assert!(
+            !managed_home.join("profiles").exists(),
+            "must NOT leave published or staging files in managed home after abort"
+        );
+        assert!(!active_profile_sticky_path(&local_home).exists());
+        assert!(!active_profile_sticky_path(&managed_home).exists());
+
+        // Also verify Checkpoint 2: verify_managed_import_context_locked rejects root/generation drift.
+        let mut drifted = AppState::new();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+        }
+        let ctx = capture_managed_import_context(&drifted).unwrap();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            assert!(verify_managed_import_context_locked(&inner, &ctx).is_ok());
+            // Drift 1: backend_generation bumped (e.g. Managed -> Local -> Managed).
+            inner.invalidate_backend();
+            assert!(verify_managed_import_context_locked(&inner, &ctx).is_err());
+        }
+        // Drift 2: hermes_home_base changed.
+        drifted = AppState::new();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+        }
+        let ctx2 = capture_managed_import_context(&drifted).unwrap();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.hermes_home_base = local_home.to_string_lossy().to_string();
+            assert!(verify_managed_import_context_locked(&inner, &ctx2).is_err());
+        }
     }
 }

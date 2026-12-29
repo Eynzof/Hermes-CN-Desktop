@@ -262,4 +262,52 @@ it("drops late backup soft-switch state updates if user switched to another prof
   expect(uiStoreSetKv).not.toHaveBeenCalledWith(
     expect.objectContaining({ key: "hermes.active-profile", value: "restored" }),
   );
+  // R3 P1-1: superseded soft-switched backup restore must NEVER leave profileSwitchingAtom stuck active!
+  expect(store.get(profileSwitchingAtom).active).toBe(false);
+});
+
+it("clears its own reconnect overlay when superseded by a beta soft switch without clobbering a newer overlay owner (R3 P1-1)", async () => {
+  const { advanceProfileSwitchGeneration } = await import("@/lib/session-profile");
+  let resolveVerify!: (val: { kind: "ok" }) => void;
+  vi.mocked(verifyBackendVersion).mockReset().mockImplementationOnce(
+    () => new Promise((resolve) => { resolveVerify = resolve as typeof resolveVerify; }),
+  );
+  const restore = vi.fn().mockResolvedValue({
+    ok: true,
+    canceled: false,
+    targetProfileName: "restored",
+    apiBaseUrl: "http://127.0.0.1:49152",
+    gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+    importedEntries: ["config.yaml"],
+    fileCount: 4,
+    totalBytes: 512,
+    warnings: [],
+    pausedCronJobs: 0,
+    softSwitched: undefined,
+  });
+
+  const store = createStore();
+  store.set(activeProfileAtom, "default");
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: { importProfileBackup: restore },
+  });
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><BackupRoute /></MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await waitFor(() => expect(store.get(profileSwitchingAtom).active).toBe(true));
+
+  // A soft switch to beta supersedes the restore without touching profileSwitchingAtom.
+  advanceProfileSwitchGeneration();
+  store.set(activeProfileAtom, "beta");
+
+  resolveVerify({ kind: "ok" });
+  await waitFor(() => expect(store.get(profileSwitchingAtom).active).toBe(false));
+  expect(store.get(activeProfileAtom)).toBe("beta");
 });
