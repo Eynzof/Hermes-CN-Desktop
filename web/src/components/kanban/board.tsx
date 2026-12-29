@@ -63,7 +63,14 @@ import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
 import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
 import { BoardSwitcher } from "./board-switcher";
-import { singleTaskDeleteConfirmSpec } from "./delete-confirm";
+import {
+  $pendingTaskDeletes,
+  isTaskDeleteLocked,
+  releaseTaskDeleteLocks,
+  singleTaskDeleteConfirmSpec,
+  taskDeleteLockKey,
+  tryAcquireTaskDeleteLocks,
+} from "./delete-confirm";
 import {
   $completionRequest,
   $newTaskLane,
@@ -925,10 +932,21 @@ export function KanbanBoardPage() {
   const slug = useAtomValue($boardSlug);
   const [archived, setArchived] = useState(false);
 
+  const boardsQuery = useQuery({
+    queryKey: boardsKey(scope),
+    queryFn: fetchBoards,
+    staleTime: 30_000,
+  });
+  const resolvedBoardSlug = slug.trim() || boardsQuery.data?.current?.trim() || "";
+  const resolvedBoardSlugRef = useRef(resolvedBoardSlug);
+  resolvedBoardSlugRef.current = resolvedBoardSlug;
+  const cacheSlug = resolvedBoardSlug || slug;
+
   // 事件流负责即时失效；这个间隔只是没有事件流时（连接断了等）的兜底。
   const { data: board, error } = useQuery({
-    queryFn: () => fetchBoard(archived),
-    queryKey: boardKey(scope, slug, archived),
+    enabled: Boolean(resolvedBoardSlug) || boardsQuery.isError,
+    queryFn: () => fetchBoard(archived, resolvedBoardSlug || undefined),
+    queryKey: boardKey(scope, cacheSlug, archived),
     refetchInterval: 60_000,
   });
 
@@ -939,6 +957,16 @@ export function KanbanBoardPage() {
   const [tenant, setTenant] = useState("");
   const [assignee, setAssignee] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+
+  const prevResolvedBoardRef = useRef(resolvedBoardSlug);
+  useEffect(() => {
+    const prev = prevResolvedBoardRef.current;
+    prevResolvedBoardRef.current = resolvedBoardSlug;
+    if (prev && resolvedBoardSlug && prev !== resolvedBoardSlug) {
+      setSelected(new Set());
+      setOpenId(null);
+    }
+  }, [resolvedBoardSlug]);
 
   // 命令面板发来的新建请求：页面接住后清掉，重新挂载不会再打开。
   const requestedLane = useAtomValue($newTaskLane);
@@ -969,7 +997,10 @@ export function KanbanBoardPage() {
   useEffect(() => {
     if (selected.size === 0) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSelected(new Set());
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      setSelected(new Set());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1002,13 +1033,13 @@ export function KanbanBoardPage() {
     mutationFn: ({ id, result, status }: { id: string; result?: string; status: string }) =>
       patchTask(id, result ? { result, status } : { status }),
     onMutate: async ({ id, status }) => {
-      await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) });
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived));
-      if (previous) qc.setQueryData(boardKey(scope, slug, archived), moveCard(previous, id, status));
+      await qc.cancelQueries({ queryKey: boardKey(scope, cacheSlug, archived) });
+      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, cacheSlug, archived));
+      if (previous) qc.setQueryData(boardKey(scope, cacheSlug, archived), moveCard(previous, id, status));
       return { previous };
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) qc.setQueryData(boardKey(scope, slug, archived), context.previous);
+      if (context?.previous) qc.setQueryData(boardKey(scope, cacheSlug, archived), context.previous);
       kanbanNotify({ kind: "error", message: errText(err) });
     },
     onSettled: (_data, _err, vars) => {
@@ -1018,45 +1049,66 @@ export function KanbanBoardPage() {
   });
 
   const { confirm } = useConfirm();
-  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(new Set());
-  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const pendingTaskDeletes = useAtomValue($pendingTaskDeletes);
   const confirmingDeleteRef = useRef<Set<string>>(new Set());
+  const deletingIds = useMemo(() => {
+    if (!resolvedBoardSlug || pendingTaskDeletes.size === 0) return new Set<string>();
+    const prefix = `${resolvedBoardSlug}\0`;
+    const ids = new Set<string>();
+    for (const key of pendingTaskDeletes) {
+      if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+    return ids;
+  }, [pendingTaskDeletes, resolvedBoardSlug]);
 
   const deleteMut = useMutation({
-    mutationFn: (id: string) => deleteTask(id),
-    onSuccess: (_data, id) => {
-      const current = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived));
-      if (current) qc.setQueryData(boardKey(scope, slug, archived), removeCard(current, id));
-      setSelected((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setOpenId((prev) => (prev === id ? null : prev));
+    mutationFn: ({ id, boardSlug }: { id: string; boardSlug: string; locks: string[] }) =>
+      deleteTask(id, boardSlug),
+    onSuccess: (_data, vars) => {
+      const current = qc.getQueryData<KanbanBoard>(boardKey(scope, vars.boardSlug, archived));
+      if (current) qc.setQueryData(boardKey(scope, vars.boardSlug, archived), removeCard(current, vars.id));
+      if (resolvedBoardSlugRef.current === vars.boardSlug) {
+        setSelected((prev) => {
+          if (!prev.has(vars.id)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.id);
+          return next;
+        });
+        setOpenId((prev) => (prev === vars.id ? null : prev));
+      }
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
+      void qc.invalidateQueries({ queryKey: boardsKey(scope) });
     },
     onError: (err) => {
       kanbanNotify({ kind: "error", message: errText(err) });
     },
-    onSettled: (_data, _err, id) => {
-      deletingIdsRef.current.delete(id);
-      setDeletingIds(new Set(deletingIdsRef.current));
+    onSettled: (_data, _err, vars) => {
+      releaseTaskDeleteLocks(vars.locks);
     },
   });
 
   const onDelete = async (id: string) => {
-    if (deletingIdsRef.current.has(id) || confirmingDeleteRef.current.has(id)) return;
+    const targetBoardSlug = resolvedBoardSlugRef.current;
+    if (!targetBoardSlug) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
+      return;
+    }
+    const lockKey = taskDeleteLockKey(targetBoardSlug, id);
+    if (isTaskDeleteLocked(targetBoardSlug, id) || confirmingDeleteRef.current.has(lockKey)) return;
     const task = tasksById.get(id);
-    confirmingDeleteRef.current.add(id);
+    confirmingDeleteRef.current.add(lockKey);
     try {
       const ok = await confirm(singleTaskDeleteConfirmSpec(task?.title || id, task?.status));
-      if (!ok || deletingIdsRef.current.has(id)) return;
-      deletingIdsRef.current.add(id);
-      setDeletingIds(new Set(deletingIdsRef.current));
-      deleteMut.mutate(id);
+      if (!ok) return;
+      if (resolvedBoardSlugRef.current !== targetBoardSlug) {
+        kanbanNotify({ kind: "info", message: "当前看板已切换，已取消删除。" });
+        return;
+      }
+      const locks = tryAcquireTaskDeleteLocks(targetBoardSlug, [id]);
+      if (!locks) return;
+      deleteMut.mutate({ id, boardSlug: targetBoardSlug, locks });
     } finally {
-      confirmingDeleteRef.current.delete(id);
+      confirmingDeleteRef.current.delete(lockKey);
     }
   };
 
@@ -1200,12 +1252,19 @@ export function KanbanBoardPage() {
 
       {selected.size > 0 ? (
         <SelectionBar
+          boardSlug={resolvedBoardSlug}
           columns={columnNames}
           onClear={() => setSelected(new Set())}
-          onDeletedIds={(deletedIds) =>
-            setOpenId((prev) => (prev && deletedIds.includes(prev) ? null : prev))
-          }
-          onDone={(failed) => setSelected(new Set(failed))}
+          onDeletedIds={(deletedIds, deletedBoardSlug) => {
+            if (resolvedBoardSlugRef.current === deletedBoardSlug) {
+              setOpenId((prev) => (prev && deletedIds.includes(prev) ? null : prev));
+            }
+          }}
+          onDone={(failed, targetBoardSlug) => {
+            if (!targetBoardSlug || resolvedBoardSlugRef.current === targetBoardSlug) {
+              setSelected(new Set(failed));
+            }
+          }}
           selected={selected}
           tasks={tasksById}
         />
@@ -1213,7 +1272,7 @@ export function KanbanBoardPage() {
 
       <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
       <CompletionNoteDialog />
-      <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
+      <TaskDrawer boardSlug={resolvedBoardSlug} columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
     </main>
   );
 }

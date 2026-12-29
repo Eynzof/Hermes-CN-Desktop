@@ -104,12 +104,14 @@ function ProviderPicker({
   value,
   providers,
   envVars,
+  disabled = false,
   onChange,
 }: {
   kind: "stt" | "tts";
   value: string;
   providers: VoiceProviderMeta[];
   envVars?: Record<string, EnvVarInfo>;
+  disabled?: boolean;
   onChange?: (provider: string) => void;
 }) {
   return (
@@ -121,6 +123,7 @@ function ProviderPicker({
           className={s.providerCard}
           data-active={provider.id === value ? "true" : undefined}
           data-unsupported={provider.unsupported ? "true" : undefined}
+          disabled={disabled}
           onClick={() => onChange?.(provider.id)}
         >
           <span className={s.providerName}>
@@ -254,6 +257,7 @@ function VoiceApiKeyField({
           className={s.input}
           type="password"
           value={value}
+          disabled={busy || clearing}
           placeholder={configured ? `已配置 ${envKey}，留空则不变` : `填写 ${envKey}`}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -301,6 +305,7 @@ export function VoiceSettingsView({
   const ttsProvider = selectedProvider(ttsProviders, draft.ttsProvider);
   const sttEnvKey = voiceProviderEnvKey("stt", draft.sttProvider);
   const ttsEnvKey = voiceProviderEnvKey("tts", draft.ttsProvider);
+  const isClearing = Boolean(clearingEnvKey);
 
   return (
     <div className={s.page}>
@@ -310,7 +315,7 @@ export function VoiceSettingsView({
           <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
         </div>
         <div className={s.heroActions}>
-          <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
+          <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving || isClearing}>
             {saving ? <LoadingIndicator size="sm" /> : <ChatSaveIcon size={16} />}
             保存配置
           </button>
@@ -335,7 +340,16 @@ export function VoiceSettingsView({
             value={draft.sttProvider}
             providers={sttProviders}
             envVars={envVars}
-            onChange={(provider) => onDraftChange?.({ ...draft, sttProvider: provider })}
+            disabled={isClearing}
+            onChange={(provider) => {
+              if (isClearing) return;
+              const nextEnv = voiceProviderEnvKey("stt", provider);
+              onDraftChange?.({
+                ...draft,
+                sttProvider: provider,
+                ...(nextEnv !== sttEnvKey ? { sttApiKey: "" } : {}),
+              });
+            }}
           />
 
           {sttEnvKey ? (
@@ -345,7 +359,7 @@ export function VoiceSettingsView({
               envKey={sttEnvKey}
               value={draft.sttApiKey}
               configured={envConfigured(envVars, sttEnvKey)}
-              busy={saving}
+              busy={saving || isClearing}
               clearing={clearingEnvKey === sttEnvKey}
               onChange={(next) => onDraftChange?.({ ...draft, sttApiKey: next })}
               onClear={() => onClearEnvKey?.("stt", sttEnvKey)}
@@ -360,7 +374,7 @@ export function VoiceSettingsView({
           />
 
           <div className={s.cardActions}>
-            <button type="button" className={s.button} onClick={onTestStt} disabled={sttTesting || !draft.sttEnabled}>
+            <button type="button" className={s.button} onClick={onTestStt} disabled={sttTesting || isClearing || !draft.sttEnabled}>
               {sttTesting ? <LoadingIndicator size="sm" /> : <AiVoiceIcon size={16} />}
               {sttTesting ? "正在录音…" : "测试识别"}
             </button>
@@ -385,7 +399,16 @@ export function VoiceSettingsView({
             value={draft.ttsProvider}
             providers={ttsProviders}
             envVars={envVars}
-            onChange={(provider) => onDraftChange?.({ ...draft, ttsProvider: provider })}
+            disabled={isClearing}
+            onChange={(provider) => {
+              if (isClearing) return;
+              const nextEnv = voiceProviderEnvKey("tts", provider);
+              onDraftChange?.({
+                ...draft,
+                ttsProvider: provider,
+                ...(nextEnv !== ttsEnvKey ? { ttsApiKey: "" } : {}),
+              });
+            }}
           />
 
           {ttsEnvKey ? (
@@ -395,7 +418,7 @@ export function VoiceSettingsView({
               envKey={ttsEnvKey}
               value={draft.ttsApiKey}
               configured={envConfigured(envVars, ttsEnvKey)}
-              busy={saving}
+              busy={saving || isClearing}
               clearing={clearingEnvKey === ttsEnvKey}
               onChange={(next) => onDraftChange?.({ ...draft, ttsApiKey: next })}
               onClear={() => onClearEnvKey?.("tts", ttsEnvKey)}
@@ -424,7 +447,7 @@ export function VoiceSettingsView({
             />
           </div>
           <div className={s.cardActions}>
-            <button type="button" className={s.button} onClick={onTestTts} disabled={ttsTesting}>
+            <button type="button" className={s.button} onClick={onTestTts} disabled={ttsTesting || isClearing}>
               {ttsTesting ? <LoadingIndicator size="sm" /> : <ChatPlayIcon size={16} />}
               {ttsTesting ? "正在朗读…" : "试听"}
             </button>

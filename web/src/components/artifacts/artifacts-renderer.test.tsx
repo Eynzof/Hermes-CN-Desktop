@@ -1206,4 +1206,83 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     await screen.findByRole("button", { name: /全屏查看/ });
     expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
   });
+
+  it("P2-4: opens the rendered HTML entry file (not a non-HTML sibling like style.css) when switching back to 预览 on a multi-file page", async () => {
+    const openBrowserMock = vi.fn().mockResolvedValue(undefined);
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      openArtifactInBrowser: openBrowserMock,
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("path=style.css")) {
+        return {
+          slug: "multi-html",
+          version: 1,
+          path: "style.css",
+          mime_type: "text/css",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "body { color: red; }",
+          sha256: "css1",
+        };
+      }
+      return {
+        slug: "multi-html",
+        version: 1,
+        path: "doc.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Doc</h1>",
+        sha256: "html1",
+      };
+    });
+
+    const multiPage: ArtifactDetail = {
+      slug: "multi-html",
+      title: "多文件网页",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 48,
+      file_count: 2,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+      versions: [{ version: 1, label: null, entry_file: "doc.html", file_count: 2, size_bytes: 48, sha256: "v1", created_at: "2026-12-29T00:00:00Z" }],
+      current_files: [
+        { path: "doc.html", mime_type: "text/html", size_bytes: 32, sha256: "html1" },
+        { path: "style.css", mime_type: "text/css", size_bytes: 16, sha256: "css1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiPage} profile="default" />);
+    await screen.findByTestId("artifact-page-iframe");
+
+    // Pick style.css (switches to 源码), then switch back to 预览 tab.
+    fireEvent.click(screen.getByRole("button", { name: "style.css" }));
+    expect(screen.getByRole("tab", { name: /源码/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /预览/ }));
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(iframe.src).toContain("/doc.html");
+
+    const openBtns = screen.getAllByRole("button", { name: /在浏览器.*打开/ });
+    expect(openBtns).toHaveLength(1);
+    fireEvent.click(openBtns[0]!);
+    await waitFor(() => expect(openBrowserMock).toHaveBeenCalledTimes(1));
+    expect(openBrowserMock.mock.calls[0]?.[0]).toContain("/doc.html");
+    expect(openBrowserMock.mock.calls[0]?.[0]).not.toContain("/style.css");
+  });
 });

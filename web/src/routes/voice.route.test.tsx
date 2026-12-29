@@ -791,4 +791,127 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     expect(screen.getByTestId("voice-clear-tts-key")).toBeTruthy();
     expect(screen.queryByText(/已清除当前档案（profile-a）/)).toBeNull();
   });
+
+  it("P1-1/P2-6: blocks test/save/provider switches while clearing key, clears stale draft on provider switch, and mentions fallback key in confirm copy", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "work",
+    };
+
+    const extendedSchema: ConfigSchemaResponse = {
+      category_order: ["stt", "tts", "voice"],
+      fields: {
+        "stt.provider": {
+          type: "select",
+          description: "Speech-to-text provider",
+          category: "stt",
+          options: ["local", "openai", "xai"],
+        },
+        "tts.provider": {
+          type: "select",
+          description: "Text-to-speech provider",
+          category: "tts",
+          options: ["edge", "openai"],
+        },
+      },
+    };
+
+    let resolveDelete!: (val: { ok: boolean }) => void;
+    mockDeleteJSON.mockImplementationOnce(
+      () => new Promise<{ ok: boolean }>((resolve) => { resolveDelete = resolve; }),
+    );
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/env")) {
+        return {
+          VOICE_TOOLS_OPENAI_KEY: {
+            is_set: false,
+            redacted_value: "",
+            description: "",
+            url: null,
+            category: "provider",
+            is_password: true,
+            tools: [],
+            advanced: false,
+          },
+        };
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "work");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["config", "work"], {
+      stt: { enabled: true, provider: "openai" },
+      tts: { provider: "openai" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    qc.setQueryData(["config-schema"], extendedSchema);
+    qc.setQueryData(["env", "work"], {
+      VOICE_TOOLS_OPENAI_KEY: {
+        is_set: true,
+        redacted_value: "sk-***",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    // 1. Switching STT provider from OpenAI to xAI must clear the OpenAI draft secret instead of carrying it into xAI.
+    const keyInputsBefore = screen.getAllByLabelText("API Key") as HTMLInputElement[];
+    fireEvent.change(keyInputsBefore[0]!, { target: { value: "sk-openai-only" } });
+    fireEvent.click(screen.getByRole("button", { name: /xAI Grok STT/ }));
+    expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
+
+    // Switch back to OpenAI and type draft, then trigger clear.
+    const openaiBtns = screen.getAllByRole("button", { name: /OpenAI/ });
+    fireEvent.click(openaiBtns[0]!);
+    fireEvent.change(screen.getAllByLabelText("API Key")[0]!, { target: { value: "sk-openai-pending" } });
+    fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
+
+    // P2-6: confirm copy honestly mentions fallback key (OPENAI_API_KEY).
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("OPENAI_API_KEY");
+    fireEvent.click(within(dialog).getByRole("button", { name: /确认清除/ }));
+    await waitFor(() => expect(mockDeleteJSON).toHaveBeenCalledTimes(1));
+
+    // P1-1: While DELETE is pending, test/save/provider/key-input controls must be disabled and cannot auto-save!
+    const ttsTestBtn = screen.getByRole("button", { name: "试听" }) as HTMLButtonElement;
+    const sttTestBtn = screen.getByRole("button", { name: "测试识别" }) as HTMLButtonElement;
+    const xaiProviderBtn = screen.getByRole("button", { name: /xAI Grok STT/ }) as HTMLButtonElement;
+    const sttInputPending = screen.getAllByLabelText("API Key")[0] as HTMLInputElement;
+    expect(ttsTestBtn.disabled).toBe(true);
+    expect(sttTestBtn.disabled).toBe(true);
+    expect(xaiProviderBtn.disabled).toBe(true);
+    expect(sttInputPending.disabled).toBe(true);
+    fireEvent.click(ttsTestBtn);
+    fireEvent.click(xaiProviderBtn);
+    expect(mockPutJSON).not.toHaveBeenCalled();
+    expect(mockPostJSON).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDelete({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.queryByTestId("voice-clear-stt-key")).toBeNull());
+    expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
+  });
 });

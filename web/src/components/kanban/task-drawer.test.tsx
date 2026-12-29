@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
-import { __setKanbanRestForTests, logKey, taskKey } from "@/lib/kanban/api";
+import { __setKanbanRestForTests, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
 import { $kanbanToasts } from "@/lib/kanban/toast";
 import { TaskDrawer } from "./task-drawer";
 
@@ -24,10 +24,15 @@ function detail(id: string, running = false) {
 beforeEach(() => {
   write.mockReset().mockResolvedValue({});
   restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
-    if (opts?.method && opts.method !== "GET") return write(path, opts.body);
+    // 写操作后 400ms 触发的 /dispatch 调度器推动不计入任务写断言，避免跨用例抖动。
+    if (opts?.method && opts.method !== "GET") {
+      if (path.startsWith("/dispatch")) return {} as T;
+      return write(path, opts.body);
+    }
+    if (path === "/boards") return { boards: [{ slug: "default", name: "默认看板" }], current: "default" } as T;
     if (path === "/orchestration") return { default_assignee: "" } as T;
     if (path === "/profiles") return { profiles: [] } as T;
-    return detail(path.split("/")[2], runningTask) as T;
+    return detail(path.split("/")[2].split("?")[0], runningTask) as T;
   });
 });
 
@@ -45,6 +50,7 @@ function Drawer({ onClose = () => {} }: { onClose?: () => void }) {
 function mount(running = false, onClose?: () => void) {
   runningTask = running;
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板" }], current: "default" });
   for (const id of ["one", "two"]) {
     client.setQueryData(taskKey("local", "", id), detail(id, running));
     client.setQueryData(logKey("local", "", id), { exists: id === "one", content: id === "one" ? "log-1" : "" });
@@ -201,4 +207,60 @@ it("requires useConfirm before deleting inside TaskDrawer, preserves draft conte
   fireEvent.click(within(confirmDialog3).getByRole("button", { name: /确认删除|删除/ }));
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   expect(write).toHaveBeenCalledTimes(2);
+  expect(write.mock.calls.every(([path]) => path === "/tasks/one?board=default")).toBe(true);
+});
+
+it("disables drawer close button during pending delete and cancels delete if board changes while confirm dialog is open", async () => {
+  const onClose = vi.fn();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(taskKey("local", "", "one"), detail("one", false));
+  client.setQueryData(logKey("local", "", "one"), { exists: false, content: "" });
+
+  let resolveDelete!: () => void;
+  write.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      }),
+  );
+
+  const { rerender } = render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" boardSlug="default" onOpen={() => {}} onClose={onClose} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  // 1. Confirm open -> boardSlug prop switches to "copy" before confirming -> must cancel without DELETE.
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlg1 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  rerender(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={onClose} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(write).not.toHaveBeenCalled();
+
+  // 2. Confirm on "copy" -> DELETE carries ?board=copy AND top-right close button is disabled while pending.
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlg2 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(write).toHaveBeenCalledWith("/tasks/one?board=copy", undefined));
+
+  const closeBtn = screen.getByRole("button", { name: "关闭" }) as HTMLButtonElement;
+  expect(closeBtn.disabled).toBe(true);
+  fireEvent.click(closeBtn);
+  expect(onClose).not.toHaveBeenCalled();
+
+  await act(async () => {
+    resolveDelete();
+  });
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 });

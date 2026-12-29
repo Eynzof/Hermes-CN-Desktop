@@ -51,7 +51,10 @@ export function ArtifactsLibrary() {
 
   const [category, setCategory] = useState<ArtifactCategoryFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<"all" | ArtifactSource>("all");
-  const [projectFilter, setProjectFilter] = useState("");
+  const [projectFilterState, setProjectFilterState] = useState<{ profile: string; value: string }>({
+    profile: libraryProfile,
+    value: "",
+  });
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(urlSlug);
@@ -66,7 +69,19 @@ export function ArtifactsLibrary() {
   });
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [knownProjects, setKnownProjects] = useState<string[]>([]);
+  const [knownProjectsState, setKnownProjectsState] = useState<{ profile: string; list: string[] }>({
+    profile: libraryProfile,
+    list: [],
+  });
+
+  const projectFilter =
+    projectFilterState.profile === libraryProfile ? projectFilterState.value : "";
+  const setProjectFilter = useCallback(
+    (next: string) => setProjectFilterState({ profile: libraryProfileRef.current, value: next }),
+    [],
+  );
+  const knownProjects =
+    knownProjectsState.profile === libraryProfile ? knownProjectsState.list : [];
 
   const selectedVersion =
     versionState.identity === selectedIdentity ? versionState.version : null;
@@ -96,7 +111,8 @@ export function ArtifactsLibrary() {
       setVersionState({ identity: `${activeProfile}:`, version: null });
       setViewState({ identity: `${activeProfile}:`, view: "preview" });
       setLightboxIndex(null);
-      setKnownProjects([]);
+      setProjectFilterState({ profile: activeProfile, value: "" });
+      setKnownProjectsState({ profile: activeProfile, list: [] });
       setSearchParams(
         (prev) => {
           if (!prev.has("slug") && !prev.has("profile")) return prev;
@@ -125,14 +141,6 @@ export function ArtifactsLibrary() {
     const timer = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 200);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
-
-  const prevLibraryProfileRef = useRef(libraryProfile);
-  useEffect(() => {
-    if (prevLibraryProfileRef.current !== libraryProfile) {
-      prevLibraryProfileRef.current = libraryProfile;
-      setKnownProjects([]);
-    }
-  }, [libraryProfile]);
 
   const activeTab = useMemo(
     () => ARTIFACT_CATEGORY_TABS.find((tab) => tab.id === category) ?? ARTIFACT_CATEGORY_TABS[0],
@@ -183,13 +191,18 @@ export function ArtifactsLibrary() {
   const latestProjects = latestPage?.projects ?? firstPage?.projects;
   useEffect(() => {
     if (latestProjects && latestProjects.length > 0) {
-      setKnownProjects(latestProjects);
+      setKnownProjectsState({ profile: libraryProfile, list: latestProjects });
     }
-  }, [latestProjects]);
+  }, [latestProjects, libraryProfile]);
   const projects = latestProjects?.length ? latestProjects : knownProjects;
   const countsByKind = latestPage?.counts_by_kind ?? firstPage?.counts_by_kind;
   const totalCount = Math.max(latestPage?.total ?? firstPage?.total ?? 0, items.length);
   const pageCount = pages?.length ?? 0;
+
+  const handleLoadMore = useCallback(() => {
+    if (listQuery.isFetching) return;
+    void listQuery.fetchNextPage({ cancelRefetch: false });
+  }, [listQuery]);
 
   const imageItems = useMemo<Array<{ summary: ArtifactSummary; lightbox: ImageLightboxItem }>>(() => {
     return items
@@ -594,10 +607,10 @@ export function ArtifactsLibrary() {
                         type="button"
                         className={s.toolbarBtn}
                         data-testid="artifacts-load-more-btn"
-                        onClick={() => void listQuery.fetchNextPage()}
-                        disabled={listQuery.isFetchingNextPage}
+                        onClick={handleLoadMore}
+                        disabled={listQuery.isFetching}
                       >
-                        重试加载更多
+                        {listQuery.isFetchingNextPage ? "正在加载更多…" : listQuery.isFetching ? "正在刷新…" : "重试加载更多"}
                       </button>
                     </div>
                   ) : listQuery.hasNextPage ? (
@@ -605,12 +618,14 @@ export function ArtifactsLibrary() {
                       type="button"
                       className={s.toolbarBtn}
                       data-testid="artifacts-load-more-btn"
-                      onClick={() => void listQuery.fetchNextPage()}
-                      disabled={listQuery.isFetchingNextPage}
+                      onClick={handleLoadMore}
+                      disabled={listQuery.isFetching}
                     >
                       {listQuery.isFetchingNextPage
                         ? "正在加载更多…"
-                        : `加载更多（剩余 ${Math.max(0, totalCount - items.length)} 项）`}
+                        : listQuery.isFetching
+                          ? "正在刷新…"
+                          : `加载更多（剩余 ${Math.max(0, totalCount - items.length)} 项）`}
                     </button>
                   ) : null}
                 </div>

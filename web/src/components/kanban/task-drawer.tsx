@@ -7,30 +7,27 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChatArchiveIcon,
-  ChatAttachIcon,
   ChatCopyIcon,
   ChatDeleteIcon,
   ChatEditIcon,
   ChatMoreIcon,
   CtrlArrowUpIcon,
   CtrlCloseIcon,
-  DocUploadIcon,
   ImResetIcon,
   SysHelpIcon,
 } from "@hermes/icons";
 import { Button, CopyButton, LoadingState, Textarea } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
-import { isRemoteConnection } from "@/lib/transport";
 import {
   $boardSlug,
   addComment,
   boardKeyPrefix,
+  boardsKey,
   deleteTask,
-  estimateTask,
+  fetchBoards,
   fetchLog,
   fetchProfiles,
   fetchTask,
-  KANBAN_ATTACHMENT_MAX_BYTES,
   logKey,
   patchTask,
   profilesKey,
@@ -40,7 +37,7 @@ import {
   uploadAttachment,
   useKanbanScope,
 } from "@/lib/kanban/api";
-import { ago, compactNumber, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
+import { ago, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
 import { useAtomValue } from "@/lib/kanban/store";
@@ -50,15 +47,21 @@ import {
   SEVERITY_TONE,
   type Diagnostic,
   type DiagnosticAction,
-  type KanbanAttachment,
   type KanbanTaskDetail,
-  type TaskEstimate,
   type WorkerLog,
 } from "@/lib/kanban/types";
-import { singleTaskDeleteConfirmSpec } from "./delete-confirm";
+import {
+  $pendingTaskDeletes,
+  isTaskDeleteLocked,
+  releaseTaskDeleteLocks,
+  singleTaskDeleteConfirmSpec,
+  taskDeleteLockKey,
+  tryAcquireTaskDeleteLocks,
+} from "./delete-confirm";
 import { eventText } from "./event-text";
 export { eventText } from "./event-text";
 import { ModelOverrideField, overridePatch } from "./model-override";
+import { AttachmentsSection, EstimateSection } from "./task-drawer-sections";
 import {
   Avatar,
   Callout,
@@ -309,133 +312,6 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
   );
 }
 
-/**
- * 附件：上传到内核；本机内核时点文件名在 Finder / 资源管理器里选中它。不直接用系统
- * 程序打开：附件可能是智能体上传的可执行文件（.exe / .cmd / .command …）。
- */
-function AttachmentsSection({
-  attachments,
-  onUpload,
-  pending,
-}: {
-  attachments: KanbanAttachment[];
-  onUpload: (file: File) => void;
-  pending: boolean;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const canOpen = !isRemoteConnection() && typeof window.hermesDesktop?.revealKanbanAttachment === "function";
-  return (
-    <Section
-      label={K.attachments(attachments.length)}
-      action={
-        <>
-          <input
-            hidden
-            type="file"
-            ref={fileRef}
-            aria-label={K.uploadAttachment}
-            data-testid="kanban-attachment-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file) return;
-              if (file.size > KANBAN_ATTACHMENT_MAX_BYTES) {
-                kanbanNotify({
-                  kind: "warning",
-                  message: K.attachmentTooLarge(file.name, KANBAN_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
-                });
-                return;
-              }
-              onUpload(file);
-            }}
-          />
-          <button
-            type="button"
-            className={s.iconButton}
-            aria-label={K.uploadAttachment}
-            title={K.uploadAttachment}
-            disabled={pending}
-            onClick={() => fileRef.current?.click()}
-          >
-            <DocUploadIcon size={12} />
-          </button>
-        </>
-      }
-    >
-      {attachments.length > 0 ? (
-        <ul className={s.attachmentList}>
-          {attachments.map((attachment) => {
-            const path = attachment.stored_path?.trim();
-            return (
-              <li key={attachment.id}>
-                <button
-                  type="button"
-                  className={s.linkButton}
-                  title={canOpen ? K.revealAttachment(attachment.filename) : attachment.filename}
-                  disabled={!canOpen || !path}
-                  onClick={() => {
-                    if (path) {
-                      void window.hermesDesktop?.revealKanbanAttachment?.({ path }).catch((err) =>
-                        kanbanNotify({ kind: "error", message: errText(err) }),
-                      );
-                    }
-                  }}
-                >
-                  <ChatAttachIcon size={12} aria-hidden="true" />
-                  <span className={s.truncate}>{attachment.filename}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className={s.muted}>{K.noAttachments}</p>
-      )}
-    </Section>
-  );
-}
-
-/** 用辅助模型粗估 token 数和复杂度（从不估钱）。会调模型，所以要点了才发。 */
-function EstimateSection({ id }: { id: string }) {
-  const [result, setResult] = useState<null | TaskEstimate>(null);
-  const est = useMutation({
-    mutationFn: () => estimateTask(id),
-    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: (r) => {
-      if (r.ok) setResult(r);
-      else kanbanNotify({ kind: "warning", message: r.reason || K.couldNotEstimate });
-    },
-  });
-  useEffect(() => setResult(null), [id]);
-  return (
-    <Section label={K.estimate}>
-      {result?.ok ? (
-        <div className={s.stack}>
-          <div className={s.row}>
-            <span className={s.strongNumber}>
-              ~{compactNumber(result.est_tokens)} {K.tokUnit}
-            </span>
-            {result.complexity ? <span className={s.muted}>· {K.complexity[result.complexity] ?? result.complexity}</span> : null}
-            <Button size="xs" variant="ghost" loading={est.isPending} onClick={() => est.mutate()}>
-              {K.reEstimate}
-            </Button>
-          </div>
-          {result.rationale ? <p className={s.hint}>{result.rationale}</p> : null}
-        </div>
-      ) : (
-        <div className={s.row}>
-          <Button size="xs" variant="outline" loading={est.isPending} disabled={est.isPending} onClick={() => est.mutate()}>
-            {est.isPending ? K.estimating : K.estimateEffort}
-          </Button>
-          <span className={s.hint} title={K.estimateTipLong}>
-            {K.makesModelCall}
-          </span>
-        </div>
-      )}
-    </Section>
-  );
-}
-
 function LinkChips({ ids, linkTitles, onOpen }: { ids: string[]; linkTitles: Map<string, string>; onOpen: (id: string) => void }) {
   return (
     <div className={s.chips}>
@@ -575,11 +451,13 @@ function FeedTabs({
 }
 
 export function TaskDrawer({
+  boardSlug,
   columns,
   id,
   onClose,
   onOpen,
 }: {
+  boardSlug?: string;
   columns: string[];
   id: null | string;
   onClose: () => void;
@@ -590,6 +468,16 @@ export function TaskDrawer({
   const slug = useAtomValue($boardSlug);
   const defaultAssignee = useDefaultAssignee();
   const { confirm } = useConfirm();
+  const pendingTaskDeletes = useAtomValue($pendingTaskDeletes);
+  const boardsQuery = useQuery({
+    enabled: Boolean(id) && !boardSlug?.trim() && !slug.trim(),
+    queryKey: boardsKey(scope),
+    queryFn: fetchBoards,
+    staleTime: 30_000,
+  });
+  const effectiveBoardSlug = boardSlug?.trim() || slug.trim() || boardsQuery.data?.current?.trim() || "";
+  const effectiveBoardSlugRef = useRef(effectiveBoardSlug);
+  effectiveBoardSlugRef.current = effectiveBoardSlug;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const confirmingDeleteRef = useRef(false);
   const currentIdRef = useRef(id);
@@ -605,7 +493,7 @@ export function TaskDrawer({
   // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底。
   const { data: detail, error } = useQuery({
     enabled: !!id,
-    queryFn: () => fetchTask(id!),
+    queryFn: () => fetchTask(id!, effectiveBoardSlug || undefined),
     queryKey: taskKey(scope, slug, id ?? ""),
     refetchInterval: 30_000,
   });
@@ -613,7 +501,7 @@ export function TaskDrawer({
   const running = task?.status === "running";
   const { data: log } = useQuery({
     enabled: !!id,
-    queryFn: () => fetchLog(id!),
+    queryFn: () => fetchLog(id!, effectiveBoardSlug || undefined),
     queryKey: logKey(scope, slug, id ?? ""),
     refetchInterval: running ? 3_000 : 15_000,
   });
@@ -672,24 +560,49 @@ export function TaskDrawer({
   });
 
   const deleteMut = useMutation({
-    mutationFn: (taskId: string) => deleteTask(taskId),
-    onSuccess: (_data, taskId) => {
-      void qc.invalidateQueries({ queryKey: taskKey(scope, slug, taskId) });
+    mutationFn: ({ taskId, targetBoardSlug }: { taskId: string; targetBoardSlug: string; locks: string[] }) =>
+      deleteTask(taskId, targetBoardSlug),
+    onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.taskId) });
+      void qc.invalidateQueries({ queryKey: taskKey(scope, vars.targetBoardSlug, vars.taskId) });
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-      if (currentIdRef.current === taskId) onClose();
+      void qc.invalidateQueries({ queryKey: boardsKey(scope) });
+      if (currentIdRef.current === vars.taskId && effectiveBoardSlugRef.current === vars.targetBoardSlug) {
+        onClose();
+      }
     },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
+    onSettled: (_data, _err, vars) => {
+      releaseTaskDeleteLocks(vars.locks);
+    },
   });
 
+  const deleteLocked = Boolean(
+    task && effectiveBoardSlug && pendingTaskDeletes.has(taskDeleteLockKey(effectiveBoardSlug, task.id)),
+  );
+  const deletePending = deleteMut.isPending || deleteLocked;
+
   const requestDelete = async () => {
-    if (!task || deleteMut.isPending || confirmingDeleteRef.current) return;
+    if (!task || deletePending || confirmingDeleteRef.current) return;
     const targetId = task.id;
+    const targetBoardSlug = effectiveBoardSlugRef.current;
+    if (!targetBoardSlug) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
+      return;
+    }
+    if (isTaskDeleteLocked(targetBoardSlug, targetId)) return;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
       const ok = await confirm(singleTaskDeleteConfirmSpec(task.title || task.id, task.status));
       if (!ok || !mountedRef.current || currentIdRef.current !== targetId) return;
-      deleteMut.mutate(targetId);
+      if (effectiveBoardSlugRef.current !== targetBoardSlug) {
+        kanbanNotify({ kind: "info", message: "当前看板已切换，已取消删除。" });
+        return;
+      }
+      const locks = tryAcquireTaskDeleteLocks(targetBoardSlug, [targetId]);
+      if (!locks) return;
+      deleteMut.mutate({ taskId: targetId, targetBoardSlug, locks });
     } finally {
       confirmingDeleteRef.current = false;
       if (mountedRef.current) setConfirmingDelete(false);
@@ -759,15 +672,24 @@ export function TaskDrawer({
             </MenuItem>
             <MenuItem
               danger
-              disabled={deleteMut.isPending || confirmingDelete}
+              disabled={deletePending || confirmingDelete}
               onSelect={() => void requestDelete()}
             >
               <ChatDeleteIcon size={12} aria-hidden="true" />
-              {deleteMut.isPending ? "删除中…" : K.delete}
+              {deletePending ? "删除中…" : K.delete}
             </MenuItem>
           </Menu>
         ) : null}
-        <button type="button" className={s.iconButton} aria-label={K.close} title={K.close} onClick={onClose}>
+        <button
+          type="button"
+          className={s.iconButton}
+          aria-label={K.close}
+          title={K.close}
+          disabled={confirmingDelete || deletePending}
+          onClick={() => {
+            if (!confirmingDelete && !deletePending) onClose();
+          }}
+        >
           <CtrlCloseIcon size={16} />
         </button>
       </div>
@@ -781,7 +703,7 @@ export function TaskDrawer({
       wide="xl"
       title={task ? task.title || task.id : shortId(id)}
       header={header}
-      preventClose={confirmingDelete || deleteMut.isPending}
+      preventClose={confirmingDelete || deletePending}
       testId="kanban-task-drawer"
     >
       <div className={s.drawerBody}>

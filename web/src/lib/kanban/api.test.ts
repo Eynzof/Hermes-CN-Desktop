@@ -11,6 +11,7 @@ import {
   bindKanban,
   boardKey,
   boardsKey,
+  deleteTask,
   eventsSince,
   movePinnedBoard,
   onEventsFrame,
@@ -138,6 +139,25 @@ describe("看板数据层", () => {
       expect(calls.filter((c) => c.path === "/dispatch")).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(400);
       expect(calls.filter((c) => c.path === "/dispatch")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deleteTask 显式绑定 boardSlug，后续切板仍按原板发 DELETE 与 /dispatch", async () => {
+    vi.useFakeTimers();
+    try {
+      $boardSlug.set("");
+      const pending = (deleteTask as (id: string, board?: string) => Promise<unknown>)("t_1", "default");
+      $boardSlug.set("copy");
+      await pending;
+      expect(calls[0]).toEqual({ path: "/tasks/t_1?board=default", method: "DELETE", body: undefined });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calls.find((c) => c.path.startsWith("/dispatch"))).toEqual({
+        path: "/dispatch?board=default",
+        method: "POST",
+        body: {},
+      });
     } finally {
       vi.useRealTimers();
     }

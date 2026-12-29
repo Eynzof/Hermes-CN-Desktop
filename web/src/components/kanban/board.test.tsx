@@ -367,7 +367,7 @@ describe("看板页", () => {
     let rejectDelete!: (err: Error) => void;
     let failNext = true;
     restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
-      if (opts?.method === "DELETE" && path === "/tasks/t_ready1") {
+      if (opts?.method === "DELETE" && path === "/tasks/t_ready1?board=default") {
         deleteCalls += 1;
         if (failNext) {
           return new Promise<T>((_resolve, reject) => {
@@ -432,7 +432,7 @@ describe("看板页", () => {
     restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
       if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
         deletedPaths.push(path);
-        if (path === "/tasks/t_ready1") {
+        if (path === "/tasks/t_ready1?board=default") {
           return new Promise<T>((resolve) => {
             resolveFirst = () => resolve({} as T);
           });
@@ -488,6 +488,81 @@ describe("看板页", () => {
       expect($kanbanToasts.get().some((t) => t.message.includes("2 个中有 1 个失败"))).toBe(true),
     );
     await waitFor(() => expect(within(bar).getByText("已选择 1 个")).toBeTruthy());
+  });
+
+  it("P0/P2：隐式默认板删除显式携带 ?board=default，切板取消删除，Esc 关弹窗不清空选中，单删挂起锁住批量删且不误称删除附件", async () => {
+    restore();
+    const deletedPaths: string[] = [];
+    let resolveSingle!: () => void;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return new Promise<T>((resolve) => {
+          resolveSingle = () => resolve({} as T);
+        });
+      }
+      if (path === "/boards")
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 3 },
+            { slug: "copy", name: "副本看板", total: 3 },
+          ],
+          current: "default",
+        } as T;
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+    $kanbanToasts.set([]);
+    $boardSlug.set("");
+
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(ready).getByRole("button", { name: "整理周报" });
+
+    // 选中卡片，确认批量删除弹窗按 Esc 只关弹窗不清空选中，且不误称删除附件。
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const bulkDialog = await screen.findByRole("dialog");
+    expect(bulkDialog.textContent).not.toContain("附件");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(within(bulkDialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("toolbar", { name: "批量操作" })).toBeTruthy();
+
+    // 确认框打开期间本地切到 copy 看板 -> 点确认后必须取消，不发任何 DELETE。
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const switchDialog = await screen.findByRole("dialog");
+    expect(switchDialog.textContent).not.toContain("附件");
+    $boardSlug.set("copy");
+    fireEvent.click(within(switchDialog).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toHaveLength(0);
+
+    // 回到隐式默认板（$boardSlug = ""）-> 重新选中后，单条删除必须显式带 ?board=default，且挂起期间批量删除按钮同步锁定。
+    $boardSlug.set("");
+    const cardAgain = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "整理周报" });
+    fireEvent.contextMenu(cardAgain);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.contextMenu(cardAgain);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const explicitDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(explicitDialog).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(deletedPaths).toEqual(["/tasks/t_ready1?board=default"]));
+
+    // 同一 (default, t_ready1) 仍在删除中，批量操作条删除按钮应被同步锁禁用，不能重复发起 DELETE。
+    const bulkDeleteBtn = within(screen.getByRole("toolbar", { name: "批量操作" })).getByRole("button", { name: /删除/ }) as HTMLButtonElement;
+    expect(bulkDeleteBtn.disabled).toBe(true);
+    fireEvent.click(bulkDeleteBtn);
+    expect(deletedPaths).toEqual(["/tasks/t_ready1?board=default"]);
+
+    resolveSingle();
   });
 });
 

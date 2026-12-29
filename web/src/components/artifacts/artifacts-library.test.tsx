@@ -1122,4 +1122,153 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     expect(screen.getByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
     await waitFor(() => expect(screen.queryByTestId("artifacts-load-more-btn")).toBeNull());
   });
+
+  it("P1-2 & P2-5: disables Load More during post-delete refetch (preserves #101 & removes #65) and resets project filter synchronously on profile switch", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const allSlugs = Array.from({ length: 125 }, (_, idx) => `art-${idx + 1}`);
+    const makeSummary = (slug: string, project: string, profile: string) => ({
+      slug,
+      title: `产物 ${slug}`,
+      kind: "markdown" as const,
+      source: "published" as const,
+      icon: "doc",
+      summary: `摘要 ${slug}`,
+      project,
+      session_id: null,
+      session_title: null,
+      profile,
+      entry_file: `${slug}.md`,
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 64,
+      file_count: 1,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+    });
+
+    let deleted65 = false;
+    let deferPostDeletePage0 = false;
+    const deferredPage0Ref: { resolve: (() => void) | null } = { resolve: null };
+    const requestedPaths: string[] = [];
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-29",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const profile = url.searchParams.get("profile") ?? "default";
+
+        if (profile === "work") {
+          return {
+            items: [makeSummary("work-only", "proj-work", "work")],
+            total: 1,
+            projects: ["proj-work"],
+            counts_by_kind: { markdown: 1 },
+            indexed_at: null,
+          };
+        }
+
+        const currentSlugs = deleted65 ? allSlugs.filter((slug) => slug !== "art-65") : allSlugs;
+        const slice = currentSlugs.slice(offset, offset + limit);
+        const resp = {
+          items: slice.map((slug) => makeSummary(slug, "proj-a", "default")),
+          total: currentSlugs.length,
+          projects: ["proj-a"],
+          counts_by_kind: { markdown: currentSlugs.length },
+          indexed_at: null,
+        };
+        if (deferPostDeletePage0 && offset === 0) {
+          deferPostDeletePage0 = false;
+          return new Promise((resolve) => {
+            deferredPage0Ref.resolve = () => resolve(resp);
+          });
+        }
+        return resp;
+      }
+      if (path.startsWith("/api/artifacts/art-65/versions/1/content")) {
+        return {
+          slug: "art-65",
+          version: 1,
+          path: "art-65.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# 65",
+          sha256: "s65",
+        };
+      }
+      if (path.startsWith("/api/artifacts/art-65")) {
+        return {
+          ...makeSummary("art-65", "proj-a", "default"),
+          versions: [{ version: 1, label: null, entry_file: "art-65.md", file_count: 1, size_bytes: 16, sha256: "s65", created_at: "2026-12-29T00:00:00Z" }],
+          current_files: [{ path: "art-65.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s65" }],
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockImplementation(async () => {
+      deleted65 = true;
+      deferPostDeletePage0 = true;
+      return { deleted: true, slug: "art-65" } as never;
+    });
+
+    renderLibrary();
+    expect(await screen.findByTestId("artifact-gallery-card-art-50")).toBeTruthy();
+
+    // Load page 2 (items 51..100).
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-art-100")).toBeTruthy();
+
+    // Delete item #65 -> triggers post-delete refetch starting at offset=0 (held pending).
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-art-65"));
+    fireEvent.click(await screen.findByRole("button", { name: "删除产物" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(deferredPage0Ref.resolve).not.toBeNull());
+
+    // P1-2: While refetch is in flight, Load More MUST be disabled so refetch is never cancelled!
+    const loadMoreDuringRefetch = screen.getByTestId("artifacts-load-more-btn") as HTMLButtonElement;
+    expect(loadMoreDuringRefetch.disabled).toBe(true);
+    fireEvent.click(loadMoreDuringRefetch);
+    expect(requestedPaths.some((p) => p.includes("offset=100"))).toBe(false);
+
+    // Let post-delete refetch finish, then load final page -> full 124-item set includes #101 & #125, excludes #65.
+    deferredPage0Ref.resolve?.();
+    await waitFor(() => expect(screen.queryByTestId("artifact-gallery-card-art-65")).toBeNull());
+    await waitFor(() => expect((screen.getByTestId("artifacts-load-more-btn") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+
+    expect(await screen.findByTestId("artifact-gallery-card-art-125")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-art-101")).toBeTruthy();
+    expect(screen.queryByTestId("artifact-gallery-card-art-65")).toBeNull();
+
+    // P2-5: Select project filter on default, then switch to work -> first work request MUST NOT carry project=proj-a!
+    fireEvent.change(screen.getByLabelText("按项目筛选"), { target: { value: "proj-a" } });
+    await waitFor(() => expect(requestedPaths.some((p) => p.includes("project=proj-a") && p.includes("profile=default"))).toBe(true));
+
+    requestedPaths.length = 0;
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+    expect(await screen.findByTestId("artifact-gallery-card-work-only")).toBeTruthy();
+    expect(requestedPaths.some((p) => p.includes("profile=work") && p.includes("project=proj-a"))).toBe(false);
+    expect((screen.getByLabelText("按项目筛选") as HTMLSelectElement).value).toBe("");
+  });
 });

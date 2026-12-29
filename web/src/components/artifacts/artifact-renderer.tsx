@@ -255,13 +255,21 @@ export function ArtifactRenderer({
     return null;
   }, [contentQuery.data, inlineDraft, slug]);
 
+  const canToggleSource = canToggleArtifactSourceView(kind);
+  const effectiveView: ArtifactViewMode =
+    kind === "code" ? "source" : canToggleSource ? view : "preview";
+  const pageEntryPath =
+    kind === "page" && !/\.html?$/i.test(activePath) ? entryFile : activePath;
+  const previewPath =
+    kind === "page" && effectiveView === "preview" ? pageEntryPath : activePath;
+
   const streamUrl = useMemo(() => {
     if (!slug) return null;
     try {
       return resolveArtifactFileUrl(sandboxInfo, {
         slug,
         version: activeVersion,
-        path: activePath,
+        path: previewPath,
         mode: resolveArtifactThemeMode(config.theme),
         theme: config.theme,
         profile: artifactProfile,
@@ -269,7 +277,7 @@ export function ArtifactRenderer({
     } catch {
       return null;
     }
-  }, [activePath, activeVersion, artifactProfile, config.theme, sandboxInfo, slug]);
+  }, [activeVersion, artifactProfile, config.theme, previewPath, sandboxInfo, slug]);
 
   const pdfCrossProfileTauri =
     kind === "pdf" && !isSandboxCompatible && runtime.platform === "tauri";
@@ -287,9 +295,6 @@ export function ArtifactRenderer({
     return streamUrl ?? "";
   }, [contentQuery.data, kind, sandboxInfo, streamUrl]);
 
-  const canToggleSource = canToggleArtifactSourceView(kind);
-  const effectiveView: ArtifactViewMode =
-    kind === "code" ? "source" : canToggleSource ? view : "preview";
   const showFilePicker = activeFiles.length > 1 && (effectiveView === "source" || kind === "page");
   const canRevealLocal = Boolean(artifact?.file_path && hasRevealInFileManagerBridge());
   const browserUrl =
@@ -603,10 +608,10 @@ export function ArtifactRenderer({
               title={title}
               slug={slug}
               version={activeVersion}
-              entryFile={activePath.endsWith(".html") || activePath.endsWith(".htm") ? activePath : entryFile}
+              entryFile={pageEntryPath}
               htmlContent={textContent}
               sandboxInfo={sandboxInfo}
-              showOpenInBrowser={!browserUrl}
+              showOpenInBrowser={!(browserUrl && previewPath === pageEntryPath)}
               onNotice={pushNotice}
             />
           ) : kind === "slides" ? (

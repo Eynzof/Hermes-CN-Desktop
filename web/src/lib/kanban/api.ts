@@ -320,9 +320,9 @@ export function bindKanban(opener: Opener = openKanbanEvents): () => void {
   };
 }
 
-function withBoard(path: string, params: Record<string, string> = {}): string {
+function withBoard(path: string, params: Record<string, string> = {}, board?: string): string {
   const search = new URLSearchParams(params);
-  const slug = $boardSlug.get();
+  const slug = (board !== undefined ? board : $boardSlug.get()).trim();
   if (slug) search.set("board", slug);
   const qs = search.toString();
   return qs ? `${path}?${qs}` : path;
@@ -330,13 +330,15 @@ function withBoard(path: string, params: Record<string, string> = {}): string {
 
 // ── 读 ──────────────────────────────────────────────────────────────────
 
-export const fetchBoard = (archived: boolean) =>
-  kanbanRest<KanbanBoard>(withBoard("/board", archived ? { include_archived: "true" } : {}));
+export const fetchBoard = (archived: boolean, board?: string) =>
+  kanbanRest<KanbanBoard>(withBoard("/board", archived ? { include_archived: "true" } : {}, board));
 
-export const fetchTask = (id: string) => kanbanRest<KanbanTaskDetail>(withBoard(`/tasks/${id}`));
+export const fetchTask = (id: string, board?: string) =>
+  kanbanRest<KanbanTaskDetail>(withBoard(`/tasks/${id}`, {}, board));
 
 /** 执行进程的 stdout/stderr 末尾 16 KiB。 */
-export const fetchLog = (id: string) => kanbanRest<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: "16384" }));
+export const fetchLog = (id: string, board?: string) =>
+  kanbanRest<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: "16384" }, board));
 
 export const fetchBoards = () => kanbanRest<BoardsResponse>("/boards");
 
@@ -364,21 +366,26 @@ export const fetchModelOptions = () => kanbanRest<{ providers: ModelOptionProvid
 
 // ── 写 ──────────────────────────────────────────────────────────────────
 
-// 每次改动看板都顺手推一下调度器（防抖，失败不管），改动立刻生效，
+// 每次改动看板都顺手推一下调度器（按看板分桶防抖，失败不管），改动立刻生效，
 // 不用等 60 秒一轮的调度：建一张就绪卡片，执行进程马上就起来。
-let nudgeTimer: null | ReturnType<typeof setTimeout> = null;
+const nudgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function autoNudge(): void {
-  if (nudgeTimer != null) clearTimeout(nudgeTimer);
-  nudgeTimer = setTimeout(() => {
-    nudgeTimer = null;
-    nudgeDispatcher().catch(() => undefined);
-  }, 400);
+function autoNudge(board?: string): void {
+  const key = board ?? "";
+  const existing = nudgeTimers.get(key);
+  if (existing != null) clearTimeout(existing);
+  nudgeTimers.set(
+    key,
+    setTimeout(() => {
+      nudgeTimers.delete(key);
+      nudgeDispatcher(board).catch(() => undefined);
+    }, 400),
+  );
 }
 
-function nudged<T>(write: Promise<T>): Promise<T> {
+function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
   return write.then((value) => {
-    autoNudge();
+    autoNudge(board);
     return value;
   });
 }
@@ -389,8 +396,9 @@ export const patchTask = (id: string, patch: Record<string, unknown>) =>
 export const createTask = (body: Record<string, unknown>) =>
   nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks"), { method: "POST", body }));
 
-// 删除会解除下游的阻塞，所以也推一下。
-export const deleteTask = (id: string) => nudged(kanbanRest(withBoard(`/tasks/${id}`), { method: "DELETE" }));
+// 删除会解除下游的阻塞，所以也推一下；显式传入 board 时固定作用在该看板并推该看板调度器。
+export const deleteTask = (id: string, board?: string) =>
+  nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "DELETE" }), board);
 
 /** 一个补丁应用到多张卡片，逐个返回结果，界面据此提示部分失败。 */
 export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
@@ -531,8 +539,8 @@ export const exportBoard = (slug: string, output: string) =>
 export const importBoard = (archive: string) =>
   kanbanRest<BoardImportResult>("/boards/import", { method: "POST", body: { archive } });
 
-export const nudgeDispatcher = () =>
-  kanbanRest<{ spawned?: unknown[] }>(withBoard("/dispatch"), { method: "POST", body: {} });
+export const nudgeDispatcher = (board?: string) =>
+  kanbanRest<{ spawned?: unknown[] }>(withBoard("/dispatch", {}, board), { method: "POST", body: {} });
 
 export const saveOrchestration = (patch: Record<string, unknown>) =>
   kanbanRest<OrchestrationSettings>("/orchestration", { method: "PUT", body: patch });

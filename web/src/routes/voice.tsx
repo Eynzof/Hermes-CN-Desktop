@@ -92,8 +92,12 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   const [feedback, setFeedback] = useState<VoiceFeedback | null>(null);
   const [clearingEnvKey, setClearingEnvKey] = useState<string | null>(null);
   const clearingKeyRef = useRef<string | null>(null);
+  const savingRef = useRef(false);
+  const envWriteEpochRef = useRef(0);
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
+  const sttTestingRef = useRef(false);
+  const ttsTestingRef = useRef(false);
   const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
   const switchGen = useProfileSwitchGeneration();
   const mountSwitchGenRef = useRef(switchGen);
@@ -185,14 +189,17 @@ function VoiceRouteInner({ profile }: { profile: string }) {
 
   const saveDraft = async (options?: { silentSuccess?: boolean; startGen?: number }): Promise<boolean> => {
     if (!config || !activeDraft) return false;
+    if (clearingKeyRef.current !== null || deleteEnv.isPending || savingRef.current) return false;
     const startGen = options?.startGen ?? getProfileSwitchGeneration();
     if (!isScopeActive(startGen)) return false;
+    savingRef.current = true;
     setFeedback(null);
     try {
       await saveConfig.mutateAsync(buildVoiceSaveConfig(config, activeDraft));
       if (!isScopeActive(startGen)) return false;
       for (const update of buildVoiceEnvUpdates(activeDraft)) {
         if (!isScopeActive(startGen)) return false;
+        envWriteEpochRef.current += 1;
         await setEnv.mutateAsync(update);
         if (!isScopeActive(startGen)) return false;
       }
@@ -210,6 +217,8 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         setFeedback({ tone: "error", message: voiceErrorMessage(error, "保存语音配置失败") });
       }
       return false;
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -218,7 +227,17 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   };
 
   const clearEnvKey = async (_kind: "stt" | "tts", envKey: string) => {
-    if (clearingKeyRef.current !== null || deleteEnv.isPending) return;
+    if (
+      clearingKeyRef.current !== null ||
+      deleteEnv.isPending ||
+      savingRef.current ||
+      saveConfig.isPending ||
+      setEnv.isPending ||
+      sttTestingRef.current ||
+      ttsTestingRef.current
+    ) {
+      return;
+    }
     const startGen = getProfileSwitchGeneration();
     const targetProfile = profile;
     if (!isScopeActive(startGen)) return;
@@ -226,32 +245,50 @@ function VoiceRouteInner({ profile }: { profile: string }) {
     clearingKeyRef.current = envKey;
     try {
       const dependents = SHARED_KEY_DEPENDENTS[envKey];
+      const sharedNote = dependents ? `该变量被 ${dependents.join("、")} 共享。` : "";
+      const fallbackNote =
+        envKey === "VOICE_TOOLS_OPENAI_KEY"
+          ? "仅清除此环境变量；如果当前档案已配置通用兜底密钥（如 OPENAI_API_KEY），语音服务仍可能回退使用该密钥。"
+          : envKey === "XAI_API_KEY"
+            ? "仅清除此环境变量；如果当前档案已配置 xAI OAuth 凭证，服务仍可能继续使用该凭证。"
+            : "仅清除此环境变量；若未配置其他通用兜底密钥，依赖它的语音服务将停止生效。";
       const ok = await confirm({
         title: `清除密钥 ${envKey}`,
-        body: dependents
-          ? `将从当前档案（${targetProfile}）的 .env 中移除 ${envKey}。该密钥被 ${dependents.join("、")} 共享，清除后相关能力将停止生效，此操作不可撤销。`
-          : `将从当前档案（${targetProfile}）的 .env 中移除 ${envKey}。清除后依赖此密钥的语音服务将停止生效，此操作不可撤销。`,
+        body: `将从当前档案（${targetProfile}）的 .env 中移除环境变量 ${envKey}。${sharedNote}${fallbackNote}此操作不可撤销。`,
         confirmLabel: "确认清除",
         cancelLabel: "取消",
         danger: true,
       });
       if (!ok || !isScopeActive(startGen)) return;
 
+      const clearEpoch = ++envWriteEpochRef.current;
+      const beforeUpdatedAt = qc.getQueryState(["env", targetProfile])?.dataUpdatedAt ?? 0;
       setClearingEnvKey(envKey);
       setFeedback(null);
       await deleteEnv.mutateAsync(envKey);
 
-      qc.setQueryData<Record<string, EnvVarInfo>>(["env", targetProfile], (prev) => {
-        if (!prev || !(envKey in prev)) return prev;
-        return {
-          ...prev,
-          [envKey]: { ...prev[envKey], is_set: false, redacted_value: "" },
-        };
-      });
-      if (envKey === "ELEVENLABS_API_KEY") {
-        void qc.invalidateQueries({ queryKey: ["audio-elevenlabs-voices", targetProfile] });
+      const isLatestWrite = envWriteEpochRef.current === clearEpoch;
+      let serverStillConfigured = false;
+      if (isLatestWrite) {
+        // 优先信赖 useDeleteEnv.onSuccess 触发的服务端权威 refetch；仅在 refetch 未落盘时做兜底更新。
+        const afterUpdatedAt = qc.getQueryState(["env", targetProfile])?.dataUpdatedAt ?? 0;
+        if (afterUpdatedAt <= beforeUpdatedAt) {
+          qc.setQueryData<Record<string, EnvVarInfo>>(["env", targetProfile], (prev) => {
+            if (!prev || !(envKey in prev)) return prev;
+            return {
+              ...prev,
+              [envKey]: { ...prev[envKey], is_set: false, redacted_value: "" },
+            };
+          });
+        } else {
+          const fresh = qc.getQueryData<Record<string, EnvVarInfo>>(["env", targetProfile]);
+          serverStillConfigured = Boolean(fresh?.[envKey]?.is_set);
+        }
+        if (envKey === "ELEVENLABS_API_KEY") {
+          void qc.invalidateQueries({ queryKey: ["audio-elevenlabs-voices", targetProfile] });
+        }
       }
-      if (!isScopeActive(startGen)) return;
+      if (!isScopeActive(startGen) || !isLatestWrite) return;
 
       setDraft((prev) => {
         if (!prev) return prev;
@@ -264,7 +301,11 @@ function VoiceRouteInner({ profile }: { profile: string }) {
           ttsApiKey: clearTts ? "" : prev.ttsApiKey,
         };
       });
-      setFeedback({ tone: "ok", message: `已清除当前档案（${targetProfile}）的 ${envKey}。` });
+      setFeedback(
+        serverStillConfigured
+          ? { tone: "info", message: `已从服务端刷新 ${envKey} 状态，当前档案（${targetProfile}）仍有最新密钥配置。` }
+          : { tone: "ok", message: `已清除当前档案（${targetProfile}）的 ${envKey}。` },
+      );
     } catch (error) {
       if (isScopeActive(startGen)) {
         setFeedback({ tone: "error", message: voiceErrorMessage(error, `清除密钥 ${envKey} 失败`) });
@@ -276,8 +317,9 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   };
 
   const testStt = async () => {
-    if (!activeDraft) return;
+    if (!activeDraft || clearingKeyRef.current !== null || deleteEnv.isPending) return;
     const startGen = getProfileSwitchGeneration();
+    sttTestingRef.current = true;
     setSttTesting(true);
     try {
       if (isDraftDirty) {
@@ -324,18 +366,21 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         setFeedback({ tone: "error", message: voiceErrorMessage(error, "语音识别测试失败") });
       }
     } finally {
+      sttTestingRef.current = false;
       if (sttRecordingRef.current) cancelActiveStt();
       if (isScopeActive(startGen)) setSttTesting(false);
     }
   };
 
   const testTts = async () => {
+    if (clearingKeyRef.current !== null || deleteEnv.isPending) return;
     const text = ttsSampleText.trim();
     if (!text) {
       setFeedback({ tone: "error", message: "请先填写试听文本。" });
       return;
     }
     const startGen = getProfileSwitchGeneration();
+    ttsTestingRef.current = true;
     setTtsTesting(true);
     setFeedback(null);
     try {
@@ -360,6 +405,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         setFeedback({ tone: "error", message: voiceErrorMessage(error, "朗读测试失败") });
       }
     } finally {
+      ttsTestingRef.current = false;
       if (isScopeActive(startGen)) setTtsTesting(false);
     }
   };
@@ -419,7 +465,9 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         ttsTesting={ttsTesting}
         feedback={feedback}
         ttsSampleText={ttsSampleText}
-        onDraftChange={setDraft}
+        onDraftChange={(next) => {
+          if (clearingKeyRef.current === null && !deleteEnv.isPending) setDraft(next);
+        }}
         onSave={() => void save()}
         onClearEnvKey={(kind, envKey) => void clearEnvKey(kind, envKey)}
         onPermissionCleared={() => setFeedback(null)}
