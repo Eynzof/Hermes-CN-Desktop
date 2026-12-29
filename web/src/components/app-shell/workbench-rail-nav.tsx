@@ -83,7 +83,7 @@ import {
   useRememberGroupRoute,
 } from "./use-active-top-tab";
 import { RailBrandHeader } from "./shell-brand-header";
-import { WorkbenchAccountSlots, WorkbenchKnowledgeRailSlot, useHasActiveKnowledgeRailSlot } from "./workbench-extension-slots";
+import { WorkbenchAccountSlots, WorkbenchKnowledgeRailSlot, useIsWorkbenchExtensionActive } from "./workbench-extension-slots";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
 
@@ -460,7 +460,7 @@ export function WorkbenchRailNav({
   const navigate = useNavigate();
   const location = useLocation();
   const activeTab = useActiveTopTab();
-  const knowledgeSlotActive = useHasActiveKnowledgeRailSlot();
+  const extensionRouteActive = useIsWorkbenchExtensionActive();
   const activeProfile = useActiveProfileName();
   useRememberChatRoute(activeProfile);
   useRememberGroupRoute(activeProfile);
@@ -567,14 +567,14 @@ export function WorkbenchRailNav({
       if (item.id === "groups") return activeRailView === "groups" || p.startsWith("/groups");
       return (
         activeRailView === "chats" &&
-        !knowledgeSlotActive &&
+        !extensionRouteActive &&
         !p.startsWith("/kanban") &&
         !p.startsWith("/artifacts") &&
         !p.startsWith("/agents") &&
         !p.startsWith("/groups")
       );
     },
-    [activeRailView, activeTab, knowledgeSlotActive, location.pathname],
+    [activeRailView, activeTab, extensionRouteActive, location.pathname],
   );
 
   const destinationFor = useCallback(

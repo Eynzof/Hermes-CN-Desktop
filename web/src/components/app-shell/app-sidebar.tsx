@@ -1,9 +1,13 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { usePlatform } from "@hermes/shared-ui";
 import { detectHostOS, runtime, type HostOS, type RuntimePlatform } from "@/lib/runtime";
 import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
 import { useActiveTopTab } from "./use-active-top-tab";
+import {
+  WorkbenchExtensionSidebarPane,
+  resolveMatchingSidebarPane,
+} from "./workbench-extension-slots";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 import { WorkbenchSidebar } from "./workbench-sidebar";
 import { CapabilitySidebar } from "./capability-sidebar";
@@ -50,18 +54,26 @@ export function AppSidebar() {
   const renderPaneBody = () => {
     if (activeTab === "skills") return <CapabilitySidebar />;
     if (activeTab === "advanced") return <AdvancedSidebar />;
-    for (let i = extensions.length - 1; i >= 0; i -= 1) {
-      const pane = extensions[i].sidebarPanes?.find((entry) => entry.matchPath(location.pathname));
-      if (pane) {
-        return <Fragment key={`${extensions[i].id}:${pane.id}`}>{pane.render()}</Fragment>;
-      }
-    }
-    return (
+    const defaultWorkbenchSidebar = (
       <WorkbenchSidebar
         activeRailView={activeRailView}
         onSelectRailView={setManualRailView}
       />
     );
+    if (activeTab === null) {
+      const matched = resolveMatchingSidebarPane(extensions, location.pathname);
+      if (matched) {
+        return (
+          <WorkbenchExtensionSidebarPane
+            paneKey={matched.key}
+            pane={matched.pane}
+            pathname={location.pathname}
+            fallback={defaultWorkbenchSidebar}
+          />
+        );
+      }
+    }
+    return defaultWorkbenchSidebar;
   };
 
   return (

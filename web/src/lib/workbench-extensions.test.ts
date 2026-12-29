@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  RESERVED_COMMUNITY_ROUTE_PREFIXES,
   __resetWorkbenchExtensionsForTests,
   getWorkbenchExtensions,
   matchesExtensionPath,
   registerWorkbenchExtension,
   subscribeWorkbenchExtensions,
   useWorkbenchExtensions,
+  workbenchExtensionItemKey,
   type WorkbenchExtension,
 } from "./workbench-extensions";
 
@@ -24,7 +28,7 @@ describe("workbench-extensions registry", () => {
     expect(second).toBe(first);
   });
 
-  it("registers extensions in deterministic order and returns stable snapshots", () => {
+  it("registers extensions in deterministic order and returns stable frozen snapshots", () => {
     const listener = vi.fn();
     const unsubscribe = subscribeWorkbenchExtensions(listener);
 
@@ -33,19 +37,19 @@ describe("workbench-extensions registry", () => {
 
     const disposeA = registerWorkbenchExtension(extA);
     const snap1 = getWorkbenchExtensions();
-    expect(snap1).toEqual([extA]);
+    expect(snap1.map((entry) => entry.id)).toEqual(["sample-a"]);
     expect(getWorkbenchExtensions()).toBe(snap1);
     expect(listener).toHaveBeenCalledTimes(1);
 
     const disposeB = registerWorkbenchExtension(extB);
     const snap2 = getWorkbenchExtensions();
-    expect(snap2).toEqual([extA, extB]);
+    expect(snap2.map((entry) => entry.id)).toEqual(["sample-a", "sample-b"]);
     expect(snap2).not.toBe(snap1);
     expect(getWorkbenchExtensions()).toBe(snap2);
     expect(listener).toHaveBeenCalledTimes(2);
 
     disposeA();
-    expect(getWorkbenchExtensions()).toEqual([extB]);
+    expect(getWorkbenchExtensions().map((entry) => entry.id)).toEqual(["sample-b"]);
     expect(listener).toHaveBeenCalledTimes(3);
 
     disposeB();
@@ -55,10 +59,21 @@ describe("workbench-extensions registry", () => {
     unsubscribe();
   });
 
-  it("upserts by id in place without reordering existing extensions", () => {
-    const extA1: WorkbenchExtension = { id: "ext-a", railSlots: { knowledge: { path: "/kb-v1" } } };
-    const extB: WorkbenchExtension = { id: "ext-b" };
-    const extA2: WorkbenchExtension = { id: "ext-a", railSlots: { knowledge: { path: "/kb-v2" } } };
+  it("upserts by id in place without reordering existing extensions or conflicting with its own routes", () => {
+    const extA1: WorkbenchExtension = {
+      id: "ext-a",
+      railSlots: { knowledge: { path: "/kb-v1" } },
+      routes: [{ path: "/knowledge", element: null }],
+    };
+    const extB: WorkbenchExtension = {
+      id: "ext-b",
+      routes: [{ path: "/docs", element: null }],
+    };
+    const extA2: WorkbenchExtension = {
+      id: "ext-a",
+      railSlots: { knowledge: { path: "/kb-v2/" } },
+      routes: [{ path: "/knowledge/", element: null }],
+    };
 
     registerWorkbenchExtension(extA1);
     registerWorkbenchExtension(extB);
@@ -66,8 +81,8 @@ describe("workbench-extensions registry", () => {
 
     const current = getWorkbenchExtensions();
     expect(current.map((entry) => entry.id)).toEqual(["ext-a", "ext-b"]);
-    expect(current[0]).toBe(extA2);
     expect(current[0].railSlots?.knowledge?.path).toBe("/kb-v2");
+    expect(current[0].routes?.[0].path).toBe("/knowledge");
   });
 
   it("makes disposers idempotent and ignores stale disposers after upsert", () => {
@@ -83,12 +98,10 @@ describe("workbench-extensions registry", () => {
     });
     expect(listener).toHaveBeenCalledTimes(2);
 
-    // Calling the stale disposer must not remove the newer registration.
     disposeV1();
     expect(getWorkbenchExtensions()).toHaveLength(1);
     expect(listener).toHaveBeenCalledTimes(2);
 
-    // Calling the active disposer removes once and is idempotent afterwards.
     disposeV2();
     disposeV2();
     expect(getWorkbenchExtensions()).toEqual([]);
@@ -113,75 +126,25 @@ describe("workbench-extensions registry", () => {
     expect(result.current).toEqual([]);
   });
 
-  it("validates extension ids and route/rail paths", () => {
+  it("validates extension/slot ids, control chars, surrounding whitespace, and unambiguous keys", () => {
     expect(() => registerWorkbenchExtension({ id: "" })).toThrow(/id/i);
     expect(() => registerWorkbenchExtension({ id: "   " })).toThrow(/id/i);
+    expect(() => registerWorkbenchExtension({ id: " padded " })).toThrow(/whitespace/i);
+    expect(() => registerWorkbenchExtension({ id: "bad\nid" })).toThrow(/control/i);
 
     expect(() =>
       registerWorkbenchExtension({
-        id: "bad-rail",
-        railSlots: { knowledge: { path: "knowledge" } },
+        id: "bad-slot-ws",
+        bannerSlots: [{ id: " slot-1 ", render: () => null }],
       }),
-    ).toThrow(/start with a single "\/"/);
+    ).toThrow(/whitespace/i);
 
     expect(() =>
       registerWorkbenchExtension({
-        id: "proto-relative-rail",
-        railSlots: { knowledge: { path: "//evil.example" } },
+        id: "bad-slot-ctrl",
+        accountSlots: [{ id: "acct\u0000", render: () => null }],
       }),
-    ).toThrow(/start with a single "\/"/);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "control-char-rail",
-        railSlots: { knowledge: { path: "/knowledge\n" } },
-      }),
-    ).toThrow(/control characters/i);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "bad-match-path",
-        railSlots: { knowledge: { path: "/knowledge", matchPaths: ["docs"] } },
-      }),
-    ).toThrow(/start with a single "\/"/);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "bad-route",
-        routes: [{ path: "docs", element: null }],
-      }),
-    ).toThrow(/start with a single "\/"/);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "wildcard-route",
-        routes: [{ path: "*", element: null }],
-      }),
-    ).toThrow(/wildcard/i);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "slash-wildcard-route",
-        routes: [{ path: "/*", element: null }],
-      }),
-    ).toThrow(/wildcard/i);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "wildcard-padded-route",
-        routes: [{ path: " * ", element: null }],
-      }),
-    ).toThrow(/wildcard/i);
-
-    expect(() =>
-      registerWorkbenchExtension({
-        id: "dup-route",
-        routes: [
-          { path: "/knowledge", element: null },
-          { path: "/knowledge", element: null },
-        ],
-      }),
-    ).toThrow(/duplicate/i);
+    ).toThrow(/control/i);
 
     expect(() =>
       registerWorkbenchExtension({
@@ -200,7 +163,225 @@ describe("workbench-extensions registry", () => {
       }),
     ).toThrow(/duplicate/i);
 
+    // Unambiguous React keys prevent delimiter collisions.
+    expect(workbenchExtensionItemKey("a:b", "c")).not.toBe(
+      workbenchExtensionItemKey("a", "b:c"),
+    );
+
     expect(getWorkbenchExtensions()).toEqual([]);
+  });
+
+  it("rejects built-in Community route collisions and keeps RESERVED_COMMUNITY_ROUTE_PREFIXES synced with app.tsx", () => {
+    // Verify every built-in Route path in web/src/app.tsx (+ /guide) is reserved.
+    const appSource = fs.readFileSync(path.resolve(__dirname, "../app.tsx"), "utf8");
+    const routeMatches = Array.from(appSource.matchAll(/<Route\s+path="([^"]+)"/g), (m) => m[1]);
+    expect(routeMatches.length).toBeGreaterThan(20);
+    for (const routePath of routeMatches) {
+      if (routePath === "/" || routePath === "*") continue;
+      const firstSeg = routePath.replace(/^\/+/, "").split("/")[0].toLowerCase();
+      expect(RESERVED_COMMUNITY_ROUTE_PREFIXES.has(firstSeg)).toBe(true);
+    }
+    expect(RESERVED_COMMUNITY_ROUTE_PREFIXES.has("guide")).toBe(true);
+
+    const reservedCases = [
+      "/",
+      "/guide",
+      "/Guide",
+      "/im/feishu",
+      "/IM/feishu",
+      "/%69m/feishu",
+      "/tasks/special",
+      "/groups/general",
+      "/advanced/security",
+      "/projects/main",
+      "/wander-memory/custom",
+      "/models/custom",
+      "/skills/custom",
+      "/mobile-access",
+    ];
+    for (const badPath of reservedCases) {
+      expect(() =>
+        registerWorkbenchExtension({
+          id: "hijack",
+          routes: [{ path: badPath, element: null }],
+        }),
+      ).toThrow(/reserved/i);
+    }
+
+    expect(getWorkbenchExtensions()).toEqual([]);
+  });
+
+  it("rejects malformed paths, query/hash/backslash/traversal, root wildcards/params, and duplicate routes across extensions", () => {
+    const invalidRailPaths = [
+      "knowledge",
+      "//evil.example",
+      "/knowledge//sub",
+      "/knowledge\n",
+      " /knowledge",
+      "/knowledge?tab=1",
+      "/knowledge#top",
+      "/knowledge\\sub",
+      "/knowledge/.",
+      "/knowledge/../im",
+      "/knowledge/%2e%2e/im",
+      "/knowledge/%2fsub",
+      "/knowledge/*",
+      "/knowledge/:docId",
+    ];
+    for (const badPath of invalidRailPaths) {
+      expect(() =>
+        registerWorkbenchExtension({
+          id: "bad-rail",
+          railSlots: { knowledge: { path: badPath } },
+        }),
+      ).toThrow();
+    }
+
+    expect(() =>
+      registerWorkbenchExtension({
+        id: "bad-match-path",
+        railSlots: { knowledge: { path: "/knowledge", matchPaths: ["/docs/*"] } },
+      }),
+    ).toThrow(/wildcard/i);
+
+    const invalidRoutePaths = [
+      "docs",
+      "*",
+      "/*",
+      "/*/",
+      "/**",
+      " * ",
+      "/:any",
+      "/:any/*",
+      "/knowledge/**",
+      "/knowledge/*/edit",
+      "/knowledge/:",
+      "/knowledge?a=1",
+      "/knowledge#frag",
+      "/knowledge\\a",
+      "/knowledge//sub",
+      "/knowledge/../secret",
+      "/knowledge/%2e/sub",
+    ];
+    for (const badPath of invalidRoutePaths) {
+      expect(() =>
+        registerWorkbenchExtension({
+          id: "bad-route",
+          routes: [{ path: badPath, element: null }],
+        }),
+      ).toThrow();
+    }
+
+    // Allowed non-reserved static, param, and trailing splat routes.
+    const disposeValid = registerWorkbenchExtension({
+      id: "valid-ext",
+      routes: [
+        { path: "/knowledge/", element: null },
+        { path: "/knowledge/*", element: null },
+        { path: "/enterprise/projects/:projectId", element: null },
+      ],
+    });
+    expect(getWorkbenchExtensions()[0].routes?.map((r) => r.path)).toEqual([
+      "/knowledge",
+      "/knowledge/*",
+      "/enterprise/projects/:projectId",
+    ]);
+
+    // Trailing slash / case duplicate within same extension.
+    expect(() =>
+      registerWorkbenchExtension({
+        id: "same-ext-dup",
+        routes: [
+          { path: "/docs", element: null },
+          { path: "/Docs/", element: null },
+        ],
+      }),
+    ).toThrow(/duplicate/i);
+
+    // Cross-extension duplicate (trailing slash, case, and structurally identical :param).
+    expect(() =>
+      registerWorkbenchExtension({
+        id: "other-ext-1",
+        routes: [{ path: "/knowledge/", element: null }],
+      }),
+    ).toThrow(/already registered/i);
+
+    expect(() =>
+      registerWorkbenchExtension({
+        id: "other-ext-2",
+        routes: [{ path: "/enterprise/projects/:otherId", element: null }],
+      }),
+    ).toThrow(/already registered/i);
+
+    disposeValid();
+    expect(getWorkbenchExtensions()).toEqual([]);
+  });
+
+  it("defeats post-registration mutation and stateful getter TOCTOU via single-pass clone and deep freeze", () => {
+    const mutableMatchPaths = ["/docs"];
+    const mutableRoutes: { path: string; element: null }[] = [{ path: "/knowledge", element: null }];
+    const mutableExt: WorkbenchExtension = {
+      id: "toctou-ext",
+      railSlots: {
+        knowledge: {
+          path: "/knowledge",
+          matchPaths: mutableMatchPaths,
+        },
+      },
+      routes: mutableRoutes,
+    };
+
+    registerWorkbenchExtension(mutableExt);
+
+    // Caller mutates original arrays after registration.
+    mutableMatchPaths.push("/im/feishu");
+    mutableRoutes.push({ path: "/im/feishu", element: null });
+
+    const stored = getWorkbenchExtensions()[0];
+    expect(stored.railSlots?.knowledge?.matchPaths).toEqual(["/docs"]);
+    expect(stored.routes?.map((r) => r.path)).toEqual(["/knowledge"]);
+    expect(Object.isFrozen(stored)).toBe(true);
+    expect(Object.isFrozen(stored.routes)).toBe(true);
+    expect(Object.isFrozen(stored.routes?.[0])).toBe(true);
+    expect(Object.isFrozen(stored.railSlots?.knowledge?.matchPaths)).toBe(true);
+
+    // Stateful getter changing value between reads cannot bypass validation.
+    let reads = 0;
+    const trickyRoute = {
+      get path(): string {
+        reads += 1;
+        return reads === 1 ? "/account" : "/im/feishu";
+      },
+      element: null,
+    };
+    registerWorkbenchExtension({
+      id: "getter-ext",
+      routes: [trickyRoute],
+    });
+    expect(reads).toBe(1);
+    const storedGetter = getWorkbenchExtensions().find((e) => e.id === "getter-ext");
+    expect(storedGetter?.routes?.[0].path).toBe("/account");
+  });
+
+  it("isolates failing listeners so remaining subscribers still receive updates", () => {
+    const goodBefore = vi.fn();
+    const throwing = vi.fn(() => {
+      throw new Error("subscriber boom");
+    });
+    const goodAfter = vi.fn();
+
+    const u1 = subscribeWorkbenchExtensions(goodBefore);
+    const u2 = subscribeWorkbenchExtensions(throwing);
+    const u3 = subscribeWorkbenchExtensions(goodAfter);
+
+    expect(() => registerWorkbenchExtension({ id: "notify-ext" })).not.toThrow();
+    expect(goodBefore).toHaveBeenCalledTimes(1);
+    expect(throwing).toHaveBeenCalledTimes(1);
+    expect(goodAfter).toHaveBeenCalledTimes(1);
+
+    u1();
+    u2();
+    u3();
   });
 
   it("matches paths strictly at segment boundaries", () => {

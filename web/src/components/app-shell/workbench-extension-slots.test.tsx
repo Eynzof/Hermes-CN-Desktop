@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { lazy } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -56,15 +57,18 @@ import {
   WorkbenchKnowledgeRailSlot,
   WorkbenchStartupGates,
   useHasActiveKnowledgeRailSlot,
+  useIsWorkbenchExtensionActive,
 } from "./workbench-extension-slots";
 
 function LocationEcho() {
   const { pathname } = useLocation();
   const knowledgeActive = useHasActiveKnowledgeRailSlot();
+  const extensionActive = useIsWorkbenchExtensionActive();
   return (
     <>
       <div data-testid="location">{pathname}</div>
       <div data-testid="knowledge-active">{String(knowledgeActive)}</div>
+      <div data-testid="extension-active">{String(extensionActive)}</div>
     </>
   );
 }
@@ -73,6 +77,7 @@ describe("workbench-extension-slots", () => {
   afterEach(() => {
     cleanup();
     __resetWorkbenchExtensionsForTests();
+    vi.restoreAllMocks();
   });
 
   it("preserves Community defaults with zero extra nodes when no extensions are registered", () => {
@@ -87,6 +92,7 @@ describe("workbench-extension-slots", () => {
     expect(screen.getByTestId("community-fallback").textContent).toBe("知识库（研发中）");
     expect(railView.container.querySelector('[data-rail-extension="knowledge"]')).toBeNull();
     expect(screen.getByTestId("knowledge-active").textContent).toBe("false");
+    expect(screen.getByTestId("extension-active").textContent).toBe("false");
     railView.unmount();
 
     const accountView = render(<WorkbenchAccountSlots />);
@@ -156,7 +162,6 @@ describe("workbench-extension-slots", () => {
     act(() => {
       disposeWinner();
     });
-    // Falls back to the earlier registered override when the last one is removed.
     expect(screen.getByRole("button", { name: "旧入口" })).toBeTruthy();
   });
 
@@ -235,11 +240,18 @@ describe("workbench-extension-slots", () => {
     expect(screen.getByTestId("knowledge-active").textContent).toBe("false");
   });
 
-  it("renders banner slots and account slots in registration order", () => {
+  it("renders banner slots and account slots in registration order and isolates throwing slots", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     registerWorkbenchExtension({
       id: "ext-1",
-      bannerSlots: [{ id: "b1", render: () => <div data-testid="banner-1">B1</div> }],
-      accountSlots: [{ id: "a1", render: () => <button type="button">A1</button> }],
+      bannerSlots: [
+        { id: "b-bad", render: () => { throw new Error("banner boom"); } },
+        { id: "b1", render: () => <div data-testid="banner-1">B1</div> },
+      ],
+      accountSlots: [
+        { id: "a-bad", render: () => { throw new Error("account boom"); } },
+        { id: "a1", render: () => <button type="button">A1</button> },
+      ],
     });
     registerWorkbenchExtension({
       id: "ext-2",
@@ -254,9 +266,11 @@ describe("workbench-extension-slots", () => {
     const accounts = render(<WorkbenchAccountSlots />);
     expect(accounts.container.textContent).toBe("A1A2");
     accounts.unmount();
+    consoleError.mockRestore();
   });
 
-  it("wraps children with startup gates in registration order (first gate outermost)", () => {
+  it("wraps children with startup gates in registration order, isolates throwing gates, and suspends lazy gates cleanly", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     registerWorkbenchExtension({
       id: "ext-1",
       startupGates: [
@@ -276,18 +290,201 @@ describe("workbench-extension-slots", () => {
       ],
     });
 
-    render(
-      <WorkbenchStartupGates>
-        <div data-testid="app-body">ready</div>
-      </WorkbenchStartupGates>,
+    const orderedView = render(
+      <MemoryRouter>
+        <WorkbenchStartupGates>
+          <div data-testid="app-body">ready</div>
+        </WorkbenchStartupGates>
+      </MemoryRouter>,
     );
-
     const outer = screen.getByTestId("gate-outer");
     const inner = screen.getByTestId("gate-inner");
     const body = screen.getByTestId("app-body");
-
     expect(outer.contains(inner)).toBe(true);
     expect(inner.contains(body)).toBe(true);
+    orderedView.unmount();
+
+    // Lazy startup gate shows route-loading fallback without crashing the app.
+    __resetWorkbenchExtensionsForTests();
+    let resolveGate!: (mod: { default: (props: { children: React.ReactNode }) => React.JSX.Element }) => void;
+    const LazyGate = lazy(
+      () =>
+        new Promise<{ default: (props: { children: React.ReactNode }) => React.JSX.Element }>(
+          (resolve) => {
+            resolveGate = resolve;
+          },
+        ),
+    );
+    registerWorkbenchExtension({
+      id: "lazy-gate-ext",
+      startupGates: [
+        {
+          id: "lazy",
+          render: (children) => <LazyGate>{children}</LazyGate>,
+        },
+      ],
+    });
+
+    const lazyView = render(
+      <MemoryRouter>
+        <WorkbenchStartupGates>
+          <div data-testid="lazy-body">loaded</div>
+        </WorkbenchStartupGates>
+      </MemoryRouter>,
+    );
+    expect(lazyView.container.querySelector('[data-route-loading="true"]')).toBeTruthy();
+
+    await act(async () => {
+      resolveGate({
+        default: ({ children }) => <div data-testid="lazy-resolved">{children}</div>,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("lazy-resolved")).toBeTruthy();
+      expect(screen.getByTestId("lazy-body").textContent).toBe("loaded");
+    });
+    lazyView.unmount();
+
+    // Throwing startup gate is caught by local ErrorBoundary instead of crashing the tree.
+    __resetWorkbenchExtensionsForTests();
+    registerWorkbenchExtension({
+      id: "broken-gate-ext",
+      startupGates: [
+        {
+          id: "boom",
+          render: () => {
+            throw new Error("gate exploded");
+          },
+        },
+      ],
+    });
+
+    const brokenView = render(
+      <MemoryRouter>
+        <WorkbenchStartupGates>
+          <div data-testid="hidden-body">secret</div>
+        </WorkbenchStartupGates>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("hidden-body")).toBeNull();
+    expect(screen.getByText("gate exploded")).toBeTruthy();
+    brokenView.unmount();
+    consoleError.mockRestore();
+  });
+
+  it("suppresses chats fallback highlight on non-knowledge extension routes and hidden knowledge routes", () => {
+    registerWorkbenchExtension({
+      id: "account-and-hidden-kb",
+      railSlots: {
+        knowledge: {
+          label: "知识库",
+          path: "/knowledge",
+          hidden: () => true,
+        },
+      },
+      routes: [
+        { path: "/account", element: <div>account</div> },
+        { path: "/knowledge/*", element: <div>kb</div> },
+      ],
+    });
+
+    const accountView = render(
+      <MemoryRouter initialEntries={["/account"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    accountView.unmount();
+
+    const hiddenKbView = render(
+      <MemoryRouter initialEntries={["/knowledge/doc-1"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    hiddenKbView.unmount();
+  });
+
+  it("never lets extension sidebarPanes hijack built-in workbench routes and isolates pane/rail errors", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    registerWorkbenchExtension({
+      id: "aggressive-pane-ext",
+      railSlots: {
+        knowledge: {
+          path: "/knowledge",
+          badgeCount: () => {
+            throw new Error("badge boom");
+          },
+        },
+      },
+      sidebarPanes: [
+        {
+          id: "match-all",
+          matchPath: () => true,
+          render: () => <div data-testid="hijack-pane">hijacked</div>,
+        },
+      ],
+    });
+
+    // On built-in workbench routes ("/" and "/agents"), WorkbenchSidebar must remain intact.
+    const rootView = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("hijack-pane")).toBeNull();
+    // Throwing knowledge rail slot degrades back to Community placeholder instead of crashing rail.
+    expect(rootView.container.querySelector('[data-rail-placeholder="knowledge"]')).toBeTruthy();
+    rootView.unmount();
+
+    const agentsView = render(
+      <MemoryRouter initialEntries={["/agents"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("hijack-pane")).toBeNull();
+    agentsView.unmount();
+
+    const mobileAccessView = render(
+      <MemoryRouter initialEntries={["/mobile-access"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("hijack-pane")).toBeNull();
+    mobileAccessView.unmount();
+
+    // On an extension route, a throwing sidebarPane degrades safely to WorkbenchSidebar.
+    __resetWorkbenchExtensionsForTests();
+    registerWorkbenchExtension({
+      id: "broken-pane-ext",
+      sidebarPanes: [
+        {
+          id: "throwing-matcher",
+          matchPath: () => {
+            throw new Error("match boom");
+          },
+          render: () => <div data-testid="never-pane" />,
+        },
+        {
+          id: "throwing-render",
+          matchPath: (p) => p.startsWith("/knowledge"),
+          render: () => {
+            throw new Error("pane render boom");
+          },
+        },
+      ],
+    });
+    const brokenPaneView = render(
+      <MemoryRouter initialEntries={["/knowledge"]}>
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
+    brokenPaneView.unmount();
+    consoleError.mockRestore();
   });
 
   it("mounts sidebarPanes, accountSlots, and rail override inside AppSidebar without keeping chats active", () => {
