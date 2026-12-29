@@ -140,6 +140,33 @@ export function isDemoRoutePath(pathname: string): boolean {
   return /^\/(?:tasks|groups)\/demo-/.test(pathname);
 }
 
+/**
+ * Normalize any exit/return route into a canonical same-origin internal path
+ * (`pathname + search + hash`), rejecting protocol-relative/external URLs,
+ * stripping `?demo=...` and bare `?`/`#`, and collapsing demo routes to `/`.
+ */
+export function normalizeDemoExitPath(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "/";
+  if (trimmed.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return "/";
+  }
+  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  try {
+    const parsed = new URL(withSlash, "http://demo.local");
+    if (parsed.origin !== "http://demo.local") return "/";
+    if (isDemoRoutePath(parsed.pathname)) return "/";
+    parsed.searchParams.delete("demo");
+    const pathname = parsed.pathname || "/";
+    const searchStr = parsed.searchParams.toString();
+    const search = searchStr ? `?${searchStr}` : "";
+    const hash = parsed.hash && parsed.hash !== "#" ? parsed.hash : "";
+    return `${pathname}${search}${hash}`;
+  } catch {
+    return "/";
+  }
+}
+
 export function clearDemoExitingTarget(): void {
   if (snapshot.exitingTargetPath === null) return;
   snapshot = { ...snapshot, exitingTargetPath: null };

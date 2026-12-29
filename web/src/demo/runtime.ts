@@ -32,7 +32,7 @@ import {
   DEMO_DEFAULT_LANDING_ROUTE,
   getDemoModeSnapshot,
   getDemoNavigate,
-  isDemoRoutePath,
+  normalizeDemoExitPath,
   registerDemoRuntimeHooks,
   setDemoModeSnapshotInternal,
   stripDemoUrlParam,
@@ -100,15 +100,11 @@ function resolveDefaultReturnPath(): string {
   if (typeof window === "undefined") return "/";
   const hash = window.location.hash;
   if (hash && hash.startsWith("#/")) {
-    const raw = hash.slice(1);
-    const cleaned = raw.replace(/([?&])demo=(?:1|true)(?:&|$)/, "$1").replace(/[?&]$/, "");
-    return cleaned || "/";
+    return normalizeDemoExitPath(hash.slice(1));
   }
-  const pathname = window.location.pathname || "/";
-  const params = new URLSearchParams(window.location.search || "");
-  params.delete("demo");
-  const qs = params.toString();
-  return qs ? `${pathname}?${qs}` : pathname;
+  return normalizeDemoExitPath(
+    `${window.location.pathname || "/"}${window.location.search || ""}${hash || ""}`,
+  );
 }
 
 function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void {
@@ -226,7 +222,7 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
 export async function enterDemoRuntime(options: EnterDemoModeOptions = {}): Promise<void> {
   if (activeInstance) return;
 
-  const returnPath = options.returnPath || resolveDefaultReturnPath();
+  const returnPath = normalizeDemoExitPath(options.returnPath ?? resolveDefaultReturnPath());
   const entryContext: DemoEntryContext = {
     returnPath,
     enteredFromGuide: options.enteredFromGuide ?? returnPath.startsWith("/guide"),
@@ -274,8 +270,7 @@ export async function resetDemoRuntime(options: ResetDemoModeOptions = {}): Prom
 
 export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promise<void> {
   const snapshot = getDemoModeSnapshot();
-  const rawTarget = options.targetPath ?? snapshot.entryContext?.returnPath ?? "/";
-  const targetPath = isDemoRoutePath(rawTarget.split("?")[0] ?? "") ? "/" : rawTarget;
+  const targetPath = normalizeDemoExitPath(options.targetPath ?? snapshot.entryContext?.returnPath);
   const prev = activeInstance;
   activeInstance = null;
 

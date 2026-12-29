@@ -9,6 +9,7 @@ import {
   __resetDemoFlagForTests,
   emitDemoNotice,
   hasDemoUrlParam,
+  normalizeDemoExitPath,
   setDemoModeSnapshotInternal,
 } from "@/demo/flag";
 import { DemoModeBanner } from "@/demo/components/demo-mode-banner";
@@ -39,12 +40,23 @@ describe("Demo Mode UI chrome & entry points", () => {
     vi.restoreAllMocks();
   });
 
-  it("detects ?demo=1 in both search and hash URLs", () => {
+  it("detects ?demo=1 in both search and hash URLs and normalizes exit targets safely", () => {
     expect(hasDemoUrlParam({ search: "?demo=1", hash: "" })).toBe(true);
     expect(hasDemoUrlParam({ search: "?foo=bar&demo=true", hash: "" })).toBe(true);
     expect(hasDemoUrlParam({ search: "", hash: "#/tasks/x?demo=1" })).toBe(true);
     expect(hasDemoUrlParam({ search: "?demo=0", hash: "#/guide" })).toBe(false);
     expect(hasDemoUrlParam({ search: "", hash: "" })).toBe(false);
+
+    expect(normalizeDemoExitPath("/models#moa")).toBe("/models#moa");
+    expect(normalizeDemoExitPath("/guide?step=2#top")).toBe("/guide?step=2#top");
+    expect(normalizeDemoExitPath("")).toBe("/");
+    expect(normalizeDemoExitPath("?demo=1#moa")).toBe("/#moa");
+    expect(normalizeDemoExitPath("/guide?")).toBe("/guide");
+    expect(normalizeDemoExitPath("/guide#")).toBe("/guide");
+    expect(normalizeDemoExitPath("models#moa")).toBe("/models#moa");
+    expect(normalizeDemoExitPath("//evil.com/phish")).toBe("/");
+    expect(normalizeDemoExitPath("https://evil.com/phish")).toBe("/");
+    expect(normalizeDemoExitPath("/tasks/demo-dev-feature?panel=artifacts#top")).toBe("/");
   });
 
   it("renders DemoModeBanner with clear offline label, notice strip, and configure-model CTA when unconfigured", () => {

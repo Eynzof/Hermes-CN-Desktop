@@ -510,7 +510,11 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     function ProbeApp({ remountKey }: { remountKey: string }) {
       const loc = useLocation();
       mountedSnapshots.push({ key: remountKey, pathname: loc.pathname, search: loc.search });
-      return createElement("div", { "data-testid": `probe-${remountKey}` }, `${remountKey}:${loc.pathname}`);
+      return createElement(
+        "div",
+        { "data-testid": `probe-${remountKey}` },
+        `${remountKey}:${loc.pathname}${loc.search}${loc.hash}`,
+      );
     }
 
     render(
@@ -529,7 +533,9 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
       hadConfiguredModel: true,
     });
     await vi.waitFor(() => {
-      expect(screen.getByTestId("probe-demo-1").textContent).toBe("demo-1:/tasks/demo-dev-feature");
+      expect(screen.getByTestId("probe-demo-1").textContent).toBe(
+        "demo-1:/tasks/demo-dev-feature?panel=artifacts",
+      );
     });
 
     mountedSnapshots.length = 0;
@@ -545,26 +551,37 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     );
     expect(leakedLiveMounts).toEqual([]);
 
-    // Also verify exiting from a demo group route to a query-bearing targetPath (/guide?step=2)
-    await enterDemoMode({
-      returnPath: "/guide",
-      enteredFromGuide: true,
-      hadConfiguredModel: false,
-      initialRoute: "/groups/demo-room-launch",
-    });
-    await vi.waitFor(() => {
-      expect(screen.getByTestId("probe-demo-2").textContent).toBe("demo-2:/groups/demo-room-launch");
-    });
+    // Verify hash anchors, query+hash, empty string, and ?demo=1#moa never deadlock on demo-loading-shell
+    const exitCases: Array<{ targetPath: string; expectedText: string }> = [
+      { targetPath: "/models#moa", expectedText: "live:/models#moa" },
+      { targetPath: "/guide?step=2#top", expectedText: "live:/guide?step=2#top" },
+      { targetPath: "", expectedText: "live:/" },
+      { targetPath: "?demo=1#moa", expectedText: "live:/#moa" },
+    ];
 
-    mountedSnapshots.length = 0;
-    await exitDemoMode({ targetPath: "/guide?step=2" });
-    await vi.waitFor(() => {
-      expect(screen.getByTestId("probe-live").textContent).toBe("live:/guide");
-    });
-    expect(
-      mountedSnapshots.filter(
-        (s) => s.key === "live" && (/^\/(?:tasks|groups)\/demo-/.test(s.pathname) || s.search !== "?step=2"),
-      ),
-    ).toEqual([]);
+    for (let i = 0; i < exitCases.length; i += 1) {
+      const { targetPath, expectedText } = exitCases[i]!;
+      await enterDemoMode({
+        returnPath: "/",
+        enteredFromGuide: false,
+        hadConfiguredModel: false,
+        initialRoute: i % 2 === 0 ? "/groups/demo-room-launch" : "/tasks/demo-dev-feature",
+      });
+      await vi.waitFor(() => {
+        expect(screen.getByTestId(`probe-demo-${i + 2}`)).toBeTruthy();
+      });
+
+      mountedSnapshots.length = 0;
+      await exitDemoMode({ targetPath });
+      await vi.waitFor(
+        () => {
+          expect(screen.getByTestId("probe-live").textContent).toBe(expectedText);
+        },
+        { timeout: 1_000 },
+      );
+      expect(
+        mountedSnapshots.filter((s) => s.key === "live" && /^\/(?:tasks|groups)\/demo-/.test(s.pathname)),
+      ).toEqual([]);
+    }
   });
 });

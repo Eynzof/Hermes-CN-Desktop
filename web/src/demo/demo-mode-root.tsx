@@ -7,6 +7,7 @@ import {
   enterDemoMode,
   hasDemoUrlParam,
   isDemoRoutePath,
+  normalizeDemoExitPath,
   registerDemoNavigate,
   stripDemoUrlParam,
   useDemoModeSnapshot,
@@ -57,14 +58,15 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
     !autoEnteredRef.current &&
     (hasDemoUrlParam({ search: location.search, hash: "" }) || hasDemoUrlParam());
 
-  const currentFullPath = `${location.pathname || "/"}${location.search || ""}`;
+  const currentFullPath = `${location.pathname || "/"}${location.search === "?" ? "" : location.search || ""}${location.hash === "#" ? "" : location.hash || ""}`;
   const onDemoRoute = isDemoRoutePath(location.pathname);
+  const normalizedTarget =
+    snapshot.exitingTargetPath !== null ? normalizeDemoExitPath(snapshot.exitingTargetPath) : null;
   const waitingForExitRoute =
     !snapshot.active &&
     !urlDemoPending &&
     !urlHasDemoNow &&
-    (onDemoRoute ||
-      (snapshot.exitingTargetPath !== null && currentFullPath !== snapshot.exitingTargetPath));
+    (onDemoRoute || (normalizedTarget !== null && currentFullPath !== normalizedTarget));
 
   useEffect(() => {
     if (autoEnteredRef.current || snapshot.active || snapshot.entering) return;
@@ -76,13 +78,12 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
     }
     autoEnteredRef.current = true;
     setUrlDemoPending(true);
-    const params = new URLSearchParams(location.search);
-    params.delete("demo");
-    const cleanSearch = params.toString();
-    const returnPath = `${location.pathname || "/"}${cleanSearch ? `?${cleanSearch}` : ""}`;
+    const returnPath = normalizeDemoExitPath(
+      `${location.pathname || "/"}${location.search || ""}${location.hash || ""}`,
+    );
     stripDemoUrlParam();
     void enterDemoMode({
-      returnPath: returnPath === "/guide" ? "/guide" : "/",
+      returnPath: location.pathname === "/guide" ? returnPath : "/",
       enteredFromGuide: location.pathname === "/guide",
       hadConfiguredModel: false,
       navigate,
@@ -96,7 +97,7 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
   useEffect(() => {
     if (snapshot.active) return;
     if (waitingForExitRoute) {
-      const target = snapshot.exitingTargetPath || "/";
+      const target = normalizedTarget || "/";
       if (currentFullPath !== target) {
         navigate(target, { replace: true });
       }
@@ -105,7 +106,14 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
     if (snapshot.exitingTargetPath !== null) {
       clearDemoExitingTarget();
     }
-  }, [currentFullPath, navigate, snapshot.active, snapshot.exitingTargetPath, waitingForExitRoute]);
+  }, [
+    currentFullPath,
+    navigate,
+    normalizedTarget,
+    snapshot.active,
+    snapshot.exitingTargetPath,
+    waitingForExitRoute,
+  ]);
 
   if (!snapshot.active && (urlDemoPending || urlHasDemoNow || waitingForExitRoute)) {
     return (
