@@ -128,3 +128,37 @@ describe("turn_stats 存单轮用量（不再把会话累计值重复相加）",
     expect(recorded()[0]).toMatchObject({ tokensTotal: 300, apiCalls: 2 });
   });
 });
+
+describe("completed assistant accounting", () => {
+  it("uses the core model first, then the executed route ahead of stale session usage", async () => {
+    const store = createStore();
+    const executed_route = { provider: "openrouter", model: "gpt-4o" };
+    await runTurn(store, "routing", "one", {
+      usage: cumulative(100, 1), executed_route,
+      turn_usage: { total: 100, provider: " deepseek ", model: " deepseek-v4 " },
+    });
+    await runTurn(store, "routing", "two", { usage: cumulative(140, 2), executed_route });
+    expect(recorded()[0]).toMatchObject({
+      provider: "deepseek", model: "deepseek-v4", metadata: { turnUsage: { model: "deepseek-v4" } },
+    });
+    expect(recorded()[1]).toMatchObject({ provider: "openrouter", model: "gpt-4o", tokensTotal: 40 });
+    await runTurn(store, "routing", "three", { usage: cumulative(160, 3), executed_route: { provider: "openai" } });
+    expect(recorded()[2]).toMatchObject({ provider: "openai", model: "gpt-5", tokensTotal: 20 });
+  });
+
+  it("ignores an empty completion, a completion without counters, and a replay of a settled turn", async () => {
+    const store = createStore();
+    const id = "empty";
+    await runTurn(store, id, "one", { usage: cumulative(100, 1), turn_id: "settled" });
+    expect(mockedRecord).toHaveBeenCalledTimes(1);
+    store.set(applyGatewayEventAtom, ev(id, "message.complete", {
+      turn_id: "settled", turn_usage: { total: 900 }, status: "complete",
+    }));
+    await flush();
+    expect(mockedRecord).toHaveBeenCalledTimes(1);
+    await runTurn(store, id, "", { turn_usage: { total: 800 }, status: "error" });
+    await runTurn(store, id, "no usage", { usage: {}, turn_usage: null });
+    expect(mockedRecord).toHaveBeenCalledTimes(1);
+    expect(recorded()[0]?.tokensTotal).toBe(100);
+  });
+});

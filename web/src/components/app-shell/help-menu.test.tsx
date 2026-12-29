@@ -62,7 +62,7 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
 
     fireEvent.click(screen.getByTestId("help-menu-bug-feedback"));
     expect(mocks.openExternalUrl).toHaveBeenCalledWith(
-      "https://github.com/Eynzof/hermes-agent-cn-desktop/issues",
+      "https://github.com/Eynzof/Hermes-CN-Desktop/issues",
     );
   });
 

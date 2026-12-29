@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,6 +21,7 @@ pub const GLOBAL_TELEMETRY_KEYS: &[&str] = &[
     "hermes.telemetry-monthly-id",
     "hermes.telemetry-last-ping-at",
     "hermes.telemetry-token-usage-last-reported-at",
+    "hermes.telemetry-usage-min-allowed-at",
     "hermes.telemetry-device-id",
 ];
 
@@ -127,13 +128,15 @@ pub struct UiTurnStatsQuery {
     pub session_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct UiTurnStatsWindowQuery {
-    #[serde(default)]
     pub since_ms: Option<i64>,
-    #[serde(default)]
+    pub until_ms: Option<i64>,
     pub limit: Option<i64>,
+    pub all_profiles: bool,
+    pub min_allowed_ms: Option<i64>,
+    pub after_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -677,12 +680,25 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
             "turn stats session id is empty".into(),
         ));
     }
-    stat.created_at = Some(stat.created_at.unwrap_or_else(now_ms));
+    let has_usage = stat
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("turnUsage"))
+        .and_then(Value::as_object)
+        .is_some_and(|usage| {
+            !usage.is_empty()
+                && (stat.tokens_total.is_some()
+                    || stat.tokens_input.is_some()
+                    || stat.tokens_output.is_some()
+                    || usage.values().any(Value::is_number))
+        });
     let metadata_json = match &stat.metadata {
         Some(value) => Some(serde_json::to_string(value).map_err(json_err)?),
         None => None,
     };
     with_conn(hermes_home, |conn| {
+        // Stamp admission under the writer lock so late completions enter the next window.
+        stat.created_at.get_or_insert_with(now_ms);
         conn.execute(
             "INSERT INTO turn_stats(
             id, session_id, gateway_session_id, client_message_id, backend_message_id,
@@ -706,7 +722,8 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
             provider=excluded.provider,
             started_at=excluded.started_at,
             first_token_at=excluded.first_token_at,
-            completed_at=excluded.completed_at,
+            completed_at=CASE WHEN json_type(turn_stats.metadata_json, '$.turnUsage') = 'object'
+                              THEN turn_stats.completed_at ELSE excluded.completed_at END,
             ttft_ms=excluded.ttft_ms,
             duration_ms=excluded.duration_ms,
             tokens_input=excluded.tokens_input,
@@ -722,7 +739,10 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
             cost_status=excluded.cost_status,
             finish_reason=excluded.finish_reason,
             status=excluded.status,
-            created_at=excluded.created_at",
+            created_at=CASE WHEN json_type(turn_stats.metadata_json, '$.turnUsage') = 'object'
+                            THEN turn_stats.created_at ELSE excluded.created_at END
+         WHERE ? OR json_type(turn_stats.metadata_json, '$.turnUsage') IS NOT 'object'
+                 OR json_extract(turn_stats.metadata_json, '$.turnUsage') = '{}'",
             params![
                 stat.id,
                 stat.session_id,
@@ -753,6 +773,7 @@ pub fn record_turn_stats(hermes_home: &str, mut stat: UiTurnStats) -> AppResult<
                 stat.finish_reason,
                 stat.status,
                 stat.created_at,
+                has_usage,
             ],
         )
         .map_err(sqlite_err)?;
@@ -823,43 +844,197 @@ pub fn get_turn_stats_window(
     since_ms: Option<i64>,
     limit: Option<i64>,
 ) -> AppResult<Vec<UiTurnStats>> {
-    with_conn(hermes_home, |conn| {
-        let limit = limit.unwrap_or(5_000).clamp(1, 20_000);
-        let mut out = Vec::new();
+    get_turn_stats_between(hermes_home, since_ms, None, limit)
+}
 
-        if let Some(since_ms) = since_ms {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM turn_stats
-                     WHERE COALESCE(completed_at, created_at) >= ?
-                     ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
-                     LIMIT ?",
-                )
-                .map_err(sqlite_err)?;
-            let rows = stmt
-                .query_map(params![since_ms, limit], row_to_turn_stats)
-                .map_err(sqlite_err)?;
-            for row in rows {
-                out.push(row.map_err(sqlite_err)?);
-            }
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT * FROM turn_stats
-                     ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
-                     LIMIT ?",
-                )
-                .map_err(sqlite_err)?;
-            let rows = stmt
-                .query_map(params![limit], row_to_turn_stats)
-                .map_err(sqlite_err)?;
-            for row in rows {
-                out.push(row.map_err(sqlite_err)?);
+pub(crate) fn get_turn_stats_between(
+    hermes_home: &str,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    limit: Option<i64>,
+) -> AppResult<Vec<UiTurnStats>> {
+    with_conn(hermes_home, |conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT * FROM turn_stats
+             WHERE (?1 IS NULL OR COALESCE(completed_at, created_at) >= ?1)
+               AND (?2 IS NULL OR COALESCE(completed_at, created_at) < ?2)
+             ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC, id DESC
+             LIMIT ?3",
+            )
+            .map_err(sqlite_err)?;
+        let rows = stmt
+            .query_map(
+                params![since_ms, until_ms, limit.unwrap_or(5_000).clamp(1, 20_000)],
+                row_to_turn_stats,
+            )
+            .map_err(sqlite_err)?;
+        rows.collect::<Result<_, _>>().map_err(sqlite_err)
+    })
+}
+
+fn existing_file_type(path: &Path) -> AppResult<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// Only return fields needed for local deduplication and aggregation. Keep full
+// message metadata, routes and hashes out of the cross-profile IPC.
+fn telemetry_stat(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiTurnStats> {
+    let scope: Option<String> = row.get("scope")?;
+    Ok(UiTurnStats {
+        id: row.get("id")?,
+        metadata: Some(serde_json::json!({"turnUsage":{"scope":scope}})),
+        model: row.get("model")?,
+        provider: row.get("provider")?,
+        tokens_input: row.get("tokens_input")?,
+        tokens_output: row.get("tokens_output")?,
+        tokens_total: row.get("tokens_total")?,
+        cache_read: row.get("cache_read")?,
+        cache_write: row.get("cache_write")?,
+        reasoning_tokens: row.get("reasoning_tokens")?,
+        api_calls: row.get("api_calls")?,
+        finish_reason: row.get("finish_reason")?,
+        status: row.get("status")?,
+        ..Default::default()
+    })
+}
+
+/// Read a page by immutable id. Lock and I/O failures abort the batch so the
+/// shared watermark can retry. A broken secondary database is isolated.
+pub(crate) fn telemetry_turn_stats_window(
+    home: &str,
+    include_named: bool,
+    query: &UiTurnStatsWindowQuery,
+) -> AppResult<Vec<UiTurnStats>> {
+    if home.trim().is_empty() {
+        return Err(AppError::InvalidRequest(
+            "Missing telemetry profile root".into(),
+        ));
+    }
+    // Wait for writers already stamped before the renderer captured until_ms.
+    // Later writes get a fresh created_at under this same lock.
+    drop(
+        conn_pool()
+            .lock()
+            .map_err(|_| AppError::StateLockPoisoned)?,
+    );
+    // Resolve the trusted root once (macOS /var itself is a symlink). Never
+    // resolve a profile or database symlink below this root.
+    let root = fs::canonicalize(home)?;
+    let mut paths = vec![root.join(UI_DB_FILE)];
+    let profiles = root.join("profiles");
+    if include_named && existing_file_type(&profiles)?.is_some_and(|ty| ty.is_dir()) {
+        for entry in fs::read_dir(profiles)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::profile_name::is_valid_profile_name)
+                && !crate::profile_name::profile_is_tombstoned(&entry.path())
+            {
+                paths.push(entry.path().join(UI_DB_FILE));
             }
         }
+        paths[1..].sort();
+    }
 
-        Ok(out)
-    })
+    let limit = query.limit.unwrap_or(5_000).clamp(1, 20_000);
+    let mut page = BTreeMap::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        if !existing_file_type(&path)?.is_some_and(|ty| ty.is_file()) {
+            continue;
+        }
+        let result = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .and_then(|conn| read_telemetry_page(&conn, query, limit));
+        let rows = match result {
+            Ok(Some(rows)) => rows,
+            Ok(None) if index > 0 => {
+                log::warn!("Skipping secondary telemetry database without turn_stats");
+                continue;
+            }
+            Err(error) if index > 0 && corrupt_telemetry_database(&error) => {
+                log::warn!("Skipping corrupt secondary telemetry database");
+                continue;
+            }
+            Ok(None) => {
+                return Err(AppError::Internal(
+                    "Primary database has no turn_stats".into(),
+                ))
+            }
+            Err(error) => return Err(sqlite_err(error)),
+        };
+        // Prefer the default, then lexical profile order. At most one page
+        // per database is needed to compute the first N unique ids globally.
+        for row in rows {
+            page.entry(row.id.clone()).or_insert(row);
+            if page.len() > limit as usize {
+                page.pop_last();
+            }
+        }
+    }
+    Ok(page.into_values().collect())
+}
+
+fn corrupt_telemetry_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+// Collect a profile before merging it. A failure halfway through a corrupt
+// database must not leave a partial profile in the outgoing page.
+fn read_telemetry_page(
+    conn: &Connection,
+    query: &UiTurnStatsWindowQuery,
+    limit: i64,
+) -> rusqlite::Result<Option<Vec<UiTurnStats>>> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='turn_stats')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(None);
+    }
+    // Admission may lag completion. The consent floor always applies to
+    // completion itself, even if a disabled-period row reaches SQLite late.
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(model, json_extract(metadata_json, '$.turnUsage.model')) AS model,
+                COALESCE(provider, json_extract(metadata_json, '$.turnUsage.provider')) AS provider,
+                json_extract(metadata_json, '$.turnUsage.scope') AS scope,
+                tokens_input, tokens_output, tokens_total, cache_read, cache_write,
+                reasoning_tokens, api_calls, finish_reason, status
+         FROM turn_stats
+         WHERE id > ?1
+           AND COALESCE(completed_at, created_at) >= ?2
+           AND MAX(COALESCE(completed_at, created_at), created_at) >= ?3
+           AND MAX(COALESCE(completed_at, created_at), created_at) < ?4
+           AND json_valid(metadata_json)
+           AND json_type(metadata_json, '$.turnUsage') = 'object'
+           AND json_extract(metadata_json, '$.turnUsage') <> '{}'
+         ORDER BY id LIMIT ?5",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            query.after_id.as_deref().unwrap_or(""),
+            query.min_allowed_ms.unwrap_or(i64::MIN),
+            query.since_ms.unwrap_or(i64::MIN),
+            query.until_ms.unwrap_or(i64::MAX),
+            limit,
+        ],
+        telemetry_stat,
+    )?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map(Some)
 }
 
 pub fn record_event(hermes_home: &str, input: UiEventInput) -> AppResult<()> {
@@ -1417,6 +1592,53 @@ mod tests {
     }
 
     #[test]
+    fn turn_stats_protect_existing_usage_against_empty_replays() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let row = UiTurnStats {
+            id: "one".into(),
+            session_id: "chat".into(),
+            tokens_total: Some(100),
+            metadata: Some(serde_json::json!({"turnUsage":{"total":100}})),
+            ..Default::default()
+        };
+        record_turn_stats(home, row.clone()).unwrap();
+        for metadata in [
+            None,
+            Some(serde_json::json!({"turnUsage": null})),
+            Some(serde_json::json!({"turnUsage": {}})),
+            Some(serde_json::json!({"turnUsage": {"scope":"core"}})),
+            Some(serde_json::json!({"sessionUsage": {"total": 900}})),
+        ] {
+            record_turn_stats(
+                home,
+                UiTurnStats {
+                    metadata,
+                    tokens_total: None,
+                    ..row.clone()
+                },
+            )
+            .unwrap();
+            let stats = get_turn_stats(home, "chat").unwrap();
+            assert_eq!(stats[0].tokens_total, Some(100));
+            assert_eq!(stats[0].metadata, row.metadata);
+        }
+        record_turn_stats(
+            home,
+            UiTurnStats {
+                metadata: Some(serde_json::json!({"turnUsage":{"total":0}})),
+                tokens_total: Some(0),
+                ..row
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            get_turn_stats(home, "chat").unwrap()[0].tokens_total,
+            Some(0)
+        );
+    }
+
+    #[test]
     fn turn_stats_roundtrip() {
         let dir = TempDir::new().unwrap();
         record_turn_stats(
@@ -1493,6 +1715,247 @@ mod tests {
         let stats = get_turn_stats_window(home, Some(1_500), Some(10)).unwrap();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].id, "new");
+        let half_open = get_turn_stats_between(home, Some(1_000), Some(2_000), None).unwrap();
+        assert_eq!(half_open.len(), 1);
+        assert_eq!(half_open[0].id, "old");
+        let legacy: UiTurnStatsWindowQuery =
+            serde_json::from_value(serde_json::json!({"sinceMs":1_500,"limit":10})).unwrap();
+        assert_eq!(legacy.since_ms, Some(1_500));
+        assert_eq!(legacy.until_ms, None);
+        assert!(!legacy.all_profiles);
+    }
+
+    fn insert_usage(home: &Path, id: &str, completed: i64, created: i64, total: i64) {
+        record_turn_stats(home.to_str().unwrap(), UiTurnStats {
+            id: id.into(),
+            session_id: "private-session".into(),
+            metadata: Some(serde_json::json!({
+                "turnUsage":{"scope":"core","provider":"deepseek","model":"deepseek-chat","total":total},
+                "private":"profile details"
+            })),
+            completed_at: Some(completed),
+            created_at: Some(created),
+            tokens_total: Some(total),
+            ..Default::default()
+        }).unwrap();
+    }
+
+    #[test]
+    fn telemetry_pages_merge_profiles_read_only_and_deduplicate_equal_timestamps() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let home = root.to_str().unwrap();
+        let alpha = root.join("profiles/alpha");
+        let beta = root.join("profiles/beta");
+        let untouched = root.join("profiles/fresh");
+        fs::create_dir_all(&untouched).unwrap();
+        insert_usage(root, "c", 100, 100, 30);
+        insert_usage(root, "e", 100, 100, 50);
+        insert_usage(&beta, "b", 100, 100, 999);
+        insert_usage(&beta, "bb", 100, 100, 25);
+        insert_usage(&beta, "a", 100, 100, 10);
+        insert_usage(&alpha, "b", 100, 100, 20);
+        insert_usage(&alpha, "c", 100, 100, 999);
+        insert_usage(&alpha, "d", 100, 100, 40);
+        insert_usage(&alpha, "excluded", 200, 200, 999);
+        record_turn_stats(
+            home,
+            UiTurnStats {
+                id: "0-legacy".into(),
+                session_id: "legacy".into(),
+                created_at: Some(100),
+                tokens_total: Some(999),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut query: UiTurnStatsWindowQuery = serde_json::from_value(serde_json::json!({
+            "sinceMs":100,"untilMs":200,"minAllowedMs":80,"limit":2,"allProfiles":true
+        }))
+        .unwrap();
+        assert!(query.all_profiles);
+        let isolated = telemetry_turn_stats_window(home, false, &query).unwrap();
+        assert_eq!(
+            isolated.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["c", "e"]
+        );
+        let mut totals = vec![];
+        for expected_len in [2, 2, 2, 0] {
+            let page = telemetry_turn_stats_window(home, true, &query).unwrap();
+            assert_eq!(page.len(), expected_len);
+            query.after_id = page.last().map(|row| row.id.clone());
+            for row in page {
+                assert!(row.session_id.is_empty());
+                assert_eq!(row.model.as_deref(), Some("deepseek-chat"));
+                assert_eq!(row.provider.as_deref(), Some("deepseek"));
+                assert_eq!(
+                    row.metadata.unwrap(),
+                    serde_json::json!({"turnUsage":{"scope":"core"}})
+                );
+                totals.push(row.tokens_total.unwrap());
+            }
+        }
+        assert_eq!(totals, [10, 20, 25, 30, 40, 50]);
+        assert!(!untouched.join(UI_DB_FILE).exists());
+    }
+
+    #[test]
+    fn telemetry_ignores_tombstoned_named_profiles() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        insert_usage(root, "base", 100, 100, 1);
+        insert_usage(&root.join("profiles/removed"), "gone", 100, 100, 2);
+        fs::create_dir_all(root.join("profiles/.deleted")).unwrap();
+        fs::write(root.join("profiles/.deleted/removed"), b"true").unwrap();
+        let rows =
+            telemetry_turn_stats_window(root.to_str().unwrap(), true, &Default::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "base");
+    }
+
+    #[test]
+    fn telemetry_sets_busy_timeout_and_retries_locked_or_unreadable_profiles() {
+        use rusqlite::ffi;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(read_telemetry_page(&conn, &Default::default(), 2)
+            .unwrap()
+            .is_none());
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_CANTOPEN,
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(!corrupt_telemetry_database(&error));
+        }
+        for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_NOTADB] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(corrupt_telemetry_database(&error));
+        }
+    }
+
+    #[test]
+    fn telemetry_skips_only_broken_secondary_databases() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let home = root.to_str().unwrap();
+        insert_usage(root, "base", 100, 100, 1);
+        insert_usage(&root.join("profiles/zwork"), "healthy", 100, 100, 2);
+        for name in ["bad", "empty", "missingtable"] {
+            fs::create_dir_all(root.join("profiles").join(name)).unwrap();
+        }
+        fs::write(
+            root.join("profiles/bad").join(UI_DB_FILE),
+            b"invalid database",
+        )
+        .unwrap();
+        let empty = root.join("profiles/empty").join(UI_DB_FILE);
+        fs::write(&empty, []).unwrap();
+        Connection::open(root.join("profiles/missingtable").join(UI_DB_FILE))
+            .unwrap()
+            .execute_batch("CREATE TABLE legacy (id TEXT);")
+            .unwrap();
+        let rows = telemetry_turn_stats_window(home, true, &Default::default()).unwrap();
+        assert_eq!(
+            rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            ["base", "healthy"]
+        );
+        assert_eq!(fs::metadata(empty).unwrap().len(), 0);
+
+        let broken = TempDir::new().unwrap();
+        fs::write(broken.path().join(UI_DB_FILE), b"invalid database").unwrap();
+        assert!(telemetry_turn_stats_window(
+            broken.path().to_str().unwrap(),
+            true,
+            &Default::default()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn telemetry_carries_late_writes_forward_without_recounting_boundaries_or_disabled_turns() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let home = root.to_str().unwrap();
+        insert_usage(root, "first", 100, 100, 10);
+        insert_usage(root, "boundary", 200, 200, 20);
+        insert_usage(root, "later", 201, 201, 30);
+        let read = |start| {
+            telemetry_turn_stats_window(
+                home,
+                true,
+                &UiTurnStatsWindowQuery {
+                    since_ms: Some(start),
+                    until_ms: Some(start + 100),
+                    min_allowed_ms: Some(100),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(read(100), ["first"]);
+        insert_usage(root, "late", 199, 202, 40);
+        insert_usage(root, "disabled", 99, 203, 999);
+        insert_usage(root, "first", 204, 204, 10);
+        assert_eq!(read(200), ["boundary", "late", "later"]);
+        assert!(read(300).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn telemetry_ignores_symlinks_to_unrelated_profiles_and_databases() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let outside = root.join("unrelated");
+        insert_usage(&outside, "private", 100, 100, 999);
+        fs::create_dir_all(root.join("profiles/other")).unwrap();
+        symlink(&outside, root.join("profiles/link")).unwrap();
+        symlink(
+            outside.join(UI_DB_FILE),
+            root.join("profiles/other").join(UI_DB_FILE),
+        )
+        .unwrap();
+        let rows =
+            telemetry_turn_stats_window(root.to_str().unwrap(), true, &Default::default()).unwrap();
+        assert!(rows.is_empty());
+        assert!(!root.join(UI_DB_FILE).exists());
+    }
+
+    #[test]
+    fn telemetry_floor_is_persisted_globally_and_separately_from_the_last_report() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let work = dir.path().join("profiles/work");
+        let path = dir.path().join(GLOBAL_TELEMETRY_PREFS_FILE);
+        let floor = "hermes.telemetry-usage-min-allowed-at";
+        let cursor = "hermes.telemetry-token-usage-last-reported-at";
+        for (key, value) in [(floor, 100), (cursor, 200)] {
+            set_kv_with_global_prefs(
+                home,
+                &path,
+                UiStoreSetKvInput {
+                    key: key.into(),
+                    value: Value::from(value),
+                    profile: None,
+                },
+            )
+            .unwrap();
+        }
+        let snapshot =
+            snapshot_with_global_prefs(work.to_str().unwrap(), Some(home), &path).unwrap();
+        assert_eq!(snapshot.kv[floor], 100);
+        assert_eq!(snapshot.kv[cursor], 200);
+        assert_eq!(kv_value(home, floor).unwrap(), None);
     }
 
     #[test]

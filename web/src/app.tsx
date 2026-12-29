@@ -8,7 +8,8 @@ import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
-import { sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { PING_INTERVAL_MS, sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
@@ -286,8 +287,17 @@ export function App() {
   }, [hydrateTheme]);
   useEffect(() => {
     if (isFirstRunGuide) return;
-    void sendTelemetryPingIfDue();
-    if (backendReady) void sendTokenUsageTelemetryIfDue();
+    const check = () => {
+      void sendTelemetryPingIfDue();
+      if (backendReady) void sendTokenUsageTelemetryIfDue();
+    };
+    check();
+    const timer = window.setInterval(() => { if (isAppVisible()) check(); }, PING_INTERVAL_MS);
+    const unsubscribe = subscribeAppVisibility((visible) => { if (visible) check(); });
+    return () => {
+      window.clearInterval(timer);
+      unsubscribe();
+    };
   }, [isFirstRunGuide, backendReady]);
 
   useEffect(() => {

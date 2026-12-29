@@ -28,6 +28,7 @@ export interface UsageCounters {
 export interface TurnUsage extends UsageCounters {
   scope: TurnUsageScope;
   provider?: string;
+  model?: string;
 }
 
 const COUNTER_KEYS: (keyof UsageCounters)[] = [
@@ -45,6 +46,15 @@ function count(value: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
+/** Cache hits and writes are separate input buckets. A measured zero is authoritative. */
+export function statOutputTokens(stat: {
+  tokensOutput?: number; tokensTotal?: number; tokensInput?: number; cacheRead?: number; cacheWrite?: number;
+}): number {
+  const output = stat.tokensOutput;
+  if (typeof output === "number" && Number.isFinite(output) && output >= 0) return Math.trunc(output);
+  return Math.max(0, count(stat.tokensTotal) - count(stat.tokensInput) - count(stat.cacheRead) - count(stat.cacheWrite));
+}
+
 function hasAnyNumber(raw: Record<string, unknown>, keys: string[]): boolean {
   return keys.some((key) => typeof raw[key] === "number" && Number.isFinite(raw[key] as number));
 }
@@ -55,13 +65,20 @@ export function countersFromGatewayUsage(raw: unknown): UsageCounters | null {
   const usage = raw as Record<string, unknown>;
   if (!hasAnyNumber(usage, ["input", "output", "total", "prompt", "completion", "calls"])) return null;
   const input = count(usage.input ?? usage.prompt);
-  const output = count(usage.output ?? usage.completion);
+  const cacheRead = count(usage.cache_read);
+  const cacheWrite = count(usage.cache_write);
+  const rawOutput = usage.output ?? usage.completion;
+  const total = count(usage.total);
+  const output = statOutputTokens({
+    tokensOutput: typeof rawOutput === "number" ? rawOutput : undefined,
+    tokensInput: input, tokensTotal: total, cacheRead, cacheWrite,
+  });
   return {
     input,
     output,
-    total: count(usage.total) || input + output,
-    cacheRead: count(usage.cache_read),
-    cacheWrite: count(usage.cache_write),
+    total: total || input + output + cacheRead + cacheWrite,
+    cacheRead,
+    cacheWrite,
     reasoning: count(usage.reasoning),
     calls: count(usage.calls),
   };
@@ -71,11 +88,12 @@ export function countersFromGatewayUsage(raw: unknown): UsageCounters | null {
 export function turnUsageFromCore(raw: unknown): TurnUsage | null {
   const counters = countersFromGatewayUsage(raw);
   if (!counters) return null;
-  const provider = (raw as Record<string, unknown>).provider;
+  const { provider, model } = raw as Record<string, unknown>;
   return {
     ...counters,
     scope: "core",
     ...(typeof provider === "string" && provider.trim() ? { provider: provider.trim() } : {}),
+    ...(typeof model === "string" && model.trim() ? { model: model.trim() } : {}),
   };
 }
 

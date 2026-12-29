@@ -47,10 +47,14 @@ static BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(Basic[ \t]+)([A-Za-z0-9+/]+=*)").expect("valid Basic regex")
 });
 static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\b(sk-[A-Za-z0-9_\-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,})\b",
-    )
-    .expect("valid token redaction regex")
+    Regex::new(concat!(
+        r"(?-u:\b)(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}",
+        r"|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
+    )).expect("valid token redaction regex")
+});
+static BOT_WEBHOOK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:https?://)?(?:open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\\\s"'<>]+"#)
+        .expect("valid bot webhook regex")
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([a-zA-Z0-9_.%-]+)["']?[ \t]*[:=][ \t]*|(--[a-zA-Z0-9_.-]+)[ \t]+"#)
@@ -74,20 +78,15 @@ static URL_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid URL query regex")
 });
-static WIN_HOME_ESCAPED_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(^|[^A-Za-z0-9_])[A-Z]:\\\\Users\\\\[^\\/\s"'<>|;,)\]}]+"#)
-        .expect("valid escaped Windows home regex")
-});
-static WIN_HOME_BACKSLASH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(^|[^A-Za-z0-9_])[A-Z]:\\Users\\[^\\/\s"'<>|;,)\]}]+"#)
+// Keep the prefix and trailing separator as separate captures. Handles both
+// escaped Windows paths in JSON and two-word usernames. Only allow the second
+// word before a path separator so trailing prose remains readable.
+static WIN_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?"#)
         .expect("valid Windows home regex")
 });
-static WIN_HOME_SLASH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(^|[^A-Za-z0-9_])[A-Z]:/Users/[^\\/\s"'<>|;,)\]}]+"#)
-        .expect("valid forward-slash Windows home regex")
-});
 static UNIX_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(^|[^A-Za-z0-9_.-])/(?:Users|home)/[^\\/\s"'<>|;,)\]}]+"#)
+    Regex::new(r#"(^|[^A-Za-z0-9_.-])(/(?:Users|home)/)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?"#)
         .expect("valid Unix home regex")
 });
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -975,17 +974,22 @@ fn replace_path_prefix_bounded(text: &str, needle: &str, replacement: &str) -> S
     out
 }
 
-fn scrub_home_dirs(text: &str) -> String {
+enum PathFormat {
+    LocalBundle,
+    Cloud,
+}
+
+fn redact_user_paths(text: &str, homes: &[String], format: PathFormat) -> String {
+    let (exact, generic) = match format {
+        PathFormat::LocalBundle => ("<home>", "$1<home>$3"),
+        PathFormat::Cloud => ("<HOME>", "$1$2<USER>$3"),
+    };
     let mut current = text.to_string();
-    for home in current_home_variants() {
-        current = replace_path_prefix_bounded(&current, &home, "<home>");
+    for home in homes {
+        current = replace_path_prefix_bounded(&current, home, exact);
     }
-    let current = WIN_HOME_ESCAPED_RE.replace_all(&current, "${1}<home>");
-    let current = WIN_HOME_BACKSLASH_RE.replace_all(&current, "${1}<home>");
-    let current = WIN_HOME_SLASH_RE.replace_all(&current, "${1}<home>");
-    UNIX_HOME_RE
-        .replace_all(&current, "${1}<home>")
-        .into_owned()
+    let current = WIN_HOME_RE.replace_all(&current, generic);
+    UNIX_HOME_RE.replace_all(&current, generic).into_owned()
 }
 
 fn scrub_emails(text: &str) -> String {
@@ -995,8 +999,18 @@ fn scrub_emails(text: &str) -> String {
         .into_owned()
 }
 
+/// Feedback preserves the OS-specific root, never the local username.
+pub fn redact_feedback_text(input: &str) -> String {
+    redact_diagnostic_text(input, PathFormat::Cloud)
+}
+
 pub(crate) fn redact_text(input: &str) -> String {
-    let text = USERINFO_RE.replace_all(input, "${1}***@");
+    redact_diagnostic_text(input, PathFormat::LocalBundle)
+}
+
+fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
+    let text = BOT_WEBHOOK_RE.replace_all(input, "***");
+    let text = USERINFO_RE.replace_all(&text, "${1}***@");
     let text = redact_assignments(&text);
     let text = WS_TICKET_RE.replace_all(&text, "${1}***");
     let text = BEARER_RE.replace_all(&text, "${1}***");
@@ -1014,7 +1028,7 @@ pub(crate) fn redact_text(input: &str) -> String {
     });
     let text = LONG_TOKEN_RE.replace_all(&text, "***");
     let text = scrub_url_queries(&text);
-    let text = scrub_home_dirs(&text);
+    let text = redact_user_paths(&text, &current_home_variants(), format);
     scrub_emails(&text)
 }
 
@@ -1072,6 +1086,82 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    #[test]
+    fn redacts_bare_keys_jwts_and_bot_webhooks() {
+        for secret in [
+            "sk-ant-0123456789ABCDE-",
+            "AIzaXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX-",
+            "AKIA1234567890ABCDEF",
+            "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
+            "https://open.larksuite.com/open-apis/bot/v2/hook/private-code",
+            "https://oapi.dingtalk.com/robot/send?access_token=private&timestamp=123&sign=private",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
+        ] {
+            assert_eq!(
+                redact_text(&format!("error {secret} failed")),
+                "error *** failed"
+            );
+            assert_eq!(
+                redact_json(&json!({(secret): secret})),
+                json!({"***": "***"})
+            );
+            let escaped =
+                serde_json::to_string(&json!({"nested": json!({"value": secret}).to_string()}))
+                    .unwrap();
+            let clean: Value = serde_json::from_str(&redact_feedback_text(&escaped)).unwrap();
+            let inner: Value = serde_json::from_str(clean["nested"].as_str().unwrap()).unwrap();
+            assert_eq!(inner["value"], "***");
+        }
+    }
+
+    #[test]
+    fn preserves_embedded_sk_words() {
+        let text = "hermes-task-scheduler-worker disk-space-monitor-warning ask-clarify-tool-response mask-diagnostic-authorization";
+        assert_eq!(redact_text(text), text);
+        assert_eq!(redact_feedback_text(text), text);
+    }
+
+    #[test]
+    fn preserves_prose_after_user_paths() {
+        let input = "Error reading /Users/alice while loading config.yaml\nCannot copy /Users/alice to sub/dir\nOpening /home/bob failed with error\nCannot copy C:\\Users\\alice to sub\\dir";
+        for (format, mac, linux, win) in [
+            (PathFormat::LocalBundle, "<home>", "<home>", "<home>"),
+            (
+                PathFormat::Cloud,
+                "/Users/<USER>",
+                "/home/<USER>",
+                "C:\\Users\\<USER>",
+            ),
+        ] {
+            let expected = format!("Error reading {mac} while loading config.yaml\nCannot copy {mac} to sub/dir\nOpening {linux} failed with error\nCannot copy {win} to sub\\dir");
+            assert_eq!(redact_user_paths(input, &[], format), expected);
+        }
+    }
+
+    #[test]
+    fn masks_usernames_in_diagnostics() {
+        let paths = r"/Users/alice/x /Users/alice2/y /home/bob/file C:\Users\carol\log C:\\Users\\carol\\log";
+        let homes = ["/Users/alice".to_string()];
+        assert_eq!(
+            redact_user_paths(paths, &homes, PathFormat::Cloud),
+            r"<HOME>/x /Users/<USER>/y /home/<USER>/file C:\Users\<USER>\log C:\\Users\\<USER>\\log"
+        );
+        let cloud = redact_feedback_text(
+            r"C:\Users\Jane Doe\log /home/bob/file jane@example.org https://example.org/home/docs?code=secret",
+        );
+        assert_eq!(
+            cloud,
+            r"C:\Users\<USER>\log /home/<USER>/file <email> https://example.org/home/docs?<query>"
+        );
+        assert_eq!(redact_feedback_text(&cloud), cloud);
+        let out = redact_text(paths);
+        for name in ["alice", "bob", "carol"] {
+            assert!(!out.contains(name), "{out}");
+        }
+        assert_eq!(redact_text(&out), out);
+    }
 
     #[test]
     fn redacts_tokens_in_text() {

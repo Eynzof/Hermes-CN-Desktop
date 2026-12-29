@@ -759,3 +759,32 @@ describe("debounced writes across soft profile switch (#2)", () => {
     unsub();
   });
 });
+
+it("forwards the full telemetry window and propagates a failed page without breaking local analytics", async () => {
+  const { getUiTurnStatsWindow } = await loadUiStore();
+  const query = { sinceMs: 10, untilMs: 20, limit: 3, allProfiles: true, minAllowedMs: 5, afterId: "a" };
+  const uiStoreGetTurnStatsWindow = vi.fn().mockRejectedValue(new Error("locked"));
+  Object.assign(installBridge(), { uiStoreGetTurnStatsWindow });
+  await expect(getUiTurnStatsWindow(query)).rejects.toThrow("locked");
+  expect(uiStoreGetTurnStatsWindow).toHaveBeenCalledWith(query);
+  expect(await getUiTurnStatsWindow({ sinceMs: 10 })).toEqual([]);
+});
+
+it("orders telemetry writes and waits for them before loading another profile", async () => {
+  const bridge = installBridge();
+  const { __resetUiStoreForTests, writeUiValue, removeUiValue, reloadUiStore } = await loadUiStore();
+  __resetUiStoreForTests({});
+  const key = "hermes.telemetry-usage-min-allowed-at";
+  let release!: () => void;
+  bridge.uiStoreSetKv.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+  writeUiValue(key, 100);
+  removeUiValue(key);
+  writeUiValue(key, 200);
+  const loading = reloadUiStore();
+  expect(bridge.uiStoreRemoveKv).not.toHaveBeenCalled();
+  expect(bridge.uiStoreSnapshot).not.toHaveBeenCalled();
+  release();
+  await loading;
+  expect(bridge.uiStoreRemoveKv.mock.invocationCallOrder[0]).toBeLessThan(bridge.uiStoreSetKv.mock.invocationCallOrder[1]!);
+  expect(bridge.uiStoreSetKv.mock.invocationCallOrder[1]).toBeLessThan(bridge.uiStoreSnapshot.mock.invocationCallOrder[0]!);
+});
