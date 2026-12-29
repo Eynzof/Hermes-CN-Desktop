@@ -18,6 +18,8 @@ import {
   contentHash,
   DEFAULT_CURATED_DIR,
   gitBlobSha,
+  hasJunkComponent,
+  isValidLicenseFile,
   readSources,
   sanitizeSecretText,
   syncLocalBundle,
@@ -543,4 +545,150 @@ test("vendorBundle enforces per-file and total size caps and contentHash determi
   ]);
   assert.equal(h1, h2);
   assert.equal(h1.length, 64);
+});
+
+test("R3 P1 #2/#8/#9 & P2 regressions: standalone licenseFile, oversized SKILL.md, manifest rollback, upstream pin drift under --sync-local, junk paths, and true manifest no-op", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hermes-vendor-r3-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // P1 #9: SKILL.md cannot pose as licenseFile; notice cannot overlap SKILL.md or LICENSE
+  assert.equal(isValidLicenseFile("LICENSE"), true);
+  assert.equal(isValidLicenseFile("LICENSE.txt"), true);
+  assert.equal(isValidLicenseFile("COPYING.md"), true);
+  assert.equal(isValidLicenseFile("SKILL.md"), false);
+  assert.equal(isValidLicenseFile("README.md"), false);
+  assert.equal(hasJunkComponent("scripts/__pycache__/a.pyc"), true);
+  assert.equal(hasJunkComponent("node_modules/pkg/index.js"), true);
+  assert.equal(hasJunkComponent(".DS_Store"), true);
+  assert.equal(hasJunkComponent("references/guide.md"), false);
+
+  const badLicDir = join(dir, "bad-lic");
+  writeFiles(badLicDir, {
+    "entries/ok/SKILL.md": "---\nname: ok\n---\n# OK\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "SKILL.md" },
+          skills: [{ dir: "ok", name: "ok", category: "productivity", hint: "bad lic" }],
+        },
+      ],
+    }),
+  });
+  assert.throws(() => readSources({ curatedDir: badLicDir }), /standalone license\.file/);
+
+  // P1 #2 (item 3): oversized upstream SKILL.md must fail instead of shipping license-only skill
+  const commit1 = "a".repeat(40);
+  const commit2 = "b".repeat(40);
+  const workDir = join(dir, "work");
+  writeFiles(workDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/local-a/SKILL.md": "---\nname: local-a\n---\n# Local A\n",
+    "entries/comp-entry.md": "---\nname: comp-a\n---\n# Comp A\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "local-a", name: "local-a", category: "productivity", hint: "local a" }],
+        },
+        {
+          repo: "upstream/ext",
+          commit: commit1,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [
+            {
+              dir: "skills/ext",
+              name: "ext-a",
+              category: "software-development",
+              hint: "ext a",
+            },
+          ],
+        },
+        {
+          repo: "upstream/comp",
+          commit: commit1,
+          license: { spdx: "Apache-2.0", file: "LICENSE" },
+          skills: [
+            {
+              dir: "skills/comp",
+              name: "comp-a",
+              category: "software-development",
+              entry: "comp-entry.md",
+              into: "references",
+              hint: "comp a",
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const oversizedHttp = makeFakeGitHub({
+    [`upstream/ext@${commit1}`]: {
+      LICENSE: "MIT\n",
+      "skills/ext/SKILL.md": "x".repeat(500),
+    },
+    [`upstream/comp@${commit1}`]: {
+      LICENSE: "Apache-2.0\n",
+      "skills/comp/ref.md": "# Ref\n",
+    },
+  });
+  await assert.rejects(
+    () => vendorBundle({ curatedDir: workDir, httpGet: oversizedHttp, maxFileBytes: 200, quiet: true }),
+    /SKILL\.md.*exceeds 200/,
+  );
+
+  // Clean v1 vendor
+  const goodHttp = makeFakeGitHub({
+    [`upstream/ext@${commit1}`]: {
+      LICENSE: "MIT\n",
+      "skills/ext/SKILL.md": "---\nname: ext-a\n---\n# Ext v1\n",
+    },
+    [`upstream/comp@${commit1}`]: {
+      LICENSE: "Apache-2.0\n",
+      "skills/comp/ref.md": "# Ref v1\n",
+    },
+  });
+  await vendorBundle({ curatedDir: workDir, httpGet: goodHttp, quiet: true });
+  assert.deepEqual(checkBundle({ curatedDir: workDir }), []);
+
+  // P2 #4: true no-op --sync-local does not rewrite manifest.json when nothing changed
+  const manifestInoBefore = statSync(join(workDir, "manifest.json")).ino;
+  syncLocalBundle({ curatedDir: workDir });
+  assert.equal(statSync(join(workDir, "manifest.json")).ino, manifestInoBefore);
+
+  // P1 #2 (item 2): if writing manifest.json fails during vendorBundle, previous vendor/ is rolled back cleanly
+  writeFileSync(join(workDir, "entries/local-a/SKILL.md"), "---\nname: local-a\n---\n# Local v2\n");
+  await assert.rejects(
+    () =>
+      vendorBundle({
+        curatedDir: workDir,
+        httpGet: goodHttp,
+        writeManifest: () => {
+          throw new Error("simulated disk full on manifest");
+        },
+        quiet: true,
+      }),
+    /simulated disk full on manifest/,
+  );
+  assert.equal(
+    readFileSync(join(workDir, "vendor/local-a/SKILL.md"), "utf8"),
+    "---\nname: local-a\n---\n# Local A\n",
+  );
+  writeFileSync(join(workDir, "entries/local-a/SKILL.md"), "---\nname: local-a\n---\n# Local A\n");
+  assert.deepEqual(checkBundle({ curatedDir: workDir }), []);
+
+  // P1 #8: changing upstream commit on composite skill and running --sync-local MUST be rejected
+  const sourcesObj = JSON.parse(readFileSync(join(workDir, "sources.json"), "utf8"));
+  sourcesObj.sources[2].commit = commit2;
+  writeFileSync(join(workDir, "sources.json"), JSON.stringify(sourcesObj, null, 2));
+  assert.throws(
+    () => syncLocalBundle({ curatedDir: workDir }),
+    /upstream field "commit" changed.*run full/,
+  );
 });

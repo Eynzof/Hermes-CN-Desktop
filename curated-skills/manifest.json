@@ -157,11 +157,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4091,
-          "sha256": "97ad851df8b053c6d99fd4352ff9cd3f6048db57fa59c7f548ec0ee7cb178201"
+          "bytes": 3981,
+          "sha256": "7c3cc94ac5c5c545c5a146d3a0964232b25dd1d6a4d1281363fb23a442efff06"
         }
       ],
-      "hash": "93ffc883cc8dd69f115e54c06534505d28be4c2edbf126edeb19356801f5a963"
+      "hash": "b6a58e50a2a20d82baaad732fc33f00a0fc6deaf96e32cf4ade71c4e233129f9"
     },
     {
       "name": "domain-modeling",
@@ -325,11 +325,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4458,
-          "sha256": "d6e03088a04f0ecc1a0801667c70f3f8d6c2c17abfc1f22aea938a7aa9d64c7f"
+          "bytes": 4977,
+          "sha256": "528d2e3eb15c28bf2ecc87510927604b3ad76f5c7479a2a0722aae8609a75645"
         }
       ],
-      "hash": "ac524428433b8944ca892c1471c8beaeb93090cad97c9216f459fa19806915d5"
+      "hash": "7e7b6a412b9cb9d953a1097ca1cda29e26b13a07ee15b22a101e31edea9a890a"
     },
     {
       "name": "gh-fix-ci",
@@ -437,11 +437,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4338,
-          "sha256": "e2fa32fed5acc50300f12d3772a83ca34588dc82368152f0d3dfde8d697dc38d"
+          "bytes": 4364,
+          "sha256": "b30dd1333554b7e27877ef3418febd4b2fa82b701ebdc2671230e7a6e83d3b21"
         }
       ],
-      "hash": "cc8d30220549ab3845cf08780712e1ec4d87678606d8a4cd61825640f46bb0a6"
+      "hash": "8ff6c7e67fb461182d3cb5e0907e146f5d292d619233e698b14dca6dab77df8b"
     },
     {
       "name": "mysql",

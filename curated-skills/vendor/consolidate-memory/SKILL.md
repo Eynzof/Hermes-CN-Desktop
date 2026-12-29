@@ -24,17 +24,17 @@ Reviews, deduplicates, verifies, and compacts the active profile's `MEMORY.md` a
 ## Prerequisites
 
 - Native `memory` tool (`target: "memory" | "user"` + atomic `operations` array of `add` / `patch` / `remove`).
-- `read_file` and `search_files` to verify any repository paths or symbols mentioned in memory entries, plus `terminal` to resolve the active profile's absolute memory directory if inspecting files on disk.
+- `read_file` and `search_files` to verify repository paths or symbols mentioned in memory entries.
 
 ## Quick Reference
 
-- `memory` has no `read` action: read the frozen snapshot already in context, or resolve the active profile's real absolute path first via `terminal` (for example `python -c "from hermes_constants import get_hermes_home; print(get_hermes_home() / 'memories')"`) before passing absolute paths to `read_file`. Never pass an unexpanded `$HERMES_HOME` string to `read_file` or hardcode `~/.hermes`.
+- `memory` has no `read` action: inspect the frozen memory snapshot already loaded in the current session context. Only call `read_file` on disk memory files if the active profile's exact absolute path is already explicitly provided in context; otherwise skip raw disk reads and never guess `~/.hermes` or pass unexpanded `$HERMES_HOME`.
 - Default budgets in the active profile's `config.yaml`: `memory.memory_char_limit` (default `2200`) and `memory.user_char_limit` (default `1375`).
 - Memory edits persist atomically and take effect on the next session; the active session's system prompt stays frozen to preserve prompt caching.
 
 ## Procedure
 
-1. **Read the full inventory first.** Inspect all current entries for `MEMORY.md` and `USER.md` from the active session snapshot — and when checking mid-session disk edits, resolve the active profile's absolute `memories/` path via `terminal` and read `<resolved_dir>/MEMORY.md` and `<resolved_dir>/USER.md` with `read_file`. Check the repo's `AGENTS.md` if present to spot repo docs duplicated in personal memory.
+1. **Read the full inventory first.** Inspect all current entries for `MEMORY.md` and `USER.md` from the active session snapshot. Only read on-disk memory files with `read_file` when their exact absolute path is already explicitly given in context; if not resolved, skip disk reads rather than guessing paths. Check the repo's `AGENTS.md` if present to spot repo docs duplicated in personal memory.
 2. **Classify every entry.**
    - **Keep**: still accurate, durable, and high-signal.
    - **Merge**: overlapping entries collapsed into one tighter statement keeping the sharpest wording and latest date.
@@ -47,7 +47,7 @@ Reviews, deduplicates, verifies, and compacts the active profile's `MEMORY.md` a
 ## Pitfalls
 
 - Directly editing `MEMORY.md` or `USER.md` with shell commands instead of `memory`, which bypasses entry delimiters, locks, and character-limit checks.
-- Passing unexpanded `$HERMES_HOME/...` strings to `read_file` or assuming `~/.hermes` under a named profile.
+- Passing unexpanded `$HERMES_HOME/...` strings to `read_file`, guessing `~/.hermes` under a named profile, or running subprocess imports of internal Hermes modules to locate files.
 - Mixing ephemeral task progress into durable cross-session memory, or dropping active user guardrails just because they are old.
 
 ## Verification

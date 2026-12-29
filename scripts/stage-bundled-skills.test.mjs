@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { extractFrontmatterName, stageBundledSkills } from "./stage-bundled-skills.mjs";
+import { extractFrontmatterName, pathsOverlap, stageBundledSkills } from "./stage-bundled-skills.mjs";
 import { DEFAULT_CURATED_DIR, syncLocalBundle } from "./vendor-curated-skills.mjs";
 
 const stageScript = fileURLToPath(new URL("./stage-bundled-skills.mjs", import.meta.url));
@@ -226,5 +234,94 @@ test("stageBundledSkills rejects missing explicit --curated dir, overlapping pat
         quiet: true,
       }),
     /failed integrity check/,
+  );
+});
+
+test("R3 P0 #1 & P2 #3 regression: detects case-alias/symlink overlap, preserves existing outDir on failure, and ignores indented YAML name", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-stage-r3-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const coreSkills = join(tmp, "core/skills");
+  writeTree(coreSkills, {
+    "productivity/nested-meta/SKILL.md":
+      "---\nmetadata:\n  name: wrong-nested-name\nname: right-top-name\n---\n# Nested\n",
+  });
+
+  // P2 #3: must read zero-indent top-level `name:` only, skipping indented `metadata.name`
+  assert.equal(
+    extractFrontmatterName(join(coreSkills, "productivity/nested-meta/SKILL.md")),
+    "right-top-name",
+  );
+
+  // P0 #1: symlinked Core skills source is refused
+  const symCore = join(tmp, "sym-core-skills");
+  symlinkSync(coreSkills, symCore);
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core"),
+        sourceSkills: symCore,
+        outDir: join(tmp, "out-from-sym"),
+        quiet: true,
+      }),
+    /must not be a symlink/,
+  );
+
+  // P0 #1: output path pointing to symlinked ancestor of coreSkills is caught as overlap and never deletes input
+  const symParent = join(tmp, "sym-core-parent");
+  symlinkSync(join(tmp, "core"), symParent);
+  assert.equal(pathsOverlap(coreSkills, join(symParent, "skills")), true);
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core"),
+        sourceSkills: coreSkills,
+        outDir: join(symParent, "skills"),
+        quiet: true,
+      }),
+    /overlap/,
+  );
+  assert.equal(existsSync(join(coreSkills, "productivity/nested-meta/SKILL.md")), true);
+
+  // P0 #1: case-alias overlap on case-insensitive volumes (macOS APFS / Windows NTFS) never deletes coreSkills
+  if (process.platform === "darwin" || process.platform === "win32") {
+    const upperOut = join(tmp, "core/SKILLS");
+    assert.equal(pathsOverlap(coreSkills, upperOut), true);
+    assert.throws(
+      () =>
+        stageBundledSkills({
+          sourceRoot: join(tmp, "core"),
+          sourceSkills: coreSkills,
+          outDir: upperOut,
+          quiet: true,
+        }),
+      /overlap/,
+    );
+    assert.equal(existsSync(join(coreSkills, "productivity/nested-meta/SKILL.md")), true);
+  }
+
+  // P0 #1: atomic stage-then-swap preserves pre-existing outDir when curated overlay fails mid-build
+  const existingOut = join(tmp, "existing-out");
+  writeTree(existingOut, { "keep-marker.txt": "previous valid output" });
+  const coreWithCollision = join(tmp, "core-collide/skills");
+  writeTree(coreWithCollision, {
+    "productivity/sample/SKILL.md": "---\nname: sample\n---\n# Sample\n",
+    "curated/manifest.json": '{"coreOwned":true}\n',
+  });
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-collide"),
+        sourceSkills: coreWithCollision,
+        curatedDir: DEFAULT_CURATED_DIR,
+        includeCurated: true,
+        outDir: existingOut,
+        quiet: true,
+      }),
+    /refusing to overwrite existing Core file/,
+  );
+  assert.equal(
+    readFileSync(join(existingOut, "keep-marker.txt"), "utf8"),
+    "previous valid output",
   );
 });

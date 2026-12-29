@@ -4,8 +4,11 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -84,23 +87,81 @@ function isSymlink(path) {
   }
 }
 
-function pathsOverlap(a, b) {
-  const ra = resolve(a);
-  const rb = resolve(b);
-  return ra === rb || ra.startsWith(rb + sep) || rb.startsWith(ra + sep);
+function inodeKey(path) {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Extracts `name:` from YAML frontmatter of SKILL.md.
- * Strips UTF-8 BOM, supports single/double quoted strings, and trims inline `# comments`
- * on unquoted scalars.
+ * Resolves the nearest existing ancestor via `realpathSync`, returning both the
+ * canonicalized path string and the `(dev, ino)` set of that ancestor and all
+ * of its parents so case-insensitive aliases (APFS/NTFS) and symlinks are caught.
+ */
+function resolvePathIdentity(inputPath) {
+  const abs = resolve(inputPath);
+  const tail = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ""));
+    cur = parent;
+  }
+
+  let realBase = cur;
+  try {
+    realBase = realpathSync(cur);
+  } catch {
+    realBase = cur;
+  }
+  const canonical = tail.length ? join(realBase, ...tail) : realBase;
+
+  const ancestorIds = new Set();
+  let walk = realBase;
+  for (;;) {
+    const key = inodeKey(walk);
+    if (key) ancestorIds.add(key);
+    const parent = dirname(walk);
+    if (parent === walk) break;
+    walk = parent;
+  }
+
+  return {
+    canonical,
+    selfId: tail.length === 0 ? inodeKey(realBase) : null,
+    ancestorIds,
+  };
+}
+
+export function pathsOverlap(a, b) {
+  const idA = resolvePathIdentity(a);
+  const idB = resolvePathIdentity(b);
+
+  // Exact inode / ancestor overlap catches APFS/NTFS case aliases (`skills` vs `SKILLS`) and symlinks.
+  if (idA.selfId && idB.ancestorIds.has(idA.selfId)) return true;
+  if (idB.selfId && idA.ancestorIds.has(idB.selfId)) return true;
+
+  const fold = process.platform === "darwin" || process.platform === "win32";
+  const normA = fold ? idA.canonical.toLowerCase() : idA.canonical;
+  const normB = fold ? idB.canonical.toLowerCase() : idB.canonical;
+  return normA === normB || normA.startsWith(normB + sep) || normB.startsWith(normA + sep);
+}
+
+/**
+ * Extracts top-level (zero-indentation) `name:` from YAML frontmatter of SKILL.md.
+ * Strips UTF-8 BOM, ignores indented nested `name:` keys (e.g. under `metadata:`),
+ * supports single/double quoted strings, and trims inline `# comments` on unquoted scalars.
  */
 export function extractFrontmatterName(skillMdPath) {
   try {
     const raw = readFileSync(skillMdPath, "utf8").replace(/^\uFEFF/, "").slice(0, 8192);
     const fm = raw.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:[ \t]*\r?\n|[ \t]*$)/);
     if (!fm) return null;
-    const lineMatch = fm[1].match(/^[ \t]*name[ \t]*:[ \t]*(.+?)[ \t]*$/m);
+    const lineMatch = fm[1].match(/^name[ \t]*:[ \t]*(.+?)[ \t]*$/m);
     if (!lineMatch) return null;
     const val = lineMatch[1].trim();
     if (!val) return null;
@@ -181,6 +242,30 @@ function copyFilteredDir(srcDir, dstDir) {
   });
 }
 
+function swapDirAtomic(stagedDir, outDir, backupDir) {
+  if (isSymlink(outDir)) {
+    throw new Error(`output directory must not be a symlink: ${outDir}`);
+  }
+  if (existsSync(outDir)) {
+    renameSync(outDir, backupDir);
+    try {
+      renameSync(stagedDir, outDir);
+    } catch (swapErr) {
+      try {
+        renameSync(backupDir, outDir);
+      } catch (rollbackErr) {
+        throw new Error(
+          `failed to swap staged output (${swapErr.message}) AND rollback failed (${rollbackErr.message}); backup preserved at ${backupDir}`,
+        );
+      }
+      throw swapErr;
+    }
+    rmSync(backupDir, { recursive: true, force: true });
+  } else {
+    renameSync(stagedDir, outDir);
+  }
+}
+
 export function stageBundledSkills(options = {}) {
   const sourceRoot = resolve(options.sourceRoot ?? defaultSourceRoot());
   const sourceSkills = resolve(options.sourceSkills ?? join(sourceRoot, "skills"));
@@ -197,6 +282,9 @@ export function stageBundledSkills(options = {}) {
   const log = options.quiet ? () => {} : (msg) => console.log(msg);
   const warn = options.quiet ? () => {} : (msg) => console.warn(msg);
 
+  if (isSymlink(sourceSkills)) {
+    throw new Error(`core skills source must not be a symlink: ${sourceSkills}`);
+  }
   if (isSymlink(outDir)) {
     throw new Error(`output directory must not be a symlink: ${outDir}`);
   }
@@ -239,143 +327,167 @@ export function stageBundledSkills(options = {}) {
     }
   }
 
-  mkdirSync(dirname(outDir), { recursive: true });
-  rmSync(outDir, { recursive: true, force: true });
-  cpSync(sourceSkills, outDir, { recursive: true });
+  const outParent = dirname(outDir);
+  if (isSymlink(outParent)) {
+    throw new Error(`output parent directory must not be a symlink: ${outParent}`);
+  }
+  mkdirSync(outParent, { recursive: true });
 
-  const coreIndex = indexSkillsTree(outDir);
-  const stagedCurated = [];
-  const skippedConflicts = [];
-  let curatedManifestWritten = null;
+  // Build the entire staged tree in a private sibling temp dir and validate all conflicts
+  // BEFORE touching any existing outDir, then atomically swap into place.
+  const txnDir = mkdtempSync(join(outParent, ".stage-bundled-skills-"));
+  const stagedOut = join(txnDir, "out");
+  const backupOut = join(txnDir, "out.old");
+  let preserveTxn = false;
 
-  if (includeCurated && curatedDir) {
-    const manifestPath = join(curatedDir, "manifest.json");
-    const vendorDir = join(curatedDir, "vendor");
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    const curatedOutRoot = join(outDir, curatedSubdir);
-    if (isSymlink(curatedOutRoot)) {
-      throw new Error(`curated target directory is a symlink: ${curatedOutRoot}`);
-    }
-    const outManifestPath = join(curatedOutRoot, "manifest.json");
-    if (existsSync(outManifestPath)) {
-      throw new Error(
-        `refusing to overwrite existing Core file at ${relative(outDir, outManifestPath)}`,
-      );
-    }
-    mkdirSync(curatedOutRoot, { recursive: true });
+  try {
+    cpSync(sourceSkills, stagedOut, { recursive: true });
 
-    const stagedLowerNames = new Map();
-    const stagedManifestSkills = [];
-    for (const skill of manifest.skills || []) {
-      if (!validSkillName(skill.name)) {
-        throw new Error(`invalid curated skill name in manifest: "${skill.name}"`);
+    const coreIndex = indexSkillsTree(stagedOut);
+    const stagedCurated = [];
+    const skippedConflicts = [];
+    let curatedManifestWritten = null;
+
+    if (includeCurated && curatedDir) {
+      const manifestPath = join(curatedDir, "manifest.json");
+      const vendorDir = join(curatedDir, "vendor");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const curatedOutRoot = join(stagedOut, curatedSubdir);
+      if (isSymlink(curatedOutRoot)) {
+        throw new Error(`curated target directory is a symlink: ${curatedOutRoot}`);
       }
-      const srcSkillDir = join(vendorDir, skill.name);
-      if (!isDirectory(srcSkillDir) || isSymlink(srcSkillDir)) {
-        throw new Error(`curated skill missing or invalid in vendor directory: ${skill.name}`);
-      }
-      const fmName = extractFrontmatterName(join(srcSkillDir, "SKILL.md"));
-      const lowerDir = skill.name.toLowerCase();
-      const lowerFm = fmName ? fmName.toLowerCase() : null;
-      const conflictByName = coreIndex.byLowerName.get(lowerDir);
-      const conflictByFm = lowerFm ? coreIndex.byLowerName.get(lowerFm) : undefined;
-      const dstSkillDir = join(curatedOutRoot, skill.name);
-
-      if (conflictByName || conflictByFm || existsSync(dstSkillDir)) {
-        const corePath = conflictByName || conflictByFm || relative(outDir, dstSkillDir);
-        skippedConflicts.push({
-          name: skill.name,
-          reason: "core-priority",
-          corePath,
-        });
-        warn(
-          `[stage-bundled-skills] skipping curated skill "${skill.name}" (core-priority conflict at ${corePath})`,
+      const outManifestPath = join(curatedOutRoot, "manifest.json");
+      if (existsSync(outManifestPath)) {
+        throw new Error(
+          `refusing to overwrite existing Core file at ${relative(stagedOut, outManifestPath)}`,
         );
-        continue;
+      }
+      mkdirSync(curatedOutRoot, { recursive: true });
+
+      const stagedLowerNames = new Map();
+      const stagedManifestSkills = [];
+      for (const skill of manifest.skills || []) {
+        if (!validSkillName(skill.name)) {
+          throw new Error(`invalid curated skill name in manifest: "${skill.name}"`);
+        }
+        const srcSkillDir = join(vendorDir, skill.name);
+        if (!isDirectory(srcSkillDir) || isSymlink(srcSkillDir)) {
+          throw new Error(`curated skill missing or invalid in vendor directory: ${skill.name}`);
+        }
+        const fmName = extractFrontmatterName(join(srcSkillDir, "SKILL.md"));
+        const lowerDir = skill.name.toLowerCase();
+        const lowerFm = fmName ? fmName.toLowerCase() : null;
+        const conflictByName = coreIndex.byLowerName.get(lowerDir);
+        const conflictByFm = lowerFm ? coreIndex.byLowerName.get(lowerFm) : undefined;
+        const dstSkillDir = join(curatedOutRoot, skill.name);
+
+        if (conflictByName || conflictByFm || existsSync(dstSkillDir)) {
+          const corePath = conflictByName || conflictByFm || relative(stagedOut, dstSkillDir);
+          skippedConflicts.push({
+            name: skill.name,
+            reason: "core-priority",
+            corePath,
+          });
+          warn(
+            `[stage-bundled-skills] skipping curated skill "${skill.name}" (core-priority conflict at ${corePath})`,
+          );
+          continue;
+        }
+
+        if (stagedLowerNames.has(lowerDir) || (lowerFm && stagedLowerNames.has(lowerFm))) {
+          const prev = stagedLowerNames.get(lowerDir) || stagedLowerNames.get(lowerFm);
+          throw new Error(`case-folding collision among curated skills: "${skill.name}" vs "${prev}"`);
+        }
+        stagedLowerNames.set(lowerDir, skill.name);
+        if (lowerFm) stagedLowerNames.set(lowerFm, skill.name);
+
+        copyFilteredDir(srcSkillDir, dstSkillDir);
+        stagedManifestSkills.push(skill);
+        stagedCurated.push({
+          name: skill.name,
+          repo: skill.repo,
+          commit: skill.commit,
+          license: skill.license,
+          category: skill.category,
+          hash: skill.hash,
+          stagedPath: `${curatedSubdir}/${skill.name}`,
+        });
       }
 
-      if (stagedLowerNames.has(lowerDir) || (lowerFm && stagedLowerNames.has(lowerFm))) {
-        const prev = stagedLowerNames.get(lowerDir) || stagedLowerNames.get(lowerFm);
-        throw new Error(`case-folding collision among curated skills: "${skill.name}" vs "${prev}"`);
-      }
-      stagedLowerNames.set(lowerDir, skill.name);
-      if (lowerFm) stagedLowerNames.set(lowerFm, skill.name);
-
-      copyFilteredDir(srcSkillDir, dstSkillDir);
-      stagedManifestSkills.push(skill);
-      stagedCurated.push({
-        name: skill.name,
-        repo: skill.repo,
-        commit: skill.commit,
-        license: skill.license,
-        category: skill.category,
-        hash: skill.hash,
-        stagedPath: `${curatedSubdir}/${skill.name}`,
-      });
+      writeFileSync(
+        outManifestPath,
+        `${JSON.stringify({ version: manifest.version ?? 1, skills: stagedManifestSkills }, null, 2)}\n`,
+      );
+      curatedManifestWritten = `${curatedSubdir}/manifest.json`;
     }
+
+    const sourceCommit = isDirectory(join(sourceRoot, ".git"))
+      ? capture("git", ["rev-parse", "HEAD"], { cwd: sourceRoot })
+      : "";
+
+    const provenance = {
+      schemaVersion: 1,
+      core: {
+        source: sourceRoot,
+        sourceCommit: sourceCommit || null,
+        skillsDir: sourceSkills,
+        skillCount: coreIndex.discovered.length,
+      },
+      curated: {
+        enabled: includeCurated,
+        source: includeCurated ? curatedDir : null,
+        subdir: includeCurated ? curatedSubdir : null,
+        manifestPath: curatedManifestWritten,
+        stagedCount: stagedCurated.length,
+        staged: stagedCurated,
+        skippedConflicts,
+      },
+    };
 
     writeFileSync(
-      outManifestPath,
-      `${JSON.stringify({ version: manifest.version ?? 1, skills: stagedManifestSkills }, null, 2)}\n`,
+      join(stagedOut, "staged-sources.json"),
+      `${JSON.stringify(provenance, null, 2)}\n`,
     );
-    curatedManifestWritten = `${curatedSubdir}/manifest.json`;
-  }
 
-  const sourceCommit = isDirectory(join(sourceRoot, ".git"))
-    ? capture("git", ["rev-parse", "HEAD"], { cwd: sourceRoot })
-    : "";
-
-  const provenance = {
-    schemaVersion: 1,
-    core: {
-      source: sourceRoot,
-      sourceCommit: sourceCommit || null,
-      skillsDir: sourceSkills,
-      skillCount: coreIndex.discovered.length,
-    },
-    curated: {
-      enabled: includeCurated,
-      source: includeCurated ? curatedDir : null,
-      subdir: includeCurated ? curatedSubdir : null,
-      manifestPath: curatedManifestWritten,
-      stagedCount: stagedCurated.length,
-      staged: stagedCurated,
-      skippedConflicts,
-    },
-  };
-
-  writeFileSync(
-    join(outDir, "staged-sources.json"),
-    `${JSON.stringify(provenance, null, 2)}\n`,
-  );
-
-  writeFileSync(
-    join(outDir, "README.generated.txt"),
-    [
-      "Generated by scripts/stage-bundled-skills.mjs.",
-      `source=${sourceRoot}`,
-      sourceCommit ? `sourceCommit=${sourceCommit}` : null,
-      `skills=${sourceSkills}`,
-      `coreSkills=${coreIndex.discovered.length}`,
-      includeCurated ? `curatedSource=${curatedDir}` : "curatedSource=disabled",
-      includeCurated ? `curatedSubdir=${curatedSubdir}` : null,
-      includeCurated ? `curatedStaged=${stagedCurated.length}` : null,
-      includeCurated ? `curatedSkippedConflicts=${skippedConflicts.length}` : null,
-      "",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  );
-
-  log(`staged bundled skills at ${outDir}`);
-  log(`core source: ${sourceSkills} (${coreIndex.discovered.length} skills)`);
-  if (includeCurated) {
-    log(
-      `curated source: ${curatedDir} -> ${curatedSubdir}/ (${stagedCurated.length} staged, ${skippedConflicts.length} skipped conflicts)`,
+    writeFileSync(
+      join(stagedOut, "README.generated.txt"),
+      [
+        "Generated by scripts/stage-bundled-skills.mjs.",
+        `source=${sourceRoot}`,
+        sourceCommit ? `sourceCommit=${sourceCommit}` : null,
+        `skills=${sourceSkills}`,
+        `coreSkills=${coreIndex.discovered.length}`,
+        includeCurated ? `curatedSource=${curatedDir}` : "curatedSource=disabled",
+        includeCurated ? `curatedSubdir=${curatedSubdir}` : null,
+        includeCurated ? `curatedStaged=${stagedCurated.length}` : null,
+        includeCurated ? `curatedSkippedConflicts=${skippedConflicts.length}` : null,
+        "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     );
-  }
 
-  return provenance;
+    try {
+      swapDirAtomic(stagedOut, outDir, backupOut);
+    } catch (err) {
+      if (existsSync(backupOut)) preserveTxn = true;
+      throw err;
+    }
+
+    log(`staged bundled skills at ${outDir}`);
+    log(`core source: ${sourceSkills} (${coreIndex.discovered.length} skills)`);
+    if (includeCurated) {
+      log(
+        `curated source: ${curatedDir} -> ${curatedSubdir}/ (${stagedCurated.length} staged, ${skippedConflicts.length} skipped conflicts)`,
+      );
+    }
+
+    return provenance;
+  } finally {
+    if (!preserveTxn) {
+      rmSync(txnDir, { recursive: true, force: true });
+    }
+  }
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
