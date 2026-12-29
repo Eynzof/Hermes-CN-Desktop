@@ -9,6 +9,9 @@ import {
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import { RouteUnconfirmedError } from "@hermes/gateway-client";
+import { BUILTIN_CN_PROVIDERS } from "@/lib/provider-catalog-parts/builtin-cn";
+import { BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS } from "@/lib/provider-catalog-parts/builtin-global";
+import { normalizeCustomProviderId } from "@/lib/provider-catalog-parts/config-updates";
 import { storedSessionModel } from "@/lib/session-model-override";
 
 export { RouteUnconfirmedError };
@@ -402,6 +405,87 @@ export function effectiveRouteTargetOf(
   };
 }
 
+// Built-in catalog ids, Core PROVIDER_REGISTRY/overlay/alias names, and reserved
+// virtual/local ids must never be treated as equivalent to a custom:<id> proxy.
+const CORE_AND_RESERVED_ROUTE_PROVIDER_IDS: readonly string[] = [
+  "auto", "custom", "moa", "local",
+  "ollama", "ollama-cloud", "ollama_cloud",
+  "lmstudio", "lm-studio", "lm_studio",
+  "vllm", "llamacpp", "llama.cpp", "llama-cpp",
+  "openai", "openai-api", "openai-codex", "chatgpt", "chatgpt-codex", "copilot", "github-copilot",
+  "nous", "anthropic", "claude", "claude-code",
+  "gemini", "google", "google-gemini", "google-ai-studio", "google-ai-ultra", "vertex",
+  "xai", "x-ai", "x.ai", "grok", "xai-oauth", "x-ai-oauth", "grok-oauth", "xai-grok-oauth",
+  "openrouter", "ai-gateway", "aigateway", "vercel", "vercel-ai-gateway",
+  "opencode", "opencode-zen", "zen", "opencode-go", "go", "opencode-go-sub",
+  "kilo", "kilocode", "kilo-code", "kilo-gateway",
+  "huggingface", "hf", "hugging-face", "huggingface-hub",
+  "novita", "novita-ai", "novitaai",
+  "deepseek", "deep-seek",
+  "zai", "glm", "z-ai", "z.ai", "zhipu",
+  "kimi", "kimi-coding", "kimi-coding-cn", "kimi-for-coding", "kimi-cn", "moonshot", "moonshot-cn",
+  "stepfun", "step", "stepfun-coding-plan",
+  "minimax", "minimax-cn", "minimax-china", "minimax_cn", "minimax-oauth", "minimax-portal", "minimax-global", "minimax_oauth",
+  "alibaba", "alibaba-cloud", "alibaba-coding-plan", "alibaba_coding", "alibaba-coding", "alibaba_coding_plan",
+  "dashscope", "aliyun", "qwen", "qwen-oauth", "qwen-portal", "qwen-cli",
+  "xiaomi", "mimo", "xiaomi-mimo",
+  "tencent", "tencent-tokenhub", "tokenhub", "tencent-cloud", "tencentmaas", "tencent-tokenplan", "tokenplan", "tencent-lkeap",
+  "nvidia", "nim", "nvidia-nim", "build-nvidia", "nemotron",
+  "bedrock", "aws", "aws-bedrock", "amazon-bedrock", "amazon",
+  "azure", "azure-foundry",
+  "arcee", "arcee-ai", "arceeai",
+  "gmi", "gmi-cloud", "gmicloud",
+  "actual", "actual-computer", "actualcomputer", "aci",
+  "commandcode",
+  "fireworks", "fireworks-ai", "fw",
+  "deepinfra", "deep-infra", "deepinfra-ai",
+  "upstage", "solar", "upstage-ai",
+  "nebius", "nebius-token-factory", "nebius-tokenfactory", "nebius-tf", "token-factory", "tokenfactory",
+  // Core plugins/model-providers/* ids and aliases
+  "volcengine", "ark",
+  "meta-ai", "meta", "muse", "muse-spark", "model-api", "msl",
+  "router", "ramp-router", "ramp", "router.com",
+  "open-router", "or",
+  "alibaba-coding-plan-cn", "alibaba-cn", "dashscope-cn", "alibaba-cloud-cn",
+  "dashscope-coding", "dashscope-coding-cn", "qwen-dashscope",
+  "alibaba-token-plan", "dashscope-token-plan", "alibaba-token-plan-cn", "dashscope-token-plan-cn",
+  "claude-oauth", "ai_gateway", "azure-ai-foundry", "azure-ai",
+  "commandcode-chat", "commandcode-anthropic", "commandcode-claude",
+  "deepseek-chat", "mini-max", "minimax-oauth-io",
+  "nous-portal", "nousresearch",
+  "codex", "openai_codex", "opencode_zen", "opencode_go",
+  "google-vertex", "vertex-ai", "gcp-vertex", "vertexai",
+];
+
+const RESERVED_ROUTE_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  ...BUILTIN_CN_PROVIDERS.map((p) => p.id.toLowerCase()),
+  ...BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS.map((p) => p.id.toLowerCase()),
+  ...CORE_AND_RESERVED_ROUTE_PROVIDER_IDS,
+]);
+
+/**
+ * Compare route provider identifiers while equating a bare custom provider name
+ * (e.g. `strata` from `/api/model/info`) with Core's canonical `custom:strata`.
+ * Built-in and reserved provider ids are never equated with `custom:<id>`.
+ */
+export function sameRouteProvider(
+  provA: string | null | undefined,
+  provB: string | null | undefined,
+): boolean {
+  const a = provA?.trim() ?? "";
+  const b = provB?.trim() ?? "";
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aIsCustom = /^custom:/i.test(a);
+  const bIsCustom = /^custom:/i.test(b);
+  if (aIsCustom === bIsCustom) return false;
+  const normA = normalizeCustomProviderId(a);
+  const normB = normalizeCustomProviderId(b);
+  if (!normA || normA !== normB) return false;
+  const bare = normA.slice("custom:".length);
+  return !RESERVED_ROUTE_PROVIDER_IDS.has(bare);
+}
+
 export function sameRouteTarget(
   a: { model?: string | null; provider?: string | null } | null | undefined,
   b: { model?: string | null; provider?: string | null } | null | undefined,
@@ -409,9 +493,7 @@ export function sameRouteTarget(
   const modelA = a?.model?.trim() ?? "";
   const modelB = b?.model?.trim() ?? "";
   if (!modelA || !modelB || modelA !== modelB) return false;
-  const provA = a?.provider?.trim() ?? "";
-  const provB = b?.provider?.trim() ?? "";
-  return provA === provB;
+  return sameRouteProvider(a?.provider, b?.provider);
 }
 
 /**

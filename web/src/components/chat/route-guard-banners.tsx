@@ -1,6 +1,6 @@
 import { CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
 import type { RouteConflictView } from "@hermes/protocol";
-import { effectiveRouteTargetOf, sameRouteTarget } from "@/lib/session-route";
+import { effectiveRouteTargetOf, sameRouteProvider, sameRouteTarget } from "@/lib/session-route";
 import type { ActiveRouteMismatch } from "@/stores/session-route";
 import s from "./route-guard-banners.module.css";
 
@@ -78,7 +78,7 @@ export function RouteMismatchBanner({
       expectedModel === actualModel &&
       expectedProvider &&
       actualProvider &&
-      expectedProvider !== actualProvider,
+      !sameRouteProvider(expectedProvider, actualProvider),
   );
   const canReplay =
     !mismatch.unmatchedClaim &&

@@ -360,3 +360,122 @@ it("uses the first prompt as an optimistic title without claiming a user rename"
   expect(gateway.sendPrompt).toHaveBeenCalledOnce();
   expect(gateway.setSessionTitle).not.toHaveBeenCalled();
 });
+
+it("H236：Home 默认模型裸自定义名 strata 与网关 custom:strata 等价，直接发送不弹 RouteMismatchBanner", async () => {
+  const routeCustomStrata = {
+    model: "qwen",
+    provider: "custom:strata",
+    source: "profile_default" as const,
+    revision: 1,
+    token: "rt1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    pending: null,
+    conflict: null,
+  };
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: routeCustomStrata,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(
+      { text: "你好", attachments: [] },
+      { updateAttachment: vi.fn() },
+      { defaultModel: { model: "qwen", provider: "strata" } },
+    );
+  });
+
+  expect(gateway.setSessionModel).not.toHaveBeenCalled();
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toBeNull();
+  expect(gateway.sendPrompt).toHaveBeenCalledWith(
+    "new-session",
+    "你好",
+    expect.objectContaining({ expectedRoute: routeCustomStrata.token }),
+  );
+});
+
+it("H236：显式选择裸自定义名 strata 且 session.create 已在 custom:strata 时，不重复调用 setSessionModel", async () => {
+  const routeCustomStrata = {
+    model: "qwen",
+    provider: "custom:strata",
+    source: "profile_default" as const,
+    revision: 1,
+    token: "rt1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    pending: null,
+    conflict: null,
+  };
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: routeCustomStrata,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(
+      { text: "直接发送", attachments: [], modelSelection: { model: "qwen", provider: "strata" } },
+      { updateAttachment: vi.fn() },
+    );
+  });
+
+  expect(gateway.setSessionModel).not.toHaveBeenCalled();
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toBeNull();
+  expect(gateway.sendPrompt).toHaveBeenCalledWith(
+    "new-session",
+    "直接发送",
+    expect.objectContaining({ expectedRoute: routeCustomStrata.token }),
+  );
+});
+
+it.each([
+  ["stepfun", "custom:stepfun"],
+  ["deepseek", "custom:deepseek"],
+  ["openai", "custom:openai"],
+  ["custom:strata", "custom:other"],
+  ["custom", "custom:strata"],
+] as const)("H236 安全边界：%s 与 %s 仍判定为不一致并拦截发送", async (expectedProvider, actualProvider) => {
+  const mismatchedRoute = {
+    model: "qwen",
+    provider: actualProvider,
+    source: "profile_default" as const,
+    revision: 1,
+    token: "rt1:cccccccccccccccccccccccccccccccc",
+    pending: null,
+    conflict: null,
+  };
+  gateway.createSession.mockImplementationOnce(async () => {
+    store.set(recordSessionRouteAtom, {
+      profile: "default",
+      sessionIds: ["new-session"],
+      route: mismatchedRoute,
+      fromWireRouteView: true,
+      origin: "rpc_create",
+    });
+    return "new-session";
+  });
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  await act(async () => {
+    await result.current(
+      { text: "应当拦截", attachments: [] },
+      { updateAttachment: vi.fn() },
+      { defaultModel: { model: "qwen", provider: expectedProvider } },
+    );
+  });
+
+  expect(gateway.sendPrompt).not.toHaveBeenCalled();
+  expect(readRouteMismatch(store.get(routeMismatchByKeyAtom), "default", ["new-session"])).toMatchObject({
+    expectedModel: "qwen",
+    expectedProvider,
+    actualRoute: mismatchedRoute,
+    draft: { text: "应当拦截" },
+  });
+});
