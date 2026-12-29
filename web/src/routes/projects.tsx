@@ -27,6 +27,7 @@ import {
   rememberWorkspaceProject,
   removeWorkspaceProject,
   renameWorkspaceProject,
+  resolveSessionWorkspaceForOwner,
   subscribeWorkspaceChanges,
   togglePinnedWorkspaceProject,
   workspaceProjectRoute,
@@ -151,7 +152,13 @@ export function ProjectsRoute() {
       byProject.set(project.id, []);
     }
     for (const session of sessions) {
-      const owner = projectForWorkspace(projects, sessionWorkspaceMap[session.id]);
+      const sessionWorkspace = resolveSessionWorkspaceForOwner(
+        sessionWorkspaceMap,
+        session.id,
+        session.cwd,
+        session.profile ?? activeProfile,
+      );
+      const owner = projectForWorkspace(projects, sessionWorkspace);
       if (owner) byProject.get(owner.id)?.push(session);
     }
     const nowSec = Date.now() / 1000;
@@ -175,7 +182,7 @@ export function ProjectsRoute() {
         topModel: pickTopModel(projectSessions),
       };
     });
-  }, [data?.sessions, projects, sessionWorkspaceMap]);
+  }, [activeProfile, data?.sessions, projects, sessionWorkspaceMap]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
