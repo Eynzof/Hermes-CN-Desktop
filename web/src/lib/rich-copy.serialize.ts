@@ -218,9 +218,14 @@ export function serializeRichCopyHtml(
 
     if (tag === "img") {
       const stashed = el.getAttribute("data-rich-copy-src") ?? el.getAttribute("src") ?? "";
-      const resolvedSrc = imageSrc(stashed);
-      if (!resolvedSrc) return "";
       const alt = el.getAttribute("alt") ?? "";
+      const resolvedSrc = imageSrc(stashed);
+      if (!resolvedSrc) {
+        // 链接包裹未批准/加载中图片时回退安全 alt 文本，避免产生空 <a> 或泄露路径。
+        return el.parentElement?.tagName.toLowerCase() === "a" && alt.trim()
+          ? escapeHtmlText(alt.trim())
+          : "";
+      }
       attrs += ` src="${escapeHtmlAttr(resolvedSrc)}"${alt ? ` alt="${escapeHtmlAttr(alt)}"` : ""}`;
       decls.push(...imageSizingDecls(cs, rootWidth));
     } else if (tag === "a") {

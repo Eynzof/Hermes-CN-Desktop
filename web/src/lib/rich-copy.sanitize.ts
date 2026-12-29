@@ -1,5 +1,6 @@
 import type { ChatImageItem, ChatMessage } from "@/components/chat/chat-types";
 import {
+  computeCodeFenceLineStates,
   extractMarkdownReferenceDefs,
   renderMarkdownInlineToHtml,
   stripLocalImagePathsFromPlainMarkdown,
@@ -342,7 +343,6 @@ export function normalizeTextColorForSurface(colorCss: string, bgLuminance: numb
 
 // ── Markdown → 语义 HTML（P2-4 保证游标严格递增，永不死循环） ──────────────────
 
-const FENCE_RE = /^\s*(```|~~~)/;
 const HEADING_RE = /^\s*(#{1,6})\s+(\S.*)$/;
 const HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
 const QUOTE_RE = /^\s*>\s?/;
@@ -353,11 +353,15 @@ const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 const splitTableCells = (line: string) =>
   line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 
-function startsSpecialBlock(lines: string[], idx: number, defLines: ReadonlyMap<number, string>): boolean {
-  if (defLines.has(idx)) return true;
+function startsSpecialBlock(
+  lines: string[],
+  idx: number,
+  defLines: ReadonlyMap<number, string>,
+  inCode: boolean,
+): boolean {
+  if (inCode || defLines.has(idx)) return true;
   const line = lines[idx]!;
   return (
-    FENCE_RE.test(line) ||
     HEADING_RE.test(line) ||
     HR_RE.test(line) ||
     QUOTE_RE.test(line) ||
@@ -367,30 +371,32 @@ function startsSpecialBlock(lines: string[], idx: number, defLines: ReadonlyMap<
   );
 }
 
-/** 轻量 Markdown → 语义 HTML（保留全角空格 `　　`、`&nbsp;`、表格对齐、引用式图片、平衡方括号/括号路径与代码块）。 */
+/** 轻量 Markdown → 语义 HTML（共用统一围栏状态与引用定义解析，保留全角空格、对齐表格、多行/引用块定义与代码块）。 */
 export function markdownToRichHtml(markdown: string): string {
   const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const { defs, defLines } = extractMarkdownReferenceDefs(lines);
+  const fenceStates = computeCodeFenceLineStates(lines);
+  const { defs, defLines } = extractMarkdownReferenceDefs(lines, fenceStates);
   const inline = (segment: string) => renderMarkdownInlineToHtml(segment, defs);
   const out: string[] = [];
 
   for (let i = 0; i < lines.length; ) {
     const line = lines[i]!;
-    if (!line.trim() || defLines.has(i)) {
-      i += 1;
-      continue;
-    }
+    const fence = fenceStates[i]!;
 
-    const fence = FENCE_RE.exec(line);
-    if (fence) {
+    if (fence.kind === "open" && fence.bqDepth === 0) {
       i += 1;
       const codeLines: string[] = [];
-      while (i < lines.length && !lines[i]!.trim().startsWith(fence[1]!)) {
+      while (i < lines.length && fenceStates[i]!.kind === "body") {
         codeLines.push(lines[i]!);
         i += 1;
       }
-      if (i < lines.length) i += 1;
+      if (i < lines.length && fenceStates[i]!.kind === "close") i += 1;
       out.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    if (!line.trim() || defLines.has(i)) {
+      i += 1;
       continue;
     }
 
@@ -420,7 +426,7 @@ export function markdownToRichHtml(markdown: string): string {
         alignments[idx] ? ` style="text-align:${alignments[idx]}"` : "";
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim()) {
+      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i) && lines[i]!.includes("|") && lines[i]!.trim()) {
         rows.push(splitTableCells(lines[i]!));
         i += 1;
       }
@@ -433,18 +439,43 @@ export function markdownToRichHtml(markdown: string): string {
     }
 
     if (QUOTE_RE.test(line)) {
-      const q: string[] = [];
+      const parts: string[] = [];
+      const textLines: string[] = [];
+      const flushQuoteText = () => {
+        if (textLines.length > 0) {
+          parts.push(`<p>${textLines.map(inline).join("<br>")}</p>`);
+          textLines.length = 0;
+        }
+      };
       while (i < lines.length && QUOTE_RE.test(lines[i]!)) {
-        q.push(lines[i]!.replace(QUOTE_RE, ""));
+        if (fenceStates[i]!.kind === "open") {
+          flushQuoteText();
+          i += 1;
+          const codeLines: string[] = [];
+          while (i < lines.length && fenceStates[i]!.kind === "body") {
+            codeLines.push(lines[i]!.replace(QUOTE_RE, ""));
+            i += 1;
+          }
+          if (i < lines.length && fenceStates[i]!.kind === "close") i += 1;
+          parts.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
+          continue;
+        }
+        if (defLines.has(i)) {
+          i += 1;
+          continue;
+        }
+        const stripped = lines[i]!.replace(QUOTE_RE, "");
+        if (stripped.trim()) textLines.push(stripped);
         i += 1;
       }
-      out.push(`<blockquote><p>${q.map(inline).join("<br>")}</p></blockquote>`);
+      flushQuoteText();
+      if (parts.length > 0) out.push(`<blockquote>${parts.join("")}</blockquote>`);
       continue;
     }
 
     if (UL_ITEM_RE.test(line)) {
       const items: string[] = [];
-      while (i < lines.length) {
+      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i)) {
         const m = UL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
         items.push(`<li>${inline(m[1]!)}</li>`);
@@ -458,7 +489,7 @@ export function markdownToRichHtml(markdown: string): string {
     if (ordered) {
       const start = Number(ordered[1]);
       const items: string[] = [];
-      while (i < lines.length) {
+      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i)) {
         const m = OL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
         items.push(`<li>${inline(m[2]!)}</li>`);
@@ -469,7 +500,11 @@ export function markdownToRichHtml(markdown: string): string {
     }
 
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !startsSpecialBlock(lines, i, defLines)) {
+    while (
+      i < lines.length &&
+      lines[i]!.trim() &&
+      !startsSpecialBlock(lines, i, defLines, fenceStates[i]!.inCode)
+    ) {
       para.push(lines[i]!);
       i += 1;
     }

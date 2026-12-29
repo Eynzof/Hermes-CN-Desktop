@@ -1166,3 +1166,204 @@ describe("R4 precision hardening regressions (3 P1 + 4 P2)", () => {
     expect(res.missingImages).toBe(1);
   });
 });
+
+describe("R5 Markdown parser P1 regressions (Windows/spaced paths, linked images, multiline/blockquote defs, 4-backtick fences)", () => {
+  const PNG_1X1 = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const PNG_1X1_URL = `data:image/png;base64,${Buffer.from(PNG_1X1).toString("base64")}`;
+
+  it("R5 P1-1a: handles Windows backslash paths, <C:\\...>, and bare spaced local paths without leaking paths", async () => {
+    const md = [
+      "　　清单：",
+      "![结果1](C:\\图片\\生成.png)",
+      "![结果2](<C:\\图片\\带尖括号.png>)",
+      "![结果3](C:/图片/生成 结果.png)",
+      "![照片4](/Users/demo/my photo.png)",
+    ].join("\n\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r5-win-space",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const writtenBlocked: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { writtenBlocked.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.missingImages).toBe(4);
+    for (const leaked of ["C:\\图片", "生成.png", "带尖括号.png", "生成 结果.png", "my photo.png"]) {
+      expect(writtenBlocked[0]!.html).not.toContain(leaked);
+      expect(writtenBlocked[0]!.plain).not.toContain(leaked);
+    }
+    expect(writtenBlocked[0]!.plain).toContain("结果1");
+    expect(writtenBlocked[0]!.plain).toContain("照片4");
+
+    const fetched: string[] = [];
+    const allowed = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async () => {},
+    });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.missingImages).toBe(0);
+    expect(fetched).toEqual([
+      "C:\\图片\\生成.png",
+      "C:\\图片\\带尖括号.png",
+      "C:/图片/生成 结果.png",
+      "/Users/demo/my photo.png",
+    ]);
+  });
+
+  it("R5 P1-1b: handles linked local images ([![alt](/Users/demo/a.png)](https://example.com)) in both approved and fallback modes", async () => {
+    const md = "点击查看：[![架构总览](/Users/demo/a.png)](https://example.com/docs)";
+    const built = buildAssistantRichCopySource({
+      id: "r5-linked-img",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    // Unapproved: falls back to safe alt text inside <a>, zero path leak in HTML or text/plain
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.missingImages).toBe(1);
+    expect(blockedOut[0]!.html).toContain('href="https://example.com/docs"');
+    expect(blockedOut[0]!.html).toContain("架构总览");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/a.png");
+    expect(blockedOut[0]!.plain).toContain("[架构总览](https://example.com/docs)");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/a.png");
+
+    // Approved: renders <a href="..."><img src="data:image/png;..." alt="架构总览"></a>
+    let approvedHtml = "";
+    const approved = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => PNG_1X1_URL,
+      writeWebRich: async (html) => { approvedHtml = html; },
+    });
+    expect(approved.ok).toBe(true);
+    expect(approved.missingImages).toBe(0);
+    expect(approvedHtml).toContain('href="https://example.com/docs"');
+    expect(approvedHtml).toContain(PNG_1X1_URL);
+  });
+
+  it("R5 P1-1c: resolves multi-line reference definitions and blockquote-scoped reference definitions cleanly", async () => {
+    const md = [
+      "正文图：![图一][pic1]",
+      "",
+      "[pic1]:",
+      "  /Users/demo/multiline.png",
+      "",
+      "> 引用说明：![图二][pic2]",
+      "> [pic2]: /Users/demo/quoted.png",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r5-ref-defs",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.missingImages).toBe(2);
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/multiline.png");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/quoted.png");
+    expect(blockedOut[0]!.html).not.toContain("[pic1]:");
+    expect(blockedOut[0]!.html).not.toContain("[pic2]:");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/multiline.png");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/quoted.png");
+    expect(blockedOut[0]!.plain).toContain("图一");
+    expect(blockedOut[0]!.plain).toContain("图二");
+
+    const fetched: string[] = [];
+    const allowed = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async () => {},
+    });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.missingImages).toBe(0);
+    expect(fetched).toEqual(["/Users/demo/multiline.png", "/Users/demo/quoted.png"]);
+  });
+
+  it("R5 P1-2: does not close 4-backtick code fences on inner 3-backtick fences and never triggers fetchLocalDataUrl for tutorial examples", async () => {
+    const md = [
+      "下面是 Markdown 写法示例：",
+      "",
+      "````md",
+      "```md",
+      "![示例图](/Users/demo/should-never-read.png)",
+      "```",
+      "![外层示例图](/Users/demo/still-inside-4-ticks.png)",
+      "[fake]: /Users/demo/fake-def.png",
+      "![引用示例][fake]",
+      "````",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r5-four-ticks",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const fetchLocal = vi.fn(async () => PNG_1X1_URL);
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: fetchLocal,
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(fetchLocal).not.toHaveBeenCalled();
+    expect(res.missingImages).toBe(0);
+    expect(out[0]!.html).not.toContain("<img");
+    expect(out[0]!.html).toContain("<pre");
+    expect(out[0]!.plain).toBe(md);
+  });
+});
