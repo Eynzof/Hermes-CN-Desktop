@@ -22,6 +22,9 @@ pub fn is_resume_gap(wall_gap: Option<Duration>) -> bool {
 /// Trigger immediate backend self-healing on OS resume, network online, or
 /// manual user request from the `/background` page.
 pub fn trigger_backend_wake(app: &AppHandle, reason: &'static str, respect_setting: bool) {
+    if reason == "system_resume" {
+        crate::supervisor::note_system_resume();
+    }
     if respect_setting {
         let hermes_home = app
             .state::<crate::state::AppState>()
@@ -64,6 +67,7 @@ pub fn spawn(app: AppHandle) {
                             d.as_millis()
                         );
                     }
+                    crate::supervisor::note_system_resume();
                     let _ = app.emit("system-resume", ());
                     trigger_backend_wake(&app, "system_resume", true);
                 }

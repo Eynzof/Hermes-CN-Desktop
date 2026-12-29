@@ -533,3 +533,93 @@ describe("notifyFromGatewayEvent", () => {
     );
   });
 });
+
+describe("H248 — grapheme-safe truncation, Markdown stripping & localized errors", () => {
+  it("never splits flag emojis, skin-tone modifiers, or ZWJ sequences on truncation", async () => {
+    const { truncateGraphemes } = await loadNotifications();
+
+    // Flag emoji 🇨🇳 is 2 code points: at 118 + 2 + 1 = 121 points (max 120, budget 119),
+    // the whole flag must be dropped rather than leaving a lone regional indicator 🇨.
+    const flagCut = truncateGraphemes(`${"a".repeat(118)}🇨🇳z`, 120);
+    expect(flagCut).toBe(`${"a".repeat(118)}…`);
+    expect(flagCut.includes("🇨")).toBe(false);
+
+    // When the whole flag fits within budget (117 + 2 = 119 <= 119), keep it intact.
+    const flagFit = truncateGraphemes(`${"a".repeat(117)}🇨🇳zz`, 120);
+    expect(flagFit).toBe(`${"a".repeat(117)}🇨🇳…`);
+
+    // Skin-tone modifier 👋🏽 (2 code points) must never lose its tone modifier.
+    const skinCut = truncateGraphemes(`${"b".repeat(118)}👋🏽z`, 120);
+    expect(skinCut).toBe(`${"b".repeat(118)}…`);
+    expect(skinCut.includes("👋")).toBe(false);
+
+    // ZWJ family 👨‍👩‍👧‍👦 (7 code points) must stay whole across repeated clusters.
+    const zwjTruncated = truncateGraphemes("👨‍👩‍👧‍👦".repeat(30), 120);
+    expect(zwjTruncated.endsWith("…")).toBe(true);
+    expect(Array.from(zwjTruncated).length).toBeLessThanOrEqual(120);
+    expect(zwjTruncated).toMatch(/^(?:👨‍👩‍👧‍👦)+…$/u);
+  });
+
+  it("strips Markdown formatting while protecting inline backtick code spans", async () => {
+    const { stripMarkdown, decideNotification } = await loadNotifications();
+
+    const plain = stripMarkdown(
+      "### 检查 **认证模块** 中的 `foo_bar` 与 `a**b` 和 [接口文档](https://example.com/docs)",
+    );
+    expect(plain).toBe("检查 认证模块 中的 foo_bar 与 a**b 和 接口文档");
+
+    const action = decideNotification({
+      event: completeEvent({ status: "complete" }),
+      prevRuntime: runtimeWith({
+        activeAssistantId: "live-assistant-2",
+        messages: [userMessage("修复 **登录** 里的 `token_refresh` 和 _超时_ 问题")],
+      }),
+      settings: settings(),
+      alreadyNotified: never,
+    });
+    expect(action?.body).toBe("修复 登录 里的 token_refresh 和 超时 问题");
+  });
+
+  it("localizes raw English backend errors to Chinese and drops stack-trace paragraphs", async () => {
+    const { localizeNotificationError, decideNotification } = await loadNotifications();
+
+    expect(localizeNotificationError("401 Unauthorized: invalid_api_key")).toBe(
+      "模型服务拒绝了 API Key",
+    );
+    expect(localizeNotificationError("HTTP 429 Too Many Requests: rate limit exceeded")).toBe(
+      "请求太频繁，被模型服务限流了",
+    );
+    expect(localizeNotificationError("maximum context length is 128000 tokens")).toBe(
+      "对话超出了模型的上下文长度",
+    );
+    expect(localizeNotificationError("402 Payment Required: insufficient_balance")).toBe(
+      "模型服务的余额或额度不足",
+    );
+    expect(localizeNotificationError("503 Service Unavailable: overloaded")).toBe(
+      "模型服务暂时不可用",
+    );
+    expect(localizeNotificationError("404 model_not_found: gpt-99 does not exist")).toBe(
+      "找不到这个模型",
+    );
+    expect(
+      localizeNotificationError("Traceback (most recent call last):\n  File \"agent.py\", line 42"),
+    ).toBe("这次回复没有完成，点击查看详情");
+
+    // Multi-paragraph Chinese error keeps only the first human summary paragraph.
+    expect(
+      localizeNotificationError("模型返回了无效格式\n\nTraceback (most recent call last):\n  File \"x.py\""),
+    ).toBe("模型返回了无效格式");
+
+    const action = decideNotification({
+      event: completeEvent({
+        status: "error",
+        error: "429 rate_limit_exceeded\n\nTraceback (most recent call last):\n  File \"a.py\"",
+      }),
+      prevRuntime: runtimeWith({ activeAssistantId: "live-assistant-3" }),
+      settings: settings(),
+      alreadyNotified: never,
+    });
+    expect(action?.kind).toBe("error");
+    expect(action?.body).toBe("请求太频繁，被模型服务限流了");
+  });
+});
