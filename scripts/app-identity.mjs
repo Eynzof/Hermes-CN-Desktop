@@ -17,7 +17,13 @@ const legacy = {
 };
 const urlFields = ["site_base_url", "release_manifest_url", "runtime_base_url", "ui_base_url", "download_url", "shell_update_endpoint"];
 const sourceFields = [...urlFields, "control_hosts", "download_hosts", "update_repository"];
-const updateFields = [...sourceFields, "updater_pubkey", "runtime_public_key_pem", "ui_public_key_pem"];
+const updateFields = [
+  ...sourceFields,
+  "updater_pubkey",
+  "runtime_public_key_pem",
+  "ui_public_key_pem",
+  "remote_config_public_key_pem",
+];
 const digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 const CONTROL_CHARS = /[\x00-\x1f\x7f\u2028\u2029]/;
@@ -32,6 +38,58 @@ function checkedUrl(value, field) {
   const url = new URL(value);
   check(url.protocol === "https:" && !url.username && !url.password, field);
   return url;
+}
+
+function normalizeIdentitySourceValue(field, value) {
+  const raw = (value || "").trim();
+  if (!raw) return "";
+  if (urlFields.includes(field)) {
+    try {
+      return new URL(raw).toString().replace(/\/+$/, "");
+    } catch {
+      return raw.replace(/\/+$/, "");
+    }
+  }
+  if (field === "control_hosts" || field === "download_hosts") {
+    return raw.toLowerCase();
+  }
+  return raw;
+}
+
+function isSeparateSourceField(field, value) {
+  const normalized = normalizeIdentitySourceValue(field, value);
+  const expected = normalizeIdentitySourceValue(field, community[field]);
+  if (normalized === expected) return false;
+  if (field === "shell_update_endpoint" && normalized) {
+    try {
+      const host = checkedUrl(normalized, field).hostname.toLowerCase();
+      const allowedHosts = community.control_hosts
+        .split(",")
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+      if (allowedHosts.includes(host)) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+export function isCommunityPromosDisabled(env = process.env) {
+  const raw = env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS?.trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/**
+ * Single unified community isolation predicate shared by Rust (`build.rs` -> `APP_IDENTITY`)
+ * and Vite (`webIdentity`): returns true whenever the build is separated from the official
+ * community trust domain (custom bundle ID, ANY non-official source/site/UI/runtime origin,
+ * or explicit `HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1`).
+ */
+export function isCommunityBuildIsolated(identity, env = process.env) {
+  if (isCommunityPromosDisabled(env)) return true;
+  if (identity.app_identifier !== community.app_identifier) return true;
+  return sourceFields.some((field) => isSeparateSourceField(field, identity[field]));
 }
 
 export function resolveAppIdentity(env = process.env) {
@@ -87,12 +145,21 @@ export function resolveAppIdentity(env = process.env) {
   // Official builds may select the staging control plane. A different trust
   // domain starts empty, including verification keys and the GitHub fallback.
   const separate = custom || sourceFields.some((field) => {
-    if (!input[field] || input[field] === community[field]) return false;
-    return field !== "shell_update_endpoint" ||
-      !community.control_hosts.split(",").includes(checkedUrl(input[field], field).hostname);
+    if (!input[field]) return false;
+    return isSeparateSourceField(field, input[field]);
   });
   for (const field of updateFields) {
     identity[field] = input[field] ?? (separate ? "" : community[field]);
+  }
+  // Validate raw PEM env input before isolation clearing so malformed env values still fail fast.
+  if (input.remote_config_public_key_pem) {
+    check(!PEM_CONTROL_CHARS.test(input.remote_config_public_key_pem), "remote_config_public_key_pem");
+  }
+  // Unified pure/isolated build guard: ANY isolated build (custom bundle ID, non-official
+  // site/UI/runtime/source origin, or HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1) MUST clear
+  // `remote_config_public_key_pem` in Rust to stay 100% aligned with Vite isolation.
+  if (isCommunityBuildIsolated(identity, env)) {
+    identity.remote_config_public_key_pem = "";
   }
   for (const field of urlFields) {
     if (identity[field]) checkedUrl(identity[field], field);
@@ -117,26 +184,33 @@ export function resolveAppIdentity(env = process.env) {
   check(!CONTROL_CHARS.test(identity.updater_pubkey), "updater_pubkey");
   check(!PEM_CONTROL_CHARS.test(identity.runtime_public_key_pem), "runtime_public_key_pem");
   check(!PEM_CONTROL_CHARS.test(identity.ui_public_key_pem), "ui_public_key_pem");
+  check(!PEM_CONTROL_CHARS.test(identity.remote_config_public_key_pem), "remote_config_public_key_pem");
   return identity;
 }
 
 // Only expose fields needed by the renderer. Changing the distribution site
 // must never implicitly redirect usage reports to the new host.
-export function webIdentity(identity) {
-  const site = identity.site_base_url.replace(/\/+$/, "");
-  const isOfficialSite =
-    identity.app_identifier === community.app_identifier && site === community.site_base_url;
+export function webIdentity(identity, env = process.env) {
+  const site = normalizeIdentitySourceValue("site_base_url", identity.site_base_url);
+  const promosDisabled = isCommunityPromosDisabled(env);
+  const isolated = isCommunityBuildIsolated(identity, env);
+  const communityFeaturesEnabled = !isolated;
+  const exposeSiteConfigUrls =
+    !promosDisabled && Boolean(site) && (!isolated || site !== community.site_base_url);
   return {
     releaseManifestUrl: identity.release_manifest_url,
     runtimeBaseUrl: identity.runtime_base_url,
     downloadUrl: identity.download_url,
     controlHosts: identity.control_hosts.split(",").filter(Boolean),
     windowsOrigin: `http://${identity.ui_scheme}.localhost`,
-    aboutUrl: site && site + "/config/about.json",
-    changelogUrl: site && site + "/config/changelog.json",
-    providerCatalogUrl: site && site + "/api/provider-catalog.json",
-    communityFeedUrl: isOfficialSite ? "https://hermesagent.org.cn/api/community.json" : "",
-    telemetryUrl: isOfficialSite ? site + "/api/telemetry" : "",
+    aboutUrl: exposeSiteConfigUrls ? site + "/config/about.json" : "",
+    changelogUrl: exposeSiteConfigUrls ? site + "/config/changelog.json" : "",
+    providerCatalogUrl: exposeSiteConfigUrls ? site + "/api/provider-catalog.json" : "",
+    communityFeedUrl: communityFeaturesEnabled ? "https://hermesagent.org.cn/api/community.json" : "",
+    telemetryUrl: communityFeaturesEnabled ? site + "/api/telemetry" : "",
+    remoteConfigManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.json" : "",
+    remoteConfigCanaryManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.canary.json" : "",
+    communityFeaturesEnabled,
   };
 }
 

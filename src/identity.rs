@@ -31,6 +31,7 @@ pub struct AppIdentity {
     pub updater_pubkey: &'static str,
     pub runtime_public_key_pem: &'static str,
     pub ui_public_key_pem: &'static str,
+    pub remote_config_public_key_pem: &'static str,
 }
 
 pub const APP_IDENTITY: AppIdentity = include!(concat!(env!("OUT_DIR"), "/app_identity.rs"));
@@ -66,6 +67,8 @@ pub const IDENTITY_ENV_KEYS: &[&str] = &[
     "HERMES_DESKTOP_UPDATER_PUBKEY",
     "HERMES_DESKTOP_RUNTIME_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_UI_PUBLIC_KEY_PEM",
+    "HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM",
+    "HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS",
     "HERMES_BAKED_SHELL_UPDATE_ENDPOINT",
     "HERMES_RUNTIME_UPDATE_BASE_URL_DEFAULT",
     "HERMES_UI_UPDATE_BASE_URL_DEFAULT",
@@ -164,6 +167,7 @@ mod tests {
         assert_eq!(config["plugins"]["updater"]["pubkey"], app.updater_pubkey);
         assert_eq!(app.runtime_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n-----END PUBLIC KEY-----\n");
         assert_eq!(app.ui_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n-----END PUBLIC KEY-----\n");
+        assert_eq!(app.remote_config_public_key_pem, "");
     }
 
     #[tokio::test]

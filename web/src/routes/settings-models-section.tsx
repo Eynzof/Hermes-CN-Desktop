@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, SetStateAction } from "react";
-import { useStore } from "jotai";
+import { useAtomValue, useStore } from "jotai";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   closestCenter,
@@ -49,6 +49,7 @@ import {
   getProviderEntry,
   GLM_CODING_PLAN_INCLUDED_MODELS,
   isCodingPlanProvider,
+  isPromotionActive,
   modelLifecycleNotice,
   getStoredProviderApiKey,
   parseContextWindowInput,
@@ -90,6 +91,17 @@ import {
 import type { EnvVarInfo } from "@hermes/protocol";
 import { CopyButton } from "@/components/ui/copy-button";
 import { LocalDiscoveryCard } from "@/components/onboarding/local-discovery-card";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import {
+  areCommunityRecommendationsVisible,
+  hideCommunityRecommendationsAtom,
+} from "@/lib/recommendations";
+import {
+  classifyProviderGroup,
+  filterVisibleCatalogProviders,
+  groupProvidersForDisplay,
+  useRemoteProviderIcon,
+} from "./settings-models-helpers";
 import { Alert, Button, ButtonGroup, Dialog, Field, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
 import { MoaPanel } from "./settings-moa-panel";
@@ -476,7 +488,16 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const appliedProviderLink = useRef<typeof location | null>(null);
-  const { catalog, message: catalogMessage, refresh: refreshCatalog } = useProviderCatalog();
+  const {
+    catalog,
+    message: catalogMessage,
+    refresh: refreshCatalog,
+    featuredOrder,
+    hiddenProviderIds,
+    modelNotices,
+  } = useProviderCatalog();
+  const hideCommunityRecommendations = useAtomValue(hideCommunityRecommendationsAtom);
+  const showCommunityPromos = areCommunityRecommendationsVisible(hideCommunityRecommendations);
   const envVars = envIsError ? undefined : envData;
   const resolvedEnvVars = envVars ?? EMPTY_ENV_VARS;
   const [activeModelTab, setActiveModelTab] = useState<ModelSettingsTab>("main");
@@ -601,9 +622,21 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     [catalog.providers, config, currentProviderId, modelInfo?.model],
   );
 
+  const visibleCatalogProviders = useMemo(
+    () =>
+      filterVisibleCatalogProviders(
+        catalog.providers,
+        hiddenProviderIds,
+        config,
+        resolvedEnvVars,
+        currentProviderId,
+      ),
+    [catalog.providers, config, currentProviderId, hiddenProviderIds, resolvedEnvVars],
+  );
+
   const allProviders = useMemo(
-    () => [...catalog.providers, ...customProviders],
-    [catalog.providers, customProviders],
+    () => [...visibleCatalogProviders, ...customProviders],
+    [visibleCatalogProviders, customProviders],
   );
   const customImageProviders = useMemo(
     () => allProviders.filter((provider) => provider.isCustom && provider.id.startsWith("custom:")),
@@ -650,8 +683,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     [config, providerOrderOverride],
   );
   const orderedProviders = useMemo(
-    () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig),
-    [primaryProviders, providerOrderConfig],
+    () => sortProvidersForModelsPage(primaryProviders, providerOrderConfig, featuredOrder),
+    [primaryProviders, providerOrderConfig, featuredOrder],
   );
   const canReorderProviders = providerSearch.trim().length === 0 && providerGroupFilter === "all";
   const providerGroupCounts = useMemo(() => {
@@ -821,7 +854,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     return Array.from(set);
   }, [customModelsQuery.data?.models, customForm.model]);
 
-  const lifecycleNotice = selectedProvider && modelLifecycleNotice(selectedProvider.id, providerForm.model);
+  const lifecycleNotice =
+    selectedProvider && modelLifecycleNotice(selectedProvider.id, providerForm.model, modelNotices);
   const refreshLabel = modelsQuery.isError
       ? "刷新失败，重试"
       : modelsQuery.data
@@ -1810,6 +1844,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                               envPending={envPending}
                               current={currentProviderId === provider.id}
                               canReorder={canReorderProviders}
+                              showPromoBadges={showCommunityPromos}
                               onSelect={selectProvider}
                               onKeyDown={handleProviderRowKeyDown}
                             />
@@ -1848,21 +1883,15 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                   ? "清空筛选后可拖动调整顺序。"
                   : "拖动卡片可调整排序。"}
               </div>
-              <div className={s.providerReviewBanner}>
-                想知道哪家中转站或服务商更划算、更稳定？
-                <a
-                  href="https://hermesagent.org.cn/transit"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={s.link}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void openExternalUrl("https://hermesagent.org.cn/transit");
-                  }}
-                >
-                  看看测评
-                </a>
-              </div>
+              <PlacementSlot
+                slot="models.header_banner"
+                variant="compact"
+                onApplyPreset={(preset) => {
+                  if (preset.kind === "select_model_provider") {
+                    selectProvider(preset.providerId);
+                  }
+                }}
+              />
             </div>
 
             {selectedProvider && (
@@ -1886,22 +1915,28 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                         >
                           {selectedHasCredentials ? "已保存密钥" : envPending ? "读取密钥中…" : "未设置"}
                         </span>
-                        {(selectedProvider.promotion?.url || selectedProvider.websiteUrl) && (
-                          <Button
-                            variant="solid"
-                            tone="accent"
-                            className={s.providerWebsiteButton}
-                            onClick={() => {
-                              reportPromoClick(selectedProvider.id);
-                              void openExternalUrl(
-                                selectedProvider.promotion?.url ?? selectedProvider.websiteUrl!,
-                              );
-                            }}
-                            title={`打开 ${selectedProvider.name} 官网`}
-                          >
-                            前往官网 ↗
-                          </Button>
-                        )}
+                        {(() => {
+                          const activePromo =
+                            showCommunityPromos && isPromotionActive(selectedProvider.promotion)
+                              ? selectedProvider.promotion
+                              : undefined;
+                          const targetUrl = activePromo?.url ?? selectedProvider.websiteUrl;
+                          if (!targetUrl) return null;
+                          return (
+                            <Button
+                              variant="solid"
+                              tone="accent"
+                              className={s.providerWebsiteButton}
+                              onClick={() => {
+                                if (activePromo) reportPromoClick(selectedProvider.id);
+                                void openExternalUrl(targetUrl);
+                              }}
+                              title={`打开 ${selectedProvider.name} 官网`}
+                            >
+                              {(activePromo?.ctaLabel || "前往官网")} ↗
+                            </Button>
+                          );
+                        })()}
                         {selectedProvider.isCustom && selectedHasCredentials && (
                           <Button type="button" variant="outline" tone="danger" onClick={handleClearKey}
                             disabled={providerSavePending || providerSetCurrentPending || providerDeletePending || !envVars}>
@@ -1927,6 +1962,12 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                         )}
                       </div>
                     </div>
+
+                    {selectedProvider.deprecationNotice && (
+                      <Alert tone="warning" layout="inline">
+                        <p>{selectedProvider.deprecationNotice}</p>
+                      </Alert>
+                    )}
 
                     {selectedProvider.id === "stepfun" && repairPayg && (
                       <Button type="button" variant="outline" loading={providerSetCurrentPending}
@@ -2405,6 +2446,7 @@ function SortableProviderPresetCard({
   envPending = false,
   current,
   canReorder,
+  showPromoBadges = true,
   onSelect,
   onKeyDown,
 }: {
@@ -2414,6 +2456,7 @@ function SortableProviderPresetCard({
   envPending?: boolean;
   current: boolean;
   canReorder: boolean;
+  showPromoBadges?: boolean;
   onSelect: (providerId: string) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>, providerId: string) => void;
 }) {
@@ -2432,7 +2475,10 @@ function SortableProviderPresetCard({
     transform: CSS.Transform.toString(transform),
     transition,
   };
-  const badge = provider.promotion?.badge;
+  const badge =
+    showPromoBadges && isPromotionActive(provider.promotion)
+      ? provider.promotion.badge
+      : undefined;
   const protoTag = apiModeBadgeLabel(provider.apiMode);
   const tooltip = [
     `${provider.name} · ${provider.vendor}`,
@@ -2481,65 +2527,6 @@ function SortableProviderPresetCard({
   );
 }
 
-const SUBSCRIPTION_PLAN_PROVIDER_IDS = new Set([
-  "alibaba-coding-cn",
-  "zai-coding-cn",
-  "zai-coding-global",
-  "volcengine-ark-coding",
-  "minimax-cn",
-  "stepfun-step-plan",
-  "xiaomi-token-plan",
-  "cp.compshare.cn",
-  "opencode-go",
-]);
-
-const RELAY_PROVIDER_IDS = new Set([
-  "openrouter",
-  "siliconflow",
-  "modelscope",
-  "modelverse",
-  "packycode",
-  "ccsub",
-  "apikeyfun",
-  "aigocode",
-  "rightcode",
-  "aicodemirror",
-  "sssaicode",
-  "micu",
-  "nekocode",
-  "cubence",
-]);
-
-function classifyProviderGroup(provider: ProviderPreset): "official" | "plan" | "relay" {
-  if (provider.isCustom) return "official";
-  if (SUBSCRIPTION_PLAN_PROVIDER_IDS.has(provider.id)) return "plan";
-  if (RELAY_PROVIDER_IDS.has(provider.id)) return "relay";
-  if (/\b(plan|coding)\b/i.test(provider.name) || provider.id.includes("coding") || provider.id.includes("plan")) {
-    return "plan";
-  }
-  if (provider.promotion?.badge && provider.apiMode !== "chat_completions") return "relay";
-  return "official";
-}
-
-function groupProvidersForDisplay(
-  providers: ProviderPreset[],
-): Array<{ id: "official" | "plan" | "relay"; label: string; items: ProviderPreset[] }> {
-  const official: ProviderPreset[] = [];
-  const plan: ProviderPreset[] = [];
-  const relay: ProviderPreset[] = [];
-  for (const provider of providers) {
-    const group = classifyProviderGroup(provider);
-    if (group === "plan") plan.push(provider);
-    else if (group === "relay") relay.push(provider);
-    else official.push(provider);
-  }
-  return [
-    { id: "official" as const, label: "官方直连", items: official },
-    { id: "plan" as const, label: "按月套餐（API Key）", items: plan },
-    { id: "relay" as const, label: "中转与聚合", items: relay },
-  ].filter((group) => group.items.length > 0);
-}
-
 function providerInitial(provider: ProviderPreset): string {
   const source = provider.name.trim() || provider.id;
   const first = Array.from(source)[0] ?? "?";
@@ -2548,6 +2535,10 @@ function providerInitial(provider: ProviderPreset): string {
 
 function ProviderCardIcon({ provider }: { provider: ProviderPreset }) {
   const officialBrand = providerIconBrand(provider.icon);
+  const localIconUrl = getProviderIconUrl(provider.icon);
+  const remoteIconDataUrl = useRemoteProviderIcon(
+    !officialBrand && !localIconUrl ? provider.iconUrl : undefined,
+  );
   if (officialBrand) {
     return (
       <span className={s.presetCardIcon} aria-hidden>
@@ -2555,7 +2546,7 @@ function ProviderCardIcon({ provider }: { provider: ProviderPreset }) {
       </span>
     );
   }
-  const iconUrl = getProviderIconUrl(provider.icon);
+  const iconUrl = localIconUrl ?? remoteIconDataUrl;
   if (iconUrl) {
     return (
       <img

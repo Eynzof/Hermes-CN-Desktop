@@ -193,8 +193,16 @@ function canMutateUiStore(): boolean {
 // progress writes ordered across rapid toggles and profile snapshot reloads.
 let telemetryWrite: Promise<unknown> | undefined;
 
+function isGlobalPrefKey(key: string): boolean {
+  return (
+    key.startsWith("hermes.telemetry-") ||
+    key === "hermes.hide-community-recommendations" ||
+    key === "hermes.dismissed-recommendations"
+  );
+}
+
 function persistKey(key: string, send: () => Promise<boolean>): void {
-  if (!key.startsWith("hermes.telemetry-")) return trackWrite(send());
+  if (!isGlobalPrefKey(key)) return trackWrite(send());
   const write = telemetryWrite ? telemetryWrite.then(send, send) : send();
   telemetryWrite = write;
   trackWrite(write);

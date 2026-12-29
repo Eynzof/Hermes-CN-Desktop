@@ -35,6 +35,7 @@ pub mod microphone;
 pub mod notify;
 pub mod preview;
 pub mod profiles;
+pub mod remote_config;
 pub mod restart;
 pub mod runtime_manager;
 pub mod session_export;

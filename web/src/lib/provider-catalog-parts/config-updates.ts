@@ -7,6 +7,7 @@ import type {
   ProviderApiMode,
   ProviderCatalogModel,
   ProviderConfigInput,
+  ProviderModelNotice,
   ProviderPreset,
 } from "./types";
 
@@ -360,6 +361,24 @@ export function providerHasSavedCredentials(
   return Boolean(getStoredProviderApiKey(config ?? {}, providerId) || keyEnv);
 }
 
+/**
+ * True when `config.yaml` already stores a saved entry for `providerId`
+ * (e.g. a custom endpoint or model on a keyless/local provider), so remote
+ * `hiddenProviderIds` never hides a user's previously saved configuration.
+ */
+export function providerHasSavedConfigEntry(
+  config: Record<string, any> | undefined,
+  providerId: string,
+): boolean {
+  const entry = getProviderEntry(config, providerId);
+  if (Object.keys(entry).length === 0) return false;
+  if (configuredProviderBaseUrl(entry)) return true;
+  if (typeof entry.model === "string" && entry.model.trim()) return true;
+  if (typeof entry.default_model === "string" && entry.default_model.trim()) return true;
+  if (providerKeyEnv(entry) || inlineProviderApiKey(entry)) return true;
+  return Object.keys(asRecord(entry.models)).length > 0;
+}
+
 export function buildProviderConfigUpdate(
   config: Record<string, any>,
   preset: ProviderPreset,
@@ -474,7 +493,13 @@ export function shouldUpdateDefaultModelOnSave(params: {
   );
 }
 
-export function modelLifecycleNotice(providerId: string, model: string): string | undefined {
+export function modelLifecycleNotice(
+  providerId: string,
+  model: string,
+  remoteNotices?: Record<string, Record<string, ProviderModelNotice>>,
+): string | undefined {
+  const remote = remoteNotices?.[providerId]?.[model];
+  if (remote?.message) return remote.message;
   if (providerId === "xiaomi" || providerId === "xiaomi-token-plan") {
     if (model === "mimo-v2.5-pro") return "小米已下线这个型号，请换用 MiMo V2.6 Pro。";
     if (model === "mimo-v2.5") return "小米已下线这个型号，请换用 MiMo V2.6 Flash。";

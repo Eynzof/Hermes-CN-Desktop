@@ -23,5 +23,6 @@
   "update_repository": "Eynzof/Hermes-CN-Desktop",
   "updater_pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU1NjJBNUEyRDBGREI3RgpSV1IvMnc4dFdpcFdEcm8yRFUrTlVjVWNWVWlTWEJGOFRpTFpvNEk3QzVmYVJ3QUIzZUlLSitPUgo=",
   "runtime_public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n-----END PUBLIC KEY-----\n",
-  "ui_public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n-----END PUBLIC KEY-----\n"
+  "ui_public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n-----END PUBLIC KEY-----\n",
+  "remote_config_public_key_pem": ""
 }

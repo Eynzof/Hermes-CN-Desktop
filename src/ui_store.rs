@@ -16,6 +16,8 @@ const GLOBAL_TELEMETRY_PREFS_FILE: &str = "desktop-telemetry-prefs.json";
 const GLOBAL_TELEMETRY_PREFS_SCHEMA_VERSION: u32 = 1;
 
 pub const TELEMETRY_ENABLED_KEY: &str = "hermes.telemetry-enabled";
+pub const HIDE_COMMUNITY_RECOMMENDATIONS_KEY: &str = "hermes.hide-community-recommendations";
+pub const DISMISSED_RECOMMENDATIONS_KEY: &str = "hermes.dismissed-recommendations";
 pub const GLOBAL_TELEMETRY_KEYS: &[&str] = &[
     TELEMETRY_ENABLED_KEY,
     "hermes.telemetry-monthly-id",
@@ -23,6 +25,8 @@ pub const GLOBAL_TELEMETRY_KEYS: &[&str] = &[
     "hermes.telemetry-token-usage-last-reported-at",
     "hermes.telemetry-usage-min-allowed-at",
     "hermes.telemetry-device-id",
+    HIDE_COMMUNITY_RECOMMENDATIONS_KEY,
+    DISMISSED_RECOMMENDATIONS_KEY,
 ];
 
 pub fn is_global_telemetry_key(key: &str) -> bool {
@@ -461,6 +465,10 @@ fn global_prefs_store(path: &Path) -> GlobalPrefsStore {
                 .kv
                 .get(TELEMETRY_ENABLED_KEY)
                 .is_none_or(Value::is_boolean)
+            && prefs
+                .kv
+                .get(HIDE_COMMUNITY_RECOMMENDATIONS_KEY)
+                .is_none_or(Value::is_boolean)
     })
 }
 
@@ -571,10 +579,23 @@ pub fn snapshot_with_global_prefs(
             if !active_legacy.is_empty() || !base_legacy.is_empty() {
                 let any_off = is_explicit_telemetry_off(active_legacy.get(TELEMETRY_ENABLED_KEY))
                     || is_explicit_telemetry_off(base_legacy.get(TELEMETRY_ENABLED_KEY));
+                let any_hide_recs = matches!(
+                    active_legacy.get(HIDE_COMMUNITY_RECOMMENDATIONS_KEY),
+                    Some(Value::Bool(true))
+                ) || matches!(
+                    base_legacy.get(HIDE_COMMUNITY_RECOMMENDATIONS_KEY),
+                    Some(Value::Bool(true))
+                );
                 let mut merged = base_legacy;
                 merged.extend(active_legacy);
                 if any_off {
                     merged.insert(TELEMETRY_ENABLED_KEY.to_string(), Value::Bool(false));
+                }
+                if any_hide_recs {
+                    merged.insert(
+                        HIDE_COMMUNITY_RECOMMENDATIONS_KEY.to_string(),
+                        Value::Bool(true),
+                    );
                 }
                 if let Err(err) = write_global_telemetry_prefs(&mut store, &merged) {
                     log::warn!(
@@ -2190,6 +2211,52 @@ mod tests {
         assert_eq!(
             snap.kv.get(TELEMETRY_ENABLED_KEY),
             Some(&Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn recommendation_visibility_prefs_persist_across_profiles() {
+        let dir = TempDir::new().unwrap();
+        let default_home = dir.path().join("default");
+        let work_home = dir.path().join("profiles").join("work");
+        fs::create_dir_all(&default_home).unwrap();
+        fs::create_dir_all(&work_home).unwrap();
+        let prefs_path = dir.path().join(GLOBAL_TELEMETRY_PREFS_FILE);
+
+        set_kv_with_global_prefs(
+            default_home.to_str().unwrap(),
+            &prefs_path,
+            UiStoreSetKvInput {
+                key: HIDE_COMMUNITY_RECOMMENDATIONS_KEY.into(),
+                value: Value::Bool(true),
+                profile: Some("default".into()),
+            },
+        )
+        .unwrap();
+        set_kv_with_global_prefs(
+            default_home.to_str().unwrap(),
+            &prefs_path,
+            UiStoreSetKvInput {
+                key: DISMISSED_RECOMMENDATIONS_KEY.into(),
+                value: serde_json::json!({ "rec-web-agentkey-2026": 1 }),
+                profile: Some("default".into()),
+            },
+        )
+        .unwrap();
+
+        let work_snap = snapshot_with_global_prefs(
+            work_home.to_str().unwrap(),
+            Some(default_home.to_str().unwrap()),
+            &prefs_path,
+        )
+        .unwrap();
+        assert_eq!(
+            work_snap.kv.get(HIDE_COMMUNITY_RECOMMENDATIONS_KEY),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            work_snap.kv.get(DISMISSED_RECOMMENDATIONS_KEY),
+            Some(&serde_json::json!({ "rec-web-agentkey-2026": 1 }))
         );
     }
 }

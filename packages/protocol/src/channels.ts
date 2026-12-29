@@ -38,6 +38,9 @@ export interface ApiRequestResult {
   statusText: string;
   headers: Record<string, string>;
   body: string;
+  rawBytesLen?: number;
+  rawSha256?: string;
+  rawBodyBase64?: string;
 }
 
 export interface FileUploadInput {

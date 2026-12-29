@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
-import { AgentKeyPartnerCard, InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
 import { useEnvVars } from "@/hooks/use-env";
@@ -160,6 +161,11 @@ export function WebSearchRoute() {
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
   const [charLimitDraft, setCharLimitDraft] = useState<string | null>(null);
+  const [pendingPreset, setPendingPreset] = useState<{
+    providerName: string;
+    capability: "search" | "extract";
+    sourceTitle: string;
+  } | null>(null);
   const prevProfileRef = useRef(profile);
 
   useEffect(() => {
@@ -169,6 +175,7 @@ export function WebSearchRoute() {
     setActionError("");
     setActionSaved("");
     setCharLimitDraft(null);
+    setPendingPreset(null);
   }, [profile]);
 
   const webEnabled = toolsets?.find((item) => item.name === "web")?.enabled ?? true;
@@ -228,6 +235,7 @@ export function WebSearchRoute() {
     setActionError("");
     setActionSaved("");
     setNeedsNousNotice(false);
+    setPendingPreset(null);
     try {
       const res = await selectProvider.mutateAsync({ provider: providerName, capability });
       if (res.needs_nous_auth) setNeedsNousNotice(true);
@@ -286,7 +294,74 @@ export function WebSearchRoute() {
             </div>
           </section>
 
-          <AgentKeyPartnerCard />
+          <PlacementSlot
+            slot="web_search.top"
+            configured={searchReady && extractReady}
+            onApplyPreset={(preset, item) => {
+              if (preset.kind === "web_toolset") {
+                const target = providers.find(
+                  (row) =>
+                    row.web_backend?.toLowerCase() === preset.providerName.toLowerCase() ||
+                    row.name.toLowerCase() === preset.providerName.toLowerCase(),
+                );
+                setActionError("");
+                setActionSaved("");
+                if (target) {
+                  // Draft-only safety boundary: never commit PUT /api/tools/toolsets/web/provider
+                  // automatically on recommendation click; require explicit user confirmation.
+                  setPendingPreset({
+                    providerName: target.name,
+                    capability: preset.capability,
+                    sourceTitle: item.title,
+                  });
+                } else {
+                  setActionError(`当前内核未提供推荐的联网通道「${preset.providerName}」。`);
+                }
+              }
+            }}
+          />
+
+          {pendingPreset ? (
+            <Alert
+              tone="info"
+              layout="inline"
+              data-testid="web-preset-draft-banner"
+              actions={(
+                <div className={s.rowActions}>
+                  <Button
+                    type="button"
+                    variant="solid"
+                    tone="accent"
+                    size="xs"
+                    data-testid="web-preset-confirm"
+                    disabled={selectProvider.isPending}
+                    onClick={() => {
+                      const draft = pendingPreset;
+                      setPendingPreset(null);
+                      void handleSelect(draft.providerName, draft.capability);
+                    }}
+                  >
+                    确认切换并保存
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="web-preset-cancel"
+                    onClick={() => setPendingPreset(null)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              )}
+            >
+              <p>
+                已预选推荐通道 <strong>{pendingPreset.providerName}</strong>（
+                {pendingPreset.capability === "search" ? "网页搜索" : "正文提取"}
+                ，来自「{pendingPreset.sourceTitle}」），尚未写入配置。点击「确认切换并保存」生效。
+              </p>
+            </Alert>
+          ) : null}
 
           {needsNousNotice ? (
             <Alert

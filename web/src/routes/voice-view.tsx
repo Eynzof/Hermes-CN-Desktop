@@ -7,8 +7,14 @@ import {
   SysSuccessIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, Select } from "@hermes/shared-ui";
-import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
+import type {
+  ConfigSchemaResponse,
+  ElevenLabsVoicesResponse,
+  EnvVarInfo,
+  RemotePlacementPreset,
+} from "@hermes/protocol";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   VOICE_FIELD_LABELS,
@@ -308,6 +314,66 @@ export function VoiceSettingsView({
   const sttEnvKey = voiceProviderEnvKey("stt", draft.sttProvider);
   const ttsEnvKey = voiceProviderEnvKey("tts", draft.ttsProvider);
   const isClearing = Boolean(clearingEnvKey);
+  const sttConfigured = Boolean(sttEnvKey && envConfigured(envVars, sttEnvKey));
+  const ttsConfigured = Boolean(ttsEnvKey && envConfigured(envVars, ttsEnvKey));
+
+  const focusInputById = (inputId: string) => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const focus = () => {
+      const el = document.getElementById(inputId);
+      if (el instanceof HTMLElement) el.focus();
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(focus);
+    } else {
+      window.setTimeout(focus, 0);
+    }
+  };
+
+  // Safety boundary: `apply_preset` ONLY mutates form draft state and focuses
+  // the API Key input. It NEVER calls `onSave` / `PUT /api/config` or writes `.env`.
+  const handleApplyVoicePreset = (preset: RemotePlacementPreset) => {
+    if (isClearing || !onDraftChange) return;
+    if (preset.kind === "voice_stt") {
+      if (!sttProviders.some((p) => p.id === preset.provider)) return;
+      const nextEnv = voiceProviderEnvKey("stt", preset.provider);
+      const nextValues = { ...draft.values };
+      if (preset.fields) {
+        for (const [key, value] of Object.entries(preset.fields)) {
+          if (key.startsWith("stt.")) {
+            nextValues[key] = value;
+          }
+        }
+      }
+      onDraftChange({
+        ...draft,
+        sttProvider: preset.provider,
+        ...(nextEnv !== sttEnvKey ? { sttApiKey: "" } : {}),
+        values: nextValues,
+      });
+      focusInputById("voice-stt-api-key");
+      return;
+    }
+    if (preset.kind === "voice_tts") {
+      if (!ttsProviders.some((p) => p.id === preset.provider)) return;
+      const nextEnv = voiceProviderEnvKey("tts", preset.provider);
+      const nextValues = { ...draft.values };
+      if (preset.fields) {
+        for (const [key, value] of Object.entries(preset.fields)) {
+          if (key.startsWith("tts.")) {
+            nextValues[key] = value;
+          }
+        }
+      }
+      onDraftChange({
+        ...draft,
+        ttsProvider: preset.provider,
+        ...(nextEnv !== ttsEnvKey ? { ttsApiKey: "" } : {}),
+        values: nextValues,
+      });
+      focusInputById("voice-tts-api-key");
+    }
+  };
 
   return (
     <div className={s.page}>
@@ -352,6 +418,12 @@ export function VoiceSettingsView({
                 ...(nextEnv !== sttEnvKey ? { sttApiKey: "" } : {}),
               });
             }}
+          />
+
+          <PlacementSlot
+            slot="voice.stt"
+            configured={sttConfigured}
+            onApplyPreset={handleApplyVoicePreset}
           />
 
           {sttEnvKey ? (
@@ -412,6 +484,12 @@ export function VoiceSettingsView({
                 ...(nextEnv !== ttsEnvKey ? { ttsApiKey: "" } : {}),
               });
             }}
+          />
+
+          <PlacementSlot
+            slot="voice.tts"
+            configured={ttsConfigured}
+            onApplyPreset={handleApplyVoicePreset}
           />
 
           {ttsEnvKey ? (

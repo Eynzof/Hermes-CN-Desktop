@@ -1,5 +1,12 @@
 export type ProviderTransport = "openai_chat" | "anthropic_messages" | "codex_responses";
 export type ProviderApiMode = "chat_completions" | "anthropic_messages" | "codex_responses";
+export type ProviderGroup = "official" | "plan" | "relay";
+
+export interface ProviderModelNotice {
+  level: "info" | "warning" | "deprecated";
+  message: string;
+  replacementModelId?: string;
+}
 
 export interface ProviderCatalogModel {
   id: string;
@@ -24,8 +31,11 @@ export interface ProviderCatalogModel {
 export interface ProviderPromotion {
   /** Referral link (carries our invite/aff code). Opened via openExternalUrl. */
   url: string;
-  /** Badge on the preset card: partner = star, prime = heart. */
-  badge?: "partner" | "prime";
+  /** Badge on the preset card: partner = star, prime = heart, recommended = recommended. */
+  badge?: "partner" | "prime" | "recommended";
+  ctaLabel?: string;
+  tagline?: string;
+  expiresAt?: string;
 }
 
 export interface ProviderPreset {
@@ -33,6 +43,7 @@ export interface ProviderPreset {
   name: string;
   vendor: string;
   region: "cn" | "global";
+  group?: ProviderGroup;
   baseUrl: string;
   apiMode: ProviderApiMode;
   transport: ProviderTransport;
@@ -44,7 +55,10 @@ export interface ProviderPreset {
   websiteUrl?: string;
   /** Key into the provider icon registry; falls back to an initial-letter tile. */
   icon?: string;
-  promotion?: ProviderPromotion;
+  /** Optional remote icon URL restricted to https://desktop.hermesagent.org.cn/assets/... */
+  iconUrl?: string;
+  promotion?: ProviderPromotion | null;
+  deprecationNotice?: string | null;
   defaultModel: string;
   models: ProviderCatalogModel[];
   supportsModelListing?: boolean;
@@ -55,6 +69,9 @@ export interface ProviderPreset {
 export interface ProviderCatalog {
   version: string;
   providers: ProviderPreset[];
+  featuredOrder?: string[];
+  hiddenProviderIds?: string[];
+  modelNotices?: Record<string, Record<string, ProviderModelNotice>>;
 }
 
 export interface CurrentProviderSelection {

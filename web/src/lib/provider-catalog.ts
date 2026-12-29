@@ -9,6 +9,8 @@ export type {
   ProviderCatalog,
   ProviderCatalogModel,
   ProviderConfigInput,
+  ProviderGroup,
+  ProviderModelNotice,
   ProviderPreset,
   ProviderPromotion,
   ProviderTransport,
@@ -30,6 +32,7 @@ export {
   needsStepfunPaygRepair,
   parseContextWindowInput,
   providerApiKeyLabels,
+  providerHasSavedConfigEntry,
   providerHasSavedCredentials,
   resolveSelectedProvider,
   shouldPromoteProviderOnSave,
@@ -44,7 +47,10 @@ export {
 
 export {
   fetchRemoteProviderCatalog,
+  isPromotionActive,
   mergeProviderCatalog,
+  normalizeRemoteProviderCatalogPayload,
+  type MergeProviderCatalogOptions,
 } from "./provider-catalog-parts/remote";
 
 /**
@@ -136,10 +142,17 @@ const TOP5_INDEX: Record<string, number> = Object.fromEntries(
  * (in fixed order), then other CN providers (alphabetical), then everything else. Pure
  * function so it's safe to call in render and trivial to unit-test.
  */
-export function sortProvidersForCnEdition(providers: ProviderPreset[]): ProviderPreset[] {
+export function sortProvidersForCnEdition(
+  providers: ProviderPreset[],
+  featuredOrder?: readonly string[],
+): ProviderPreset[] {
+  const featured =
+    featuredOrder && featuredOrder.length > 0
+      ? Object.fromEntries(featuredOrder.map((id, index) => [id, index]))
+      : TOP5_INDEX;
   return [...providers].sort((a, b) => {
-    const aTop = TOP5_INDEX[a.id];
-    const bTop = TOP5_INDEX[b.id];
+    const aTop = featured[a.id];
+    const bTop = featured[b.id];
     if (aTop != null && bTop != null) return aTop - bTop;
     if (aTop != null) return -1;
     if (bTop != null) return 1;
@@ -168,8 +181,9 @@ export function getProviderOrder(config: Record<string, any> | undefined): strin
 export function sortProvidersForModelsPage(
   providers: ProviderPreset[],
   config: Record<string, any> | undefined,
+  featuredOrder?: readonly string[],
 ): ProviderPreset[] {
-  const fallback = sortProvidersForCnEdition(providers);
+  const fallback = sortProvidersForCnEdition(providers, featuredOrder);
   const byId = new Map(fallback.map((provider) => [provider.id, provider]));
   const seen = new Set<string>();
   const ordered: ProviderPreset[] = [];

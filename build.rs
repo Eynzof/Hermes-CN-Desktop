@@ -1,6 +1,107 @@
 use serde_json::Value;
 use std::{env, fs, path::PathBuf, process::Command};
 
+/// Normalizes URL scheme and host/authority to lowercase (plus default `:443` stripping
+/// and trailing slash trimming) so Rust `build.rs` matches Node WHATWG `new URL()` exactly.
+fn normalize_url_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(scheme_end) = trimmed.find("://") {
+        let scheme = trimmed[..scheme_end].to_ascii_lowercase();
+        let after_scheme = &trimmed[scheme_end + 3..];
+        let auth_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority_lower = after_scheme[..auth_end].to_ascii_lowercase();
+        let authority = if scheme == "https" {
+            authority_lower
+                .strip_suffix(":443")
+                .unwrap_or(&authority_lower)
+        } else {
+            authority_lower.as_str()
+        };
+        let rest = &after_scheme[auth_end..];
+        format!("{scheme}://{authority}{rest}")
+            .trim_end_matches('/')
+            .to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    }
+}
+
+/// Mirrors `isCommunityBuildIsolated` in `scripts/app-identity.mjs` so Rust
+/// `APP_IDENTITY.remote_config_public_key_pem` can never diverge from Vite isolation.
+fn is_community_build_isolated(defaults: &Value, identity: &Value) -> bool {
+    let promos_disabled = env::var("HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS")
+        .ok()
+        .is_some_and(|raw| {
+            let trimmed = raw.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        });
+    if promos_disabled {
+        return true;
+    }
+    if identity["app_identifier"] != defaults["app_identifier"] {
+        return true;
+    }
+    const URL_FIELDS: &[&str] = &[
+        "site_base_url",
+        "release_manifest_url",
+        "runtime_base_url",
+        "ui_base_url",
+        "download_url",
+        "shell_update_endpoint",
+    ];
+    const SOURCE_FIELDS: &[&str] = &[
+        "site_base_url",
+        "release_manifest_url",
+        "runtime_base_url",
+        "ui_base_url",
+        "download_url",
+        "shell_update_endpoint",
+        "control_hosts",
+        "download_hosts",
+        "update_repository",
+    ];
+    let community_control_hosts: Vec<String> = defaults["control_hosts"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    for field in SOURCE_FIELDS {
+        let actual_raw = identity[*field].as_str().unwrap_or("").trim();
+        let expected_raw = defaults[*field].as_str().unwrap_or("").trim();
+        let (actual, expected) = if URL_FIELDS.contains(field) {
+            (
+                normalize_url_for_compare(actual_raw),
+                normalize_url_for_compare(expected_raw),
+            )
+        } else if *field == "control_hosts" || *field == "download_hosts" {
+            (
+                actual_raw.to_ascii_lowercase(),
+                expected_raw.to_ascii_lowercase(),
+            )
+        } else {
+            (actual_raw.to_string(), expected_raw.to_string())
+        };
+        if actual == expected {
+            continue;
+        }
+        if *field == "shell_update_endpoint" {
+            let host = actual
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split(['/', ':', '?', '#']).next())
+                .unwrap_or("");
+            if !host.is_empty() && community_control_hosts.iter().any(|h| h == host) {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
 /// The checked-in defaults also support Rust-only builds without Node.
 /// Custom builds use the same resolver as the Tauri CLI, Vite and NSIS.
 fn compile_identity() {
@@ -8,7 +109,8 @@ fn compile_identity() {
     const RESOLVER: &str = "scripts/app-identity.mjs";
     println!("cargo:rerun-if-changed={DEFAULTS}");
     println!("cargo:rerun-if-changed={RESOLVER}");
-    let mut identity: Value = serde_json::from_str(&fs::read_to_string(DEFAULTS).unwrap()).unwrap();
+    let defaults: Value = serde_json::from_str(&fs::read_to_string(DEFAULTS).unwrap()).unwrap();
+    let mut identity = defaults.clone();
     let mut custom = false;
     println!("cargo:rerun-if-env-changed=TAURI_ENV_PLATFORM");
     for name in identity
@@ -22,6 +124,7 @@ fn compile_identity() {
             "HERMES_UI_UPDATE_BASE_URL_DEFAULT".into(),
             "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT".into(),
             "HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT".into(),
+            "HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS".into(),
         ])
     {
         println!("cargo:rerun-if-env-changed={name}");
@@ -44,6 +147,10 @@ fn compile_identity() {
             env::set_var("TAURI_CONFIG", config.to_string());
             println!("cargo:rustc-env=TAURI_CONFIG={config}");
         }
+    }
+    // Enforce unified community isolation in Rust identical to Vite `webIdentity`.
+    if is_community_build_isolated(&defaults, &identity) {
+        identity["remote_config_public_key_pem"] = Value::String(String::new());
     }
     // A CLI-only identifier override would otherwise still drain and update
     // the Community runtime. Keep the existing staging signing-key override.

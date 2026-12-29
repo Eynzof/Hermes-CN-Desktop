@@ -170,11 +170,28 @@ export function readCachedCommunityFeed(storage: Pick<Storage, "getItem"> | unde
   try {
     const raw = storage?.getItem(CACHE_KEY);
     if (!raw) return null;
-    const feed = JSON.parse(raw) as CommunityFeed;
-    const valid = Array.isArray(feed?.channels) && feed.channels.length > 0 &&
-      feed.channels.every((channel) => typeof channel?.id === "string" && typeof channel.label === "string" &&
-        typeof channel.note === "string" && (channel.image === undefined || channel.image.startsWith("data:image/")));
-    return valid ? feed : null;
+    const feed = JSON.parse(raw) as Record<string, unknown>;
+    if (!feed || typeof feed !== "object" || Array.isArray(feed)) return null;
+    if (typeof feed.groupsPageUrl !== "string" || !feed.groupsPageUrl.startsWith("https://")) return null;
+    if (feed.updatedAt !== undefined && typeof feed.updatedAt !== "string") return null;
+    if (!Array.isArray(feed.channels) || feed.channels.length === 0) return null;
+    const valid = feed.channels.every((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+      const channel = entry as Record<string, unknown>;
+      return (
+        typeof channel.id === "string" &&
+        typeof channel.label === "string" &&
+        typeof channel.note === "string" &&
+        (channel.platform === undefined || typeof channel.platform === "string") &&
+        (channel.meta === undefined || typeof channel.meta === "string") &&
+        (channel.help === undefined || typeof channel.help === "string") &&
+        (channel.groupNumber === undefined || typeof channel.groupNumber === "string") &&
+        (channel.recommended === undefined || typeof channel.recommended === "boolean") &&
+        (channel.image === undefined ||
+          (typeof channel.image === "string" && channel.image.startsWith("data:image/")))
+      );
+    });
+    return valid ? (feed as unknown as CommunityFeed) : null;
   } catch {
     return null;
   }

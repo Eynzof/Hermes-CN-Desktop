@@ -45,6 +45,8 @@ import type {
   UiStoreSnapshot,
   UiTurnStats,
   UiTurnStatsWindowQuery,
+  VerifyRemoteConfigManifestInput,
+  VerifyRemoteConfigManifestResult,
   WatchPreviewFileResult,
   WriteWorkspaceFileInput,
   WriteWorkspaceFileResult,
@@ -121,6 +123,12 @@ const tauriBridge = {
 
   async externalRequest(input: ApiRequestInput): Promise<ApiRequestResult> {
     return invokeCommand("external_request", { input });
+  },
+
+  async verifyRemoteConfigManifest(
+    input: VerifyRemoteConfigManifestInput,
+  ): Promise<VerifyRemoteConfigManifestResult> {
+    return invokeCommand("verify_remote_config_manifest", { input });
   },
 
   async uploadFile(input: FileUploadInput): Promise<ApiRequestResult> {
@@ -692,6 +700,9 @@ export async function installTauriBridge(): Promise<void> {
     guideState?: GuideState;
     managedRuntimeDesiredState?: import("@hermes/protocol").ManagedRuntimeDesiredState;
     managedRuntimeLifecycleState?: import("@hermes/protocol").ManagedRuntimeLifecycleState;
+    hostPlatform?: string;
+    hostArch?: string;
+    platformArch?: string;
   }>("get_runtime_config");
 
   // Dev mode: WebView loads from Vite dev server (http://localhost:9545).
@@ -790,6 +801,9 @@ export async function installTauriBridge(): Promise<void> {
     guideState: config.guideState ?? "completed",
     managedRuntimeDesiredState: config.managedRuntimeDesiredState ?? "running",
     managedRuntimeLifecycleState: config.managedRuntimeLifecycleState ?? "running",
+    hostPlatform: config.hostPlatform,
+    hostArch: config.hostArch,
+    platformArch: config.platformArch,
   };
 
   registerDevtoolsShortcut();

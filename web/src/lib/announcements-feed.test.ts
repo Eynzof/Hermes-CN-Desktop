@@ -347,4 +347,41 @@ describe("announcements-feed", () => {
     expect(isAnnouncementRead(v2, reloaded)).toBe(false);
     expect(isCriticalBannerDismissed(v2, reloaded)).toBe(false);
   });
+
+  it("accepts Landing announcements array key, release severity, and honors communityFeaturesEnabled === false", () => {
+    expect(
+      resolveAnnouncementsFeedUrl({
+        releaseManifestUrl: "https://desktop.hermesagent.org.cn/latest.json",
+        communityFeaturesEnabled: false,
+      }),
+    ).toBe("");
+
+    const parsed = parseAnnouncementsFeed({
+      schemaVersion: 1,
+      updatedAt: "2026-12-30T04:00:00Z",
+      announcements: [
+        {
+          id: "2026-12-30-release-brief",
+          revision: 1,
+          severity: "release",
+          category: "release",
+          pinned: false,
+          title: "v1.0.9 发布",
+          summary: "支持统一远程配置。",
+          action: { type: "route", label: "查看模型", target: "/models" },
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-03-31T23:59:59Z",
+        },
+      ],
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed!.items).toHaveLength(1);
+    expect(parsed!.items[0]?.severity).toBe("info");
+    expect(parsed!.items[0]?.action).toEqual({
+      type: "route",
+      label: "查看模型",
+      target: "/models",
+    });
+  });
 });

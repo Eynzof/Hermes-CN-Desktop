@@ -417,11 +417,14 @@ export default defineConfig({
   base: "./",
   plugins: [react(), hermesTokenPlugin(), hermesSessionLogPlugin(), hermesSessionArchivePlugin()],
   define: {
-    __DESKTOP_IDENTITY__: JSON.stringify(webIdentity(identity)),
+    __DESKTOP_IDENTITY__: JSON.stringify(webIdentity(identity, process.env)),
     "import.meta.env.VITE_HERMES_BUILD_COMMIT": JSON.stringify(gitShortCommit()),
     "import.meta.env.VITE_HERMES_BUILD_DATE": JSON.stringify(gitCommitDate()),
     "import.meta.env.VITE_HERMES_DESKTOP_VERSION": JSON.stringify(desktopAppVersion()),
     "import.meta.env.VITE_HERMES_DASHBOARD_ORIGIN": JSON.stringify(API_PROXY_TARGET),
+    "import.meta.env.VITE_HERMES_REMOTE_CONFIG_CHANNEL": JSON.stringify(
+      process.env.HERMES_REMOTE_CONFIG_CHANNEL || process.env.VITE_HERMES_REMOTE_CONFIG_CHANNEL || "",
+    ),
   },
   resolve: {
     alias: {

@@ -22,11 +22,17 @@ vi.mock("@/lib/transport", async (importOriginal) => {
 
 import { __resetAboutConfigForTests } from "@/hooks/use-about-config";
 import { __resetCommunityFeedForTests } from "@/hooks/use-community-feed";
-import { ABOUT_CONFIG_URL } from "@/lib/about-config";
+import { parseAboutConfig } from "@/lib/about-config";
+import {
+  clearRemoteConfigLkgCache,
+  getRemoteConfigState,
+  setRemoteConfigState,
+} from "@/lib/remote-config";
 import { AboutSection } from "./settings";
 
 beforeEach(() => {
   localStorage.clear();
+  clearRemoteConfigLkgCache();
   __resetAboutConfigForTests();
   __resetCommunityFeedForTests();
   transportMocks.fetchExternalJSON.mockRejectedValue(new Error("offline"));
@@ -96,31 +102,32 @@ describe("AboutSection (/about) enterprise services, legal policies, footer & cl
   });
 
   it("applies remote about.json overrides and filters out unsafe non-https URLs", async () => {
-    transportMocks.fetchExternalJSON.mockImplementation(async (url: string) => {
-      if (url === ABOUT_CONFIG_URL) {
-        return {
-          schemaVersion: 1,
-          announcement: {
-            title: "运营公告",
-            body: "新版桌面端支持云端配置热更新。",
-            linkLabel: "了解更多",
-            linkHref: "https://hermesagent.org.cn/docs",
-          },
-          business: {
-            contact: { label: "微信号", value: "GuWang_17_Cloud" },
-          },
-          legal: {
-            title: "条款与政策",
-            items: [
-              { id: "xss", label: "非法协议项", href: "javascript:alert(1)" },
-              { id: "terms", label: "服务条款", href: "https://hermesagent.org.cn/terms" },
-              { id: "privacy", label: "隐私政策", href: "https://hermesagent.org.cn/privacy" },
-              { id: "license", label: "桌面版许可", href: "https://hermesagent.org.cn/desktop/license" },
-            ],
-          },
-        };
-      }
-      throw new Error("offline");
+    const parsed = parseAboutConfig({
+      schemaVersion: 1,
+      updatedAt: "2026-12-30",
+      announcement: {
+        title: "运营公告",
+        body: "新版桌面端支持云端配置热更新。",
+        linkLabel: "了解更多",
+        linkHref: "https://hermesagent.org.cn/docs",
+      },
+      business: {
+        contact: { label: "微信号", value: "GuWang_17_Cloud" },
+      },
+      legal: {
+        title: "条款与政策",
+        items: [
+          { id: "xss", label: "非法协议项", href: "javascript:alert(1)" },
+          { id: "terms", label: "服务条款", href: "https://hermesagent.org.cn/terms" },
+          { id: "privacy", label: "隐私政策", href: "https://hermesagent.org.cn/privacy" },
+          { id: "license", label: "桌面版许可", href: "https://hermesagent.org.cn/desktop/license" },
+        ],
+      },
+    });
+    expect(parsed).not.toBeNull();
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      about: parsed!,
     });
 
     await act(async () => {
@@ -137,7 +144,7 @@ describe("AboutSection (/about) enterprise services, legal policies, footer & cl
   });
 
   it("falls back silently to bundled defaults when remote about.json is malformed", async () => {
-    transportMocks.fetchExternalJSON.mockResolvedValue({ schemaVersion: 999, broken: true });
+    expect(parseAboutConfig({ schemaVersion: 999, broken: true })).toBeNull();
 
     await act(async () => {
       renderAbout();

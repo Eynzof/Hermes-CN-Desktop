@@ -36,6 +36,26 @@ pub struct RuntimeConfig {
     pub portable: bool,
     /// True when attached to a canonical `hermes-gateway-v1` local Gateway via native tickets.
     pub native_gateway: bool,
+    /// Host OS target normalized for remote config targeting (`darwin`, `win32`, `linux`).
+    pub host_platform: String,
+    /// Host CPU architecture normalized for remote config targeting (`arm64`, `x64`, etc.).
+    pub host_arch: String,
+    /// Combined platform+arch identifier (`darwin-arm64`, `darwin-x64`, `win32-x64`, `linux-x64`).
+    pub platform_arch: String,
+}
+
+fn current_host_platform_arch() -> (String, String, String) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    (os.to_string(), arch.to_string(), format!("{os}-{arch}"))
 }
 
 /// What the managed Gateway is doing, for the group list's "群聊服务启动中".
@@ -162,6 +182,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         gateway_url: inner.gateway_url.clone(),
         session_token: inner.session_token.clone(),
     });
+    let (host_platform, host_arch, platform_arch) = current_host_platform_arch();
     Ok(RuntimeConfig {
         api_base_url: inner.api_base_url.clone(),
         gateway_url: credentials.gateway_url,
@@ -178,6 +199,9 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         managed_runtime_error: view.error,
         portable: crate::process::runtime::portable_mode_active(),
         native_gateway: inner.native_gateway.is_some(),
+        host_platform,
+        host_arch,
+        platform_arch,
     })
 }
 

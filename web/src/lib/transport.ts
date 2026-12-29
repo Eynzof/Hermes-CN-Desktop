@@ -298,6 +298,37 @@ export async function fetchExternalProbe(
   }));
 }
 
+/** Raw browser byte fetch used by `external-conditional-fetch.ts` (keeps raw `fetch()` inside `transport.ts`). */
+export async function fetchExternalRawBytes(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<{ status: number; headers: Record<string, string>; rawBytes: Uint8Array }> {
+  return fetchExternalBrowser(
+    url,
+    {
+      method: "GET",
+      headers,
+      signal,
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+    },
+    async (response) => ({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      rawBytes: response.status === 304 ? new Uint8Array(0) : new Uint8Array(await response.arrayBuffer()),
+    }),
+  );
+}
+
+export {
+  fetchExternalConditionalJSON,
+  type ExternalConditionalJSONOptions,
+  type ExternalConditionalJSONResult,
+} from "./external-conditional-fetch";
+
 function sanitizeTransportText(text: string, redactSecrets?: readonly string[]): string {
   if (!text || !redactSecrets?.length) return text;
   let sanitized = text;
