@@ -1,5 +1,7 @@
 //! Anonymous feedback goes directly to the configured intake, never through Core.
 //! Keep only bounded, reviewable snapshots and short-lived upload state in memory.
+mod proxy;
+
 use super::api_proxy::is_blocked_external_ip;
 use super::debug_bundle::cloud::{self, Bundle, Capture, DebugEntry};
 use crate::identity::{AppIdentity, APP_IDENTITY, COMMUNITY_APP_IDENTIFIER};
@@ -11,7 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::Write;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -147,26 +149,50 @@ struct Api {
     base: String,
 }
 
+async fn resolve_host(domain: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    Ok(tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((domain, port)),
+    )
+    .await
+    .map_err(|_| NETWORK)?
+    .map_err(|_| NETWORK)?
+    .collect())
+}
+
 impl Api {
     async fn connect() -> Result<Self, String> {
-        let base = feedback_get_config().base_url;
+        Self::connect_with(
+            feedback_get_config().base_url,
+            resolve_host,
+            proxy::system_proxy,
+        )
+        .await
+    }
+
+    async fn connect_with(
+        base: String,
+        lookup: impl AsyncFnOnce(&str, u16) -> Result<Vec<SocketAddr>, String>,
+        system_proxy: impl FnOnce() -> Option<reqwest::Proxy>,
+    ) -> Result<Self, String> {
         let url = endpoint(&base).ok_or(DISABLED)?;
-        // Pin validated addresses for the life of this operation. A second DNS
-        // lookup, system proxy or redirect could otherwise bypass the IP guard.
         let mut builder = client_builder().https_only(true);
-        if let Some(domain) = url.domain() {
-            let addrs = tokio::time::timeout(
-                Duration::from_secs(5),
-                tokio::net::lookup_host((domain, url.port_or_known_default().unwrap_or(443))),
-            )
-            .await
-            .map_err(|_| NETWORK)?
-            .map_err(|_| NETWORK)?
-            .collect::<Vec<_>>();
-            if addrs.is_empty() || addrs.iter().any(|a| blocked(a.ip())) {
-                return Err(NETWORK.into());
+        // Only the fixed, TLS-authenticated intake may use the system proxy
+        // or a tunnel's synthetic DNS answers. Overrides must connect directly
+        // to the validated addresses, without a second lookup or a redirect.
+        if base == format!("{OFFICIAL}/api/feedback") {
+            if let Some(proxy) = system_proxy() {
+                builder = builder.proxy(proxy);
             }
-            builder = builder.resolve_to_addrs(domain, &addrs);
+        } else {
+            builder = builder.no_proxy();
+            if let Some(domain) = url.domain() {
+                let addrs = lookup(domain, url.port_or_known_default().unwrap_or(443)).await?;
+                if addrs.is_empty() || addrs.iter().any(|a| blocked(a.ip())) {
+                    return Err(NETWORK.into());
+                }
+                builder = builder.resolve_to_addrs(domain, &addrs);
+            }
         }
         Ok(Self {
             client: builder.build().map_err(|_| NETWORK)?,
@@ -295,7 +321,6 @@ impl Api {
 
 fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
 }
@@ -723,6 +748,90 @@ mod tests {
         assert!(validate_ticket("../admin", "fbt_123").is_err());
     }
 
+    #[tokio::test]
+    async fn only_the_exact_official_intake_skips_dns_pinning() {
+        let base = format!("{OFFICIAL}/api/feedback");
+        let api = Api::connect_with(
+            base.clone(),
+            async |_, _| panic!("the official intake must use the system resolver or proxy"),
+            || None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(api.base, base);
+        let server = MockServer::start().await;
+        assert!(api
+            .client
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap_err()
+            .is_builder());
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn custom_intakes_reject_fake_ips_and_mixed_dns_answers() {
+        for base in [
+            "https://feedback.example.org/v1",
+            "https://desktop.hermesagent.org.cn.example.org/api/feedback",
+            "https://desktop.hermesagent.org.cn:8443/api/feedback",
+            "https://desktop.hermesagent.org.cn/api/feedback/custom",
+        ] {
+            for bad in [
+                "198.18.0.1:443",
+                "198.19.254.20:443",
+                "[fc00::abcd]:443",
+                "127.0.0.1:443",
+            ] {
+                let result = Api::connect_with(
+                    base.into(),
+                    async |_, _| Ok(vec!["1.1.1.1:443".parse().unwrap(), bad.parse().unwrap()]),
+                    || panic!("a custom intake must never use a proxy"),
+                )
+                .await;
+                assert_eq!(result.err().as_deref(), Some(NETWORK), "{base} {bad}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn official_client_tunnels_https_through_the_configured_proxy() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = reqwest::Proxy::https(listener.local_addr().unwrap().to_string()).unwrap();
+        let api = Api::connect_with(
+            format!("{OFFICIAL}/api/feedback"),
+            async |_, _| panic!(),
+            || Some(proxy),
+        )
+        .await
+        .unwrap();
+        let tunnel = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            BufReader::new(stream)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        // Only a loopback target, even if the client accidentally bypasses the proxy.
+        let target = MockServer::start().await;
+        let address = target.address();
+        let request = api
+            .client
+            .get(format!("https://{address}/challenge"))
+            .send();
+        let (result, line) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, tunnel)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err()); // The test proxy closes after receiving CONNECT.
+        assert_eq!(line, format!("CONNECT {address} HTTP/1.1"));
+    }
+
     fn token() -> String {
         format!("fbt_{}", "a".repeat(64))
     }
@@ -731,7 +840,7 @@ mod tests {
     }
     fn api(server: &MockServer) -> Api {
         Api {
-            client: client_builder().build().unwrap(),
+            client: client_builder().no_proxy().build().unwrap(),
             base: server.uri(),
         }
     }
@@ -773,7 +882,9 @@ mod tests {
         let output = tempfile::TempDir::new().unwrap();
         let (preview, mut input) = fixture();
         input.contact = "my-contact".into();
-        input.description.push_str(" my-contact Bearer abcdefgh");
+        input
+            .description
+            .push_str(" macOS/Windows disk-space my-contact Bearer abcdefgh");
         for include in [true, false] {
             input.include_bundle = include;
             let path = export_to(output.path(), &preview.data, &input).unwrap();
@@ -789,6 +900,10 @@ mod tests {
             let report: Value = serde_json::from_str(&report).unwrap();
             assert_eq!(report["summary_json"], preview.data.summary);
             assert!(report["description"].as_str().unwrap().contains("启动时"));
+            assert!(report["description"]
+                .as_str()
+                .unwrap()
+                .contains("macOS/Windows disk-space"));
         }
     }
 

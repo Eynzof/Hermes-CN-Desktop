@@ -17,12 +17,19 @@ const ZIP_ERROR: &str = "无法生成反馈附件";
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r#"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#,
-        r#"|(?:fbt_|fbu_|github_pat_|sk-|gh[pousr]_|xox[bpars]-)[\w-]+|\b[0-9a-f]{32,}\b"#,
+        r#"|(?-u:\b)(?:fbt_|fbu_|github_pat_|sk-|gh[pousr]_|xox[bpars]-)[\w-]+|\b[0-9a-f]{32,}\b"#,
         r#"|(?:\+?86[- ]?)?1[3-9]\d[- ]?\d{4}[- ]?\d{4}|\+\d(?:[ -]?\d){7,14}"#,
         r#"|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b"#,
-        r#"|(?:[a-z][a-z0-9+.-]*://|[a-z]:[\\/]|\\\\|<HOME>|~?/)[^\r\n"']*"#,
+        r#"|/api/[^\s"'?#]*[?#][^\s"']*"#,
+        r#"|(?:[a-z][a-z0-9+.-]*://|[a-z]:[\\/]|\\\\|<HOME>|~[\\/]"#,
+        r#"|/(?:Users|home|var|tmp|etc|opt|private|Volumes|Library|Applications|System|root|usr|srv|mnt|media|run|bin|sbin|dev|proc|data|storage)/)[^\r\n"']*"#,
         r#"|(?:user(?:name)?|passwd|cookie|credential|webhook|contact|session_id|prompt|messages?|content|assistant|transcript|request_body|response_body)["']?\s*[:=][^\r\n]*"#,
     )).unwrap()
+});
+// Include whole identifiers in candidates: parsing the "d::" inside
+// "std::io::Error" in isolation would falsely identify a valid IPv6 address.
+static IPV6_CANDIDATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[a-z0-9_.]*:[a-z0-9_.]*:[a-z0-9_.:]*(?:%[a-z0-9_.-]+)?").unwrap()
 });
 static CHAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -32,10 +39,23 @@ static CHAT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) fn scrub(text: &str) -> String {
-    // Redact complete credentials before path masking can split bearer values.
-    PRIVATE
-        .replace_all(&redact_feedback_text(text), "[已隐藏]")
-        .into_owned()
+    // Handle credentials first, then IPv6 before its embedded IPv4 can be split.
+    let text = redact_feedback_text(text);
+    let text = IPV6_CANDIDATE.replace_all(&text, |caps: &regex::Captures<'_>| {
+        let token = &caps[0];
+        let addr = token
+            .split('%')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        let valid = |s: &str| s != "::" && s.parse::<std::net::Ipv6Addr>().is_ok();
+        if valid(addr) || addr.split_once(':').is_some_and(|(_, tail)| valid(tail)) {
+            "[已隐藏]".to_owned()
+        } else {
+            token.to_owned()
+        }
+    });
+    PRIVATE.replace_all(&text, "[已隐藏]").into_owned()
 }
 
 fn bounded(text: &str, limit: usize) -> &str {
@@ -108,7 +128,7 @@ impl Capture {
     fn build(self, root: &Path, smoke: &str, debug: Vec<DebugEntry>) -> Bundle {
         // Reading the record directly avoids runtime discovery, executable hashing
         // and legacy record migration while the kernel may be down.
-        let record = read_source(root, "current.json", 64 * 1024, false)
+        let record = read_source(root, &["current.json"], 64 * 1024, false)
             .and_then(|s| serde_json::from_str::<runtime::RuntimeInstallRecord>(&s).ok());
         let version = record
             .as_ref()
@@ -149,9 +169,7 @@ impl Capture {
         }
         recent.reverse();
         summary["frontend"] = Value::Array(recent);
-        while summary.to_string().len() > MAX_SUMMARY {
-            summary["frontend"].as_array_mut().unwrap().remove(0);
-        }
+        trim_frontend(&mut summary);
         let mut bundle = Bundle {
             summary,
             entries: Vec::new(),
@@ -189,7 +207,7 @@ impl Capture {
             for name in ["errors.log", "gateway.log", "gateway-watchdog.log"] {
                 bundle.add_log(&self.home, name, 512 * 1024);
             }
-            if let Some(config) = read_source(&self.home, "config.yaml", 256 * 1024, false) {
+            if let Some(config) = read_source(&self.home, &["config.yaml"], 256 * 1024, false) {
                 // Custom keys and multiline scalars can both contain secrets.
                 // Retain only the shape of known configuration sections.
                 if let Ok(Value::Object(map)) = serde_yaml::from_str::<Value>(&config) {
@@ -219,7 +237,7 @@ impl Capture {
                     bundle.add("config.yaml.redacted.txt", sections, false);
                 }
             }
-            if let Some(env) = read_source(&self.home, ".env", 128 * 1024, false) {
+            if let Some(env) = read_source(&self.home, &[".env"], 128 * 1024, false) {
                 let mut names = Vec::new();
                 for item in dotenvy::from_read_iter(env.as_bytes()) {
                     let Ok((key, _)) = item else { break };
@@ -240,6 +258,15 @@ impl Capture {
     }
 }
 
+fn trim_frontend(summary: &mut Value) {
+    while summary.to_string().len() > MAX_SUMMARY {
+        let Some(entries) = summary["frontend"].as_array_mut().filter(|a| !a.is_empty()) else {
+            break;
+        };
+        entries.remove(0);
+    }
+}
+
 fn valid_version(value: &str) -> bool {
     let raw = value.strip_prefix('v').unwrap_or(value);
     raw.len() <= 32
@@ -249,17 +276,31 @@ fn valid_version(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
 }
 
-fn read_source(root: &Path, relative: &str, limit: u64, tail: bool) -> Option<String> {
-    let path = root.join(relative);
-    let expected = fs::symlink_metadata(&path).ok()?;
+fn read_source(root: &Path, parts: &[&str], limit: u64, tail: bool) -> Option<String> {
     if !root.is_absolute()
         || root.is_symlink()
         || root
             .parent()
             .is_some_and(|p| p.ends_with("profiles") && p.is_symlink())
-        || path.parent()?.is_symlink()
+        || parts.is_empty()
+    {
+        return None;
+    }
+    // Windows canonicalization returns a verbatim path. Push native components
+    // on both sides so separators never depend on verbatim path normalization.
+    let mut path = root.to_owned();
+    let mut canonical = fs::canonicalize(root).ok()?;
+    for &part in parts {
+        if matches!(part, "" | "." | "..") || part.contains(['/', '\\', ':']) {
+            return None;
+        }
+        path.push(part);
+        canonical.push(part);
+    }
+    let expected = fs::symlink_metadata(&path).ok()?;
+    if path.parent()?.is_symlink()
         || !expected.is_file()
-        || fs::canonicalize(&path).ok()? != fs::canonicalize(root).ok()?.join(relative)
+        || fs::canonicalize(&path).ok()? != canonical
     {
         return None;
     }
@@ -336,14 +377,13 @@ impl Bundle {
     }
 
     fn add_log(&mut self, root: &Path, name: &str, limit: u64) {
-        let rel = format!("logs/{name}");
-        if let Some(contents) = read_source(root, &rel, limit, true) {
+        if let Some(contents) = read_source(root, &["logs", name], limit, true) {
             self.add(
                 name,
                 bounded(&log_text(&contents), limit as usize).to_owned(),
                 true,
             );
-        } else if root.join(rel).exists() {
+        } else if root.join("logs").join(name).exists() {
             self.warnings.push(format!("已跳过无法安全读取的 {name}"));
         }
     }
@@ -411,6 +451,134 @@ mod tests {
                 "错".repeat(4000)
             ),
         }
+    }
+
+    #[test]
+    fn reads_all_four_logs_from_canonical_roots() {
+        let temp = TempDir::new().unwrap();
+        // On Windows canonicalize returns a verbatim path. Build the fixture
+        // with native components so it doesn't share a separator bug with the reader.
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let home = root.join("profiles").join("active");
+        let names = [
+            "desktop-panic.log",
+            "errors.log",
+            "gateway.log",
+            "gateway-watchdog.log",
+        ];
+        for name in names {
+            let logs = if name == "desktop-panic.log" {
+                &root
+            } else {
+                &home
+            }
+            .join("logs");
+            fs::create_dir_all(&logs).unwrap();
+            fs::write(logs.join(name), format!("WARN {name}")).unwrap();
+        }
+        let bundle = capture(home).build(&root, "", vec![]);
+        assert!(bundle.warnings.is_empty(), "{:?}", bundle.warnings);
+        let bytes = bundle.zip(&bundle.defaults(), None).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        for name in names {
+            let mut line = String::new();
+            zip.by_name(name)
+                .unwrap()
+                .read_to_string(&mut line)
+                .unwrap();
+            assert_eq!(line, format!("WARN {name}"));
+        }
+    }
+
+    #[test]
+    fn source_rejects_separators_and_traversal_in_a_single_component() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("logs")).unwrap();
+        fs::write(root.join("logs").join("errors.log"), "unreviewed").unwrap();
+        for part in [
+            "logs/errors.log",
+            r"logs\errors.log",
+            "../logs/errors.log",
+            ".",
+            "..",
+            "",
+        ] {
+            assert!(read_source(root, &[part], 1024, true).is_none(), "{part}");
+        }
+        for part in ["", ".", "..", "/logs", r"C:\logs"] {
+            assert!(read_source(root, &["logs", part, "errors.log"], 1024, true).is_none());
+        }
+    }
+
+    #[test]
+    fn keeps_routes_protocols_and_embedded_sk_words_in_diagnostics() {
+        for safe in [
+            "disk-space",
+            "task-scheduler",
+            "macOS/Windows",
+            "HTTP/1.1",
+            "GET /api/sessions -> 500",
+            "2026-12-30T06:00:00Z",
+            "std::io::Error",
+        ] {
+            assert_eq!(log_text(safe), safe);
+        }
+    }
+
+    #[test]
+    fn masks_cloud_paths_endpoints_and_keys() {
+        for sensitive in [
+            "~/private-file",
+            "/Users/alice/private-file",
+            "/home/alice/private-file",
+            "/var/log/private-file",
+            "/tmp/private-file",
+            "/etc/private-file",
+            "/opt/private-file",
+            "/private/tmp/private-file",
+            "/Volumes/Disk Name/private-file",
+            "<HOME>/private-file",
+            r"C:\Program Files\private-file",
+            "D:/private-file",
+            r"\\server\share\private-file",
+            "https://example.org/private-file",
+            "wss://example.org/private-file",
+            "/api/sessions?name=private-file",
+            "sk-private-key",
+            "fbt_private",
+            "fbu_private",
+            "github_pat_private",
+            "ghp_private",
+            "xoxb-private",
+        ] {
+            assert_eq!(scrub(sensitive), "[已隐藏]", "{sensitive}");
+        }
+    }
+
+    #[test]
+    fn masks_bare_ipv6_including_scoped_and_ipv4_mapped_addresses() {
+        for addr in [
+            "2001:db8:1234:ABCD:1:2:3:4",
+            "2001:db8::1",
+            "fd00:abcd::",
+            "::1",
+            "fe80::1234%en0",
+            "::ffff:192.0.2.7",
+        ] {
+            assert_eq!(
+                scrub(&format!("peer={addr} closed")),
+                "peer=[已隐藏] closed"
+            );
+            assert_eq!(scrub(&format!("[{addr}]:9120")), "[[已隐藏]]:9120");
+        }
+    }
+
+    #[test]
+    fn oversized_summary_stops_when_the_last_frontend_entry_is_removed() {
+        let mut summary = json!({"other": "x".repeat(MAX_SUMMARY), "frontend": ["first"]});
+        trim_frontend(&mut summary);
+        assert_eq!(summary["frontend"], json!([]));
     }
 
     #[test]
@@ -532,7 +700,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_source(root.path(), "example", 18, true).unwrap(),
+            read_source(root.path(), &["example"], 18, true).unwrap(),
             "last line"
         );
         let mut bundle = capture(PathBuf::new()).build(root.path(), "", vec![]);
