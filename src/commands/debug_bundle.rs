@@ -53,32 +53,9 @@ static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     )).expect("valid token redaction regex")
 });
 static BOT_WEBHOOK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:https?://)?(?:open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\s"'<>]+"#)
+    Regex::new(r#"(?i)(?:https?://)?(?:open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\\\s"'<>]+"#)
         .expect("valid bot webhook regex")
 });
-static USER_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(/Users/|/home/|[a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>,;:]+(?:(?: [^\\/\s"'<>,;:]+)*([\\/]|$))?"#)
-        .expect("valid user path regex")
-});
-static HOME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    let home = dirs::home_dir()?;
-    home_pattern(home.to_str()?)
-});
-
-fn home_pattern(home: &str) -> Option<Regex> {
-    if home.len() <= 1 {
-        return None;
-    }
-    Regex::new(&format!(r#"{}([\\/\s"',;:]|$)"#, regex::escape(home))).ok()
-}
-
-fn redact_user_paths(input: &str, home: Option<&Regex>) -> String {
-    let text = home.map_or(std::borrow::Cow::Borrowed(input), |re| {
-        re.replace_all(input, "<HOME>$1")
-    });
-    USER_PATH_RE.replace_all(&text, "$1<USER>$2").into_owned()
-}
-
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([a-zA-Z0-9_.%-]+)["']?[ \t]*[:=][ \t]*|(--[a-zA-Z0-9_.-]+)[ \t]+"#)
         .expect("valid assignment regex")
@@ -95,6 +72,32 @@ static VALUE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static QUERY_VALUE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\A[^&\s#"']+"#).expect("valid query value regex"));
+static URL_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b([a-z][a-z0-9+.-]*://(?:[^/\\\s?#"<>'`]+@)?(\[[0-9a-f:]+\](?::\d+)?|[^/\\\s?#"<>'`:]+(?::\d+)?)[^\\\s?#"<>'`]*)\?(<query>|[^\\\s#"<>'`,;\)\]}]+)"#,
+    )
+    .expect("valid URL query regex")
+});
+// Keep the prefix and trailing separator as separate captures. Handles both
+// escaped Windows paths in JSON and ordinary user names containing spaces.
+static WIN_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?"#)
+        .expect("valid Windows home regex")
+});
+static UNIX_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(^|[^A-Za-z0-9_.-])(/(?:Users|home)/)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?"#)
+        .expect("valid Unix home regex")
+});
+static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+        .expect("valid email regex")
+});
+static EMAIL_SLUG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[^A-Za-z0-9_.-])[A-Za-z0-9._+]+-(?:(?:gmail|googlemail|outlook|hotmail|icloud|yahoo|qq|163|126|foxmail|protonmail|fastmail)-com|(?:proton|icloud)-me|(?:163|126)-net|qq-cn)($|[^A-Za-z0-9_-])",
+    )
+    .expect("valid email slug regex")
+});
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -881,7 +884,130 @@ fn redact_assignments(text: &str) -> String {
     out
 }
 
+fn is_allowlisted_url_host(host_port: &str) -> bool {
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower == "::1" {
+        return true;
+    }
+    lower
+        .parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+fn scrub_url_queries(text: &str) -> String {
+    URL_QUERY_RE
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let prefix = &caps[1];
+            let host_port = &caps[2];
+            let query = &caps[3];
+            if is_allowlisted_url_host(host_port) || query == "<query>" {
+                caps[0].to_string()
+            } else {
+                format!("{prefix}?<query>")
+            }
+        })
+        .into_owned()
+}
+
+fn current_home_variants() -> Vec<String> {
+    let mut raw_homes: Vec<String> = Vec::new();
+    for key in ["HOME", "USERPROFILE"] {
+        if let Ok(val) = std::env::var(key) {
+            raw_homes.push(val);
+        }
+    }
+    if let Some(dir) = dirs::home_dir() {
+        raw_homes.push(dir.to_string_lossy().into_owned());
+    }
+    let mut variants: Vec<String> = Vec::new();
+    for raw in raw_homes {
+        let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+        if trimmed.len() < 3 || (trimmed.len() == 2 && trimmed.ends_with(':')) {
+            continue;
+        }
+        variants.push(trimmed.to_string());
+        if trimmed.contains('\\') {
+            variants.push(trimmed.replace('\\', "\\\\"));
+            variants.push(trimmed.replace('\\', "/"));
+        }
+    }
+    variants.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    variants.dedup();
+    variants
+}
+
+fn replace_path_prefix_bounded(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || !text.contains(needle) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(needle) {
+        let start = cursor + rel;
+        let end = start + needle.len();
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let after_ok = text[end..].chars().next().is_none_or(|c| {
+            matches!(
+                c,
+                '/' | '\\' | '"' | '\'' | '`' | ',' | ';' | ':' | ')' | ']' | '}' | '<' | '>'
+            ) || c.is_whitespace()
+        });
+        if before_ok && after_ok {
+            out.push_str(&text[cursor..start]);
+            out.push_str(replacement);
+            cursor = end;
+        } else {
+            out.push_str(&text[cursor..end]);
+            cursor = end;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+enum PathFormat {
+    LocalBundle,
+    Cloud,
+}
+
+fn redact_user_paths(text: &str, homes: &[String], format: PathFormat) -> String {
+    let (exact, generic) = match format {
+        PathFormat::LocalBundle => ("<home>", "$1<home>$3"),
+        PathFormat::Cloud => ("<HOME>", "$1$2<USER>$3"),
+    };
+    let mut current = text.to_string();
+    for home in homes {
+        current = replace_path_prefix_bounded(&current, home, exact);
+    }
+    let current = WIN_HOME_RE.replace_all(&current, generic);
+    UNIX_HOME_RE.replace_all(&current, generic).into_owned()
+}
+
+fn scrub_emails(text: &str) -> String {
+    let text = EMAIL_RE.replace_all(text, "<email>");
+    EMAIL_SLUG_RE
+        .replace_all(&text, "${1}<email>${2}")
+        .into_owned()
+}
+
+/// Feedback preserves the OS-specific root, never the local username.
+pub fn redact_feedback_text(input: &str) -> String {
+    redact_diagnostic_text(input, PathFormat::Cloud)
+}
+
 pub(crate) fn redact_text(input: &str) -> String {
+    redact_diagnostic_text(input, PathFormat::LocalBundle)
+}
+
+fn redact_diagnostic_text(input: &str, format: PathFormat) -> String {
     let text = BOT_WEBHOOK_RE.replace_all(input, "***");
     let text = USERINFO_RE.replace_all(&text, "${1}***@");
     let text = redact_assignments(&text);
@@ -899,7 +1025,10 @@ pub(crate) fn redact_text(input: &str) -> String {
             captures[0].to_string()
         }
     });
-    redact_user_paths(&LONG_TOKEN_RE.replace_all(&text, "***"), HOME_RE.as_ref())
+    let text = LONG_TOKEN_RE.replace_all(&text, "***");
+    let text = scrub_url_queries(&text);
+    let text = redact_user_paths(&text, &current_home_variants(), format);
+    scrub_emails(&text)
 }
 
 fn is_sensitive_key(key: &str) -> bool {
@@ -929,7 +1058,7 @@ fn sanitize_component(value: &str) -> String {
     let out = value
         .chars()
         .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
+            '/' | '\\' | '\0' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
             c => c,
         })
@@ -947,7 +1076,7 @@ fn zip_err(err: zip::result::ZipError) -> AppError {
 
 fn debug_bundle_readme(window_title: &str) -> String {
     format!(
-        "{window_title} debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n请直接把整个 zip 发给开发者用于排查问题。\n"
+        "{window_title} debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n导出时已自动脱敏密钥凭据、邮箱地址、本机用户主目录用户名以及外部 URL 查询参数。\n请直接把整个 zip 发给开发者用于排查问题。\n"
     )
 }
 
@@ -976,17 +1105,31 @@ mod tests {
                 redact_json(&json!({(secret): secret})),
                 json!({"***": "***"})
             );
+            let escaped =
+                serde_json::to_string(&json!({"nested": json!({"value": secret}).to_string()}))
+                    .unwrap();
+            let clean: Value = serde_json::from_str(&redact_feedback_text(&escaped)).unwrap();
+            let inner: Value = serde_json::from_str(clean["nested"].as_str().unwrap()).unwrap();
+            assert_eq!(inner["value"], "***");
         }
     }
 
     #[test]
     fn masks_usernames_in_diagnostics() {
         let paths = r"/Users/alice/x /Users/alice2/y /home/bob/file C:\Users\carol\log C:\\Users\\carol\\log";
-        let home = home_pattern("/Users/alice");
+        let homes = ["/Users/alice".to_string()];
         assert_eq!(
-            redact_user_paths(paths, home.as_ref()),
+            redact_user_paths(paths, &homes, PathFormat::Cloud),
             r"<HOME>/x /Users/<USER>/y /home/<USER>/file C:\Users\<USER>\log C:\\Users\\<USER>\\log"
         );
+        let cloud = redact_feedback_text(
+            r"C:\Users\Jane Doe\log /home/bob/file jane@example.org https://example.org/home/docs?code=secret",
+        );
+        assert_eq!(
+            cloud,
+            r"C:\Users\<USER>\log /home/<USER>/file <email> https://example.org/home/docs?<query>"
+        );
+        assert_eq!(redact_feedback_text(&cloud), cloud);
         let out = redact_text(paths);
         for name in ["alice", "bob", "carol"] {
             assert!(!out.contains(name), "{out}");
@@ -1036,6 +1179,7 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
     fn redacts_auth_headers_proxy_urls_and_ticket_protocols() {
         let out = redact_text(
             "https://privateUser:p%40ss@host/p?token=privateA&profile=dev&token=privateB&api_key=privateC\n\
+             http://127.0.0.1:9120/p?token=privateA&profile=dev&token=privateB&api_key=privateC\n\
              url=?%74oken=private;privateTail,privateValue&mode=dev&token=<private>\n\
              HTTP_PROXY=http://privateHttp:privatePwd@proxy:8888\n\
              ALL_PROXY=socks5h://privateProxy:privatePass@proxy:1080\n\
@@ -1046,7 +1190,11 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
         for fragment in ["private", "p%40ss", "cHJpdmF0ZQ", "short"] {
             assert!(!out.contains(fragment), "{out}");
         }
-        assert!(out.contains("host/p?token=***&profile=dev&token=***&api_key=***"));
+        assert!(out.contains("https://***@host/p?<query>"), "{out}");
+        assert!(
+            out.contains("http://127.0.0.1:9120/p?token=***&profile=dev&token=***&api_key=***"),
+            "{out}"
+        );
         assert!(out.contains("proxy:1080"));
         assert_eq!(redact_text(&out), out);
     }
@@ -1225,5 +1373,114 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
         let custom = debug_bundle_readme("Example Reader");
         assert!(custom.starts_with("Example Reader debug 包。\n\n"));
         assert!(!custom.contains("Hermes Agent"));
+        assert!(custom.contains("邮箱"));
+        assert!(custom.contains("用户主目录"));
+        assert!(custom.contains("URL 查询参数"));
+    }
+
+    #[test]
+    fn scrubs_home_paths_emails_and_external_url_queries_preserving_readability() {
+        let input = concat!(
+            "mac=/Users/alice/Library/Application Support/Hermes/logs/app.log\n",
+            "linux=/home/bob/.config/hermes/config.yaml\n",
+            "win=C:\\Users\\张三\\AppData\\Roaming\\Hermes\\logs\\gateway.log\n",
+            "win_json=\"C:\\\\Users\\\\张三\\\\AppData\\\\Local\\\\Hermes\"\n",
+            "email=alice@example.com slug=/Users/alice/.stillfail/homes/alice-gmail-com/agy\n",
+            "cb=https://example.com/cb?code=secret&state=123\n",
+            "local=http://127.0.0.1:9120/api/sessions?limit=50&token=mySecretTok\n",
+            "web=https://example.com/home/docs keep=hermes-agent-cn pkg=pnpm@9.15.0\n",
+            "auth_url=https://alice:hunter2@api.example.com/v1/chat?foo=bar"
+        );
+        let out = redact_text(input);
+
+        for leaked in [
+            "/Users/alice",
+            "/home/bob",
+            "C:\\Users\\张三",
+            "C:\\\\Users\\\\张三",
+            "alice@example.com",
+            "alice-gmail-com",
+            "code=secret",
+            "state=123",
+            "mySecretTok",
+            "hunter2",
+        ] {
+            assert!(!out.contains(leaked), "leaked {leaked} in:\n{out}");
+        }
+
+        assert!(
+            out.contains("mac=<home>/Library/Application Support/Hermes/logs/app.log"),
+            "{out}"
+        );
+        assert!(
+            out.contains("linux=<home>/.config/hermes/config.yaml"),
+            "{out}"
+        );
+        assert!(
+            out.contains("win=<home>\\AppData\\Roaming\\Hermes\\logs\\gateway.log"),
+            "{out}"
+        );
+        assert!(
+            out.contains("win_json=\"<home>\\\\AppData\\\\Local\\\\Hermes\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("email=<email> slug=<home>/.stillfail/homes/<email>/agy"),
+            "{out}"
+        );
+        assert!(out.contains("cb=https://example.com/cb?<query>"), "{out}");
+        assert!(
+            out.contains("local=http://127.0.0.1:9120/api/sessions?limit=50&token=***"),
+            "{out}"
+        );
+        assert!(out.contains("web=https://example.com/home/docs"), "{out}");
+        assert!(out.contains("keep=hermes-agent-cn"), "{out}");
+        assert!(out.contains("pkg=pnpm@9.15.0"), "{out}");
+        assert!(
+            out.contains("auth_url=https://***@api.example.com/v1/chat?<query>"),
+            "{out}"
+        );
+        // Must be idempotent across repeated passes.
+        assert_eq!(redact_text(&out), out);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn scrubs_custom_env_home_directory() {
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", "/opt/custom-users/jane doe");
+        let out = redact_text("path=/opt/custom-users/jane doe/hermes/logs/app.log");
+        match prev {
+            Some(val) => std::env::set_var("HOME", val),
+            None => std::env::remove_var("HOME"),
+        }
+        assert_eq!(out, "path=<home>/hermes/logs/app.log");
+    }
+
+    #[test]
+    fn escaped_json_url_queries_stay_valid_json_and_zip_entries_are_windows_safe() {
+        let escaped = r#"{"payload":"{\"url\":\"https://example.com/cb?code=secret&state=123\",\"host\":\"mirror-aliyun-cn\",\"stream\":\"stream-live-io\"}"}"#;
+        let scrubbed = redact_text(escaped);
+        let outer: Value =
+            serde_json::from_str(&scrubbed).expect("outer JSON must stay valid after scrubbing");
+        let inner_raw = outer["payload"].as_str().unwrap();
+        let inner: Value =
+            serde_json::from_str(inner_raw).expect("inner escaped JSON must stay valid");
+        assert_eq!(inner["url"], "https://example.com/cb?<query>");
+        assert_eq!(inner["host"], "mirror-aliyun-cn");
+        assert_eq!(inner["stream"], "stream-live-io");
+
+        // Windows-illegal characters introduced by placeholders (<email>, <home>, ?<query>)
+        // must be sanitized in zip entry paths.
+        let safe = safe_entry_name(&redact_text(
+            "logs/alice@example.com/cb?code=secret/app.log",
+        ));
+        assert!(
+            !safe
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')),
+            "zip entry contains Windows-illegal chars: {safe}"
+        );
+        assert_eq!(safe, "logs/_email_/cb_code=secret/app.log");
     }
 }

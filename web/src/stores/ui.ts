@@ -148,6 +148,74 @@ export function applyBlobMotionMode(mode: BlobMotionMode): void {
   }
 }
 
+export interface ClassicModePrefs {
+  /** Esc stops active generation (never when search box is open, text is selected, or IME is composing). */
+  escStopsGeneration: boolean;
+  /** Always display a dedicated stop button while the agent is running. */
+  alwaysShowStopButton: boolean;
+  /** Keep multiline composer height when blurred while empty. */
+  keepMultilineOnBlur: boolean;
+  /** Disable message entrance motion for immediate snappy rendering. */
+  disableMessageMotion: boolean;
+  /** Clicking a model in the picker applies immediately without extra confirmation steps. */
+  instantModelPicker: boolean;
+}
+
+export const CLASSIC_MODE_KEY = "hermes.classic-mode";
+
+export const CLASSIC_MODE_KEYS = [
+  "escStopsGeneration",
+  "alwaysShowStopButton",
+  "keepMultilineOnBlur",
+  "disableMessageMotion",
+  "instantModelPicker",
+] as const;
+
+export type ClassicModeFlagKey = (typeof CLASSIC_MODE_KEYS)[number];
+
+export const DEFAULT_CLASSIC_MODE: ClassicModePrefs = {
+  escStopsGeneration: false,
+  alwaysShowStopButton: false,
+  keepMultilineOnBlur: false,
+  disableMessageMotion: false,
+  instantModelPicker: false,
+};
+
+export function normalizeClassicMode(value: unknown): ClassicModePrefs {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ...DEFAULT_CLASSIC_MODE };
+  }
+  const raw = value as Record<string, unknown>;
+  return {
+    escStopsGeneration: raw.escStopsGeneration === true,
+    alwaysShowStopButton: raw.alwaysShowStopButton === true,
+    keepMultilineOnBlur: raw.keepMultilineOnBlur === true,
+    disableMessageMotion: raw.disableMessageMotion === true,
+    instantModelPicker: raw.instantModelPicker === true,
+  };
+}
+
+export function applyClassicModeToDOM(prefs: ClassicModePrefs): void {
+  if (typeof document === "undefined") return;
+  if (prefs.disableMessageMotion) {
+    document.documentElement.setAttribute("data-classic-no-motion", "true");
+  } else {
+    document.documentElement.removeAttribute("data-classic-no-motion");
+  }
+}
+
+export function classicModeEnabledCount(prefs: ClassicModePrefs): number {
+  let count = 0;
+  for (const key of CLASSIC_MODE_KEYS) {
+    if (prefs[key]) count += 1;
+  }
+  return count;
+}
+
+export function isClassicModeAllOn(prefs: ClassicModePrefs): boolean {
+  return classicModeEnabledCount(prefs) === CLASSIC_MODE_KEYS.length;
+}
+
 export const DEFAULT_ASSISTANT_DISPLAY_NAME = "Hermes";
 export const ASSISTANT_DISPLAY_NAME_KEY = "hermes.assistant-display-name";
 export const ASSISTANT_AVATAR_KEY = "hermes.assistant-avatar-data-url";
@@ -233,6 +301,40 @@ export const blobMotionModeAtom = atom(
     applyBlobMotionMode(value);
   },
 );
+
+const classicModeBaseAtom = atom<ClassicModePrefs>(
+  normalizeClassicMode(readUiValue(CLASSIC_MODE_KEY, DEFAULT_CLASSIC_MODE)),
+);
+classicModeBaseAtom.onMount = (setValue) => {
+  const syncFromUiStore = () => {
+    const next = normalizeClassicMode(readUiValue(CLASSIC_MODE_KEY, DEFAULT_CLASSIC_MODE));
+    setValue(next);
+    applyClassicModeToDOM(next);
+  };
+  syncFromUiStore();
+  return subscribeUiKey(CLASSIC_MODE_KEY, syncFromUiStore);
+};
+
+export const classicModeAtom = atom(
+  (get) => get(classicModeBaseAtom),
+  (get, set, next: Partial<ClassicModePrefs> | ((prev: ClassicModePrefs) => ClassicModePrefs)) => {
+    const prev = get(classicModeBaseAtom);
+    const merged = typeof next === "function" ? next(prev) : { ...prev, ...next };
+    const value = normalizeClassicMode(merged);
+    if (writeUiValue(CLASSIC_MODE_KEY, value) === false) return;
+    set(classicModeBaseAtom, value);
+    applyClassicModeToDOM(value);
+  },
+);
+
+function syncClassicModeDomFromUiStore(): void {
+  applyClassicModeToDOM(normalizeClassicMode(readUiValue(CLASSIC_MODE_KEY, DEFAULT_CLASSIC_MODE)));
+}
+
+// Keep root `data-classic-no-motion` synchronized across profile switches and store reloads
+// even when the Settings page has never been mounted (P0-3).
+subscribeUiKey(CLASSIC_MODE_KEY, syncClassicModeDomFromUiStore);
+syncClassicModeDomFromUiStore();
 
 // Active profile name. Persisted in the UI SQLite store so refresh keeps
 // the user's choice. "default" is the upstream's reserved name for the root
@@ -501,6 +603,15 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
   } else {
     applyBlobMotionMode(store.get(blobMotionModeBaseAtom));
   }
+
+  // 2c. Classic interaction mode flags + root data-classic-no-motion sync
+  const classicRaw = readUiValue(CLASSIC_MODE_KEY, undefined);
+  const classicNormalized =
+    classicRaw !== undefined
+      ? normalizeClassicMode(classicRaw)
+      : store.get(classicModeBaseAtom);
+  store.set(classicModeBaseAtom as any, classicNormalized);
+  applyClassicModeToDOM(classicNormalized);
 
   // 3. Active profile (use readActiveProfileValue so normalized authoritative owner wins, R6 P0-1)
   const profile = readActiveProfileValue();

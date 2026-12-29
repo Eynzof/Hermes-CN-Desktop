@@ -164,6 +164,8 @@ describe("cloud diagnostics", () => {
   ])("masks standalone secrets and webhooks in text, object keys and values (%#)", (secret) => {
     expect(redactSummary("error " + secret + " failed")).toBe("error *** failed");
     expect(redact({ [secret]: secret })).toEqual({ "***": "***" });
+    const escaped = JSON.stringify({ nested: JSON.stringify({ value: secret }) });
+    expect(JSON.parse(JSON.parse(redactSummary(escaped)).nested)).toEqual({ value: "***" });
   });
 
   it("masks exact homes and user components without matching a partial username", () => {
@@ -172,6 +174,8 @@ describe("cloud diagnostics", () => {
     expect(redactUserPaths(paths, "/Users/alice")).toBe(safe);
     expect(redactUserPaths(safe, "/Users/alice")).toBe(safe);
     expect(redactSummary(paths)).not.toMatch(/alice|bob|carol/);
+    expect(redactSummary("C:\\Users\\Jane Doe\\log https://example.org/home/docs"))
+      .toBe("C:\\Users\\<USER>\\log https://example.org/home/docs");
     expect(redactSummary("C:\\\\Users\\\\carol\\\\log")).not.toContain("carol");
   });
 });

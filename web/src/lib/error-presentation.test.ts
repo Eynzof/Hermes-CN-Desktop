@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { presentError } from "./error-presentation";
+import { errorNoticeSignature, presentError } from "./error-presentation";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -10,7 +10,7 @@ describe("presentError", () => {
     ["Error code: 401 - invalid_api_key", "模型服务拒绝了 API Key", false],
     ["429 Too Many Requests", "请求太频繁，被模型服务限流了", true],
     ["Request timed out.", "模型响应超时", true],
-    ["This model's maximum context length is 128000 tokens", "对话超出了模型的上下文长度", true],
+    ["This model's maximum context length is 128000 tokens", "对话超出了模型的上下文长度", false],
     ["'claude-opus-5-5' is declared by multiple configured providers (custom:Micu, micu)", "这个模型在多个服务商下都有配置", false],
     ["503 Service Unavailable", "模型服务暂时不可用", true],
     ["连接已断开", "与内核的连接断开了", true],
@@ -138,5 +138,70 @@ describe("presentError", () => {
     vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "web" } });
     const webShown = presentError("Connection error: [Errno 65] No route to host");
     expect((webShown as { action?: unknown }).action).toBeUndefined();
+  });
+
+  it("provides zero-dead-end 1-click exits for all major non-retryable and retryable error families (H247 1.8)", () => {
+    // 401 -> navigate /models + secondary /subscriptions
+    expect(presentError("401 invalid_api_key")).toMatchObject({
+      signature: "invalid_api_key",
+      retryable: false,
+      action: { kind: "navigate", to: "/models" },
+      secondaryAction: { kind: "navigate", to: "/subscriptions" },
+    });
+
+    // 402 -> navigate /subscriptions + secondary /models
+    expect(presentError("402 insufficient_quota")).toMatchObject({
+      signature: "insufficient_balance",
+      retryable: false,
+      action: { kind: "navigate", to: "/subscriptions" },
+      secondaryAction: { kind: "navigate", to: "/models" },
+    });
+
+    // Context length -> compress_session (/compress) primary + 新开对话 secondary (not blindly retryable)
+    expect(presentError("maximum context length exceeded")).toMatchObject({
+      signature: "context_length_exceeded",
+      retryable: false,
+      action: { kind: "compress_session", command: "/compress" },
+      secondaryAction: { kind: "navigate", to: "/new" },
+    });
+
+    // 403 / region / SSL / timeout / network -> navigate /connection (never /advanced legacy alias)
+    expect(presentError("403 unsupported_country_region_territory")).toMatchObject({
+      signature: "forbidden_region",
+      retryable: false,
+      action: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("SSL: CERTIFICATE_VERIFY_FAILED")).toMatchObject({
+      signature: "ssl_cert_error",
+      secondaryAction: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("Request timed out.")).toMatchObject({
+      signature: "request_timeout",
+      secondaryAction: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("ECONNREFUSED 127.0.0.1:8080")).toMatchObject({
+      signature: "network_connection_failed",
+      secondaryAction: { kind: "navigate", to: "/connection" },
+    });
+
+    // 429 rate limit -> retryable + secondary fallback chain config
+    expect(presentError("429 Too Many Requests")).toMatchObject({
+      signature: "rate_limit",
+      retryable: true,
+      secondaryAction: { kind: "navigate", to: "/models" },
+    });
+
+    // Generic fallback -> retryable + secondary /debug diagnostics
+    const generic = presentError("unexpected provider hiccup");
+    expect(generic.retryable).toBe(true);
+    expect(generic.secondaryAction).toMatchObject({ kind: "navigate", to: "/debug" });
+
+    // Consecutive errors of the same family share the exact same signature
+    expect(errorNoticeSignature("429 Too Many Requests")).toBe(
+      errorNoticeSignature("Rate limit exceeded on gpt-6.3-astra"),
+    );
+    expect(errorNoticeSignature("401 invalid_api_key")).not.toBe(
+      errorNoticeSignature("429 Too Many Requests"),
+    );
   });
 });
