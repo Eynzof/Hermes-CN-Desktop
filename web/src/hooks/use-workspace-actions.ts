@@ -4,6 +4,8 @@ import { FsListResponse, type SessionSummary } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { persistentSessionIdOf } from "@/lib/session-map";
 import { explicitProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
+import { isAmbiguousBareWorkspaceKey } from "@/lib/workspace-session-guard";
 import {
   changeSessionWorkingDirectory,
   moveStoredSessionWorkspace,
@@ -226,11 +228,16 @@ export function useWorkspaceActions() {
     const targets = new Map<string, { target: RelocateSessionTarget; owner?: string }>();
     for (const entry of sessionRefsInWorkspace(from)) {
       const stored = persistentSessionIdOf(entry.sessionId);
+      if (!entry.scoped) {
+        if (!isLegacyBareKeyOwner(profile) || rowsByBare.get(stored) === null) continue;
+        if (isAmbiguousBareWorkspaceKey(entry.sessionId, explicitProfile(profile))) continue;
+      }
       const row = lookupRow(stored, entry.profile);
       const kernelCwd = normalizeWorkspacePath(row?.cwd);
       // 内核里已经在别处（被别的客户端改过）的不动；被内核“修”成上级目录的照样迁。
       if (kernelCwd && kernelCwd !== from && !isWorkspaceAncestor(kernelCwd, from)) continue;
-      const owner = entry.profile ?? row?.profile ?? profile ?? sessionProfileOf(stored) ?? undefined;
+      const recordedOwner = sessionProfileOf(entry.sessionId) ?? sessionProfileOf(stored);
+      const owner = entry.profile ?? row?.profile ?? recordedOwner ?? profile ?? undefined;
       const targetKey = `${explicitProfile(owner)}\0${stored}`;
       const known =
         Boolean(row) ||

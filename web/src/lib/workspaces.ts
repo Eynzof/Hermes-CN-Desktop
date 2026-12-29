@@ -1,8 +1,9 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
-import { isSharedSessionId, launchProfile } from "@/lib/session-profile";
+import { launchProfile } from "@/lib/session-profile";
 import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
+import { collectScopedWorkspaceIds, isAmbiguousBareWorkspaceKey } from "@/lib/workspace-session-guard";
 import { runtime } from "@/lib/runtime";
 /**
  * 一个项目：名字 + 零到多个文件夹，其中一个是主文件夹（`path`）。
@@ -474,13 +475,12 @@ function readRawSessionWorkspaceMap(): Record<string, string> {
 
 function withSessionIdAliases(map: Record<string, string>): Record<string, string> {
   const expanded = { ...map };
+  const launchOwner = launchProfile();
+  const scopedIds = collectScopedWorkspaceIds(map, currentConnectionScope());
   for (const [sessionId, workspacePath] of Object.entries(map)) {
-    // Composite keys are already scoped to (connection, profile, sessionId) and must not bleed onto bare aliases.
-    if (sessionId.startsWith("[")) continue;
+    if (sessionId.startsWith("[") || isAmbiguousBareWorkspaceKey(sessionId, launchOwner, scopedIds)) continue;
     for (const alias of resolveSessionIdAliases(sessionId, { includeExpired: true })) {
-      if (!expanded[alias]) {
-        expanded[alias] = workspacePath;
-      }
+      if (!expanded[alias]) expanded[alias] = workspacePath;
     }
   }
   return expanded;
@@ -555,14 +555,7 @@ export function rememberSessionWorkspace(
   rememberRecentWorkspacePath(normalizedPath);
 }
 
-/**
- * P0-6 profile-safe workspace lookup for a session row:
- * 1. Exact `(connection, profile, session_id)` override in the local workspace map.
- * 2. Authoritative Core `backendCwd` when present (conflicting Core paths always
- *    take precedence over ambiguous legacy bare mappings).
- * 3. Legacy bare `session_id` fallback ONLY when `backendCwd` is absent, the ID is
- *    not shared across profiles, and `profile` owns legacy bare keys.
- */
+/** P0-6 profile-safe workspace lookup: exact composite key → backendCwd → unambiguous legacy bare key. */
 export function resolveSessionWorkspaceForOwner(
   workspaceMap: Readonly<Record<string, string>>,
   sessionId: string | null | undefined,
@@ -571,15 +564,16 @@ export function resolveSessionWorkspaceForOwner(
 ): string {
   const cleanId = sessionId?.trim();
   if (cleanId) {
-    const scoped = normalizeWorkspacePath(
-      workspaceMap[scopedSessionKey({ id: cleanId, profile })],
-    );
+    const scoped = normalizeWorkspacePath(workspaceMap[scopedSessionKey({ id: cleanId, profile })]);
     if (scoped) return scoped;
   }
   const fromBackend = normalizeWorkspacePath(backendCwd);
   if (fromBackend) return fromBackend;
-  if (cleanId && !isSharedSessionId(cleanId) && isLegacyBareKeyOwner(profile)) {
-    return normalizeWorkspacePath(workspaceMap[cleanId]);
+  if (cleanId && isLegacyBareKeyOwner(profile)) {
+    const scopedIds = collectScopedWorkspaceIds(workspaceMap, currentConnectionScope());
+    if (!isAmbiguousBareWorkspaceKey(cleanId, launchProfile(), scopedIds)) {
+      return normalizeWorkspacePath(workspaceMap[cleanId]);
+    }
   }
   return "";
 }
@@ -640,6 +634,7 @@ export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
   const conn = currentConnectionScope();
   const allowBare = isLegacyBareKeyOwner(undefined);
   const launchOwner = launchProfile();
+  const scopedIds = collectScopedWorkspaceIds(rawMap, conn);
   const seen = new Set<string>();
   const out: WorkspaceSessionEntry[] = [];
   for (const [rawKey, workspacePath] of Object.entries(rawMap)) {
@@ -653,9 +648,7 @@ export function sessionRefsInWorkspace(path: string): WorkspaceSessionEntry[] {
       out.push({ sessionId: parsed.sessionId, profile: parsed.profile, scoped: true });
       continue;
     }
-    if (!allowBare || isSharedSessionId(rawKey)) continue;
-    // Owner's explicit scoped mapping (even to another path like /manual) supersedes any obsolete bare key.
-    if (scopedSessionKey({ id: rawKey, profile: launchOwner, connection: conn }) in rawMap) continue;
+    if (!allowBare || isAmbiguousBareWorkspaceKey(rawKey, launchOwner, scopedIds)) continue;
     const dedupe = `\0${rawKey}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
@@ -692,12 +685,13 @@ export function resolveSessionWorkspace(
 
   const map = readSessionWorkspaceMap();
   const allowBare = isLegacyBareKeyOwner(profile);
+  const scopedIds = allowBare ? collectScopedWorkspaceIds(map, currentConnectionScope()) : undefined;
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
     const fromScoped = normalizeWorkspacePath(map[scopedSessionKey({ id: key, profile })]);
     if (fromScoped) return fromScoped;
-    if (allowBare && !isSharedSessionId(key)) {
+    if (allowBare && !isAmbiguousBareWorkspaceKey(key, launchProfile(), scopedIds)) {
       const fromMap = normalizeWorkspacePath(map[key]);
       if (fromMap) return fromMap;
     }
@@ -708,20 +702,27 @@ export function resolveSessionWorkspace(
 export function mirrorSessionWorkspaceMapping(
   gatewaySessionId: string | null | undefined,
   persistentSessionId: string | null | undefined,
+  profile?: string | null,
 ): void {
   const gatewayId = gatewaySessionId?.trim();
   const persistentId = persistentSessionId?.trim();
   if (!gatewayId || !persistentId || gatewayId === persistentId) return;
-
   const map = readRawSessionWorkspaceMap();
-  const workspacePath = normalizeWorkspacePath(map[gatewayId] ?? map[persistentId]);
-  if (!workspacePath) return;
-
-  if (map[gatewayId] === workspacePath && map[persistentId] === workspacePath) {
-    return;
+  const cleanProfile = profile?.trim();
+  const keyA = cleanProfile ? scopedSessionKey({ id: gatewayId, profile: cleanProfile }) : gatewayId;
+  const keyB = cleanProfile ? scopedSessionKey({ id: persistentId, profile: cleanProfile }) : persistentId;
+  if (!cleanProfile) {
+    const scopedIds = collectScopedWorkspaceIds(map, currentConnectionScope());
+    const launchOwner = launchProfile();
+    if (
+      isAmbiguousBareWorkspaceKey(gatewayId, launchOwner, scopedIds) ||
+      isAmbiguousBareWorkspaceKey(persistentId, launchOwner, scopedIds)
+    ) return;
   }
-  map[gatewayId] = workspacePath;
-  map[persistentId] = workspacePath;
+  const workspacePath = normalizeWorkspacePath(map[keyA] ?? map[keyB]);
+  if (!workspacePath || (map[keyA] === workspacePath && map[keyB] === workspacePath)) return;
+  map[keyA] = workspacePath;
+  map[keyB] = workspacePath;
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
   rememberRecentWorkspacePath(workspacePath);
 }

@@ -435,7 +435,7 @@ async function performResume(
         }
         rememberSessionProfiles([[id, owner], [persistentId, owner], [gatewayId, owner]]);
         rememberSessionMapping(gatewayId, persistentId, owner, result);
-        mirrorSessionWorkspaceMapping(gatewayId, persistentId);
+        mirrorSessionWorkspaceMapping(gatewayId, persistentId, owner);
         if (!background || store.get(mountedSessionOwnerAtom)?.sessionIds.includes(id)) {
           store.set(gwSessionIdAtom, gatewayId);
         }
