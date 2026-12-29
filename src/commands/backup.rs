@@ -1017,11 +1017,12 @@ fn commit_restored_profile_state(
     target_profile: &str,
     target_home: &str,
 ) -> AppResult<()> {
-    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(target_home);
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
+    inner.invalidate_backend();
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
-    restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
+    restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
     Ok(())
 }
 
@@ -1100,8 +1101,18 @@ pub async fn backup_import_profile(
     };
 
     let imported_entries = stats.top_level_entries.clone();
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(AppError::ProfileSwitchInFlight);
+    };
+    let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
+    if let Err(err) = restart::stop_current_dashboard(&state, &lock).await {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
     if let Err(err) = install_staging_profile(&staging, &target_home) {
         let _ = fs::remove_dir_all(&staging);
+        super::runtime_manager::resume_current(&state, &lock).await?;
         return Ok(BackupImportResult {
             ok: false,
             canceled: false,
@@ -1118,33 +1129,10 @@ pub async fn backup_import_profile(
     }
     harden_secret_permissions(&target_home);
 
-    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
-        return Ok(BackupImportResult {
-            ok: false,
-            canceled: false,
-            target_profile_name: Some(target_profile),
-            hermes_home: Some(target_home.to_string_lossy().to_string()),
-            backup_path: Some(zip_path.to_string_lossy().to_string()),
-            imported_entries,
-            file_count: stats.file_count,
-            total_bytes: stats.total_bytes,
-            warnings: stats.warnings,
-            error: Some("备份已恢复为新 profile，但运行时正在切换中，请稍后手动切换。".to_string()),
-            ..Default::default()
-        });
-    };
-
-    let (host, port) = restart::host_and_port();
     let target_home_string = target_home.to_string_lossy().to_string();
     let previous_home_string = previous_home.to_string_lossy().to_string();
-    let respawn = restart::respawn_managed_dashboard(
-        &state,
-        &host,
-        port,
-        &target_home_string,
-        &previous_home_string,
-    )
-    .await;
+    let respawn =
+        restart::resume_locked(&state, &lock, &target_home_string, &previous_home_string).await;
 
     let base_result = |ok: bool,
                        api_base_url: Option<String>,
@@ -1222,7 +1210,7 @@ pub async fn backup_import_profile(
             None,
             None,
             None,
-            Some(format!("备份已恢复，但 dashboard 重启失败：{}", err)),
+            Some(format!("备份已恢复，但托管网关重启失败：{}", err)),
             Some(false),
         )),
     }
@@ -1738,8 +1726,8 @@ mod tests {
             assert_eq!(inner.current_profile, "restored-work");
             assert_eq!(inner.hermes_home, restored_home_str);
             assert!(
-                inner.yolo_mode,
-                "backup restore must sync inner.yolo_mode from restored profile"
+                !inner.yolo_mode,
+                "restoring a profile must not enable process-wide YOLO"
             );
             assert!(
                 sandbox.pure_offline(),

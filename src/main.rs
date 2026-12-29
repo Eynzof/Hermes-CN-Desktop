@@ -1,8 +1,7 @@
 // Hermes Agent 中文社区桌面版 — Tauri v2 entry point.
 //
 // Equivalent of hermes-cn-ui-v1/apps/desktop/src/main/bootstrap.ts + main.ts.
-// Resolves HERMES_HOME, reads sticky profile, ensures dashboard subprocess,
-// fetches session token, registers all IPC commands, opens the main window.
+// Resolves the sticky profile and attaches to a managed or external backend.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -16,43 +15,20 @@ use tauri::Manager;
 use hermes_agent_cn::background::{self, CloseWindowBehavior};
 use hermes_agent_cn::bootstrap::{
     acquire_managed_backend, connect_local_backend, connect_remote_backend, finalize_bootstrap,
-    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap,
-    install_bundled_runtime_for_bootstrap, record_bootstrap_error,
+    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap, record_bootstrap_error,
 };
 use hermes_agent_cn::commands;
 use hermes_agent_cn::commands::profiles::read_active_profile_sticky;
 use hermes_agent_cn::connection::{self, ConnectionBackend, ConnectionMode};
 use hermes_agent_cn::desktop_control;
-use hermes_agent_cn::process::{dashboard, instance, runtime, ui_update};
-use hermes_agent_cn::state::{AppState, DashboardHandle};
+use hermes_agent_cn::process::{instance, process_util, runtime, ui_update};
+use hermes_agent_cn::state::AppState;
 use hermes_agent_cn::system_resume;
 use hermes_agent_cn::tray;
 
-/// Build a `DashboardHandle` describing an externally-managed dev dashboard we
-/// merely attach to (and never spawn or own).
-fn external_dev_handle(api_base_url: String) -> DashboardHandle {
-    DashboardHandle {
-        api_base_url,
-        session_token: None,
-        owns_process: false,
-        command_program: None,
-        command_args: vec![],
-        gateway_runtime_dir: None,
-        gateway_lock_dir: None,
-        ownership_marker_path: None,
-        ownership_state: Some("external-dev".to_string()),
-        job_handle: None,
-        attached_pid: None,
-        child: None,
-        port_locks: None,
-        managed_gateway: None,
-        drop_stop_suppressed: false,
-    }
-}
-
 static RUNTIME_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
-fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboard::ShutdownBudget) {
+fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
     use tauri::Manager;
 
     if RUNTIME_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
@@ -60,99 +36,8 @@ fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str, budget: dashboar
         return;
     }
 
-    hermes_agent_cn::gateway_watchdog::mark_shutting_down();
-    // From here on startup and restarts start no dashboard; one spawned before
-    // this has its ownership marker written, found below (LIFE-06).
-    hermes_agent_cn::process::dashboard::mark_app_exiting();
-
-    let state = app.state::<AppState>();
-    let (gateway_ws, mut dashboard_handle, session_token, hermes_home) = match state.inner.lock() {
-        Ok(mut inner) => (
-            inner.gateway_ws.take(),
-            inner.dashboard_handle.take(),
-            inner.session_token.clone(),
-            inner.hermes_home.clone(),
-        ),
-        Err(err) => {
-            log::warn!(
-                "Failed to lock app state during {} shutdown: {}",
-                reason,
-                err
-            );
-            hermes_agent_cn::prevent_sleep::release_all();
-            background::release_gateway_jobs();
-            return;
-        }
-    };
-
-    if let Some(relay) = gateway_ws {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
-    commands::kanban_events::shutdown();
-
-    // Found before the handle stops: that stop removes the shared marker.
-    let registered_pid = dashboard_handle.as_ref().and_then(|handle| {
-        handle
-            .child
-            .as_ref()
-            .map(|child| child.id())
-            .or(handle.attached_pid)
-    });
-    let unregistered =
-        hermes_agent_cn::process::dashboard::own_unregistered_dashboards(registered_pid);
-
-    if let Some(ref mut handle) = dashboard_handle {
-        log::info!(
-            "Stopping desktop-owned dashboard during {} (budget={:?}, api={}, owns_process={}, marker={:?})",
-            reason,
-            budget,
-            handle.api_base_url,
-            handle.owns_process,
-            handle.ownership_marker_path
-        );
-        if !handle.stop_for_process_exit(session_token.as_deref(), &hermes_home, budget) {
-            log::warn!(
-                "Managed backend did not confirm stop during {} (budget={:?})",
-                reason,
-                budget
-            );
-        }
-    }
-
-    // Quit while startup (or a restart) was still waiting for the dashboard it
-    // spawned: no handle holds it yet (F-09).
-    for found in &unregistered {
-        log::info!(
-            "Stopping the dashboard this app started but had not registered yet during {} (api={}, pid={})",
-            reason,
-            found.api_base_url,
-            found.pid
-        );
-        if !hermes_agent_cn::process::dashboard::stop_unregistered_dashboard_with_budget(
-            found, budget,
-        ) {
-            log::warn!("Dashboard pid {} did not stop during {}", found.pid, reason);
-        }
-    }
-    if !unregistered.is_empty() {
-        // Also the root's gateway when the app runs on a named profile, as
-        // `DashboardHandle::stop_for_app_exit` does.
-        match budget {
-            dashboard::ShutdownBudget::Normal => {
-                hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_exit(&hermes_home);
-            }
-            dashboard::ShutdownBudget::Fast => {
-                hermes_agent_cn::gateway_watchdog::stop_app_gateways_for_fast_exit(&hermes_home);
-            }
-        }
-    }
-
-    // Drop any Windows gateway Job Objects only AFTER graceful gateway stop so
-    // clean exits never race JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
-    background::release_gateway_jobs();
-    hermes_agent_cn::prevent_sleep::release_all();
-    hermes_agent_cn::ui_store::checkpoint_wal(&hermes_home);
+    process_util::mark_app_exiting();
+    app.state::<AppState>().detach_for_exit();
 }
 
 #[cfg(target_os = "macos")]
@@ -508,11 +393,7 @@ mod win_end_session {
                 if wparam != 0 {
                     if let Some(app) = APP_HANDLE.get() {
                         crate::background::mark_explicit_quit_requested();
-                        crate::shutdown_owned_runtime(
-                            app,
-                            "WM_ENDSESSION",
-                            crate::dashboard::ShutdownBudget::Fast,
-                        );
+                        crate::shutdown_owned_runtime(app, "WM_ENDSESSION");
                     }
                     0
                 } else {
@@ -854,6 +735,7 @@ fn main() {
             });
         })
         .setup(move |app| {
+            let _ = app.state::<AppState>().desktop.set(app.handle().clone());
             use tauri::Manager;
             let state = app.state::<AppState>();
             commands::software_update::initialize(app.handle().clone());
@@ -981,26 +863,10 @@ fn main() {
 
             let boot_home_str = boot_home.to_string_lossy().to_string();
 
-            // 3. Resolve host/port
-            let host = std::env::var("HERMES_DESKTOP_API_HOST")
-                .unwrap_or_else(|_| "127.0.0.1".to_string());
-            let port: u16 = std::env::var("HERMES_DESKTOP_API_PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(dashboard::DEFAULT_DESKTOP_DASHBOARD_PORT);
-
-            // 4. Bootstrap mode flags. The window appears immediately; the
-            // dashboard is brought up off the critical path unless the
-            // emergency HERMES_DESKTOP_SYNC_BOOTSTRAP fallback is set.
-            let is_dev = std::env::var("HERMES_DESKTOP_DEV_URL").is_ok() || cfg!(debug_assertions);
             let async_bootstrap = std::env::var("HERMES_DESKTOP_SYNC_BOOTSTRAP").is_err();
-            let external_dev_dashboard = is_dev && dashboard::dev_external_dashboard_enabled();
-            let allow_external_agent = dashboard::external_agent_allowed();
-            let allow_port_fallback = !is_dev;
-
             // Seed AppState with the static fields the UI needs while it waits
             // (HERMES_HOME, profile name). finalize_bootstrap fills in the rest
-            // — apiBaseUrl/gatewayUrl/token — once the dashboard is up. The
+            // once the native gateway is available. The
             // bridge waits on the `runtime-status` "ready" event before mounting
             // the React app. See web/src/lib/tauri-bridge.ts.
             {
@@ -1048,16 +914,6 @@ fn main() {
                 }
             };
 
-            let options = dashboard::EnsureDashboardOptions {
-                host: host.clone(),
-                port,
-                hermes_home: boot_home_str.clone(),
-                allow_external_agent,
-                allow_port_fallback,
-                connection_mode: ConnectionMode::Managed,
-                remote_base_url: None,
-            };
-
             // Resolve the backend for this boot: env override → connection.json
             // local/remote attachment → managed runtime. An env URL without a token
             // is the one fatal misconfiguration (matching the official desktop).
@@ -1070,20 +926,16 @@ fn main() {
             };
 
             if matches!(backend, ConnectionBackend::Managed)
-                && !desktop_control::should_start_managed_runtime(
-                    &control,
-                    external_dev_dashboard,
-                )
+                && !desktop_control::should_start_managed_runtime(&control)
             {
                 finalize_offline_bootstrap(app.handle());
                 return Ok(());
             }
 
-            // --- Default path: bring the dashboard up in the background. ---
+            // --- Default path: connect to the managed gateway in the background. ---
             if async_bootstrap {
                 let app_handle = app.handle().clone();
                 let resource_dir = bundled_resource_dir.clone();
-                let host_for_task = host.clone();
                 let boot_home_for_task = boot_home_str.clone();
                 let base_for_task = base_str.clone();
                 let profile_for_task = current_profile.clone();
@@ -1099,30 +951,16 @@ fn main() {
                             let (handle, native) = connect_local_backend(&app_handle, &local).await;
                             (handle, native, ConnectionMode::Local)
                         }
-                        ConnectionBackend::Managed if external_dev_dashboard => {
-                            let api_base_url = dashboard::dashboard_base_url(&host_for_task, port);
-                            if !dashboard::probe_dashboard(&api_base_url).await {
-                                log::warn!(
-                                    "External dev dashboard mode: dashboard not reachable at {}",
-                                    api_base_url
-                                );
-                            }
-                            (
-                                external_dev_handle(api_base_url),
-                                None,
-                                ConnectionMode::Managed,
-                            )
-                        }
                         ConnectionBackend::Managed => {
                             match acquire_managed_backend(
                                 &app_handle,
-                                options,
+                                &boot_home_for_task,
                                 resource_dir,
                                 true,
                             )
                             .await
                             {
-                                Ok(b) => (b.handle, b.native_gateway, ConnectionMode::Managed),
+                                Ok(b) => (b.handle, Some(b.native_gateway), ConnectionMode::Managed),
                                 // Error already surfaced to the UI via runtime-status.
                                 Err(_) => return,
                             }
@@ -1188,34 +1026,6 @@ fn main() {
                 ConnectionBackend::Managed => {}
             }
 
-            if external_dev_dashboard {
-                let api_base_url = dashboard::dashboard_base_url(&host, port);
-                if !tauri::async_runtime::block_on(dashboard::probe_dashboard(&api_base_url)) {
-                    log::warn!(
-                        "External dev dashboard mode: dashboard not reachable at {}",
-                        api_base_url
-                    );
-                }
-                tauri::async_runtime::block_on(finalize_bootstrap(
-                    app.handle(),
-                    external_dev_handle(api_base_url),
-                    boot_home_str,
-                    base_str,
-                    current_profile,
-                    ConnectionMode::Managed,
-                ));
-                return Ok(());
-            }
-
-            // In sync mode the bundled-runtime install runs up front (blocking)
-            // so acquire_managed_dashboard below is told not to repeat it.
-            if !tauri::async_runtime::block_on(install_bundled_runtime_for_bootstrap(
-                app.handle(),
-                bundled_resource_dir.as_deref(),
-            )) {
-                return Ok(());
-            }
-
             let info = runtime::get_runtime_info(None);
             if info.current.is_none() && info.updates_configured {
                 // First run with the update channel configured but no managed
@@ -1229,7 +1039,7 @@ fn main() {
 
                 tauri::async_runtime::spawn(async move {
                     let backend =
-                        match acquire_managed_backend(&app_handle, options, resource_dir, false)
+                        match acquire_managed_backend(&app_handle, &boot_home_for_task, resource_dir, true)
                             .await
                         {
                             Ok(b) => b,
@@ -1238,7 +1048,7 @@ fn main() {
                     finalize_bootstrap_with_native_gateway(
                         &app_handle,
                         backend.handle,
-                        backend.native_gateway,
+                        Some(backend.native_gateway),
                         boot_home_for_task,
                         base_for_task,
                         profile_for_task,
@@ -1259,9 +1069,9 @@ fn main() {
             // block on the happy path — fast on a normal launch.
             let backend = match tauri::async_runtime::block_on(acquire_managed_backend(
                 app.handle(),
-                options,
+                &boot_home_str,
                 bundled_resource_dir.clone(),
-                false,
+                true,
             )) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1272,17 +1082,13 @@ fn main() {
             tauri::async_runtime::block_on(finalize_bootstrap_with_native_gateway(
                 app.handle(),
                 backend.handle,
-                backend.native_gateway,
+                Some(backend.native_gateway),
                 boot_home_str,
                 base_str,
                 current_profile,
                 ConnectionMode::Managed,
             ));
 
-            // Keep the managed dashboard/gateway alive: auto-restart it if the
-            // owned process dies unexpectedly, and start/revive the messaging
-            // gateway. Idempotent so switching into Managed mode later also
-            // shares this single spawn gate.
             hermes_agent_cn::supervisor::ensure_managed_background_tasks_started(app.handle());
             Ok(())
         })
@@ -1385,15 +1191,18 @@ fn main() {
             commands::memory::remove_memory_entry,
             commands::memory::write_user_profile,
             commands::notify::desktop_notify,
-            commands::ws_proxy::gateway_ws_open,
-            commands::ws_proxy::gateway_ws_send,
-            commands::ws_proxy::gateway_ws_close,
+            hermes_agent_cn::gateway_link::gateway_link_open,
+            hermes_agent_cn::gateway_link::gateway_link_send,
+            hermes_agent_cn::gateway_link::gateway_link_poll,
+            hermes_agent_cn::gateway_link::gateway_link_status,
+            hermes_agent_cn::gateway_link::gateway_link_close,
             commands::kanban_events::kanban_events_open,
             commands::kanban_events::kanban_events_close,
             commands::kanban_attachments::kanban_reveal_attachment,
             commands::soul_store::soul_store_read,
             commands::soul_store::soul_store_write,
             commands::soul_store::soul_store_remove,
+            commands::ui_store::desktop_outbox,
             commands::ui_store::ui_store_snapshot,
             commands::ui_store::ui_store_set_kv,
             commands::ui_store::ui_store_remove_kv,
@@ -1491,7 +1300,7 @@ fn main() {
             background::mark_explicit_quit_requested();
         }
         tauri::RunEvent::Exit => {
-            shutdown_owned_runtime(app_handle, "app exit", dashboard::ShutdownBudget::Normal);
+            shutdown_owned_runtime(app_handle, "app exit");
             drop(instance_guard.take());
         }
         #[cfg(target_os = "macos")]

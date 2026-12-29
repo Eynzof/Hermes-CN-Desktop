@@ -1,7 +1,9 @@
+import { sessionOwnerKey } from "./connection-scope";
 import type { GatewayEvent } from "@hermes/protocol";
 import type { getDefaultStore } from "jotai";
 import { getGatewayClient } from "@/lib/gateway-client";
-import { resolvePersistentSessionId } from "@/lib/session-map";
+import { eventReplayEpoch } from "@hermes/gateway-client";
+import { resolvePersistentSessionId, sessionAttachment } from "@/lib/session-map";
 import { attachedSessionOwner, launchProfile } from "@/lib/session-profile";
 import {
   extractRouteFromSessionPayload,
@@ -23,7 +25,7 @@ export type RouteRuntimeStore = ReturnType<typeof getDefaultStore>;
 const routeResumeWatermark = new Map<string, { seq: number; replayEpoch?: string }>();
 
 function watermarkKey(profile: string, sessionId: string): string {
-  return JSON.stringify([profile, sessionId]);
+  return sessionOwnerKey(profile, sessionId);
 }
 
 export function recordRouteResumeWatermark(
@@ -68,15 +70,11 @@ export function eventEnvelopeIdentity(event: GatewayEvent): {
 } {
   const outer = event as unknown as {
     profile?: unknown;
-    replay_epoch?: unknown;
     subscription_id?: unknown;
   };
   return {
     profile: typeof outer.profile === "string" ? outer.profile.trim() : "",
-    replayEpoch:
-      typeof outer.replay_epoch === "string" && outer.replay_epoch.trim()
-        ? outer.replay_epoch.trim()
-        : undefined,
+    replayEpoch: eventReplayEpoch(event),
     subscriptionId:
       typeof outer.subscription_id === "string" && outer.subscription_id.trim()
         ? outer.subscription_id.trim()
@@ -89,7 +87,8 @@ export function mountedOwner(store: RouteRuntimeStore, sid: string, persistentId
   if (mounted?.sessionIds.some((id) => id && (id === sid || id === persistentId))) return mounted.profile;
   if (store.get(gwSessionIdAtom) !== sid) return undefined;
   // Visiting a same-id copy changes the registry, not the running turn's owner.
-  return store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile ?? attachedSessionOwner(sid, persistentId);
+  return store.get(chatRuntimeBySessionAtom)[sid]?.ownerProfile ??
+    sessionAttachment(sid)?.owner ?? attachedSessionOwner(sid, persistentId);
 }
 
 /** Validate before coalescing (keyed only by sid), then recheck on delivery
@@ -103,7 +102,8 @@ export function resolveGatewayEventOwner(
   if (!sid) return undefined;
   const { profile, replayEpoch, subscriptionId } = eventEnvelopeIdentity(event);
   const client = getGatewayClient();
-  const tracked = client.resolveEventProfile?.(sid, replayEpoch, subscriptionId);
+  const tracked = client.resolveEventProfile?.(sid, replayEpoch, subscriptionId) ??
+    (event.type === "session.replay_gap" && !subscriptionId ? client.resolveEventProfile?.(sid) : undefined);
   if (tracked && profile && tracked !== profile) return undefined;
   if (!tracked && (client.hasAmbiguousProfile?.(sid) ||
       (client.isCanonicalGateway && (replayEpoch || subscriptionId)))) return undefined;

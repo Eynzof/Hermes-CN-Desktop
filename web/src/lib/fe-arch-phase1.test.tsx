@@ -106,13 +106,14 @@ describe("Phase 1 frontend architecture regression suite", () => {
       onopen: (() => void) | null = null;
       onclose: (() => void) | null = null;
       onerror: (() => void) | null = null;
-      onmessage: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
       constructor(public url: string) {
         FakeWS.instances.push(this);
       }
       open() {
         this.readyState = FakeWS.OPEN;
         this.onopen?.();
+        this.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready" } }) });
       }
       send() {}
       close() {

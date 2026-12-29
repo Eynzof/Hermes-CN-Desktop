@@ -29,6 +29,18 @@ importers:
         specifier: ^1.49.0
         version: 1.61.1
 
+  packages/gateway-client:
+    devDependencies:
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.5
+        version: 4.1.6(@types/node@25.9.1)(jsdom@26.1.0)(vite@6.4.2(@types/node@25.9.1)(yaml@2.9.1))
+
   packages/icons:
     devDependencies:
       '@testing-library/react':
@@ -58,6 +70,9 @@ importers:
 
   packages/protocol:
     dependencies:
+      '@hermes/gateway-client':
+        specifier: workspace:*
+        version: link:../gateway-client
       zod:
         specifier: ^3.24.0
         version: 3.25.76
@@ -171,6 +186,9 @@ importers:
       '@dnd-kit/utilities':
         specifier: ^3.2.2
         version: 3.2.2(react@19.2.6)
+      '@hermes/gateway-client':
+        specifier: workspace:*
+        version: link:../packages/gateway-client
       '@hermes/icons':
         specifier: workspace:*
         version: link:../packages/icons
@@ -277,6 +295,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^4.5.2
         version: 4.7.0(vite@6.4.2(@types/node@25.9.1)(yaml@2.9.1))
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0
@@ -2293,6 +2314,10 @@ packages:
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
+
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -5317,6 +5342,8 @@ snapshots:
   expect-type@1.3.0: {}
 
   extend@3.0.2: {}
+
+  fake-indexeddb@6.2.9: {}
 
   fdir@6.5.0(picomatch@4.0.4):
     optionalDependencies:

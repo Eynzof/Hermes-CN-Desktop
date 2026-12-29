@@ -15,7 +15,6 @@ import {
   importProfileBackupWithTransition,
   refreshGatewayUrlWithTransition,
   setYoloModeWithTransition,
-  switchProfileWithTransition,
 } from "./tauri-bridge-parts/transition-helpers";
 
 import type {
@@ -540,14 +539,7 @@ const tauriBridge = {
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
-    if (window.__HERMES_RUNTIME__?.nativeGateway) {
-      const result = await invokeCommand<SwitchProfileResult>("switch_profile", { input });
-      if (!result.softSwitched) {
-        await refreshGatewayUrlWithTransition({ settleTransition: true }).catch(() => {});
-      }
-      return result;
-    }
-    return switchProfileWithTransition(input);
+    return invokeCommand<SwitchProfileResult>("switch_profile", { input });
   },
 
   async getConnectionConfig(): Promise<ConnectionConfigView> {

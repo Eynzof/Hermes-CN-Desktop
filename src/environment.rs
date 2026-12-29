@@ -65,11 +65,12 @@ pub struct EnvironmentCheckResult {
     pub items: Vec<EnvironmentCheckItem>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EnvironmentCheckInput {
     pub api_base_url: String,
     pub hermes_home: String,
-    pub session_token: Option<String>,
+    pub auth: crate::state::DashboardAuth,
+    pub link_live: bool,
     pub current_profile: String,
 }
 
@@ -78,7 +79,8 @@ impl EnvironmentCheckInput {
         Self {
             api_base_url: inner.api_base_url.clone(),
             hermes_home: inner.hermes_home.clone(),
-            session_token: inner.session_token.clone(),
+            auth: inner.dashboard_auth(),
+            link_live: inner.gateway_links.is_live(),
             current_profile: inner.current_profile.clone(),
         }
     }
@@ -270,7 +272,9 @@ pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
 pub async fn collect_environment_check(input: EnvironmentCheckInput) -> EnvironmentCheckResult {
     let hermes_home_hint = input.hermes_home.clone();
     let api_base_url = input.api_base_url.clone();
-    let session_token = input.session_token.clone();
+    let auth = input.auth.clone();
+    let profile = input.current_profile.clone();
+    let link_live = input.link_live;
 
     // Offload blocking filesystem checks and all 8 CLI `--version` probes to
     // `spawn_blocking` (running the 8 CLI probes in parallel via `std::thread::scope`),
@@ -279,7 +283,8 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
         tokio::task::spawn_blocking(move || collect_blocking_environment_parts(hermes_home_hint));
 
     let dashboard_task = async move {
-        if api_base_url.trim().is_empty() {
+        use crate::state::DashboardAuth;
+        if api_base_url.trim().is_empty() || matches!(auth, DashboardAuth::Unavailable) {
             vec![
                 EnvironmentCheckItem::new(
                     "dashboard-api",
@@ -301,7 +306,54 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                     "Dashboard 尚未启动，无法检查 /api/ws",
                 ),
             ]
+        } else if let DashboardAuth::NativeGateway(native) = auth {
+            // The host link is shared. Diagnostics must not replace it or open a second one.
+            let status = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                crate::gateway_telemetry::fetch_status(&native, &profile),
+            )
+            .await;
+            let available = matches!(status, Ok(Ok(_)));
+            vec![
+                EnvironmentCheckItem::new(
+                    "dashboard-api",
+                    EnvironmentCheckCategory::Runtime,
+                    "网关 API",
+                    if available {
+                        EnvironmentCheckStatus::Ok
+                    } else {
+                        EnvironmentCheckStatus::Warning
+                    },
+                    true,
+                    if available {
+                        "已用当前档案票据获取网关状态"
+                    } else {
+                        "暂时无法获取当前档案的网关状态"
+                    },
+                )
+                .path(Some(api_base_url)),
+                EnvironmentCheckItem::new(
+                    "dashboard-ws",
+                    EnvironmentCheckCategory::Runtime,
+                    "网关 WebSocket",
+                    if link_live {
+                        EnvironmentCheckStatus::Ok
+                    } else {
+                        EnvironmentCheckStatus::Unknown
+                    },
+                    true,
+                    if link_live {
+                        "桌面端已连接 /api/ws"
+                    } else {
+                        "桌面端尚未建立 /api/ws 连接"
+                    },
+                ),
+            ]
         } else {
+            let session_token = match auth {
+                DashboardAuth::Token(token) => token,
+                _ => None,
+            };
             let (api_item, supports_ws) = tokio::join!(
                 check_dashboard_status(&api_base_url, session_token.as_deref()),
                 dashboard::dashboard_supports_ws(&api_base_url, session_token.as_deref()),
@@ -326,9 +378,9 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
                 "{}/api/ws",
                 api_base_url.trim_end_matches('/')
             )))
-            .recommendation((!supports_ws).then_some(
-                "确认 managed runtime 已启动且 session token 有效；必要时在状态栏重启内核",
-            ));
+            .recommendation(
+                (!supports_ws).then_some("检查外部服务是否在线，确认连接地址和登录凭据有效"),
+            );
             vec![api_item, ws_item]
         }
     };

@@ -1794,24 +1794,26 @@ export type ProfileSetupCommandResponse = z.infer<typeof ProfileSetupCommandResp
 
 // ── TUI Gateway JSON-RPC (/api/ws) ────────────────────────────────────
 
-export const SessionCreateResult = z.object({
+// The two UI adapters also read legacy dashboard replies. Validate only their
+// shared display fields here. Canonical RPC fields come from the pinned Core types.
+type CoreSnapshot = import("@hermes/gateway-client").CanonicalSnapshot;
+const SessionDisplay = z.object({
   session_id: z.string(),
-  stored_session_id: z.string().nullable().optional(),
   message_count: z.number().optional(),
   route: RouteView.nullish().transform((value) => value ?? undefined),
   info: SessionInfo.optional(),
-}).passthrough();
+}).passthrough() satisfies z.ZodType<Pick<CoreSnapshot, "session_id"> & Partial<Pick<CoreSnapshot, "message_count">>>;
+
+export const SessionCreateResult = SessionDisplay.extend({
+  stored_session_id: z.string().nullish(),
+});
 export type SessionCreateResult = z.infer<typeof SessionCreateResult>;
 
-export const SessionResumeResult = z.object({
-  session_id: z.string(),
+export const SessionResumeResult = SessionDisplay.extend({
   resumed: z.string().optional(),
-  message_count: z.number().optional(),
   last_sequence: z.number().optional(),
   yolo: z.boolean().optional(),
-  route: RouteView.nullish().transform((value) => value ?? undefined),
-  info: SessionInfo.optional(),
-}).passthrough();
+});
 export type SessionResumeResult = z.infer<typeof SessionResumeResult>;
 
 export const SessionTitleResult = z.object({
@@ -1820,25 +1822,11 @@ export const SessionTitleResult = z.object({
 }).passthrough();
 export type SessionTitleResult = z.infer<typeof SessionTitleResult>;
 
-export const CanonicalPromptAttachment = z.object({
-  path: z.string(),
-  mime: z.string(),
-});
-export type CanonicalPromptAttachment = z.infer<typeof CanonicalPromptAttachment>;
-
-export const PromptSubmitParams = z.object({
-  queued: z.boolean().optional(),
-  client_message_id: z.string().optional(),
-  submission_id: z.string().optional(),
-  input_id: z.string().optional(),
-  session_id: z.string(),
-  text: z.string(),
-  images: z.array(z.string()).optional(),
-  attachments: z.array(CanonicalPromptAttachment).optional(),
-  profile: z.string().optional(),
-  expected_route: z.string().optional(),
-});
-export type PromptSubmitParams = z.infer<typeof PromptSubmitParams>;
+// UI-only fields for the legacy dashboard. The canonical RPC contract lives in Core.
+export type PromptSubmitParams = import("@hermes/gateway-client").CanonicalSubmitParams & {
+  client_message_id?: string;
+  images?: string[];
+};
 
 export const SlashCompletionItem = z.object({
   text: z.string(),
@@ -2609,6 +2597,7 @@ export type SessionEditOriginal = z.infer<typeof SessionEditOriginal>;
 
 export const SessionEditResult = z.object({
   edited: z.boolean(),
+  admission_id: z.string().optional(),
   original: SessionEditOriginal.nullable().optional(),
   status: z.string().optional(),
   turn_id: z.string().optional(),
@@ -2619,6 +2608,8 @@ export type SessionEditResult = z.infer<typeof SessionEditResult>;
 
 export const SessionRegenerateResult = z.object({
   regenerated: z.boolean(),
+  admission_id: z.string().optional(),
+  client_message_id: z.string().optional(),
   removed: z.number(),
   text: z.string(),
   status: z.string().optional(),

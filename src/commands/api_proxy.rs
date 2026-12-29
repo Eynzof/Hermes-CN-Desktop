@@ -18,7 +18,11 @@ use tauri::State;
 
 use crate::cron_runs;
 use crate::error::AppError;
-use crate::process::dashboard::{build_gateway_url, fetch_session_token};
+use crate::process::dashboard::fetch_session_token;
+use crate::process::gateway_control::{
+    GatewayControlError, GatewayTicketPurpose, NativeGatewayClient,
+};
+use crate::process::ws_dialer::BackendSnapshot;
 use crate::session_archive;
 use crate::session_log;
 use crate::state::AppState;
@@ -36,27 +40,30 @@ const MAX_EXTERNAL_IMAGE_REDIRECTS: usize = 5;
 // unauthenticated requests with 401 JSON, but a misconfigured one could 302 →
 // /login. Following that silently would turn a 401 into a 200 whose body is
 // login-page HTML (and drop auth headers on a cross-host hop). Fail loud.
-static DASHBOARD_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+static LOOPBACK_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(DASHBOARD_PROXY_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("valid loopback proxy client")
+});
+static REMOTE_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(DASHBOARD_PROXY_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("valid dashboard proxy HTTP client")
+        .expect("valid remote proxy client")
 });
-static DASHBOARD_AUDIO_PROXY_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(DASHBOARD_AUDIO_PROXY_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("valid dashboard audio proxy HTTP client")
-});
-static UPLOAD_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .timeout(UPLOAD_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("valid upload HTTP client")
-});
+
+fn proxy_client(remote: bool) -> &'static reqwest::Client {
+    if remote {
+        &REMOTE_PROXY_HTTP_CLIENT
+    } else {
+        &LOOPBACK_PROXY_HTTP_CLIENT
+    }
+}
+
 static EXTERNAL_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(EXTERNAL_TIMEOUT)
@@ -606,7 +613,7 @@ pub async fn api_request_impl(
 
 /// How the proxied dashboard request authenticates.
 enum ProxyAuth<'a> {
-    /// Legacy loopback/local/remote-token: inject Bearer + X-Hermes-Session-Token.
+    /// Explicit Local and Remote token connections send both authentication headers.
     Token(Option<&'a str>),
     /// Gated remote: use the cookie-aware session client, inject no headers.
     Oauth(&'a crate::oauth_session::OauthSession),
@@ -617,7 +624,7 @@ enum ProxyAuth<'a> {
 
 /// Core implementation variant used by the Tauri command so local desktop
 /// intercepts can read both the active profile home and the profile root.
-/// Token-auth entry point (loopback/local + existing managed-mode tests).
+/// Token-auth entry point for an attached local service.
 pub async fn api_request_impl_with_home_base(
     input: ApiRequestInput,
     api_base_url: &str,
@@ -631,7 +638,7 @@ pub async fn api_request_impl_with_home_base(
         session_token,
         hermes_home,
         hermes_home_base,
-        crate::connection::ConnectionMode::Managed,
+        crate::connection::ConnectionMode::Local,
     )
     .await
 }
@@ -646,6 +653,9 @@ pub async fn api_request_impl_with_mode(
     hermes_home_base: &str,
     mode: crate::connection::ConnectionMode,
 ) -> Result<ApiRequestResult, AppError> {
+    if mode == crate::connection::ConnectionMode::Managed {
+        return Err(AppError::NotReady);
+    }
     api_request_impl_inner(
         input,
         api_base_url,
@@ -827,15 +837,8 @@ async fn api_request_impl_inner(
                 }),
             ));
         }
-        let result = crate::process::runtime::install_runtime_update(None).await;
-        let status = if result.ok { 200 } else { 503 };
-        let status_text = if result.ok {
-            "OK"
-        } else {
-            "Runtime Update Failed"
-        };
-        let body = serde_json::to_value(&result).unwrap_or_default();
-        return Ok(json_result(status, status_text, body));
+        // A stateless proxy has no ownership or restart guard.
+        return Err(AppError::NotReady);
     }
 
     // 5. Proxy to dashboard
@@ -855,12 +858,12 @@ async fn api_request_impl_inner(
     let http_method = method.parse().unwrap_or(reqwest::Method::GET);
     let mut req = match &auth {
         ProxyAuth::Token(_) | ProxyAuth::NativeGateway(_) => {
-            let client = if is_audio {
-                &*DASHBOARD_AUDIO_PROXY_HTTP_CLIENT
+            let request = proxy_client(is_remote).request(http_method, &full_url);
+            if is_audio {
+                request.timeout(DASHBOARD_AUDIO_PROXY_TIMEOUT)
             } else {
-                &*DASHBOARD_PROXY_HTTP_CLIENT
-            };
-            client.request(http_method, &full_url)
+                request
+            }
         }
         ProxyAuth::Oauth(session) => {
             // One cookie-aware client (30s default); override per-request for
@@ -931,6 +934,80 @@ async fn api_request_impl_inner(
     })
 }
 
+/// A retry uses the *rediscovered* origin and its own single-use ticket.
+/// Never replay mutations, profile management grants or arbitrary I/O errors.
+async fn native_request(
+    state: &AppState,
+    owner: &BackendSnapshot,
+    native: &NativeGatewayClient,
+    mut input: ApiRequestInput,
+    purpose: GatewayTicketPurpose,
+    profile: Option<&str>,
+) -> Result<ApiRequestResult, AppError> {
+    let method = input.method.as_deref().unwrap_or("GET");
+    let safe = purpose == GatewayTicketPurpose::NativeHttp
+        && (method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD"));
+    // Validate absolute paths against the original origin before a port change.
+    if input.path.starts_with("http://") || input.path.starts_with("https://") {
+        let target = url::Url::parse(&input.path)?;
+        let origin = url::Url::parse(&owner.base_url)?.origin();
+        if target.origin() != origin {
+            return Err(AppError::OriginViolation(origin.ascii_serialization()));
+        }
+        input.path = target[url::Position::BeforePath..].to_owned();
+    }
+    let mut rediscovered = None;
+    loop {
+        let client = rediscovered.as_ref().unwrap_or(native);
+        let retry = safe && rediscovered.is_none();
+        let ticket = client
+            .mint_ticket(purpose, profile, Duration::from_secs(5))
+            .await;
+        let response = match ticket {
+            Ok(ticket) => {
+                if rediscovered.is_some() {
+                    owner.check(state)?;
+                }
+                let result = api_request_impl_native_gateway_with_mode(
+                    input.clone(),
+                    &client.endpoint().api_origin,
+                    &ticket,
+                    &owner.home,
+                    &owner.home_base,
+                    owner.mode,
+                )
+                .await?;
+                if rediscovered.is_some() {
+                    owner.check(state)?;
+                }
+                if !retry || result.status != 503 {
+                    return Ok(result);
+                }
+                Some(result)
+            }
+            Err(
+                GatewayControlError::StaleOwner(_) | GatewayControlError::ControlSocketMissing(_),
+            ) if retry => None,
+            Err(err) => {
+                return Err(AppError::Internal(format!(
+                    "本地 Gateway 票据签发失败: {err}"
+                )))
+            }
+        };
+        owner.check(state)?;
+        let next = native.rediscover(Duration::from_secs(5)).await;
+        owner.check(state)?;
+        rediscovered = Some(match next {
+            Ok(next) => next,
+            Err(error) => {
+                return response.ok_or_else(|| {
+                    AppError::Internal(format!("本地 Gateway 重新发现失败: {error}"))
+                })
+            }
+        });
+    }
+}
+
 /// Shared desktop proxy path for native Tauri IPC.
 pub async fn api_request_from_state(
     app: &tauri::AppHandle,
@@ -944,7 +1021,7 @@ pub async fn api_request_from_state(
 /// loopback Browser Companion can never reach owner-only desktop routes or
 /// future native-only ticket issuance.
 pub async fn api_request_from_state_for_caller(
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<impl tauri::Runtime>,
     input: ApiRequestInput,
     state: &AppState,
     caller: ApiCaller,
@@ -961,16 +1038,15 @@ pub async fn api_request_from_state_for_caller(
         ));
     }
 
-    let (api_base_url, auth, hermes_home, hermes_home_base, mode) = {
+    let mut owner = {
         let inner = state.inner.lock()?;
-        (
-            inner.api_base_url.clone(),
-            inner.dashboard_auth(),
-            inner.hermes_home.clone(),
-            inner.hermes_home_base.clone(),
-            inner.connection_mode,
-        )
+        BackendSnapshot::capture(&inner)
     };
+    let mode = owner.mode;
+    let api_base_url = owner.base_url.clone();
+    let hermes_home = owner.home.clone();
+    let hermes_home_base = owner.home_base.clone();
+    let auth = &owner.auth;
 
     // Attached modes: the runtime-update intercept below manages the desktop
     // managed runtime, which is not what this shell is connected to.
@@ -988,10 +1064,32 @@ pub async fn api_request_from_state_for_caller(
         ));
     }
 
+    if url_path(&input.path) == "/api/hermes/update"
+        && input
+            .method
+            .as_deref()
+            .unwrap_or("GET")
+            .eq_ignore_ascii_case("POST")
+    {
+        use tauri::Manager;
+        let resources = app.path().resource_dir().ok();
+        let result = super::runtime_manager::install_update(state, resources.as_deref()).await?;
+        let (code, status) = if result.ok {
+            (200, "OK")
+        } else {
+            (503, "Runtime Update Failed")
+        };
+        return Ok(json_result(
+            code,
+            status,
+            serde_json::to_value(result).unwrap_or_default(),
+        ));
+    }
+
     // OAuth remote: cookie-authed proxy. The server may rotate AT/RT on the
     // response (captured by the jar) — persist promptly. A 401 with a
     // session_expired/unauthenticated envelope means re-login is needed.
-    if let crate::state::DashboardAuth::Oauth(session) = &auth {
+    if let crate::state::DashboardAuth::Oauth(session) = auth {
         let result = api_request_impl_oauth(
             input,
             &api_base_url,
@@ -1000,18 +1098,16 @@ pub async fn api_request_from_state_for_caller(
             &hermes_home_base,
         )
         .await?;
-        if session.take_dirty() {
-            crate::oauth_session::persist_if_dirty(&api_base_url, session);
-        }
+        owner.persist_rotated_cookies(state)?;
         if result.status == 401 && is_auth_expired_body(&result.body) {
-            emit_auth_expired(app, state, &api_base_url, &result.body);
+            emit_auth_expired(app, state, &owner, &result.body);
         }
         return Ok(result);
     }
 
     // Canonical local Gateway: mint a per-request single-use control-socket ticket.
     // Browser Companion must NEVER receive native-http / owner grants (Astra P0-03).
-    if let crate::state::DashboardAuth::NativeGateway(native) = &auth {
+    if let crate::state::DashboardAuth::NativeGateway(native) = auth {
         if caller == ApiCaller::BrowserCompanion {
             return Ok(json_result(
                 403,
@@ -1046,22 +1142,19 @@ pub async fn api_request_from_state_for_caller(
                 );
             }
         }
-        let ticket = native
-            .mint_ticket(purpose, target_profile.as_deref(), Duration::from_secs(5))
-            .await
-            .map_err(|err| AppError::Internal(format!("本地 Gateway 票据签发失败: {err}")))?;
-        return api_request_impl_native_gateway_with_mode(
+        return native_request(
+            state,
+            &owner,
+            native,
             routed_input,
-            &api_base_url,
-            &ticket,
-            &hermes_home,
-            &hermes_home_base,
-            mode,
+            purpose,
+            target_profile.as_deref(),
         )
         .await;
     }
 
-    let session_token = match &auth {
+    let session_token = match auth {
+        crate::state::DashboardAuth::Unavailable => return Err(AppError::NotReady),
         crate::state::DashboardAuth::Token(t) => t.clone(),
         crate::state::DashboardAuth::Oauth(_) | crate::state::DashboardAuth::NativeGateway(_) => {
             None
@@ -1076,11 +1169,8 @@ pub async fn api_request_from_state_for_caller(
         mode,
     )
     .await?;
-    // Remote tokens are static (entered in Settings or via env); the
-    // refresh-by-scraping-the-dashboard-HTML recovery below only applies to
-    // managed runtime and loopback local CLI dashboards, whose token may
-    // rotate on restart.
-    if first.status != 401 || mode == crate::connection::ConnectionMode::Remote {
+    // Only an explicitly attached local dashboard rotates a session token.
+    if first.status != 401 || mode != crate::connection::ConnectionMode::Local {
         return Ok(first);
     }
 
@@ -1099,11 +1189,9 @@ pub async fn api_request_from_state_for_caller(
         return Ok(first);
     }
 
-    let fresh_gateway_url = build_gateway_url(&api_base_url, fresh_token.as_deref());
-    {
+    if let Some(token) = fresh_token.clone() {
         let mut inner = state.inner.lock()?;
-        inner.session_token = fresh_token.clone();
-        inner.gateway_url = fresh_gateway_url;
+        owner.publish_token(&mut inner, token)?;
     }
 
     api_request_impl_with_mode(
@@ -1143,21 +1231,27 @@ fn is_auth_expired_body(body: &str) -> bool {
 
 /// Emit `connection-auth-expired` to the frontend so it can surface the
 /// re-login banner. Debounced to 5s (a burst of 401s must not storm the UI).
-fn emit_auth_expired(app: &tauri::AppHandle, state: &AppState, base_url: &str, body: &str) {
+fn emit_auth_expired(
+    app: &tauri::AppHandle<impl tauri::Runtime>,
+    state: &AppState,
+    owner: &BackendSnapshot,
+    body: &str,
+) {
     use tauri::Emitter;
-    {
-        let mut inner = match state.inner.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let now = std::time::Instant::now();
-        if let Some(last) = inner.last_auth_expired_emit {
-            if now.duration_since(last) < Duration::from_secs(5) {
-                return;
-            }
-        }
-        inner.last_auth_expired_emit = Some(now);
+    let mut inner = match state.inner.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if !owner.matches(&inner) {
+        return;
     }
+    let now = std::time::Instant::now();
+    if let Some(last) = inner.last_auth_expired_emit {
+        if now.duration_since(last) < Duration::from_secs(5) {
+            return;
+        }
+    }
+    inner.last_auth_expired_emit = Some(now);
     let json = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
     let reason = json
         .get("error")
@@ -1170,7 +1264,7 @@ fn emit_auth_expired(app: &tauri::AppHandle, state: &AppState, base_url: &str, b
         .map(String::from);
     let _ = app.emit(
         "connection-auth-expired",
-        serde_json::json!({ "baseUrl": base_url, "reason": reason, "loginUrl": login_url }),
+        serde_json::json!({ "baseUrl": owner.base_url, "reason": reason, "loginUrl": login_url }),
     );
 }
 
@@ -1494,6 +1588,25 @@ pub async fn upload_file_impl_with_gateway_ticket(
     session_token: Option<&str>,
     gateway_ticket: Option<&str>,
 ) -> Result<ApiRequestResult, AppError> {
+    let remote = gateway_ticket.is_none()
+        && crate::process::gateway_control::validate_loopback_bare_origin(api_base_url).is_err();
+    upload_with_client(
+        input,
+        api_base_url,
+        session_token,
+        gateway_ticket,
+        proxy_client(remote),
+    )
+    .await
+}
+
+async fn upload_with_client(
+    input: UploadFileInput,
+    api_base_url: &str,
+    session_token: Option<&str>,
+    gateway_ticket: Option<&str>,
+    client: &reqwest::Client,
+) -> Result<ApiRequestResult, AppError> {
     use base64::Engine;
 
     ensure_upload_base64_size(input.data.len())?;
@@ -1521,7 +1634,7 @@ pub async fn upload_file_impl_with_gateway_ticket(
     };
 
     let url = format!("{}{}", api_base_url.trim_end_matches('/'), target);
-    let mut req = UPLOAD_HTTP_CLIENT.post(&url).multipart(form);
+    let mut req = client.post(&url).timeout(UPLOAD_TIMEOUT).multipart(form);
 
     if let Some(ticket) = gateway_ticket {
         req = req.header("X-Hermes-Gateway-Ticket", ticket);
@@ -1557,11 +1670,13 @@ pub async fn upload_file(
     input: UploadFileInput,
     state: State<'_, AppState>,
 ) -> Result<ApiRequestResult, AppError> {
-    let (api_base_url, auth) = {
+    let owner = {
         let inner = state.inner.lock()?;
-        (inner.api_base_url.clone(), inner.dashboard_auth())
+        BackendSnapshot::capture(&inner)
     };
-    match auth {
+    let client = proxy_client(owner.mode == crate::connection::ConnectionMode::Remote);
+    match &owner.auth {
+        crate::state::DashboardAuth::Unavailable => Err(AppError::NotReady),
         crate::state::DashboardAuth::NativeGateway(native) => {
             let profile = input
                 .profile
@@ -1578,12 +1693,22 @@ pub async fn upload_file(
                 .map_err(|err| {
                     AppError::Internal(format!("本地 Gateway 上传票据签发失败: {err}"))
                 })?;
-            upload_file_impl_with_gateway_ticket(input, &api_base_url, None, Some(&ticket)).await
+            owner.check(&state)?;
+            upload_with_client(input, &owner.base_url, None, Some(&ticket), client).await
         }
         crate::state::DashboardAuth::Token(session_token) => {
-            upload_file_impl(input, &api_base_url, session_token.as_deref()).await
+            upload_with_client(
+                input,
+                &owner.base_url,
+                session_token.as_deref(),
+                None,
+                client,
+            )
+            .await
         }
-        crate::state::DashboardAuth::Oauth(_) => upload_file_impl(input, &api_base_url, None).await,
+        crate::state::DashboardAuth::Oauth(session) => {
+            upload_with_client(input, &owner.base_url, None, None, session.client()).await
+        }
     }
 }
 
@@ -1729,5 +1854,363 @@ mod external_request_tests {
         assert!(captured.contains("Bearer sk-sensitive"));
         proxy_thread.join().expect("proxy thread");
         target.verify().await;
+    }
+}
+
+#[cfg(test)]
+mod auth_retry_tests {
+    use super::*;
+    use crate::connection::{self, ConnectionConfig, ConnectionMode, RemoteAuthMode};
+    use std::sync::Arc;
+    use wiremock::{
+        matchers::{header, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    struct Env(&'static str, Option<std::ffi::OsString>);
+    impl Env {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let guard = Self(key, std::env::var_os(key));
+            std::env::set_var(key, value);
+            guard
+        }
+    }
+    impl Drop for Env {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(value) => std::env::set_var(self.0, value),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    fn version() -> ApiRequestInput {
+        ApiRequestInput {
+            path: "/api/version".into(),
+            method: None,
+            body: None,
+            headers: None,
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn concurrent_401s_both_retry_with_the_same_rotated_dashboard_token() {
+        let _token = Env::set("HERMES_DESKTOP_SESSION_TOKEN", "rotated");
+        let app = tauri::test::mock_app();
+        let server = MockServer::start().await;
+        for (token, code) in [("old", 401), ("rotated", 200)] {
+            Mock::given(path("/api/version"))
+                .and(header("Authorization", format!("Bearer {token}")))
+                .respond_with(ResponseTemplate::new(code))
+                .expect(2)
+                .mount(&server)
+                .await;
+        }
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.connection_mode = ConnectionMode::Local;
+            inner.session_token = Some("old".into());
+        }
+        let request = || {
+            api_request_from_state_for_caller(
+                app.handle(),
+                version(),
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+        };
+        let (a, b) = tokio::join!(request(), request());
+        assert_eq!((a.unwrap().status, b.unwrap().status), (200, 200));
+        assert_eq!(
+            state.inner.lock().unwrap().session_token.as_deref(),
+            Some("rotated")
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rotated_cookie_is_persisted_across_main_link_cycles_but_not_backend_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = Env::set("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let app = tauri::test::mock_app();
+        let server = MockServer::start().await;
+        let state = Arc::new(AppState::new());
+        let session = crate::oauth_session::session_for(&server.uri()).unwrap();
+        connection::write_config(&ConnectionConfig {
+            mode: ConnectionMode::Remote,
+            remote_url: Some(server.uri()),
+            remote_auth_mode: RemoteAuthMode::Oauth,
+            ..Default::default()
+        })
+        .unwrap();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = server.uri();
+            inner.connection_mode = ConnectionMode::Remote;
+            inner.oauth_session = Some(session.clone());
+        }
+        for (value, switch) in [("rotated", false), ("stale", true)] {
+            let pending = state.clone();
+            Mock::given(path("/api/version"))
+                .respond_with(move |_: &wiremock::Request| {
+                    if switch {
+                        pending.inner.lock().unwrap().invalidate_backend();
+                    } else {
+                        crate::gateway_link::cycle_link(&pending);
+                    }
+                    ResponseTemplate::new(200).insert_header(
+                        "set-cookie",
+                        format!("hermes_session_rt={value}; Path=/; HttpOnly"),
+                    )
+                })
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let response = api_request_from_state_for_caller(
+                app.handle(),
+                version(),
+                &state,
+                ApiCaller::NativeDesktop,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(session.export_cookies()[0].value, value);
+            assert_eq!(
+                connection::read_config().remote_session.unwrap()[0].value,
+                "rotated"
+            );
+        }
+        crate::oauth_session::drop_session(&server.uri());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod native_retry_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    use wiremock::{
+        matchers::{header, method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    use crate::process::gateway_control::GatewayEndpoint;
+    use tauri::Manager;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Scenario {
+        Unavailable,
+        StaleOwner,
+        MissingSocket,
+        Upload,
+    }
+    use Scenario::*;
+
+    /// A real Unix control exchange and a read-only attach CLI fixture.
+    /// A second HTTP listener makes reuse of either the first URL or ticket observable.
+    async fn exercise(
+        verb: &str,
+        scenario: Scenario,
+        switch: bool,
+        retry_status: u16,
+    ) -> Result<u16, AppError> {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Delay publishing the control socket until the attach CLI runs.
+        let missing = scenario == MissingSocket;
+        let socket = home.join(if missing {
+            "pending.sock"
+        } else {
+            "gateway.sock"
+        });
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(AppState::new());
+        let state = app.state::<AppState>();
+        let first = MockServer::start().await;
+        let second = MockServer::start().await;
+        let can_retry = !switch && verb != "POST";
+        let upload = scenario == Upload;
+        Mock::given(method(verb))
+            .and(path(if upload {
+                "/api/upload"
+            } else {
+                "/api/version"
+            }))
+            .and(header("X-Hermes-Gateway-Ticket", "ticket-0"))
+            .respond_with(ResponseTemplate::new(if upload { 201 } else { 503 }))
+            .expect(u64::from(!missing && scenario != StaleOwner))
+            .mount(&first)
+            .await;
+        Mock::given(method(verb))
+            .and(path("/api/version"))
+            .and(header("X-Hermes-Gateway-Ticket", "ticket-1"))
+            .respond_with(ResponseTemplate::new(retry_status))
+            .expect(u64::from(can_retry))
+            .mount(&second)
+            .await;
+
+        let endpoint = GatewayEndpoint {
+            profile_id: home.to_string_lossy().into_owned(),
+            instance_id: "old".into(),
+            authority_epoch: 1,
+            runtime_protocol: 1,
+            api_origin: first.uri(),
+            capabilities: vec!["session-authority-v1".into()],
+            supervisor: String::new(),
+            control_home: None,
+            code_sha: None,
+            transport: None,
+        };
+        let next = GatewayEndpoint {
+            instance_id: "new".into(),
+            api_origin: second.uri(),
+            ..endpoint.clone()
+        };
+        let marker = home.join("discovery");
+        let native = Arc::new(NativeGatewayClient::new(
+            endpoint,
+            Some("/bin/sh".into()),
+            vec![
+                "-c".into(),
+                r#"test "$1 $2 $3" = 'gateway attach --json' || exit 9
+                echo discovery >> "$MARKER"
+                dir="$(dirname "$MARKER")"
+                if test -S "$dir/pending.sock"; then
+                    mv "$dir/pending.sock" "$dir/gateway.sock" || exit 8
+                fi
+                echo "$VERDICT""#
+                    .into(),
+                "hermes".into(),
+            ],
+            vec![
+                ("MARKER".into(), marker.to_string_lossy().into_owned()),
+                (
+                    "VERDICT".into(),
+                    serde_json::json!({"state":"ready","endpoint":next}).to_string(),
+                ),
+            ],
+        ));
+        let owner = {
+            let mut inner = state.inner.lock().unwrap();
+            inner.api_base_url = first.uri();
+            inner.native_gateway = Some(native.clone());
+            BackendSnapshot::capture(&inner)
+        };
+        let handle = app.handle().clone();
+        let tickets = tokio::spawn(async move {
+            let control_state = handle.state::<AppState>();
+            for i in usize::from(missing)..=usize::from(can_retry) {
+                let (pipe, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(pipe);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(
+                    req["params"]["instance_id"],
+                    if i == 0 { "old" } else { "new" }
+                );
+                assert_eq!(req["params"]["purpose"], "native-http");
+                if switch {
+                    control_state.inner.lock().unwrap().invalidate_backend();
+                } else {
+                    crate::gateway_link::cycle_link(&control_state);
+                }
+                let reply = serde_json::json!({"id":1,"protocol":1,"ok":true,"result":{
+                    "profile_id":req["params"]["profile_id"],
+                    "instance_id": if scenario == StaleOwner || i==1 {"new"} else {"old"}, "ticket":format!("ticket-{i}")}});
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let input = ApiRequestInput {
+            path: format!("{}/api/version?view=brief", first.uri()),
+            method: Some(verb.into()),
+            headers: None,
+            body: None,
+        };
+        let result = if upload {
+            upload_file(
+                UploadFileInput {
+                    session_id: "session".into(),
+                    name: "file.txt".into(),
+                    data: "YQ==".into(),
+                    r#type: Some("text/plain".into()),
+                    profile: None,
+                    kanban_board: None,
+                    kanban_task: None,
+                },
+                state.clone(),
+            )
+            .await
+        } else {
+            native_request(
+                &state,
+                &owner,
+                &native,
+                input,
+                GatewayTicketPurpose::NativeHttp,
+                None,
+            )
+            .await
+        };
+        tokio::time::timeout(Duration::from_secs(2), tickets)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(marker)
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            usize::from(can_retry)
+        );
+        assert_eq!(state.inner.lock().unwrap().api_base_url, first.uri());
+        result.map(|r| r.status)
+    }
+
+    #[tokio::test]
+    async fn rediscovery_survives_main_link_cycles_and_remints_once_for_safe_reads_only() {
+        assert_eq!(exercise("GET", StaleOwner, false, 200).await.unwrap(), 200);
+        assert_eq!(
+            exercise("HEAD", Unavailable, false, 204).await.unwrap(),
+            204
+        );
+        assert_eq!(exercise("GET", Unavailable, false, 503).await.unwrap(), 503);
+        assert_eq!(
+            exercise("POST", Unavailable, false, 200).await.unwrap(),
+            503
+        );
+        assert!(exercise("POST", StaleOwner, false, 200).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_control_socket_is_rediscovered_only_for_safe_reads() {
+        assert_eq!(
+            exercise("GET", MissingSocket, false, 200).await.unwrap(),
+            200
+        );
+        assert!(exercise("POST", MissingSocket, false, 200).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn native_upload_survives_a_main_link_cycle_during_ticket_mint() {
+        assert_eq!(exercise("POST", Upload, false, 201).await.unwrap(), 201);
+    }
+
+    #[tokio::test]
+    async fn stale_generation_cannot_rediscover_or_replay() {
+        assert!(exercise("GET", StaleOwner, true, 200).await.is_err());
     }
 }

@@ -93,7 +93,7 @@
 - **调试包导出 + 环境自检**：`src/commands/debug_bundle.rs`、`src/environment.rs`、`src/path_resolver.rs`
 - **桌面端自更新 + CN 网盘镜像**（百度/夸克盘）：`src/commands/desktop_update.rs`
 - **SQLite 回合统计分析**：`src/ui_store.rs`、`web/src/routes/analytics.tsx`
-- **WS-only 网关 + Rust 中继兜底**（webview 拦 `ws://` 时回退）：`src/commands/ws_proxy.rs`、[`../gateway-connection-overhaul.md`](../gateway-connection-overhaul.md)
+- **桌面网关连接**使用 `src/gateway_link.rs`，详见[`../gateway-connection-overhaul.md`](../gateway-connection-overhaul.md)
 
 ---
 

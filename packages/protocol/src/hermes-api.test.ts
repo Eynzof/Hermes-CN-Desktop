@@ -25,7 +25,7 @@ import {
   GatewayMessageUsage,
   GatewayModelProvider,
   PendingRouteView,
-  PromptSubmitParams,
+  type PromptSubmitParams,
   RouteView,
   MemoryPendingActionResponse,
   MemoryPendingResponse,
@@ -1528,7 +1528,7 @@ describe("H192 route-guard-v1 protocol schemas", () => {
       ConfigSetResult.parse({ key: "model", value: "qwen3:32b", status: "deferred", deferred: true, route: sampleRoute }),
     ).toMatchObject({ status: "deferred", deferred: true, route: { token: sampleRoute.token } });
     expect(
-      PromptSubmitParams.parse({ session_id: "s1", text: "hi", expected_route: sampleRoute.token }).expected_route,
+      ({ session_id: "s1", text: "hi", expected_route: sampleRoute.token } satisfies PromptSubmitParams).expected_route,
     ).toBe(sampleRoute.token);
     expect(
       SessionMutateResult.parse({ session_id: "s1", operation: "rewind", rewound_count: 4 }).rewound_count,

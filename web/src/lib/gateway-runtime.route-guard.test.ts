@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { createStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
-import { CanonicalSessionTracker } from "@/lib/gateway-canonical-tracker";
+import { SessionBindings } from "@hermes/gateway-client";
 import { parseGatewayFrameParams } from "@/lib/gateway-client-types";
 import { __resetGatewayRuntimeForTests, acquireGatewayRuntime } from "@/lib/gateway-runtime";
 import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
@@ -39,11 +39,11 @@ afterEach(() => {
 function setupFakeRuntime(
   store: ReturnType<typeof createStore>,
   options: {
-    tracker?: CanonicalSessionTracker;
+    tracker?: SessionBindings;
     requestImpl?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   } = {},
 ) {
-  const tracker = options.tracker ?? new CanonicalSessionTracker();
+  const tracker = options.tracker ?? new SessionBindings();
   const anyListeners = new Set<(event: GatewayEvent) => void>();
   const stateListeners = new Set<(state: string) => void>();
   // Emit through real parseGatewayFrameParams so tests assert real Core frame shapes (replay_epoch, session_seq, no profile).
@@ -95,7 +95,7 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
     rememberSessionProfile("gw-claim", "chief");
     rememberSessionProfile("gw-claim", "cfo");
 
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.resume", "gw-claim", { replay_epoch: "ep-chief", subscription_id: "sub-chief" }, "chief");
     tracker.noteSessionResult("session.resume", "gw-claim", { replay_epoch: "ep-cfo", subscription_id: "sub-cfo" }, "cfo");
 
@@ -249,7 +249,7 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
       },
     });
 
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.resume", "gw-reconn", { replay_epoch: "ep-1" }, "chief");
 
     const olderRoute = {
@@ -366,7 +366,7 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
       },
     });
 
-    const tracker = new CanonicalSessionTracker();
+    const tracker = new SessionBindings();
     tracker.noteSessionResult("session.resume", "gw-shared", { replay_epoch: "ep-chief", subscription_id: "sub-chief" }, "chief");
     tracker.noteSessionResult("session.resume", "gw-shared", { replay_epoch: "ep-cfo", subscription_id: "sub-cfo" }, "cfo");
 

@@ -153,12 +153,8 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
             hermes_home: inner.hermes_home.clone(),
             hermes_home_base: inner.hermes_home_base.clone(),
             current_profile: inner.current_profile.clone(),
-            owns_process: handle.owns_process,
-            pid: handle
-                .child
-                .as_ref()
-                .map(|child| child.id())
-                .or(handle.attached_pid),
+            owns_process: handle.is_managed(),
+            pid: handle.attached_pid,
             command_program: handle.command_program.clone(),
             command_args: handle.command_args.clone(),
             command_line: handle.command_program.as_ref().map(|program| {
@@ -173,11 +169,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
             ownership_marker_path: handle.ownership_marker_path.clone(),
             ownership_state: handle.ownership_state.clone(),
             session_token_present: inner.session_token.is_some(),
-            gateway_ws_relay_active: inner
-                .gateway_ws
-                .as_ref()
-                .map(|relay| !relay.abort.load(std::sync::atomic::Ordering::Relaxed))
-                .unwrap_or(false),
+            gateway_ws_relay_active: inner.gateway_links.is_live(),
         });
 
         let desktop_state = json!({

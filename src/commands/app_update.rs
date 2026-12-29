@@ -11,7 +11,6 @@ use std::fs;
 #[cfg(target_os = "windows")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +21,9 @@ use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
 use url::Url;
 
 use crate::error::AppError;
-use crate::state::{AppState, DashboardHandle};
+use crate::state::AppState;
+#[cfg(test)]
+use crate::state::DashboardHandle;
 use crate::update_config::UpdateConfig;
 use crate::version_compatibility::CompatibilityMatrix;
 
@@ -1094,7 +1095,6 @@ pub async fn app_update_install(
 ) -> Result<AppUpdateInstallResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     Ok(run_install(&app, &state, None).await)
 }
 
@@ -1120,34 +1120,66 @@ pub(crate) async fn run_install(
             return install_failure(format!("获取内核生命周期锁失败：{error}"));
         }
     };
+    let lock = match crate::process::lifecycle::LifecycleLock::acquire().await {
+        Ok(lock) => lock,
+        Err(e) => {
+            clear_in_flight(state);
+            return install_failure(e.to_string());
+        }
+    };
     let was_running = state
         .inner
         .lock()
-        .map(|s| s.dashboard_handle.as_ref().is_some_and(|h| h.owns_process))
+        .map(|s| s.dashboard_handle.as_ref().is_some_and(|h| h.is_managed()))
         .unwrap_or(false);
-    let mut result = perform_install(app, state, expected).await;
-    let stopped = state
-        .inner
-        .lock()
-        .map(|s| s.dashboard_handle.is_none())
-        .unwrap_or(false);
-    if !result.ok && was_running && stopped {
-        let recovery = super::runtime_manager::restart_dashboard_guarded(state).await;
-        let detail = result.error.take().unwrap_or_default();
-        result.error = Some(match recovery {
-            Ok(()) => format!("{detail}；原内核已重新启动"),
-            Err(error) => format!("{detail}；原内核恢复失败：{error}"),
-        });
+    let mut drained_managed = false;
+    let mut result = perform_install(app, state, expected, &lock, &mut drained_managed).await;
+    if !result.ok {
+        if let Some(recovery) =
+            recover_after_failure(state, &lock, was_running, drained_managed).await
+        {
+            let detail = result.error.take().unwrap_or_default();
+            result.error = Some(match recovery {
+                Ok(()) => format!("{detail}；原内核已重新启动"),
+                Err(error) => format!("{detail}；原内核恢复失败：{error}"),
+            });
+        }
     }
     drop(restart_guard);
     clear_in_flight(state);
     result
 }
 
+/// Restore only what this installation stopped. A local/remote UI can
+/// coexist with a detached managed gateway and must keep its own connection.
+pub(crate) async fn recover_after_failure(
+    state: &AppState,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    was_running: bool,
+    drained_managed: bool,
+) -> Option<Result<(), AppError>> {
+    if was_running {
+        if state.inner.lock().ok()?.dashboard_handle.is_some() {
+            return None;
+        }
+        return Some(super::runtime_manager::resume_current(state, lock).await);
+    }
+    if !drained_managed {
+        return None;
+    }
+    Some(
+        crate::process::managed_gateway::ensure_locked(lock)
+            .await
+            .map(|_| ()),
+    )
+}
+
 async fn perform_install(
     app: &AppHandle,
     state: &State<'_, AppState>,
     expected: Option<&ShellCandidate>,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    drained_managed: &mut bool,
 ) -> AppUpdateInstallResult {
     emit_progress(app, "check", 2, "安装前重新确认灰度授权…", None, false);
     let (updater, config) = match build_updater(app) {
@@ -1211,7 +1243,13 @@ async fn perform_install(
         Some(&source),
         fallback_used,
     );
-    if let Err(error) = stop_owned_runtime(state).await {
+    // The verified package is already staged. Keep the filesystem lock
+    // through installer handoff, including when the UI is in remote mode.
+    *drained_managed = match super::restart::drain_detached(state, lock).await {
+        Ok(drained) => drained,
+        Err(error) => return install_failure(error.to_string()),
+    };
+    if let Err(error) = detach_after_drain(state) {
         return install_failure(error);
     }
     if let Err(error) = stop_sibling_desktop_instances() {
@@ -1434,77 +1472,17 @@ pub fn run_windows_updater_helper_if_requested() -> bool {
     true
 }
 
-/// Stop the runtime before the installer runs, as the app's exit does: on
-/// Windows this process then ends without `RunEvent::Exit`, and elsewhere the
-/// exit cleanup finds no handle any more. Takes some seconds, off the async
-/// threads.
-async fn stop_owned_runtime(state: &AppState) -> Result<(), String> {
-    stop_owned_runtime_with(state, |handle, token, hermes_home| {
-        handle.stop_for_app_exit(token, hermes_home)
-    })
-    .await
-}
-
-async fn stop_owned_runtime_with(
-    state: &AppState,
-    stop: impl FnOnce(&mut DashboardHandle, Option<&str>, &str) -> bool + Send + 'static,
-) -> Result<(), String> {
-    // Only take `dashboard_handle` / `native_gateway` when Desktop owns the
-    // process; externally attached gateways must never be stripped (#9).
-    let (relay, mut handle, native_gateway, session_token, hermes_home) = {
-        let mut inner = state
-            .inner
-            .lock()
-            .map_err(|error| format!("停止 Runtime 时状态锁失败：{error}"))?;
-        let owns = inner
-            .dashboard_handle
-            .as_ref()
-            .is_some_and(|handle| handle.owns_process);
-        if !owns {
-            return Ok(());
-        }
-        let handle = inner.dashboard_handle.take().expect("checked owns_process");
-        (
-            inner.gateway_ws.take(),
-            handle,
-            inner.native_gateway.take(),
-            inner.session_token.clone(),
-            inner.hermes_home.clone(),
-        )
-    };
-    if let Some(relay) = relay {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
-    crate::commands::kanban_events::shutdown();
-    let outcome = tokio::task::spawn_blocking(move || {
-        let stopped = stop(&mut handle, session_token.as_deref(), &hermes_home);
-        (stopped, handle)
-    })
-    .await;
-    let (stopped, handle) = match outcome {
-        Ok(pair) => pair,
-        Err(error) => {
-            if let Ok(mut inner) = state.inner.lock() {
-                if inner.native_gateway.is_none() {
-                    inner.native_gateway = native_gateway;
-                }
-            }
-            return Err(format!(
-                "停止本应用管理的 Runtime 时出错，已取消安装：{error}"
-            ));
-        }
-    };
-    if !stopped {
-        if let Ok(mut inner) = state.inner.lock() {
-            if inner.dashboard_handle.is_none() {
-                inner.dashboard_handle = Some(handle);
-            }
-            if inner.native_gateway.is_none() {
-                inner.native_gateway = native_gateway;
-            }
-        }
-        return Err("无法停止本应用管理的 Runtime，已取消安装".to_string());
+/// Called only after a confirmed drain. Leave any external UI attachment intact.
+fn detach_after_drain(state: &AppState) -> Result<(), String> {
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    if inner
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| h.is_managed())
+    {
+        inner.detach();
+        drop(inner);
+        crate::commands::kanban_events::shutdown();
     }
     Ok(())
 }
@@ -1599,12 +1577,6 @@ mod tests {
     const SHELL_09: &str = "0.9.7";
     use pretty_assertions::assert_eq;
 
-    fn owned_handle(api_base_url: String) -> DashboardHandle {
-        let mut handle = DashboardHandle::local(api_base_url, None);
-        handle.owns_process = true;
-        handle
-    }
-
     fn state_with(handle: DashboardHandle, hermes_home: &Path) -> AppState {
         let state = AppState::new();
         {
@@ -1616,99 +1588,19 @@ mod tests {
         state
     }
 
-    /// WGS-03: an in-app update stopped only the dashboard, so the gateway and
-    /// the running kanban tasks were killed with the app.
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn stopping_for_an_install_hands_tasks_back_then_stops_the_gateway_then_the_dashboard() {
-        use crate::process::gateway_stop::tests::spawn_fake;
-        use std::sync::{Arc, Mutex};
-
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
-        let home = dir.path().join("hermes-home");
-        fs::create_dir_all(&home).unwrap();
-        let gateway = Arc::new(Mutex::new(spawn_fake(&home.to_string_lossy(), "answers")));
-        let pid = gateway.lock().unwrap().id();
-        fs::write(
-            home.join("gateway.pid"),
-            serde_json::json!({ "pid": pid }).to_string(),
-        )
-        .unwrap();
-
-        // What the dashboard was asked, and whether the gateway still ran then.
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let (log, seen) = (asked.clone(), gateway.clone());
-        let (base, _) = crate::kanban_exit::tests::fake_dashboard(move |line| {
-            let running = seen.lock().unwrap().try_wait().unwrap().is_none();
-            let what = if line.contains("/reclaim") {
-                "reclaim"
-            } else if line.contains("/api/shutdown") {
-                "shutdown"
-            } else {
-                "list"
-            };
-            log.lock().unwrap().push((what, running));
-            let body = if line.contains("/boards ") {
-                r#"{"boards":[{"slug":"default"}]}"#
-            } else if line.contains("/workers/active") {
-                r#"{"workers":[{"task_id":"t_1"}]}"#
-            } else {
-                "{}"
-            };
-            (200, body.to_string())
-        });
-        let state = state_with(owned_handle(base), &home);
-
-        let result = stop_owned_runtime(&state).await;
-
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
-        let _ = gateway.lock().unwrap().kill();
-        let _ = gateway.lock().unwrap().wait();
-        assert_eq!(result, Ok(()));
-        let asked = asked.lock().unwrap();
-        let first = |what| asked.iter().find(|(asked, _)| *asked == what);
-        assert_eq!(first("reclaim"), Some(&("reclaim", true)), "{asked:?}");
-        assert_eq!(asked.last(), Some(&("shutdown", false)), "{asked:?}");
-        // Asked to shut down, not killed (unix: SIGTERM, which the fake
-        // gateway does not handle).
-        assert_eq!(home.join("drained").exists(), cfg!(windows));
-        assert!(state.inner.lock().unwrap().dashboard_handle.is_none());
-    }
-
-    #[tokio::test]
-    async fn stopping_for_an_install_keeps_the_handle_when_the_runtime_does_not_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = state_with(owned_handle("http://127.0.0.1:1".into()), dir.path());
-        let home = dir.path().to_string_lossy().into_owned();
-
-        let error = stop_owned_runtime_with(&state, move |_, token, hermes_home| {
-            assert_eq!((token, hermes_home), (Some("tok"), home.as_str()));
-            false
-        })
-        .await
-        .unwrap_err();
-
-        assert!(error.contains("已取消安装"), "{error}");
-        let handle = state.inner.lock().unwrap().dashboard_handle.take();
-        let mut handle = handle.expect("the handle is put back");
-        assert!(handle.owns_process);
-        handle.owns_process = false; // nothing to stop when it is dropped
-    }
-
     #[tokio::test]
     async fn stopping_for_an_install_leaves_a_runtime_we_do_not_own_alone() {
         let dir = tempfile::tempdir().unwrap();
         let handle = DashboardHandle::remote("http://127.0.0.1:1".into(), "tok".into());
         let state = state_with(handle, dir.path());
 
-        let result = stop_owned_runtime_with(&state, |_, _, _| panic!("not ours to stop")).await;
-
+        let result = detach_after_drain(&state);
+        assert!(state.inner.lock().unwrap().dashboard_handle.is_some());
         assert_eq!(result, Ok(()));
     }
 
     #[tokio::test]
-    async fn stopping_for_an_install_preserves_external_native_gateway_and_restores_on_failure() {
+    async fn stopping_for_an_install_preserves_external_native_gateway() {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = crate::process::gateway_control::GatewayEndpoint {
             profile_id: dir.path().to_string_lossy().to_string(),
@@ -1734,29 +1626,12 @@ mod tests {
         let unowned = DashboardHandle::local_gateway("http://127.0.0.1:49152".into());
         let state_unowned = state_with(unowned, dir.path());
         state_unowned.inner.lock().unwrap().native_gateway = Some(native.clone());
-        let res =
-            stop_owned_runtime_with(&state_unowned, |_, _, _| panic!("must not stop unowned"))
-                .await;
+        let res = detach_after_drain(&state_unowned);
         assert_eq!(res, Ok(()));
         assert!(
             state_unowned.inner.lock().unwrap().native_gateway.is_some(),
             "unowned external native_gateway must stay attached"
         );
-
-        // 2. Owned managed gateway whose stop fails: BOTH handle & native_gateway restored (#9).
-        let state_owned = state_with(owned_handle("http://127.0.0.1:49152".into()), dir.path());
-        state_owned.inner.lock().unwrap().native_gateway = Some(native);
-        let err = stop_owned_runtime_with(&state_owned, |_, _, _| false)
-            .await
-            .unwrap_err();
-        assert!(err.contains("已取消安装"), "{err}");
-        let mut inner = state_owned.inner.lock().unwrap();
-        assert!(inner.native_gateway.is_some(), "native_gateway restored");
-        let mut h = inner
-            .dashboard_handle
-            .take()
-            .expect("dashboard_handle restored");
-        h.owns_process = false;
     }
 
     #[test]

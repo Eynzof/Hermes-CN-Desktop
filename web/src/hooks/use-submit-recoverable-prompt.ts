@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { MessagesResponse, type FileAttachResult, type HermesUIMessage } from "@hermes/protocol";
+import { type FileAttachResult } from "@hermes/protocol";
 import { useStore } from "jotai";
 import type { useGateway } from "@/hooks/use-gateway";
 import type {
@@ -8,7 +8,7 @@ import type {
 } from "@/components/chat/composer-types";
 import type { StopOutcome } from "@/stores/stopping-turn";
 import { activeProfileAtom } from "@/stores/ui";
-import { rememberSessionProfile, sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { sessionProfileOf, wireProfile } from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom } from "@/stores/chat";
 import { findQueuedPrompt, findQueuedPromptById } from "@/stores/composer-queue";
 import {
@@ -34,16 +34,13 @@ import {
   RouteMismatchError,
   RouteUnconfirmedError,
 } from "@/lib/session-route";
-import { mergeHermesUIMessages, messagesResponseToHermesUIMessages } from "@/components/chat/message-adapter";
 import { markRecentlySentUserMessage } from "@/components/chat/send-transition";
-import { hasPromptReceipt, submitRecoverablePrompt } from "@/lib/prompt-delivery";
+import { submitRecoverablePrompt } from "@/lib/prompt-delivery";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
-import { fetchSessionMessages } from "@/hooks/use-sessions";
-import { queryClient } from "@/lib/query-client";
 import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-prompt";
 import { resolveComposerSkillCommand } from "@/lib/composer-skills";
-import { fetchJSON, isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
+import { isRemoteConnection, readFileDataUrl, readImageBytesFromPath, uploadAttachmentFile } from "@/lib/transport";
 import {
   rememberAnnouncedWorkspace,
   rememberSessionWorkspace,
@@ -79,35 +76,6 @@ type Target = {
 );
 
 // A fresh snapshot prevents an earlier identical prompt from looking like delivery of this one.
-// An unavailable history disables row-based proof. RPC receipts remain usable.
-async function readPreSendBoundary(
-  id: string,
-  ownerProfile: string,
-  previous?: HermesUIMessage,
-): Promise<number | undefined> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  try {
-    const limit = previous ? 24 : 1;
-    const history = await fetchJSON(
-      withProfileQuery(
-        `/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=${limit}&inline_images=false`,
-        ownerProfile || sessionProfileOf(id),
-      ),
-      { signal: controller.signal }, MessagesResponse,
-    );
-    if (previous) {
-      const combined = mergeHermesUIMessages(messagesResponseToHermesUIMessages(history), [previous]);
-      if (combined.some((m) => m.id === previous.id && m.metadata?.persistedId == null)) return undefined;
-    }
-    return history.messages.filter((row) => row.session_id === id).at(-1)?.id;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function readFileAsDataUrl(file: File): Promise<string | undefined> {
   if (typeof FileReader === "undefined") return Promise.resolve(undefined);
   return new Promise((resolve) => {
@@ -192,55 +160,23 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
       target.open();
     }
     const noticeKey = promptNoticeKey(ownerProfile, target.sessionId, userId);
-    let localCount = target.kind === "new" ? 1 : undefined;
-    let boundary: number | null | undefined = target.kind === "new" ? null : undefined;
+    let pendingSubmission: string | undefined;
     let optimisticSessionId = target.kind === "new" ? sessionId : undefined;
     const paths = new Map<string, string>();
     const files = new Map<string, FileAttachResult>();
-    const sentPrompts = new Set<string>();
     function requireOriginalProfile() {
       if (store.get(activeProfileAtom) !== activeProfile) throw new Error("档案已切换，请切回原档案后重新发送");
     }
     let persistentSessionId = (target.kind === "existing" && target.persistentId) || resolvePersistentSessionId(sessionId);
-    function matchesHistory(id: string, history: MessagesResponse) {
-      if (store.get(activeProfileAtom) !== activeProfile || !id || id !== persistentSessionId) return false;
-      const currentCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount;
-      return localCount !== undefined && (currentCount ?? 0) === localCount && hasPromptReceipt(history.messages, id, boundary, sentPrompts);
-    }
     async function wasDelivered() {
-      if (!sentPrompts.size || store.get(activeProfileAtom) !== activeProfile) return false;
-      persistentSessionId = resolvePersistentSessionId(sessionId) ?? persistentSessionId;
-      if (!persistentSessionId || persistentSessionId === sessionId) {
-        const title = await getGatewayClient().request<{ session_key?: string }>(
-          "session.title",
-          {
-            session_id: sessionId,
-            ...(wireProfile(ownerProfile) ? { profile: wireProfile(ownerProfile) } : {}),
-          },
-          { timeoutMs: 4000, connectTimeoutMs: 4000 },
-        );
-        persistentSessionId = title.session_key || sessionId;
-        rememberSessionProfile(persistentSessionId, sessionProfileOf(sessionId) ?? ownerProfile);
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      try {
-        const history = await fetchSessionMessages(persistentSessionId, controller.signal, ownerProfile);
-        if (!matchesHistory(persistentSessionId, history)) return false;
-        queryClient.setQueryData(
-          ["session-messages", ownerProfile, persistentSessionId],
-          history,
-        );
-        return true;
-      } finally {
-        clearTimeout(timer);
-      }
+      return Boolean(pendingSubmission && store.get(activeProfileAtom) === activeProfile &&
+        getGatewayClient().hasSubmissionReceipt?.(sessionId, ownerProfile, pendingSubmission));
     }
     async function refreshAfterTurn() {
       try {
         if (await wasDelivered()) confirmDelivery();
       } catch {
-        // An unavailable history keeps the explicit check and resend actions available.
+        // An unavailable receipt keeps the explicit check and resend actions available.
       }
     }
     let staging: ReturnType<typeof prepareComposerPrompt> | undefined;
@@ -267,7 +203,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         // Reuse the exact same submission/clientMessageId across optimistic bubble,
         // pendingRouteSubmission, prompt.submit, and bindPromptReceipt (H192 P0 #1).
         const attemptSubmissionId =
-          !retry && target.kind === "new" ? initialSubmissionId : newAttemptSubmissionId();
+          pendingSubmission ?? (!retry && target.kind === "new" ? initialSubmissionId : newAttemptSubmissionId());
         requireOriginalProfile();
         dispatch.beforeSend();
         // H192 P1-5: Validate that a queued busy retry respects the live queue entry's
@@ -386,9 +322,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         }
         // If Core is still stopping, it owns the queue. A local assistant row
         // for this send would let the previous turn finish the wrong bubble.
-        if (!retry && stopOutcome === "timed-out") {
-          localCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount ?? 0;
-        } else if (retry || target.kind === "existing") {
+        if (retry || (target.kind === "existing" && stopOutcome !== "timed-out")) {
           const current = store.get(chatRuntimeBySessionAtom)[sessionId];
           if (current?.activeAssistantId && current.activeAssistantId !== `live-assistant-${submittedAt}`) {
             throw new Error("请等当前回复结束后重新发送");
@@ -411,7 +345,6 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             attemptSubmissionId,
             ownerProfile,
           );
-          if (!sameAttempt) localCount = store.get(chatRuntimeBySessionAtom)[sessionId]?.localPromptCount;
           optimisticSessionId = sessionId;
         }
         if (workspacePath && target.kind === "existing") {
@@ -454,20 +387,6 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           await staging.catch(() => undefined);
           dispatch.beforeSend();
         }
-        let historyBoundary: Promise<number | undefined> | undefined;
-        if (target.kind === "existing" && !sentPrompts.size && persistentSessionId) {
-          // Another unacknowledged write could still arrive at the same position.
-          const pendingEarlier = Object.values(store.get(promptNoticesAtom)).some((notice) =>
-            notice.profile === ownerProfile && notice.messageId !== userId && notice.status !== "unsent" &&
-            resolvePersistentSessionId(notice.sessionId) === persistentSessionId);
-          if (!pendingEarlier) {
-            const previous = store.get(chatRuntimeBySessionAtom)[sessionId]?.messages
-              .filter((message) => message.role === "user" && message.id !== userId).at(-1);
-            historyBoundary = readPreSendBoundary(persistentSessionId, stagingProfile, previous);
-          } else {
-            boundary = undefined;
-          }
-        }
         const workspaceSessionIds = [sessionId, target.sessionId, persistentSessionId];
         const announceWorkspace = workspaceNeedsAnnouncement(workspaceSessionIds, workspacePath);
         const wiredOwner = wireProfile(stagingProfile);
@@ -507,10 +426,6 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
           if (staging === preparation) staging = undefined;
         });
         dispatch.beforeSend();
-        if (historyBoundary) {
-          boundary = await historyBoundary;
-          dispatch.beforeSend();
-        }
         const liveRouteRecord = readSessionRouteFromStore(store, stagingProfile, [
           sessionId,
           persistentSessionId,
@@ -573,11 +488,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             profile: stagingProfile,
             submissionId: attemptSubmissionId,
             onReceipt: (receipt) => {
-              const admissionId =
-                (typeof (receipt as { admission_id?: unknown }).admission_id === "string"
-                  ? (receipt as { admission_id: string }).admission_id
-                  : undefined) ??
-                (typeof receipt.turn_id === "string" ? receipt.turn_id : undefined);
+              const admissionId = typeof receipt.admission_id === "string" ? receipt.admission_id : undefined;
               if (admissionId) {
                 bindPendingRouteSubmissionAdmission(stagingProfile, attemptSubmissionId, admissionId);
               }
@@ -587,7 +498,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
               beforeSend() { requireOriginalProfile(); dispatch.beforeSend(); },
               onDispatched() {
                 dispatch.onDispatched();
-                sentPrompts.add(prepared.promptText);
+                if (canonicalGateway) pendingSubmission = attemptSubmissionId;
                 if (announceWorkspace) rememberAnnouncedWorkspace(workspaceSessionIds, workspacePath);
               },
             },
@@ -708,9 +619,6 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             ...(target.kind === "existing" && target.queuedEntryId ? { queuedEntryId: target.queuedEntryId } : {}),
             ...(target.recoveryGroupId ? { recoveryGroupId: target.recoveryGroupId } : {}),
             ...notice, messageId: userId, text: optimisticDisplayText, refreshAfterTurn,
-            observeHistory(id, history) {
-              if (matchesHistory(id, history)) confirmDelivery();
-            },
           };
           else delete next[noticeKey];
           return next;

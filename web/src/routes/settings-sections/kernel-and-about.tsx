@@ -143,6 +143,16 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         )}
       </SettingsHero>
 
+      {!isAttachedConnection && process?.ownershipState === "managed-unknown" && (
+        <div className={s.runtimeMessage} role="status">
+          已连接后台内核，无法确认当前运行的版本。现有任务会继续运行。需要使用已安装的版本时，可在任务结束后选择“重启网关”。
+        </div>
+      )}
+      {!isAttachedConnection && process?.ownershipState === "managed-stale" && (
+        <div className={s.runtimeMessage} role="status">
+          后台内核与已安装的版本或资源配置存在差异。请在任务结束后选择“重启网关”。
+        </div>
+      )}
       <ManagedRuntimePanel />
 
       <div className={s.debugActionBar}>
@@ -191,19 +201,19 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
       <div className={s.aboutDebugGrid}>
         <DebugCard icon={<ImGatewayIcon size={16} />} title="内核进程" sub="内核子进程与连接状态" wide>
           <div className={s.runtimeGrid}>
-            <RuntimeField label="托管方式" value={process ? (process.ownsProcess ? "由桌面端启动" : info?.mode === "managed" ? "连接到已在运行的内置内核" : "复用外部进程") : "—"} />
+            <RuntimeField label="托管方式" value={process ? (process.ownershipState?.startsWith("managed-") ? "后台常驻" : process.ownsProcess ? "由桌面端启动" : info?.mode === "managed" ? "连接到已在运行的内置内核" : "复用外部进程") : "—"} />
             <RuntimeField label="PID" value={process?.pid ? String(process.pid) : "—"} mono />
             <RuntimeField label="API Origin" value={process?.apiBaseUrl ?? rendererRuntime?.apiBaseUrl ?? "Vite proxy / relative"} mono wide />
             <RuntimeField label="Gateway URL" value={process?.gatewayUrl ?? rendererRuntime?.gatewayUrl ?? "relative / dev proxy"} mono wide />
             <RuntimeField label="档案" value={process?.currentProfile ?? rendererRuntime?.currentProfile ?? "—"} />
             <RuntimeField label="Session Token" value={process?.sessionTokenPresent ? "已注入" : "未注入 / dev proxy"} />
             <RuntimeField
-              label="WS 中继"
-              value={process?.gatewayWsRelayActive ? "已启用（经中继连接）" : "未启用（直连）"}
+              label="桌面网关"
+              value={process?.gatewayWsRelayActive ? "已连接" : "未连接"}
               title={
                 process?.gatewayWsRelayActive
-                  ? "系统 WebView（如 macOS 的 WKWebView）拦截了 ws://127.0.0.1，已自动改走 Rust 中继。这是正常情况，不影响使用"
-                  : "WebView 直接连接内核的 /api/ws，与官方桌面端相同"
+                  ? "桌面端通过 Rust 连接内核的 /api/ws"
+                  : "当前没有活动的桌面网关连接"
               }
             />
             <RuntimeField label="Ownership" value={process?.ownershipState ?? "—"} mono />

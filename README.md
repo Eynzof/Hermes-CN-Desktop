@@ -106,7 +106,7 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 - **内置 1.0 社区内核与效率跃升**：内置 `Hermes-CN-Core`（`1.0.3-cn.16`），支持压缩窗口内工具面冻结稳住前缀缓存、智能收敛门与探索/委派预算、统一产出 Token 预算、外部约束账本、每调用智能选 Shell、上下文占用分析器与内置技能一键开关，并支持 Ed25519 签名校验、健康检查与回滚。
 - **面向 Agent 的完整 UI**：支持按回合编号合并的流式聊天、附件、MCP 工具、Skills、Memory、Profiles、定时任务（含新结果通知）、模型收藏、LaTeX/Mermaid 渲染、`/analytics` 用量统计和运行时健康面板。
 - **中文模型与平台生态**：覆盖主流云端模型服务商（含火山方舟 Ark 等）和 Ollama、vLLM、LM Studio、llama.cpp 等本地部署方案；更多中文生态内容见 [Hermes Agent 中文社区](https://hermesagent.org.cn)。
-- **生产级传输桥与优雅关停**：生产模式下通过 Rust command 代理 REST 与上传；Gateway 使用官方 `/api/ws`，打包态必要时通过 Rust WS 中继绕过 WebView 限制，并集中处理鉴权；Windows 与 macOS 退出、重启、切换档案/连接及应用内更新前全链路优雅关停网关零残留。
+- **网关连接与后台运行**。Rust 代理 REST 和上传，通过 `/api/ws` 收发事件。切换档案保留主连接。普通退出和切换连接模式保留后台网关，停止服务、重启或更新时才协调退出。
 - **YOLO 模式开关**：「设置 → 常规」底部独立的「高风险操作」区提供开关，开启需二次确认，自动批准危险命令（对应后端 `HERMES_YOLO_MODE`），切换后自动重启内核生效，详见 [docs/yolo-mode.md](./docs/yolo-mode.md)。
 
 在全局搜索中输入「字体大小」可打开主题设置，调整整个界面的缩放或单独调整对话字号。使用 Ctrl（Mac 上用 ⌘）配合 `=`、`-`、`0` 可放大、缩小或恢复到 100%。
@@ -127,7 +127,7 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 
 如果「刷新模型列表」提示 `CERTIFICATE_VERIFY_FAILED`，先检查服务端是否提供了完整的证书链，以及系统是否信任签发证书的根 CA。0.9.x 内置内核刷新模型时使用自己的证书包，单独将私有根证书加入系统信任库，仍可能遇到这个错误。
 
-在运行内核的机器上，把标准公共根证书包和管理员提供的私有根证书合并成一个 PEM 文件，再将环境变量 `SSL_CERT_FILE` 设为这个文件的绝对路径。内置内核需要完全退出桌面应用并重新打开，外部内核需要重启对应的服务。随后回到同一服务商，重新刷新模型列表。
+在运行内核的机器上，把标准公共根证书包和管理员提供的私有根证书合并成一个 PEM 文件，再将环境变量 `SSL_CERT_FILE` 设为这个文件的绝对路径。内置内核需要在运行时管理中重启，外部内核需要重启对应的服务。随后回到同一服务商，重新刷新模型列表。
 
 `SSL_CERT_FILE` 会替换默认的公共证书包。合并文件里要保留公共根证书，否则其他公共 HTTPS 模型服务也可能连接失败。
 
@@ -152,20 +152,7 @@ xcode-select --install
 pnpm install
 ```
 
-另开一个终端启动 Hermes Dashboard：
-
-```bash
-hermes dashboard --host 127.0.0.1 --port 9120 --no-open
-```
-
-启动桌面端开发模式：
-
-```bash
-pnpm web:dev
-cargo run
-```
-
-也可以让 Tauri dev 命令自动启动 Vite：
+将 [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core) 放在同级目录，启动桌面端开发模式。`pnpm tauri:dev` 会安装本地开发内核并启动 Vite。托管发布版需要 `runtime-v1.0.3-cn.15` 或更高版本，源码构建也需要支持托管生命周期 v1。
 
 ```bash
 pnpm tauri:dev

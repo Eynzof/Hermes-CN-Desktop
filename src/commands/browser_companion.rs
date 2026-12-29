@@ -41,8 +41,8 @@ use crate::commands::api_proxy::{
 use crate::commands::kanban_events::{
     events_query, final_rejection, rejection_close_code, KANBAN_EVENTS_PATH,
 };
-use crate::commands::ws_proxy::{connect_core_stream_checked, CoreSocket};
 use crate::error::AppError;
+use crate::process::ws_dialer::{connect_core_stream_checked, CoreSocket};
 use crate::state::{AppState, BrowserCompanionHandle, DashboardAuth};
 
 const PREFERRED_PORT: u16 = 9546;
@@ -433,7 +433,7 @@ async fn proxy_desktop_api(
 }
 
 fn companion_allows_auth(auth: &DashboardAuth) -> bool {
-    !matches!(auth, DashboardAuth::NativeGateway(_))
+    matches!(auth, DashboardAuth::Token(_) | DashboardAuth::Oauth(_))
 }
 
 fn companion_allows_app(app: &tauri::AppHandle) -> bool {
@@ -545,7 +545,7 @@ fn runtime_config_response(
         && inner
             .dashboard_handle
             .as_ref()
-            .is_some_and(|handle| handle.owns_process);
+            .is_some_and(|handle| handle.is_managed());
     let lifecycle =
         crate::desktop_control::managed_runtime_lifecycle_state(installed, managed_running);
     let origin = format!("http://127.0.0.1:{port}");
@@ -611,7 +611,9 @@ async fn proxy_http(request: Request<Incoming>, app: &tauri::AppHandle) -> Respo
         DashboardAuth::Token(_) => PROXY_HTTP_CLIENT.request(method, &target),
         DashboardAuth::Oauth(session) => session.client().request(method, &target),
         // Browser Companion must never mint native local-gateway owner tickets (Astra P0-03).
-        DashboardAuth::NativeGateway(_) => return owner_only_forbidden_response(),
+        DashboardAuth::Unavailable | DashboardAuth::NativeGateway(_) => {
+            return owner_only_forbidden_response()
+        }
     };
     if let DashboardAuth::Token(Some(real_token)) = &auth {
         upstream = upstream
@@ -773,8 +775,6 @@ where
             return Err(failure.error);
         }
     };
-    let mut keepalive = tokio::time::interval(Duration::from_secs(10));
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -783,7 +783,10 @@ where
                     let _ = upstream.send(Message::Close(frame)).await;
                     break;
                 }
-                Some(Ok(Message::Frame(_))) => {}
+                Some(Ok(Message::Ping(_))) => {
+                    if client.flush().await.is_err() { break; }
+                }
+                Some(Ok(Message::Frame(_) | Message::Pong(_))) => {}
                 Some(Ok(message)) => {
                     if upstream.send(message).await.is_err() { break; }
                 }
@@ -795,16 +798,16 @@ where
                     let _ = client.send(Message::Close(frame)).await;
                     break;
                 }
-                Some(Ok(Message::Frame(_))) => {}
+                Some(Ok(Message::Ping(_))) => {
+                    if upstream.flush().await.is_err() { break; }
+                }
+                Some(Ok(Message::Frame(_) | Message::Pong(_))) => {}
                 Some(Ok(message)) => {
                     if client.send(message).await.is_err() { break; }
                 }
                 Some(Err(error)) => return Err(AppError::GatewayWs(error.to_string())),
                 None => break,
             },
-            _ = keepalive.tick() => {
-                if upstream.send(Message::Ping(Default::default())).await.is_err() { break; }
-            }
         }
     }
 

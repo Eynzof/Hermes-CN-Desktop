@@ -315,7 +315,7 @@ export async function prepareComposerPrompt(
   }>;
   attachments: Array<{
     path: string;
-    mime?: string;
+    mime: string;
   }>;
 }> {
   const parts: string[] = [];
@@ -328,7 +328,7 @@ export async function prepareComposerPrompt(
   }> = [];
   const attachments: Array<{
     path: string;
-    mime?: string;
+    mime: string;
   }> = [];
 
   for (const attachment of payload.attachments) {

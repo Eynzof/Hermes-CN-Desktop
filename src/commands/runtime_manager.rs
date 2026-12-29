@@ -1,8 +1,9 @@
 // Runtime management commands exposed to the frontend.
 //
 // Thin wrappers around crate::process::runtime that handle AppState access
-// and dashboard restart logic.
+// and managed gateway restart logic.
 
+use crate::process::lifecycle::LifecycleLock;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
@@ -11,11 +12,9 @@ use crate::connection::ConnectionMode;
 use crate::desktop_control::{self, GuideState, ManagedRuntimeDesiredState};
 use crate::error::AppError;
 
-use crate::process::dashboard;
 use crate::process::runtime;
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task;
 
@@ -58,12 +57,8 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
                 hermes_home: inner.hermes_home.clone(),
                 hermes_home_base: inner.hermes_home_base.clone(),
                 current_profile: inner.current_profile.clone(),
-                owns_process: handle.owns_process,
-                pid: handle
-                    .child
-                    .as_ref()
-                    .map(|child| child.id())
-                    .or(handle.attached_pid),
+                owns_process: handle.is_managed(),
+                pid: handle.attached_pid,
                 command_program: handle.command_program.clone(),
                 command_args: handle.command_args.clone(),
                 command_line,
@@ -72,18 +67,14 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
                 ownership_marker_path: handle.ownership_marker_path.clone(),
                 ownership_state: handle.ownership_state.clone(),
                 session_token_present: inner.session_token.is_some(),
-                gateway_ws_relay_active: inner
-                    .gateway_ws
-                    .as_ref()
-                    .map(|relay| !relay.abort.load(Ordering::Relaxed))
-                    .unwrap_or(false),
+                gateway_ws_relay_active: inner.gateway_links.is_live(),
             }
         });
         let managed_running = inner.connection_mode == ConnectionMode::Managed
             && inner
                 .dashboard_handle
                 .as_ref()
-                .is_some_and(|handle| handle.owns_process);
+                .is_some_and(|handle| handle.is_managed());
         (inner.last_runtime_error.clone(), process, managed_running)
     };
 
@@ -110,7 +101,7 @@ fn runtime_control_snapshot(
                 && inner
                     .dashboard_handle
                     .as_ref()
-                    .is_some_and(|handle| handle.owns_process),
+                    .is_some_and(|handle| handle.is_managed()),
             inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty(),
         )
     };
@@ -172,49 +163,85 @@ pub async fn runtime_check_update() -> Result<runtime::RuntimeUpdateCheckResult,
     Ok(runtime::check_runtime_update().await)
 }
 
-/// Install a runtime update and restart the dashboard.
+/// Install a runtime update and restart the managed gateway.
 #[tauri::command]
 pub async fn runtime_install_update(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    install_update(&state, app.path().resource_dir().ok().as_deref()).await
+}
+
+pub(crate) async fn install_update(
+    state: &AppState,
+    resources: Option<&Path>,
+) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
-    {
-        let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "Runtime 更新")?;
-    }
-    let mut result = runtime::install_runtime_update(None).await;
-    if result.ok {
-        let resource_dir = app.path().resource_dir().ok();
-        if let Err(error) = runtime::sync_runtime_resources_if_available(resource_dir.as_deref()) {
-            result.ok = false;
-            result.error = Some(format!("内核已安装，但同步内置资源失败：{error}"));
+    let _guard = restart::RestartGuard::try_begin(state)?.ok_or(AppError::ProfileSwitchInFlight)?;
+    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "Runtime 更新")?;
+    let lock = LifecycleLock::acquire().await?;
+    let staged = match runtime::stage_update(None, false).await {
+        Ok(staged) => staged,
+        Err(e) => return Ok(runtime::RuntimeInstallUpdateResult::failed(e)),
+    };
+    staged
+        .stage_resources(resources)
+        .map_err(AppError::RuntimeInstallFailed)?;
+    replace_runtime(state, &lock, Replacement::Install(staged), true).await
+}
+
+/// The payload, the previous version, and dev venv each have a different
+/// staging strategy. Only publication and re-ensuring the service are shared.
+pub(crate) enum Replacement {
+    Install(runtime::StagedRuntime),
+    LocalSource(runtime::RuntimeInstallRecord),
+    Rollback(runtime::RuntimeInstallRecord),
+}
+
+pub(crate) async fn replace_runtime(
+    state: &AppState,
+    lock: &LifecycleLock,
+    candidate: Replacement,
+    start: bool,
+) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    // Check every candidate before drain or publication, even for an
+    // offline install. A failed rollback must leave the live owner intact.
+    match &candidate {
+        Replacement::Install(staged) => staged.validate_gateway().await?,
+        Replacement::LocalSource(record) | Replacement::Rollback(record) => {
+            crate::process::managed_gateway::check_release(&record.runtime_version)?;
+            crate::process::managed_gateway::validate_candidate(Path::new(&record.executable_path))
+                .await?;
         }
     }
-    if !result.ok {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = result.error.clone();
-        return Ok(result);
+    let running = state
+        .inner
+        .lock()?
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| h.is_managed());
+    stop_managed_backend(state, lock).await?;
+    let mut result = match candidate {
+        Replacement::Install(staged) => staged.publish(),
+        Replacement::LocalSource(record) | Replacement::Rollback(record) => {
+            runtime::publish_record(record)
+        }
+    };
+    if (result.ok && start) || (!result.ok && running) {
+        if let Err(err) = resume_current(state, lock).await {
+            result.ok = false;
+            result.error = Some(format!(
+                "{}；内核启动失败：{err}",
+                result.error.unwrap_or_default()
+            ));
+        }
     }
-
-    // Restart dashboard after successful install
-    if let Err(e) = restart_dashboard(&state).await {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = Some(e.to_string());
-        return Ok(runtime::RuntimeInstallUpdateResult {
-            ok: false,
-            installed: result.installed,
-            previous: result.previous,
-            error: Some(format!("内核已安装，但重启服务失败：{}", e)),
-        });
-    }
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = None;
-    }
+    state
+        .inner
+        .lock()?
+        .last_runtime_error
+        .clone_from(&result.error);
     Ok(result)
 }
 
@@ -310,11 +337,8 @@ fn uninstall_runtime_payload_with(
     }
 
     let mut cleanup_errors = Vec::new();
-    for path in [
-        root.join("downloads"),
-        runtime::gateway_runtime_dir(),
-        root.join("gateway-locks"),
-    ] {
+    // Keep gateway-runtime/host-state/lifecycle.lock on the same inode.
+    for path in [root.join("downloads"), root.join("gateway-locks")] {
         if path.exists() {
             if let Err(error) = std::fs::remove_dir_all(&path) {
                 cleanup_errors.push(format!("{}: {}", path.display(), error));
@@ -331,62 +355,10 @@ fn uninstall_runtime_payload_with(
     })
 }
 
-async fn stop_managed_backend(state: &AppState) -> Result<(), AppError> {
-    let (relay, dashboard_handle, native_gateway, token, hermes_home) = {
-        let mut inner = state.inner.lock()?;
-        if inner.connection_mode != ConnectionMode::Managed {
-            return Ok(());
-        }
-        (
-            inner.gateway_ws.take(),
-            inner.dashboard_handle.take(),
-            inner.native_gateway.take(),
-            inner.session_token.clone(),
-            inner.hermes_home.clone(),
-        )
-    };
-    if let Some(relay) = relay {
-        relay.abort.store(true, Ordering::Relaxed);
-        relay.notify.notify_waiters();
-    }
-    crate::commands::kanban_events::shutdown();
-    if let Some(mut handle) = dashboard_handle {
-        if handle.owns_process {
-            // As the app's exit stops it: the gateway (and the bots it runs) is
-            // detached from the dashboard, on a named profile run from the root,
-            // so stopping the dashboard misses it; and with the handle dropped
-            // below, the exit cleanup would not reach it either.
-            let (stopped, handle) = tauri::async_runtime::spawn_blocking(move || {
-                let stopped = handle.stop_for_app_exit(token.as_deref(), &hermes_home);
-                (stopped, handle)
-            })
-            .await
-            .map_err(|err| {
-                AppError::RuntimeUnavailable(format!("未能确认内置内核进程已经退出：{err}"))
-            })?;
-            if !stopped {
-                if let Ok(mut inner) = state.inner.lock() {
-                    if inner.dashboard_handle.is_none() {
-                        inner.dashboard_handle = Some(handle);
-                    }
-                    if inner.native_gateway.is_none() {
-                        inner.native_gateway = native_gateway;
-                    }
-                }
-                return Err(AppError::RuntimeUnavailable(
-                    "未能确认内置内核进程已经退出".to_string(),
-                ));
-            }
-        }
-    }
-    {
-        let mut inner = state.inner.lock()?;
-        inner.dashboard_handle = None;
-        inner.native_gateway = None;
-        inner.api_base_url.clear();
-        inner.gateway_url.clear();
-        inner.session_token = None;
-        inner.oauth_session = None;
+async fn stop_managed_backend(state: &AppState, lock: &LifecycleLock) -> Result<(), AppError> {
+    restart::drain_detached(state, lock).await?;
+    if state.inner.lock()?.connection_mode == ConnectionMode::Managed {
+        restart::detach_dashboard(state)?;
     }
     Ok(())
 }
@@ -421,16 +393,22 @@ pub async fn managed_runtime_install(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<RuntimeControlResult, AppError> {
-    if runtime::read_current_record().is_some() {
-        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
-        return runtime_control_snapshot(&state, None);
-    }
     let Some(_guard) = restart::RestartGuard::try_begin(&state)? else {
         return runtime_control_snapshot(
             &state,
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     };
+    let lock = LifecycleLock::acquire().await?;
+    // A duplicate install can race a successful boot. Preserve its running
+    // intent and leave the live tree untouched.
+    if runtime::read_current_record().is_some() {
+        let error = crate::process::managed_gateway::validate_current()
+            .await
+            .err();
+        return runtime_control_snapshot(&state, error.map(|e| e.to_string()));
+    }
+    lock.confirm_stopped().await?;
     let install = install_runtime_payload(&app).await;
     if !install.ok || runtime::read_current_record().is_none() {
         let error = install
@@ -453,7 +431,8 @@ pub async fn managed_runtime_stop(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     };
-    let result = stop_managed_backend(&state).await;
+    let lock = LifecycleLock::acquire().await?;
+    let result = stop_managed_backend(&state, &lock).await;
     match result {
         Ok(()) => {
             desktop_control::set_managed_runtime_desired_state(
@@ -525,23 +504,6 @@ pub async fn managed_runtime_start(
     }
 }
 
-/// Reinstall and uninstall stop the backend and delete the runtime files. Take
-/// the same maintenance window updates use first, so a gateway still answering a
-/// message channel is not cut off mid-reply (#662).
-fn runtime_files_guard(
-    state: &State<'_, AppState>,
-    action: &str,
-) -> Result<Option<crate::update_activity::MaintenanceGuard>, String> {
-    super::software_update::maintenance(state).map_err(|error| {
-        let detail = error.to_string();
-        if detail.contains("仍有任务正在运行") {
-            format!("仍有对话或定时任务正在运行，请等任务结束后再{action}内核")
-        } else {
-            format!("暂时不能{action}内核：{detail}")
-        }
-    })
-}
-
 /// Acquire `RestartGuard` BEFORE persisting `desired_state = Running` so a
 /// rejected concurrent restart never races `managed_runtime_stop` /
 /// `managed_runtime_uninstall` and overwrites `Stopped` / `Uninstalled` (#16).
@@ -551,6 +513,13 @@ async fn begin_guarded_managed_restart(
     let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
         return Ok(None);
     };
+    {
+        let inner = state.inner.lock()?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核重启")?;
+        if inner.app_update_in_flight {
+            return Err(AppError::ProfileSwitchInFlight);
+        }
+    }
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     let outcome = restart_dashboard_guarded(state).await;
     drop(_guard);
@@ -604,14 +573,8 @@ pub async fn managed_runtime_uninstall(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     };
-    let _maintenance = match runtime_files_guard(&state, "卸载") {
-        Ok(guard) => guard,
-        Err(error) => {
-            drop(_guard);
-            return runtime_control_snapshot(&state, Some(error));
-        }
-    };
-    if let Err(error) = stop_managed_backend(&state).await {
+    let lock = LifecycleLock::acquire().await?;
+    if let Err(error) = stop_managed_backend(&state, &lock).await {
         drop(_guard);
         return runtime_control_snapshot(&state, Some(error.to_string()));
     }
@@ -651,63 +614,33 @@ pub async fn managed_runtime_reinstall(
         let inner = state.inner.lock()?;
         inner.connection_mode == ConnectionMode::Managed
     };
-    let _maintenance = match runtime_files_guard(&state, "重装") {
-        Ok(guard) => guard,
-        Err(error) => {
-            drop(_guard);
-            return runtime_control_snapshot(&state, Some(error));
+    let lock = LifecycleLock::acquire().await?;
+    let resources = app.path().resource_dir().ok();
+    let candidate = if runtime::bundled_runtime_available(resources.as_deref()) {
+        runtime::stage_bundled(resources.as_deref()).await
+    } else {
+        runtime::stage_update(None, true).await.and_then(|staged| {
+            staged.stage_resources(resources.as_deref())?;
+            Ok(staged)
+        })
+    };
+    let staged = match candidate {
+        Ok(staged) => staged,
+        Err(e) => return runtime_control_snapshot(&state, Some(e)),
+    };
+    let result = replace_runtime(&state, &lock, Replacement::Install(staged), was_managed).await?;
+    if result.ok {
+        desktop_control::set_managed_runtime_desired_state(if was_managed {
+            ManagedRuntimeDesiredState::Running
+        } else {
+            ManagedRuntimeDesiredState::Stopped
+        })?;
+        if was_managed {
+            crate::supervisor::ensure_managed_background_tasks_started(&app);
+            crate::tray::sync_menu_from_runtime(&app);
         }
-    };
-    if let Err(error) = stop_managed_backend(&state).await {
-        drop(_guard);
-        return runtime_control_snapshot(&state, Some(error.to_string()));
     }
-    if let Err(error) = uninstall_runtime_payload(&runtime::runtime_root()) {
-        let desired_result =
-            desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped);
-        drop(_guard);
-        desired_result?;
-        return runtime_control_snapshot(&state, Some(error.to_string()));
-    }
-    let install = install_runtime_payload(&app).await;
-    if !install.ok || runtime::read_current_record().is_none() {
-        let desired_result = desktop_control::set_managed_runtime_desired_state(
-            ManagedRuntimeDesiredState::Uninstalled,
-        );
-        drop(_guard);
-        desired_result?;
-        return runtime_control_snapshot(
-            &state,
-            Some(
-                install
-                    .error
-                    .unwrap_or_else(|| "没有可用的 runtime 重装源".to_string()),
-            ),
-        );
-    }
-    desktop_control::set_managed_runtime_desired_state(if was_managed {
-        ManagedRuntimeDesiredState::Running
-    } else {
-        ManagedRuntimeDesiredState::Stopped
-    })?;
-    let start_result = if was_managed {
-        Some(super::connection::apply_managed(&app, &state).await)
-    } else {
-        None
-    };
-    drop(_guard);
-    match start_result {
-        Some(Ok(applied)) if !applied.ok => runtime_control_snapshot(
-            &state,
-            Some(
-                applied
-                    .error
-                    .unwrap_or_else(|| "重装后启动失败".to_string()),
-            ),
-        ),
-        Some(Err(error)) => runtime_control_snapshot(&state, Some(error.to_string())),
-        _ => runtime_control_snapshot(&state, None),
-    }
+    runtime_control_snapshot(&state, result.error)
 }
 
 #[cfg(test)]
@@ -715,77 +648,6 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use tempfile::TempDir;
-
-    /// 停止内核 stops the gateway the app started, not only the dashboard: it
-    /// runs detached (on a named profile, from the root), and once the handle
-    /// is gone the app's exit cleanup would not find it.
-    #[cfg(unix)]
-    #[tokio::test]
-    #[serial]
-    async fn stopping_the_kernel_stops_the_gateway_too() {
-        use std::os::unix::process::CommandExt;
-        let dir = TempDir::new().expect("tempdir");
-        let root = dir.path().join("hermes-home");
-        let alice = root.join("profiles").join("alice");
-        std::fs::create_dir_all(&alice).unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
-
-        let mut gateway = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30; true", "gateway", "run", "--replace"])
-            .env("HERMES_HOME", &root)
-            .env("HERMES_DESKTOP_MANAGED", "1")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = gateway.id();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        std::fs::write(
-            root.join("gateway.pid"),
-            serde_json::json!({"pid": pid, "kind": "hermes-gateway",
-                "argv": ["hermes", "gateway", "run", "--replace"]})
-            .to_string(),
-        )
-        .unwrap();
-
-        let state = AppState::new();
-        {
-            let mut inner = state.inner.lock().unwrap();
-            inner.hermes_home = alice.to_string_lossy().to_string();
-            inner.dashboard_handle = Some(crate::state::DashboardHandle {
-                api_base_url: String::new(),
-                session_token: None,
-                owns_process: true,
-                command_program: None,
-                command_args: vec![],
-                gateway_runtime_dir: None,
-                gateway_lock_dir: None,
-                ownership_marker_path: None,
-                ownership_state: Some("owned".to_string()),
-                job_handle: None,
-                attached_pid: None,
-                child: None,
-                port_locks: None,
-                managed_gateway: None,
-                drop_stop_suppressed: false,
-            });
-        }
-        let stopped = stop_managed_backend(&state).await;
-
-        let mut exited = false;
-        for _ in 0..30 {
-            if gateway.try_wait().unwrap().is_some() {
-                exited = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-        let _ = gateway.wait();
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
-        assert!(stopped.is_ok());
-        assert!(exited, "the gateway should stop with the kernel");
-        assert!(state.inner.lock().unwrap().dashboard_handle.is_none());
-    }
 
     fn with_runtime_root<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
         let dir = TempDir::new().expect("tempdir");
@@ -1051,14 +913,13 @@ mod tests {
     }
 }
 
-/// Rollback runtime and restart the dashboard.
+/// Rollback runtime and restart the managed gateway.
 #[tauri::command]
 pub async fn runtime_rollback(
     state: State<'_, AppState>,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     {
         let inner = state.inner.lock()?;
         crate::connection::require_managed_mode(inner.connection_mode, "Runtime 回滚")?;
@@ -1068,109 +929,39 @@ pub async fn runtime_rollback(
             "内核正在重启或切换中，请稍后再试".to_string(),
         ));
     };
-    let result = runtime::rollback_runtime();
-    if !result.ok {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = result.error.clone();
-        return Ok(result);
-    }
-
-    desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
-    if let Err(e) = restart_dashboard_guarded(&state).await {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = Some(e.to_string());
-        return Ok(runtime::RuntimeInstallUpdateResult {
-            ok: false,
-            installed: result.installed,
-            previous: result.previous,
-            error: Some(format!("内核已回滚，但重启服务失败：{}", e)),
-        });
-    }
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.last_runtime_error = None;
+    let lock = LifecycleLock::acquire().await?;
+    let target = match runtime::stage_rollback().await {
+        Ok(target) => target,
+        Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
+    };
+    let result = replace_runtime(&state, &lock, Replacement::Rollback(target), true).await?;
+    if result.ok {
+        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     }
     Ok(result)
 }
 
-/// Stop the current dashboard and spawn a new one.
+/// Validate the installed runtime before restarting the managed gateway.
 ///
 /// Fails closed if another lifecycle operation already holds the restart guard
 /// so two restarts (or an uninstall + restart) can never race on the backend.
 pub(crate) async fn restart_dashboard(state: &AppState) -> Result<(), AppError> {
-    let Some(_guard) = restart::RestartGuard::try_begin(state)? else {
-        return Err(AppError::RuntimeUnavailable(
-            "内核正在重启或切换中，请稍后再试".to_string(),
-        ));
-    };
-    restart_dashboard_guarded(state).await
+    begin_guarded_managed_restart(state).await?.ok_or_else(|| {
+        AppError::RuntimeUnavailable("内核正在重启或切换中，请稍后再试".to_string())
+    })?
 }
 
 pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
-    let (host, port, hermes_home) = {
-        let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "内核重启")?;
-        let (host, port) = restart::host_and_port();
-        (host, port, inner.hermes_home.clone())
-    };
-    restart::stop_current_dashboard(state, "未能确认旧内核进程已退出，已取消 Runtime 重启").await?;
+    let lock = LifecycleLock::acquire().await?;
+    crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "内核重启")?;
+    crate::process::managed_gateway::validate_current().await?;
+    restart::stop_current_dashboard(state, &lock).await?;
+    resume_current(state, &lock).await
+}
 
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-
-    let backend = match crate::process::managed_gateway::ensure_managed_backend(
-        dashboard::EnsureDashboardOptions {
-            host,
-            port,
-            hermes_home: hermes_home.clone(),
-            allow_external_agent: dashboard::external_agent_allowed(),
-            allow_port_fallback: true,
-            connection_mode: crate::connection::ConnectionMode::Managed,
-            remote_base_url: None,
-        },
-    )
-    .await
-    {
-        Ok(backend) => backend,
-        Err(err) => {
-            if let Ok(mut inner) = state.inner.lock() {
-                inner.last_runtime_error = Some(err.to_string());
-            }
-            return Err(err);
-        }
-    };
-    let handle = backend.handle;
-    let native_gateway = backend.native_gateway;
-
-    let token = if native_gateway.is_some() {
-        None
-    } else {
-        match handle.session_token.clone() {
-            Some(token) => Some(token),
-            None => match std::env::var("HERMES_DESKTOP_SESSION_TOKEN")
-                .ok()
-                .or_else(|| std::env::var("HERMES_DASHBOARD_SESSION_TOKEN").ok())
-            {
-                Some(token) => Some(token),
-                None => dashboard::fetch_session_token(&handle.api_base_url).await,
-            },
-        }
-    };
-
-    let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, token.as_deref());
-    let (yolo_effective, sandbox_offline) = restart::read_profile_runtime_flags(&hermes_home);
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.api_base_url = handle.api_base_url.clone();
-        inner.gateway_url = gateway_url;
-        inner.session_token = token;
-        inner.native_gateway = native_gateway;
-        restart::apply_profile_runtime_flags(&mut inner, yolo_effective, sandbox_offline);
-        inner.last_runtime_error = None;
-        inner.dashboard_handle = Some(handle);
-    }
-    crate::supervisor::resume_after_manual_restart();
-
-    Ok(())
+pub(crate) async fn resume_current(state: &AppState, lock: &LifecycleLock) -> Result<(), AppError> {
+    let home = state.inner.lock()?.hermes_home.clone();
+    restart::spawn_and_adopt(state, lock, &home)
+        .await
+        .map(|_| ())
 }

@@ -5,7 +5,7 @@ import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildComposerContextUsage } from "@/lib/context-usage";
-import { normalizeCanonicalResult } from "@/lib/gateway-canonical";
+import { normalizeCanonicalResult } from "@hermes/gateway-client";
 import { SessionUsageResult } from "@hermes/protocol";
 import { readSessionRouteFromStore } from "@/stores/session-route";
 import { useSessionUsagePolling, usageNeedsResume } from "./use-session-usage-polling";

@@ -16,7 +16,6 @@
 //! | api_proxy.rs (forwarding)          | real_api_proxy_forwards_status / _sessions      |
 //! | api_proxy.rs (origin guard)        | real_api_proxy_rejects_cross_origin             |
 //! | runtime_manifest.rs                | real_runtime_update_manifest_from_external_url  |
-//! | dashboard_spawn_retry.rs           | real_managed_runtime_spawns_the_real_dashboard  |
 //!
 //! # Configuration (all env vars; the suite is fully opt-in)
 //!
@@ -56,20 +55,10 @@ use hermes_agent_cn::commands::api_proxy::{api_request_impl, ApiRequestInput};
 use hermes_agent_cn::commands::connection::{
     probe_connection_config, test_connection_config, ConnectionConfigInput,
 };
-use hermes_agent_cn::connection::ConnectionMode;
 use hermes_agent_cn::error::AppError;
-use hermes_agent_cn::process::dashboard::{
-    ensure_hermes_dashboard, fetch_session_token, probe_dashboard, EnsureDashboardOptions,
-};
-use hermes_agent_cn::process::runtime::{check_runtime_update, RuntimeInstallRecord};
+use hermes_agent_cn::process::dashboard::{fetch_session_token, probe_dashboard};
+use hermes_agent_cn::process::runtime::check_runtime_update;
 use serial_test::serial;
-
-/// Surface `log::info!`/`log::warn!` (e.g. the managed-runtime kernel's
-/// piped stdout/stderr via `drain_dashboard_output`) on the test stderr.
-fn init_logging() {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .try_init();
-}
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const HTTP_POLL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -136,16 +125,6 @@ fn core_python(core_dir: &Path) -> Option<PathBuf> {
         core_dir.join(".venv").join("bin").join("python")
     };
     py.is_file().then_some(py)
-}
-
-fn core_dir_and_hermes() -> Option<(PathBuf, PathBuf)> {
-    let core = default_core_dir()?;
-    let exe = if cfg!(target_os = "windows") {
-        core.join(".venv").join("Scripts").join("hermes.exe")
-    } else {
-        core.join(".venv").join("bin").join("hermes")
-    };
-    exe.is_file().then_some((core, exe))
 }
 
 fn host_platform() -> &'static str {
@@ -274,10 +253,42 @@ fn start_core_dashboard(core_dir: &Path, python: &Path) -> Result<RealBackend, S
 
     std::fs::write(home_path.join("config.yaml"), STUB_CONFIG)
         .map_err(|e| format!("write config.yaml: {e}"))?;
-    // Core injects the session token into whatever index.html it serves; the
-    // assets dir is required by the StaticFiles mount.
+    // The child and Local attachment must discover the same test-only
+    // owner. Concurrent test binaries must not claim the user's host record.
+    std::env::set_var("HERMES_GATEWAY_LOCK_DIR", home_path.join("locks"));
+    // The assets directory is required by the StaticFiles mount.
     std::fs::create_dir_all(dist_path.join("assets")).map_err(|e| e.to_string())?;
     std::fs::write(dist_path.join("index.html"), STUB_INDEX).map_err(|e| e.to_string())?;
+
+    // Core's session browser opens a read-only store. Initialize only this
+    // fixture's empty profile so a GET does not depend on an earlier WS test.
+    let init = Command::new(python)
+        .current_dir(core_dir)
+        .env("HERMES_HOME", &home_path)
+        .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
+        .args([
+            "-c",
+            r#"
+import os
+from importlib.util import find_spec
+from pathlib import Path
+if not find_spec("persistence_assembly"):
+    raise SystemExit(0)  # Older external dashboards initialize the store on first read.
+from persistence_assembly import open_persistence, profile_scope
+store = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])))
+try:
+    store.ready()
+finally:
+    store.close()
+"#,
+        ])
+        .status()
+        .map_err(|e| format!("prepare temporary Core session store: {e}"))?;
+    if !init.success() {
+        return Err(format!(
+            "initializing temporary Core session store failed: {init}"
+        ));
+    }
 
     let token = env_non_empty("HERMES_REAL_BACKEND_TOKEN")
         .unwrap_or_else(|| "real-backend-e2e-token".to_string());
@@ -295,6 +306,11 @@ fn start_core_dashboard(core_dir: &Path, python: &Path) -> Result<RealBackend, S
         .arg("--no-open")
         .arg("--skip-build")
         .env("HERMES_HOME", &home_path)
+        .env_remove("HERMES_DESKTOP_MANAGED")
+        .env_remove("HERMES_DESKTOP")
+        // A runtime override moves host records into managed host-state.
+        // The fixture exercises the ordinary external CLI lock directory.
+        .env_remove("HERMES_GATEWAY_RUNTIME_DIR")
         .env("HERMES_WEB_DIST", &dist_path)
         .env("HERMES_DASHBOARD_SESSION_TOKEN", &token)
         .env("HERMES_NO_ANALYTICS", "1")
@@ -516,19 +532,18 @@ async fn real_dashboard_probe_unreachable_port() {
     assert!(!probe_dashboard("http://127.0.0.1:1").await);
 }
 
-/// Real counterpart of dashboard_token.rs — the token comes out of the real
-/// index.html bootstrap script Core injects.
+/// Local discovery uses the host record on current Core and HTML on older releases.
 #[tokio::test]
 #[serial]
 async fn real_fetch_session_token_from_index() {
     let Some(b) = backend_or_skip() else { return };
     let found = fetch_session_token(&b.base_url).await;
-    let token = found.expect("real dashboard index must embed a session token");
+    let token = found.expect("external Local backend must expose a session token");
     assert!(!token.is_empty());
     if let Some(expected) = b.token.as_deref() {
         assert_eq!(
             token, expected,
-            "token embedded by the real dashboard must match the one we injected"
+            "the token discovered for this backend must match the one we injected"
         );
     }
 }
@@ -724,107 +739,4 @@ async fn real_runtime_update_manifest_from_external_url() {
     assert_eq!(manifest.arch, host_arch());
     assert!(!manifest.runtime_version.is_empty());
     assert!(!manifest.artifact_url.is_empty());
-}
-
-/// Real counterpart of dashboard_spawn_retry.rs — instead of a fake shell
-/// script kernel, the record points at the REAL Core venv python, so
-/// `ensure_hermes_dashboard` spawns the real dashboard through the full
-/// managed-runtime path (resolve → spawn → ready-file + token identity wait).
-#[tokio::test]
-#[serial]
-async fn real_managed_runtime_spawns_the_real_dashboard() {
-    init_logging();
-    let Some(b) = backend_or_skip() else { return };
-    let Some((_core_dir, hermes)) = core_dir_and_hermes() else {
-        eprintln!(
-            "[real_backend] SKIP: managed-runtime spawn test needs a Core checkout \
-             with a venv console script (HERMES_CORE_DIR + hermes.exe/bin/hermes)"
-        );
-        return;
-    };
-
-    let _root = isolate_runtime_root();
-    let runtime_root = _root.path().to_path_buf();
-    let home = runtime_root.join("hermes-home");
-    std::fs::create_dir_all(&home).expect("hermes-home");
-    std::fs::write(home.join("config.yaml"), STUB_CONFIG).expect("config.yaml");
-
-    // Stub SPA so the kernel serves a web UI without an npm build.
-    let web_dist = runtime_root
-        .join("_internal")
-        .join("hermes_cli")
-        .join("web_dist");
-    std::fs::create_dir_all(web_dist.join("assets")).expect("assets dir");
-    std::fs::write(web_dist.join("index.html"), STUB_INDEX).expect("index.html");
-
-    let record = RuntimeInstallRecord {
-        schema_version: 2,
-        runtime_version: "0.0.0-real-backend".to_string(),
-        kernel_version: "0.0.0-real-backend".to_string(),
-        runtime_flavor: "cn".to_string(),
-        runtime_revision: 1,
-        platform: host_platform().to_string(),
-        arch: host_arch().to_string(),
-        path: runtime_root.to_string_lossy().to_string(),
-        executable_path: hermes.to_string_lossy().to_string(),
-        source: "real-backend-test".to_string(),
-        installed_at: "1970-01-01T00:00:00Z".to_string(),
-        source_repo: None,
-        source_commit: None,
-        local_dirty_hash: None,
-        artifact_sha256: None,
-        previous_runtime_version: None,
-    };
-    std::fs::write(
-        runtime_root.join("current.json"),
-        serde_json::to_string_pretty(&record).expect("serialize record"),
-    )
-    .expect("write current.json");
-
-    // The kernel is spawned from the checkout's venv; keep its telemetry and
-    // lazy pip installs off.
-    std::env::set_var("HERMES_NO_ANALYTICS", "1");
-    std::env::set_var("HERMES_DISABLE_LAZY_INSTALLS", "1");
-
-    let port = free_port().expect("free port");
-    let mut handle = ensure_hermes_dashboard(EnsureDashboardOptions {
-        host: "127.0.0.1".to_string(),
-        port,
-        hermes_home: home.to_string_lossy().to_string(),
-        allow_external_agent: false,
-        allow_port_fallback: false,
-        connection_mode: ConnectionMode::Managed,
-        remote_base_url: None,
-    })
-    .await
-    .expect("managed spawn of the real Core dashboard should become ready");
-
-    assert_eq!(handle.api_base_url, format!("http://127.0.0.1:{port}"));
-    assert!(handle.owns_process, "desktop must own the spawned kernel");
-    assert!(
-        handle.session_token.is_some(),
-        "spawn must mint a session token"
-    );
-    assert_eq!(
-        handle.ownership_state.as_deref(),
-        Some("owned"),
-        "the kernel must be owned by this desktop"
-    );
-    assert!(
-        probe_dashboard(&handle.api_base_url).await,
-        "spawned real dashboard must answer /api/status"
-    );
-
-    // Reap the kernel so it doesn't outlive the test.
-    if let Some(mut child) = handle.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    // Sanity: the record + runtime root the desktop used are the temp ones.
-    assert_eq!(
-        hermes_agent_cn::process::runtime::runtime_root(),
-        runtime_root
-    );
-    let _ = b; // shared backend stays alive for the remaining tests
 }

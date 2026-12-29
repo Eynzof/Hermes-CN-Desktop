@@ -30,16 +30,26 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     await expect.poll(async () => (await api(app, '/api/model/moa')).default_preset).toBe(name);
     await app.reload();
     await app.evaluate(async () => {
-      const w = window as any, internal = w.__TAURI_INTERNALS__;
-      const observed = { events: [] as any[], eventId: 0 };
+      // Observe the renderer's poll replies without taking a second cursor
+      // or acknowledging frames on behalf of the application.
+      const w = window as any, callbacks = w.__TAURI_INTERNALS__.callbacks;
+      const observed = { events: [] as any[], get: callbacks.get };
       w.__moaAcceptance = observed;
-      observed.eventId = await internal.invoke('plugin:event|listen', {
-        event: 'gateway-ws-message', target: { kind: 'Any' },
-        handler: internal.transformCallback((event: any) => {
-          const frame = JSON.parse(event.payload.data);
-          if (frame.result?.key === 'model') observed.events.push({ at: Date.now(), response: frame });
-        }),
-      });
+      callbacks.get = function (id: number) {
+        const callback = observed.get.call(this, id);
+        if (!callback) return callback;
+        return (reply: any) => {
+          if (reply?.linkId && Array.isArray(reply.frames)) {
+            for (const { data } of reply.frames) {
+              try {
+                const frame = JSON.parse(data);
+                if (frame.result?.key === 'model') observed.events.push({ at: Date.now(), response: frame });
+              } catch { /* The application handles malformed frames. */ }
+            }
+          }
+          return callback(reply);
+        };
+      };
     });
     await go();
     await expect(app.getByRole('combobox').first()).toHaveValue(name);
@@ -78,8 +88,7 @@ test('MODEL-005 MoA 预设增改删与两路真实参考模型、聚合器执行
     const modelChanges = await app.evaluate(async () => {
       const w = window as any, observed = w.__moaAcceptance;
       if (!observed) return [];
-      w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener('gateway-ws-message', observed.eventId);
-      await w.__TAURI_INTERNALS__.invoke('plugin:event|unlisten', { event: 'gateway-ws-message', eventId: observed.eventId });
+      w.__TAURI_INTERNALS__.callbacks.get = observed.get;
       delete w.__moaAcceptance;
       return observed.events;
     });

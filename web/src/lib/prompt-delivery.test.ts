@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasPromptReceipt, submitRecoverablePrompt, type PromptNotice } from "./prompt-delivery";
+import { submitRecoverablePrompt, type PromptNotice } from "./prompt-delivery";
 import type { GatewayDispatchObserver } from "./gateway-client";
 
 type Send = (dispatch: GatewayDispatchObserver, retry: boolean) => Promise<void>;
@@ -10,30 +10,6 @@ function run(send: Send, delivered = vi.fn(async () => false)) {
   const confirmDelivery = submitRecoverablePrompt({ send, wasDelivered: delivered, recovered, failed, show: (next) => { notice = next; } });
   return { current: () => notice, recovered, failed, confirmDelivery };
 }
-
-describe("首轮历史记录", () => {
-  const prompt = new Set(["原始内容"]);
-  const user = { id: 1, session_id: "s1", role: "user", content: "原始内容" };
-  it("匹配新会话首个原始用户回合，忽略模型切换提示", () => {
-    expect(hasPromptReceipt([{ ...user, display_kind: "model_switch", content: "模型已切换" }, user], "s1", null, prompt)).toBe(true);
-  });
-  it("排除其他会话、后续相同文字和经过改写的文本", () => {
-    expect(hasPromptReceipt([user], "different", null, prompt)).toBe(false);
-    expect(hasPromptReceipt([{ ...user, content: "另一条" }, user], "s1", null, prompt)).toBe(false);
-    expect(hasPromptReceipt([user], "s1", 2, prompt)).toBe(false);
-    expect(hasPromptReceipt([{ ...user, content: "已扩展：原始内容" }], "s1", null, prompt)).toBe(false);
-  });
-  it("已有会话只认已知边界之后的第一个用户回合", () => {
-    const boundary = { ...user, id: 2, role: "assistant", content: "旧回复" };
-    const next = { ...user, id: 4 };
-    const old = [user, boundary];
-    expect(hasPromptReceipt(old, "s1", 2, prompt)).toBe(false);
-    expect(hasPromptReceipt([...old, next], "s1", undefined, prompt)).toBe(false);
-    expect(hasPromptReceipt([next], "s1", 2, prompt)).toBe(false);
-    expect(hasPromptReceipt([...old, { ...user, id: 3, display_kind: "model_switch" }, next], "s1", 2, prompt)).toBe(true);
-    expect(hasPromptReceipt([...old, { ...next, content: "另一轮" }, next], "s1", 2, prompt)).toBe(false);
-  });
-});
 
 describe("消息送达状态", () => {
   afterEach(() => vi.useRealTimers());

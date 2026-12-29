@@ -1,6 +1,6 @@
 //! Dev-source backend hot update — one click pulls the latest Hermes-CN-Core
 //! source, re-installs it into the desktop dev-runtime, and restarts the
-//! managed dashboard.
+//! managed gateway.
 //!
 //! This is the retained dev-only path from the original hot-update plan
 //! (`.kimix_cache/plan_d0283135dc3a0644.md`): it is gated to `local-source`
@@ -154,7 +154,6 @@ pub async fn hot_update_backend(
 ) -> Result<HotUpdateBackendResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     // Guard 1 — managed mode + local-source runtime.
     {
         let inner = state.inner.lock()?;
@@ -167,27 +166,26 @@ pub async fn hot_update_backend(
             });
         }
     }
-    // Guard 2 — no concurrent dashboard restart.
-    let held = crate::commands::restart::try_begin_restart(&state)?;
-    if !held {
-        return Ok(HotUpdateBackendResult {
-            ok: false,
-            source_root: String::new(),
-            commit: None,
-            error: Some("已有内核重启操作正在进行".to_string()),
-        });
-    }
-
-    let result = run_hot_update(&app, &state, input).await;
-
-    crate::commands::restart::end_restart(&state);
-    Ok(result)
+    let _guard =
+        super::restart::RestartGuard::try_begin(&state)?.ok_or(AppError::ProfileSwitchInFlight)?;
+    let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
+    let stage = tempfile::tempdir().map_err(|e| AppError::FileError(e.to_string()))?;
+    Ok(run_hot_update(
+        &app,
+        &state,
+        input,
+        &lock,
+        &stage.path().join("candidate.json"),
+    )
+    .await)
 }
 
 async fn run_hot_update(
     app: &AppHandle,
     state: &State<'_, AppState>,
     input: HotUpdateBackendInput,
+    lock: &crate::process::lifecycle::LifecycleLock,
+    record: &std::path::Path,
 ) -> HotUpdateBackendResult {
     let repo = match repo_root() {
         Some(repo) => repo,
@@ -216,7 +214,10 @@ async fn run_hot_update(
     emit_progress(app, "prepare", format!("源码目录：{}", source_root));
 
     let mut cmd = Command::new("node");
-    cmd.arg(&script);
+    cmd.arg(&script)
+        .env("HERMES_DESKTOP_STAGE_RECORD", record)
+        .env("HERMES_DESKTOP_RUNTIME_ROOT", runtime::runtime_root())
+        .kill_on_drop(true);
     cmd.arg("--source").arg(&source_root);
     if input.skip_git.unwrap_or(false) {
         cmd.arg("--skip-git");
@@ -242,6 +243,14 @@ async fn run_hot_update(
         }
     };
 
+    // Drain stderr so the child never blocks on a full pipe.
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr).lines();
+            while let Ok(Some(_line)) = reader.next_line().await {}
+        });
+    }
+
     // Stream stdout as progress; keep the last `commit: <sha>` line.
     let stdout = child.stdout.take().expect("stdout piped");
     let mut lines = BufReader::new(stdout).lines();
@@ -261,14 +270,6 @@ async fn run_hot_update(
             "hot-update"
         };
         emit_progress(app, phase, trimmed.to_string());
-    }
-
-    // Drain stderr so the child never blocks on a full pipe.
-    if let Some(stderr) = child.stderr.take() {
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(_line)) = reader.next_line().await {}
-        });
     }
 
     let status = match child.wait().await {
@@ -291,44 +292,39 @@ async fn run_hot_update(
         };
     }
 
-    // Restart the managed dashboard so the new kernel goes live.
     emit_progress(app, "restart", "正在重启内核…");
-    let (host, port) = crate::commands::restart::host_and_port();
-    let (hermes_home, recovery_home) = {
-        let inner = match state.inner.lock() {
-            Ok(inner) => inner,
-            Err(_) => {
-                return HotUpdateBackendResult {
-                    ok: false,
-                    source_root,
-                    commit,
-                    error: Some("应用状态锁不可用".to_string()),
-                }
-            }
-        };
-        (inner.hermes_home.clone(), inner.hermes_home_base.clone())
-    };
-    match crate::commands::restart::respawn_managed_dashboard(
-        state,
-        &host,
-        port,
-        &hermes_home,
-        &recovery_home,
-    )
-    .await
-    {
-        Ok(_) => HotUpdateBackendResult {
-            ok: true,
-            source_root,
-            commit,
-            error: None,
-        },
-        Err(e) => HotUpdateBackendResult {
-            ok: false,
-            source_root,
-            commit,
-            error: Some(format!("后端安装成功，但内核重启失败：{}", e)),
-        },
+    let update = async {
+        let bytes = std::fs::read(record).map_err(|e| e.to_string())?;
+        let candidate: runtime::RuntimeInstallRecord =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let root = runtime::runtime_root()
+            .join("versions")
+            .join(runtime::safe_version_segment(&candidate.runtime_version)?);
+        if candidate.source != "local-source"
+            || !PathBuf::from(&candidate.executable_path).starts_with(&root)
+            || !PathBuf::from(&candidate.executable_path).is_file()
+        {
+            return Err("本地候选内核路径无效".to_string());
+        }
+        let result = super::runtime_manager::replace_runtime(
+            state,
+            lock,
+            super::runtime_manager::Replacement::LocalSource(candidate),
+            true,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if !result.ok {
+            return Err(result.error.unwrap_or_default());
+        }
+        Ok(())
+    }
+    .await;
+    HotUpdateBackendResult {
+        ok: update.is_ok(),
+        source_root,
+        commit,
+        error: update.err(),
     }
 }
 
@@ -349,7 +345,6 @@ mod tests {
 
     #[test]
     fn resolve_source_priority_input_beats_record_and_env() {
-        std::env::remove_var("HERMES_AGENT_CN_SOURCE");
         // Input must win regardless of any local-source record.
         let resolved = resolve_source_root(Some("D:/custom-core".to_string()));
         assert_eq!(resolved.as_deref(), Some("D:/custom-core"));
@@ -414,7 +409,9 @@ mod tests {
             current_profile: "default".to_string(),
             dashboard_handle: None,
             native_gateway: None,
-            gateway_ws: None,
+            backend_generation: 0,
+            profile_generation: 0,
+            gateway_links: Default::default(),
             browser_companion: None,
             preview_sandbox: None,
             dashboard_restart_in_flight: false,

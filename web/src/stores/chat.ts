@@ -987,10 +987,15 @@ export const setSessionYoloAtom = atom(
   },
 );
 
-export const restorePendingPromptsAtom = atom(null, (_get, set, sessionId: string, pending: unknown, prompts: unknown) => {
+export const restorePendingPromptsAtom = atom(null, (_get, set, sessionId: string, pending: unknown,
+  prompts: unknown, openCards: GatewayEvent[] = []) => {
   if (!Array.isArray(prompts)) return set(restorePendingClarificationAtom, sessionId, pending);
-  set(chatRuntimeBySessionAtom, state => updateSessionRuntime(state, sessionId, runtime =>
-    restoreCanonicalPrompts(runtime, sessionId, prompts, pending)));
+  set(chatRuntimeBySessionAtom, state => updateSessionRuntime(state, sessionId, runtime => {
+    // Restore from the fenced snapshot even when a previous live notification
+    // was already deduplicated on this link. Do not re-notify the user.
+    const cards = restoreCanonicalPrompts(runtime, sessionId, prompts, pending);
+    return openCards.reduce((next, event) => reduceGatewayEvent(next, event), cards);
+  }));
 });
 
 // Legacy resume carries only the oldest clarification.

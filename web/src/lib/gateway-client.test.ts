@@ -25,6 +25,7 @@ class MockWebSocket {
   open() {
     this.readyState = MockWebSocket.OPEN;
     this.onopen?.();
+    this.onmessage?.({ data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }) });
   }
 
   fail() {
@@ -261,6 +262,7 @@ describe("GatewayClient", () => {
     });
 
     expect(seen).toEqual([
+      expect.objectContaining({ type: "gateway.ready" }),
       expect.objectContaining({
         type: "message.complete",
         session_id: "s1",
@@ -308,6 +310,30 @@ describe("GatewayClient", () => {
     client.forceReconnect("relogin");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(MockWebSocket.instances.length).toBeGreaterThan(1);
+  });
+
+  it("clears 4401 suspension on a successful direct dial and retries a later transient close", async () => {
+    vi.useFakeTimers();
+    const client = new GatewayClient();
+    client.enableAutoReconnect();
+    const initial = client.connect();
+    MockWebSocket.instances[0].open();
+    await initial;
+    MockWebSocket.instances[0].close(4401, "expired");
+    expect(client.isAuthSuspended).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+
+    // An explicit successful connect can follow re-auth without forceReconnect.
+    const login = client.connect();
+    expect(client.isAuthSuspended).toBe(true);
+    MockWebSocket.instances[1].open();
+    await login;
+    expect(client.isAuthSuspended).toBe(false);
+    MockWebSocket.instances[1].close(1006);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    client.close();
   });
 
   it("keeps normal backoff on a non-auth (1006-like) close", async () => {
@@ -921,7 +947,10 @@ describe("GatewayClient", () => {
       vi.setSystemTime(baseTime + 60_000);
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // watchdog 看到 60s+ 的 gap，强制重连
+      // An open socket gets the Core ping budget before redial.
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(JSON.parse(MockWebSocket.instances[0].sent.at(-1)!).method).toBe("gateway.ping");
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(MockWebSocket.instances).toHaveLength(2);
       expect(MockWebSocket.instances[0].readyState).toBe(MockWebSocket.CLOSED);
 
@@ -1123,8 +1152,8 @@ describe("GatewayClient", () => {
         }),
       });
 
-      expect(a).toEqual(["message.start"]);
-      expect(b).toEqual(["message.start"]);
+      expect(a).toEqual(["gateway.ready", "message.start"]);
+      expect(b).toEqual(["gateway.ready", "message.start"]);
       client.close();
     });
 
@@ -1172,8 +1201,8 @@ describe("GatewayClient", () => {
         }),
       });
 
-      expect(a).toEqual([]);
-      expect(b).toEqual(["message.start"]);
+      expect(a).toEqual(["gateway.ready"]);
+      expect(b).toEqual(["gateway.ready", "message.start"]);
       client.close();
     });
 
@@ -1221,7 +1250,7 @@ describe("GatewayClient 服务端请求（新内核）", () => {
   async function connected() {
     const client = new GatewayClient();
     const events: Array<{ type: string; session_id?: string; payload?: any }> = [];
-    client.onAny((event) => events.push(event as any));
+    client.onAny((event) => { if (event.type !== "gateway.ready") events.push(event as any); });
     const ready = client.connect();
     const ws = MockWebSocket.instances[0];
     ws.open();
@@ -1389,16 +1418,27 @@ describe("GatewayClient 服务端请求（新内核）", () => {
       await Promise.resolve();
       deliver({ id: sent().at(-1).id, result: {
         session_id: "same", replay_epoch: "ep-" + profile, subscription_id: "sub-" + profile,
-        last_sequence: 2, execution_generation: 3,
+        last_sequence: 0, execution_generation: 3,
       } });
       await promise;
     };
     await resume("chief");
     const push = (epoch: string, subscription: string) => deliver({ method: "event", params: {
       session_id: "same", type: "message.delta", replay_epoch: epoch, subscription_id: subscription,
-      session_seq: 3, payload: { text: subscription },
+      session_seq: 1, payload: { text: subscription },
     } });
     push("ep-cfo", "sub-chief");
+    expect(events.map(event => event.type)).toEqual(["session.replay_gap"]);
+    const before = sent().at(-1);
+    expect(before).toMatchObject({ method: "session.resume", params: { profile: "chief", omit_messages: true } });
+    const fence = { session_id: "same", replay_epoch: "ep-chief", subscription_id: "sub-chief", last_sequence: 0 };
+    deliver({ id: before.id, result: fence });
+    await vi.waitFor(() => expect(sent().at(-1).method).toBe("session.transcript"));
+    deliver({ id: sent().at(-1).id, result: { session_id: "same", rows: [] } });
+    await vi.waitFor(() => expect(sent().at(-1).method).toBe("session.resume"));
+    deliver({ id: sent().at(-1).id, result: fence });
+    await vi.waitFor(() => expect(events.map(event => event.type)).toEqual(["session.replay_gap", "gateway.restored"]));
+    events.length = 0;
     push("ep-cfo", "sub-cfo");
     expect(events).toHaveLength(0);
     expect(client.resolveEventProfile("same", "ep-cfo", "sub-chief")).toBeUndefined();
@@ -1426,6 +1466,27 @@ describe("GatewayClient 服务端请求（新内核）", () => {
       replay_epoch: "ep", last_sequence: 3,
     } });
     expect((await resumed).pending_prompts).toEqual([{ ...c, request_id: "c" }]);
+    client.close();
+  });
+
+  it("registers first-resume questions when a non-native server identifies as canonical", async () => {
+    const { client, sent, deliver, events } = await connected();
+    expect(client.isCanonicalGateway).toBe(false);
+    const request = { id: "srq-first", method: "sudo", params: { session_id: "s", command: "whoami" } };
+    const resumed = client.request("session.resume", { session_id: "s", profile: "work" });
+    await Promise.resolve();
+    deliver({ id: sent().at(-1).id, result: {
+      session_id: "s", replay_epoch: "e", subscription_id: "sub", execution_generation: 1, last_sequence: 2,
+      info: { desktop_protocol: "hermes-gateway-v1" }, open_requests: [request],
+    } });
+    await resumed;
+    expect(client.isCanonicalGateway).toBe(true);
+    await vi.waitFor(() => expect(events.filter(e => e.type === "sudo.request")).toHaveLength(1));
+    await expect(client.request("sudo.respond", { session_id: "s", profile: "other", request_id: request.id, password: "" }))
+      .rejects.toThrow();
+    await expect(client.request("sudo.respond", { session_id: "s", profile: "work", request_id: request.id, password: "" }))
+      .resolves.toMatchObject({ status: "ok" });
+    expect(sent().filter(f => f.id === request.id)).toHaveLength(1);
     client.close();
   });
 

@@ -14,7 +14,7 @@ description: Use when orienting within the Hermes Agent CN Desktop codebase, loc
 - **Rust crate name**: `hermes_agent_cn` (lib), `hermes-agent-cn-desktop` (package)
 - **Package manager**: pnpm 9.15.0 (monorepo)
 
-The desktop-managed runtime defaults to port **9120**, avoiding port 9119 used by the user's global Hermes Agent.
+Managed Core requires runtime-v1.0.3-cn.15 or later and lifecycle v1 capabilities. The authenticated control channel supplies the loopback origin. See `docs/managed-runtime.md`.
 
 ---
 
@@ -58,17 +58,18 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 
 | File | Purpose |
 |------|---------|
-| `main.rs` | Entry point: resolves `HERMES_HOME`, starts dashboard, registers **60 commands** (`generate_handler!`), system tray |
+| `main.rs` | Entry point: resolves `HERMES_HOME`, attaches to the backend, registers **60 commands** (`generate_handler!`), system tray |
 | `lib.rs` | Library root: declares **18 public modules** |
 | `state.rs` | `AppState` (`Mutex<AppStateInner>`) — shared state injected into every Tauri command |
 | `error.rs` | `AppError` unified domain error type (thiserror + Serialize) |
 | `tray.rs` | System tray menu |
+| `gateway_link.rs` | Desktop /api/ws connection, bounded spool and IPC poll/ACK |
 
 ### Bootstrap & Environment
 
 | File | Purpose |
 |------|---------|
-| `bootstrap.rs` | Startup sequence: probe/spawn dashboard, connect backend, fetch token |
+| `bootstrap.rs` | Startup sequence: attach before resource sync, then launch a managed gateway only if needed |
 | `environment.rs` | Environment resolution and validation |
 | `connection.rs` | Connection backend + mode (local/remote), remote-mode WS connection |
 | `path_resolver.rs` | PATH/PATHEXT resolution for child processes |
@@ -83,11 +84,15 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 | `cron_runs.rs` | Scheduled task orchestration |
 | `update_stage.rs` | Update staging logic |
 | `process/` | Subprocess management |
-| `process/dashboard.rs` | Dashboard subprocess: probe/spawn/port fallback |
-| `process/gateway.rs` | Gateway subprocess + conflict detection |
+| `process/dashboard.rs` | External probes, Local token discovery and shared WS URLs |
+| `process/managed_gateway.rs` | Managed release and capability checks, attach and detached launch |
+| `process/lifecycle.rs` | Identity, cross-process lock and controlled drain |
+| `process/gateway_control.rs` | Local control protocol and one-shot tickets |
+| `process/ws_dialer.rs` | WebSocket dialing and connection identity |
+| `gateway_telemetry.rs` | Tray and background status, wake and messaging reconciliation |
 | `process/runtime.rs` | Managed runtime install/signature verification |
 | `process/instance.rs` | Single-instance guard per runtime root |
-| `process/port_lock.rs` | Port lock management |
+| `process/process_util.rs` | Process and path helpers, worker shutdown |
 
 ### Session & Logging
 
@@ -111,11 +116,10 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 | Module | Purpose |
 |--------|---------|
 | `api_proxy.rs` | HTTP proxy: `api_request`, `external_request`, `upload_file` |
-| `ws_proxy.rs` | /api/ws WebSocket relay (fallback when webview native WS blocked) |
 | `gateway.rs` | Runtime config + gateway URL refresh |
 | `runtime_manager.rs` | Managed runtime download/update/rollback |
 | `desktop_update.rs` | Desktop self-update |
-| `profiles.rs` | Profile switching (incl. fault recovery) |
+| `profiles.rs` | Select a profile on the existing host link |
 | `config_migration.rs` | Configuration migration |
 | `im_onboarding.rs` | Feishu/DingTalk/WeCom/WeChat onboarding |
 | `connection.rs` | Connection management commands |
@@ -154,7 +158,7 @@ web/src/
 │   ├── runtime.ts              Platform detection (web / electron / tauri)
 │   ├── transport.ts            HTTP routing (native IPC vs fetch) + auth header injection
 │   ├── gateway-client.ts       Gateway WS client (JSON-RPC over /api/ws, backoff/reconnect)
-│   ├── gateway-socket-path.ts  Native WS vs Rust relay socket path selection
+│   ├── gateway-transport.ts    TauriLinkSocket and BrowserWsTransport selection
 │   └── ...                     ~150 other lib modules (models, skills, sessions, etc.)
 ├── hooks/                      React hooks (~42 files)
 │   ├── use-gateway.ts          Gateway WebSocket connection hook
@@ -242,7 +246,7 @@ Shared UI primitives:
 ### Rust Integration Tests (`tests/`)
 - Crate name: `hermes_agent_cn`
 - Mock-based: `wiremock` for HTTP, `tempfile::TempDir` for FS
-- Tests: `api_proxy.rs`, `connection_config.rs`, `connection_ws_e2e.rs`, `dashboard_probe.rs`, `dashboard_spawn_retry.rs`, `dashboard_token.rs`, `runtime_manifest.rs`
+- Tests: `api_proxy.rs`, `connection_config.rs`, `connection_ws_e2e.rs`, `dashboard_probe.rs`, `dashboard_token.rs`, `runtime_manifest.rs`
 - Run: `cargo test --all-features`
 
 ### E2E Tests (`e2e/`)
@@ -319,7 +323,7 @@ Shared UI primitives:
 
 | Port | Purpose |
 |------|---------|
-| **9120** | Hermes Dashboard (desktop managed runtime) |
+| **9120** | External dashboard for browser development and E2E |
 | **9119** | User global Hermes Agent (AVOID — managed runtime only) |
 | **9545** | Vite dev server (strictPort) |
 
@@ -331,9 +335,9 @@ Shared UI primitives:
 |--------|-----|------------|
 | WebView loads | `http://localhost:9545` (Vite) | Bundled `web/dist/` |
 | REST API | Vite proxy → dashboard (same-origin) | Rust IPC proxy (`api_request` command) |
-| Gateway events | WebSocket → Vite proxy `/api/ws` | Official `/api/ws`, fallback to Rust WS relay (`ws_proxy.rs`) |
-| Session token | Vite `/__hermes_token` endpoint | Rust `get_runtime_config` command |
-| `apiBaseUrl` | Not set (relative path) | Set to dashboard URL |
+| Gateway events | WebSocket → Vite proxy `/api/ws` | Rust GatewayLink to `/api/ws` |
+| Session token | Vite `/__hermes_token` endpoint | Managed tickets or external token/OAuth |
+| `apiBaseUrl` | Not set (relative path) | Resolved from the current backend |
 
 ---
 

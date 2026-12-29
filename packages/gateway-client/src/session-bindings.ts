@@ -1,7 +1,19 @@
 import {
   ROUTE_GUARD_CAPABILITY,
   type CanonicalDescribeState,
-} from "./gateway-model-parse";
+} from "./route-guard";
+
+export interface Authority {
+  backend_id: string;
+  principal: string;
+}
+export interface SessionOwner extends Authority {
+  profile_id: string;
+  session_id: string;
+}
+export function ownerKey(owner: SessionOwner): string {
+  return JSON.stringify([owner.backend_id, owner.principal, owner.profile_id, owner.session_id]);
+}
 
 export type CanonicalApprovalChoice = "once" | "deny" | "session" | "always";
 
@@ -17,8 +29,8 @@ export interface CanonicalSessionMeta {
   revision?: number;
   subscriptionId?: string;
   replayEpoch?: string;
-  lastSequence?: number;
   profile?: string;
+  unknownExecution?: boolean;
   prompts: Map<string, CanonicalPromptMeta>;
   confirmTokens: Map<string, string>;
 }
@@ -35,6 +47,12 @@ function asInt(value: unknown): number | undefined {
 
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** Core puts the overflow epoch inside payload, unlike normal live frames. */
+export function eventReplayEpoch(frame: Record<string, unknown>): string | undefined {
+  return asNonEmptyString(frame.replay_epoch) ??
+    (frame.type === "session.replay_gap" ? asNonEmptyString(asRecord(frame.payload)?.replay_epoch) : undefined);
 }
 
 /** The authority's prompt_id wins over any legacy request_id on the same event. */
@@ -94,12 +112,22 @@ export function pendingPrompts(raw: unknown) {
   });
 }
 
-export class CanonicalSessionTracker {
+export class SessionBindings {
   // Core attaches before replying to resume. Keep unverified frames away
   // from metadata and listeners until a receipt proves the binding.
   private earlyFrames: Record<string, unknown>[] = [];
 
-  constructor(private readonly releaseFrame?: (frame: Record<string, unknown>) => void) {}
+  constructor(private readonly releaseFrame?: (frame: Record<string, unknown>) => void,
+    readonly authority: Authority = { backend_id: "managed", principal: "local" }) {}
+
+  owner(session_id: string, profile_id: string): SessionOwner {
+    return { ...this.authority, profile_id, session_id };
+  }
+
+  forget(id: string, profile: string) {
+    this.sessions.delete(this.sessionKey(profile, id));
+  }
+
 
   private _isCanonical = false;
   private _capabilities: string[] = [];
@@ -113,47 +141,52 @@ export class CanonicalSessionTracker {
     const events: Record<string, unknown>[] = [];
     this.resuming.add(events);
     try {
-      const result = await reply;
-      const snapshot = asRecord(result);
-      const last = asInt(snapshot?.last_sequence);
-      if (!events.length || !snapshot || last === undefined || !Array.isArray(snapshot.prompts)) {
-        return result;
-      }
-      const prompts = new Map<string, Record<string, unknown>>();
-      for (const raw of snapshot.prompts) {
-        const prompt = asRecord(raw);
-        if (prompt) prompts.set(promptRequestId(prompt), prompt);
-      }
-      for (const frame of events) {
-        if (
-          frame.session_id !== snapshot.session_id ||
-          frame.replay_epoch !== snapshot.replay_epoch ||
-          (frame.subscription_id && frame.subscription_id !== snapshot.subscription_id) ||
-          (asInt(frame.session_seq) ?? asInt(frame.seq) ?? -1) <= last
-        ) {
-          continue;
-        }
-        const payload = asRecord(normalizePromptPayload(frame.type, frame.payload, frame.execution_generation));
-        if (!payload) continue;
-        const id = promptRequestId(payload);
-        if (frame.type === "approval.request" || frame.type === "clarify.request") {
-          prompts.set(id, payload);
-        } else {
-          const current = prompts.get(id);
-          if (
-            current &&
-            frame.type === `${current.kind}.settled` &&
-            current.execution_generation === payload.execution_generation
-          ) {
-            prompts.delete(id);
-          }
-        }
-      }
-      return { ...result, prompts: [...prompts.values()] };
+      return this.reconcilePrompts(await reply, events);
     } finally {
       this.resuming.delete(events);
     }
   }
+
+  reconcilePrompts<T>(result: T, events: Record<string, unknown>[]): T {
+    const snapshot = asRecord(result);
+    const last = asInt(snapshot?.last_sequence);
+    if (!events.length || !snapshot || last === undefined || !Array.isArray(snapshot.prompts)) {
+      return result;
+    }
+    const prompts = new Map<string, Record<string, unknown>>();
+    for (const raw of snapshot.prompts) {
+      const prompt = asRecord(raw);
+      if (prompt) prompts.set(promptRequestId(prompt), prompt);
+    }
+    for (const frame of events) {
+      if (
+        frame.session_id !== snapshot.session_id ||
+        frame.replay_epoch !== snapshot.replay_epoch ||
+        (frame.subscription_id && frame.subscription_id !== snapshot.subscription_id) ||
+        (asInt(frame.session_seq) ?? asInt(frame.seq) ?? -1) <= last
+      ) {
+        continue;
+      }
+      const payload = asRecord(normalizePromptPayload(frame.type, frame.payload, frame.execution_generation));
+      if (!payload) continue;
+      const id = promptRequestId(payload);
+      if (frame.type === "approval.request" || frame.type === "clarify.request") {
+        prompts.set(id, payload);
+      } else {
+        const current = prompts.get(id);
+        if (
+          current &&
+          frame.type === `${current.kind}.settled` &&
+          current.execution_generation === payload.execution_generation
+        ) {
+          prompts.delete(id);
+        }
+      }
+    }
+    return { ...result, prompts: [...prompts.values()] };
+  }
+
+  noteHello() { this._isCanonical = true; }
 
   get isCanonicalGateway(): boolean {
     return this._isCanonical;
@@ -179,7 +212,7 @@ export class CanonicalSessionTracker {
   }
 
   private sessionKey(profile: string | undefined, sessionId: string): string {
-    return JSON.stringify([profile?.trim() ?? "", sessionId]);
+    return ownerKey(this.owner(sessionId, profile?.trim() ?? ""));
   }
 
   private matchingEntries(sessionId: string): CanonicalSessionMeta[] {
@@ -261,6 +294,15 @@ export class CanonicalSessionTracker {
     const resolvedOwner = this.resolveProfileForEvent(sessionId, cleanEpoch, cleanSub);
     if (resolvedOwner) return Boolean(cleanProfile && resolvedOwner !== cleanProfile);
     return Boolean(cleanEpoch || cleanSub || this.hasAmbiguousProfile(sessionId));
+  }
+
+  /** Invalidate only after the runtime has verified and routed the gap using
+   * the old binding. A gap itself is never proof of a new subscription. */
+  invalidateSessionReplay(sessionId: string, profile: string): void {
+    const meta = this.getSession(sessionId, profile);
+    if (!meta) return;
+    meta.replayEpoch = undefined;
+    meta.subscriptionId = undefined;
   }
 
   /** Invalidate a cached confirmation challenge token on user cancel (H192 P0-6). */
@@ -356,12 +398,18 @@ export class CanonicalSessionTracker {
     const rev = asInt(rec.revision);
     if (rev !== undefined) meta.revision = rev;
     const sub = asNonEmptyString(rec.subscription_id);
+    if (binding && epoch && meta.replayEpoch !== epoch) {
+      meta.prompts.clear();
+      meta.confirmTokens.clear();
+    }
+    if (binding && Array.isArray(rec.pending)) {
+      meta.unknownExecution = rec.pending.some(item => item?.status === "unknown");
+    }
     if (binding && (epoch || sub)) {
       meta.subscriptionId = sub;
       meta.replayEpoch = epoch;
     }
     const seq = asInt(rec.last_sequence);
-    if (seq !== undefined) meta.lastSequence = seq;
 
     const prompts = pendingPrompts(rec.prompts);
     if (prompts) {
@@ -412,7 +460,7 @@ export class CanonicalSessionTracker {
 
   private matchesIdentity(entry: CanonicalSessionMeta, frame: Record<string, unknown>): boolean {
     const profile = asNonEmptyString(frame.profile) ?? asNonEmptyString(asRecord(frame.payload)?.profile);
-    const epoch = asNonEmptyString(frame.replay_epoch);
+    const epoch = eventReplayEpoch(frame);
     const sub = asNonEmptyString(frame.subscription_id);
     return (!profile || entry.profile === profile) && (!epoch || entry.replayEpoch === epoch) &&
       (!sub || entry.subscriptionId === sub);
@@ -430,10 +478,17 @@ export class CanonicalSessionTracker {
     }
     const payload = asRecord(rawFrame.payload);
     const frameProfile = asNonEmptyString(rawFrame.profile) ?? asNonEmptyString(payload?.profile);
-    const frameEpoch = asNonEmptyString(rawFrame.replay_epoch);
+    const frameEpoch = eventReplayEpoch(rawFrame);
     const frameSub = asNonEmptyString(rawFrame.subscription_id);
     const matches = this.matchingEntries(sid).filter((meta) => this.matchesIdentity(meta, rawFrame));
     let meta = matches.length === 1 ? matches[0] : undefined;
+    // Ring eviction can rotate the epoch before overflow is reported. A
+    // gap may ask the sole owner to revalidate, but cannot bind the new
+    // epoch, route other frames or disambiguate colliding profile IDs.
+    if (!meta && eventType === "session.replay_gap" && frameEpoch && !frameSub) {
+      const owner = this.resolveProfileForEvent(sid);
+      if (owner && (!frameProfile || frameProfile === owner)) return true;
+    }
     if (!meta && (frameEpoch || frameSub)) {
       if (this.earlyFrames.length >= 2_000) this.earlyFrames.shift();
       this.earlyFrames.push(rawFrame);
@@ -448,8 +503,8 @@ export class CanonicalSessionTracker {
   private recordFrame(meta: CanonicalSessionMeta, rawFrame: Record<string, unknown>): void {
     const eventType = asNonEmptyString(rawFrame.type);
     const payload = asRecord(rawFrame.payload);
-    const seq = asInt(rawFrame.session_seq) ?? asInt(rawFrame.seq);
-    if (seq !== undefined && seq >= (meta.lastSequence ?? 0)) meta.lastSequence = seq;
+    // latest_seq is the server's head, not a sequence the viewer received.
+    if (eventType === "session.replay_gap") return;
     // Never invent or overwrite meta.replayEpoch from an incoming event frame:
     // only authoritative session.resume / session.create receipts bind replayEpoch.
 

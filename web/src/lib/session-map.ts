@@ -1,5 +1,5 @@
 import { peekUiValue, readUiValue, writeUiValue } from "@/lib/ui-store";
-import { sessionStorageKey } from "@/lib/connection-scope";
+import { sessionStorageKey, sessionOwnerKey } from "@/lib/connection-scope";
 
 const STORAGE_KEY = "hermes:gateway-session-map";
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -21,22 +21,30 @@ interface SessionAttachment {
   replayEpoch?: string;
 }
 
-// A runtime bucket has one current owner. Never infer a subscription from
-// history aliases, the last profile visited, or an ancillary title response.
+// A display bucket has one selected owner. Other profiles may have live
+// subscriptions for the same id and must retain their independent fences.
 const attachedSessions = new Map<string, SessionAttachment>();
+const selected = new Map<string, string>();
 let connectionGeneration = 0;
 
 export function attachmentGeneration(): number { return connectionGeneration; }
-export function sessionAttachment(id: string): SessionAttachment | undefined {
-  return attachedSessions.get(sessionStorageKey(id));
+export function sessionAttachment(id: string, profile?: string): SessionAttachment | undefined {
+  const key = profile ? sessionOwnerKey(profile, id) : selected.get(sessionOwnerKey("", id));
+  return key ? attachedSessions.get(key) : undefined;
 }
 export function isGatewaySessionAttached(id: string): boolean { return Boolean(sessionAttachment(id)); }
 export function detachGatewaySession(id: string, owner?: string): void {
-  if (!id || (owner && sessionAttachment(id)?.owner && sessionAttachment(id)?.owner !== owner)) return;
-  attachedSessions.delete(sessionStorageKey(id));
+  const display = sessionOwnerKey("", id);
+  const key = owner ? sessionOwnerKey(owner, id) : selected.get(display);
+  if (key) attachedSessions.delete(key);
+  if (key === selected.get(display) || !sessionAttachment(id)?.owner) {
+    selected.delete(display);
+    attachedSessions.delete(display);
+  }
 }
 export function invalidateAttachedSessions(): void {
   attachedSessions.clear();
+  selected.clear();
   connectionGeneration++;
 }
 
@@ -108,7 +116,9 @@ export function rememberSessionMapping(
   result?: Record<string, unknown>,
 ) {
   if (!gatewaySessionId || !persistentSessionId) return;
-  attachedSessions.set(sessionStorageKey(gatewaySessionId), {
+  const key = sessionOwnerKey(owner ?? "", gatewaySessionId);
+  selected.set(sessionOwnerKey("", gatewaySessionId), key);
+  attachedSessions.set(key, {
     persistentId: persistentSessionId,
     owner,
     subscriptionId: typeof result?.subscription_id === "string" ? result.subscription_id : undefined,

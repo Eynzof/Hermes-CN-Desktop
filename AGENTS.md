@@ -3,15 +3,17 @@
 ## 项目概述
 
 Hermes Agent CN 桌面端 — 用 Tauri v2 + React 构建的独立桌面应用，替代原 Electron 壳。
-对接后端是 [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core)（CN 核心 runtime，原名 hermes-agent-cn）内置 Dashboard；桌面端 managed runtime 默认使用端口 9120，避开用户全局 Hermes Agent 常用的 9119。当前版本 **0.5.4**，bundle identifier `cn.org.hermesagent.desktop`（升级承重标识，勿改）。
+对接后端是 [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core) 的统一网关。托管发布版最低为 `runtime-v1.0.3-cn.15`，且必须通过生命周期 v1 和能力探测。网关在本机动态分配端口，桌面端通过控制通道取得地址。bundle identifier `cn.org.hermesagent.desktop`（升级承重标识，勿改）。
 
 ## 项目结构
 
 ```
 Hermes-CN-Desktop/
 ├── src/                    Rust Tauri 后端（~24,000 行，crate lib 名 hermes_agent_cn）
-│   ├── main.rs               入口：解析 HERMES_HOME、启动 dashboard、注册 60 个命令（generate_handler!）、系统托盘
+│   ├── main.rs               入口：解析 HERMES_HOME、接入托管网关或外部服务、注册 60 个命令（generate_handler!）、系统托盘
 │   ├── lib.rs / state.rs     库入口（声明 18 个 module）+ AppState（Mutex<AppStateInner>）
+│   ├── gateway_link.rs        桌面端 /api/ws 连接、有界队列与轮询确认
+│   ├── gateway_telemetry.rs   托盘和后台共享的状态轮询、唤醒、消息平台配置同步
 │   ├── tray.rs               系统托盘菜单
 │   ├── error.rs              AppError 统一错误类型
 │   ├── environment.rs / bootstrap.rs / connection.rs / path_resolver.rs / env_file.rs
@@ -19,18 +21,21 @@ Hermes-CN-Desktop/
 │   ├── session_archive.rs / session_log.rs   会话归档与日志读取
 │   ├── commands/             60 个 #[tauri::command]（22 个模块，列表见 main.rs 的 generate_handler!）
 │   │   ├── api_proxy.rs         HTTP 代理（api_request / external_request / upload_file）
-│   │   ├── ws_proxy.rs          /api/ws WebSocket 中继（webview 原生 WS 被拦时的兜底）
 │   │   ├── gateway.rs           runtime config + gateway URL 刷新
 │   │   ├── runtime_manager.rs   managed runtime 下载/更新/回滚
 │   │   ├── desktop_update.rs    桌面端自更新
-│   │   ├── profiles.rs          profile 切换（含故障恢复）
+│   │   ├── profiles.rs          原地切换托管档案，保留主 WebSocket
 │   │   ├── config_migration.rs  配置迁移
 │   │   ├── im_onboarding.rs     飞书/钉钉/企微/微信 接入引导
 │   │   └── connection/memory/skills/terminal/backup/log_export/debug_bundle/notify/
 │   │       preview/environment/file_dialogs/restart/ui_store/yolo/mod.rs
 │   └── process/
-│       ├── dashboard.rs         dashboard 子进程管理（probe/spawn/port fallback）
-│       ├── gateway.rs           gateway 子进程 / 冲突检测
+│       ├── managed_gateway.rs   版本及能力校验、启动和重新连接
+│       ├── lifecycle.rs         跨进程锁、身份核验、受控停止
+│       ├── gateway_control.rs   本机控制通道与一次性票据
+│       ├── ws_dialer.rs         WebSocket 拨号与鉴权
+│       ├── dashboard.rs         外部服务探测、本机外接令牌与 URL 工具
+│       ├── process_util.rs      进程与路径工具、看板工作进程退出
 │       └── runtime.rs           managed runtime 安装/签名验证
 ├── web/                    React 前端（Vite + TanStack Query + Jotai）
 │   ├── src/
@@ -38,9 +43,10 @@ Hermes-CN-Desktop/
 │   │   ├── lib/runtime.ts         平台检测（web / electron / tauri）
 │   │   ├── lib/transport.ts       HTTP 路由（native IPC vs fetch）+ auth header 注入
 │   │   ├── lib/gateway-client.ts  网关 WS 客户端（JSON-RPC over /api/ws，退避/唤醒重连/session.resume）
-│   │   └── lib/gateway-socket-path.ts  原生 WS vs Rust 中继的 socket 路径选择与自动回退
+│   │   └── lib/gateway-transport.ts    桌面端 GatewayLink 与浏览器 WebSocket 的入口
 │   └── vite.config.ts
 ├── packages/
+│   ├── gateway-client/        共享会话引擎、Core 协议、回放与持久化发件箱
 │   ├── protocol/              Zod schemas（hermes-api.ts）、IPC 类型、会话日志解析
 │   └── shared-ui/             设计 token（tokens/*.css）、components/composites/hooks
 ├── e2e/                       Playwright E2E（真实 web → 真实 Core 后端 → 本地 fake model）
@@ -54,7 +60,7 @@ Hermes-CN-Desktop/
 
 ## 后端事实来源
 
-UI 对接的是 hermes-agent Dashboard。**不要凭参数名猜后端行为**。
+托管模式通过 Core 网关访问 REST 和 WebSocket。**不要凭参数名猜后端行为**。
 
 后端源码在同级的 `../Hermes-CN-Core`（`pnpm tauri:dev` 默认从这里把 backend 装进桌面 dev-runtime，可用 `--source` 覆盖）。查：
 - REST 路由：`hermes_cli/web_server.py`
@@ -104,7 +110,7 @@ pnpm tauri:dev -- --source ../Hermes-CN-Core   # 指定本地后端源码安装�
 
 手动分步（调试 Rust 时用）：
 ```bash
-hermes dashboard --no-open   # 终端 1：先起后端 Dashboard
+pnpm runtime:install-local   # 先安装本地开发内核，已有可用运行时时可跳过
 pnpm web:dev                 # 终端 2：Vite dev server（9545）
 pnpm tauri:run               # 终端 3：cargo run（tauri:run = cargo run，不是 tauri dev）
 ```
@@ -136,15 +142,15 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 
 ## 架构约定
 
-### Dev 模式 vs 生产模式
+### 浏览器开发与 Tauri 桌面端
 
-| | Dev 模式 | 生产模式 |
+| | 浏览器开发 | Tauri 桌面端（开发和生产） |
 |--|---------|---------|
-| WebView 加载 | `http://localhost:9545`（Vite） | 打包的 `web/dist/` |
+| WebView 加载 | `http://localhost:9545`（Vite） | Vite 或打包的 `web/dist/` |
 | REST API | Vite proxy → dashboard（同源） | Rust IPC 代理（`api_request` command） |
-| Gateway 事件流 | WebSocket → Vite proxy 的 `/api/ws` | 官方 `/api/ws`，必要时 Rust WS 中继（`ws_proxy.rs`） |
-| Session token | Vite `/__hermes_token` 端点 | Rust `get_runtime_config` command |
-| `apiBaseUrl` | 不设置（走相对路径） | 设置为 dashboard URL |
+| Gateway 事件流 | WebSocket → Vite proxy 的 `/api/ws` | Tauri 通过 Rust GatewayLink 连接官方 `/api/ws` |
+| 鉴权 | Vite `/__hermes_token` 端点 | 托管模式只用一次性票据。外接 Local 可用令牌，Remote 使用令牌或 OAuth |
+| `apiBaseUrl` | 不设置（走相对路径） | 由连接模式和实际服务地址决定 |
 
 ### 前端兼容 shim
 
@@ -162,10 +168,14 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 - CSS Modules，不用 Tailwind / styled-components
 - 视觉变量在 `packages/shared-ui/src/tokens/*.css`，不要硬编码颜色/圆角/字号
 
+### 托管网关
+
+启动先核验现有网关，只有无可用实例时才执行 `--profile default gateway run`。升级、回滚和重装在停止旧实例前验证候选内核。托管模式中切档案只更换上下文，保留主连接。普通退出和切换连接模式均保留独立运行的网关。外接 Local 与 Remote 的版本和认证策略独立。详见 `docs/managed-runtime.md`。
+
 ### Gateway transport
 
 唯一传输是 JSON-RPC over WebSocket（官方 `/api/ws`），与 Core 官方桌面端架构一致；SSE+POST 旧路径（P-009）已删。
-`gateway-client.ts` 负责协议层与重连编排：1→15s 指数退避、唤醒/online/visibility 触发、重连后 `session.resume`；**对齐官方桌面端不主动发 synthetic ping**，半开连接靠 close/error + RPC 超时 + Rust 原生休眠唤醒事件（`system_resume.rs`）兜底。`gateway-socket-path.ts` 在原生 WebSocket 和 Rust 中继之间选择（`?wspath=` query > `HERMES_WS_PATH_LEARNED` 学习值 > 平台默认：稳定性优先，Tauri 桌面端默认走 Rust 中继 `ws_proxy.rs`，Web/Dev 默认原生 WS 并支持自动回退 relay），线协议始终是 `/api/ws` 不变。详见 `docs/gateway-connection-overhaul.md`。
+`gateway-client.ts` 负责拨号和 1→15s 退避。桌面端与 Webapp 共用 `packages/gateway-client` 的会话引擎和持久化发件箱。每代连接独立协商、回放并执行 `session.resume`。唤醒、online、visibility 恢复时按 Core 策略探测 `gateway.ping`，原生连接已关闭或溢出时直接重连。桌面端使用 `TauriLinkSocket`。Rust 通过 `gateway-link-wake` 提示可读，前端调用 `gateway_link_poll` 按序拉取并确认处理进度。浏览器、LAN Webapp 和 Vite 浏览器开发环境使用 `BrowserWsTransport`。详见 `docs/gateway-connection-overhaul.md`。
 
 ## 不要做的事
 
@@ -176,7 +186,7 @@ pnpm tauri:build:debug     # Debug：带调试信息的 .app / .dmg
 
 ## 端口
 
-- **9120**：Hermes Dashboard（桌面端 managed runtime 默认后端；9119 通常留给用户全局 Hermes Agent）
+- **9120**：浏览器开发和 E2E 可选用的外部 Dashboard 端口。托管模式按网关返回的地址连接
 - **9545**：Vite dev server（`web/vite.config.ts` 默认值，strictPort；Windows 可能因 Hyper-V/WSL2 的“排除端口范围”屏蔽 9545 —— `run.py` 与 vite config 都会在启动时探测并自动回退到空闲端口，见 `docs/run-py-usage.md` 的 EACCES FAQ）
 
 ## Rust 测试约定

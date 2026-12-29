@@ -1,18 +1,5 @@
-//! Background supervisor for the desktop-managed dashboard (and the gateway it
-//! serves). Without it, a crashed managed runtime stays down until the user
-//! notices and manually restarts — and historically the restart button itself
-//! was broken (Eynzof/Hermes-CN-Desktop#224), so a crash meant a dead gateway
-//! with no in-app recovery. This polls the owned child process and respawns it
-//! when it dies unexpectedly.
-//!
-//! Scope guards (it must never fight the user or storm-restart):
-//! - Only acts in `ConnectionMode::Managed` on a desktop-owned child. Attached
-//!   local/remote dashboards are the user's to manage.
-//! - Respects `dashboard_restart_in_flight`, so a manual restart / profile
-//!   switch / YOLO toggle / runtime update is never raced.
-//! - Caps consecutive crash-loop restarts; a runtime that keeps dying on boot
-//!   (bad config, antivirus kill) is left down with a surfaced error instead of
-//!   being hammered forever.
+//! Supervise a detached managed Gateway by verified control-socket identity.
+//! Respect explicit stop, external connections, maintenance and crash-loop pauses.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::LazyLock;
@@ -24,6 +11,7 @@ use tokio::sync::Notify;
 use crate::commands::restart;
 use crate::connection::ConnectionMode;
 use crate::desktop_control::ManagedRuntimeDesiredState;
+use crate::process::lifecycle::{self, LifecycleLock, Probe};
 use crate::state::AppState;
 
 static SUPERVISOR_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
@@ -31,7 +19,7 @@ static AUTO_RESTART_COUNT: AtomicU32 = AtomicU32::new(0);
 static SUPERVISOR_PAUSED: AtomicBool = AtomicBool::new(false);
 static MANAGED_BACKGROUND_TASKS_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Wake the dashboard supervisor immediately (e.g., on OS resume or network
+/// Wake the gateway supervisor immediately (e.g., on OS resume or network
 /// recovery) instead of waiting for the next 5s poll tick.
 pub fn trigger_wake() {
     SUPERVISOR_WAKE.notify_one();
@@ -42,12 +30,12 @@ pub fn trigger_wake() {
 /// supervisor so it resumes monitoring with a fresh retry budget.
 pub fn resume_after_manual_restart() {
     if SUPERVISOR_PAUSED.swap(false, Ordering::SeqCst) {
-        log::info!("Clearing dashboard supervisor pause state after manual restart");
+        log::info!("Clearing gateway supervisor pause state after manual restart");
         trigger_wake();
     }
 }
 
-/// Spawn the managed dashboard supervisor and messaging gateway watchdog at
+/// Spawn the managed gateway supervisor and telemetry poller at
 /// most once per desktop process. Safe to call from any bootstrap path or
 /// later switch/start into Managed mode.
 pub fn ensure_managed_background_tasks_started(app: &tauri::AppHandle) -> bool {
@@ -57,16 +45,21 @@ pub fn ensure_managed_background_tasks_started(app: &tauri::AppHandle) -> bool {
     {
         return false;
     }
-    log::info!("Starting managed dashboard supervisor and gateway watchdog");
+    log::info!("Starting managed gateway supervisor and telemetry poller");
     tauri::async_runtime::spawn(supervise_managed_dashboard(app.clone()));
-    tauri::async_runtime::spawn(crate::gateway_watchdog::watch_managed_gateway(app.clone()));
+    tauri::async_runtime::spawn(crate::gateway_telemetry::watch_managed_gateway(app.clone()));
     true
 }
 
-/// Total number of automatic dashboard restarts performed by the supervisor in
+/// Total number of automatic managed gateway restarts performed by the supervisor in
 /// this desktop session.
 pub fn auto_restart_count() -> u32 {
     AUTO_RESTART_COUNT.load(Ordering::Relaxed)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn pause_for_test() {
+    SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
 }
 
 /// Whether the supervisor has paused automatic restarts after hitting the
@@ -75,21 +68,9 @@ pub fn is_paused() -> bool {
     SUPERVISOR_PAUSED.load(Ordering::SeqCst)
 }
 
-fn release_dashboard_port_locks(state: &AppState) {
-    if let Ok(mut inner) = state.inner.lock() {
-        if let Some(handle) = inner.dashboard_handle.as_mut() {
-            if let Some(locks) = handle.port_locks.take() {
-                for lock in locks {
-                    lock.release();
-                }
-            }
-        }
-    }
-}
-
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// A respawn is "consecutive" (part of a crash loop) when the previous one was
-/// more recent than this. A dashboard that stays up longer resets the counter.
+/// more recent than this. A gateway that stays up longer resets the counter.
 const HEALTHY_WINDOW: Duration = Duration::from_secs(60);
 /// Give up auto-restarting after this many back-to-back crash-loop restarts.
 const MAX_CONSECUTIVE_RESTARTS: u32 = 5;
@@ -159,11 +140,37 @@ async fn wait_while_paused() {
     }
 }
 
+/// Give Core's own restart launcher time to bind its replacement socket.
+#[derive(Default)]
+struct RestartGrace(Option<(String, Instant)>);
+
+impl RestartGrace {
+    fn expired(&mut self, instance: &str, now: Instant) -> bool {
+        if let Some((id, since)) = &self.0 {
+            if id == instance {
+                return now.duration_since(*since) >= Duration::from_secs(12);
+            }
+        }
+        self.0 = Some((instance.to_owned(), now));
+        false
+    }
+}
+
+async fn recover(
+    state: &AppState,
+    home: &str,
+) -> Result<restart::RespawnResult, crate::error::AppError> {
+    let lock = LifecycleLock::acquire().await?;
+    // A new owner may have won while Desktop waited. Never send it a stop.
+    restart::detach_dashboard(state)?;
+    restart::resume_locked(state, &lock, home, home).await
+}
+
 pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
-    let (host, port) = restart::host_and_port();
     let mut ticker = tokio::time::interval(POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let mut grace = RestartGrace::default();
     let mut tracker = CrashLoopTracker::default();
     SUPERVISOR_PAUSED.store(false, Ordering::SeqCst);
 
@@ -171,13 +178,70 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
         tokio::select! {
             _ = ticker.tick() => {}
             _ = SUPERVISOR_WAKE.notified() => {
-                log::info!("Dashboard supervisor woken early for immediate liveness probe");
+                log::info!("Gateway supervisor woken early for immediate liveness probe");
             }
         }
         let state = app.state::<AppState>();
 
         // Read desired state from disk BEFORE acquiring `AppState::inner` mutex (#16).
         let desired_state = crate::desktop_control::read().managed_runtime_desired_state;
+
+        let snapshot = {
+            let Ok(inner) = state.inner.lock() else {
+                continue;
+            };
+            if inner.connection_mode != ConnectionMode::Managed
+                || inner.dashboard_restart_in_flight
+                || desired_state != ManagedRuntimeDesiredState::Running
+            {
+                continue;
+            }
+            inner
+                .dashboard_handle
+                .as_ref()
+                .and_then(|h| h.managed_gateway.clone())
+                .map(|meta| (inner.backend_generation, meta))
+        };
+        let mut planned = false;
+        if let Some((generation, meta)) = &snapshot {
+            match lifecycle::probe(&meta.gateway_home).await {
+                Ok(Probe::Ready(owner))
+                    if owner.endpoint.instance_id == meta.instance_id
+                        && owner.peer == meta.peer =>
+                {
+                    grace.0 = None;
+                    continue;
+                }
+                Ok(Probe::Ready(_)) => planned = true,
+                Ok(Probe::InTransition) => continue,
+                Ok(Probe::Absent) => {
+                    if !grace.expired(&meta.instance_id, Instant::now()) {
+                        continue;
+                    }
+                    planned = meta.planned_exit();
+                }
+                Err(error) => {
+                    let refused = matches!(error, crate::error::AppError::GatewayOwnerRefused(_));
+                    if let Ok(mut inner) = state.inner.lock() {
+                        if inner.backend_generation != *generation
+                            || inner.dashboard_restart_in_flight
+                        {
+                            continue;
+                        }
+                        inner.last_runtime_error = Some(error.to_string());
+                        if refused {
+                            SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    if refused {
+                        let _ = app.emit("managed-runtime-changed", ());
+                        wait_while_paused().await;
+                        tracker.reset();
+                    }
+                    continue;
+                }
+            }
+        }
 
         // Decide under the lock, then drop it before the async respawn. On a
         // detected unexpected death we claim the restart guard here so a manual
@@ -187,30 +251,18 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 Ok(guard) => guard,
                 Err(_) => continue,
             };
-            let liveness = match inner.dashboard_handle.as_mut() {
+            if snapshot
+                .as_ref()
+                .is_some_and(|(generation, _)| inner.backend_generation != *generation)
+            {
+                continue;
+            }
+            let liveness = match inner.dashboard_handle.as_ref() {
                 None => HandleLiveness::Missing,
-                Some(handle) if !handle.owns_process => HandleLiveness::Unowned,
-                Some(handle) => {
-                    let exited = match handle.child.as_mut() {
-                        // `Ok(Some(_))` means the process has already exited. A live
-                        // (or still-booting) child returns `Ok(None)`, so this never
-                        // false-positives during startup.
-                        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-                        // A dashboard adopted from the previous desktop has no
-                        // `Child`; watch its PID instead (F-09).
-                        None => handle.attached_pid.is_some_and(|pid| {
-                            !crate::process::dashboard::adopted_dashboard_alive(
-                                pid,
-                                &crate::process::runtime::runtime_root(),
-                            )
-                        }),
-                    };
-                    if exited {
-                        HandleLiveness::OwnedExited
-                    } else {
-                        HandleLiveness::OwnedAlive
-                    }
-                }
+                Some(handle) if !handle.is_managed() => HandleLiveness::Unowned,
+                Some(_) if snapshot.is_some() => HandleLiveness::OwnedExited,
+                // The managed handle was only just installed. Probe it next tick.
+                Some(_) => HandleLiveness::OwnedAlive,
             };
             if decide_probe_action(
                 inner.connection_mode,
@@ -238,29 +290,15 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             continue;
         }
 
-        if let Ok(mut inner) = state.inner.lock() {
-            if let Some(handle) = inner.dashboard_handle.as_mut() {
-                if handle.child.is_none() {
-                    if let Some(pid) = handle.attached_pid.take() {
-                        // Gone, or its PID now belongs to someone else: the
-                        // restart must not signal it.
-                        log::warn!("Adopted dashboard pid {} is no longer running.", pid);
-                    }
-                }
-                // Release port locks held by the dying handle before respawn so
-                // ensure_hermes_dashboard can reclaim the same port set.
-                if let Some(locks) = handle.port_locks.take() {
-                    for lock in locks {
-                        lock.release();
-                    }
-                }
-            }
-        }
-
         let now = Instant::now();
-        let Some(attempt) = tracker.next_attempt(now) else {
+        let attempt = if planned {
+            Some(0)
+        } else {
+            tracker.next_attempt(now)
+        };
+        let Some(attempt) = attempt else {
             log::error!(
-                "Managed dashboard crashed {} times in a row; pausing auto-restart.",
+                "Managed gateway crashed {} times in a row; pausing auto-restart.",
                 tracker.consecutive.saturating_sub(1)
             );
             SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
@@ -271,9 +309,6 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                         .to_string(),
                 );
             }
-            // Crash-loop abort: release port locks so a manual restart can
-            // reclaim the ports without waiting for the desktop to exit.
-            release_dashboard_port_locks(&state);
             crate::commands::notify::notify_background_system(
                 &app,
                 "内置内核多次异常退出",
@@ -285,21 +320,23 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             // `SUPERVISOR_PAUSED` via `resume_after_manual_restart()`.
             wait_while_paused().await;
             tracker.reset();
-            log::info!("Dashboard supervisor resumed after manual restart.");
+            log::info!("Gateway supervisor resumed after manual restart.");
             crate::tray::sync_menu_from_runtime(&app);
             continue;
         };
 
-        log::warn!(
-            "Managed dashboard exited unexpectedly; auto-restarting (attempt {}/{}).",
-            attempt,
-            MAX_CONSECUTIVE_RESTARTS
-        );
-        AUTO_RESTART_COUNT.fetch_add(1, Ordering::Relaxed);
-
-        let result =
-            restart::respawn_managed_dashboard(&state, &host, port, &target_home, &target_home)
-                .await;
+        if planned {
+            log::info!("Reattaching after planned Core restart");
+        } else {
+            log::warn!("Managed gateway exited unexpectedly; auto-restarting (attempt {attempt}/{MAX_CONSECUTIVE_RESTARTS}).");
+            AUTO_RESTART_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+        grace.0 = None;
+        let result = recover(&state, &target_home).await;
+        let refused = matches!(&result, Err(crate::error::AppError::GatewayOwnerRefused(_)));
+        if refused {
+            SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
+        }
         if let Err(ref e) = result {
             if let Ok(mut inner) = state.inner.lock() {
                 inner.last_runtime_error = Some(e.to_string());
@@ -308,18 +345,23 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
         restart::end_restart(&state);
         // The WebView may already have switched to OfflineShell while the
         // process was down. Notify it after adoption so it refreshes the new
-        // readiness, gateway URL and session token without a manual reload.
+        // readiness, gateway URL without a manual reload.
         let _ = app.emit("managed-runtime-changed", ());
         crate::tray::sync_menu_from_runtime(&app);
 
+        if refused {
+            wait_while_paused().await;
+            tracker.reset();
+            continue;
+        }
         match result {
             Ok(res) => match res.outcome {
                 restart::RespawnOutcome::Spawned => {
-                    log::info!("Managed dashboard auto-restarted.");
+                    log::info!("Managed gateway auto-restarted.");
                 }
                 restart::RespawnOutcome::Recovered { error } => {
                     log::warn!(
-                        "Managed dashboard auto-restart recovered after error: {}",
+                        "Managed gateway auto-restart recovered after error: {}",
                         error
                     );
                 }
@@ -328,13 +370,13 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                     recovery_error,
                 } => {
                     log::error!(
-                        "Managed dashboard auto-restart failed: {} / {}",
+                        "Managed gateway auto-restart failed: {} / {}",
                         error,
                         recovery_error
                     );
                 }
             },
-            Err(e) => log::error!("Managed dashboard auto-restart errored: {}", e),
+            Err(e) => log::error!("Managed gateway auto-restart errored: {}", e),
         }
     }
 }
@@ -344,6 +386,16 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use serial_test::serial;
+
+    #[test]
+    fn restart_grace_is_per_instance_and_does_not_extend_on_poll() {
+        let mut grace = RestartGrace::default();
+        let now = Instant::now();
+        assert!(!grace.expired("a", now));
+        assert!(!grace.expired("a", now + Duration::from_secs(11)));
+        assert!(grace.expired("a", now + Duration::from_secs(12)));
+        assert!(!grace.expired("b", now + Duration::from_secs(13)));
+    }
 
     #[test]
     fn probe_decision_skips_non_managed_and_non_running_states() {

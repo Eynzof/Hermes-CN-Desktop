@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -408,23 +410,235 @@ test("every install replaces the bundled resource directories as a whole", () =>
   assert.match(uninstall, /{{#each resources_ancestors}}\s+RMDir \/REBOOTOK "\$INSTDIR\\\\{{this}}"/);
 });
 
-test("constrained PowerShell permits a fresh install and protects an existing copy", { skip: process.platform !== "win32" }, (t) => {
+test("install and uninstall always drain both managed roots before resources or wipe", () => {
+  const hooks = read("../installer/nsis/hooks.nsh");
+  for (const action of ["PREINSTALL", "PREUNINSTALL"]) {
+    const body = hooks.split("!macro NSIS_HOOK_" + action + "\n")[1].split("!macroend")[0].trim();
+    assert.match(body, /^!insertmacro HermesProcessAction DrainManagedGateway "\$INSTDIR"\n\s+\$\{If\} \$R0 != 0\n\s+SetErrorLevel 2\n\s+Abort "[^"]+"\n\s+\$\{EndIf\}/);
+    assert.equal(body.match(/DrainManagedGateway/g).length, 1);
+    if (action === "PREINSTALL") {
+      assert.ok(body.indexOf("CheckResources") > body.indexOf("DrainManagedGateway"));
+      assert.ok(body.indexOf("WipeHermesUserDataIfConfirmed") > body.indexOf("DrainManagedGateway"));
+    } else {
+      assert.ok(body.indexOf("RMDir /r") > body.indexOf("DrainManagedGateway"));
+    }
+  }
+  const helper = read("../installer/nsis/install-process.ps1");
+  const probe = helper.split("if ($Action -eq 'DrainManagedGateway') {")[1].split("} elseif")[0];
+  assert.ok(probe.includes("Join-Path $root 'data'"));
+  assert.ok(probe.includes("Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\\runtime'"));
+  assert.match(helper, /foreach \(\$dir in \$roots\) \{ Stop-ManagedGateway \$dir \}/);
+  assert.ok(helper.indexOf("if ($Action -eq 'DrainManagedGateway')") < helper.indexOf("Test-Path -LiteralPath $path"));
+  const drain = helper.split("function Stop-ManagedGateway")[1].split("\n}\n")[0];
+  for (const literal of ["'gateway-runtime'", "'host-state'", "'lifecycle.lock'", "$lock.Lock(0, 1)",
+    "'gateway.pid'", "'hermes-home'", "'.gateway-planned-stop.json'", "$record.start_time",
+    "target_start_time", "ImageUnder($handle, $dir)", "WaitForExit($waitMs)", "$lock.Dispose()",
+    "Test-GatewayLocked $gatewayHome", "Join-Path $gatewayHome 'gateway.lock'", "TryPauseGateway"]) {
+    assert.ok(drain.includes(literal), literal);
+  }
+  assert.ok(drain.indexOf("TryPauseGateway") < drain.indexOf(".gateway-planned-stop.json"));
+  const fallback = drain.slice(drain.indexOf("} else {", drain.indexOf("TryPauseGateway")));
+  assert.ok(Number(fallback.match(/\$waitMs = (\d+)/)?.[1]) > 40000);
+  assert.match(helper, /Open\(\$recordPath, 'Open', 'Read', \[IO.FileShare\]::ReadWrite -bor \[IO.FileShare\]::Delete\)/);
+  assert.match(helper, /function Test-GatewayLocked\(\$gatewayHome\)\s*\{\s*\$file = Join-Path \$gatewayHome 'gateway\.lock'/);
+  const pipe = helper.split("public static bool TryPauseGateway")[1].split("public static void CheckDeleteAccess")[0];
+  for (const verification of ["GetNamedPipeServerProcessId", "GetNamedPipeServerSessionId", "TokenUser(gateway.Handle", "serverElevated"]) {
+    assert.ok(pipe.includes(verification) && pipe.indexOf(verification) < pipe.indexOf("pipe.WriteAsync"), verification);
+  }
+  assert.doesNotMatch(drain, /Start-Process|\.Kill\(|\.exe|&\s*\$/i);
+});
+
+test("PowerShell compiles the installer helper and derives the same canonical pipe names as Core", (t) => {
+  const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+  if (process.platform !== "win32" && spawnSync(shell, ["-Version"]).error?.code === "ENOENT") {
+    t.skip("PowerShell is unavailable");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "hermes-pipe-name-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = join(root, "check.ps1");
+  const source = read("../installer/nsis/install-process.ps1");
+  const native = source.slice(source.indexOf("Add-Type -TypeDefinition"), source.indexOf("function Get-InstallProcess"));
+  const paths = ["\\\\?\\C:\\USERS\\ENZO\\.hermes", "D:/Desktop Data/Hermes-Home", "C:\\用户\\Alice\\档案", "\\\\?\\UNC\\Server\\Share\\Hermes"];
+  writeFileSync(script, "\uFEFF$ErrorActionPreference = 'Stop'\n" + native
+    + paths.map((path) => "[HermesInstallFile]::GatewayPipeName('" + path + "')").join("\n"));
+  const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+    "hermes-gateway-8301298e08ac6e34", "hermes-gateway-1906558f9e5942e0",
+    "hermes-gateway-d3ad1fa702a94318", "hermes-gateway-f29e3e981115eabe",
+  ]);
+});
+
+function drainFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "hermes-nsis-drain-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const script = join(root, "install-process.ps1");
+  writeFileSync(script, read("../installer/nsis/install-process.ps1"));
+  const data = join(root, "data");
+  const roaming = join(root, "roaming", "cn.org.hermesagent.desktop", "runtime");
+  for (const runtime of [data, roaming]) mkdirSync(join(runtime, "hermes-home"), { recursive: true });
+  function run(claimPath) {
+    const env = { ...process.env, APPDATA: join(root, "roaming"), HERMES_NSIS_TARGET: join(root, "hermes-agent-cn-desktop.exe") };
+    let args = ["-File", script, "-Action", "DrainManagedGateway"];
+    if (claimPath) {
+      // Match ProfileOwnership.reserve: an open O_RDWR file with msvcrt's
+      // byte-range lock while another process runs the real installer script.
+      const hold = [
+        "$ErrorActionPreference = 'Stop'",
+        "$file = [IO.File]::Open($env:CLAIM_FILE, 'Open', 'ReadWrite', [IO.FileShare]::ReadWrite)",
+        "try {",
+        "  $file.Lock(1048576, 1)",
+        "  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $env:HELPER -Action DrainManagedGateway",
+        "  exit $LASTEXITCODE",
+        "} finally { $file.Dispose() }",
+      ].join("\n");
+      env.CLAIM_FILE = claimPath;
+      env.HELPER = script;
+      args = ["-EncodedCommand", Buffer.from(hold, "utf16le").toString("base64")];
+    }
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", ...args],
+      { env, encoding: "utf8", timeout: 20000 });
+    if (result.error) throw result.error;
+    return result;
+  }
+  return { data, roaming, run };
+}
+
+test("a missing desktop exe ignores stale PID files but refuses a mismatched locked owner in either root", { skip: process.platform !== "win32" }, (t) => {
+  const { data, roaming, run } = drainFixture(t);
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  for (const runtime of [data, roaming]) {
+    const state = join(runtime, "gateway-runtime");
+    const home = join(runtime, "hermes-home");
+    const claim = join(home, "gateway.lock");
+    const pidFile = join(state, "gateway.pid");
+    assert.equal(readFileSync(join(state, "host-state", "lifecycle.lock")).length, 0);
+    const stale = JSON.stringify({ kind: "hermes-gateway", pid: process.pid, start_time: 1, hermes_home: home });
+    writeFileSync(claim, stale);
+    writeFileSync(pidFile, stale);
+    assert.equal(run().status, 0);
+    const mismatch = run(claim);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /Gateway PID, birth, home or image mismatch/);
+    writeFileSync(pidFile, "{");
+    assert.equal(run().status, 0);
+    assert.equal(run(claim).status, 1);
+    rmSync(pidFile);
+    assert.equal(run(claim).status, 1, "use the home lock record before gateway.pid is published");
+    assert.throws(() => readFileSync(join(home, ".gateway-planned-stop.json")), { code: "ENOENT" });
+  }
+});
+
+test("installer sends force only to the pinned pipe peer and falls back to a marker when absent", { skip: process.platform !== "win32" }, async (t) => {
+  const { data, run } = drainFixture(t);
+  const home = realpathSync.native(join(data, "hermes-home"));
+  const marker = join(home, ".gateway-planned-stop.json");
+  const record = join(data, "gateway-runtime", "gateway.pid");
+  mkdirSync(join(data, "gateway-runtime"));
+  const executable = join(data, "node.exe");
+  copyFileSync(process.execPath, executable);
+  const name = "\\\\.\\pipe\\hermes-gateway-" + createHash("sha256").update(home.toLowerCase()).digest("hex").slice(0, 16);
+  const fixture = [
+    "const fs = require('node:fs');",
+    "const ready = () => console.log('ready');",
+    "if (process.env.LISTEN === 'yes') {",
+    "  const server = require('node:net').createServer((socket) => {",
+    "    let line = '';",
+    "    socket.on('data', bytes => {",
+    "      line += bytes.toString();",
+    "      if (!line.includes('\\n')) return;",
+    "      fs.writeFileSync('received.json', line);",
+    "      const reply = {protocol:1, id:1, ok:true, result:{pid:process.pid, force:true, pausing:true}};",
+    "      socket.end(JSON.stringify(reply) + '\\n');",
+    "      server.close();",
+    "    });",
+    "  }).listen(process.env.PIPE_NAME, ready);",
+    "} else {",
+    "  const timer = setInterval(() => { if (fs.existsSync(process.env.MARKER)) clearInterval(timer); }, 50);",
+    "  ready();",
+    "}",
+  ].join("\n");
+  for (const listen of ["yes", "wrong-peer", "no"]) {
+    const child = spawn(executable, ["-e", fixture], { cwd: data, env: { ...process.env, LISTEN: listen, PIPE_NAME: name, MARKER: marker } });
+    const exited = once(child, "exit");
+    try {
+      await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+      const time = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+        "$t = (Get-Process -Id " + child.pid + ").StartTime.ToUniversalTime().ToFileTimeUtc(); [Math]::Round((($t - 116444736000000000L) / 10000000.0) * 100.0)"],
+      { encoding: "utf8" });
+      assert.equal(time.status, 0, time.stderr);
+      const start = Number(time.stdout.trim()) + 1; // Python/Win32 centisecond rounding tolerance
+      writeFileSync(record, JSON.stringify({ kind: "hermes-gateway", pid: child.pid, start_time: start, hermes_home: home }));
+      if (listen === "wrong-peer") {
+        // The verified process is alive, but a different same-user process
+        // created the pipe. No request or marker may reach either process.
+        let received = false;
+        const other = createServer((socket) => {
+          socket.on("data", () => { received = true; });
+          socket.on("error", () => socket.destroy());
+        });
+        other.listen(name);
+        await once(other, "listening");
+        try {
+          const refused = run();
+          assert.equal(refused.status, 1, refused.stderr);
+          assert.match(refused.stderr, /Unverified gateway pipe server/);
+          assert.throws(() => readFileSync(marker), { code: "ENOENT" });
+        } finally {
+          await new Promise((resolve) => other.close(resolve));
+        }
+        assert.equal(received, false);
+        continue;
+      }
+      const result = run();
+      assert.equal(result.status, 0, result.stderr);
+      // WaitForExit must already have completed before success.
+      assert.equal((await Promise.race([exited, once(AbortSignal.timeout(2000), "abort")]))[0], 0);
+      if (listen === "yes") {
+        assert.deepEqual(JSON.parse(readFileSync(join(data, "received.json"), "utf8")),
+          { protocol: 1, id: 1, verb: "pause-for-update", params: { force: true } });
+        assert.throws(() => readFileSync(marker), { code: "ENOENT" });
+      } else {
+        const stop = JSON.parse(readFileSync(marker, "utf8"));
+        assert.equal(stop.target_pid, child.pid);
+        assert.equal(stop.target_start_time, start);
+      }
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await exited;
+    }
+  }
+});
+
+test("constrained PowerShell permits a fresh install and protects an existing copy", (t) => {
+  const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+  if (process.platform !== "win32" && spawnSync(shell, ["-Version"]).error?.code === "ENOENT") {
+    t.skip("PowerShell is unavailable");
+    return;
+  }
   const root = mkdtempSync(join(tmpdir(), "hermes-installer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const target = join(root, "hermes-agent-cn-desktop.exe");
   // Keep the helper in the runspace whose language mode this test sets.
   const helper = read("../installer/nsis/install-process.ps1");
+  const script = join(root, "install-process.ps1");
+  writeFileSync(script, helper);
   const command = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n"
-    + "& {\n" + helper + "\n} -Action $env:HERMES_TEST_ACTION";
+    + "& $env:HERMES_TEST_SCRIPT -Action $env:HERMES_TEST_ACTION\nexit $LASTEXITCODE";
   const encoded = Buffer.from(command, "utf16le").toString("base64");
   function run(action) {
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
-      env: { ...process.env, HERMES_TEST_ACTION: action, HERMES_NSIS_TARGET: target }, encoding: "utf8",
+    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-EncodedCommand", encoded], {
+      env: { ...process.env, APPDATA: root, HERMES_TEST_SCRIPT: script, HERMES_TEST_ACTION: action, HERMES_NSIS_TARGET: target }, encoding: "utf8",
     });
     if (result.error) throw result.error;
     return result.status;
   }
   assert.equal(run("Inspect"), 0);
+  assert.equal(run("DrainManagedGateway"), 0);
+  mkdirSync(join(root, "data", "hermes-home"), { recursive: true });
+  assert.equal(run("DrainManagedGateway"), 13);
   assert.equal(run("CheckResources"), 0);
   mkdirSync(join(root, "webapp-dist"));
   assert.equal(run("CheckResources"), 13);

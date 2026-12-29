@@ -12,6 +12,7 @@
 // 这里把新协议翻译回界面已经认识的旧事件形状，界面层不用分两套写法；
 // 应答时按 request_id 判断走哪套协议（服务端请求的 id 形如 `srq-xxxxxxxxxxxx`）。
 
+import { ownerKey, type SessionOwner, type Frame } from "@hermes/gateway-client";
 import type { GatewayEvent } from "@hermes/protocol";
 
 /** 服务端请求帧：有 `id` 和 `method`（且不是通知用的 `event`）。 */
@@ -181,4 +182,38 @@ const RECOMMENDED_SUFFIX_RE = /\s*\(Recommended\)\s*$/i;
 
 export function clarifyChoiceLabel(choice: string): string {
   return RECOMMENDED_SUFFIX_RE.test(choice) ? `${choice.replace(RECOMMENDED_SUFFIX_RE, "")}（推荐）` : choice;
+}
+
+export function legacyRequests(result: unknown) {
+  const record = result as Frame | undefined;
+  const requests = Array.isArray(record?.open_requests) ? record.open_requests.filter(isServerRequestFrame) : [];
+  const clarify = requests.find(request => request.method === "clarify");
+  if (record && clarify && record.pending_clarify == null) {
+    record.pending_clarify = clarifyPayloadFromRequest(clarify.id, clarify.params ?? {});
+  }
+  return requests;
+}
+
+export class ServerRequestCards {
+  private readonly cards = new Map<string, { open: OpenServerRequest; owner?: SessionOwner }>();
+  constructor(private readonly emit: (event: GatewayEvent) => void) {}
+  remember(open: OpenServerRequest, owner?: SessionOwner) {
+    this.cards.set(JSON.stringify([owner ? ownerKey(owner) : null, open.id]), { open, owner });
+  }
+  clear() { this.cards.clear(); }
+  delete(id: string) {
+    for (const [key, card] of this.cards) if (card.open.id === id) this.cards.delete(key);
+  }
+  cancel(frame: Frame) {
+    const { id, method } = (frame.payload ?? {}) as Frame;
+    if (typeof id !== "string") return;
+    const card = [...this.cards.values()].find(c => c.open.id === id &&
+      (!frame.profile || !c.owner || c.owner.profile_id === frame.profile));
+    this.delete(id);
+    const expire = expireEventForCancel(card?.open, {
+      id, method: String(method ?? ""), sessionId: String(frame.session_id ?? ""),
+    });
+    if (expire) this.emit({ ...expire, profile: card?.owner?.profile_id ?? frame.profile,
+      replay_epoch: frame.replay_epoch, subscription_id: frame.subscription_id } as GatewayEvent);
+  }
 }

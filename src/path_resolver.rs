@@ -147,13 +147,13 @@ pub fn effective_pathext() -> Option<String> {
     snapshot().pathext.clone()
 }
 
-/// Record the PATH actually handed to the managed dashboard at spawn time.
+/// Record the PATH actually handed to the managed gateway at spawn time.
 pub fn mark_applied_to_runtime(applied: &OsStr) {
     *applied_to_runtime().write().expect("applied path poisoned") = Some(applied.to_os_string());
 }
 
 /// True when the current effective PATH differs from what the running
-/// dashboard was spawned with — the env page uses this to recommend a
+/// gateway was spawned with — the env page uses this to recommend a
 /// runtime restart.
 pub fn runtime_path_stale() -> bool {
     let guard = applied_to_runtime().read().expect("applied path poisoned");
@@ -282,6 +282,7 @@ fn probe_login_shell_path(shell: &str, timeout: Duration) -> Result<String, RunE
 /// The PATH from a probe whose output did not reach EOF: only when the shell
 /// exited successfully and the marker's line is complete (ends in a newline;
 /// `printenv` prints one).
+#[cfg(any(unix, test))]
 fn complete_login_shell_path(output: &std::process::Output) -> Option<String> {
     if !output.status.success() {
         return None;
@@ -465,7 +466,7 @@ impl PipeCapture {
 #[cfg(unix)]
 #[allow(dead_code)]
 fn kill_process_group(pid: u32) {
-    let Some(pgid) = crate::process::port_lock::process_group_kill_target(pid) else {
+    let Some(pgid) = crate::process::process_util::process_group_kill_target(pid) else {
         return;
     };
     unsafe {

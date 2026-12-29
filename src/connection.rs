@@ -288,6 +288,13 @@ struct SessionFileEntry {
     cookies: Vec<PersistedCookie>,
 }
 
+/// Serialize read/modify/write transactions on connection.json (including
+/// same-URL login/logout). Acquire before AppState and release AppState before I/O.
+pub(crate) fn config_update() -> std::sync::MutexGuard<'static, ()> {
+    static UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    UPDATE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 pub fn config_path() -> PathBuf {
     runtime::runtime_root().join(CONNECTION_FILE)
 }

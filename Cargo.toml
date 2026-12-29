@@ -23,6 +23,7 @@ serde_json = "1"
 semver = "1"
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 reqwest = { version = "0.12", default-features = false, features = [
     "cookies",
     "json",
@@ -55,7 +56,7 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-# WebSocket relay to the runtime's native /api/ws (commands/ws_proxy.rs).
+# Core WebSocket dialer (process/ws_dialer.rs).
 # The relay also carries remote-mode connections (src/connection.rs), which
 # may be wss://, so a rustls backend is required.
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
@@ -82,6 +83,10 @@ windows-core = "0.61"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
     "Win32_System_DataExchange",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
@@ -126,6 +131,7 @@ objc2-foundation = { version = "0.3", features = [
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 pretty_assertions = "1"
 serial_test = "3"
 wiremock = "0.6"

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "jotai/vanilla";
 import { __resetUiStoreForTests, readUiValue, writeUiValue } from "./ui-store";
 import { sessionStorageKey } from "./connection-scope";
-import { invalidateAttachedSessions, isGatewaySessionAttached, rememberSessionMapping, resolvePersistentSessionId } from "./session-map";
+import { detachGatewaySession, sessionAttachment, invalidateAttachedSessions, isGatewaySessionAttached, rememberSessionMapping, resolvePersistentSessionId } from "./session-map";
 import { activeSessionIdAtom, hydratePersistedUiAtoms } from "@/stores/ui";
 import { gwSessionIdAtom, hydratePersistedChatAtoms } from "@/stores/chat";
 
@@ -66,4 +66,19 @@ describe("connection session isolation", () => {
     target("local", "https://gateway.test/a");
     expect(sessionStorageKey("session")).not.toBe(key);
   });
+});
+
+
+it("retains separate profile subscription fences and cannot resolve another principal's handles", () => {
+  target("managed");
+  rememberSessionMapping("dup", "first", "a", { subscription_id: "sub1", replay_epoch: "e1" });
+  rememberSessionMapping("dup", "second", "b", { subscription_id: "sub2", replay_epoch: "e2" });
+  expect(sessionAttachment("dup", "a")).toMatchObject({ subscriptionId: "sub1", replayEpoch: "e1" });
+  expect(sessionAttachment("dup", "b")).toMatchObject({ subscriptionId: "sub2", replayEpoch: "e2" });
+  detachGatewaySession("dup", "a");
+  expect(sessionAttachment("dup", "a")).toBeUndefined();
+  expect(sessionAttachment("dup")?.owner).toBe("b");
+  window.__HERMES_RUNTIME__!.principal = "other";
+  expect(sessionAttachment("dup", "b")).toBeUndefined();
+  expect(resolvePersistentSessionId("dup")).toBe("dup");
 });

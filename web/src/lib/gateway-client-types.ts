@@ -1,6 +1,6 @@
 import { parseGatewayEvent, type GatewayEvent } from "@hermes/protocol";
-import { normalizePromptPayload } from "./gateway-canonical";
-import type { CanonicalDescribeState } from "./gateway-model-parse";
+import { normalizePromptPayload } from "@hermes/gateway-client";
+import type { CanonicalDescribeState, OutboxNotice, SessionOwner } from "@hermes/gateway-client";
 
 export type ConnectionState = "idle" | "connecting" | "open" | "closed" | "error";
 
@@ -31,11 +31,13 @@ export interface GatewayConnectOptions {
   timeoutMs?: number;
 }
 
-export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => WebSocket;
+export type GatewaySocket = WebSocket | import("./tauri-link-socket").TauriLinkSocket;
+export type GatewaySocketFactory = (url: string, protocols?: string | string[]) => GatewaySocket;
 
 export interface GatewayClientLike {
   state: ConnectionState;
   readonly socketOpen?: boolean;
+  readonly isAuthSuspended?: boolean;
   /** 事件序号属于哪个内核进程。 */
   replayEpoch?: string;
   /** 当前连接是否为规范 `hermes-gateway-v1` Session Authority。 */
@@ -50,8 +52,14 @@ export interface GatewayClientLike {
   readonly confirmedWithoutRouteGuard?: boolean;
   /** 根据 Core 事件帧的 `(session_id, replay_epoch, subscription_id)` 映射唯一可信 `ownerProfile`（P1-2）。 */
   resolveEventProfile?(sessionId: string, replayEpoch?: string, subscriptionId?: string): string | undefined;
-  /** 同 sessionId 是否存在多个档案绑定（禁止无作用域猜测，P1-2）。 */
+  readonly pausedDeliveries?: OutboxNotice[];
+  clearPaused?(notice: OutboxNotice): Promise<void>;
+  hasSubmissionReceipt?(id: string, profile: string, submission: string): boolean;
+  submitOperation?(operation: import("@hermes/gateway-client").Operation): Promise<Record<string, unknown>>;
+  hasWantedSession?(id: string, profile: string): boolean;
+  setActiveSessionResolver?(resolve?: (owner: SessionOwner) => boolean): void;
   hasAmbiguousProfile?(sessionId: string): boolean;
+  invalidateSessionReplay?(sessionId: string, profile: string): void;
   /** 判断事件帧的 replay_epoch/subscription_id 是否与当前挂载档案订阅冲突（P0-A）。 */
   isForeignEventForProfile?(sessionId: string, mountedProfile: string | undefined, replayEpoch?: string, subscriptionId?: string): boolean;
   /** 取消受保护模型确认时清除该档案/会话缓存的 canonical challenge token（P0-6）。 */

@@ -1,22 +1,3 @@
-/**
- * Reconnect-driven session re-attach.
- *
- * The desktop gateway (Hermes dashboard) has NO socket-level replay/resume and
- * NO server-side event buffer: when the event stream drops (laptop sleep/wake,
- * dashboard restart, flaky network) the backend session keeps running but is
- * orphaned from the dead transport and gets reaped after a grace window.
- * Recovery is purely application-level — after the transport reconnects we must
- * re-issue `session.resume` so the server re-pins the live turn to the new
- * socket and the remaining deltas stream onto the SAME assistant message.
- *
- * Without this, a mid-turn drop loses the reply (the classic "回复要切走再切回来
- * 才看得见" / frozen "连接已断开" symptom). This mirrors the official desktop's
- * use-gateway-boot + use-session-actions behavior.
- *
- * Kept as a pure, dependency-injected function so it is unit-testable without
- * the jotai store / gateway-client singletons. See
- * docs/gateway-connection-overhaul.md (C2).
- */
 export interface ReconnectResumeResult {
   session_id: string;
   resumed?: string;
@@ -52,6 +33,8 @@ export function activeAdmissions(result: ReconnectResumeResult, owner?: string) 
   return result.pending.flatMap(raw => {
     if (!raw || typeof raw !== "object") return [];
     const entry = raw as Record<string, unknown>;
+    // Authority ref.profile_id is the absolute profile home. Only entry.profile
+    // can be compared with the logical profile used to scope this resume.
     const ref = entry.ref as Record<string, unknown> | undefined;
     const status = entry.status;
     const admissionId = identifier(entry.admission_id);
@@ -61,8 +44,7 @@ export function activeAdmissions(result: ReconnectResumeResult, owner?: string) 
     if ((status !== "started" && status !== "queued") || (!admissionId && !inputId) ||
         (entry.session_id && entry.session_id !== result.session_id) ||
         (entry.profile && owner && entry.profile !== owner) ||
-        (ref?.session_id && ref.session_id !== result.session_id) ||
-        (ref?.profile_id && owner && ref.profile_id !== owner) ||
+        (ref && ref.session_id !== result.session_id) ||
         (epoch != null && result.authority_epoch != null && epoch !== result.authority_epoch) ||
         (gen != null && result.execution_generation != null && gen !== result.execution_generation)) return [];
     const text = inputId && !entry.automation && !entry.display_kind && typeof entry.text === "string"

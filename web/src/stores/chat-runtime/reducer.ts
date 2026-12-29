@@ -5,8 +5,8 @@ import {
   type GatewayEvent,
   type HermesMessagePart,
 } from "@hermes/protocol";
-import { approvalChoices, promptRequestId } from "@/lib/gateway-canonical";
-import { asGeneration } from "@/lib/gateway-reconnect";
+import { approvalChoices, promptRequestId } from "@hermes/gateway-client";
+import { asGeneration } from "@hermes/gateway-client";
 import { matchesActiveProgress } from "./resume-turn";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import {
@@ -81,6 +81,7 @@ import {
   envelopeString,
   eventTurnId,
   isUnboundPrompt,
+  markActiveReplyIncomplete,
   noteEventSeq,
   receiveClarification,
   reduceAfterSettledTurn,
@@ -119,6 +120,11 @@ export function reduceGatewayEvent(
   event: GatewayEvent,
   now = Date.now(),
 ): ChatSessionRuntime {
+  if (event.type === "session.replay_gap") {
+    // No event cursor is valid until we reattach. Preserve the visible prefix
+    // and keep later deltas from being joined across missing text.
+    return { ...markActiveReplyIncomplete(runtime), lastEventSeq: undefined };
+  }
   const seen = noteEventSeq(runtime, event);
   const reduced = reduceGatewayEventInner(seen, event, now);
   // 被丢弃的事件只推进序号，不算有动静。

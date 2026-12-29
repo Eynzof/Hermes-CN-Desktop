@@ -491,11 +491,8 @@ export function applyPromptReceipt(
     }
     return attachSteerToAssistant(runtime, other.id, prompt, [reply, prompt], runtime.updatedAt);
   }
-  // Canonical prompt.submit receipts often return only admission_id (aliased into
-  // turn_id by normalizeCanonicalResult), while message.start/delta/complete emit
-  // an independent turn_id. Only pre-bind gatewayTurnId when turn_id is distinct
-  // from admission_id; otherwise record admissionId and adopt the real turn_id.
-  if (receiptTurnId && receiptTurnId !== receiptAdmissionId) {
+  // Admissions and streaming turns have independent identities.
+  if (receiptTurnId && receiptTurnId !== admissionId) {
     const messageId = typeof receipt.message_id === "string" ? receipt.message_id : undefined;
     if (runtime.messages.some((m) => m.metadata?.gatewayTurnId === receiptTurnId && admissionConflict(m, admissionId))) {
       return runtime;
@@ -516,6 +513,9 @@ export function applyPromptReceipt(
         ...message,
         metadata: {
           ...metadata,
+          // A terminal retry has no future stream to adopt. Preserve its
+          // input identity until the history refresh settles this exact reply.
+          ...(receipt.status === "terminal" ? { clientMessageId: _dropped } : {}),
           ...(receiptAdmissionId ? { admissionId: receiptAdmissionId } : {}),
         },
       };

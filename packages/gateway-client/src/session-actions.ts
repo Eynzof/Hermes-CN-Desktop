@@ -24,7 +24,7 @@
  */
 
 import {
-  CanonicalSessionTracker,
+  SessionBindings,
   approvalChoices,
   normalizeApprovalChoice,
   normalizePromptPayload,
@@ -33,16 +33,16 @@ import {
   type CanonicalApprovalChoice,
   type CanonicalPromptMeta,
   type CanonicalSessionMeta,
-} from "./gateway-canonical-tracker";
+} from "./session-bindings";
 import {
   parseProviderModelValue,
   resolveGuardedExpectedRoute,
   ROUTE_GUARD_CAPABILITY,
   type CanonicalDescribeState,
-} from "./gateway-model-parse";
+} from "./route-guard";
 
 export {
-  CanonicalSessionTracker,
+  SessionBindings,
   ROUTE_GUARD_CAPABILITY,
   approvalChoices,
   normalizePromptPayload,
@@ -113,7 +113,7 @@ function asNonEmptyString(value: unknown): string | undefined {
 export function translateCanonicalRequest(
   method: string,
   params: Record<string, unknown>,
-  tracker: CanonicalSessionTracker,
+  tracker: SessionBindings,
   idGen: () => string = newSubmissionId,
 ): CanonicalAction {
   const sessionId = asNonEmptyString(method === "session.workspace.move" ? params.session_key : params.session_id);
@@ -187,6 +187,7 @@ export function translateCanonicalRequest(
         session_id: params.session_id,
         text: params.text,
         submission_id: submissionId,
+        attachments: [],
       };
       if (effectiveProfile) out.profile = effectiveProfile;
       if (params.queued === true) out.queued = true;
@@ -458,9 +459,6 @@ export function normalizeCanonicalResult(
     return {
       ...rec,
       ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
-      ...(asNonEmptyString(rec.admission_id) && !rec.turn_id
-        ? { turn_id: rec.admission_id }
-        : {}),
     };
   }
 

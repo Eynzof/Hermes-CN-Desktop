@@ -54,13 +54,18 @@ const IM_PLATFORM_META: Record<string, { label: string; route: string }> = {
   discord: { label: "Discord", route: "/im/discord" },
 };
 
+// Core rolls named profiles into the host response as "profile:platform".
+function platformId(id: string): string {
+  return id.trim().replace(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}:(?=[^:]+$)/, "").toLowerCase();
+}
+
 export function imPlatformLabel(id: string): string {
-  const key = id.trim().toLowerCase();
+  const key = platformId(id);
   return IM_PLATFORM_META[key]?.label ?? id;
 }
 
 export function imPlatformRoute(id: string): string {
-  const key = id.trim().toLowerCase();
+  const key = platformId(id);
   return IM_PLATFORM_META[key]?.route ?? "/im/feishu";
 }
 
@@ -125,14 +130,17 @@ export function mergeGatewayPlatforms(
   statusPlatforms: Record<string, PlatformStatus> | undefined,
 ): PlatformConnectionSummary[] {
   const byId = new Map<string, PlatformConnectionSummary>();
-  if (rustPlatforms) {
-    for (const item of rustPlatforms) {
-      byId.set(item.id, item);
+  const merge = (item: PlatformConnectionSummary) => {
+    const id = platformId(item.id);
+    if (platformHealthTone(byId.get(id)?.state) === "ok" && platformHealthTone(item.state) !== "ok") {
+      return;
     }
-  }
+    byId.set(id, { ...item, id });
+  };
+  rustPlatforms?.forEach(merge);
   if (statusPlatforms) {
     for (const [id, info] of Object.entries(statusPlatforms)) {
-      byId.set(id, {
+      merge({
         id,
         state: info.state,
         errorCode: info.error_code,

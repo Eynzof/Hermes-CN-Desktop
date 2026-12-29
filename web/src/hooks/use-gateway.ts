@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAtomValue, useSetAtom, useStore } from "jotai";
 import {
   ConfigSetResult,
-  PromptSubmitParams,
+  type PromptSubmitParams,
   SessionBranchResult,
   SessionCreateResult,
   SessionEditResult,
@@ -399,7 +399,7 @@ export function useGateway() {
       options?: {
         displayText?: string;
         images?: string[];
-        attachments?: Array<{ path: string; mime?: string }>;
+        attachments?: Array<{ path: string; mime: string }>;
         displayImages?: ImageEntry[];
         skipOptimisticStart?: boolean;
         afterStop?: boolean;
@@ -419,6 +419,7 @@ export function useGateway() {
         startPrompt({
           sessionId,
           text: options?.displayText ?? text,
+          clientMessageId: options?.submissionId,
           images: options?.displayImages,
         });
       }
@@ -443,18 +444,18 @@ export function useGateway() {
         // before runtime.describe completes (H192 P0-1). GatewayClient + canonical
         // adapter enforce route-guard-v1 or strip cleanly for confirmed legacy Core.
         const sendExplicitAttachments =
-          gateway.isCanonicalGateway && Boolean(options?.attachments?.length);
+          gateway.isCanonicalGateway && !options?.images?.length;
         const expectedRoute = options?.expectedRoute?.trim() || undefined;
-        const params = PromptSubmitParams.parse({
+        const params = {
           session_id: sessionId,
           text,
           ...(ownerProfile ? { profile: ownerProfile } : {}),
           ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(stop || options?.afterStop ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
-          ...(sendExplicitAttachments ? { attachments: options?.attachments } : {}),
+          ...(sendExplicitAttachments ? { attachments: options?.attachments ?? [] } : {}),
           ...(expectedRoute ? { expected_route: expectedRoute } : {}),
-        });
+        } satisfies PromptSubmitParams;
 
         const receipt = await gateway.request<PromptReceipt>(
           "prompt.submit",
@@ -463,13 +464,20 @@ export function useGateway() {
         );
         if (receipt) options?.onReceipt?.(receipt);
         if (clientMessageId) bindPromptReceipt({ sessionId, clientMessageId, receipt: receipt ?? {} });
+        if (receipt?.status === "terminal" && clientMessageId) {
+          const rt = store.get(chatRuntimeBySessionAtom)[sessionId];
+          const active = rt?.messages.find(m => m.id === rt.activeAssistantId);
+          if (active?.metadata?.clientMessageId === clientMessageId) {
+            void settleTurnEndedWhileDetached([sessionId], { store, queryClient });
+          }
+        }
         void rememberPersistentSessionKey(sessionId);
       } catch (error) {
         if (!options?.dispatch) setSessionError({ sessionId, message: errorMessage(error) });
         throw error;
       }
     },
-    [bindPromptReceipt, ensureChatSession, ensureSubscribed, setSessionError, startPrompt, store],
+    [bindPromptReceipt, ensureChatSession, ensureSubscribed, queryClient, setSessionError, startPrompt, store],
   );
 
   const branchLiveSession = useCallback(
@@ -493,58 +501,45 @@ export function useGateway() {
     [ensureSubscribed, queryClient, resetChatSession, setGwSessionId],
   );
 
+  const finishRewrite = useCallback(
+    (sessionId: string, result: SessionEditResult | SessionRegenerateResult, text: string) => {
+      const clientMessageId = result.client_message_id ?? newClientMessageId();
+      // Early start/delta/complete may have won the race with the RPC receipt.
+      const early = store.get(chatRuntimeBySessionAtom)[sessionId]?.messages.some(m =>
+        m.role === "assistant" && ((result.admission_id && result.admission_id === m.metadata?.admissionId) ||
+          (result.turn_id && result.turn_id === m.metadata?.gatewayTurnId) ||
+          m.metadata?.clientMessageId === clientMessageId));
+      if (!early) resetChatSession(sessionId);
+      if (!early && result.status !== "terminal") {
+        startPrompt({ sessionId, text, clientMessageId });
+        bindPromptReceipt({ sessionId, clientMessageId, receipt: result });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
+      void invalidateSessionListQueries(queryClient);
+    },
+    [bindPromptReceipt, queryClient, resetChatSession, startPrompt, store],
+  );
+
   const editSessionMessage = useCallback(
-    async (
-      sessionId: string,
-      params: ResilientEditParams,
-    ): Promise<SessionEditResult> => {
+    async (sessionId: string, params: ResilientEditParams): Promise<SessionEditResult> => {
       ensureSubscribed();
       ensureChatSession(sessionId);
       const result = await requestResilientEdit(sessionId, params);
-      resetChatSession(sessionId);
-      const clientMessageId = newClientMessageId();
-      startPrompt({ sessionId, text: params.text, clientMessageId });
-      bindPromptReceipt({
-        sessionId,
-        clientMessageId,
-        receipt: {
-          turn_id: result.turn_id,
-          message_id: result.message_id,
-          client_message_id: result.client_message_id ?? clientMessageId,
-        },
-      });
-      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
-      void invalidateSessionListQueries(queryClient);
+      finishRewrite(sessionId, result, params.text);
       return result;
     },
-    [bindPromptReceipt, ensureChatSession, ensureSubscribed, queryClient, resetChatSession, startPrompt],
+    [ensureChatSession, ensureSubscribed, finishRewrite],
   );
 
   const regenerateSessionMessage = useCallback(
-    async (
-      sessionId: string,
-      opts?: ResilientRegenerateParams,
-    ): Promise<SessionRegenerateResult> => {
+    async (sessionId: string, opts?: ResilientRegenerateParams): Promise<SessionRegenerateResult> => {
       ensureSubscribed();
       ensureChatSession(sessionId);
       const result = await requestResilientRegenerate(sessionId, opts);
-      resetChatSession(sessionId);
-      const clientMessageId = newClientMessageId();
-      startPrompt({ sessionId, text: result.text, clientMessageId });
-      bindPromptReceipt({
-        sessionId,
-        clientMessageId,
-        receipt: {
-          turn_id: result.turn_id,
-          message_id: result.message_id,
-          client_message_id: result.client_message_id ?? clientMessageId,
-        },
-      });
-      void queryClient.invalidateQueries({ queryKey: ["session-messages"] });
-      void invalidateSessionListQueries(queryClient);
+      finishRewrite(sessionId, result, result.text);
       return result;
     },
-    [bindPromptReceipt, ensureChatSession, ensureSubscribed, queryClient, resetChatSession, startPrompt],
+    [ensureChatSession, ensureSubscribed, finishRewrite],
   );
 
   const undoSessionTurns = useCallback(

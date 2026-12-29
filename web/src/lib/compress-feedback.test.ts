@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionCompressResult } from "@hermes/protocol";
-import { CanonicalSessionTracker, normalizeCanonicalResult, translateCanonicalRequest } from "./gateway-canonical";
+import { SessionBindings, normalizeCanonicalResult, translateCanonicalRequest } from "@hermes/gateway-client";
 import { formatCompressNotice } from "./compress-feedback";
 
 describe("formatCompressNotice", () => {
@@ -52,7 +52,7 @@ describe("Canonical manual compression", () => {
   it("sends --preview as the raw argument and shows Core's read-only report", () => {
     expect(translateCanonicalRequest("session.compress", {
       session_id: "s", focus_topic: "--preview",
-    }, new CanonicalSessionTracker())).toMatchObject({ operation: "compress", payload: { focus: "--preview" } });
+    }, new SessionBindings())).toMatchObject({ operation: "compress", payload: { focus: "--preview" } });
     const lines = ["Preview — no changes made.", "Would compress 5 of 8 message(s)."];
     const text = notice({ status: "preview", lines }, "--preview");
     expect(text).toContain("预览");

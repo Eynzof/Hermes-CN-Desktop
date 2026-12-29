@@ -165,6 +165,13 @@ pub async fn ui_store_record_event(
     .await
 }
 
+#[tauri::command]
+pub async fn desktop_outbox(
+    operation: ui_store::OutboxOperation,
+) -> AppResult<Vec<serde_json::Value>> {
+    run_blocking(move || ui_store::desktop_outbox(operation)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -251,7 +251,7 @@ pub fn stage_version_with_retention(
         active_version: safe_ver.clone(),
         previous_version: previous_version.clone(),
         source: source_kind.to_string(),
-        updated_at: crate::gateway_watchdog::utc_timestamp(std::time::SystemTime::now()),
+        updated_at: crate::process::process_util::utc_timestamp(std::time::SystemTime::now()),
     };
     write_current_record(&record)?;
 

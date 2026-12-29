@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkArchBoundaries } from "./check-arch-ratchet.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { checkArchBoundaries, computeBaseline, runArchCheck } from "./check-arch-ratchet.mjs";
 
 test("rejects direct useAtomValue(chatRuntimeBySessionAtom) subscriptions", () => {
   const violations = checkArchBoundaries(
@@ -59,3 +62,42 @@ test("rejects reverse dependency from packages/shared-ui into web/src", () => {
 function violationsText(list) {
   return list.join("\n");
 }
+
+test("retired files, symbols, imports and IPC names stay banned in Rust and TS", () => {
+  const names = [
+    "ws_proxy", "gateway_ws_open", "gateway-relay-socket", "gateway-socket-path",
+    "HERMES_WS_PATH_LEARNED", "gateway-canonical", "gateway-handshake",
+    "gateway-reconnect", "hasPromptReceipt",
+    "do_switch_profile", "LegacyOwnedChild", "port_lock", "gateway_stop",
+    ["HERMES_DESKTOP_LEGACY", "DASHBOARD"].join("_"), ["gateway", "watchdog"].join("_"),
+  ];
+  for (const name of names) {
+    for (const ext of ["rs", "ts", "tsx"]) {
+      assert.equal(checkArchBoundaries(`src/${name}.${ext}`, "").length, 1, name);
+      assert.equal(checkArchBoundaries(`src/client.${ext}`, `"${name}"`).length, 1, name);
+    }
+  }
+  assert.equal(checkArchBoundaries("web/src/a.ts", 'import "./gateway-canonical-rpc";').length, 1);
+  assert.deepEqual(checkArchBoundaries("src/lib.rs", "pub mod gateway_link;"), []);
+});
+
+test("Rust caps include small lifecycle files and the scanner visits shared TS packages", t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hermes-arch-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  function put(file, source) {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), source);
+  }
+  const file = "src/process/lifecycle.rs";
+  put(file, "fn probe() {}\n");
+  const baseline = computeBaseline(cwd);
+  assert.deepEqual(runArchCheck(cwd, baseline).violations, []);
+  put(file, "fn probe() {}\nfn extra() {}\n");
+  put("src/commands/ws_proxy.rs", "");
+  put("packages/gateway-client/src/session.ts", 'invoke("gateway_ws_open")');
+  const errors = runArchCheck(cwd, baseline).violations;
+  assert.equal(errors.length, 3);
+  assert.match(violationsText(errors), /lifecycle\.rs: .*ratchet cap/);
+  assert.match(violationsText(errors), /forbidden .*ws_proxy/);
+  assert.match(violationsText(errors), /forbidden .*gateway_ws_open/);
+});

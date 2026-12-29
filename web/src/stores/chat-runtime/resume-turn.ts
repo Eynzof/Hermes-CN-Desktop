@@ -1,5 +1,5 @@
 import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
-import { activeAdmissions, asGeneration, runningTurnStartedAt } from "@/lib/gateway-reconnect";
+import { activeAdmissions, asGeneration, runningTurnStartedAt } from "@hermes/gateway-client";
 import { isStreamingStatus, OPTIMISTIC_ASSISTANT_PROGRESS, terminateRunningTools, withoutProgressParts } from "./parts";
 import type { ChatSessionRuntime } from "./types";
 import { envelopeString, eventTurnId, rememberSettledTurn } from "./turn-routing";
@@ -68,7 +68,7 @@ export function joinRunningTurn(
     // A warm resume must keep the identical message objects, including all
     // text and tool parts already reduced from the stream.
     if (!pending || meta?.admissionId || (meta?.clientMessageId && !matching)) return joined;
-  } else if (seconds && !pending && executionGeneration == null && !ended) {
+  } else if (!payload.partial && seconds && !pending && executionGeneration == null && !ended) {
     return joined; // Legacy timed resume projects its first row with the first delta.
   }
 
@@ -108,7 +108,7 @@ export function joinRunningTurn(
   const id = "resumed-assistant-" + identity;
   messages.push({
     id, sessionId, role: "assistant", status: "streaming", createdAt,
-    parts: [{ type: "progress", text: OPTIMISTIC_ASSISTANT_PROGRESS }],
+    parts: [{ type: "progress", text: payload.partial ? "正在同步，部分内容可能缺失" : OPTIMISTIC_ASSISTANT_PROGRESS }],
     metadata: {
       joinedMidway: true, admissionId: pending?.admissionId, clientMessageId: pending?.inputId,
       promptQueued: pending?.status === "queued",

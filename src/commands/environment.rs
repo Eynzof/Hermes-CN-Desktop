@@ -30,11 +30,12 @@ pub async fn environment_check(
     };
     let force = force_refresh.unwrap_or(false);
     let scope_key = format!(
-        "{}\0{}\0{}\0{}",
+        "{}\0{}\0{}\0{:?}\0{}",
         input.hermes_home,
         input.current_profile,
         input.api_base_url,
-        input.session_token.is_some()
+        std::mem::discriminant(&input.auth),
+        input.link_live
     );
 
     let result = environment_cache()

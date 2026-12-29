@@ -46,7 +46,6 @@ pub async fn ui_install_update(
 ) -> Result<ui_update::UiInstallUpdateResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     if !try_begin_ui_update(&state)? {
         return Ok(ui_update::UiInstallUpdateResult {
             ok: false,
@@ -73,7 +72,6 @@ pub async fn ui_rollback(
 ) -> Result<ui_update::UiInstallUpdateResult, AppError> {
     let _operation =
         crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
-    let _maintenance = super::software_update::maintenance(&state)?;
     if !try_begin_ui_update(&state)? {
         return Ok(ui_update::UiInstallUpdateResult {
             ok: false,

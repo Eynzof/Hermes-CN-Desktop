@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
@@ -166,7 +166,11 @@ const dirtyHash = dirty
       .slice(0, 12)
   : null;
 const dirtySuffix = dirtyHash ? `-dirty-${dirtyHash}` : "";
-const runtimeVersion = `dev-local-${kernelVersion}-${shortCommit}${dirtySuffix}`;
+// Virtualenv entry points contain absolute paths. Stage in a fresh final
+// directory and let Desktop publish the pointer only after a verified drain.
+const stageRecord = process.env.HERMES_DESKTOP_STAGE_RECORD;
+const stageSuffix = stageRecord ? "-stage-" + process.pid + "-" + Date.now() : "";
+const runtimeVersion = `dev-local-${kernelVersion}-${shortCommit}${dirtySuffix}${stageSuffix}`;
 const target = join(versionsRoot, runtimeVersion);
 const executable = hermesExecutable(join(target, "venv"));
 const current = readCurrent(currentPath);
@@ -189,7 +193,36 @@ function currentRecordIsV2(record) {
     && existsSync(record.executablePath);
 }
 
+function validateManagedGateway(program) {
+  const home = mkdtempSync(join(tmpdir(), "hermes-managed-probe-"));
+  try {
+    const output = capture(program, ["gateway", "tickets", "--probe"], {
+      timeout: 30000,
+      env: {
+        ...process.env,
+        HERMES_DESKTOP_MANAGED: "1",
+        HERMES_HOME: home,
+        HERMES_GATEWAY_RUNTIME_DIR: join(home, "runtime"),
+        HERMES_GATEWAY_LOCK_DIR: join(home, "locks"),
+      },
+    });
+    const probe = JSON.parse(output || "{}");
+    if (probe.protocol !== 1 || !Number.isInteger(probe.managed_lifecycle_revision)
+        || probe.managed_lifecycle_revision < 1
+        || !["host_state_isolation_v1", "kanban_dispatch_freeze_v1"].every(
+          (cap) => probe.managed_capabilities?.includes(cap),
+        ) || !["interactive", "native-http", "native-profile-create", "native-profile-registry"].every(
+          (purpose) => probe.purposes?.includes(purpose),
+        )) {
+      throw new Error("托管网关能力不足，请更新 Core 源码至 runtime-v1.0.3-cn.15 或更高版本。");
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 function writeCurrentRecord(installedExecutable, installedAt = new Date().toISOString()) {
+  validateManagedGateway(installedExecutable);
   const record = {
     schemaVersion: 2,
     runtimeVersion,
@@ -212,7 +245,7 @@ function writeCurrentRecord(installedExecutable, installedAt = new Date().toISOS
         : currentPreviousRuntimeVersion,
   };
   mkdirSync(dirname(currentPath), { recursive: true });
-  writeFileSync(currentPath, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(stageRecord || currentPath, `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
 
@@ -260,14 +293,6 @@ rmSync(join(sourceRoot, "build"), { recursive: true, force: true });
 if (!existsSync(hermesExecutable(venv))) {
   throw new Error(`hermes console script was not created at ${hermesExecutable(venv)}`);
 }
-
-run(hermesExecutable(venv), ["dashboard", "--help"], {
-  env: {
-    ...process.env,
-    HERMES_HOME: join(target, "smoke-home"),
-    HERMES_DASHBOARD_TUI: "1",
-  },
-});
 
 const installedExecutable = hermesExecutable(join(target, "venv"));
 const record = writeCurrentRecord(installedExecutable);

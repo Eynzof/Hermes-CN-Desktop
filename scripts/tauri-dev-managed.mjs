@@ -42,7 +42,7 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: pnpm tauri:dev[:managed] [--source ../Hermes-CN-Core] [--force]
 
 Installs Hermes-CN-Core into the desktop managed runtime folder, then starts
-Tauri dev with external PATH hermes fallback disabled. Missing Core Dashboard
+Tauri dev with the managed Gateway. Missing Core Dashboard
 and TUI assets are built automatically, and all local resources are injected
 into the managed desktop process.`);
   process.exit(0);
@@ -84,11 +84,6 @@ const child = spawn(pnpm, ["exec", "tauri", "dev"], {
     // app's production runtime/current.json.
     HERMES_DESKTOP_RUNTIME_ROOT: envDefault("HERMES_DESKTOP_RUNTIME_ROOT", devRuntimeRoot()),
     HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME: envDefault("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "1"),
-    // Default dev mode now exercises the same managed runtime path as the
-    // packaged app. Use HERMES_DESKTOP_DEV_EXTERNAL_DASHBOARD=1 only when you
-    // deliberately want to attach to a separately started dashboard.
-    HERMES_DESKTOP_ALLOW_EXTERNAL_AGENT: envDefault("HERMES_DESKTOP_ALLOW_EXTERNAL_AGENT", "0"),
-    HERMES_DASHBOARD_TUI: envDefault("HERMES_DASHBOARD_TUI", "1"),
     HERMES_DESKTOP_DASHBOARD_WEB_DIST_DIR: envDefault(
       "HERMES_DESKTOP_DASHBOARD_WEB_DIST_DIR",
       localResources.HERMES_DESKTOP_DASHBOARD_WEB_DIST_DIR,

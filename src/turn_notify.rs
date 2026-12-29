@@ -5,7 +5,7 @@
 //! 页面计时器还在跑，回合的应答和事件却一直没处理（QA F-19，1.0.3-qa.3 Enzo-Win）。
 //! 页面不处理完成事件，就不会发完成通知。
 //!
-//! 网关帧都经过 Rust 中继（`commands/ws_proxy.rs`），这里旁路观察，不改任何帧：
+//! 网关帧都经过 Rust 中继（`gateway_link.rs`），这里旁路观察，不改任何帧：
 //! - 页面发出的 `prompt.submit` 记一个进行中的回合，带上用户问题的摘要（和页面通知正文一致）；
 //! - 页面发出的 `session.interrupt` 把正在跑的回合标成用户已停止，不通知；
 //! - 内核发来的 `message.complete` 结束回合。主窗口收在托盘里时，先给页面
@@ -39,7 +39,10 @@ const ATTACHED_FILE_PREFIX: &str = "[User attached file:";
 /// 页面发给内核的帧里，跟回合有关的两种。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outbound {
+    Answer(String),
     Prompt {
+        rpc_id: Option<String>,
+        execution_id: Option<String>,
         session_id: String,
         summary: Option<String>,
     },
@@ -51,6 +54,7 @@ pub enum Outbound {
 /// 内核发来的 `message.complete`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
+    pub execution_id: Option<String>,
     pub session_id: String,
     pub status: Option<String>,
     pub detail: Option<String>,
@@ -83,12 +87,26 @@ pub struct FinishedTurn {
 
 #[derive(Debug, Clone)]
 struct Turn {
+    rpc_id: Option<String>,
+    execution_id: Option<String>,
     summary: Option<String>,
     interrupted: bool,
 }
 
+/// One tap per installed link. The link registry verifies its backend,
+/// principal and profile before forwarding either direction here.
+#[derive(Debug, Default)]
+struct TurnActivityTap {
+    link_id: u64,
+    requests: HashMap<String, String>,
+    // Ignore repeated terminal events for the same execution. Never treat an
+    // admission_id as an execution or turn identifier.
+    completed: VecDeque<(String, String)>,
+}
+
 #[derive(Debug, Default)]
 pub struct TurnWatch {
+    tap: TurnActivityTap,
     /// 网关会话 id → 还没结束的回合（排队的 prompt 也算，按发出顺序结束）。
     turns: HashMap<String, VecDeque<Turn>>,
     /// 页面最近一次为这个会话请求完成/出错通知的时间。
@@ -108,15 +126,25 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 /// 解析页面发出的一帧。只认 `prompt.submit` / `session.interrupt`，其余返回 None。
 pub fn parse_outbound(frame: &str) -> Option<Outbound> {
     // 绝大多数帧不相关，先做字符串预筛，省掉 JSON 解析。
-    if !frame.contains("prompt.submit") && !frame.contains("session.interrupt") {
+    if !frame.contains("prompt.submit")
+        && !frame.contains("session.interrupt")
+        && !frame.contains("srq-")
+    {
         return None;
     }
     let value: Value = serde_json::from_str(frame).ok()?;
+    if value.get("method").is_none()
+        && (value.get("result").is_some() || value.get("error").is_some())
+    {
+        return Some(Outbound::Answer(request_id(&value)?.into()));
+    }
     let method = str_field(&value, "method")?;
     let params = value.get("params")?;
     let session_id = non_empty(str_field(params, "session_id"))?.to_string();
     match method {
         "prompt.submit" => Some(Outbound::Prompt {
+            rpc_id: rpc_id(&value),
+            execution_id: execution_id(params),
             session_id,
             summary: str_field(params, "text").and_then(prompt_summary),
         }),
@@ -125,35 +153,109 @@ pub fn parse_outbound(frame: &str) -> Option<Outbound> {
     }
 }
 
-/// 解析内核发来的一帧，只认 `message.complete` 事件。
-pub fn parse_completion(frame: &str) -> Option<Completion> {
-    if !frame.contains("message.complete") {
+#[derive(Debug)]
+pub(crate) enum Activity {
+    Request {
+        id: String,
+        session_id: String,
+    },
+    Cancel(String),
+    Receipt {
+        id: String,
+        refused: bool,
+        execution_id: Option<String>,
+    },
+    Finish(Completion),
+}
+
+fn rpc_id(value: &Value) -> Option<String> {
+    match value.get("id")? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn request_id(value: &Value) -> Option<&str> {
+    str_field(value, "id").filter(|id| id.starts_with("srq-") && id.len() > 4)
+}
+
+fn execution_id(value: &Value) -> Option<String> {
+    non_empty(str_field(value, "execution_id").or_else(|| str_field(value, "turn_id")))
+        .map(str::to_owned)
+}
+
+pub(crate) fn parse_inbound(frame: &str) -> Option<Activity> {
+    if ![
+        "message.complete",
+        "interrupted",
+        "srq-",
+        "request.cancel",
+        "\"error\"",
+        "\"result\"",
+    ]
+    .iter()
+    .any(|key| frame.contains(key))
+    {
         return None;
     }
     let value: Value = serde_json::from_str(frame).ok()?;
-    if str_field(&value, "method")? != "event" {
-        return None;
+    if value.get("method").is_none() {
+        let result = &value["result"];
+        let refused = value.get("error").is_some()
+            || result["accepted"] == false
+            || matches!(
+                str_field(result, "status"),
+                Some("refused" | "rejected" | "error")
+            );
+        let execution_id = execution_id(result);
+        if !refused && execution_id.is_none() {
+            return None;
+        }
+        return Some(Activity::Receipt {
+            id: rpc_id(&value)?,
+            refused,
+            execution_id,
+        });
     }
     let params = value.get("params")?;
-    if str_field(params, "type")? != "message.complete" {
-        return None;
+    let session = || non_empty(str_field(params, "session_id")).map(str::to_owned);
+    match str_field(&value, "method")? {
+        "approval" | "clarify" | "sudo" | "secret" => {
+            return Some(Activity::Request {
+                id: request_id(&value)?.into(),
+                session_id: session()?,
+            })
+        }
+        "request.cancel" => return Some(Activity::Cancel(request_id(params)?.into())),
+        "event" => (),
+        _ => return None,
     }
-    let session_id = non_empty(str_field(params, "session_id"))?.to_string();
-    let payload = params.get("payload");
-    let status = payload
-        .and_then(|p| str_field(p, "status"))
-        .map(str::to_string);
-    let detail = payload.and_then(|p| {
-        ["error", "message", "warning", "detail"]
-            .iter()
-            .find_map(|key| non_empty(str_field(p, key)))
-            .map(str::to_string)
-    });
-    Some(Completion {
-        session_id,
-        status,
+    let payload = &params["payload"];
+    let status = match str_field(params, "type")? {
+        "request.cancel" => return Some(Activity::Cancel(request_id(payload)?.into())),
+        "message.complete" => str_field(payload, "status"),
+        terminal @ ("error" | "interrupted") => Some(terminal),
+        _ => return None,
+    };
+    let detail = ["error", "message", "warning", "detail"]
+        .iter()
+        .find_map(|key| non_empty(str_field(payload, key)))
+        .map(str::to_owned);
+    Some(Activity::Finish(Completion {
+        session_id: session()?,
+        status: status.map(str::to_owned),
         detail,
-    })
+        execution_id: execution_id(params).or_else(|| execution_id(payload)),
+    }))
+}
+
+#[cfg(test)]
+fn parse_completion(frame: &str) -> Option<Completion> {
+    match parse_inbound(frame)? {
+        Activity::Finish(completion) => Some(completion),
+        _ => None,
+    }
 }
 
 /// 用户问题的摘要：去掉工作区说明块和附件行，压缩空白，截到 [`SUMMARY_CHARS`]。
@@ -190,15 +292,86 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 impl TurnWatch {
+    pub(crate) fn begin(&mut self, link_id: u64) {
+        self.tap = TurnActivityTap {
+            link_id,
+            ..Default::default()
+        };
+        self.turns.clear();
+    }
+
+    pub(crate) fn retire(&mut self, link_id: u64) {
+        if self.tap.link_id == link_id {
+            self.begin(0);
+        }
+    }
+
+    // Page acknowledgements and delayed native notifications can cross a redial.
+    pub(crate) fn clear_notification_history(&mut self) {
+        self.page_notified_at.clear();
+        self.native_marks.clear();
+    }
+
+    pub(crate) fn sent(&mut self, link_id: u64, frame: Outbound) {
+        if self.tap.link_id == link_id {
+            self.on_outbound(frame);
+        }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        link_id: u64,
+        activity: Activity,
+        now: Instant,
+    ) -> Option<FinishedTurn> {
+        if self.tap.link_id != link_id {
+            return None;
+        }
+        match activity {
+            Activity::Request { id, session_id } => {
+                self.tap.requests.insert(id, session_id);
+            }
+            Activity::Cancel(id) => {
+                self.tap.requests.remove(&id);
+            }
+            Activity::Finish(completion) => return self.on_completion(completion, now),
+            Activity::Receipt {
+                id,
+                refused,
+                execution_id,
+            } => {
+                for turns in self.turns.values_mut() {
+                    if let Some(i) = turns.iter().position(|t| t.rpc_id.as_deref() == Some(&id)) {
+                        if refused {
+                            turns.remove(i);
+                        } else {
+                            turns[i].execution_id = execution_id;
+                        }
+                        break;
+                    }
+                }
+                self.turns.retain(|_, turns| !turns.is_empty());
+            }
+        }
+        None
+    }
+
     pub fn on_outbound(&mut self, frame: Outbound) {
         match frame {
+            Outbound::Answer(id) => {
+                self.tap.requests.remove(&id);
+            }
             Outbound::Prompt {
+                rpc_id,
+                execution_id,
                 session_id,
                 summary,
             } => {
                 // 新的提问开始了：之前替页面发过的通知不会再被认领，清掉，免得误吞下一回合的通知。
                 self.native_marks.remove(&session_id);
                 self.turns.entry(session_id).or_default().push_back(Turn {
+                    rpc_id,
+                    execution_id,
                     summary,
                     interrupted: false,
                 });
@@ -217,8 +390,34 @@ impl TurnWatch {
 
     /// 一个回合结束。返回需要通知的回合；不是本机发起的回合、或用户已经停止的回合返回 None。
     pub fn on_completion(&mut self, completion: Completion, now: Instant) -> Option<FinishedTurn> {
+        if let Some(execution) = &completion.execution_id {
+            let key = (completion.session_id.clone(), execution.clone());
+            if self.tap.completed.contains(&key) {
+                return None;
+            }
+            if self.tap.completed.len() == 256 {
+                self.tap.completed.pop_front();
+            }
+            self.tap.completed.push_back(key);
+        }
+        if !self.turns.contains_key(&completion.session_id) {
+            self.tap
+                .requests
+                .retain(|_, session| session != &completion.session_id);
+            return None;
+        }
         let turns = self.turns.get_mut(&completion.session_id)?;
-        let turn = turns.pop_front()?;
+        let index = match &completion.execution_id {
+            Some(id) => turns
+                .iter()
+                .position(|t| t.execution_id.as_ref() == Some(id))
+                .or_else(|| turns.iter().position(|t| t.execution_id.is_none()))?,
+            None => 0,
+        };
+        let turn = turns.remove(index)?;
+        self.tap
+            .requests
+            .retain(|_, session| session != &completion.session_id);
         if turns.is_empty() {
             self.turns.remove(&completion.session_id);
         }
@@ -301,10 +500,19 @@ impl TurnWatch {
     }
 
     pub fn active_turn_count(&self) -> usize {
-        self.turns
+        let active: usize = self
+            .turns
             .values()
             .map(|turns| turns.iter().filter(|turn| !turn.interrupted).count())
-            .sum()
+            .sum();
+        let waiting = self
+            .tap
+            .requests
+            .values()
+            .filter(|id| !self.turns.contains_key(*id))
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        active + waiting
     }
 
     #[cfg(test)]
@@ -325,12 +533,6 @@ pub fn active_turn_count() -> usize {
         .lock()
         .map(|watch| watch.active_turn_count())
         .unwrap_or(0)
-}
-
-/// 中继收到一帧时调用；返回需要（可能）由 Rust 兜底通知的回合。
-pub fn observe_inbound(frame: &str, now: Instant) -> Option<FinishedTurn> {
-    let completion = parse_completion(frame)?;
-    watch().lock().ok()?.on_completion(completion, now)
 }
 
 /// 页面的通知开关（`web/src/stores/ui.ts` 的 readNotifyFlag）：没设置过算开，只有明确存了 false 才算关。
@@ -369,6 +571,8 @@ mod tests {
         assert_eq!(
             parse_outbound(&prompt("s1", "你好")),
             Some(Outbound::Prompt {
+                rpc_id: Some("w7".into()),
+                execution_id: None,
                 session_id: "s1".into(),
                 summary: Some("你好".into())
             })
@@ -402,6 +606,7 @@ mod tests {
                 serde_json::json!({ "status": "complete", "text": "OK" })
             )),
             Some(Completion {
+                execution_id: None,
                 session_id: "s1".into(),
                 status: Some("complete".into()),
                 detail: None
@@ -522,6 +727,35 @@ mod tests {
     }
 
     #[test]
+    fn notification_dedup_survives_retire_and_begin_until_expiry() {
+        let mut watch = TurnWatch::default();
+        watch.begin(1);
+        let now = Instant::now();
+        let finish = |session_id: &str| FinishedTurn {
+            session_id: session_id.into(),
+            kind: FinishedKind::Complete,
+            title: String::new(),
+            body: String::new(),
+            completed_at: now,
+        };
+        assert!(!watch.page_notified("page", now));
+        assert!(watch.claim_fallback(&finish("native"), now));
+        watch.retire(1);
+        assert!(watch.page_notified_at.contains_key("page"));
+        assert!(watch.native_marks.contains_key("native"));
+        watch.begin(2);
+        assert!(!watch.claim_fallback(&finish("page"), now + PAGE_GRACE));
+        assert!(watch.page_notified("native", now + PAGE_GRACE));
+
+        assert!(watch.claim_fallback(&finish("native"), now + PAGE_GRACE));
+        let later = now + PAGE_GRACE + NATIVE_MARK_TTL;
+        assert!(!watch.page_notified("native", later));
+        assert!(watch.claim_fallback(&finish("page"), later));
+        watch.clear_notification_history();
+        assert!(watch.page_notified_at.is_empty() && watch.native_marks.is_empty());
+    }
+
+    #[test]
     fn hidden_page_gets_native_fallback_once() {
         let mut watch = watch_with_prompt("s1", "hi");
         let t0 = Instant::now();
@@ -569,6 +803,87 @@ mod tests {
         // 页面一直没处理到上一回合（帧丢了），用户又发了一条：下一回合的页面通知照常发。
         watch.on_outbound(parse_outbound(&prompt("s1", "again")).unwrap());
         assert!(!watch.page_notified("s1", t0 + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn canonical_questions_and_answers_have_link_scoped_lifetimes() {
+        let mut watch = TurnWatch::default();
+        watch.begin(10);
+        for method in ["approval", "clarify", "sudo", "secret"] {
+            let request =
+                serde_json::json!({"id":"srq-123","method":method,"params":{"session_id":"s"}});
+            let observe = |watch: &mut TurnWatch, link| {
+                watch.observe(
+                    link,
+                    parse_inbound(&request.to_string()).unwrap(),
+                    Instant::now(),
+                );
+            };
+            observe(&mut watch, 9);
+            assert_eq!(watch.active_turn_count(), 0);
+            observe(&mut watch, 10);
+            observe(&mut watch, 10);
+            assert_eq!(watch.active_turn_count(), 1);
+            let cancel = r#"{"method":"event","params":{"type":"request.cancel","session_id":"s","payload":{"id":"srq-123"}}}"#;
+            watch.observe(10, parse_inbound(cancel).unwrap(), Instant::now());
+            assert_eq!(watch.active_turn_count(), 0);
+            observe(&mut watch, 10);
+            watch.sent(
+                10,
+                parse_outbound(r#"{"id":"srq-123","result":{"choice":"ok"}}"#).unwrap(),
+            );
+            assert_eq!(watch.active_turn_count(), 0);
+        }
+    }
+
+    #[test]
+    fn terminal_execution_events_and_refusals_cannot_end_the_next_turn() {
+        let mut watch = TurnWatch::default();
+        watch.begin(4);
+        let now = Instant::now();
+        let first = parse_outbound(&prompt("s", "first")).unwrap();
+        watch.sent(4, first.clone());
+        watch.observe(
+            4,
+            parse_inbound(r#"{"id":"w7","error":{"code":4009}}"#).unwrap(),
+            now,
+        );
+        assert_eq!(watch.active_turn_count(), 0);
+        watch.sent(4, first);
+        watch.observe(
+            4,
+            parse_inbound(r#"{"id":"w7","result":{"execution_id":"a"}}"#).unwrap(),
+            now,
+        );
+        watch.sent(
+            4,
+            parse_outbound(&prompt("s", "second").replace("w7", "w8")).unwrap(),
+        );
+        let error = r#"{"method":"event","params":{"type":"error","session_id":"s","payload":{"execution_id":"a","message":"oops"}}}"#;
+        let notice = watch
+            .observe(4, parse_inbound(error).unwrap(), now)
+            .unwrap();
+        assert_eq!(notice.kind, FinishedKind::Error);
+        assert_eq!(notice.body, "oops");
+        assert!(watch
+            .observe(4, parse_inbound(error).unwrap(), now)
+            .is_none());
+        assert_eq!(watch.active_turn_count(), 1);
+        let stopped = r#"{"method":"event","params":{"type":"interrupted","session_id":"s","execution_id":"b"}}"#;
+        assert!(watch
+            .observe(4, parse_inbound(stopped).unwrap(), now)
+            .is_none());
+        assert_eq!(watch.active_turn_count(), 0);
+        watch.sent(4, parse_outbound(&prompt("s", "late")).unwrap());
+        watch.begin(5);
+        watch.sent(5, parse_outbound(&prompt("s", "new")).unwrap());
+        watch.retire(4);
+        assert!(watch
+            .observe(4, parse_inbound(error).unwrap(), now)
+            .is_none());
+        assert_eq!(watch.active_turn_count(), 1);
+        watch.retire(5);
+        assert_eq!(watch.active_turn_count(), 0);
     }
 
     #[test]

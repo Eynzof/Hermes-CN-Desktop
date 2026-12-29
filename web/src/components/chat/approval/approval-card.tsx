@@ -14,7 +14,7 @@ import {
   type ApprovalSaveRuleStatus,
 } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
-import type { CanonicalApprovalChoice } from "@/lib/gateway-canonical";
+import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { useGateway } from "@/hooks/use-gateway";
 import { removeApprovalAtom, type PendingApproval } from "@/stores/chat";

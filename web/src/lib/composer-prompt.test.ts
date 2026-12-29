@@ -590,7 +590,6 @@ describe("workspace block announcement", () => {
   });
 
   it("fills canonical attachment MIME from Core's attached.mime when client mimeType is empty (#5)", async () => {
-    const { PromptSubmitParams } = await import("@hermes/protocol");
     const result = await prepareComposerPrompt(
       "s1",
       {
@@ -618,11 +617,11 @@ describe("workspace block announcement", () => {
       },
     );
     expect(result.attachments).toEqual([{ path: "/img/a.png", mime: "image/png" }]);
-    const parsed = PromptSubmitParams.safeParse({
+    const parsed = {
       session_id: "s1",
       text: result.promptText,
       attachments: result.attachments,
-    });
-    expect(parsed.success).toBe(true);
+    } satisfies import("@hermes/protocol").PromptSubmitParams;
+    expect(parsed.attachments?.[0].mime).toBe("image/png");
   });
 });

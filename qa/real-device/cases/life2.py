@@ -468,9 +468,7 @@ def life06(t):
 @case("GW-04", "P1", "停止竞态：强杀网关、看门狗拉起后 4/8/12 秒发停止，再等 100 秒，三次都保持停止",
       phase="gateway", order=54, timeout=1500, regress="4cb6690、6ed5774")
 def gw04(t):
-    # The watchdog has 5 start attempts, cleared only after 10 min of stable running (gateway_watchdog.rs
-    # STABLE_RESET); earlier gateway cases (GW-03's kill, GW-05) spend some, and this case needs three.
-    # Reopen the App so the case starts with the full budget.
+    # Reopen with a fresh supervisor crash-loop budget (5 attempts, 60s healthy reset).
     if t.app.running:
         t.app.stop()
         ready = t.app.start()
@@ -481,8 +479,7 @@ def gw04(t):
         _h.ensure_running(t)
     if not _gw(t)["running"]:
         t.ui("gwRestart", 90000, timeout=100)
-    # After a planned stop the watchdog only re-adopts a manually started gateway once its 10 s poll has seen it
-    # running (gateway_watchdog.rs POLL_INTERVAL); kill earlier and it is, by design, not restarted.
+    # Give the supervisor time to identify the manually started owner.
     adopt_s = 15
     time.sleep(adopt_s)
     rounds = []

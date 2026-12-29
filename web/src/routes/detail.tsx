@@ -49,6 +49,7 @@ import { useThrottledContextEstimate } from "@/hooks/use-throttled-context-estim
 import { useSessionResolution } from "@/hooks/use-session-resolution";
 import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
+import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
 import { currentRouteObservationSeq } from "@/stores/session-route";
 import { effectiveRouteTargetOf } from "@/lib/session-route";
@@ -313,11 +314,6 @@ export function DetailRoute() {
     }, delay));
     return () => timers.forEach(window.clearTimeout);
   }, [deliveryNotices, runtime.streamStatus]);
-  useEffect(() => {
-    if (restSessionId && messagesData) {
-      for (const notice of deliveryNotices) notice.observeHistory(restSessionId, messagesData);
-    }
-  }, [deliveryNotices, restSessionId, messagesData]);
   const { data: sessionsData } = useSessions(50, 0, { profile: ownerProfile });
   const sessionData = session;
   const { agents } = useAgents();
@@ -1326,6 +1322,9 @@ export function DetailRoute() {
                   onDismiss={routeMismatchRecovery.dismiss}
                 />
               ) : null}
+              {routeMismatchRecovery.paused && (
+                <PausedDeliveryBanner notice={routeMismatchRecovery.paused} onDismiss={routeMismatchRecovery.clearPaused} />
+              )}
               <QueuePanel
                 entries={sendQueue.queuedPrompts}
                 busy={runtimeIsBusy}

@@ -1,21 +1,24 @@
 # 网关连接改造(Gateway Connection Overhaul)— WS-only
 
-> 目标:把 Tauri 桌面端从自造的 **SSE+POST 代理传输(P-009)** 迁到官方运行时原生的
-> **JSON-RPC over WebSocket(`/api/ws`)**,与官方桌面端(Core `apps/desktop`)架构对齐,
-> 修复掉线 / 重连失败 / 延迟高 / 回复不可见 / 401 风暴,并大幅降低对 Hermes-CN-Core 的上游 sync 负担。
->
-> 分支:`claude/gateway-ws-only`(worktree:`.claude/worktrees/gateway-ws-only`,基线 `origin/main` 6eda0c1 = v0.3.2+1)
-> 本文件是**活文档**,每完成一步就更新「进度跟踪」表与「变更记录」。
+## 当前传输约定
 
-> 📌 **决策(2026-06-09,已拍板)**:**WS-only,SSE 路径全删**。此前 v2 分支
-> (`claude/gateway-connection-overhaul-v2`,已被本分支取代)的方案是 WS-first + SSE 自动回退
-> (`NegotiatingGatewayClient`);现改为:打包态 webview 万一开不了原生 WS,兜底走 **Rust 侧
-> `tokio-tungstenite` WS 中继**(只搬字节,线协议仍是官方 `/api/ws` JSON-RPC),而**不是**回退 SSE。
-> 理由:官方桌面端(Electron,Core `apps/desktop`,v0.15.1 已发布)完全不用 SSE;保留双传输意味着
-> 双客户端、双套语义、P-009 永远删不掉。Rust 中继与原生直连共用同一个 `GatewayClient` 与协议层,
-> 回退只是换 socket 工厂,前端无感。
+托管模式只连接通过生命周期 v1 检查的统一网关。主连接使用宿主范围的 `interactive` 票据，HTTP 票据按档案签发。切换档案时保留主连接、缓冲区和确认游标，旧档案的 HTTP 响应按代次失效。进程管理与升级流程见 [托管运行时](managed-runtime.md)。
 
----
+- Tauri 桌面端用 `TauriLinkSocket` 调用 Rust 的 `gateway_link_*` 命令。每次打开都先分配新的 `linkId` 并取消旧连接。拨号器按当前后端选择本机控制票据、OAuth 票据或静态令牌。
+- `gateway-link-wake` 只携带连接号、最新序号和关闭标记。前端打开时主动拉取，唤醒后继续拉取，空闲时每两秒补拉一次。只有一次 `gateway_link_poll` 能同时确认已处理的数据和取得下一页。序号从 1 开始，初始 ACK 为 0，重复确认同一序号可安全重读。
+- Rust 最多保留 2048 帧和 8 MiB，空队列可单独接收一帧至 16 MiB。超限会关闭当前连接，未决 RPC 以 `unknown_delivery` 结束，由客户端重新连接。对端返回 4401 或 4403 时暂停自动重连。
+- 浏览器和 LAN Webapp 通过 `BrowserWsTransport` 直连。Webapp 先签发单次票据，将其放进握手子协议。
+
+## 会话恢复与发件箱
+
+桌面端和 LAN Webapp 共用 `packages/gateway-client`。每次拨号都建立独立的 `CanonicalSessionEngine` 和 `JsonRpcRequestChannel`。Core 的源文件、MIT 许可证和版本标记在 `src/core`，`provenance.test.mjs` 校验去掉前两行标记后的原文摘要。
+
+- 游标按后端、身份、档案、会话和回放代次隔离。`client.hello` 仅回放，最多提交 256 个无歧义的会话，参数预算为 128 KiB。重名会话和旧服务端按档案执行 `session.events.since`。每个订阅都需要同连接的 `session.resume` 回执。首次打开直接采用回执中的水位，历史和图片仍由原查询读取。最多保留 64 个空闲订阅，当前会话、执行中的回合和待答请求另行保留。
+- 帧序号不连续、代次变化或窗口过期时，先取省略消息的快照，分页读取历史，再校验会话、权限代次、执行代次、修订号和回放代次。历史最多取 128 页、32 MiB，校验失败最多重读两次。快照期间的新增帧必须连续覆盖第二次回执。重名会话的服务端提问需等各档案返回 `open_requests` 并确认唯一归属。
+- 系统唤醒时先检查原生连接状态。已关闭或溢出时直接重连，其余情况按 Core 策略探测 `gateway.ping`。超时为 5 秒，存在运行中的会话时隔 3 秒复查一次。
+- 提交前将完整请求写入 `runtime_root()/desktop-outbox.sqlite` 或 IndexedDB，按会话归属和提交 ID 去重，保留 7 天。浏览器同一会话只允许持有租约的标签页发送。编辑和重新生成按分支、回退、提交的顺序持久化回执。取得接纳 ID 后只查询回执。内核的 `ref.profile_id` 是档案主目录，界面按逻辑档案名发起请求并校验会话和接纳 ID。内核明确拒绝且没有已提交步骤时，立即删除本地记录。已创建分支、已回退或已接纳的暂停记录可在核对后清除。清除只影响对应版本的本地记录，不改变内核队列。
+
+以下保留早期从 SSE 迁移到 WebSocket 的设计与验证记录。
 
 ## 1. 背景与根因(调研结论)
 
@@ -63,14 +66,14 @@
 
 | 维度 | 官方 Electron | 我们 Tauri(现状) | 迁移后(本分支) |
 |---|---|---|---|
-| 传输 | 1 条 WS,JSON-RPC,渲染进程直连 | SSE 事件 + POST RPC,2 层 Rust 代理 | 1 条 WS,JSON-RPC,webview 直连(兜底 Rust 中继) |
-| 数据路径跳数 | 0 代理 | 2(IPC+reqwest),整包缓冲 | 0(直连)/ 1(中继,逐帧转发不缓冲) |
+| 传输 | 1 条 WS,JSON-RPC,渲染进程直连 | SSE 事件 + POST RPC,2 层 Rust 代理 | 1 条 WS，桌面端由 Rust 拨号 |
+| 数据路径跳数 | 0 代理 | 2(IPC+reqwest),整包缓冲 | 桌面端按序轮询，浏览器直连 |
 | RPC 结果 | 同 socket 一帧 | 异步 ack → 另走 SSE 第二跳 | 同 socket 一帧 |
 | 重连退避 | `min(15s, 1s·2^min(n,4))` + 唤醒/online/visibility 触发 | #177:1→30s(SSE) | **对齐官方:15s 封顶**,触发器同官方(已内置于 `GatewayClient`) |
 | 心跳/半开检测 | 无(靠 close + 连接超时) | 无 | 官方一致:无主动 ping,靠 close/error/RPC timeout + 唤醒强制重连 |
 | 重连→恢复 | `session.resume` on reopen | **无** | `gateway.disconnected` arm → 下次 open 重发 `session.resume`(C2) |
 | Token | spawn 时 env 注入 `HERMES_DASHBOARD_SESSION_TOKEN`,WS `?token=` | 同左(main 已实现)+ 接管外部 dashboard 时 HTML 抓取(legacy) | 不变 |
-| 自造 Rust 行数 | n/a | 旧 SSE 通道约 350 行 + `api_proxy` RPC 半 | 旧 SSE Rust command **删除**；`ws_proxy.rs` ~260(仅兜底)；`api_proxy` 仅 REST |
+| 自造 Rust 行数 | n/a | 旧 SSE 通道约 350 行 + `api_proxy` RPC 半 | `gateway_link.rs` 负责 WS，`api_proxy` 负责 REST |
 
 ---
 
@@ -78,7 +81,7 @@
 
 ### C1 docs — 本文档重写为 WS-only 决策版
 ### C2 fix — 断线重连后重发 `session.resume` 恢复在途回合
-- 自 v2 cherry-pick `4d2b1a5` + `9c1aeed`:`gateway-reconnect.ts`(纯函数 reattach)、
+- 自 v2 cherry-pick `4d2b1a5` + `9c1aeed`:`session-snapshot.ts`(纯函数 reattach)、
   `markStreamsReconnectingAtom`(瞬态「重连中」,保留在途消息)、`use-gateway.ts` 桥接 + `needsResumeOnReopen`。
 - WS-only 下的语义修正:`gateway.disconnected` 是**客户端合成事件**,每次非主动 socket 关闭都会发——
   门控退化为「除首连外每次 reopen 都 resume」,正确;重写原「#177 宽限窗」注释。
@@ -88,13 +91,8 @@
 - 退避对齐官方:`RECONNECT_MAX_DELAY_MS 30_000→15_000`、指数封顶 `min(attempt,4)`
   (首批重试必须落在服务端 20s 回收宽限内)。
 - 修 `socketFactory` wiring(v2 未提交 diff 里 `connect()` 仍直接 `new WebSocket`)。
-### C4 feat — Rust WS 中继 + 原生失败自动回退
-- Rust:移植 v2 worktree **未提交**的 `src/commands/ws_proxy.rs`(260 行,connectionId 防串台、
-  reader/writer 任务、token 刷新重试)+ `state.rs`/`error.rs`/`main.rs`/`Cargo.toml` 配套 diff。
-- TS:`gateway-relay-socket.ts`(实现 WebSocket 接口子集,经 Tauri invoke/listen);
-  `gateway-socket-path.ts`(路径选择纯模块):原生 WS 首连(~4s 探测超时)→ 失败先
-  `refreshGatewayUrl()` 重试一次(排除 token 轮换误判)→ 仍失败切 relay 工厂重连。
-  粘性记忆 `HERMES_WS_PATH_LEARNED`(native|relay),`?wspath=` 强制覆盖(QA);relay 也失败则清记忆重探。
+### C4 桌面端与浏览器共享 JSON-RPC 协议
+桌面端用 Rust 连接 Core，浏览器保留 WebSocket。两端共用 `GatewayClient` 的请求和重连逻辑。
 ### C5 refactor — 删除 SSE 路径全部残留
 - 删旧 Gateway SSE 客户端与 Rust SSE command；清理 Rust state/error/main/
   debug_bundle/runtime_manager/restart/environment(`dashboard-sse` 健康项改真实 WS 探测)/
@@ -124,7 +122,7 @@
 | C1 | 文档重写为 WS-only | ✅ | 本文件 |
 | C2 | session.resume 重连恢复(P0-2 移植+语义修正) | ✅ | cherry-pick 4d2b1a5+9c1aeed,重写门控注释,resume 300s 长超时 |
 | C3 | 默认直连 `/api/ws` + 退避对齐官方 | ✅ | pickTransport 删除;退避 15s 封顶+min(n,4);socketFactory 注入 |
-| C4 | Rust WS 中继 + 自动回退 | ✅ | ws_proxy.rs + gateway-relay-socket.ts + gateway-socket-path.ts(9 单测) |
+| C4 | 桌面与浏览器分流 | ✅ | GatewayLink 与两端传输测试 |
 | C5 | 删 SSE 全部残留 | ✅ | -1837 行;环境诊断换真实 /api/ws 握手探测;CLAUDE.md/managed-runtime.md 同步 |
 | C6 | 测试重写 + 全量验证 | ✅ | typecheck 3 workspace ✓;web 533 + protocol 23 vitest ✓;cargo test 245+ ✓;clippy 0 警告;fmt ✓ |
 | Core | FORK_NOTES P-009 弃用标记 | ✅ | 分支 `claude/p009-sse-deprecation` 已推送,待开 PR |
@@ -139,7 +137,7 @@
    - ✅ **2026-06-09 真机实测(平台一)**:原生 WS 被打包态 webview 拦截,自动回退 **Rust 中继**
      成功,「WS 中继=连接中(中继路径)」,聊天功能正常。即:该平台上中继是事实默认,
      符合 §6 风险 1 的预判(协议仍是官方,净胜保留)。具体平台与另一平台结果待补。
-2. `?wspath=relay` 强制中继:完整对话回合、审批、打断。
+2. 桌面端 GatewayLink:完整对话回合、审批、打断。
 3. 睡眠 ≥2min 中途唤醒:≤15s 重连,在途回合续流到同一条消息(不再「切走再切回才可见」)。
 4. dashboard 重启(YOLO 切换 / kill -9):token 轮换后正常重连,无 401 风暴。
 5. ≥10min 长回合流式:顺序正确、无主动心跳误杀(重 markdown 渲染时看门狗误报检查)。
@@ -160,9 +158,9 @@
 
 桌面端(本仓库):
 - `web/src/lib/gateway-client.ts` — WS 客户端(协议层 + 内置重连编排;C3 激活为唯一传输)
-- `web/src/lib/gateway-reconnect.ts` — 重连后 `session.resume`(C2 引入)
-- `web/src/lib/gateway-relay-socket.ts` / `gateway-socket-path.ts` — Rust 中继 socket + 路径选择(C4 新增)
-- `src/commands/ws_proxy.rs` — Rust WS 中继(C4 新增)
+- `packages/gateway-client/src/session-snapshot.ts` — 重连后 `session.resume`(C2 引入)
+- `web/src/lib/gateway-transport.ts` — 桌面端与浏览器传输入口
+- `src/gateway_link.rs` 和 `src/process/ws_dialer.rs` — 桌面端连接与拨号
 - `web/src/hooks/use-gateway.ts` — 网关桥接(单例;resume-on-reopen 门控落点)
 - `web/src/stores/chat.ts` — `markStreamsReconnectingAtom` / `terminateAllStreamsAtom`
 - `src/process/dashboard.rs` — 运行时 spawn/探测/token(env 注入已在 main;HTML 抓取为 legacy)

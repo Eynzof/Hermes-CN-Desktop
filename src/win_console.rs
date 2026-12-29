@@ -3,7 +3,7 @@
 //! The desktop shell is a GUI-subsystem process with no console of its own.
 //! When it spawns a console-subsystem program (`tasklist`, `taskkill`,
 //! `powershell`, `git`, `wsl.exe`, `node --version`, the runtime's
-//! `dashboard --help` smoke …) without `CREATE_NO_WINDOW`, Windows allocates
+//! `gateway --help` smoke …) without `CREATE_NO_WINDOW`, Windows allocates
 //! a fresh, *visible* console for the child — users see a black window flash
 //! up and disappear. Every such spawn must go through `hide_console_window()`.
 //!
@@ -78,11 +78,7 @@ mod tests {
             ("commands/app_update.rs", "(&installer)"),     // NSIS GUI installer
             ("commands/app_update.rs", "(&app_exe)"),       // GUI desktop exe
             ("coding_agents.rs", "\"security\""),           // macOS only
-            ("process/gateway.rs", "\"ps\""),               // unix only
-            ("gateway_watchdog.rs", "\"/bin/launchctl\""),  // macOS only
             ("path_resolver.rs", "(program)"),              // unix login-shell probe
-            ("process/dashboard.rs", "(&program)"), // flags set further down (CREATE_NO_WINDOW)
-            ("commands/im_onboarding.rs", "(&record.executable_path)"), // flags set further down
             ("commands/kanban_attachments.rs", "(\"open\")"), // macOS only (Finder reveal)
             ("commands/kanban_attachments.rs", "(\"explorer.exe\")"), // GUI program
         ];
@@ -106,7 +102,9 @@ mod tests {
                 if rel == "win_console.rs" {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
                 // Only production code: stop at the first unit-test module.
                 let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
                 let lines: Vec<&str> = prod.lines().collect();

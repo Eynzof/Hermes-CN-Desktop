@@ -20,6 +20,9 @@ pub enum AppError {
     DashboardProbe(String),
 
     // --- Gateway ---
+    #[error("无法接管网关，请在同一登录会话中以普通用户身份重新启动网关。{0}")]
+    GatewayOwnerRefused(#[from] crate::process::gateway_control_windows::RefusedOwner),
+
     #[error("网关 WebSocket 错误：{0}")]
     GatewayWs(String),
 
@@ -125,6 +128,15 @@ impl AppError {
             AppError::DashboardStartup(_) => "dashboard_startup",
             AppError::DashboardUnreachable(_) => "dashboard_unreachable",
             AppError::DashboardProbe(_) => "dashboard_probe",
+            AppError::GatewayOwnerRefused(reason) => match reason {
+                crate::process::gateway_control_windows::RefusedOwner::GatewayElevated => {
+                    "gateway_elevated"
+                }
+                crate::process::gateway_control_windows::RefusedOwner::GatewayOtherSession => {
+                    "gateway_other_session"
+                }
+                _ => "gateway_owner_refused",
+            },
             AppError::GatewayWs(_) => "gateway_ws",
             AppError::RuntimeManifestNotConfigured => "runtime_manifest_not_configured",
             AppError::RuntimeCheckFailed(_) => "runtime_check_failed",
@@ -155,7 +167,8 @@ impl AppError {
 
     pub fn kind(&self) -> &'static str {
         match self {
-            AppError::DashboardStartup(_)
+            AppError::GatewayOwnerRefused(_)
+            | AppError::DashboardStartup(_)
             | AppError::DashboardUnreachable(_)
             | AppError::DashboardProbe(_) => "dashboard",
             AppError::GatewayWs(_) => "gateway_ws",
@@ -368,7 +381,7 @@ mod tests {
         let err = AppError::AuthSessionExpired("登录已过期".to_string());
         assert!(
             err.to_string().starts_with("AUTH_SESSION_EXPIRED: "),
-            "AUTH_SESSION_EXPIRED: prefix is matched by gateway-relay-socket.ts and must never be translated"
+            "AUTH_SESSION_EXPIRED: prefix is matched by tauri-link-socket.ts and must never be translated"
         );
         let json: serde_json::Value = serde_json::to_value(&err).unwrap();
         assert_eq!(json["code"], "auth_session_expired");

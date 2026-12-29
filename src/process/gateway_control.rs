@@ -6,7 +6,7 @@
 //! - On POSIX, mints single-use tickets directly over `<control_home>/gateway.sock`
 //!   (or validated `<control_home>/gateway.sock.path` fallback) with strict lstat,
 //!   UID, mode, and 64 KiB NDJSON bounds.
-//! - Cross-platform (Windows Named Pipe / POSIX group-writable home fallback),
+//! - Windows uses a verified local Named Pipe. Only the POSIX group-writable fallback
 //!   maintains a persistent `hermes gateway tickets --serve` child bridge with
 //!   bounded line I/O and clean teardown on drop.
 //! - Provides strictly read-only discovery via `hermes gateway attach --json`
@@ -41,7 +41,7 @@ pub const REQUIRED_TICKET_PURPOSES: &[&str] = &[
 ];
 
 /// Minimum Core `managed_lifecycle_revision` required to run Desktop's unified
-/// Managed Gateway (`--profile default gateway run`) instead of legacy dashboard (#6).
+/// Managed Gateway (`--profile default gateway run`).
 pub const MIN_MANAGED_LIFECYCLE_REVISION: u32 = 1;
 
 /// Core capabilities required in `gateway tickets --probe` before Desktop enables
@@ -162,6 +162,8 @@ impl GatewayTicketPurpose {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayControlError {
+    #[error("gateway control peer refused: {0}")]
+    RefusedOwner(#[from] super::gateway_control_windows::RefusedOwner),
     #[error("invalid local gateway endpoint: {0}")]
     InvalidEndpoint(String),
     #[error("invalid profile route: {0}")]
@@ -187,6 +189,18 @@ pub enum GatewayControlError {
 }
 
 impl GatewayControlError {
+    pub(crate) fn peer_io(error: std::io::Error) -> Self {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+        if matches!(
+            error.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+        ) {
+            Self::Io("gateway closed the control connection".into())
+        } else {
+            Self::Io(error.to_string())
+        }
+    }
+
     /// True when the cached gateway owner is gone or out-of-sync and a single
     /// re-discovery may recover. Unsafe filesystem permissions are never stale.
     pub fn is_stale_error(&self) -> bool {
@@ -612,7 +626,7 @@ impl TicketsProbeResult {
     /// True only when Core explicitly advertises Desktop-managed lifecycle
     /// revision >= 1 plus host-state isolation (`P-201`) and Kanban dispatch
     /// freeze (`P-203`). Older Core runtimes (such as `cn.14`) emit only
-    /// `protocol` + `purposes` and must fall back to legacy `hermes dashboard` (#6).
+    /// `protocol` + `purposes` and are ineligible for managed mode.
     pub fn supports_managed_gateway_v1(&self) -> bool {
         self.managed_lifecycle_revision
             .is_some_and(|rev| rev >= MIN_MANAGED_LIFECYCLE_REVISION)
@@ -1325,6 +1339,57 @@ mod unix_socket {
         Ok(target)
     }
 
+    pub(super) async fn lifecycle_exchange(
+        home: &Path,
+        request: &str,
+        expected: Option<&super::super::process_util::Peer>,
+    ) -> Result<(String, u32), GatewayControlError> {
+        use super::super::gateway_control_windows::RefusedOwner;
+        let io = GatewayControlError::peer_io;
+        let home = posix_realpath(home).await?;
+        private_node(&home, NodeKind::Home).await?;
+        let path = resolve_control_socket(&home).await?;
+        let mut stream = UnixStream::connect(path)
+            .await
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => {
+                    GatewayControlError::ControlSocketMissing(err.to_string())
+                }
+                _ => io(err),
+            })?;
+        let credentials = stream.peer_cred().map_err(io)?;
+        let pid = credentials
+            .pid()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(RefusedOwner::Unverified)?;
+        if credentials.uid() != unsafe { libc::geteuid() }
+            || expected.is_some_and(|peer| peer.pid != pid || !peer.verify())
+        {
+            return Err(RefusedOwner::Unverified.into());
+        }
+        stream.write_all(request.as_bytes()).await.map_err(io)?;
+        let mut reply = Vec::new();
+        const LIMIT: usize = 512 * 1024;
+        BufReader::new(stream.take((LIMIT + 2) as u64))
+            .read_until(b'\n', &mut reply)
+            .await
+            .map_err(io)?;
+        if reply.is_empty() {
+            return Err(GatewayControlError::Io(
+                "gateway closed the control socket".into(),
+            ));
+        }
+        if reply.pop() != Some(b'\n') || reply.len() > LIMIT {
+            return Err(GatewayControlError::Protocol(
+                "invalid gateway reply framing".into(),
+            ));
+        }
+        Ok((
+            String::from_utf8(reply).map_err(|e| GatewayControlError::Protocol(e.to_string()))?,
+            pid,
+        ))
+    }
+
     pub(super) async fn mint_local_gateway_ticket(
         endpoint: &GatewayEndpoint,
         purpose: GatewayTicketPurpose,
@@ -1357,28 +1422,7 @@ mod unix_socket {
 
         let socket_path = resolve_control_socket(&control_home).await?;
 
-        let mut params = serde_json::Map::new();
-        params.insert(
-            "profile_id".to_string(),
-            serde_json::json!(endpoint.profile_id),
-        );
-        params.insert(
-            "instance_id".to_string(),
-            serde_json::json!(endpoint.instance_id),
-        );
-        params.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
-        if let Some(scope) = purpose.scope() {
-            params.insert("scope".to_string(), serde_json::json!(scope));
-        }
-        let mut request = serde_json::to_string(&serde_json::json!({
-            "protocol": GATEWAY_RUNTIME_PROTOCOL,
-            "id": 1,
-            "verb": "session-ticket",
-            "params": params,
-        }))
-        .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
-        request.push('\n');
-
+        let request = control_ticket_request(endpoint, purpose)?;
         let exchange = async {
             let stream = UnixStream::connect(&socket_path).await.map_err(|error| {
                 GatewayControlError::StaleOwner(format!(
@@ -1409,51 +1453,133 @@ mod unix_socket {
             .await
             .map_err(|_| GatewayControlError::Timeout("gateway ticket deadline".to_string()))?
     }
+}
 
-    fn parse_control_socket_reply(
-        line: &str,
-        endpoint: &GatewayEndpoint,
-    ) -> Result<String, GatewayControlError> {
-        let reply: serde_json::Value = serde_json::from_str(line).map_err(|error| {
-            GatewayControlError::StaleOwner(format!("invalid gateway ticket JSON: {error}"))
-        })?;
-        let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
-        let protocol = reply.get("protocol").and_then(|v| v.as_u64());
-        let id = reply.get("id").and_then(|v| v.as_u64());
-        if !ok || protocol != Some(u64::from(GATEWAY_RUNTIME_PROTOCOL)) || id != Some(1) {
-            return Err(GatewayControlError::StaleOwner(
-                "invalid gateway ticket response".to_string(),
-            ));
-        }
-        let result = reply
-            .get("result")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| {
-                GatewayControlError::StaleOwner(
-                    "gateway ticket response missing result".to_string(),
-                )
-            })?;
-        let instance_id = result.get("instance_id").and_then(|v| v.as_str());
-        let profile_id = result.get("profile_id").and_then(|v| v.as_str());
-        let ticket = result
-            .get("ticket")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-
-        if instance_id != Some(endpoint.instance_id.as_str())
-            || profile_id != Some(endpoint.profile_id.as_str())
-        {
-            return Err(GatewayControlError::StaleOwner(
-                "gateway ticket identity mismatch".to_string(),
-            ));
-        }
-        let Some(ticket) = ticket else {
-            return Err(GatewayControlError::StaleOwner(
-                "gateway ticket response missing ticket".to_string(),
-            ));
-        };
-        Ok(ticket.to_string())
+/// One request per verified socket. The peer identity is checked *on the
+/// connection used for the write*, including after an identify round-trip.
+pub(crate) async fn lifecycle_request(
+    home: &Path,
+    verb: &str,
+    params: serde_json::Value,
+    expected: Option<&super::process_util::Peer>,
+    budget: Duration,
+) -> Result<(serde_json::Value, u32), GatewayControlError> {
+    let request = format!(
+        "{}\n",
+        serde_json::json!({"protocol":1,"verb":verb,"params":params,"id":1})
+    );
+    if request.len() > MAX_CONTROL_LINE_BYTES {
+        return Err(GatewayControlError::Protocol("oversize request".into()));
     }
+    #[cfg(unix)]
+    let (line, pid) = tokio::time::timeout(
+        budget,
+        unix_socket::lifecycle_exchange(home, &request, expected),
+    )
+    .await
+    .map_err(|_| GatewayControlError::Timeout(verb.into()))??;
+    #[cfg(windows)]
+    let (line, pid) = super::gateway_control_windows::exchange(
+        home,
+        &request,
+        expected,
+        std::time::Instant::now() + budget,
+    )
+    .await?;
+    let reply: serde_json::Value =
+        serde_json::from_str(&line).map_err(|e| GatewayControlError::Protocol(e.to_string()))?;
+    if reply["protocol"] != 1
+        || reply["id"] != 1
+        || reply["ok"] != true
+        || !reply["result"].is_object()
+        // Core's profile verbs omit pid. Require a pinned OS peer and
+        // reject mismatches even on these optional fields.
+        || (reply["result"]["pid"] != pid && !(expected.is_some()
+            && matches!(verb, "reconcile-platforms" | "serve-profile")
+            && reply["result"].get("pid").is_none()))
+    {
+        return Err(GatewayControlError::Protocol(format!(
+            "invalid {verb} reply or peer pid"
+        )));
+    }
+    Ok((reply["result"].clone(), pid))
+}
+
+pub(super) fn control_ticket_request(
+    endpoint: &GatewayEndpoint,
+    purpose: GatewayTicketPurpose,
+) -> Result<String, GatewayControlError> {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "profile_id".to_string(),
+        serde_json::json!(endpoint.profile_id),
+    );
+    params.insert(
+        "instance_id".to_string(),
+        serde_json::json!(endpoint.instance_id),
+    );
+    params.insert("purpose".to_string(), serde_json::json!(purpose.as_str()));
+    if let Some(scope) = purpose.scope() {
+        params.insert("scope".to_string(), serde_json::json!(scope));
+    }
+    let mut request = serde_json::to_string(&serde_json::json!({
+        "protocol": GATEWAY_RUNTIME_PROTOCOL,
+        "id": 1,
+        "verb": "session-ticket",
+        "params": params,
+    }))
+    .map_err(|error| GatewayControlError::Protocol(error.to_string()))?;
+    request.push('\n');
+
+    if request.len() > MAX_CONTROL_LINE_BYTES {
+        return Err(GatewayControlError::Protocol(
+            "gateway request exceeds 64 KiB".into(),
+        ));
+    }
+    Ok(request)
+}
+
+pub(super) fn parse_control_socket_reply(
+    line: &str,
+    endpoint: &GatewayEndpoint,
+) -> Result<String, GatewayControlError> {
+    let reply: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+        GatewayControlError::StaleOwner(format!("invalid gateway ticket JSON: {error}"))
+    })?;
+    let ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
+    let protocol = reply.get("protocol").and_then(|v| v.as_u64());
+    let id = reply.get("id").and_then(|v| v.as_u64());
+    if !ok || protocol != Some(u64::from(GATEWAY_RUNTIME_PROTOCOL)) || id != Some(1) {
+        return Err(GatewayControlError::StaleOwner(
+            "invalid gateway ticket response".to_string(),
+        ));
+    }
+    let result = reply
+        .get("result")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            GatewayControlError::StaleOwner("gateway ticket response missing result".to_string())
+        })?;
+    let instance_id = result.get("instance_id").and_then(|v| v.as_str());
+    let profile_id = result.get("profile_id").and_then(|v| v.as_str());
+    let ticket = result
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+
+    if instance_id != Some(endpoint.instance_id.as_str())
+        || profile_id != Some(endpoint.profile_id.as_str())
+    {
+        return Err(GatewayControlError::StaleOwner(
+            "gateway ticket identity mismatch".to_string(),
+        ));
+    }
+    let Some(ticket) = ticket else {
+        return Err(GatewayControlError::StaleOwner(
+            "gateway ticket response missing ticket".to_string(),
+        ));
+    };
+    Ok(ticket.to_string())
 }
 
 /// Mint a single-use ticket directly over the local POSIX control socket.
@@ -1512,8 +1638,8 @@ pub fn build_native_gateway_ws_url(
 ///
 /// On POSIX, mints tickets directly over the control Unix domain socket and
 /// transparently falls back to a warm `hermes gateway tickets --serve` bridge
-/// when a profile home is group-writable. On Windows, uses the persistent
-/// `hermes gateway tickets --serve` bridge.
+/// when a profile home is group-writable. Windows uses a verified Named Pipe
+/// and never bypasses peer refusal by retrying via a CLI child.
 pub struct NativeGatewayClient {
     endpoint: GatewayEndpoint,
     cli_program: Option<PathBuf>,
@@ -1551,6 +1677,43 @@ impl NativeGatewayClient {
 
     pub fn endpoint(&self) -> &GatewayEndpoint {
         &self.endpoint
+    }
+
+    /// One read-only rediscovery for an idempotent HTTP request. The caller
+    /// keeps the result request-local: this never adopts or replaces a daemon.
+    pub(crate) async fn rediscover(&self, budget: Duration) -> Result<Self, GatewayControlError> {
+        let program = self
+            .cli_program
+            .as_deref()
+            .ok_or_else(|| GatewayControlError::StaleOwner("no discovery CLI configured".into()))?;
+        let verdict = tokio::time::timeout(
+            budget,
+            discover_local_gateway_readonly(program, &self.cli_base_args, &self.cli_env, budget),
+        )
+        .await
+        .map_err(|_| GatewayControlError::Timeout("gateway rediscovery".into()))??;
+        if !verdict.is_attachable() {
+            return Err(GatewayControlError::StaleOwner(
+                "gateway is not ready".into(),
+            ));
+        }
+        let endpoint = verdict
+            .endpoint
+            .ok_or_else(|| GatewayControlError::StaleOwner("missing gateway endpoint".into()))?;
+        endpoint.validate_local()?;
+        if endpoint.profile_id != self.endpoint.profile_id
+            || endpoint.effective_control_home() != self.endpoint.effective_control_home()
+        {
+            return Err(GatewayControlError::InvalidEndpoint(
+                "gateway home changed during rediscovery".into(),
+            ));
+        }
+        Ok(Self::new(
+            endpoint,
+            self.cli_program.clone(),
+            self.cli_base_args.clone(),
+            self.cli_env.clone(),
+        ))
     }
 
     /// Mint one single-use ticket for `(purpose, profile)`.
@@ -1598,6 +1761,12 @@ impl NativeGatewayClient {
             }
         }
 
+        #[cfg(windows)]
+        {
+            let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
+            super::gateway_control_windows::mint(&routed, purpose, deadline).await
+        }
+        #[cfg(not(windows))]
         self.mint_via_bridge_until(purpose, effective_profile, deadline)
             .await
     }
@@ -1672,6 +1841,7 @@ impl NativeGatewayClient {
         session.mint(purpose, profile, timeout)
     }
 
+    #[cfg(not(windows))]
     async fn mint_via_bridge_until(
         &self,
         purpose: GatewayTicketPurpose,
@@ -1684,7 +1854,11 @@ impl NativeGatewayClient {
             ));
         };
 
-        let mut guard = self.bridge.lock().await;
+        // Serialize mints, but never leave a partially read NDJSON stream in
+        // the cache. Cancellation at any await drops the leased child (kill_on_drop).
+        let mut guard = tokio::time::timeout_at(deadline.into(), self.bridge.lock())
+            .await
+            .map_err(|_| GatewayControlError::Timeout("waiting for ticket bridge".into()))?;
         for attempt in 0..2 {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
@@ -1692,7 +1866,9 @@ impl NativeGatewayClient {
                     "gateway ticket bridge deadline exhausted".to_string(),
                 ));
             }
-            if guard.is_none() {
+            let mut bridge = if let Some(cached) = guard.take() {
+                cached
+            } else {
                 let spawned = GatewayTicketsBridge::spawn(
                     program,
                     &self.cli_base_args,
@@ -1706,23 +1882,26 @@ impl NativeGatewayClient {
                         "gateway instance changed during ticket bridge reconnect".to_string(),
                     ));
                 }
-                *guard = Some(spawned);
-            }
+                spawned
+            };
             let mint_remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if mint_remaining.is_zero() {
                 return Err(GatewayControlError::Timeout(
                     "gateway ticket bridge deadline exhausted before mint".to_string(),
                 ));
             }
-            let bridge = guard.as_mut().expect("bridge initialized above");
             match bridge.mint(purpose, profile, mint_remaining).await {
-                Ok(ticket) => return Ok(ticket),
-                Err(error) if attempt == 0 && error.is_stale_error() => {
-                    if let Some(old) = guard.take() {
-                        old.shutdown_bounded(deadline).await;
+                Ok(ticket) => {
+                    // mint verified the request id and a non-empty ticket.
+                    *guard = Some(bridge);
+                    return Ok(ticket);
+                }
+                Err(error) => {
+                    bridge.shutdown_bounded(deadline).await;
+                    if attempt != 0 || !error.is_stale_error() {
+                        return Err(error);
                     }
                 }
-                Err(error) => return Err(error),
             }
         }
         Err(GatewayControlError::StaleOwner(
@@ -2012,7 +2191,7 @@ mod tests {
     fn routed_gateway_endpoint_maps_default_and_sibling_profiles() {
         let root_ep = sample_endpoint("/tmp/hermes-root");
         let work_ep = routed_gateway_endpoint(&root_ep, Some("work")).unwrap();
-        assert_eq!(work_ep.profile_id, "/tmp/hermes-root/profiles/work");
+        assert!(work_ep.profile_id.replace('\\', "/") == "/tmp/hermes-root/profiles/work");
         assert_eq!(work_ep.control_home.as_deref(), Some("/tmp/hermes-root"));
 
         let back_to_default = routed_gateway_endpoint(&work_ep, Some("default")).unwrap();
@@ -2549,7 +2728,7 @@ exit 2
         );
         let ep = sample_endpoint("/tmp/hermes-root");
         let routed = routed_gateway_endpoint(&ep, Some("current")).unwrap();
-        assert_eq!(routed.profile_id, "/tmp/hermes-root/profiles/current");
+        assert!(routed.profile_id.replace('\\', "/") == "/tmp/hermes-root/profiles/current");
         assert_eq!(routed.control_home.as_deref(), Some("/tmp/hermes-root"));
     }
 
@@ -2585,6 +2764,126 @@ exit 2
         .unwrap();
         assert!(m3.supports_managed_gateway_v1());
         assert!(m3.supports_webapp_basic_auth_v1());
+    }
+
+    #[cfg(unix)]
+    fn test_bridge(dir: &tempfile::TempDir, replies: &str) -> NativeGatewayClient {
+        let endpoint = sample_endpoint(&dir.path().to_string_lossy());
+        let hello = serde_json::json!({"type":"hello", "protocol":1, "endpoint":endpoint});
+        let script = dir.path().join("tickets.sh");
+        std::fs::write(
+            &script,
+            format!("printf '%s\\n' '{hello}'\nread -r first || exit 1\n{replies}\n"),
+        )
+        .unwrap();
+        NativeGatewayClient::new(
+            endpoint,
+            Some("/bin/sh".into()),
+            vec![script.to_string_lossy().into_owned()],
+            vec![(
+                "MARKER".into(),
+                dir.path().join("request").to_string_lossy().into_owned(),
+            )],
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_in_flight_mint_discards_the_leased_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_bridge(
+            &dir,
+            r#"
+            echo '{"id":1,"ok":true,"ticket":"fresh"}'
+            read -r second || exit 1
+            echo "$second" > "$MARKER"
+            read -r third
+        "#,
+        );
+        let mint = || {
+            client.mint_via_bridge_until(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Instant::now() + Duration::from_secs(5),
+            )
+        };
+        assert_eq!(mint().await.unwrap(), "fresh");
+        assert!(client.bridge.lock().await.is_some());
+        // The child is blocked after processing request 2. Drop that future
+        // while waiting for the reply, with time left on the mint deadline.
+        tokio::select! {
+            result = mint() => panic!("second mint unexpectedly completed: {result:?}"),
+            _ = async {
+                while !dir.path().join("request").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        assert!(client.bridge.lock().await.is_none());
+        assert_eq!(mint().await.unwrap(), "fresh");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ticket_cache_discards_mismatched_refused_and_second_stale_replies() {
+        for (kind, reply) in [
+            ("mismatch", r#"echo '{"id":2,"ok":true,"ticket":"wrong"}'"#),
+            ("refused", r#"echo '{"id":1,"ok":false}'"#),
+            ("stale", r#"echo attempt >> "$MARKER"; exit 0"#),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let client = test_bridge(&dir, reply);
+            let error = client
+                .mint_via_bridge_until(
+                    GatewayTicketPurpose::NativeHttp,
+                    None,
+                    std::time::Instant::now() + Duration::from_secs(5),
+                )
+                .await
+                .unwrap_err();
+            match kind {
+                "mismatch" => assert!(matches!(error, GatewayControlError::Protocol(_))),
+                "refused" => assert!(matches!(error, GatewayControlError::TicketRefused { .. })),
+                _ => {
+                    assert!(matches!(error, GatewayControlError::StaleOwner(_)));
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join("request"))
+                            .unwrap()
+                            .lines()
+                            .count(),
+                        2
+                    );
+                }
+            }
+            assert!(client.bridge.lock().await.is_none(), "{kind}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timed_out_mint_leaves_no_cached_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_bridge(
+            &dir,
+            r#"
+            echo '{"id":1,"ok":true,"ticket":"fresh"}'
+            read -r second
+            read -r third
+        "#,
+        );
+        let mint = |timeout| {
+            client.mint_via_bridge_until(
+                GatewayTicketPurpose::NativeHttp,
+                None,
+                std::time::Instant::now() + timeout,
+            )
+        };
+        assert_eq!(mint(Duration::from_secs(5)).await.unwrap(), "fresh");
+        assert!(matches!(
+            mint(Duration::from_millis(100)).await,
+            Err(GatewayControlError::Timeout(_))
+        ));
+        assert!(client.bridge.lock().await.is_none());
     }
 
     #[cfg(unix)]

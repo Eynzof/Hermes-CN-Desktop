@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
 import { GatewayRpcError } from "@/lib/gateway-client";
 import type { MessagesResponse } from "@hermes/protocol";
@@ -26,7 +27,7 @@ const refreshedMessages: MessagesResponse = {
 };
 
 describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
-  it("falls back from session.undo (-32601) to canonical session.mutate(rewind) with revision retry", async () => {
+  it("falls back from session.undo (-32601) to canonical session.mutate(rewind) and stops for confirmation on revision conflict", async () => {
     const request = vi
       .fn()
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.undo"))
@@ -43,20 +44,19 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .mockResolvedValueOnce({ session_id: "sess-1", exists: true, runtime_revision: 4, runtime_generation: 2 })
       .mockResolvedValueOnce({ session_id: "sess-1", exists: true, runtime_revision: 5, runtime_generation: 2 });
 
-    const result = await requestResilientUndo(
+    await expect(requestResilientUndo(
       "gw-1",
       { turns: 1, intent: "undo", targetRowId: 203, targetText: "第二轮提问", persistentSessionId: "sess-1" },
       { request, fetchSnapshot, newRequestId: () => "req-fixed" },
-    );
-
-    expect(result.removed).toBe(2);
-    expect(result.text).toBe("第二轮提问");
+    )).rejects.toThrow("revision_conflict");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(fetchSnapshot).toHaveBeenCalledOnce();
     expect(request).toHaveBeenCalledWith(
       "session.mutate",
       {
         session_id: "gw-1",
         request_id: "req-fixed",
-        expected_revision: 5,
+        expected_revision: 4,
         expected_generation: 2,
         operation: "rewind",
         payload: { target_message_id: 203 },
@@ -100,7 +100,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.edit"))
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "branch", branched_session_id: "orig-branch", title: "原分支" })
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "rewind", revision: 3, removed: 2 })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-2" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-2" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -123,7 +123,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect(result.original?.stored_session_id).toBe("orig-branch");
     expect(request).toHaveBeenLastCalledWith(
       "prompt.submit",
-      { session_id: "gw-1", text: "重发内容", submission_id: "req-1" },
+      { session_id: "gw-1", text: "重发内容", submission_id: "req-1", profile: "default", attachments: [] },
       { timeoutMs: 120_000 },
     );
   });
@@ -180,7 +180,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       .fn()
       .mockRejectedValueOnce(new GatewayRpcError(-32601, "method not found: session.edit"))
       .mockResolvedValueOnce({ session_id: "gw-1", operation: "rewind", revision: 4, removed: 2 })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-edit" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-edit" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -220,6 +220,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "编辑重发",
+        attachments: [],
         submission_id: "req-edit",
         expected_route: token,
         profile: "cfo",
@@ -270,7 +271,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
         removed: 2,
         target_message: { id: 203, content: "第二轮提问" },
       })
-      .mockResolvedValueOnce({ status: "started", turn_id: "t-regen" });
+      .mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "t-regen" });
     const fetchSnapshot = vi.fn().mockResolvedValue({
       session_id: "sess-1",
       exists: true,
@@ -311,6 +312,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
       {
         session_id: "gw-1",
         text: "第二轮提问",
+        attachments: [],
         submission_id: "req-regen",
         expected_route: token,
         profile: "chief",
@@ -477,7 +479,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
     expect((caught as PostRewindSubmitError).submittedText).toBe("编辑后内容");
 
     // Recovery step passes skipRewind=true -> MUST call ONLY prompt.submit with newToken & fresh submissionId (zero second rewind!).
-    const retryRequest = vi.fn().mockResolvedValueOnce({ status: "started", turn_id: "turn-retry" });
+    const retryRequest = vi.fn().mockResolvedValueOnce({ status: "started", admission_id: "admitted", turn_id: "turn-retry" });
     const retried = await requestResilientEdit(
       "gw-1",
       {
@@ -499,6 +501,7 @@ describe("session-rewind-rpc canonical fallback & stale rowId retry", () => {
         {
           session_id: "gw-1",
           text: "编辑后内容",
+          attachments: [],
           submission_id: "sub-post-2",
           expected_route: newToken,
           profile: "cfo",

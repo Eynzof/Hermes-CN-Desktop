@@ -1044,11 +1044,242 @@ pub fn checkpoint_wal(hermes_home: &str) {
     }
 }
 
+// A separate FULL-synchronous database survives profile swaps and home restores.
+// Each step compares the version observed by the sender, so a late receipt cannot
+// resurrect a settled operation or roll back a committed rewind.
+const OUTBOX_FILE: &str = "desktop-outbox.sqlite";
+const OUTBOX_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum OutboxOperation {
+    List,
+    Put {
+        envelope: Value,
+    },
+    Remove {
+        owner_key: String,
+        submission_id: String,
+        version: i64,
+    },
+}
+
+pub fn desktop_outbox(operation: OutboxOperation) -> AppResult<Vec<Value>> {
+    outbox_transaction(
+        &crate::process::runtime::runtime_root(),
+        operation,
+        now_ms(),
+    )
+}
+
+fn outbox_transaction(root: &Path, operation: OutboxOperation, now: i64) -> AppResult<Vec<Value>> {
+    fs::create_dir_all(root).map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut db = Connection::open(root.join(OUTBOX_FILE)).map_err(sqlite_err)?;
+    db.execute_batch(
+        "PRAGMA busy_timeout=5000;
+        PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS desktop_outbox (
+            owner_key TEXT NOT NULL, submission_id TEXT NOT NULL,
+            version INTEGER NOT NULL, expires_at INTEGER NOT NULL, envelope TEXT NOT NULL,
+            PRIMARY KEY(owner_key,submission_id)
+        );",
+    )
+    .map_err(sqlite_err)?;
+    // Probe outside the transaction so concurrent readers never have to
+    // upgrade a shared SQLite lock to a write lock during TTL cleanup.
+    let write = !matches!(operation, OutboxOperation::List)
+        || db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM desktop_outbox WHERE expires_at <= ?1)",
+                [now],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sqlite_err)?;
+    let tx = if write {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite_err)?;
+        tx.execute("DELETE FROM desktop_outbox WHERE expires_at <= ?1", [now])
+            .map_err(sqlite_err)?;
+        tx
+    } else {
+        db.transaction().map_err(sqlite_err)?
+    };
+    let mut rows = Vec::new();
+    match operation {
+        OutboxOperation::List => {
+            let mut stmt = tx
+                .prepare("SELECT envelope FROM desktop_outbox WHERE expires_at > ?1 ORDER BY rowid")
+                .map_err(sqlite_err)?;
+            for raw in stmt
+                .query_map([now], |r| r.get::<_, String>(0))
+                .map_err(sqlite_err)?
+            {
+                rows.push(serde_json::from_str(&raw.map_err(sqlite_err)?).map_err(json_err)?);
+            }
+        }
+        OutboxOperation::Put { envelope } => {
+            let invalid = || AppError::Internal("invalid outbox envelope".into());
+            let key = |name: &str| {
+                envelope[name]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)
+            };
+            let owner = key("owner_key")?;
+            let id = key("submission_id")?;
+            let version = envelope["version"]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or_else(invalid)?;
+            let data = serde_json::to_string(&envelope).map_err(json_err)?;
+            let changed = if version == 0 {
+                tx.execute(
+                    "INSERT OR IGNORE INTO desktop_outbox VALUES (?1,?2,0,?3,?4)",
+                    params![owner, id, now + OUTBOX_TTL_MS, data],
+                )
+            } else {
+                tx.execute(
+                    "UPDATE desktop_outbox SET envelope=?1, version=?2
+                    WHERE owner_key=?3 AND submission_id=?4 AND version=?5",
+                    params![data, version, owner, id, version - 1],
+                )
+            }
+            .map_err(sqlite_err)?;
+            if changed != 1 {
+                return Err(AppError::Internal("stale outbox version".into()));
+            }
+        }
+        OutboxOperation::Remove {
+            owner_key,
+            submission_id,
+            version,
+        } => {
+            tx.execute(
+                "DELETE FROM desktop_outbox WHERE owner_key=?1 AND submission_id=?2 AND version=?3",
+                params![owner_key, submission_id, version],
+            )
+            .map_err(sqlite_err)?;
+        }
+    }
+    tx.commit().map_err(sqlite_err)?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    #[test]
+    #[serial_test::serial]
+    fn outbox_survives_reopen_at_runtime_root() {
+        let dir = TempDir::new().unwrap();
+        let old = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let envelope = serde_json::json!({
+            "owner_key": "[1,2,3,4]", "submission_id": "send-1", "rewind_request_id": "rewind-1",
+            "version": 0, "frozen_payload": {"attachments": [], "expected_route": "r"}
+        });
+        let write = desktop_outbox(OutboxOperation::Put {
+            envelope: envelope.clone(),
+        });
+        let read = desktop_outbox(OutboxOperation::List);
+        if let Some(value) = old {
+            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+        } else {
+            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        }
+        write.unwrap();
+        assert_eq!(read.unwrap(), vec![envelope]);
+        assert!(dir.path().join(OUTBOX_FILE).exists());
+        assert!(!dir.path().join("hermes-home").exists());
+    }
+
+    #[test]
+    fn outbox_list_does_not_compete_with_a_writer_and_concurrent_updates_survive() {
+        use std::sync::{mpsc, Barrier};
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let list = || outbox_transaction(root, OutboxOperation::List, 1);
+        assert!(list().unwrap().is_empty());
+        let db = Connection::open(root.join(OUTBOX_FILE)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let (sender, receiver) = mpsc::channel();
+            scope.spawn(move || sender.send(list()).unwrap());
+            let concurrent_read = receiver.recv_timeout(Duration::from_secs(2));
+            db.execute_batch("ROLLBACK").unwrap();
+            assert!(concurrent_read
+                .expect("List waited for the write lock")
+                .unwrap()
+                .is_empty());
+        });
+
+        let barrier = Barrier::new(8);
+        std::thread::scope(|scope| {
+            for owner in 0..8 {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let owner_key = owner.to_string();
+                    barrier.wait();
+                    for version in 0..4 {
+                        let operation = OutboxOperation::Put {
+                            envelope: serde_json::json!({
+                                "owner_key": owner_key, "submission_id": "same",
+                                "version": version, "paused": "unknown", "admission_id": "id",
+                            }),
+                        };
+                        outbox_transaction(root, operation, 1).unwrap();
+                        assert!(list()
+                            .unwrap()
+                            .iter()
+                            .any(|row| row["owner_key"] == owner_key.as_str()
+                                && row["version"] == version));
+                    }
+                });
+            }
+        });
+        let rows = list().unwrap();
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|row| row["version"] == 3));
+    }
+
+    #[test]
+    fn outbox_fences_stale_updates_deletes_and_expires_by_owner() {
+        let dir = TempDir::new().unwrap();
+        let apply = |op, now| outbox_transaction(dir.path(), op, now);
+        let put = |owner, version| OutboxOperation::Put {
+            envelope: serde_json::json!({
+                "owner_key": owner, "submission_id": "same", "version": version,
+                "rewind_confirmed": version > 0
+            }),
+        };
+        apply(put("a", 0), 10).unwrap();
+        apply(put("b", 0), 10).unwrap();
+        apply(put("a", 1), 12).unwrap();
+        assert!(apply(put("a", 1), 13).is_err());
+        let remove = |version| OutboxOperation::Remove {
+            owner_key: "a".into(),
+            submission_id: "same".into(),
+            version,
+        };
+        apply(remove(0), 14).unwrap();
+        let rows = apply(OutboxOperation::List, 15).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["rewind_confirmed"], true);
+        apply(remove(1), 16).unwrap();
+        assert_eq!(
+            apply(OutboxOperation::List, 17).unwrap()[0]["owner_key"],
+            "b"
+        );
+        assert!(apply(OutboxOperation::List, 10 + OUTBOX_TTL_MS)
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn kv_roundtrip() {

@@ -6,7 +6,7 @@ import type {
   HermesUIMessage,
   RouteView,
 } from "@hermes/protocol";
-import type { CanonicalApprovalChoice } from "@/lib/gateway-canonical";
+import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 
 export interface ToolEntry {
   tool_id: string;
@@ -128,6 +128,8 @@ export interface ChatSessionRuntime {
   localPromptCount?: number;
   messages: HermesUIMessage[];
   streamStatus: StreamStatus;
+  queueHeld?: boolean;
+  pendingAdmissions?: unknown[];
   pendingApprovals: PendingApproval[];
   pendingClarifications?: PendingClarification[];
   /** sudo 密码 / 密钥输入（旧内核 sudo.request、secret.request；新内核 sudo、secret 服务端请求）。 */

@@ -256,7 +256,7 @@ pub struct OauthSession {
 }
 
 impl OauthSession {
-    fn new(base_url: &str) -> Result<Self, AppError> {
+    pub(crate) fn new(base_url: &str) -> Result<Self, AppError> {
         let url = Url::parse(base_url).map_err(|e| {
             AppError::InvalidRequest(format!("invalid dashboard url {base_url}: {e}"))
         })?;
@@ -390,6 +390,28 @@ pub fn session_for(base_url: &str) -> Result<Arc<OauthSession>, AppError> {
     Ok(session)
 }
 
+/// A login uses a private jar until verified. Publishing it must also replace
+/// the Arc, otherwise a late Set-Cookie from the old principal can mutate it.
+pub(crate) fn replace_current(
+    expected: &Arc<OauthSession>,
+    next: Option<Arc<OauthSession>>,
+) -> bool {
+    let mut sessions = registry().lock().unwrap();
+    let key = normalize_key(expected.base_url());
+    if !sessions.get(&key).is_some_and(|s| Arc::ptr_eq(s, expected)) {
+        return false;
+    }
+    match next {
+        Some(session) => {
+            sessions.insert(key, session);
+        }
+        None => {
+            sessions.remove(&key);
+        }
+    }
+    true
+}
+
 /// Drop the cached session for a URL (logout / URL change).
 pub fn drop_session(base_url: &str) {
     registry().lock().unwrap().remove(&normalize_key(base_url));
@@ -399,6 +421,25 @@ pub fn drop_session(base_url: &str) {
 /// it is the active oauth remote for this URL. Called after a request captured
 /// a rotated AT/RT — failing to persist a rotated RT would revoke the session.
 pub fn persist_if_dirty(base_url: &str, session: &OauthSession) {
+    let _update = crate::connection::config_update();
+    persist_cookies(base_url, session, session.export_cookies());
+}
+
+/// Caller holds the config update lock. Even a request with the same URL
+/// must not restore cookies after logout or a new login.
+pub(crate) fn persist_cookies(
+    base_url: &str,
+    session: &OauthSession,
+    cookies: Vec<PersistedCookie>,
+) {
+    if !registry()
+        .lock()
+        .unwrap()
+        .get(&normalize_key(session.base_url()))
+        .is_some_and(|active| std::ptr::eq(active.as_ref(), session))
+    {
+        return;
+    }
     let mut config = crate::connection::read_config();
     let matches = config.mode == crate::connection::ConnectionMode::Remote
         && config.remote_auth_mode == crate::connection::RemoteAuthMode::Oauth
@@ -407,7 +448,7 @@ pub fn persist_if_dirty(base_url: &str, session: &OauthSession) {
     if !matches {
         return;
     }
-    config.remote_session = Some(session.export_cookies());
+    config.remote_session = Some(cookies);
     if let Err(err) = crate::connection::write_config(&config) {
         log::warn!("failed to persist rotated oauth session: {err}");
     }

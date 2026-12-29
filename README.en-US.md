@@ -106,7 +106,7 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 - **Built-in 1.0 community core (`1.0.3-cn.16`)**: compaction-window tool-surface freezing for stable prompt caching, convergence gates and exploration/delegation budgets for faster token and reasoning efficiency, Context Usage Analyzer, one-click built-in skill toggles, plus Ed25519 signature verification, health checks, and rollback.
 - **Agent-first UI**: turn-merged streaming chat, attachments, MCP tools, skills, memory, profiles, scheduled tasks with result notifications, favorite models, LaTeX/Mermaid rendering, `/analytics` usage views, and runtime health panels.
 - **Chinese model and platform ecosystem**: support for major cloud model providers (including Volcengine Ark) plus local deployments such as Ollama, vLLM, LM Studio, and llama.cpp; see the [Hermes Agent Chinese Community](https://hermesagent.org.cn) for more Chinese ecosystem content.
-- **Production transport bridge & graceful shutdown**: Rust commands proxy REST requests and uploads, the Gateway uses `/api/ws` with a Rust WS relay fallback, and Windows/macOS gracefully stop background gateways on quit, restart, profile/connection switches, and in-app updates.
+- **Gateway connections and background operation**. Rust proxies REST and uploads and connects to `/api/ws`. Switching profiles keeps the connection open. Quitting the desktop or changing connection mode leaves the managed gateway running. Stop, restart and update actions coordinate a controlled shutdown.
 
 ## Download
 
@@ -141,20 +141,7 @@ Install dependencies:
 pnpm install
 ```
 
-Start the Hermes Dashboard in a separate terminal:
-
-```bash
-hermes dashboard --host 127.0.0.1 --port 9120 --no-open
-```
-
-Start the desktop app in development mode:
-
-```bash
-pnpm web:dev
-cargo run
-```
-
-You can also let the Tauri dev command start the Vite dev server:
+Place [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core) next to this checkout. The development command installs the local Core and starts Vite. Managed releases require `runtime-v1.0.3-cn.15` or later. Source builds must also support managed lifecycle v1.
 
 ```bash
 pnpm tauri:dev
