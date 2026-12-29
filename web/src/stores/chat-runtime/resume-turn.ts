@@ -95,7 +95,7 @@ export function joinRunningTurn(
       !messages.some(m => m.role === "user" && m.metadata?.clientMessageId === pending.inputId)) {
     messages.splice(at, 0, {
       id: "resumed-user-" + identity, sessionId, role: "user", status: "complete", createdAt,
-      parts: [{ type: "text", text: pending.text }],
+      parts: [{ type: "text", text: pending.displayTruncated ? `${pending.text}…` : pending.text }],
       metadata: { clientMessageId: pending.inputId, admissionId: pending.admissionId },
     });
   }

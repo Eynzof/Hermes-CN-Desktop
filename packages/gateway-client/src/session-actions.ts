@@ -164,6 +164,8 @@ export function translateCanonicalRequest(
       for (const [key, value] of Object.entries(params)) {
         if (
           value === undefined ||
+          key === "profile" ||
+          key === "desktop_viewing" ||
           key === "since_seq" ||
           key === "since_session_id" ||
           key === "epoch"
@@ -175,6 +177,46 @@ export function translateCanonicalRequest(
       if (effectiveProfile) out.profile = effectiveProfile;
       if (out.omit_messages === undefined) out.omit_messages = true;
       return { kind: "send", method: "session.resume", params: out };
+    }
+
+    case "sessions.watch": {
+      const rawProfiles = params.profiles;
+      const hasAllProfiles = rawProfiles === "all";
+      if (rawProfiles !== undefined && rawProfiles !== null && !hasAllProfiles) {
+        throw new Error("sessions.watch 的 profiles 仅支持 \"all\"。");
+      }
+      if (hasAllProfiles && profile) {
+        throw new Error("sessions.watch 的 profile 与 profiles 不能同时指定。");
+      }
+      if (hasAllProfiles) {
+        return { kind: "send", method: "sessions.watch", params: { profiles: "all" } };
+      }
+      return {
+        kind: "send",
+        method: "sessions.watch",
+        params: profile ? { profile } : {},
+      };
+    }
+
+    case "sessions.unwatch": {
+      return { kind: "send", method: "sessions.unwatch", params: {} };
+    }
+
+    case "session.fork_local": {
+      const requestId = typeof params.request_id === "string" ? params.request_id : "";
+      if (!sessionId) throw new Error("创建桌面分支缺少 session_id。");
+      if (requestId.length < 1 || requestId.length > 240) {
+        throw new Error("创建桌面分支需要 1 至 240 字符的 request_id。");
+      }
+      return {
+        kind: "send",
+        method: "session.fork_local",
+        params: {
+          session_id: sessionId,
+          request_id: requestId,
+          ...(effectiveProfile ? { profile: effectiveProfile } : {}),
+        },
+      };
     }
 
     case "prompt.submit": {
@@ -319,6 +361,21 @@ export function translateCanonicalRequest(
           ...(effectiveProfile ? { profile: effectiveProfile } : {}),
         },
       };
+    }
+
+    case "session.detach": {
+      if (sessionId && meta?.subscriptionId) {
+        return {
+          kind: "send",
+          method: "session.detach",
+          params: {
+            session_id: sessionId,
+            subscription_id: meta.subscriptionId,
+            ...(effectiveProfile ? { profile: effectiveProfile } : {}),
+          },
+        };
+      }
+      return { kind: "noop", result: { ok: true, detached: false } };
     }
 
     case "session.close": {

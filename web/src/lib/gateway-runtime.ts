@@ -22,11 +22,12 @@ import { eventReplayEpoch, type SessionOwner, type Frame } from "@hermes/gateway
 import { pausedDeliveriesAtom } from "@/stores/paused-deliveries";
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { attachedSessionOwner, getProfileSwitchGeneration, rememberSessionProfiles, wireProfile } from "@/lib/session-profile";
-import { handleGatewaySessionListSync, invalidateSessionListQueries, resetSessionSyncOnGatewayDisconnect, syncSessionListsOnGatewayOpen, syncSessionTitle } from "@/lib/session-query-sync";
+import { handleGatewaySessionListSync, invalidateSessionListQueries, resetSessionSyncOnGatewayDisconnect, resyncSessionWatchOnWake, syncSessionListsOnGatewayOpen, syncSessionTitle, teardownSessionWatchOnClose } from "@/lib/session-query-sync";
 import { installVisibleResync } from "@/lib/visible-resync";
 import { mirrorSessionWorkspaceMapping } from "@/lib/workspaces";
 import {
   __resetRouteResumeWatermarksForTests,
+  buildResumeSessionInfoPayload,
   eventEnvelopeIdentity,
   isStaleBeforeResumeWatermark,
   mountedOwner,
@@ -161,8 +162,13 @@ function applyGatewayEventAndSync(
   }
   if (event.type === "message.complete") {
     const profileAtComplete = store.get(activeProfileAtom);
-    // The kernel posts completion before its usage writer has necessarily flushed.
     setTimeout(() => void queryClient.invalidateQueries({ queryKey: ["analytics", profileAtComplete] }), 500);
+    if (sid && owner) {
+      const rt = store.get(chatRuntimeBySessionAtom)[sid];
+      if (rt?.sessionSurfaceMode === "live_im") {
+        void queryClient.invalidateQueries({ queryKey: ["session-messages", owner, resolvePersistentSessionId(sid) ?? sid], exact: true });
+      }
+    }
   }
   if (
     event.type === "artifact.created" ||
@@ -427,7 +433,6 @@ async function performResume(
         const paged = !replay?.cold && replay?.reset && Array.isArray(result.messages) && result.messages_omitted === false;
         const history = paged ? historyFromSnapshot(persistentId, owner, result.messages as Frame[]) : undefined;
         const route = extractRouteFromSessionPayload(result);
-        const yolo = result.info?.yolo ?? result.yolo;
         const existing = store.get(chatRuntimeBySessionAtom)[gatewayId];
         if (existing?.ownerProfile && existing.ownerProfile !== owner) {
           store.get(stoppingTurnsAtom)[gatewayId]?.finish("finished");
@@ -457,23 +462,8 @@ async function performResume(
         if (!paged && !replay?.cold && (replay || (reconnectFrom && lastSeq !== undefined))) {
           applyMissedEvents(gatewayId, replay, result.last_sequence);
         }
-        const running = result.running === true;
-        const hasActiveTurn = running || activeAdmissions(result, owner).length > 0;
-        store.set(applyGatewayEventAtom, {
-          type: "session.info", session_id: gatewayId,
-          payload: {
-            ...(typeof result.queue_held === "boolean" ? { queue_held: result.queue_held } : {}),
-            ...(Array.isArray(result.pending) ? { pending: result.pending } : {}),
-            ...(result.partial ? { partial: true } : {}),
-            ...(hasActiveTurn ? {
-              running, turn_started_at: result.turn_started_at, pending: result.pending,
-              execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
-            } : {}),
-            ...(typeof yolo === "boolean" ? { yolo } : {}),
-            ...(route ? { model: route.route.model, provider: route.route.provider,
-              ...(route.fromWireRouteView ? { route: route.route } : {}) } : {}),
-          },
-        }, false, owner);
+        const { hasActiveTurn, payload: infoPayload } = buildResumeSessionInfoPayload(result, owner, route);
+        store.set(applyGatewayEventAtom, { type: "session.info", session_id: gatewayId, payload: infoPayload }, false, owner);
         // Admit the new generation first. Otherwise the previous Stop gate
         // rejects its approval and clarification requests as late frames.
         const openCards = Array.isArray(result.open_requests) ? result.open_requests.flatMap(request => {
@@ -710,6 +700,7 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
     now: () => Date.now(),
     needsResync: activeSessionNeedsResync,
     resync: resyncActiveSessionAfterHidden,
+    onWake: () => { const l = primaryLease(bridge); return resyncSessionWatchOnWake(l.store, l.queryClient); },
   });
 
   bridge.unsubscribeDisconnect = client.on("gateway.disconnected", () => {
@@ -762,6 +753,7 @@ export function acquireGatewayRuntime(
     }
 
     if (bridge.leases.length === 0 && runtimeBridge === bridge) {
+      teardownSessionWatchOnClose(lease.store);
       bridge.unsubscribeState();
       bridge.unsubscribeAny();
       bridge.unsubscribeDisconnect();

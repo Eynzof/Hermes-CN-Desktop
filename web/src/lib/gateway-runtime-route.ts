@@ -5,11 +5,9 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { eventReplayEpoch } from "@hermes/gateway-client";
 import { resolvePersistentSessionId, sessionAttachment } from "@/lib/session-map";
 import { attachedSessionOwner, launchProfile } from "@/lib/session-profile";
-import {
-  extractRouteFromSessionPayload,
-  extractRouteFromUpdatedEvent,
-  extractRouteMismatch,
-} from "@/lib/session-route";
+import { extractRouteFromSessionPayload, extractRouteFromUpdatedEvent, extractRouteMismatch } from "@/lib/session-route";
+import { activeAdmissions } from "@hermes/gateway-client";
+import type { SessionResumeResult } from "@hermes/protocol";
 import { chatRuntimeBySessionAtom, eventSeq, gwSessionIdAtom } from "@/stores/chat";
 import {
   consumePendingRouteSubmission,
@@ -265,4 +263,34 @@ export function syncRouteFromGatewayEvent(
       });
     }
   }
+}
+
+export function buildResumeSessionInfoPayload(
+  result: SessionResumeResult,
+  owner: string,
+  route: ReturnType<typeof extractRouteFromSessionPayload>,
+): { hasActiveTurn: boolean; payload: Record<string, unknown> } {
+  const running = result.running === true;
+  const yolo = result.info?.yolo ?? result.yolo;
+  const surfaceMode = result.session_surface_mode ?? result.info?.session_surface_mode;
+  const hasActiveTurn = running || Boolean(result.active_turn) || activeAdmissions(result, owner).length > 0;
+  return {
+    hasActiveTurn,
+    payload: {
+      ...(surfaceMode ? { session_surface_mode: surfaceMode } : {}),
+      ...(result.active_turn ? { active_turn: result.active_turn } : {}),
+      ...(typeof result.queue_held === "boolean" ? { queue_held: result.queue_held } : {}),
+      ...(Array.isArray(result.pending) ? { pending: result.pending } : {}),
+      ...(result.partial ? { partial: true } : {}),
+      ...(hasActiveTurn ? {
+        running, turn_started_at: result.turn_started_at, pending: result.pending,
+        execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
+      } : {}),
+      ...(typeof yolo === "boolean" ? { yolo } : {}),
+      ...(route ? {
+        model: route.route.model, provider: route.route.provider,
+        ...(route.fromWireRouteView ? { route: route.route } : {}),
+      } : {}),
+    },
+  };
 }

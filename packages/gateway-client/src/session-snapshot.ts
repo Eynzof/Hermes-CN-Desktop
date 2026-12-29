@@ -47,9 +47,12 @@ export function activeAdmissions(result: ReconnectResumeResult, owner?: string) 
         (ref && ref.session_id !== result.session_id) ||
         (epoch != null && result.authority_epoch != null && epoch !== result.authority_epoch) ||
         (gen != null && result.execution_generation != null && gen !== result.execution_generation)) return [];
-    const text = inputId && !entry.automation && !entry.display_kind && typeof entry.text === "string"
-      ? entry.text : undefined;
-    return [{ admissionId, inputId, status, text, generation: gen }];
+    const visible = !entry.automation && entry.display_kind !== "hidden";
+    const displayText = typeof entry.display_text === "string" ? entry.display_text : undefined;
+    const rawText = typeof entry.text === "string" ? entry.text : undefined;
+    const text = inputId && visible ? (displayText ?? rawText) : undefined;
+    const displayTruncated = visible && entry.display_truncated === true;
+    return [{ admissionId, inputId, status, text, displayTruncated, generation: gen }];
   });
 }
 

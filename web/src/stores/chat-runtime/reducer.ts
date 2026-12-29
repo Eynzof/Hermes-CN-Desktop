@@ -44,12 +44,17 @@ import type {
   PendingSecretPrompt,
 } from "./types";
 import {
+  applyPersistedTurnReceipt,
+  reconcileImMessageStartPrompt,
+  resolveOffsetAwareDelta,
+  upsertToolPartByCallId,
+} from "./live-im-turn";
+import {
   activeAssistantId,
   appendImageParts,
   appendNoticeMessage,
   appendReasoningPart,
   appendTextPart,
-  appendToolPart,
   assistantClientId,
   clearProviderStatus,
   completeToolPart,
@@ -68,6 +73,7 @@ import {
   payloadOf,
   pickErrorText,
   reasoningFromParts,
+  resetCurrentSegmentText,
   resetStream,
   sessionIdFor,
   terminateRunningTools,
@@ -262,9 +268,12 @@ function reduceGatewayEventInner(
         now,
         gatewayTurnId,
       );
-      // P0-2 / H192：Core 给了稳定消息 id 或执行路由/降级信息就记在消息上。
+      const startedWithPrompt = reconcileImMessageStartPrompt(
+        changedTurn ? { ...started, activeStreamCursor: undefined } : started,
+        event, payload, sessionId, id, gatewayTurnId, now,
+      );
       if (stableMessageId || executedRoute || fallbackFrom !== undefined) {
-        return updateMessage(started, id, (message) => ({
+        return updateMessage(startedWithPrompt, id, (message) => ({
           ...message,
           metadata: {
             ...message.metadata,
@@ -274,22 +283,25 @@ function reduceGatewayEventInner(
           },
         }));
       }
-      return started;
+      return startedWithPrompt;
     }
 
     case "message.delta": {
-      const text = typeof payload.text === "string" ? payload.text : "";
+      const rawText = typeof payload.text === "string" ? payload.text : "";
       const images = imagePartsFromPayload(payload);
-      // Empty delta must not create an assistant message block — it's a
-      // no-op that prevents "重复发送3条空消息".  The backend may
-      // emit empty-string deltas during reasoning↔content transitions.
-      if (!text && images.length === 0) return runtime;
+      if (!rawText && images.length === 0) return runtime;
+      const decision = resolveOffsetAwareDelta(runtime, payload, eventTurnId(event, payload), rawText);
+      if (decision.action === "drop") return runtime;
+      const text = decision.action === "apply" ? decision.text : rawText;
+      const resetSegment = decision.action === "apply" && decision.resetCurrentSegment;
+      if (!text && !resetSegment && images.length === 0) return runtime;
       const id = activeAssistantId(runtime, now);
-      const next = updateActiveAssistant(
+      return updateActiveAssistant(
         clearProviderStatus({
           ...runtime,
           streamStatus: "streaming",
           activeAssistantId: id,
+          ...(decision.action === "apply" ? { activeStreamCursor: decision.cursor } : {}),
           turnStartedAt: startedAt,
           turnFirstTokenAt: runtime.turnFirstTokenAt ?? (text ? now : runtime.turnFirstTokenAt),
           updatedAt: now,
@@ -300,17 +312,17 @@ function reduceGatewayEventInner(
           ...message,
           status: "streaming",
           ...(message.metadata?.moa
-            ? {
-                metadata: {
-                  ...message.metadata,
-                  moa: settleMoaMetadataOnOutput(message.metadata.moa, now),
-                },
-              }
+            ? { metadata: { ...message.metadata, moa: settleMoaMetadataOnOutput(message.metadata.moa, now) } }
             : {}),
-          parts: appendImageParts(appendTextPart(message.parts, text), images),
+          parts: appendImageParts(
+            appendTextPart(
+              resetSegment ? resetCurrentSegmentText(message.parts, decision.cursor.segment) : message.parts,
+              text,
+            ),
+            images,
+          ),
         }),
       );
-      return next;
     }
 
     case "message.interim": {
@@ -514,6 +526,7 @@ function reduceGatewayEventInner(
         next = appendNoticeMessage(next, sessionId, now + 2, pickErrorText(payload, fallbackError), "error");
       }
 
+      next = applyPersistedTurnReceipt(next, event, payload, id);
       const waitingPrompt = next.messages.find((message) =>
         message.role === "assistant" && message.id !== id && isUnboundPrompt(message));
       return {
@@ -524,6 +537,7 @@ function reduceGatewayEventInner(
         settledTurn: { at: now, turnId: settledTurnIdFor(runtime, event, payload) },
         settledTurnIds: rememberSettledTurn(runtime, settledTurnIdFor(runtime, event, payload)),
         pendingTurnStart: undefined,
+        activeStreamCursor: undefined,
         normalCompletionCount: payload.status === "complete"
           ? (runtime.normalCompletionCount ?? 0) + 1
           : runtime.normalCompletionCount,
@@ -571,7 +585,7 @@ function reduceGatewayEventInner(
         (message) => ({
           ...message,
           status: "streaming",
-          parts: appendToolPart(clearWaitProgress ? withoutProgressParts(message.parts) : message.parts, tool),
+          parts: upsertToolPartByCallId(clearWaitProgress ? withoutProgressParts(message.parts) : message.parts, tool),
         }),
       );
     }
@@ -746,6 +760,7 @@ function reduceGatewayEventInner(
         statusUpdatedAt: now,
         retryWait: undefined,
         activeAssistantId: undefined,
+        activeStreamCursor: undefined,
         interrupted: undefined,
         updatedAt: now,
       };

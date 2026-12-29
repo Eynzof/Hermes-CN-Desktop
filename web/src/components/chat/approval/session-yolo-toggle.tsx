@@ -21,6 +21,8 @@ export interface SessionYoloToggleProps {
   busy?: boolean;
   /** True when backend returned unsupported (-32601 / unknown key). */
   unsupported?: boolean;
+  /** True when session surface is read-only / live_im mirror (disables session-level toggle). */
+  disabled?: boolean;
   onToggle: (nextEnabled: boolean) => void;
   onOpenGlobalSettings?: () => void;
 }
@@ -30,6 +32,7 @@ export function SessionYoloToggle({
   globalYolo = false,
   busy = false,
   unsupported = false,
+  disabled = false,
   onToggle,
   onOpenGlobalSettings,
 }: SessionYoloToggleProps) {
@@ -51,11 +54,13 @@ export function SessionYoloToggle({
   }
 
   const active = Boolean(sessionYolo);
-  const title = unsupported
-    ? "当前内核暂不支持单会话免重启完全权限（YOLO），请升级内核或在设置中调整全局审批模式"
-    : active
-      ? "当前为本会话完全权限（YOLO）模式 · 高风险操作将自动放行，仅作用于本会话且免重启生效，点击关闭"
-      : "点击开启本会话完全权限（YOLO）模式 · 仅作用于当前会话，免重启生效，不影响其他会话";
+  const title = disabled
+    ? "当前为只读镜像会话，暂不支持切换审批模式"
+    : unsupported
+      ? "当前内核暂不支持单会话免重启完全权限（YOLO），请升级内核或在设置中调整全局审批模式"
+      : active
+        ? "当前为本会话完全权限（YOLO）模式 · 高风险操作将自动放行，仅作用于本会话且免重启生效，点击关闭"
+        : "点击开启本会话完全权限（YOLO）模式 · 仅作用于当前会话，免重启生效，不影响其他会话";
 
   return (
     <button
@@ -64,10 +69,12 @@ export function SessionYoloToggle({
       data-active={active ? "true" : undefined}
       data-unsupported={unsupported ? "true" : undefined}
       data-testid="session-yolo-toggle"
-      disabled={busy || unsupported}
+      disabled={busy || unsupported || disabled}
       aria-pressed={active}
       title={title}
-      onClick={() => onToggle(!active)}
+      onClick={() => {
+        if (!disabled) onToggle(!active);
+      }}
     >
       {active ? (
         <SysShieldAlertIcon size={12} aria-hidden="true" />

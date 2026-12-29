@@ -39,6 +39,7 @@ export interface SessionLink {
   ambiguous?: (sessionId: string) => boolean;
   active?: (owner: SessionOwner) => boolean;
   replayEndedTurn?: () => void;
+  clientIdentity?: () => { name: string; version?: string | null; kind?: string | null } | null;
 }
 interface Barrier {
   cursor: WantedSession;
@@ -81,6 +82,7 @@ export class CanonicalSessionEngine {
   private writeTail?: Promise<void>;
   private dispatch?: () => void;
   private readonly capabilityIds = new Set<string>();
+  private readonly replyListeners = new Map<string, (result: unknown) => void>();
   private nextId = 0;
   private late = new EventTarget();
   serverRequestsSupported: boolean | null = null;
@@ -94,6 +96,7 @@ export class CanonicalSessionEngine {
     this.channel = new JsonRpcRequestChannel({
       createRequestId: () => "w" + ++this.nextId,
       onEvent: event => this.ingest(event as unknown as Frame),
+      ...(link.clientIdentity ? { clientIdentity: link.clientIdentity } : {}),
       helloHandshake: {
         params: () => {
           const cursors = [...wanted.values()].filter(c => !link.ambiguous?.(c.owner.session_id));
@@ -120,7 +123,9 @@ export class CanonicalSessionEngine {
 
   private write(text: string) {
     if (this.retired) throw new Error("WebSocket closed");
-    if (text.includes('"client.capabilities"')) this.capabilityIds.add(JSON.parse(text).id);
+    if (text.includes('"client.capabilities"') && text.includes('"server_requests"')) {
+      this.capabilityIds.add(JSON.parse(text).id);
+    }
     // Native links queue IPC sends internally. Promise-based adapters also
     // serialize here, and a rejected write retires the entire pending map.
     const dispatch = this.dispatch;
@@ -166,6 +171,11 @@ export class CanonicalSessionEngine {
     if (frame.id != null && !frame.method) {
       const id = String(frame.id);
       if (this.capabilityIds.delete(id)) this.serverRequestsSupported = !frame.error;
+      const onReply = this.replyListeners.get(id);
+      if (onReply) {
+        this.replyListeners.delete(id);
+        if (!frame.error && "result" in frame) onReply(frame.result);
+      }
       if (!frame.error && "result" in frame) this.late.dispatchEvent(new Event(id));
     }
   }
@@ -216,7 +226,12 @@ export class CanonicalSessionEngine {
   }
 
   request<T>(method: string, params: Frame, timeout?: number,
-    observer?: { beforeSend(): void; onDispatched(): void; lateReceipt?: { signal: AbortSignal; acknowledge(): void } }) {
+    observer?: {
+      beforeSend(): void;
+      onDispatched(): void;
+      onReply?: (result: unknown) => void;
+      lateReceipt?: { signal: AbortSignal; acknowledge(): void };
+    }) {
     try {
       observer?.beforeSend();
     } catch (error) {
@@ -225,9 +240,11 @@ export class CanonicalSessionEngine {
     }
     this.dispatch = observer && (() => observer.onDispatched());
     const id = "w" + (this.nextId + 1);
+    if (observer?.onReply) this.replyListeners.set(id, observer.onReply);
     const reply = this.channel.request<T>(method, params, timeout);
     this.dispatch = undefined;
     return reply.catch(error => {
+      this.replyListeners.delete(id);
       if (error instanceof Error && error.message.startsWith("request timed out")) {
         const receipt = observer?.lateReceipt;
         if (receipt && !receipt.signal.aborted) {
@@ -613,5 +630,6 @@ export class CanonicalSessionEngine {
     this.pending.clear();
     this.scoped.clear();
     this.open.clear();
+    this.replyListeners.clear();
   }
 }

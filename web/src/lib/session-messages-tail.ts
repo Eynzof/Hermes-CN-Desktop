@@ -202,7 +202,7 @@ export async function fetchOlderSessionMessagesPage(
     params.set("before_id", String(oldestId));
   }
   const older = await fetchJSON(
-    withProfileQuery(`/api/sessions/${id}/messages?${params.toString()}`, profile),
+    withProfileQuery(`/api/sessions/${encodeURIComponent(id)}/messages?${params.toString()}`, profile),
     { signal: opts.signal },
     MessagesResponse,
   );

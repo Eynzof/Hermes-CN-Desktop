@@ -5,6 +5,7 @@ import type {
   HermesMessagePart,
   HermesUIMessage,
   RouteView,
+  SessionSurfaceMode,
 } from "@hermes/protocol";
 import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 
@@ -119,9 +120,23 @@ export interface RetryWaitState {
   reasonLabel?: string;
 }
 
+export interface ActiveStreamCursor {
+  turnId: string;
+  segment: number;
+  attempt: number;
+  /** Next expected UTF-16 code-unit offset in the current segment/attempt. */
+  offset: number;
+  /** True when `session.resume.active_turn` delivered a truncated prefix (`text.length < offset`). */
+  truncated?: boolean;
+}
+
 export interface ChatSessionRuntime {
   /** Captured at attachment/send, independent of the most recently visited profile. */
   ownerProfile?: string;
+  /** H200 Batch 4: server-authoritative surface mode (`local`, `live_im`, `detached`, `read_only`). */
+  sessionSurfaceMode?: SessionSurfaceMode;
+  /** H200 Batch 4: UTF-16 offset / attempt / segment cursor for bounded active_turn & live IM deltas. */
+  activeStreamCursor?: ActiveStreamCursor;
   sessionTitle?: { id: string; title: string; ownerKey: string };
   executionGeneration?: number;
   authorityEpoch?: number;

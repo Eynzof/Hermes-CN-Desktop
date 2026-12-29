@@ -88,6 +88,10 @@ export function createDeltaCoalescer(
       turnId: unknown;
       firstSeq: number | undefined;
       lastSeq: number | undefined;
+      attempt: number | undefined;
+      segment: number | undefined;
+      firstOffset: number | undefined;
+      expectedNextOffset: number | undefined;
     }
   >();
   let frameHandle: number | null = null;
@@ -100,7 +104,7 @@ export function createDeltaCoalescer(
     if (pending.size === 0) return;
     const buffered = Array.from(pending.values());
     pending.clear();
-    for (const { text, template, firstSeq } of buffered) {
+    for (const { text, template, firstSeq, firstOffset } of buffered) {
       const basePayload =
         template.payload && typeof template.payload === "object"
           ? (template.payload as Record<string, unknown>)
@@ -109,7 +113,11 @@ export function createDeltaCoalescer(
         ...template,
         // 合成的一条代表一段严格连续的序号区间，接收方据此判断中间有没有漏事件。
         ...(firstSeq === undefined ? {} : { session_seq_from: firstSeq }),
-        payload: { ...basePayload, text },
+        payload: {
+          ...basePayload,
+          ...(firstOffset === undefined ? {} : { offset: firstOffset }),
+          text,
+        },
       } as GatewayEvent);
     }
   }
@@ -129,12 +137,16 @@ export function createDeltaCoalescer(
     if (requestFrame && isCoalescablePureTextDelta(event)) {
       const sessionId = event.session_id as string;
       const type = event.type as CoalescableDeltaType;
-      const chunk = (event.payload as Record<string, unknown>).text as string;
+      const payload = event.payload as Record<string, unknown>;
+      const chunk = payload.text as string;
       const { turn_id: turnId, session_seq: rawSeq } = event as {
         turn_id?: unknown;
         session_seq?: unknown;
       };
       const seq = numericSeq(rawSeq);
+      const attempt = numericSeq(payload.attempt);
+      const segment = numericSeq(payload.segment);
+      const offset = numericSeq(payload.offset);
       let prev = pending.get(sessionId);
       if (prev) {
         const typeChanged = prev.type !== type;
@@ -142,8 +154,25 @@ export function createDeltaCoalescer(
         const numberingMixed = (prev.lastSeq === undefined) !== (seq === undefined);
         const seqNonContiguous =
           prev.lastSeq !== undefined && seq !== undefined && seq !== prev.lastSeq + 1;
-        if (typeChanged || turnChanged || numberingMixed || seqNonContiguous || !sameIdentity(prev.template, event)) {
-          // 跨类型、跨回合、或序号不连续（有缺口或重复）绝不能合并，先完整落盘。
+        const attemptChanged = prev.attempt !== attempt;
+        const segmentChanged = prev.segment !== segment;
+        const offsetMixed = (prev.firstOffset === undefined) !== (offset === undefined);
+        const offsetNonContiguous =
+          offset !== undefined &&
+          prev.expectedNextOffset !== undefined &&
+          offset !== prev.expectedNextOffset;
+        if (
+          typeChanged ||
+          turnChanged ||
+          numberingMixed ||
+          seqNonContiguous ||
+          attemptChanged ||
+          segmentChanged ||
+          offsetMixed ||
+          offsetNonContiguous ||
+          !sameIdentity(prev.template, event)
+        ) {
+          // 跨类型、跨回合、跨 attempt/segment 或序号/偏移不连续绝不能合并，先完整落盘。
           flush();
           prev = undefined;
         }
@@ -155,6 +184,10 @@ export function createDeltaCoalescer(
         turnId,
         firstSeq: prev ? prev.firstSeq : seq,
         lastSeq: seq,
+        attempt,
+        segment,
+        firstOffset: prev ? prev.firstOffset : offset,
+        expectedNextOffset: offset === undefined ? undefined : offset + chunk.length,
       });
       if (frameHandle === null) {
         frameHandle = requestFrame(() => {

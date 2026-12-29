@@ -212,8 +212,8 @@ export function deriveSessionVisualState(
   const firstTurnActiveFallback =
     !hasLiveRecord && session.is_active === true && session.message_count === 0;
 
-  // P1: Needs human confirmation (non-expired approvals, clarifications, secret prompts, or remote waiting)
-  if (pendingHumanCount > 0 || remoteStatus === "waiting") {
+  // P1: Needs human confirmation (non-expired approvals, clarifications, secret prompts, or remote waiting/needs_human)
+  if (pendingHumanCount > 0 || remoteStatus === "waiting" || remoteStatus === "needs_human") {
     return {
       status: "needs_human",
       pendingHumanCount: pendingHumanCount > 0 ? pendingHumanCount : 1,
@@ -231,7 +231,8 @@ export function deriveSessionVisualState(
   const isProviderWaiting = Boolean(
     waitingKind && !runningTool && streamStatus !== "connecting",
   );
-  const remoteRunning = remoteStatus === "working" || remoteStatus === "starting";
+  const remoteRunning =
+    remoteStatus === "working" || remoteStatus === "starting" || remoteStatus === "running";
   if ((streamActive && !isProviderWaiting) || runningTool || remoteRunning || firstTurnActiveFallback) {
     return {
       status: "running",

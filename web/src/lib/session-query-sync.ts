@@ -7,6 +7,11 @@ import {
   refreshActiveSessionsForProfiles,
   resolveKnownProfileNames,
 } from "@/stores/gateway-active-sessions";
+import {
+  handleSessionsActivityEvent,
+  startActivityWatch,
+  stopActivityWatch,
+} from "@/lib/gateway-activity-watch";
 
 type JotaiStore = ReturnType<typeof getDefaultStore>;
 
@@ -136,6 +141,10 @@ export function handleGatewaySessionListSync(
     resetSessionsChangedSyncState();
     return;
   }
+  if (event.type === "sessions.activity") {
+    handleSessionsActivityEvent(event, store, queryClient);
+    return;
+  }
   if (event.type === "sessions.changed") {
     const affected = syncSessionsChangedEvent(queryClient, event);
     if (affected.length > 0) {
@@ -164,12 +173,25 @@ export function syncSessionListsOnGatewayOpen(
 ): void {
   void invalidateSessionListQueries(queryClient);
   if (!hasCachedSessionListOrProfiles(queryClient)) return;
-  void refreshActiveSessionsForProfiles(store, resolveKnownProfileNames(queryClient, store));
+  void startActivityWatch(store, queryClient);
+}
+
+export function resyncSessionWatchOnWake(
+  store: JotaiStore,
+  queryClient: QueryClient,
+): Promise<void> {
+  if (!hasCachedSessionListOrProfiles(queryClient)) return Promise.resolve();
+  return startActivityWatch(store, queryClient);
 }
 
 export function resetSessionSyncOnGatewayDisconnect(store: JotaiStore): void {
   resetSessionsChangedSyncState();
-  clearGatewayActiveSessions(store);
+  void stopActivityWatch(store, { sendUnwatch: false, clearStore: true });
+}
+
+export function teardownSessionWatchOnClose(store: JotaiStore): void {
+  resetSessionsChangedSyncState();
+  void stopActivityWatch(store, { sendUnwatch: true, clearStore: true });
 }
 
 /** Only the stored id is a REST identity. A live handle can be another

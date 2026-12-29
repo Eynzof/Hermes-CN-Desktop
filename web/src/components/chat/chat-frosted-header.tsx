@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import {
   ChatMoreIcon,
   ChatPreviewRailIcon,
+  DocCodeIcon,
+  DocMarkdownIcon,
   SysClockIcon,
   SysShieldAlertIcon,
 } from "@hermes/icons";
@@ -23,6 +25,13 @@ export interface ChatFrostedHeaderProps {
   moaIdentity?: ReactNode;
   /** Optional session origin badge (e.g. H220 「手机端」) rendered beside the title. */
   sourceIdentity?: ReactNode;
+  /** Optional IM Home channel status badge / one-click setter rendered in the topbar action strip. */
+  homeChannelAction?: ReactNode;
+  /** Optional single-session export action (GitHub #475: Markdown / JSON). */
+  sessionExport?: {
+    busyFormat: "markdown" | "json" | null;
+    onExport: (format: "markdown" | "json") => void;
+  };
   /** When true, PreviewRail occupies the right edge so the floating global toolbar sits above it. */
   previewOpen: boolean;
   previewToggleTitle: string;
@@ -33,6 +42,7 @@ export interface ChatFrostedHeaderProps {
     globalYolo: boolean;
     busy: boolean;
     unsupported: boolean;
+    disabled?: boolean;
     onToggle: (next: boolean) => void;
     onOpenGlobalSettings: () => void;
   };
@@ -48,6 +58,8 @@ export function ChatFrostedHeader({
   botIdentity,
   moaIdentity,
   sourceIdentity,
+  homeChannelAction,
+  sessionExport,
   previewOpen,
   previewToggleTitle,
   subagentActive,
@@ -95,6 +107,7 @@ export function ChatFrostedHeader({
                 globalYolo={sessionYolo.globalYolo}
                 busy={sessionYolo.busy}
                 unsupported={sessionYolo.unsupported}
+                disabled={sessionYolo.disabled}
                 onToggle={sessionYolo.onToggle}
                 onOpenGlobalSettings={() => {
                   setMenuOpen(false);
@@ -127,6 +140,42 @@ export function ChatFrostedHeader({
               <SysClockIcon size={16} aria-hidden="true" />
               <span>文件检查点</span>
             </button>
+
+            {sessionExport ? (
+              <>
+                <div className={s.divider} role="separator" />
+                <button
+                  type="button"
+                  className={s.menuActionBtn}
+                  data-testid="topbar-export-markdown-btn"
+                  disabled={sessionExport.busyFormat !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    sessionExport.onExport("markdown");
+                  }}
+                >
+                  <DocMarkdownIcon size={16} aria-hidden="true" />
+                  <span>
+                    {sessionExport.busyFormat === "markdown" ? "正在导出 Markdown…" : "导出对话 (Markdown)"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={s.menuActionBtn}
+                  data-testid="topbar-export-json-btn"
+                  disabled={sessionExport.busyFormat !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    sessionExport.onExport("json");
+                  }}
+                >
+                  <DocCodeIcon size={16} aria-hidden="true" />
+                  <span>
+                    {sessionExport.busyFormat === "json" ? "正在导出 JSON…" : "导出对话 (JSON)"}
+                  </span>
+                </button>
+              </>
+            ) : null}
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -185,6 +234,7 @@ export function ChatFrostedHeader({
         </div>
 
         <div className={s.actions} data-no-drag>
+          {homeChannelAction}
           {showYoloPill ? (
             <button
               type="button"
@@ -195,11 +245,13 @@ export function ChatFrostedHeader({
                   ? "session-yolo-global-badge"
                   : "session-yolo-active-pill"
               }
-              disabled={sessionYolo.busy}
+              disabled={sessionYolo.busy || (!sessionYolo.globalYolo && Boolean(sessionYolo.disabled))}
               title={
                 sessionYolo.globalYolo
                   ? "全局审批模式已开启完全权限（YOLO）· 点击前往设置调整"
-                  : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
+                  : sessionYolo.disabled
+                    ? "当前为只读镜像会话，暂不支持切换审批模式"
+                    : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
               }
               aria-label={
                 sessionYolo.globalYolo
@@ -209,7 +261,7 @@ export function ChatFrostedHeader({
               onClick={() => {
                 if (sessionYolo.globalYolo) {
                   sessionYolo.onOpenGlobalSettings();
-                } else {
+                } else if (!sessionYolo.disabled) {
                   sessionYolo.onToggle(false);
                 }
               }}

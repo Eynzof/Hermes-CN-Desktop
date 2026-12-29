@@ -37,6 +37,8 @@ export interface VisibleResyncDeps {
   /** 当前对话要不要核对：有回合在进行，或有一条「可能已发送」。 */
   needsResync(): boolean;
   resync(reason: string): Promise<void>;
+  /** 窗口从后台/休眠恢复后的轻量重订回调（如重订 `sessions.watch` 并对齐 `session.active_list`）。 */
+  onWake?: (reason: string) => Promise<void> | void;
 }
 
 export function hiddenForFromSignal(payload: MainWindowShownSignal | undefined): number {
@@ -59,22 +61,24 @@ export function installVisibleResync(deps: VisibleResyncDeps): () => void {
     } catch {
       needed = false;
     }
-    if (!needed) return;
+    const hasWake = typeof deps.onWake === "function";
+    if (!needed && !hasWake) return;
     inFlight = true;
     lastStartedAt = now;
-    let pending: Promise<void>;
-    try {
-      pending = deps.resync(reason);
-    } catch (error) {
-      pending = Promise.reject(error);
+    const tasks: Array<Promise<unknown>> = [];
+    if (hasWake) {
+      try {
+        tasks.push(Promise.resolve(deps.onWake!(reason)).catch(() => {}));
+      } catch {}
     }
-    void pending
-      .catch(() => {
-        // 核对失败（内核忙、连接还没好）：保留原状，下次窗口显示再试。
-      })
-      .finally(() => {
-        inFlight = false;
-      });
+    if (needed) {
+      try {
+        tasks.push(deps.resync(reason).catch(() => {}));
+      } catch {}
+    }
+    void Promise.all(tasks).finally(() => {
+      inFlight = false;
+    });
   };
 
   const offVisibility = deps.subscribeVisibility((visible) => {

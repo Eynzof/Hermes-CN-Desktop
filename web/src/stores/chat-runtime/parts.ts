@@ -74,6 +74,7 @@ export function resetStream(runtime: ChatSessionRuntime, now: number): ChatSessi
     statusUpdatedAt: undefined,
     retryWait: undefined,
     activeAssistantId: undefined,
+    activeStreamCursor: undefined,
     pendingTurnStart: undefined,
     turnStartedAt: undefined,
     turnFirstTokenAt: undefined,
@@ -199,6 +200,21 @@ export function terminateRunningTools(parts: HermesMessagePart[]): HermesMessage
     return part;
   });
   return changed ? next : parts;
+}
+
+export function resetCurrentSegmentText(
+  parts: HermesMessagePart[],
+  segment?: number,
+): HermesMessagePart[] {
+  const next = withoutProgressParts(parts);
+  if (segment === 0) {
+    return next.filter((part) => part.type !== "text");
+  }
+  let lastBoundary = -1;
+  next.forEach((part, index) => {
+    if (part.type === "tool" || part.type === "steer") lastBoundary = index;
+  });
+  return next.filter((part, index) => index <= lastBoundary || part.type !== "text");
 }
 
 export function appendTextPart(parts: HermesMessagePart[], text: string): HermesMessagePart[] {
