@@ -11,7 +11,6 @@ import {
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
-import { UpdatesAboutTabs } from "@/components/app-shell/advanced-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
@@ -254,9 +253,8 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
 
   return (
     <SectionShell
-      title={showHubTabs ? "更新与关于" : "软件更新"}
+      title="软件更新"
       sub={shellSub}
-      tabs={showHubTabs ? <UpdatesAboutTabs active="updates" /> : undefined}
     >
       <section className={s.page}>
         <ContentActionStrip

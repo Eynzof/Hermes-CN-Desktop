@@ -31,7 +31,6 @@ import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
-import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
@@ -109,9 +108,8 @@ function RemoteMemoryRoute() {
 
   return (
     <SectionShell
-      title="记忆系统"
+      title="内置记忆"
       sub="远程连接 · MEMORY.md / USER.md"
-      tabs={<MemorySystemTabs active="memory" end={refresh} />}
     >
       <SettingsHero
         ok={summary.isSuccess && !!data}
@@ -119,6 +117,7 @@ function RemoteMemoryRoute() {
         eyebrow="远程连接"
         title="记忆摘要"
         description="这里可以查看远程 Hermes 的记忆后端和文件大小。要编辑内容，请到那台机器上打开对应文件。"
+        badge={refresh}
       />
       {pendingCount > 0 ? (
         <div className={s.pendingWrap}>
@@ -386,9 +385,8 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
 
   return (
     <SectionShell
-      title="记忆系统"
+      title="内置记忆"
       sub={pageSub}
-      tabs={<MemorySystemTabs active="memory" end={tabActions} />}
     >
       <div className={s.memoryPage}>
         {authorityLocked && (
@@ -404,16 +402,19 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 控制 Hermes 是否自动将长期事实和用户偏好写入当前档案的内置记忆文件。
               </p>
             </div>
-            <span
-              className={hub.badge}
-              data-tone={memoryWriteEnabled && userProfileWriteEnabled ? "ok" : "warn"}
-            >
-              {memoryWriteEnabled && userProfileWriteEnabled
-                ? "事实与画像均开启"
-                : memoryWriteEnabled || userProfileWriteEnabled
-                  ? "部分开启"
-                  : "写入已关闭"}
-            </span>
+            <div className={hub.rowActions}>
+              <span
+                className={hub.badge}
+                data-tone={memoryWriteEnabled && userProfileWriteEnabled ? "ok" : "warn"}
+              >
+                {memoryWriteEnabled && userProfileWriteEnabled
+                  ? "事实与画像均开启"
+                  : memoryWriteEnabled || userProfileWriteEnabled
+                    ? "部分开启"
+                    : "写入已关闭"}
+              </span>
+              {tabActions}
+            </div>
           </div>
           <div>
             <div className={hub.row}>

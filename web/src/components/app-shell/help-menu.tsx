@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ChatSearchIcon,
   DocChecklistIcon,
+  ImChatTextIcon,
   NavExternalIcon,
   NavGuideIcon,
   SysHelpIcon,
@@ -9,7 +10,9 @@ import {
 } from "@hermes/icons";
 import { DropdownMenu } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
+import { useAboutConfig } from "@/hooks/use-about-config";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { resolveBugFeedbackUrl } from "@/lib/about-config";
 import { openExternalUrl } from "@/lib/external-links";
 import {
   getPlatformShortcuts,
@@ -26,6 +29,8 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
   const navigate = useNavigate();
   const { openCommandPalette } = useCommandPalette();
   const community = useCommunityFeed();
+  const aboutConfig = useAboutConfig();
+  const bugFeedbackUrl = resolveBugFeedbackUrl(aboutConfig);
   const shortcuts = getPlatformShortcuts(detectHostOS());
 
   return (
@@ -51,8 +56,7 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
           data-testid="topbar-help-menu"
         >
           <div className={s.menuHead}>
-            <span className={s.menuHeadLabel}>随时重温入口</span>
-            <span className={s.menuHeadPill}>老用户零打扰</span>
+            <span className={s.menuHeadLabel}>帮助与指南</span>
           </div>
 
           <DropdownMenu.Item
@@ -87,6 +91,18 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
 
           <DropdownMenu.Separator />
 
+          {bugFeedbackUrl ? (
+            <DropdownMenu.Item
+              className={s.menuItem}
+              data-testid="help-menu-bug-feedback"
+              onSelect={() => void openExternalUrl(bugFeedbackUrl)}
+            >
+              <ImChatTextIcon size={16} aria-hidden="true" />
+              <span className={s.menuItemLabel}>问题反馈</span>
+              <NavExternalIcon size={12} className={s.externalIcon} aria-hidden="true" />
+            </DropdownMenu.Item>
+          ) : null}
+
           <DropdownMenu.Item
             className={s.menuItem}
             onSelect={() => void openExternalUrl(community.groupsPageUrl)}
@@ -97,7 +113,7 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
           </DropdownMenu.Item>
 
           <p className={s.menuFooter}>
-            也可按 {shortcuts.search} 搜“新手指南”或在「高级 → 更新与关于 → 关于」打开。
+            也可按 {shortcuts.search} 搜“新手指南”或在「高级 → 关于」打开。
           </p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

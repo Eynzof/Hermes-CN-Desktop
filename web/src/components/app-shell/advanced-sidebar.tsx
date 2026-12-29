@@ -2,9 +2,21 @@ import { useContext } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  AiTerminalIcon,
+  DocFileConfigIcon,
+  ImConnectIcon,
+  ImDriveIcon,
   ImGatewayIcon,
   SysAnalyticsIcon,
+  SysDebugIcon,
+  SysEnvIcon,
   SysHealthIcon,
+  SysInfoIcon,
+  SysKeyIcon,
+  SysLogsIcon,
+  SysShieldOkIcon,
+  UiBellIcon,
+  UiPaletteIcon,
   UiSlidersIcon,
   UiUpdateIcon,
   type HermesIconComponent,
@@ -12,74 +24,184 @@ import {
 import { useRoutePrefetchHandlers } from "@/hooks/use-route-prefetch";
 import { useSoftwareUpdate } from "@/hooks/use-software-update";
 import { useStatus } from "@/hooks/use-status";
+import type { RailShortcutId } from "@/lib/rail-nav-order";
 import { showsUpdateIndicator } from "@/lib/software-update";
+import { isConnectionAccessRoute } from "./rail-shortcuts";
 import {
-  isDiagnosticsRoute,
-  isEngineRoute,
-  isPreferencesRoute,
-  isUpdatesAboutRoute,
-} from "./advanced-hub-tabs";
+  SidebarPinButton,
+  SidebarPinContextMenu,
+  usePinnedRailShortcutSet,
+  useSidebarPinContextMenu,
+} from "./sidebar-pin-controls";
 import s from "./debug-sidebar.module.css";
 
 export interface AdvancedItem {
   label: string;
   path: string;
   icon: HermesIconComponent;
+  shortcutId: RailShortcutId;
   title?: string;
   matches?: (pathname: string) => boolean;
 }
 
-export const SETTINGS_ITEMS: readonly AdvancedItem[] = [
+export const PREFERENCES_ITEMS: readonly AdvancedItem[] = [
   {
-    label: "偏好设置",
+    label: "常规",
     path: "/common",
     icon: UiSlidersIcon,
-    title: "常规、外观、通知与安全隐私",
-    matches: isPreferencesRoute,
+    shortcutId: "common",
+    title: "默认工作目录、对话偏好与常规选项",
   },
   {
-    label: "引擎与连接",
-    path: "/connection",
-    icon: ImGatewayIcon,
-    title: "连接与访问、后台服务、内核管理、高级参数与密钥环境变量",
-    matches: isEngineRoute,
+    label: "外观",
+    path: "/theme",
+    icon: UiPaletteIcon,
+    shortcutId: "theme",
+    title: "界面主题、字号排版与助手形象",
+  },
+  {
+    label: "通知",
+    path: "/notifications",
+    icon: UiBellIcon,
+    shortcutId: "notifications",
+    title: "系统通知与声音提醒",
+  },
+  {
+    label: "安全与隐私",
+    path: "/security",
+    icon: SysShieldOkIcon,
+    shortcutId: "security",
+    title: "危险命令审批、产物沙箱与隐私边界",
   },
 ];
 
-export const OBSERVABILITY_MAINTENANCE_ITEMS: readonly AdvancedItem[] = [
+export const ENGINE_ITEMS: readonly AdvancedItem[] = [
+  {
+    label: "连接与访问",
+    path: "/connection",
+    icon: ImConnectIcon,
+    shortcutId: "connection",
+    title: "内核连接目标、远程网页访问与手机 App 接入",
+    matches: isConnectionAccessRoute,
+  },
+  {
+    label: "后台服务",
+    path: "/background",
+    icon: ImGatewayIcon,
+    shortcutId: "background",
+    title: "常驻守护、消息网关保活、开机自启与防休眠",
+  },
+  {
+    label: "内核管理",
+    path: "/kernel",
+    icon: ImDriveIcon,
+    shortcutId: "kernel",
+    title: "内置内核启停、版本切换、重装与路径诊断",
+  },
+  {
+    label: "高级参数",
+    path: "/config",
+    icon: DocFileConfigIcon,
+    shortcutId: "config-params",
+    title: "查看和编辑底层 config.yaml 配置项",
+  },
+  {
+    label: "密钥与环境变量",
+    path: "/env-vars",
+    icon: SysKeyIcon,
+    shortcutId: "env-vars",
+    title: "管理 API Key 与全量环境变量",
+  },
+];
+
+export const DIAGNOSTICS_ITEMS: readonly AdvancedItem[] = [
   {
     label: "数据分析",
     path: "/analytics",
     icon: SysAnalyticsIcon,
+    shortcutId: "analytics",
     title: "Token 用量、模型分布与性能指标",
   },
   {
-    label: "诊断与日志",
+    label: "健康检查",
     path: "/health",
     icon: SysHealthIcon,
-    title: "健康检查、本机环境、运行日志、调试排障与命令行",
-    matches: isDiagnosticsRoute,
+    shortcutId: "health",
+    title: "检查内核、网关、模型与工具运行状态",
   },
   {
-    label: "更新与关于",
+    label: "本机环境",
+    path: "/env",
+    icon: SysEnvIcon,
+    shortcutId: "env",
+    title: "检测 Python、Node、Git 等本机依赖",
+  },
+  {
+    label: "运行日志",
+    path: "/logs",
+    icon: SysLogsIcon,
+    shortcutId: "logs",
+    title: "查看 Agent、网关与错误日志并导出",
+  },
+  {
+    label: "调试与排障",
+    path: "/debug",
+    icon: SysDebugIcon,
+    shortcutId: "debug",
+    title: "前端事件、请求错误与一键导出诊断包",
+  },
+  {
+    label: "命令行",
+    path: "/console",
+    icon: AiTerminalIcon,
+    shortcutId: "console",
+    title: "在桌面端直接运行 Hermes 命令行工具",
+  },
+];
+
+export const UPDATES_ABOUT_ITEMS: readonly AdvancedItem[] = [
+  {
+    label: "软件更新",
     path: "/updates",
     icon: UiUpdateIcon,
-    title: "软件更新、更新日志与关于 Hermes",
-    matches: isUpdatesAboutRoute,
+    shortcutId: "updates",
+    title: "检查更新、查看更新日志与切换更新渠道",
   },
+  {
+    label: "关于",
+    path: "/about",
+    icon: SysInfoIcon,
+    shortcutId: "about",
+    title: "版本信息、社区入口、企业服务与条款政策",
+  },
+];
+
+// Preserved legacy aliases so existing callers/imports keep working cleanly.
+export const SETTINGS_ITEMS: readonly AdvancedItem[] = [
+  ...PREFERENCES_ITEMS,
+  ...ENGINE_ITEMS,
+];
+
+export const OBSERVABILITY_MAINTENANCE_ITEMS: readonly AdvancedItem[] = [
+  ...DIAGNOSTICS_ITEMS,
+  ...UPDATES_ABOUT_ITEMS,
 ];
 
 export const ADVANCED_SECTIONS: readonly {
   label: string;
   items: readonly AdvancedItem[];
 }[] = [
-  { label: "设置", items: SETTINGS_ITEMS },
-  { label: "观测与维护", items: OBSERVABILITY_MAINTENANCE_ITEMS },
+  { label: "偏好设置", items: PREFERENCES_ITEMS },
+  { label: "引擎与连接", items: ENGINE_ITEMS },
+  { label: "观测与诊断", items: DIAGNOSTICS_ITEMS },
+  { label: "更新与关于", items: UPDATES_ABOUT_ITEMS },
 ];
 
 export const ADVANCED_ITEMS: readonly AdvancedItem[] = [
-  ...SETTINGS_ITEMS,
-  ...OBSERVABILITY_MAINTENANCE_ITEMS,
+  ...PREFERENCES_ITEMS,
+  ...ENGINE_ITEMS,
+  ...DIAGNOSTICS_ITEMS,
+  ...UPDATES_ABOUT_ITEMS,
 ];
 
 function DiagnosticsStatusIndicator() {
@@ -119,6 +241,8 @@ export function AdvancedSidebar() {
   const getPrefetchHandlers = useRoutePrefetchHandlers();
   const queryClient = useContext(QueryClientContext);
   const { state: updateState } = useSoftwareUpdate();
+  const pinnedSet = usePinnedRailShortcutSet();
+  const pinMenu = useSidebarPinContextMenu();
 
   const updateBadge =
     showsUpdateIndicator(updateState) || updateState.targets.length > 0
@@ -140,36 +264,55 @@ export function AdvancedSidebar() {
             </div>
             {section.items.map((item) => {
               const Icon = item.icon;
+              const active = isActive(item);
+              const pinned = pinnedSet.has(item.shortcutId);
               return (
-                <button
+                <div
                   key={item.path}
-                  type="button"
-                  className={s.item}
-                  data-active={isActive(item) ? "true" : undefined}
-                  onClick={() => navigate(item.path)}
-                  title={item.title ?? item.label}
-                  {...getPrefetchHandlers(item.path)}
+                  className={s.itemRow}
+                  data-active={active ? "true" : undefined}
+                  onContextMenu={(event) => pinMenu.openMenu(item.shortcutId, item.label, event)}
                 >
-                  <span className={s.itemIcon}>
-                    <Icon size={16} />
-                  </span>
-                  <span className={s.itemLabel}>{item.label}</span>
-                  {item.path === "/health" && queryClient ? <DiagnosticsStatusIndicator /> : null}
-                  {item.path === "/updates" && updateBadge ? (
-                    <span
-                      className={s.itemMetaPill}
-                      data-testid="sidebar-update-badge"
-                      aria-label={`有可用更新 ${updateBadge}`}
-                    >
-                      {updateBadge}
+                  <button
+                    type="button"
+                    className={s.item}
+                    data-sidebar-nav-item={item.path}
+                    data-active={active ? "true" : undefined}
+                    onClick={() => navigate(item.path)}
+                    title={item.title ?? item.label}
+                    {...getPrefetchHandlers(item.path)}
+                  >
+                    <span className={s.itemIcon}>
+                      <Icon size={16} />
                     </span>
-                  ) : null}
-                </button>
+                    <span className={s.itemLabel}>{item.label}</span>
+                    {item.path === "/health" && queryClient ? <DiagnosticsStatusIndicator /> : null}
+                    {item.path === "/updates" && updateBadge ? (
+                      <span
+                        className={s.itemMetaPill}
+                        data-testid="sidebar-update-badge"
+                        aria-label={`有可用更新 ${updateBadge}`}
+                      >
+                        {updateBadge}
+                      </span>
+                    ) : null}
+                  </button>
+                  <SidebarPinButton
+                    shortcutId={item.shortcutId}
+                    label={item.label}
+                    pinned={pinned}
+                  />
+                </div>
               );
             })}
           </section>
         ))}
       </div>
+      <SidebarPinContextMenu
+        menu={pinMenu.menu}
+        pinnedSet={pinnedSet}
+        onClose={pinMenu.closeMenu}
+      />
     </aside>
   );
 }

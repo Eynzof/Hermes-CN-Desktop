@@ -3,7 +3,6 @@ import { useStore } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon } from "@hermes/icons";
 import { Button, LoadingState } from "@hermes/shared-ui";
-import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
@@ -68,7 +67,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
     [isSameProfileScope],
   );
   const { hash, search } = useLocation();
-  const { sub, counts } = useModelsHubMeta();
+  const { sub } = useModelsHubMeta();
   const { data: config, isLoading, refetch: refetchConfig } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
   const profileBusy = useSyncExternalStore(
@@ -252,7 +251,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   };
 
   return (
-    <SectionShell title="模型" sub={sub} tabs={<ModelsHubTabs active="auxiliary" counts={counts} />}>
+    <SectionShell title="辅助模型" sub={sub}>
       {isLoading || !config ? (
         <LoadingState variant="page" label="正在加载辅助模型配置…" />
       ) : (

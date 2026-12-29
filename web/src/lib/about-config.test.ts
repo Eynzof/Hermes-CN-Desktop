@@ -10,6 +10,7 @@ import {
   fetchAboutConfig,
   parseAboutConfig,
   readCachedAboutConfig,
+  resolveBugFeedbackUrl,
   sanitizeHttpsUrl,
   writeCachedAboutConfig,
 } from "./about-config";
@@ -34,6 +35,41 @@ describe("about-config", () => {
     ]);
     expect(BUNDLED_ABOUT_CONFIG.footer.creditHref).toBe("https://wanderminds.cn");
     expect(BUNDLED_ABOUT_CONFIG.footer.copyright).toBe("© 2026 青岛万德缦思网络科技有限公司 · wanderminds.cn");
+    expect(
+      BUNDLED_ABOUT_CONFIG.business.services.some(
+        (svc) => svc.title === "消息平台集成与企业定制落地",
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(BUNDLED_ABOUT_CONFIG)).not.toContain("IM 集成与 FDE 定制落地");
+    expect(resolveBugFeedbackUrl(BUNDLED_ABOUT_CONFIG)).toBe(
+      "https://github.com/Eynzof/hermes-agent-cn-desktop/issues",
+    );
+  });
+
+  it("parses cloud community.bugFeedbackUrl and rejects unsafe protocols with fallback", () => {
+    const withFeishuForm = parseAboutConfig({
+      schemaVersion: 1,
+      community: {
+        bugFeedbackUrl: "https://example.feishu.cn/share/base/form/shrcnDemo123",
+      },
+    })!;
+    expect(withFeishuForm.community.bugFeedbackUrl).toBe(
+      "https://example.feishu.cn/share/base/form/shrcnDemo123",
+    );
+    expect(resolveBugFeedbackUrl(withFeishuForm)).toBe(
+      "https://example.feishu.cn/share/base/form/shrcnDemo123",
+    );
+
+    const withUnsafeUrl = parseAboutConfig({
+      schemaVersion: 1,
+      community: {
+        bugFeedbackUrl: "javascript:alert(1)",
+      },
+    })!;
+    expect(withUnsafeUrl.community.bugFeedbackUrl).toBeUndefined();
+    expect(resolveBugFeedbackUrl(withUnsafeUrl)).toBe(
+      BUNDLED_ABOUT_CONFIG.community.feedbackLinks[0]?.href,
+    );
   });
 
   it("strictly allows only clean https URLs and blocks javascript/http/data/credential URLs", () => {

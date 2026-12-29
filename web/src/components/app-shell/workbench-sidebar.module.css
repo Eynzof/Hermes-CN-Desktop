@@ -78,6 +78,33 @@
   box-shadow: var(--h-shadow-raised);
 }
 
+.headerTextBtn {
+  height: var(--h-button-height-sm);
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-sidebar-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.headerTextBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.headerTextBtn[data-active="true"] {
+  color: var(--h-text);
+  background: var(--h-fill-selected);
+}
+
 .headerIconBtn {
   width: var(--h-button-height-sm);
   height: var(--h-button-height-sm);

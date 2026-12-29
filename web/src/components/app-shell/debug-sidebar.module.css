@@ -1,4 +1,4 @@
-/* Section sidebar — compact nav shared by project/config/automation/observability tabs. */
+/* Section sidebar — compact nav shared by config and advanced views. */
 
 .sidebar {
   height: 100%;
@@ -45,6 +45,23 @@
   opacity: 0.7;
 }
 
+.itemRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--h-radius-sm);
+  transition: background-color 0.12s;
+}
+
+.itemRow:hover,
+.itemRow:focus-within {
+  background: var(--h-fill-subtle);
+}
+
+.itemRow[data-active="true"]:not([data-branch-expanded="true"]) {
+  background: var(--h-fill-selected);
+}
+
 .item {
   appearance: none;
   box-sizing: border-box;
@@ -62,7 +79,8 @@
   border: 0;
   border-radius: var(--h-radius-sm);
   background: transparent;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   text-align: left;
   font-family: var(--h-font-ui);
   text-decoration: none;
@@ -71,12 +89,10 @@
 
 .item:hover {
   color: var(--h-sidebar-fg-active);
-  background: var(--h-fill-subtle);
 }
 
 .item[data-active="true"] {
   color: var(--h-sidebar-fg-active);
-  background: var(--h-fill-selected);
   font-weight: 500;
 }
 
@@ -90,7 +106,7 @@
   flex-shrink: 0;
 }
 
-.item:hover .itemIcon,
+.itemRow:hover .itemIcon,
 .item[data-active="true"] .itemIcon {
   color: var(--h-sidebar-fg-active);
 }
@@ -124,6 +140,7 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .itemStatusDot {
@@ -155,4 +172,146 @@
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.expandBtn {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-sidebar-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.expandBtn:hover {
+  color: var(--h-sidebar-fg-active);
+  background: var(--h-bg-chip);
+}
+
+.pinBtn {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, color 0.12s, background-color 0.12s;
+}
+
+.itemRow:hover .pinBtn,
+.itemRow:focus-within .pinBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pinBtn[data-pinned="true"] {
+  opacity: 0.55;
+  pointer-events: auto;
+}
+
+.itemRow:hover .pinBtn[data-pinned="true"],
+.itemRow:focus-within .pinBtn[data-pinned="true"],
+.pinBtn:hover,
+.pinBtn:focus-visible {
+  opacity: 1;
+  color: var(--h-sidebar-fg-active);
+  background: var(--h-bg-chip);
+}
+
+.subList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 4px 16px;
+  padding-left: 8px;
+  border-left: 1px solid var(--h-line-soft);
+}
+
+.subItem {
+  appearance: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--h-button-height-sm);
+  min-height: var(--h-button-height-sm);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-sidebar-fg-muted);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  line-height: var(--h-lh);
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.subItem:hover {
+  color: var(--h-sidebar-fg-active);
+  background: var(--h-fill-subtle);
+}
+
+.subItem[data-active="true"] {
+  color: var(--h-sidebar-fg-active);
+  background: var(--h-fill-selected);
+  font-weight: 500;
+}
+
+.subItemLabel {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.contextMenu {
+  position: fixed;
+  z-index: var(--h-z-popover);
+  min-width: 152px;
+  padding: 4px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-float);
+}
+
+.contextMenuItem {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.contextMenuItem:hover {
+  background: var(--h-fill-subtle);
 }

@@ -63,7 +63,7 @@ describe("AboutSection (/about) enterprise services, legal policies, footer & cl
     expect(screen.getByText(/青岛万德缦思出具正规商业许可协议与增值税专用发票/)).toBeTruthy();
     expect(screen.getByText("内网私有化分发")).toBeTruthy();
     expect(screen.getByText(/支持企业内网分发与自建更新源/)).toBeTruthy();
-    expect(screen.getByText("IM 集成与 FDE 定制落地")).toBeTruthy();
+    expect(screen.getByText("消息平台集成与企业定制落地")).toBeTruthy();
     expect(screen.getByText(/飞书 \/ 企业微信 \/ 钉钉工作流/)).toBeTruthy();
 
     const enterpriseLink = screen.getByRole("link", {

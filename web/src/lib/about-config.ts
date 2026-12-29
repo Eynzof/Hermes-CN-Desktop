@@ -78,6 +78,8 @@ export interface AboutConfig {
     links: AboutLinkItem[];
     feedbackLabel: string;
     feedbackLinks: AboutFeedbackLink[];
+    /** Optional external bug / issue feedback form URL (e.g. Feishu form). */
+    bugFeedbackUrl?: string;
   };
   legal: {
     title: string;
@@ -117,8 +119,8 @@ export const BUNDLED_ABOUT_CONFIG: AboutConfig = {
         description: "本地运行内核与数据主权保障，支持企业内网分发与自建更新源。",
       },
       {
-        title: "IM 集成与 FDE 定制落地",
-        description: "按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供前线工程师（FDE）定制交付与专属技术支持。",
+        title: "消息平台集成与企业定制落地",
+        description: "按需打通飞书 / 企业微信 / 钉钉工作流与内部业务系统，提供企业定制交付与专属技术支持。",
       },
     ],
     linkLabel: "查看企业服务与商业授权详情（hermesagent.org.cn/enterprise）",
@@ -155,6 +157,8 @@ export const BUNDLED_ABOUT_CONFIG: AboutConfig = {
         href: "https://github.com/Eynzof/hermes-agent-cn/issues",
       },
     ],
+    // Drop a Feishu form https:// URL here (or in cloud about.json) to route 「问题反馈」 directly to it.
+    bugFeedbackUrl: undefined,
   },
   legal: {
     title: "条款与政策",
@@ -332,6 +336,8 @@ export function parseAboutConfig(raw: unknown): AboutConfig | null {
       links: parseCommunityLinks(communityRaw?.links) ?? base.community.links,
       feedbackLabel: readText(communityRaw?.feedbackLabel, 40) ?? base.community.feedbackLabel,
       feedbackLinks: parseFeedbackLinks(communityRaw?.feedbackLinks) ?? base.community.feedbackLinks,
+      bugFeedbackUrl:
+        sanitizeHttpsUrl(communityRaw?.bugFeedbackUrl) ?? base.community.bugFeedbackUrl,
     },
     legal: {
       title: readText(legalRaw?.title, 80) ?? base.legal.title,
@@ -344,6 +350,18 @@ export function parseAboutConfig(raw: unknown): AboutConfig | null {
       copyright: readText(footerRaw?.copyright, 140) ?? base.footer.copyright,
     },
   };
+}
+
+/**
+ * Resolve the target URL for the「问题反馈」menu entry: prefers explicit
+ * `community.bugFeedbackUrl` (e.g. cloud-configured Feishu form) and falls back
+ * cleanly to `community.feedbackLinks[0]?.href`.
+ */
+export function resolveBugFeedbackUrl(config: AboutConfig): string | undefined {
+  return (
+    sanitizeHttpsUrl(config.community.bugFeedbackUrl) ??
+    sanitizeHttpsUrl(config.community.feedbackLinks[0]?.href)
+  );
 }
 
 export async function fetchAboutConfig(url = ABOUT_CONFIG_URL): Promise<AboutConfig> {

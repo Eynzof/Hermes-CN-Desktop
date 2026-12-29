@@ -3,7 +3,6 @@ import { useStore } from "jotai";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
-import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -208,9 +207,8 @@ function ImageGenRouteInner({ profile }: { profile: string }) {
 
   return (
     <SectionShell
-      title="图像与语音"
-      sub="图片理解、图片生成与语音识别 / 朗读配置"
-      tabs={<MediaHubTabs active="image-gen" />}
+      title="图片生成"
+      sub="配置图片生成服务通道与默认模型"
     >
       {configLoading || !config ? (
         <LoadingState variant="page" label="正在加载图片生成配置…" />

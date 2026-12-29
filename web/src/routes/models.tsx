@@ -1,5 +1,4 @@
 import { Navigate, useLocation } from "react-router-dom";
-import { ModelsHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { useModelsHubMeta } from "@/hooks/use-models-hub-meta";
 import { SectionShell } from "./section-shell";
 import { ModelsSection } from "./settings-models-section";
@@ -28,7 +27,7 @@ function legacyRedirectForModelsHash(hash: string, search: string): string | nul
 
 export function ModelsRoute() {
   const { hash, search } = useLocation();
-  const { sub, counts } = useModelsHubMeta();
+  const { sub } = useModelsHubMeta();
 
   const legacyTarget = legacyRedirectForModelsHash(hash, search);
   if (legacyTarget) {
@@ -36,7 +35,7 @@ export function ModelsRoute() {
   }
 
   return (
-    <SectionShell title="模型" sub={sub} tabs={<ModelsHubTabs active="main" counts={counts} />}>
+    <SectionShell title="主模型" sub={sub}>
       <ModelsSection />
     </SectionShell>
   );

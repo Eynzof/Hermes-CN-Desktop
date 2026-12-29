@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetRailNavOrderForTests,
+  readPinnedRailShortcuts,
+} from "@/lib/rail-nav-order";
 import { acceptSoftwareUpdateState, INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import {
   ADVANCED_ITEMS,
@@ -11,7 +15,7 @@ import {
 } from "./advanced-sidebar";
 
 const statusMock = vi.hoisted(() => ({
-  data: { version: "1.0.7", gateway_state: "running" } as { version?: string; gateway_state?: string } | undefined,
+  data: { version: "1.0.9", gateway_state: "running" } as { version?: string; gateway_state?: string } | undefined,
   isError: false,
 }));
 
@@ -23,14 +27,16 @@ vi.mock("@/hooks/use-status", () => ({
 }));
 
 beforeEach(() => {
-  statusMock.data = { version: "1.0.7", gateway_state: "running" };
+  statusMock.data = { version: "1.0.9", gateway_state: "running" };
   statusMock.isError = false;
   acceptSoftwareUpdateState(INITIAL_UPDATE_STATE);
+  __resetRailNavOrderForTests();
 });
 
 afterEach(() => {
   cleanup();
   acceptSoftwareUpdateState(INITIAL_UPDATE_STATE);
+  __resetRailNavOrderForTests();
 });
 
 function renderSidebar(initialPath: string, withQueryClient = false) {
@@ -44,53 +50,72 @@ function renderSidebar(initialPath: string, withQueryClient = false) {
   return render(<QueryClientProvider client={qc}>{tree}</QueryClientProvider>);
 }
 
-describe("AdvancedSidebar 14 -> 5 reorganization", () => {
-  it("renders exactly 2 sections and 5 items with no duplicate 配置 and no bare English Debug", () => {
-    expect(ADVANCED_SECTIONS.map((sec) => sec.label)).toEqual(["设置", "观测与维护"]);
-    expect(ADVANCED_ITEMS.map((item) => [item.label, item.path])).toEqual([
-      ["偏好设置", "/common"],
-      ["引擎与连接", "/connection"],
-      ["数据分析", "/analytics"],
-      ["诊断与日志", "/health"],
-      ["更新与关于", "/updates"],
+describe("AdvancedSidebar H241 flattened 4-group 17-item IA", () => {
+  it("renders all 4 groups and 17 flattened items directly visible with no hidden Level-3 hubs", () => {
+    expect(ADVANCED_SECTIONS.map((sec) => sec.label)).toEqual([
+      "偏好设置",
+      "引擎与连接",
+      "观测与诊断",
+      "更新与关于",
     ]);
+    expect(ADVANCED_ITEMS).toHaveLength(17);
 
-    renderSidebar("/common");
-    const labels = screen.getAllByRole("button").map((btn) => btn.textContent?.trim());
-    expect(labels).toEqual(["偏好设置", "引擎与连接", "数据分析", "诊断与日志", "更新与关于"]);
-    expect(labels).not.toContain("配置");
-    expect(labels).not.toContain("Debug");
+    const { container } = renderSidebar("/common");
+    const labels = Array.from(container.querySelectorAll("[data-sidebar-nav-item]")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(labels).toEqual([
+      "常规",
+      "外观",
+      "通知",
+      "安全与隐私",
+      "连接与访问",
+      "后台服务",
+      "内核管理",
+      "高级参数",
+      "密钥与环境变量",
+      "数据分析",
+      "健康检查",
+      "本机环境",
+      "运行日志",
+      "调试与排障",
+      "命令行",
+      "软件更新",
+      "关于",
+    ]);
   });
 
   it.each<[string, string]>([
-    ["/common", "偏好设置"],
-    ["/theme", "偏好设置"],
-    ["/notifications", "偏好设置"],
-    ["/security", "偏好设置"],
-    ["/connection", "引擎与连接"],
-    ["/background", "引擎与连接"],
-    ["/kernel", "引擎与连接"],
-    ["/config", "引擎与连接"],
-    ["/env-vars", "引擎与连接"],
+    ["/common", "常规"],
+    ["/theme", "外观"],
+    ["/notifications", "通知"],
+    ["/security", "安全与隐私"],
+    ["/connection", "连接与访问"],
+    ["/webapp-access", "连接与访问"],
+    ["/mobile-access", "连接与访问"],
+    ["/background", "后台服务"],
+    ["/kernel", "内核管理"],
+    ["/config", "高级参数"],
+    ["/env-vars", "密钥与环境变量"],
     ["/analytics", "数据分析"],
-    ["/health", "诊断与日志"],
-    ["/env", "诊断与日志"],
-    ["/logs", "诊断与日志"],
-    ["/debug", "诊断与日志"],
-    ["/console", "诊断与日志"],
-    ["/updates", "更新与关于"],
-    ["/about", "更新与关于"],
-  ])("highlights parent hub item for child route %s -> %s", (route, expectedLabel) => {
-    renderSidebar(route);
+    ["/health", "健康检查"],
+    ["/env", "本机环境"],
+    ["/logs", "运行日志"],
+    ["/debug", "调试与排障"],
+    ["/console", "命令行"],
+    ["/updates", "软件更新"],
+    ["/about", "关于"],
+  ])("highlights the exact flattened sidebar item for route %s -> %s", (route, expectedLabel) => {
+    const { container } = renderSidebar(route);
     const activeBtn = screen.getByRole("button", { name: expectedLabel });
     expect(activeBtn.getAttribute("data-active")).toBe("true");
-    const otherActive = screen
-      .getAllByRole("button")
-      .filter((btn) => btn !== activeBtn && btn.getAttribute("data-active") === "true");
+    const otherActive = Array.from(
+      container.querySelectorAll('[data-sidebar-nav-item][data-active="true"]'),
+    ).filter((btn) => btn !== activeBtn);
     expect(otherActive).toHaveLength(0);
   });
 
-  it("shows trailing diagnostics dot on error and version pill when an update is available", () => {
+  it("shows diagnostics dot on 健康检查 on error and version pill on 软件更新", () => {
     statusMock.isError = true;
     acceptSoftwareUpdateState({
       ...INITIAL_UPDATE_STATE,
@@ -98,8 +123,8 @@ describe("AdvancedSidebar 14 -> 5 reorganization", () => {
       targets: [
         {
           kind: "app",
-          currentVersion: "1.0.7",
-          version: "1.0.8",
+          currentVersion: "1.0.8",
+          version: "1.0.9",
           notes: "新版本",
           publishedAt: null,
           size: 1024,
@@ -109,6 +134,20 @@ describe("AdvancedSidebar 14 -> 5 reorganization", () => {
 
     renderSidebar("/common", true);
     expect(screen.getByTestId("sidebar-diagnostics-status-dot").getAttribute("data-tone")).toBe("error");
-    expect(screen.getByTestId("sidebar-update-badge").textContent).toBe("v1.0.8");
+    expect(screen.getByTestId("sidebar-update-badge").textContent).toBe("v1.0.9");
+  });
+
+  it("allows pinning and unpinning any advanced item to Level-1 rail via pin button or context menu", () => {
+    renderSidebar("/logs");
+    const pinLogsBtn = screen.getByTestId("sidebar-pin-logs");
+    expect(readPinnedRailShortcuts()).not.toContain("logs");
+
+    fireEvent.click(pinLogsBtn);
+    expect(readPinnedRailShortcuts()).toContain("logs");
+    expect(pinLogsBtn.getAttribute("data-pinned")).toBe("true");
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "运行日志" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "从左侧主栏取消固定" }));
+    expect(readPinnedRailShortcuts()).not.toContain("logs");
   });
 });

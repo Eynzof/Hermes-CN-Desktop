@@ -24,18 +24,6 @@
   color: var(--h-text-3);
 }
 
-.menuHeadPill {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: var(--h-radius-xs);
-  background: var(--h-fill-subtle);
-  color: var(--h-text-3);
-  font-size: 10px;
-  font-weight: 500;
-}
-
 .menuItem {
   display: flex;
   align-items: center;

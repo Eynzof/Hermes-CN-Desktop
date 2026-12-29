@@ -248,10 +248,11 @@ describe("Config & Capability IA integration and guardrails", () => {
     expect(screen.getByRole("link", { name: "语音" }).getAttribute("href")).toBe("/voice");
   });
 
-  it("mounts H147/PR #946 MoaPanel untouched inside /models/moa tab", () => {
+  it("mounts H147/PR #946 MoaPanel untouched inside /models/moa page with dedicated heading", () => {
     renderRoutes("/models/moa");
     expect(screen.getByTestId("h147-moa-panel")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /MoA/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("heading", { name: "多模型协作" })).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 
   it("T5 guardrail: buildOwnedAuxiliaryResetPatch resets only active owned background tasks (excluding vision, compression, and deprecated web_extract/skills_hub)", () => {
