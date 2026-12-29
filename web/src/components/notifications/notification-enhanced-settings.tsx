@@ -11,7 +11,6 @@ import {
 import {
   DND_PRESET_OPTIONS,
   redactNotificationCopy,
-  resolveNotificationSlot,
   useNotificationControls,
   type NotificationCopyKind,
 } from "@/lib/notification-dnd";
@@ -26,6 +25,7 @@ interface PreviewScenario {
   id: "approval" | "complete" | "error";
   label: string;
   kind: NotificationCopyKind;
+  urgent: boolean;
   title: string;
   body: string;
 }
@@ -35,6 +35,7 @@ const PREVIEW_SCENARIOS: readonly PreviewScenario[] = [
     id: "approval",
     label: "待审批阻塞",
     kind: "approval",
+    urgent: true,
     title: "需要你确认 · 部署脚本排查",
     body: "请求执行：rm -rf ./dist && pnpm build",
   },
@@ -42,6 +43,7 @@ const PREVIEW_SCENARIOS: readonly PreviewScenario[] = [
     id: "complete",
     label: "回复完成",
     kind: "complete",
+    urgent: false,
     title: "回复完成 · 客户周报汇总",
     body: "已完成整理，共汇总 14 条本周交付项",
   },
@@ -49,6 +51,7 @@ const PREVIEW_SCENARIOS: readonly PreviewScenario[] = [
     id: "error",
     label: "运行出错",
     kind: "error",
+    urgent: true,
     title: "回复出错 · 数据导出任务",
     body: "上游模型接口超时，回复未完成",
   },
@@ -72,7 +75,6 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
     { kind: scenario.kind, title: scenario.title, body: scenario.body },
     controls.privacyMode,
   );
-  const slot = resolveNotificationSlot(scenario.kind, controls.urgentDualSlot);
   const suppressedByChannels = !notifySystem && !notifySound;
   const mutedPreview = controls.dndActive || suppressedByChannels;
 
@@ -115,16 +117,24 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
                 )}
                 <span
                   className={s.previewStatusPill}
-                  data-tone={slot === "urgent" ? "danger" : undefined}
+                  data-tone={scenario.urgent ? "danger" : undefined}
                 >
-                  {slot === "urgent" ? "紧急独立槽 #urgent" : "常规槽 #routine"}
+                  {scenario.id === "approval"
+                    ? "强提醒 · 持续提示"
+                    : scenario.urgent
+                      ? "状态告警"
+                      : "常规提醒"}
                 </span>
               </div>
             </div>
 
             <div className={s.previewToast} data-muted={mutedPreview ? "true" : undefined}>
-              <span className={s.previewIconBox} data-slot={slot} aria-hidden="true">
-                {slot === "urgent" ? (
+              <span
+                className={s.previewIconBox}
+                data-slot={scenario.urgent ? "urgent" : "routine"}
+                aria-hidden="true"
+              >
+                {scenario.urgent ? (
                   <SysShieldAlertIcon size={16} />
                 ) : notifySystem ? (
                   <UiBellRingIcon size={16} />
@@ -144,7 +154,7 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
                     {suppressedByChannels
                       ? "系统通知与提示音均已关闭"
                       : controls.dndActive
-                        ? "当前处于临时免打扰，事项仍保存在右上角通知中心"
+                        ? "当前处于临时免打扰，系统弹窗与提示音已暂停，事项仍保存在右上角通知中心"
                         : `${notifySystem ? "系统通知" : "仅提示音"}${notifySound ? " + 声音" : "（静音）"}${notifyOnlyBackground ? " · 仅后台触发" : ""}`}
                   </span>
                 </div>
@@ -154,7 +164,7 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
         </div>
       </section>
 
-      {/* Monoid 1.13 Temporary DND, Privacy Redaction & Urgent Dual-Slot */}
+      {/* Monoid 1.13 Temporary DND & Screen-Share Privacy Redaction */}
       <section className={s.group}>
         <h3 className={s.groupTitle}>免打扰与投屏隐私</h3>
         <div className={s.card}>
@@ -162,7 +172,7 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
             <div className={s.controlCopy}>
               <span className={s.controlLabel}>临时免打扰</span>
               <span className={s.controlSub}>
-                专注或开会时暂时静音弹窗与脉动提醒；待处理事项仍会进入右上角通知中心，不会丢失。
+                专注或开会时暂停系统通知弹窗、提示音与铃铛脉动；待处理事项仍会进入右上角通知中心，不会丢失。
               </span>
             </div>
             <div className={s.controlRight}>
@@ -204,7 +214,7 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
             <div className={s.controlCopy}>
               <span className={s.controlLabel}>投屏隐私脱敏模式</span>
               <span className={s.controlSub}>
-                开启后，通知标题与正文仅显示「收到一条新消息 / 有待处理操作」，避免共享屏幕或录屏时泄露会话内容。
+                开启后，系统通知弹窗、收件箱列表与顶部横幅仅显示「收到一条新消息 / 有待处理操作」，避免共享屏幕或录屏时泄露会话内容。
               </span>
             </div>
             <div className={s.controlRight}>
@@ -228,41 +238,6 @@ export function NotificationEnhancedSettings({ children }: NotificationEnhancedS
                   data-active={controls.privacyMode ? "true" : undefined}
                   data-testid="privacy-mode-on"
                   onClick={() => controls.setPrivacyMode(true)}
-                >
-                  开启
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className={s.controlRow}>
-            <div className={s.controlCopy}>
-              <span className={s.controlLabel}>紧急阻塞独立通知槽</span>
-              <span className={s.controlSub}>
-                命令审批、澄清提问与运行出错走独立高优通道，不会被普通的回复完成通知覆盖顶掉。
-              </span>
-            </div>
-            <div className={s.controlRight}>
-              <div className={s.presetGroup} role="radiogroup" aria-label="紧急阻塞独立通知槽">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!controls.urgentDualSlot}
-                  className={s.presetBtn}
-                  data-active={!controls.urgentDualSlot ? "true" : undefined}
-                  data-testid="urgent-slot-off"
-                  onClick={() => controls.setUrgentDualSlot(false)}
-                >
-                  关闭
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={controls.urgentDualSlot}
-                  className={s.presetBtn}
-                  data-active={controls.urgentDualSlot ? "true" : undefined}
-                  data-testid="urgent-slot-on"
-                  onClick={() => controls.setUrgentDualSlot(true)}
                 >
                   开启
                 </button>

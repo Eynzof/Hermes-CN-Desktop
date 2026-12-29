@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSetAtom } from "jotai";
 import { useNavigate } from "react-router-dom";
 import {
@@ -113,6 +113,22 @@ export function NotificationInboxDrawer({
   const [dndPickerOpen, setDndPickerOpen] = useState(false);
   const [recentCollapsed, setRecentCollapsed] = useState(false);
   const [readAnnouncementsExpanded, setReadAnnouncementsExpanded] = useState(false);
+  const drawerRef = useRef<HTMLElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      drawerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const prev = previousFocusRef.current;
+    if (prev && prev.isConnected) {
+      prev.focus({ preventScroll: true });
+    }
+    previousFocusRef.current = null;
+  }, [open]);
 
   if (!open) return null;
 
@@ -163,6 +179,8 @@ export function NotificationInboxDrawer({
       }}
     >
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         className={s.drawer}
         role="dialog"
         aria-modal="true"
@@ -414,6 +432,7 @@ export function NotificationInboxDrawer({
                           className={s.recentCard}
                           onClick={() => handleOpenRecentItem(item)}
                           onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return;
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
                               handleOpenRecentItem(item);

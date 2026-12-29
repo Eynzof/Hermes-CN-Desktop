@@ -1,4 +1,4 @@
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useAtom, useSetAtom } from "jotai";
 import { useNotificationsInbox } from "@/hooks/use-notifications-inbox";
@@ -26,6 +26,18 @@ export function isNotificationsInboxShortcut(event: {
   return Boolean(event.metaKey || event.ctrlKey);
 }
 
+/** True when any modal/dialog other than the notification inbox drawer itself is open. */
+function hasOtherOpenDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
+  for (const el of dialogs) {
+    if (el.getAttribute("data-testid") !== "notification-inbox-drawer") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface NotificationInboxHostProps {
   initialDelayMs?: number;
   announcementsUrl?: string;
@@ -39,21 +51,28 @@ function NotificationInboxHostInner({
   const [activeTab, setActiveTab] = useAtom(notificationInboxTabAtom);
   const toggleInbox = useSetAtom(toggleNotificationInboxAtom);
   const setBadge = useSetAtom(notificationInboxBadgeAtom);
+  const openRef = useRef(open);
+  openRef.current = open;
 
-  const inbox = useNotificationsInbox({ initialDelayMs, announcementsUrl });
+  const inbox = useNotificationsInbox({
+    initialDelayMs,
+    announcementsUrl,
+    loadChangelog: open && activeTab === "announcements",
+  });
 
   useEffect(() => {
     setBadge(inbox.badge);
   }, [inbox.badge, setBadge]);
 
-  // Global ⌘⇧I / Ctrl+Shift+I shortcut to toggle the Notification Center drawer
+  // Global ⌘⇧I / Ctrl+Shift+I shortcut (disabled inside editable fields and foreign modal dialogs)
   useEffect(() => {
     return registerGlobalShortcut({
       id: "notifications-inbox.toggle",
       priority: 40,
-      allowInEditable: true,
+      allowInEditable: false,
       handler: (event) => {
         if (!isNotificationsInboxShortcut(event)) return false;
+        if (!openRef.current && hasOtherOpenDialog()) return false;
         event.preventDefault();
         toggleInbox();
         return true;
@@ -61,15 +80,16 @@ function NotificationInboxHostInner({
     });
   }, [toggleInbox]);
 
-  // High-priority Escape handler while the drawer is open
+  // Escape closes the drawer only when no higher-layer dialog/alertdialog is active
   useEffect(() => {
     if (!open) return;
     return registerGlobalShortcut({
       id: "notifications-inbox.escape",
-      priority: 80,
+      priority: 30,
       allowInEditable: true,
       handler: (event) => {
         if (event.key !== "Escape") return false;
+        if (event.defaultPrevented || hasOtherOpenDialog()) return false;
         event.preventDefault();
         setOpen(false);
         return true;

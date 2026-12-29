@@ -114,6 +114,11 @@
   }
 }
 
+:global([data-reduced-motion]) .bellBtn[data-urgent-pulse="true"]::after {
+  animation: none;
+  display: none;
+}
+
 .urgentBadge {
   position: absolute;
   top: -4px;

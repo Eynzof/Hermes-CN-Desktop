@@ -340,5 +340,145 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
       expect(previewCard.textContent).toContain("有待处理操作");
       expect(previewCard.textContent).not.toContain("部署脚本排查");
     });
+
+    // P0-2: no placebo urgent-slot toggle rendered in settings
+    expect(screen.queryByTestId("urgent-slot-on")).toBeNull();
+    expect(screen.queryByTestId("urgent-slot-off")).toBeNull();
+  });
+
+  it("redacts CriticalAnnouncementBanner under screen-share privacy mode (P0-2)", async () => {
+    const store = createStore();
+    setNotificationPrivacyMode(true);
+    mockFetchExternalProbe.mockResolvedValueOnce({
+      status: 200,
+      headers: { ETag: '"crit-priv-1"' },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        items: [
+          {
+            id: "crit-secret-banner",
+            revision: 1,
+            severity: "critical",
+            category: "security",
+            title: "高危内部修复详情",
+            summary: "具体漏洞触发路径说明",
+            publishedAt: "2026-12-30T00:00:00Z",
+            expiresAt: "2027-02-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+
+    renderHost(store);
+    const banner = await screen.findByTestId("critical-announcement-banner");
+    expect(banner.textContent).toContain("有待处理操作");
+    expect(banner.textContent).not.toContain("高危内部修复详情");
+    expect(banner.textContent).not.toContain("具体漏洞触发路径说明");
+  });
+
+  it("isolates Cmd/Ctrl+Shift+I from editable inputs, isolates Esc from higher-layer dialogs (P1-4), and restores focus on close (P2-6)", () => {
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderTree = (showForeignModal: boolean) => (
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/"]}>
+            <button type="button" data-testid="opener-btn">打开</button>
+            <input data-testid="editor-input" />
+            {showForeignModal && <div role="dialog" data-testid="foreign-modal" />}
+            <NotificationInboxHost initialDelayMs={0} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>
+    );
+
+    const { rerender } = render(renderTree(true));
+
+    // 1. Cmd+Shift+I inside an <input> must NOT open drawer
+    const input = screen.getByTestId("editor-input");
+    input.focus();
+    fireEvent.keyDown(input, { key: "I", metaKey: true, shiftKey: true });
+    expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
+
+    // 2. Cmd+Shift+I while another modal dialog is open must NOT open drawer
+    const openerBtn = screen.getByTestId("opener-btn");
+    openerBtn.focus();
+    fireEvent.keyDown(window, { key: "I", metaKey: true, shiftKey: true });
+    expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
+
+    // 3. When drawer IS open AND a higher-layer dialog is open, Esc must NOT close drawer
+    act(() => {
+      store.set(notificationInboxOpenAtom, true);
+    });
+    expect(screen.getByTestId("notification-inbox-drawer")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId("notification-inbox-drawer"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("notification-inbox-drawer")).toBeTruthy();
+
+    // 4. Once foreign dialog is gone, Esc closes drawer and restores focus to previous button (P2-6)
+    rerender(renderTree(false));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("notification-inbox-drawer")).toBeNull();
+    expect(document.activeElement).toBe(openerBtn);
+  });
+
+  it("auto-selects 系统公告 tab when opening drawer with unread critical announcement and empty inbox (P1-6), and blocks inner button Enter bubbling (P2-1)", async () => {
+    const { toggleNotificationInboxAtom } = await import("./notifications-inbox-state");
+    const store = createStore();
+    mockFetchExternalProbe.mockResolvedValueOnce({
+      status: 200,
+      headers: { ETag: '"crit-tab-1"' },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        items: [
+          {
+            id: "crit-only-1",
+            revision: 1,
+            severity: "critical",
+            category: "bugfix",
+            title: "仅有一条紧急公告",
+            summary: "收件箱为空时点开应直接进系统公告",
+            publishedAt: "2026-12-30T00:00:00Z",
+            expiresAt: "2027-02-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+
+    renderHost(store);
+    await screen.findByTestId("critical-announcement-banner");
+
+    act(() => {
+      store.set(toggleNotificationInboxAtom);
+    });
+    expect(store.get(notificationInboxOpenAtom)).toBe(true);
+    expect(store.get(notificationInboxTabAtom)).toBe("announcements");
+
+    // P2-1: Enter on inner 忽略 button inside recentCard must NOT bubble & navigate to task
+    cleanup();
+    const store2 = createStore();
+    store2.set(notificationInboxOpenAtom, true);
+    store2.set(notificationInboxTabAtom, "inbox");
+    mockSessions = [
+      {
+        id: "sess-err-kbd",
+        profile: "default",
+        source: "desktop",
+        user_id: null,
+        model: "gpt",
+        title: "键盘冒泡测试",
+        started_at: 1700000050,
+        ended_at: 1700000080,
+        end_reason: "error",
+        message_count: 1,
+        input_tokens: 0,
+        output_tokens: 0,
+        estimated_cost_usd: null,
+      },
+    ];
+    renderHost(store2, "/");
+    const ignoreBtn = screen.getByRole("button", { name: "忽略" });
+    fireEvent.keyDown(ignoreBtn, { key: "Enter" });
+    expect(screen.getByTestId("location-probe").textContent).toBe("/");
   });
 });

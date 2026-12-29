@@ -85,6 +85,7 @@ describe("ShellFloatingToolbar notification bell trigger (Monoid 1.11)", () => {
     store.set(notificationInboxBadgeAtom, {
       urgentCount: 120,
       recentUnreadCount: 2,
+      inboxItemCount: 122,
       announcementUnreadCount: 0,
       badgeMode: "urgent",
       hasCriticalBanner: false,
@@ -125,6 +126,7 @@ describe("ShellFloatingToolbar notification bell trigger (Monoid 1.11)", () => {
     store.set(notificationInboxBadgeAtom, {
       urgentCount: 0,
       recentUnreadCount: 3,
+      inboxItemCount: 3,
       announcementUnreadCount: 0,
       badgeMode: "dot",
       hasCriticalBanner: false,

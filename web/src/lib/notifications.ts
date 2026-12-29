@@ -16,6 +16,7 @@ import { resolvePersistentSessionId } from "@/lib/session-map";
 import { queryClient } from "@/lib/query-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { presentError } from "@/lib/error-presentation";
+import { isNotificationDndActive, redactNotificationCopy } from "@/lib/notification-dnd";
 
 export interface NotificationAction {
   dedupeKey: string;
@@ -403,6 +404,7 @@ export function notifyFromGatewayEvent(
   try {
     const bridge = window.hermesDesktop;
     if (typeof bridge?.desktopNotify !== "function") return;
+    if (isNotificationDndActive()) return;
     const settings = readNotificationSettings();
     const action = decideNotification({
       event,
@@ -412,11 +414,16 @@ export function notifyFromGatewayEvent(
     });
     if (!action || !event.session_id) return;
     markNotified(action.dedupeKey);
+    const copy = redactNotificationCopy({
+      kind: action.kind,
+      title: action.title,
+      body: bodyWithSessionTitle(action.body, event.session_id),
+    });
     void bridge
       .desktopNotify({
         kind: action.kind,
-        title: action.title,
-        body: bodyWithSessionTitle(action.body, event.session_id),
+        title: copy.title,
+        body: copy.body,
         showSystemNotification: settings.system,
         withSound: settings.sound,
         respectFocus: settings.onlyBackground,

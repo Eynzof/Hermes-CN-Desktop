@@ -61,7 +61,78 @@ describe("announcements-feed", () => {
     expect(compareSemVer("1.0.10", "1.0.9")).toBeGreaterThan(0);
     expect(compareSemVer("1.0.3-cn.5", "1.0.3-cn.15")).toBeLessThan(0);
     expect(compareSemVer("runtime-v1.0.3-cn.15", "1.0.3-cn.15")).toBe(0);
+    expect(compareSemVer("runtime-1.0.3-cn.15", "1.0.3-cn.15")).toBe(0);
     expect(compareSemVer("1.0.9-rc.1", "1.0.9")).toBeLessThan(0);
+  });
+
+  it("fails closed when declared version bounds, platforms, or channels are invalid or unmatchable (P1-3)", () => {
+    const parsed = parseAnnouncementsFeed({
+      schemaVersion: 1,
+      updatedAt: "2026-12-30T00:00:00Z",
+      items: [
+        {
+          id: "bad-semver-bound",
+          severity: "critical",
+          title: "版本字段写错",
+          summary: "不应退化为全量广播",
+          maxAppVersion: "1.0.bad",
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "bad-platform-only",
+          severity: "critical",
+          title: "未知平台",
+          summary: "不应退化为全平台广播",
+          platforms: ["freebsd-x64"],
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "empty-platforms",
+          severity: "warning",
+          title: "空平台数组",
+          summary: "不应退化为全平台广播",
+          platforms: [],
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "non-array-channels",
+          severity: "warning",
+          title: "非数组渠道",
+          summary: "不应退化为全渠道广播",
+          channels: "canary",
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "unknown-channel-only",
+          severity: "warning",
+          title: "未知渠道",
+          summary: "不应退化为全渠道广播",
+          channels: ["internal-only"],
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+        {
+          id: "valid-runtime-nov",
+          severity: "info",
+          title: "命中无 v 前缀内核版本",
+          summary: "合法条目应保留",
+          minCoreVersion: "runtime-1.0.3-cn.14",
+          maxCoreVersion: "runtime-1.0.3-cn.16",
+          platforms: ["darwin"],
+          channels: ["stable"],
+          publishedAt: "2026-12-30T00:00:00Z",
+        },
+      ],
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed!.items.map((i) => i.id)).toEqual(["valid-runtime-nov"]);
+    const matched = filterAnnouncementsForClient(parsed!.items, {
+      appVersion: "1.0.9",
+      coreVersion: "1.0.3-cn.15",
+      platform: "darwin-arm64",
+      channel: "stable",
+    });
+    expect(matched.map((i) => i.id)).toEqual(["valid-runtime-nov"]);
   });
 
   it("sanitizes external URLs (https only), allowlists routes, and strips HTML tags", () => {

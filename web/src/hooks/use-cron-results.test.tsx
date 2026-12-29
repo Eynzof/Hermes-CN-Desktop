@@ -119,4 +119,32 @@ describe("CronResultNotifier", () => {
     expect(spy).toHaveBeenCalledWith({ queryKey: ["cron-jobs"] });
     expect(spy).toHaveBeenCalledWith({ queryKey: ["cron-runs"] });
   });
+
+  it("免打扰生效时不弹定时任务桌面通知；投屏脱敏模式隐藏任务名和正文 (P0-2)", async () => {
+    const dnd = await import("@/lib/notification-dnd");
+    dnd.__resetNotificationControlsForTests();
+    dnd.setNotificationDndPreset("30m");
+
+    state.jobs = [job(T1)];
+    const view = render(ui());
+    state.jobs = [job(T2)];
+    view.rerender(ui());
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(notify).not.toHaveBeenCalled();
+
+    dnd.clearNotificationDnd();
+    dnd.setNotificationPrivacyMode(true);
+    state.jobs = [job(T3)];
+    view.rerender(ui());
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    const sent = (notify.mock.calls[0] as unknown[] | undefined)?.[0] as {
+      title: string;
+      body: string;
+    };
+    expect(sent.title).toBe("收到一条新消息");
+    expect(sent.title).not.toContain("喝水提醒");
+    expect(sent.body).not.toContain("该喝水了");
+
+    dnd.setNotificationPrivacyMode(false);
+  });
 });

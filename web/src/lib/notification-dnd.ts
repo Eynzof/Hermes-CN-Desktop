@@ -1,9 +1,10 @@
-// Monoid 1.13 notification controls: temporary DND timer, screen-share privacy
-// redaction, and urgent dual-slot priority routing.
+// Monoid 1.13 notification controls: temporary DND timer and screen-share
+// privacy redaction.
 //
 // Persisted in `localStorage` so DND and privacy mode stay consistent across
-// all profiles in the same desktop window without touching `stores/ui.ts` or
-// `lib/notifications.ts`.
+// all profiles in the same desktop window, and consumed directly by all OS
+// notification pipelines (`notifications.ts`, `use-cron-results.ts`,
+// `kanban/completion-notify.ts`) as well as the Notification Center UI.
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -25,8 +26,6 @@ export type NotificationCopyKind =
   | "urgent"
   | "info";
 
-export type NotificationDeliverySlot = "urgent" | "routine";
-
 export interface NotificationControlsState {
   /** Epoch ms until temporary DND expires, or null when inactive. */
   dndUntil: number | null;
@@ -34,8 +33,6 @@ export interface NotificationControlsState {
   dndPreset: NotificationDndPreset | null;
   /** Screen-share / presentation privacy mode hiding titles & previews. */
   privacyMode: boolean;
-  /** Keep urgent blockers in a dedicated slot that routine completions cannot overwrite. */
-  urgentDualSlot: boolean;
 }
 
 export interface RedactedNotificationCopy {
@@ -57,19 +54,7 @@ const DEFAULT_CONTROLS: NotificationControlsState = {
   dndUntil: null,
   dndPreset: null,
   privacyMode: false,
-  urgentDualSlot: true,
 };
-
-const URGENT_KINDS: ReadonlySet<NotificationCopyKind> = new Set([
-  "approval",
-  "clarify",
-  "secret",
-  "memory",
-  "group",
-  "remote_waiting",
-  "error",
-  "urgent",
-]);
 
 const ACTION_REDACT_KINDS: ReadonlySet<NotificationCopyKind> = new Set([
   "approval",
@@ -101,7 +86,6 @@ function normalizeState(raw: unknown, now = Date.now()): NotificationControlsSta
     dndUntil: activeUntil,
     dndPreset: activeUntil !== null ? normalizePreset(obj.dndPreset) : null,
     privacyMode: obj.privacyMode === true,
-    urgentDualSlot: obj.urgentDualSlot !== false,
   };
 }
 
@@ -150,10 +134,14 @@ export function readNotificationControls(
   now = Date.now(),
   storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
 ): NotificationControlsState {
-  if (!storage) return { ...DEFAULT_CONTROLS };
+  if (!storage) {
+    return cachedSnapshot ? normalizeState(cachedSnapshot, now) : { ...DEFAULT_CONTROLS };
+  }
   try {
     const raw = storage.getItem(NOTIFICATION_CONTROLS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_CONTROLS };
+    if (!raw) {
+      return cachedSnapshot ? normalizeState(cachedSnapshot, now) : { ...DEFAULT_CONTROLS };
+    }
     return normalizeState(JSON.parse(raw), now);
   } catch {
     return { ...DEFAULT_CONTROLS };
@@ -163,8 +151,9 @@ export function readNotificationControls(
 export function writeNotificationControls(
   next: NotificationControlsState,
   storage: Pick<Storage, "setItem"> | undefined = safeStorage(),
+  now = Date.now(),
 ): NotificationControlsState {
-  const normalized = normalizeState(next);
+  const normalized = normalizeState(next, now);
   cachedSnapshot = normalized;
   try {
     storage?.setItem(NOTIFICATION_CONTROLS_STORAGE_KEY, JSON.stringify(normalized));
@@ -196,36 +185,43 @@ export function setNotificationDndPreset(
 ): NotificationControlsState {
   const current = readNotificationControls(now);
   const dndUntil = computeDndExpiry(preset, now);
-  return writeNotificationControls({
-    ...current,
-    dndUntil,
-    dndPreset: preset,
-  });
+  return writeNotificationControls(
+    {
+      ...current,
+      dndUntil,
+      dndPreset: preset,
+    },
+    undefined,
+    now,
+  );
 }
 
 export function clearNotificationDnd(now = Date.now()): NotificationControlsState {
   const current = readNotificationControls(now);
-  return writeNotificationControls({
-    ...current,
-    dndUntil: null,
-    dndPreset: null,
-  });
+  return writeNotificationControls(
+    {
+      ...current,
+      dndUntil: null,
+      dndPreset: null,
+    },
+    undefined,
+    now,
+  );
 }
 
-export function setNotificationPrivacyMode(enabled: boolean): NotificationControlsState {
-  const current = readNotificationControls();
-  return writeNotificationControls({
-    ...current,
-    privacyMode: enabled === true,
-  });
-}
-
-export function setNotificationUrgentDualSlot(enabled: boolean): NotificationControlsState {
-  const current = readNotificationControls();
-  return writeNotificationControls({
-    ...current,
-    urgentDualSlot: enabled === true,
-  });
+export function setNotificationPrivacyMode(
+  enabled: boolean,
+  now = Date.now(),
+): NotificationControlsState {
+  const current = readNotificationControls(now);
+  return writeNotificationControls(
+    {
+      ...current,
+      privacyMode: enabled === true,
+    },
+    undefined,
+    now,
+  );
 }
 
 /** True when temporary DND is currently active at `now`. */
@@ -242,7 +238,11 @@ export function getNotificationDndRemainingMs(now = Date.now()): number {
 }
 
 /** Human-readable Chinese countdown copy for DND badges in drawer & settings. */
-export function formatDndRemaining(remainingMs: number, dndUntil?: number | null): string {
+export function formatDndRemaining(
+  remainingMs: number,
+  dndUntil?: number | null,
+  now = Date.now(),
+): string {
   if (remainingMs <= 0) return "";
   const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
   if (totalMinutes < 60) {
@@ -252,9 +252,14 @@ export function formatDndRemaining(remainingMs: number, dndUntil?: number | null
   const minutes = totalMinutes % 60;
   if (hours >= 6 && dndUntil) {
     const target = new Date(dndUntil);
+    const ref = new Date(now);
+    const isSameDay =
+      target.getFullYear() === ref.getFullYear() &&
+      target.getMonth() === ref.getMonth() &&
+      target.getDate() === ref.getDate();
     const hh = String(target.getHours()).padStart(2, "0");
     const mm = String(target.getMinutes()).padStart(2, "0");
-    return `免打扰中 · 至明天 ${hh}:${mm}`;
+    return `免打扰中 · 至${isSameDay ? "今天" : "明天"} ${hh}:${mm}`;
   }
   return minutes > 0
     ? `免打扰中 · 剩余 ${hours} 小时 ${minutes} 分钟`
@@ -268,7 +273,7 @@ export function isNotificationPrivacyMode(): boolean {
 
 /**
  * Redacts notification title and body when screen-share privacy mode is active
- * so neither toast banners nor the notification drawer leak conversation details.
+ * so neither OS notifications, banners, nor the drawer leak conversation details.
  */
 export function redactNotificationCopy(
   input: { kind: NotificationCopyKind; title: string; body: string },
@@ -296,18 +301,6 @@ export function redactNotificationCopy(
     body: "已开启投屏脱敏，内容已隐藏",
     redacted: true,
   };
-}
-
-/**
- * Dual-slot priority helper (Monoid 1.13): urgent blockers & failures route to
- * `"urgent"` so routine completion notifications never displace them.
- */
-export function resolveNotificationSlot(
-  kind: NotificationCopyKind,
-  urgentDualSlot: boolean = readNotificationControls().urgentDualSlot,
-): NotificationDeliverySlot {
-  if (!urgentDualSlot) return "routine";
-  return URGENT_KINDS.has(kind) ? "urgent" : "routine";
 }
 
 /** Reactive hook with automatic 15s countdown tick while DND is active. */
@@ -347,7 +340,7 @@ export function useNotificationControls() {
     dndUntil: activeUntil,
     dndActive,
     dndRemainingMs,
-    dndCountdownLabel: dndActive ? formatDndRemaining(dndRemainingMs, activeUntil) : "",
+    dndCountdownLabel: dndActive ? formatDndRemaining(dndRemainingMs, activeUntil, now) : "",
     setDndPreset: (preset: NotificationDndPreset) => {
       const nextNow = Date.now();
       setNow(nextNow);
@@ -359,7 +352,6 @@ export function useNotificationControls() {
       return clearNotificationDnd(nextNow);
     },
     setPrivacyMode: setNotificationPrivacyMode,
-    setUrgentDualSlot: setNotificationUrgentDualSlot,
   };
 }
 

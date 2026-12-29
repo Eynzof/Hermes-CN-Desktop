@@ -10,14 +10,17 @@ import {
   isNotificationPrivacyMode,
   readNotificationControls,
   redactNotificationCopy,
-  resolveNotificationSlot,
   setNotificationDndPreset,
   setNotificationPrivacyMode,
-  setNotificationUrgentDualSlot,
   subscribeNotificationControls,
+  writeNotificationControls,
 } from "./notification-dnd";
 
+const FIXED_BASE = new Date(2026, 11, 30, 10, 0, 0, 0).getTime();
+
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(FIXED_BASE);
   localStorage.clear();
   __resetNotificationControlsForTests();
 });
@@ -25,6 +28,7 @@ beforeEach(() => {
 afterEach(() => {
   localStorage.clear();
   __resetNotificationControlsForTests();
+  vi.useRealTimers();
 });
 
 describe("notification-dnd (Monoid 1.13 controls)", () => {
@@ -37,34 +41,70 @@ describe("notification-dnd (Monoid 1.13 controls)", () => {
     expect(computeDndExpiry("until-tomorrow", base)).toBe(tomorrowMorning);
   });
 
+  it("propagates explicit `now` through setNotificationDndPreset and writeNotificationControls even when wall clock is far later (P0-1)", () => {
+    // Advance wall clock 12 hours past the explicit timestamp passed to setNotificationDndPreset.
+    const explicitNow = new Date(2026, 5, 1, 10, 0, 0, 0).getTime();
+    vi.setSystemTime(explicitNow + 12 * 60 * 60_000);
+
+    const written = setNotificationDndPreset("30m", explicitNow);
+    expect(written.dndUntil).toBe(explicitNow + 30 * 60_000);
+    expect(written.dndPreset).toBe("30m");
+    expect(isNotificationDndActive(explicitNow + 10 * 60_000)).toBe(true);
+    expect(getNotificationDndRemainingMs(explicitNow + 10 * 60_000)).toBe(20 * 60_000);
+
+    // Direct writeNotificationControls also honors its explicit `now` argument
+    const manual = writeNotificationControls(
+      { dndUntil: explicitNow + 60 * 60_000, dndPreset: "1h", privacyMode: true },
+      undefined,
+      explicitNow,
+    );
+    expect(manual.dndUntil).toBe(explicitNow + 60 * 60_000);
+    expect(manual.privacyMode).toBe(true);
+  });
+
   it("activates, persists, counts down, expires, and clears temporary DND", () => {
-    const now = new Date(2026, 11, 30, 10, 0, 0, 0).getTime();
-    expect(isNotificationDndActive(now)).toBe(false);
-    expect(getNotificationDndRemainingMs(now)).toBe(0);
+    expect(isNotificationDndActive()).toBe(false);
+    expect(getNotificationDndRemainingMs()).toBe(0);
 
     const listener = vi.fn();
     const unsub = subscribeNotificationControls(listener);
 
-    setNotificationDndPreset("30m", now);
+    setNotificationDndPreset("30m");
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(isNotificationDndActive(now + 10 * 60_000)).toBe(true);
-    expect(getNotificationDndRemainingMs(now + 10 * 60_000)).toBe(20 * 60_000);
+
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(isNotificationDndActive()).toBe(true);
+    expect(getNotificationDndRemainingMs()).toBe(20 * 60_000);
     expect(formatDndRemaining(20 * 60_000)).toContain("20 分钟");
 
-    // Auto-expires once current time passes dndUntil
-    expect(isNotificationDndActive(now + 31 * 60_000)).toBe(false);
-    expect(getNotificationDndRemainingMs(now + 31 * 60_000)).toBe(0);
+    // Auto-expires once time passes dndUntil
+    vi.advanceTimersByTime(21 * 60_000);
+    expect(isNotificationDndActive()).toBe(false);
+    expect(getNotificationDndRemainingMs()).toBe(0);
 
     // Explicit manual clear
-    setNotificationDndPreset("1h", now);
-    expect(isNotificationDndActive(now + 1000)).toBe(true);
+    setNotificationDndPreset("1h");
+    expect(isNotificationDndActive()).toBe(true);
     clearNotificationDnd();
-    expect(isNotificationDndActive(now + 1000)).toBe(false);
+    expect(isNotificationDndActive()).toBe(false);
 
     unsub();
   });
 
-  it("redacts sensitive titles and previews when screen-share privacy mode is enabled", () => {
+  it("formats cross-midnight DND countdown as 至今天 09:00 vs 至明天 09:00 (P2-4)", () => {
+    const pastMidnight = new Date(2026, 11, 31, 1, 0, 0, 0).getTime();
+    const sameDayMorning = new Date(2026, 11, 31, 9, 0, 0, 0).getTime();
+    expect(formatDndRemaining(sameDayMorning - pastMidnight, sameDayMorning, pastMidnight)).toBe(
+      "免打扰中 · 至今天 09:00",
+    );
+
+    const evening = new Date(2026, 11, 30, 21, 0, 0, 0).getTime();
+    expect(formatDndRemaining(sameDayMorning - evening, sameDayMorning, evening)).toBe(
+      "免打扰中 · 至明天 09:00",
+    );
+  });
+
+  it("redacts sensitive titles and previews when screen-share privacy mode is enabled and survives corrupt storage", () => {
     expect(isNotificationPrivacyMode()).toBe(false);
     const rawApproval = {
       kind: "approval" as const,
@@ -95,24 +135,11 @@ describe("notification-dnd (Monoid 1.13 controls)", () => {
     expect(redactedRoutine.redacted).toBe(true);
     expect(redactedRoutine.title).toBe("收到一条新消息");
     expect(redactedRoutine.body).not.toContain("估值");
-  });
-
-  it("routes urgent vs routine notifications into dual slots and survives corrupt storage", () => {
-    expect(resolveNotificationSlot("approval")).toBe("urgent");
-    expect(resolveNotificationSlot("clarify")).toBe("urgent");
-    expect(resolveNotificationSlot("secret")).toBe("urgent");
-    expect(resolveNotificationSlot("error")).toBe("urgent");
-    expect(resolveNotificationSlot("complete")).toBe("routine");
-    expect(resolveNotificationSlot("cron")).toBe("routine");
-
-    setNotificationUrgentDualSlot(false);
-    expect(resolveNotificationSlot("approval")).toBe("routine");
 
     localStorage.setItem("hermes.notification-controls.v1", "{not-valid-json");
     __resetNotificationControlsForTests();
     const recovered = readNotificationControls();
     expect(recovered.dndUntil).toBeNull();
     expect(recovered.privacyMode).toBe(false);
-    expect(recovered.urgentDualSlot).toBe(true);
   });
 });

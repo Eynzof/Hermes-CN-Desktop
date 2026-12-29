@@ -35,6 +35,10 @@
   padding: 4px 16px;
 }
 
+.baseCardBody > div > div:last-child {
+  border-bottom: 0;
+}
+
 .controlRow {
   display: flex;
   align-items: center;

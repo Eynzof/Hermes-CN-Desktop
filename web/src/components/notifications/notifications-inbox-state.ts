@@ -12,6 +12,8 @@ export type NotificationBellBadgeMode = "urgent" | "dot" | "none";
 export interface NotificationInboxBadgeSummary {
   urgentCount: number;
   recentUnreadCount: number;
+  /** Count of Tab 1 workspace inbox items only (urgent blockers + recent activity, excluding announcements). */
+  inboxItemCount: number;
   announcementUnreadCount: number;
   badgeMode: NotificationBellBadgeMode;
   hasCriticalBanner: boolean;
@@ -20,6 +22,7 @@ export interface NotificationInboxBadgeSummary {
 export const EMPTY_INBOX_BADGE: NotificationInboxBadgeSummary = {
   urgentCount: 0,
   recentUnreadCount: 0,
+  inboxItemCount: 0,
   announcementUnreadCount: 0,
   badgeMode: "none",
   hasCriticalBanner: false,
@@ -33,10 +36,12 @@ export const toggleNotificationInboxAtom = atom(null, (get, set) => {
   const nextOpen = !get(notificationInboxOpenAtom);
   if (nextOpen) {
     const badge = get(notificationInboxBadgeAtom);
-    // When opening from idle with no pending inbox items but unread announcements,
-    // default focus onto the announcements tab for immediate visibility.
-    if (badge.urgentCount === 0 && badge.recentUnreadCount === 0 && badge.announcementUnreadCount > 0) {
+    // When workspace inbox has no items but unread official announcements exist
+    // (including critical/warning announcements), default focus to 系统公告.
+    if (badge.inboxItemCount === 0 && badge.announcementUnreadCount > 0) {
       set(notificationInboxTabAtom, "announcements");
+    } else if (badge.inboxItemCount > 0) {
+      set(notificationInboxTabAtom, "inbox");
     }
   }
   set(notificationInboxOpenAtom, nextOpen);

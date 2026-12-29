@@ -316,4 +316,51 @@ describe("useNotificationsInbox", () => {
     expect(result.current.readAnnouncements).toHaveLength(1);
     expect(result.current.badge.badgeMode).toBe("none");
   });
+
+  it("preserves cross-profile ?profile=default via sessionRoute, resolves ownerProfile fallback, filters foreign connection keys, and separates inboxItemCount (P1-5, P1-6, P2-5)", async () => {
+    const { activeProfileAtom } = await import("@/stores/ui");
+    const { rememberSessionProfile, __resetSessionProfilesForTests } = await import("@/lib/session-profile");
+    const { getDefaultStore } = await import("jotai");
+    __resetSessionProfilesForTests();
+
+    const store = createStore();
+    // Simulate switched active profile = "work"
+    getDefaultStore().set(activeProfileAtom, "work");
+    store.set(activeProfileAtom, "work");
+    rememberSessionProfile("sess-from-default", "default");
+
+    // Runtime omits ownerProfile -> must recover "default" from session-profile registry, not active "work"!
+    store.set(chatRuntimeBySessionAtom, {
+      "sess-from-default": {
+        ...createEmptyChatRuntime(),
+        pendingApprovals: [
+          {
+            requestId: "req-xprof",
+            sessionId: "sess-from-default",
+            command: "ls -la",
+            reason: "跨档案审批",
+          },
+        ],
+      },
+    });
+
+    // Foreign connection scope remote session must be ignored (P2-5)
+    store.set(gatewayActiveSessionsAtom, {
+      [scopedSessionKey({ id: "sess-foreign", profile: "default", connection: "other-host\0other" })]: "needs_human",
+    });
+
+    const { result } = renderHook(() => useNotificationsInbox({ initialDelayMs: 0 }), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(result.current.urgentItems).toHaveLength(1);
+    const urgent = result.current.urgentItems[0]!;
+    expect(urgent.profile).toBe("default");
+    // Because launch/active profile is "work", canonical sessionRoute MUST include ?profile=default!
+    expect(urgent.route).toBe("/tasks/sess-from-default?profile=default");
+    expect(result.current.badge.inboxItemCount).toBe(1);
+
+    getDefaultStore().set(activeProfileAtom, "default");
+    __resetSessionProfilesForTests();
+  });
 });

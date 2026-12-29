@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { CtrlCloseIcon, NavExternalIcon, SysShieldAlertIcon } from "@hermes/icons";
 import type { OfficialAnnouncement } from "@/lib/announcements-feed";
 import { openExternalUrl } from "@/lib/external-links";
+import { redactNotificationCopy, useNotificationControls } from "@/lib/notification-dnd";
 import s from "./critical-announcement-banner.module.css";
 
 export interface CriticalAnnouncementBannerProps {
@@ -16,8 +17,14 @@ export function CriticalAnnouncementBanner({
   onActionTaken,
 }: CriticalAnnouncementBannerProps) {
   const navigate = useNavigate();
+  const controls = useNotificationControls();
 
   if (!announcement) return null;
+
+  const copy = redactNotificationCopy(
+    { kind: "urgent", title: announcement.title, body: announcement.summary },
+    controls.privacyMode,
+  );
 
   const action = announcement.action ?? {
     type: "route" as const,
@@ -47,8 +54,8 @@ export function CriticalAnnouncementBanner({
       </span>
 
       <div className={s.copy}>
-        <strong className={s.title}>{announcement.title}</strong>
-        <span className={s.summary}>{announcement.summary}</span>
+        <strong className={s.title}>{copy.title}</strong>
+        <span className={s.summary}>{copy.body}</span>
       </div>
 
       <div className={s.actions}>

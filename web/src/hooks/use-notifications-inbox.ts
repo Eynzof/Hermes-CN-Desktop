@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAtomValue } from "jotai";
 import type { CronJob, SessionSummary, SoftwareUpdateState } from "@hermes/protocol";
-import { useChangelogFeed } from "@/hooks/use-changelog-feed";
+import { WORKBENCH_RECENT_LIMIT } from "@/components/app-shell/workbench-chat-helpers";
 import { useUnseenCronJobs } from "@/hooks/use-cron-results";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -43,7 +43,14 @@ import {
 } from "@/lib/announcements-feed";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { DESKTOP_VERSION } from "@/lib/build-info";
-import { getChangelogReleases } from "@/lib/changelog-feed";
+import {
+  BUNDLED_CHANGELOG_FEED,
+  fetchChangelogFeed,
+  getChangelogReleases,
+  readCachedChangelogFeed,
+  writeCachedChangelogFeed,
+  type ChangelogFeed,
+} from "@/lib/changelog-feed";
 import { cronJobKey, cronResultStamp } from "@/lib/cron-results";
 import {
   readArchivedGroupIds,
@@ -54,9 +61,13 @@ import {
   chatSessionSummaryMapAtom,
   deriveSessionVisualState,
 } from "@/lib/session-activity";
-import { parseScopedSessionKey } from "@/lib/session-key";
+import { currentConnectionScope, parseScopedSessionKey } from "@/lib/session-key";
 import { resolvePersistentSessionId } from "@/lib/session-map";
-import { explicitProfile } from "@/lib/session-profile";
+import {
+  explicitProfile,
+  resolveExplicitOwnerProfile,
+  sessionRoute,
+} from "@/lib/session-profile";
 import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
@@ -122,6 +133,8 @@ export interface UseNotificationsInboxOptions {
   initialDelayMs?: number;
   /** Override announcements feed URL. */
   announcementsUrl?: string;
+  /** Fetch remote changelog lazily only when announcements UI or update context needs it (P2-2). */
+  loadChangelog?: boolean;
 }
 
 const URGENT_PRIORITY: Record<UrgentInboxKind, number> = {
@@ -156,15 +169,6 @@ function writeDismissedErrors(map: Record<string, number>): void {
   } catch {
     // Ignore storage quota errors.
   }
-}
-
-function taskRoute(sessionId: string, profile?: string): string {
-  const encodedId = encodeURIComponent(sessionId);
-  const cleanProfile = profile?.trim();
-  if (cleanProfile && cleanProfile !== "default") {
-    return `/tasks/${encodedId}?profile=${encodeURIComponent(cleanProfile)}`;
-  }
-  return `/tasks/${encodedId}`;
 }
 
 function sessionTimestampMs(session: SessionSummary): number {
@@ -215,12 +219,35 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
   const groupSummaries = useAtomValue(groupRoomSummariesAtom);
   const knownGroupRooms = useAtomValue(groupRoomsSnapshotAtom);
 
-  const sessionsQuery = useAllProfilesSessions(60);
+  const sessionsQuery = useAllProfilesSessions(WORKBENCH_RECENT_LIMIT);
   const memoryPending = useMemoryPendingSummary();
   const { unseen: unseenCronJobs, markSeen: markCronSeen } = useUnseenCronJobs();
   const runtimeInfo = useRuntimeInfo().data;
   const softwareUpdate = useSoftwareUpdate();
-  const changelogFeed = useChangelogFeed();
+  const [changelogFeed, setChangelogFeed] = useState<ChangelogFeed>(
+    () => readCachedChangelogFeed() ?? BUNDLED_CHANGELOG_FEED,
+  );
+  const changelogFetchedRef = useRef(false);
+  const needsUpdateBrief =
+    showsUpdateIndicator(softwareUpdate.state) && softwareUpdate.state.phase !== "checking";
+  const shouldLoadChangelog = Boolean(options.loadChangelog || needsUpdateBrief);
+
+  useEffect(() => {
+    if (!shouldLoadChangelog || changelogFetchedRef.current) return;
+    changelogFetchedRef.current = true;
+    let alive = true;
+    void fetchChangelogFeed()
+      .then((fresh) => {
+        writeCachedChangelogFeed(fresh);
+        if (alive) setChangelogFeed(fresh);
+      })
+      .catch(() => {
+        // Keep bundled/cached release notes offline.
+      });
+    return () => {
+      alive = false;
+    };
+  }, [shouldLoadChangelog]);
 
   const [archivedGroupIds, setArchivedGroupIds] = useState(readArchivedGroupIds);
   const [mutedGroupIds, setMutedGroupIds] = useState(readMutedGroupIds);
@@ -331,13 +358,17 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
     const seenSessionKeys = new Set<string>();
     const now = Date.now();
 
+    const activeConnectionScope = currentConnectionScope();
+
     for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
       const persistentId = resolvePersistentSessionId(runtimeSessionId) ?? runtimeSessionId;
-      const owner = explicitProfile(summary.ownerProfile ?? activeProfile);
+      const owner = explicitProfile(
+        resolveExplicitOwnerProfile(summary.ownerProfile, runtimeSessionId, persistentId) ?? activeProfile,
+      );
       const sessionKey = `${owner}:${persistentId}`;
       const matched = sessionLookup.get(sessionKey) ?? sessionLookup.get(persistentId);
       const title = summary.sessionTitle?.title?.trim() || displaySessionTitle(matched, persistentId);
-      const route = taskRoute(persistentId, owner);
+      const route = sessionRoute(persistentId, owner);
       const ts = summary.startedAt > 0
         ? (summary.startedAt > 100_000_000_000 ? summary.startedAt : summary.startedAt * 1000)
         : matched
@@ -393,11 +424,11 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
       }
     }
 
-    // Remote/IM sessions waiting for human response
+    // Remote/IM sessions waiting for human response (strictly scoped to current connection)
     for (const [scopedKey, status] of Object.entries(remoteActiveByKey)) {
       if (status !== "waiting" && status !== "needs_human") continue;
       const parsed = parseScopedSessionKey(scopedKey);
-      if (!parsed) continue;
+      if (!parsed || parsed.connection !== activeConnectionScope) continue;
       const owner = explicitProfile(parsed.profile);
       const persistentId = resolvePersistentSessionId(parsed.sessionId) ?? parsed.sessionId;
       const sessionKey = `${owner}:${persistentId}`;
@@ -413,7 +444,7 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
         ctaLabel: "前往处理",
         profile: owner,
         sessionId: persistentId,
-        route: taskRoute(persistentId, owner),
+        route: sessionRoute(persistentId, owner),
         timestamp: matched ? sessionTimestampMs(matched) : now,
       });
     }
@@ -491,7 +522,7 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
         remoteActiveByKey,
       });
       const ts = sessionTimestampMs(session);
-      const route = taskRoute(session.id, owner);
+      const route = sessionRoute(session.id, owner);
 
       if (visual.status === "error") {
         const dismissKey = `error:${sessionKey}`;
@@ -710,6 +741,7 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
     return {
       urgentCount,
       recentUnreadCount,
+      inboxItemCount: urgentItems.length + recentItems.length,
       announcementUnreadCount: unreadAnnouncements.length,
       badgeMode,
       hasCriticalBanner: activeCriticalBanner !== null,

@@ -25,7 +25,7 @@ interface AppShellProps {
 function AppShellLayout({ children }: AppShellProps) {
   const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
-  const [toolbarWidth, setToolbarWidth] = useState<number>(220);
+  const [toolbarWidth, setToolbarWidth] = useState<number>(248);
   const {
     paneWidth,
     sidebarWidth,

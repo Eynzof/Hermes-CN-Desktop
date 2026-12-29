@@ -45,6 +45,13 @@ const VALID_PLATFORMS: ReadonlySet<string> = new Set([
   "linux-x64",
 ]);
 
+const VALID_CHANNELS: ReadonlySet<string> = new Set([
+  "stable",
+  "canary",
+  "beta",
+  "prototype",
+]);
+
 export type AnnouncementSeverity = "critical" | "warning" | "info";
 export type AnnouncementCategory = "security" | "bugfix" | "release" | "notice";
 
@@ -194,7 +201,7 @@ interface ParsedSemVer {
 
 export function parseSemVer(raw: unknown): ParsedSemVer | null {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().replace(/^(?:runtime-)?[vV]/, "");
+  const trimmed = raw.trim().replace(/^(?:runtime-)?[vV]?/, "");
   const withoutBuild = trimmed.split("+")[0] ?? "";
   const match = withoutBuild.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
   if (!match) return null;
@@ -321,22 +328,36 @@ export function parseAnnouncementsFeed(raw: unknown): AnnouncementsFeed | null {
       }
     }
 
-    const platforms = Array.isArray(entry.platforms)
-      ? entry.platforms
-          .map((p) => (typeof p === "string" ? p.trim().toLowerCase() : ""))
-          .filter((p) => VALID_PLATFORMS.has(p))
-      : undefined;
+    // Fail-closed targeting: if any targeting field is explicitly declared but
+    // malformed or yields zero recognized targets, drop the entry instead of
+    // widening it into an untargeted global broadcast (P1-3).
+    let platforms: string[] | undefined;
+    if (entry.platforms !== undefined) {
+      if (!Array.isArray(entry.platforms)) continue;
+      platforms = entry.platforms
+        .map((p) => (typeof p === "string" ? p.trim().toLowerCase() : ""))
+        .filter((p) => VALID_PLATFORMS.has(p));
+      if (platforms.length === 0) continue;
+    }
 
-    const channels = Array.isArray(entry.channels)
-      ? entry.channels
-          .map((c) => (typeof c === "string" ? c.trim().toLowerCase() : ""))
-          .filter(Boolean)
-      : undefined;
+    let channels: string[] | undefined;
+    if (entry.channels !== undefined) {
+      if (!Array.isArray(entry.channels)) continue;
+      channels = entry.channels
+        .map((c) => (typeof c === "string" ? c.trim().toLowerCase() : ""))
+        .filter((c) => VALID_CHANNELS.has(c));
+      if (channels.length === 0) continue;
+    }
 
-    const minAppVersion = parseVersionBound(entry.minAppVersion);
-    const maxAppVersion = parseVersionBound(entry.maxAppVersion);
-    const minCoreVersion = parseVersionBound(entry.minCoreVersion);
-    const maxCoreVersion = parseVersionBound(entry.maxCoreVersion);
+    const minAppVersion = entry.minAppVersion !== undefined ? parseVersionBound(entry.minAppVersion) : undefined;
+    if (entry.minAppVersion !== undefined && !minAppVersion) continue;
+    const maxAppVersion = entry.maxAppVersion !== undefined ? parseVersionBound(entry.maxAppVersion) : undefined;
+    if (entry.maxAppVersion !== undefined && !maxAppVersion) continue;
+    const minCoreVersion = entry.minCoreVersion !== undefined ? parseVersionBound(entry.minCoreVersion) : undefined;
+    if (entry.minCoreVersion !== undefined && !minCoreVersion) continue;
+    const maxCoreVersion = entry.maxCoreVersion !== undefined ? parseVersionBound(entry.maxCoreVersion) : undefined;
+    if (entry.maxCoreVersion !== undefined && !maxCoreVersion) continue;
+
     const action = parseAction(entry.action);
 
     seenIds.add(id);
