@@ -68,6 +68,54 @@
   color: var(--h-text);
 }
 
+/* Windows / non-macOS Proposal B: compact 72px rail-top brand lockup. */
+.compactHeader {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.compactBrand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  border-radius: var(--h-radius-sm);
+  color: var(--h-text);
+  text-decoration: none;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.12s;
+}
+
+.compactBrand:hover {
+  background: var(--h-fill-subtle);
+}
+
+.versionTag[data-compact="true"] {
+  margin-left: 0;
+  max-width: 64px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: var(--h-font-size-2xs);
+  overflow: hidden;
+}
+
+.versionTag[data-compact="true"][data-has-icon="true"] {
+  padding: 0 4px;
+}
+
+.versionTag[data-compact="true"][data-icon-kind="spinner"],
+.versionTag[data-compact="true"][data-icon-kind="warn"] {
+  gap: 0;
+}
+
 /* Unified version tag: neutral soft micro-tag at rest; transitions in-place to
    modern blue tint (available / downloading) or solid cobalt blue (ready). */
 .versionTag {

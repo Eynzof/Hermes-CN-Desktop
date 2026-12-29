@@ -4,6 +4,7 @@ import {
   awaitingRoute,
   buildGroupTimeline,
   handedOffThreads,
+  isModelConfigFailure,
   memberLiveStatus,
   mergeRoomEvents,
   pausedDiscussions,
@@ -567,5 +568,83 @@ describe("H191：reason_code 为 unknown 时保留并翻译真实错误", () => 
     expect(texts[1]).toBe("有成员暂时联系不上：模型 'qwen3.8-test' 不可用（custom）");
     expect(texts[2]).toBe("老鲍 暂时联系不上：模型服务暂时不可用：HTTP 502 Bad Gateway");
     expect(texts[3]).toBe("alice 暂时联系不上");
+  });
+});
+
+describe("H222：turn.failed 模型错误识别与成员档案元数据", () => {
+  it("isModelConfigFailure 精准识别模型 404/not loaded、鉴权 401/403、限流 429 与配置错误，排除非模型错误", () => {
+    expect(
+      isModelConfigFailure(
+        "unknown",
+        "HTTP 404: The model 'qwen3.8-flash-next' is not loaded; currently serving 'huihui-qwen4-35b'",
+      ),
+    ).toBe(true);
+    expect(isModelConfigFailure("unknown", "Model 'gpt-missing' isn't available on custom")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 401 Unauthorized: invalid_api_key")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 403 Forbidden: region not supported")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 429 Too Many Requests: rate_limit_exceeded")).toBe(true);
+    expect(isModelConfigFailure("unknown", "invalid model id on provider endpoint")).toBe(true);
+    expect(isModelConfigFailure("unknown", "模型配置异常：服务商未响应")).toBe(true);
+    expect(isModelConfigFailure("model_unavailable", "")).toBe(true);
+    expect(isModelConfigFailure("missing_config", "")).toBe(true);
+    expect(isModelConfigFailure("provider_auth_or_access", "")).toBe(true);
+    expect(isModelConfigFailure("provider_quota_limit", "")).toBe(true);
+    expect(isModelConfigFailure("provider_rate_limit", "")).toBe(true);
+    expect(isModelConfigFailure("provider_server_error", "")).toBe(true);
+
+    // Non-model failures must NOT trigger switch-model CTA
+    expect(isModelConfigFailure("cancelled", "回复已取消")).toBe(false);
+    expect(isModelConfigFailure("max_rounds", "讨论轮数到上限")).toBe(false);
+    expect(isModelConfigFailure("max_messages", "发言条数到上限")).toBe(false);
+    expect(isModelConfigFailure("user_stop", "你停止了讨论")).toBe(false);
+    expect(isModelConfigFailure("queued_expired", "排队太久，已过期")).toBe(false);
+    expect(isModelConfigFailure("runtime_offline", "这个身份的运行环境不在线")).toBe(false);
+    expect(isModelConfigFailure("unknown", "回复已取消")).toBe(false);
+    expect(isModelConfigFailure("unknown", "讨论轮次上限")).toBe(false);
+    expect(isModelConfigFailure("unknown", "未知错误")).toBe(false);
+    expect(isModelConfigFailure(undefined, undefined)).toBe(false);
+  });
+
+  it("turn.failed 在保留真实错误文本的同时写入 memberId / profile / memberName / reasonCode / errorText", () => {
+    nextSeq = 1;
+    const rawError =
+      "HTTP 404: The model 'qwen3.8-flash-next' is not loaded; currently serving 'huihui-qwen4-35b'";
+    const events = [
+      ev("turn.failed", {
+        member_id: "bob",
+        reason_code: "unknown",
+        error: rawError,
+      }),
+      ev(
+        "turn.failed",
+        {
+          member_id: "alice",
+          reason_code: "provider_auth_or_access",
+          error: "HTTP 401 Unauthorized",
+        },
+        { kind: "member", id: "alice", profile: "alice-override" },
+      ),
+    ];
+
+    const items = buildGroupTimeline(events, members);
+    expect(items).toHaveLength(2);
+
+    const bobNotice = items[0] as Extract<(typeof items)[number], { type: "notice" }>;
+    expect(bobNotice.type).toBe("notice");
+    expect(bobNotice.tone).toBe("error");
+    expect(bobNotice.memberId).toBe("bob");
+    expect(bobNotice.profile).toBe("bob");
+    expect(bobNotice.memberName).toBe("老鲍");
+    expect(bobNotice.reasonCode).toBe("unknown");
+    expect(bobNotice.errorText).toBe(rawError);
+    expect(bobNotice.text).toContain("老鲍 没能回复：");
+    expect(bobNotice.text).toContain("HTTP 404");
+
+    const aliceNotice = items[1] as Extract<(typeof items)[number], { type: "notice" }>;
+    expect(aliceNotice.memberId).toBe("alice");
+    expect(aliceNotice.profile).toBe("alice-override");
+    expect(aliceNotice.memberName).toBe("alice");
+    expect(aliceNotice.reasonCode).toBe("provider_auth_or_access");
+    expect(aliceNotice.errorText).toBe("HTTP 401 Unauthorized");
   });
 });

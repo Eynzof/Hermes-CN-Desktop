@@ -6,6 +6,7 @@ import type { GroupRoom } from "@hermes/protocol";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { isGroupMuted } from "@/lib/group-ui-state";
 import { MemberDirectoryProvider } from "@/components/group-chat/member-card";
+import { AgentDialogsProvider } from "@/components/bots/agent-profile-card";
 import { GroupCollabRail } from "./group-collab-rail";
 
 const h = vi.hoisted(() => ({
@@ -30,14 +31,31 @@ vi.mock("@/hooks/use-agents", () => ({
     profiles: [
       { name: "chief", model: "claude-opus-5-6", description: "议题拆解与拍板" },
       { name: "cfo", model: "gpt-6.3-astra", description: "毛利核算与风控" },
+      { name: "archivist", model: "", description: "纪要整理与归档" },
     ],
     agents: [
       { name: "chief", label: "幕僚长", handle: "chief", model: "claude-opus-5-6", description: "议题拆解与拍板" },
       { name: "cfo", label: "财务官", handle: "cfo", model: "gpt-6.3-astra", description: "毛利核算与风控" },
+      { name: "archivist", label: "档案官", handle: "archivist", model: "", description: "纪要整理与归档" },
     ],
   }),
   useOpenAgentChat: () => ({ mutate: h.openChat, isPending: false }),
   useAgentAvatar: () => ({ data: null }),
+}));
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({
+    data: [{ name: "chief" }, { name: "cfo" }, { name: "archivist" }],
+  }),
+}));
+vi.mock("@/components/profiles/profile-editors", () => ({
+  ProfileSoulDialog: () => null,
+  ProfileModelDialog: ({ profile, onClose }: { profile: { name: string }; onClose: () => void }) => (
+    <div role="dialog" aria-label="模型设置" data-testid="collab-profile-model-dialog">
+      <span>切换模型：{profile.name}</span>
+      <button type="button" onClick={onClose}>关闭</button>
+    </div>
+  ),
 }));
 vi.mock("@/components/group-chat/create-group-dialog", () => ({
   useGroupCandidates: () => ({
@@ -363,5 +381,60 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     expect(confirmArg?.body ?? "").not.toContain("永久删除");
     expect(confirmArg?.body ?? "").toContain("90 天");
     expect(confirmArg?.body ?? "").toContain("不能恢复");
+  });
+
+  it("H222：协作栏成员卡点击模型名与「换模型」按钮直开对应成员的 ProfileModelDialog（含未配模型成员）", () => {
+    const roomWithUnconfigured: GroupRoom = {
+      ...room,
+      members: [
+        ...room.members,
+        { member_id: "archivist", profile: "archivist", handle: "archivist", display_name: "档案官" },
+      ],
+    };
+
+    render(
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <AgentDialogsProvider>
+            <GroupCollabRail
+              room={roomWithUnconfigured}
+              context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+              driver={null}
+              live={new Map()}
+              busy={false}
+              open
+              activeTab="members"
+              onSelectTab={vi.fn()}
+              attachments={[]}
+              deliverables={[]}
+              onMention={vi.fn()}
+              onJumpToMessage={vi.fn()}
+              onArchived={vi.fn()}
+              onDisbanded={vi.fn()}
+            />
+          </AgentDialogsProvider>
+        </MemberDirectoryProvider>
+      </MemoryRouter>,
+    );
+
+    // 1. Click model name button on chief card -> opens chief ProfileModelDialog
+    const modelBtn = screen.getByRole("button", { name: /claude-opus-5-6/ });
+    expect(modelBtn.getAttribute("title")).toBe("切换模型");
+    fireEvent.click(modelBtn);
+    expect(screen.getByTestId("collab-profile-model-dialog").textContent).toContain("切换模型：chief");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    // 2. Click 「换模型」 button on cfo card -> opens cfo ProfileModelDialog
+    const cfoSwitchBtn = screen.getByTestId("collab-member-model-cfo");
+    expect(cfoSwitchBtn.textContent).toContain("换模型");
+    fireEvent.click(cfoSwitchBtn);
+    expect(screen.getByTestId("collab-profile-model-dialog").textContent).toContain("切换模型：cfo");
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    // 3. Member without model still exposes clickable 「换模型」 button
+    const archivistSwitchBtn = screen.getByTestId("collab-member-model-archivist");
+    expect(archivistSwitchBtn.textContent).toContain("换模型");
+    fireEvent.click(archivistSwitchBtn);
+    expect(screen.getByTestId("collab-profile-model-dialog").textContent).toContain("切换模型：archivist");
   });
 });

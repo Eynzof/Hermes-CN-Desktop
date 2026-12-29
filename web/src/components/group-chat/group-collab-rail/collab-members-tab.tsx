@@ -7,6 +7,7 @@ import type {
 } from "@hermes/protocol";
 import { Button } from "@hermes/shared-ui";
 import {
+  AiModelIcon,
   ChatEditIcon,
   ChatMentionIcon,
   CtrlPlusIcon,
@@ -14,6 +15,7 @@ import {
   ImChatBubbleIcon,
   NavArtifactsIcon,
 } from "@hermes/icons";
+import { useOpenAgentDialog } from "@/components/bots/agent-profile-card";
 import { ProfileAvatar } from "@/components/bots/profile-avatar";
 import { toolSemanticMeta } from "@/components/chat/tool-detail";
 import { useGroupCandidates } from "@/components/group-chat/create-group-dialog";
@@ -64,6 +66,7 @@ function CollabMemberCard({
 }) {
   const { name, profile } = useMemberIdentity(member);
   const openChat = useOpenAgentChat();
+  const openAgentDialog = useOpenAgentDialog();
   const isWorking = status?.phase === "working";
   const motionState = isWorking ? (status?.tool ? "tool" : "thinking") : "idle";
 
@@ -98,7 +101,21 @@ function CollabMemberCard({
           {isLead ? <span className={s.leadBadge}>组长</span> : null}
         </div>
         <div className={s.memberMetaRow}>
-          {profile?.model ? <span className={s.memberModel}>{profile.model}</span> : null}
+          {profile?.model ? (
+            openAgentDialog ? (
+              <button
+                type="button"
+                className={s.memberModelBtn}
+                title="切换模型"
+                aria-label={`为 ${name} 切换模型（${profile.model}）`}
+                onClick={() => openAgentDialog("model", member.profile)}
+              >
+                {profile.model}
+              </button>
+            ) : (
+              <span className={s.memberModel}>{profile.model}</span>
+            )
+          ) : null}
           {profile?.model ? <span aria-hidden="true">·</span> : null}
           <span className={s.memberLive} data-phase={status?.phase ?? "idle"}>
             {statusText}
@@ -126,6 +143,19 @@ function CollabMemberCard({
             <ImChatBubbleIcon size={12} aria-hidden="true" />
             <span>私聊</span>
           </button>
+          {openAgentDialog ? (
+            <button
+              type="button"
+              className={s.miniBtn}
+              data-testid={`collab-member-model-${member.member_id}`}
+              disabled={!profile}
+              title={profile ? `为 ${name} 切换模型` : "该成员档案不可用"}
+              onClick={() => openAgentDialog("model", member.profile)}
+            >
+              <AiModelIcon size={12} aria-hidden="true" />
+              <span>换模型</span>
+            </button>
+          ) : null}
           {canPromoteLead && !isLead ? (
             <button type="button" className={s.miniBtn} onClick={onPromoteLead}>
               设为组长

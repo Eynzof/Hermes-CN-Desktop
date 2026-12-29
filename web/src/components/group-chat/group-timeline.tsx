@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import type { BlobMotionState, BlobMotionTier } from "@/components/bots/blob-avatar";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import {
+  AiModelIcon,
   ChatMuteIcon,
   ChatReplyIcon,
   ChatSpeakerIcon,
@@ -17,12 +18,14 @@ import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { extractDeliverablesFromText } from "@/lib/group-chat/artifacts-extract";
 import { splitMentions } from "@/lib/group-chat/mentions";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
-import type {
-  GroupMemberLive,
-  GroupQuoteRef,
-  GroupTimelineItem,
-  GroupToolRecord,
+import {
+  isModelConfigFailure,
+  type GroupMemberLive,
+  type GroupQuoteRef,
+  type GroupTimelineItem,
+  type GroupToolRecord,
 } from "@/lib/group-chat/timeline";
+import { useOpenAgentDialog } from "@/components/bots/agent-profile-card";
 import { GroupMemberAvatar, GroupMemberCard, useMemberIdentity, useMemberName } from "./member-card";
 import { GroupMessageAttachments } from "./group-attachments";
 import { GroupRelayCard } from "./group-relay-card";
@@ -366,6 +369,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 }: GroupTimelineProps) {
   const handles = members.map((member) => member.handle);
   const byId = new Map(members.map((member) => [member.member_id, member]));
+  const openAgentDialog = useOpenAgentDialog();
 
   return (
     <div className={s.timeline}>
@@ -465,12 +469,39 @@ export const GroupTimeline = memo(function GroupTimeline({
                 {item.text}
               </div>
             );
-          case "notice":
+          case "notice": {
+            const canSwitchModel =
+              item.tone === "error" &&
+              Boolean(item.profile) &&
+              Boolean(openAgentDialog) &&
+              isModelConfigFailure(item.reasonCode, item.errorText);
+            const targetName =
+              item.memberName ||
+              (item.memberId ? byId.get(item.memberId)?.display_name : undefined) ||
+              item.profile;
             return (
-              <div key={item.key} className={s.notice} data-tone={item.tone}>
-                {item.text}
+              <div
+                key={item.key}
+                className={s.notice}
+                data-tone={item.tone}
+                data-has-action={canSwitchModel ? "true" : undefined}
+              >
+                <span className={s.noticeText}>{item.text}</span>
+                {canSwitchModel && item.profile && openAgentDialog ? (
+                  <button
+                    type="button"
+                    className={s.noticeActionBtn}
+                    data-testid="group-notice-switch-model"
+                    aria-label={`为 ${targetName} 切换模型`}
+                    onClick={() => openAgentDialog("model", item.profile!)}
+                  >
+                    <AiModelIcon size={12} aria-hidden="true" />
+                    <span>切换模型</span>
+                  </button>
+                ) : null}
               </div>
             );
+          }
           case "paused":
             return (
               <div key={item.key} className={s.paused} data-testid="group-paused">

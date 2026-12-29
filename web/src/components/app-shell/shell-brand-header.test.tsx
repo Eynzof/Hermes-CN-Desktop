@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SoftwareUpdateState } from "@hermes/protocol";
 import { DESKTOP_VERSION, versionLabel } from "@/lib/build-info";
 import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
-import { ShellBrandHeader } from "./shell-brand-header";
+import { RailBrandHeader, ShellBrandHeader, resolveVersionTag } from "./shell-brand-header";
 
 const updateMock = vi.hoisted(() => ({
   supported: true,
@@ -211,5 +211,89 @@ describe("ShellBrandHeader", () => {
     expect(css).not.toContain("--h-color-success");
     expect(readyRule).toContain("var(--h-user-bubble-bg)");
     expect(readyRule).toContain("var(--h-user-bubble-fg)");
+  });
+
+  it("renders RailBrandHeader and compact version tag states within 72px rail budget without losing full title/aria-label", () => {
+    const baseState: SoftwareUpdateState = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.0.8",
+    };
+
+    expect(
+      resolveVersionTag(
+        {
+          ...baseState,
+          phase: "available",
+          targets: [
+            { kind: "app", version: "1.0.9", currentVersion: "1.0.8", notes: null, publishedAt: null, size: null },
+          ],
+        },
+        true,
+        "v1.0.8",
+        { compact: true },
+      ),
+    ).toMatchObject({
+      tone: "available",
+      iconKind: "arrow",
+      label: "1.0.9",
+      title: "发现新版本 v1.0.9，点击前往更新",
+      ariaLabel: "发现新版本 v1.0.9，点击前往更新",
+    });
+
+    expect(
+      resolveVersionTag({ ...baseState, phase: "available" }, true, "v1.0.8", { compact: true }),
+    ).toMatchObject({ label: "更新", iconKind: "arrow" });
+
+    expect(
+      resolveVersionTag({ ...baseState, phase: "downloading", progress: null }, true, "v1.0.8", {
+        compact: true,
+      }),
+    ).toMatchObject({ label: "下载", iconKind: "spinner" });
+
+    expect(
+      resolveVersionTag({ ...baseState, phase: "applying" }, true, "v1.0.8", { compact: true }),
+    ).toMatchObject({ label: "升级", iconKind: "spinner" });
+
+    expect(
+      resolveVersionTag({ ...baseState, phase: "waiting" }, true, "v1.0.8", { compact: true }),
+    ).toMatchObject({ label: "待升级", iconKind: "arrow" });
+
+    expect(
+      resolveVersionTag(
+        {
+          ...baseState,
+          phase: "error",
+          error: { code: "download_failed", message: "下载失败", detail: "" },
+        },
+        true,
+        "v1.0.8",
+        { compact: true },
+      ),
+    ).toMatchObject({ label: "失败", iconKind: "warn", tone: "error" });
+
+    updateMock.state = {
+      ...baseState,
+      phase: "ready",
+      targets: [
+        { kind: "app", version: "1.0.9", currentVersion: "1.0.8", notes: null, publishedAt: null, size: null },
+      ],
+    };
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <RailBrandHeader />
+        <Routes>
+          <Route path="*" element={<LocationEcho />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const header = screen.getByTestId("rail-brand-header");
+    expect(header.querySelector("svg")?.getAttribute("width")).toBe("24");
+    const pill = screen.getByTestId("shell-version-pill");
+    expect(pill.getAttribute("data-compact")).toBe("true");
+    expect(pill.textContent).toBe("待重启");
+    expect(pill.getAttribute("title")).toBe("新版本 v1.0.9 已就绪，点击重启更新");
+    fireEvent.click(pill);
+    expect(screen.getByTestId("location").textContent).toBe("/updates");
   });
 });

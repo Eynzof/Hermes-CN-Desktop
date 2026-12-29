@@ -72,7 +72,7 @@ export function canEditAgentProfile(profile: { isDefault: boolean } | undefined,
   return !!agent || !profile.isDefault;
 }
 
-type OpenAgentDialog = (kind: AgentDialogKind, profile: string) => void;
+export type OpenAgentDialog = (kind: AgentDialogKind, profile: string) => void;
 
 /**
  * 编辑某个档案的资料、人格、模型的三个编辑框。`open` 打开，`element` 放进页面里。
@@ -91,6 +91,11 @@ export function useAgentDialogs(): {
 }
 
 const AgentDialogsContext = createContext<OpenAgentDialog | null>(null);
+
+/** 读取页面级 AgentDialogsProvider 提供的弹窗调度器；未包裹时返回 null 安全降级。 */
+export function useOpenAgentDialog(): OpenAgentDialog | null {
+  return useContext(AgentDialogsContext);
+}
 
 /**
  * 把资料卡打开的编辑框放到页面一级：群聊里「正在回复…」那一行答完就没了，

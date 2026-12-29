@@ -81,6 +81,11 @@ export type GroupTimelineItem =
       tone: "info" | "warn" | "error";
       text: string;
       at: number;
+      memberId?: string;
+      profile?: string;
+      memberName?: string;
+      reasonCode?: string;
+      errorText?: string;
     }
   | {
       type: "paused";
@@ -96,6 +101,31 @@ export type GroupTimelineItem =
     };
 
 export type GroupUserMessageStatus = "queued" | "unanswered" | "unreadable";
+
+const MODEL_CONFIG_FAILURE_REASON_CODES = new Set([
+  "missing_config", "model_unavailable", "provider_auth_or_access",
+  "provider_quota_limit", "provider_rate_limit", "provider_server_error", "context_overflow",
+]);
+
+const NON_MODEL_FAILURE_REASON_CODES = new Set([
+  "cancelled", "user_stop", "stopped", "max_rounds", "max_messages", "silent_round",
+  "queued_expired", "delivery_timeout", "runtime_offline", "runtime_draining",
+  "handoff_interrupted", "history_unreadable", "agent_blocked", "member_unavailable",
+]);
+
+const MODEL_CONFIG_FAILURE_ERROR_RE =
+  /\b(?:http\s*)?(?:401|402|403|404|429)\b|\bmodel\b[^.\n]{0,160}\b(?:is(?:n't| not)\s+(?:loaded|available|found|supported|valid)|does\s+not\s+exist|not\s+found|not\s+loaded|unavailable|deprecated)\b|\b(?:not\s+loaded|currently\s+serving|model[_ ]not[_ ]found|unknown\s+model|invalid\s+model|no\s+such\s+model|does\s+not\s+exist|missing[_ ]config|unauthori[sz]ed|forbidden|invalid[_ ]api[_ ]key|incorrect\s+api\s+key|missing\s+api\s+key|no\s+api\s+key|api\s+key\s+not\s+valid|authentication\s*(?:failed|error)?|access\s+denied|launch_credentials_unavailable|unsupported_country_region_territory|rate[_ ]?limit(?:ed)?|too\s+many\s+requests|quota\s+exceeded|insufficient[_ ](?:balance|quota|credit)|credit\s+balance|payment\s+required|provider\s+(?:said|error|unavailable|not\s+configured|failed)|invalid\s+provider|unknown\s+provider|invalid\s+endpoint|endpoint\s+(?:not\s+found|unavailable|invalid|error)|base[_ ]?url|declared\s+by\s+multiple\s+configured\s+providers|does\s+not\s+support\s+(?:tools|function\s+calling|images|vision|multimodal|reasoning))\b|模型[^。\n]{0,40}(?:不可用|不存在|未加载|无效|未配置|还没配置|不支持)|鉴权失败|密钥无效|拒绝了\s*API\s*Key|尚未配置模型服务|访问凭证|无权访问|余额不足|额度不足|欠费|限流|请求过于频繁|模型配置|模型服务|当前模型不支持|服务商|端点/i;
+
+/** 判断成员回合失败是否由模型 / 鉴权 / 限流 / 端点等模型配置问题引起，避免对取消、轮次上限等误触发切换模型。 */
+export function isModelConfigFailure(reasonCode?: string, errorText?: string): boolean {
+  const code = (reasonCode ?? "").trim().toLowerCase();
+  if (code) {
+    if (MODEL_CONFIG_FAILURE_REASON_CODES.has(code)) return true;
+    if (NON_MODEL_FAILURE_REASON_CODES.has(code)) return false;
+  }
+  const text = (errorText ?? "").trim();
+  return text ? MODEL_CONFIG_FAILURE_ERROR_RE.test(text) : false;
+}
 
 /**
  * 用户消息排队到哪了，和内核挑下一轮讨论的规则一致（hosted_room_discussion._pending_discussion）：
@@ -427,8 +457,11 @@ export function buildGroupTimeline(
   const tools = toolsByMessage(events);
   const items: GroupTimelineItem[] = [];
   const lastInThread = new Map<string, { seq: number; author: string; quote: string; isUser: boolean }>();
-  const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string) => {
-    items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at });
+  type NoticeMeta = Partial<
+    Pick<Extract<GroupTimelineItem, { type: "notice" }>, "memberId" | "profile" | "memberName" | "reasonCode" | "errorText">
+  >;
+  const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string, extra?: NoticeMeta) => {
+    items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at, ...extra });
   };
 
   for (const event of events) {
@@ -537,9 +570,27 @@ export function buildGroupTimeline(
           }
         }
         break;
-      case "turn.failed":
-        notice(event, "error", `${nameOf(memberId)} 没能回复${reason ? `：${reason}` : ""}`);
+      case "turn.failed": {
+        const id = memberId || (event.actor.kind === "member" ? event.actor.id : "");
+        const member = id ? roster.get(id) : undefined;
+        const displayName = nameOf(id, event.actor.kind === "member" ? event.actor.display_name : undefined);
+        const profile = str(event.actor.profile).trim() || str(payload.profile).trim() || member?.profile || undefined;
+        const rawError = str(payload.error).trim();
+        const rawReason = str(payload.reason).trim();
+        const errorText =
+          (rawError && rawError.toLowerCase() !== "unknown" ? rawError : "") ||
+          (rawReason && rawReason.toLowerCase() !== "unknown" ? rawReason : "") ||
+          reason ||
+          undefined;
+        notice(event, "error", `${displayName} 没能回复${reason ? `：${reason}` : ""}`, {
+          ...(id ? { memberId: id } : {}),
+          ...(profile ? { profile } : {}),
+          ...(displayName ? { memberName: displayName } : {}),
+          ...(code ? { reasonCode: code } : {}),
+          ...(errorText ? { errorText } : {}),
+        });
         break;
+      }
       case "turn.cancelled":
         notice(event, "info", `${nameOf(memberId)} 的回复已取消`);
         break;

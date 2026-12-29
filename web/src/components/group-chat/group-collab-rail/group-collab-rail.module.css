@@ -336,6 +336,28 @@
   font-family: var(--h-font-mono);
 }
 
+.memberModelBtn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.memberModelBtn:hover {
+  border-color: var(--h-line);
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
 .memberLive {
   font-weight: 500;
 }
