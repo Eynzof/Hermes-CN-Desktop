@@ -1,25 +1,78 @@
+import { createElement, type ComponentProps } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { isImageReference, isLikelyLocalFilePath } from "@/lib/message-images";
-import {
-  computeCodeFenceLineStates,
-  isHorizontalWs,
-  parseCommonMarkLinePrefix,
-  stripLeadingColumns,
-  type CodeBlockLineState,
-  type LinePrefixInfo,
-} from "./rich-copy.markdown-blocks";
-
-export {
-  computeCodeFenceLineStates,
-  parseCommonMarkLinePrefix,
-  stripLeadingColumns,
-  type CodeBlockLineState,
-  type LinePrefixInfo,
-};
 
 const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
 const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const ASCII_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
-const TRAILING_QUOTED_TITLE_RE = /\s+(?:"[^"\n]*"|'[^'\n]*')\s*$/;
+const WIN_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+const TRAILING_QUOTED_TITLE_RE = /\s+(?:"[^"]*"|'[^']*')\s*$/;
+const CONTAINER_PREFIX_ONLY_RE = /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]*$/;
+const CONTAINER_PREFIX_HEAD_RE = /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*/;
+
+interface MdastOffsetPoint {
+  offset?: number;
+}
+
+interface MdastPosition {
+  start?: MdastOffsetPoint;
+  end?: MdastOffsetPoint;
+}
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  url?: string;
+  alt?: string | null;
+  title?: string | null;
+  identifier?: string;
+  label?: string | null;
+  depth?: number;
+  ordered?: boolean | null;
+  start?: number | null;
+  checked?: boolean | null;
+  align?: Array<"left" | "center" | "right" | null> | null;
+  children?: MdastNode[];
+  position?: MdastPosition;
+}
+
+interface MdastRoot extends MdastNode {
+  type: "root";
+  children: MdastNode[];
+}
+
+interface OffsetRange {
+  start: number;
+  end: number;
+}
+
+interface PendingEdit {
+  origStart: number;
+  origEnd: number;
+  replacement: string;
+}
+
+interface OffsetEdit {
+  origStart: number;
+  origEnd: number;
+  normStart: number;
+  normEnd: number;
+}
+
+// 模块级单例捕获插件：复用 Streamdown 自身 processor 缓存，清空 children 保证零渲染、零 preload、零 DOM 副作用。
+let capturedAst: MdastRoot | null = null;
+const captureAndClearAstPlugin = () => (tree: MdastRoot) => {
+  capturedAst = { ...tree, children: tree.children };
+  tree.children = [];
+};
+
+const STATIC_REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  captureAndClearAstPlugin,
+] as unknown as ComponentProps<typeof Streamdown>["remarkPlugins"];
+const EMPTY_REHYPE_PLUGINS: NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]> = [];
+const STATIC_LINK_SAFETY = { enabled: false } as const;
 
 export function isLocalFilesystemTarget(target: string): boolean {
   const trimmed = target.trim();
@@ -38,35 +91,78 @@ function escapeHtmlAttrLocal(value: string): string {
   return escapeHtmlTextLocal(value).replace(/"/g, "&quot;");
 }
 
-function normalizeRefLabel(label: string): string {
-  return label.trim().replace(/\s+/g, " ").toLowerCase();
+function normalizeIdentifier(value: string): string {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-/** 跳过行内允许的水平空白及至多一个换行符（CommonMark §6.3：不跨空行）。 */
-function skipInlineWs(text: string, start: number): number {
-  let pos = start;
-  let sawNewline = false;
-  while (pos < text.length) {
-    const ch = text[pos];
-    if (ch === " " || ch === "\t") {
-      pos += 1;
-      continue;
+function decodeAstImageUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (isLocalFilesystemTarget(trimmed)) {
+    try {
+      return decodeURI(trimmed);
+    } catch {
+      return trimmed;
     }
-    if (ch === "\n" && !sawNewline) {
-      // 若下一行仍是空行则不越过段落边界
-      let probe = pos + 1;
-      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
-      if (probe < text.length && text[probe] === "\n") break;
-      sawNewline = true;
-      pos += 1;
-      continue;
-    }
-    break;
   }
-  return pos;
+  return trimmed;
 }
 
-/** 扫描 CommonMark 行内代码跨度（支持任意长度反引号序列），找不到配对则返回 -1。 */
+function parseRawMdast(markdown: string): MdastRoot {
+  if (!markdown || /^[ \t\n\r\f]*$/.test(markdown)) {
+    return { type: "root", children: [] };
+  }
+  capturedAst = null;
+  try {
+    renderToStaticMarkup(
+      createElement(
+        Streamdown,
+        {
+          mode: "static",
+          isAnimating: false,
+          parseIncompleteMarkdown: false,
+          controls: false,
+          linkSafety: STATIC_LINK_SAFETY,
+          remarkPlugins: STATIC_REMARK_PLUGINS,
+          rehypePlugins: EMPTY_REHYPE_PLUGINS,
+        },
+        markdown,
+      ),
+    );
+    return capturedAst ?? { type: "root", children: [] };
+  } finally {
+    capturedAst = null;
+  }
+}
+
+function collectCodeSpans(root: MdastRoot): OffsetRange[] {
+  const spans: OffsetRange[] = [];
+  const walk = (node: MdastNode) => {
+    if (node.type === "code" || node.type === "inlineCode") {
+      const start = node.position?.start?.offset;
+      const end = node.position?.end?.offset;
+      if (typeof start === "number" && typeof end === "number" && end > start) {
+        spans.push({ start, end });
+      }
+      return;
+    }
+    if (node.children) {
+      for (const child of node.children) walk(child);
+    }
+  };
+  walk(root);
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+function overlapsRange(spans: readonly OffsetRange[], start: number, end: number): boolean {
+  for (const span of spans) {
+    if (span.start >= end) break;
+    if (span.end > start) return true;
+  }
+  return false;
+}
+
 function findCodeSpanEnd(text: string, start: number): number {
   let ticks = 0;
   while (start + ticks < text.length && text[start + ticks] === "`") ticks += 1;
@@ -85,17 +181,16 @@ function findCodeSpanEnd(text: string, start: number): number {
   return -1;
 }
 
-/** 从 `start`（指向 `[`）扫描平衡方括号内容，支持嵌套 `[...]` 与跨行（不越空行）。 */
-function parseBalancedBrackets(text: string, start: number): { content: string; end: number } | null {
-  if (text[start] !== "[") return null;
+function findBalancedBracketEnd(text: string, openPos: number): number {
+  if (text[openPos] !== "[") return -1;
   let depth = 0;
-  let pos = start;
+  let pos = openPos;
   while (pos < text.length) {
     const ch = text[pos]!;
     if (ch === "\n") {
       let probe = pos + 1;
-      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
-      if (probe < text.length && text[probe] === "\n") return null;
+      while (probe < text.length && (text[probe] === " " || text[probe] === "\t")) probe += 1;
+      if (probe < text.length && text[probe] === "\n") return -1;
     }
     if (ch === "\\" && pos + 1 < text.length && ASCII_PUNCT_RE.test(text[pos + 1]!)) {
       pos += 2;
@@ -108,583 +203,466 @@ function parseBalancedBrackets(text: string, start: number): { content: string; 
         continue;
       }
     }
-    if (ch === "[") {
-      depth += 1;
-    } else if (ch === "]") {
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
       depth -= 1;
-      if (depth === 0) {
-        return { content: text.slice(start + 1, pos), end: pos + 1 };
-      }
+      if (depth === 0) return pos;
     }
     pos += 1;
   }
-  return null;
+  return -1;
 }
 
-/**
- * 解析 CommonMark 链接/图片 destination：
- * - 允许前导空格与单个换行（`(\n  /Users/demo/b.png\n)`）；
- * - 完整保留 Windows 路径（`C:\图片\生成.png`、`<C:\图片\生成.png>`）中的反斜杠；
- * - 对非 Windows 路径仅按 CommonMark §2.4 反转义 ASCII 标点，支持平衡括号路径。
- */
-function parseDestination(
-  text: string,
-  start: number,
-  stopAtCloseParen: boolean,
-): { destination: string; end: number } | null {
-  const pos = stopAtCloseParen ? skipInlineWs(text, start) : (() => {
-    let p = start;
-    while (p < text.length && isHorizontalWs(text[p])) p += 1;
-    return p;
-  })();
-  if (pos >= text.length) return null;
-
-  if (text[pos] === "<") {
-    const isWin = WINDOWS_PATH_PREFIX_RE.test(text.slice(pos + 1));
-    let cur = pos + 1;
-    let out = "";
-    while (cur < text.length) {
-      const ch = text[cur]!;
-      if (!isWin && ch === "\\" && cur + 1 < text.length && ASCII_PUNCT_RE.test(text[cur + 1]!)) {
-        out += text[cur + 1]!;
-        cur += 2;
-        continue;
-      }
-      if (ch === ">") {
-        const dest = out.trim();
-        return dest ? { destination: dest, end: cur + 1 } : null;
-      }
-      if (ch === "\n" || ch === "\r" || ch === "<") return null;
-      out += ch;
-      cur += 1;
-    }
-    return null;
-  }
-
-  const isWin = WINDOWS_PATH_PREFIX_RE.test(text.slice(pos));
-  let cur = pos;
-  let parenDepth = 0;
-  let out = "";
-  while (cur < text.length) {
-    const ch = text[cur]!;
-    if (!isWin && ch === "\\" && cur + 1 < text.length && ASCII_PUNCT_RE.test(text[cur + 1]!)) {
-      out += text[cur + 1]!;
-      cur += 2;
-      continue;
-    }
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") break;
-    if (ch === "(") {
-      parenDepth += 1;
-      out += ch;
-      cur += 1;
-      continue;
-    }
-    if (ch === ")") {
-      if (parenDepth === 0) {
-        if (stopAtCloseParen) break;
-        out += ch;
-        cur += 1;
-        continue;
-      }
-      parenDepth -= 1;
-      out += ch;
-      cur += 1;
-      continue;
-    }
-    out += ch;
-    cur += 1;
-  }
-
-  if (!out || parenDepth !== 0) return null;
-  return { destination: out, end: cur };
-}
-
-/** 跳过可选引号/括号包裹的 title（允许内部单换行，不跨空行）。 */
-function skipOptionalTitle(text: string, start: number, allowNewline = true): number {
-  const pos = allowNewline ? skipInlineWs(text, start) : (() => {
-    let p = start;
-    while (p < text.length && isHorizontalWs(text[p])) p += 1;
-    return p;
-  })();
-  if (pos >= text.length) return start;
-  const open = text[pos];
-  if (open !== "\"" && open !== "'" && open !== "(") return start;
-  const close = open === "(" ? ")" : open;
-  let cur = pos + 1;
-  while (cur < text.length) {
-    const ch = text[cur]!;
+function findBalancedParenEnd(text: string, openPos: number): number {
+  if (text[openPos] !== "(") return -1;
+  let depth = 0;
+  let pos = openPos;
+  let quote: string | null = null;
+  while (pos < text.length) {
+    const ch = text[pos]!;
     if (ch === "\n") {
-      if (!allowNewline) return start;
-      let probe = cur + 1;
-      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
-      if (probe < text.length && text[probe] === "\n") return start;
+      let probe = pos + 1;
+      while (probe < text.length && (text[probe] === " " || text[probe] === "\t")) probe += 1;
+      if (probe < text.length && text[probe] === "\n") return -1;
     }
-    if (ch === "\\" && cur + 1 < text.length && ASCII_PUNCT_RE.test(text[cur + 1]!)) {
-      cur += 2;
-      continue;
-    }
-    if (ch === close) return cur + 1;
-    cur += 1;
-  }
-  return start;
-}
-
-function isStandaloneTitleLine(rest: string): boolean {
-  const trimmed = rest.trim();
-  if (!trimmed) return false;
-  const end = skipOptionalTitle(trimmed, 0, false);
-  return end > 0 && end === trimmed.length;
-}
-
-/**
- * 解析行内 `(destination [title])`（CommonMark §6.3）：
- * 支持 `(` 后、目标与标题间、标题与 `)` 间及多行标题内换行，以及含裸空格的本地图片路径。
- */
-function parseInlineTarget(
-  text: string,
-  start: number,
-  isImage: boolean,
-): { destination: string; end: number } | null {
-  if (text[start] !== "(") return null;
-
-  const dest = parseDestination(text, start + 1, true);
-  if (dest) {
-    let pos = skipInlineWs(text, dest.end);
-    if (pos < text.length && text[pos] !== ")") {
-      // CommonMark §6.3: 目标与标题之间必须有空白（含换行）
-      if (pos > dest.end) {
-        const afterTitle = skipOptionalTitle(text, pos, true);
-        if (afterTitle > pos) {
-          pos = skipInlineWs(text, afterTitle);
-        }
-      }
-    }
-    if (text[pos] === ")") {
-      return { destination: dest.destination, end: pos + 1 };
-    }
-  }
-
-  // 含空格裸本地图片路径兜底（如 `![a](C:/图片/生成 结果.png)`、`![b](/Users/demo/my photo.png)`）
-  if (isImage) {
-    let cur = start + 1;
-    let depth = 0;
-    while (cur < text.length) {
-      const ch = text[cur]!;
-      if (ch === "\n") {
-        let probe = cur + 1;
-        while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
-        if (probe < text.length && text[probe] === "\n") return null;
-      }
-      if (ch === "(") {
-        depth += 1;
-      } else if (ch === ")") {
-        if (depth === 0) break;
-        depth -= 1;
-      }
-      cur += 1;
-    }
-    if (text[cur] !== ")") return null;
-    const rawInside = text.slice(start + 1, cur).trim();
-    if (!rawInside || rawInside.startsWith("<")) return null;
-    const candidate = rawInside.replace(TRAILING_QUOTED_TITLE_RE, "").trim();
-    if (candidate && !candidate.includes("\n") && (isLocalFilesystemTarget(candidate) || isImageReference(candidate))) {
-      return { destination: candidate, end: cur + 1 };
-    }
-  }
-
-  return null;
-}
-
-function parseRefDefDestinationOnLine(raw: string): { destination: string; hasTitle: boolean } | null {
-  const dest = parseDestination(raw, 0, false);
-  if (dest) {
-    let rest = dest.end;
-    while (rest < raw.length && isHorizontalWs(raw[rest])) rest += 1;
-    if (rest === raw.length) return { destination: dest.destination, hasTitle: false };
-    const afterTitle = skipOptionalTitle(raw, rest, false);
-    if (afterTitle > rest) {
-      let tail = afterTitle;
-      while (tail < raw.length && isHorizontalWs(raw[tail])) tail += 1;
-      if (tail === raw.length) return { destination: dest.destination, hasTitle: true };
-    }
-  }
-
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.startsWith("<")) return null;
-  const withoutTitle = trimmed.replace(TRAILING_QUOTED_TITLE_RE, "").trim();
-  if (withoutTitle && (isLocalFilesystemTarget(withoutTitle) || isImageReference(withoutTitle))) {
-    return { destination: withoutTitle, hasTitle: withoutTitle.length !== trimmed.length };
-  }
-  return null;
-}
-
-export interface MarkdownReferenceDefs {
-  defs: Map<string, string>;
-  defLines: Map<number, string>;
-}
-
-/**
- * 扫描全部非代码行中的 CommonMark 引用定义：
- * 支持顶层、带 Tab 引用（`>\t[pic]: ...`）、列表内（`- [pic]:\n  ...`）、嵌套引用列表（`> - [pic]: ...`）与多行定义。
- */
-export function extractMarkdownReferenceDefs(
-  lines: readonly string[],
-  blockStates: readonly CodeBlockLineState[] = computeCodeFenceLineStates(lines),
-): MarkdownReferenceDefs {
-  const defs = new Map<string, string>();
-  const defLines = new Map<number, string>();
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const state = blockStates[i];
-    if (!state || state.inCode || state.isBlank) continue;
-
-    const rest = state.contentRest;
-    if (!rest.startsWith("[")) continue;
-
-    const labelBracket = parseBalancedBrackets(rest, 0);
-    if (!labelBracket) continue;
-    const normLabel = normalizeRefLabel(labelBracket.content);
-    if (!normLabel || rest[labelBracket.end] !== ":") continue;
-
-    const afterColon = rest.slice(labelBracket.end + 1);
-    let parsed: { destination: string; hasTitle: boolean } | null = null;
-    const consumed: number[] = [];
-
-    if (afterColon.trim()) {
-      parsed = parseRefDefDestinationOnLine(afterColon);
-      if (parsed) consumed.push(i);
-    } else if (i + 1 < lines.length) {
-      const next = blockStates[i + 1];
-      if (
-        next &&
-        !next.inCode &&
-        !next.isBlank &&
-        !next.hasListMarker &&
-        next.bqDepth === state.bqDepth &&
-        next.contentRest.trim()
-      ) {
-        parsed = parseRefDefDestinationOnLine(next.contentRest);
-        if (parsed) consumed.push(i, i + 1);
-      }
-    }
-
-    if (!parsed || consumed.length === 0) continue;
-
-    const lastIdx = consumed[consumed.length - 1]!;
-    if (!parsed.hasTitle && lastIdx + 1 < lines.length) {
-      const maybeTitle = blockStates[lastIdx + 1];
-      if (
-        maybeTitle &&
-        !maybeTitle.inCode &&
-        !maybeTitle.isBlank &&
-        !maybeTitle.hasListMarker &&
-        maybeTitle.bqDepth === state.bqDepth &&
-        isStandaloneTitleLine(maybeTitle.contentRest)
-      ) {
-        consumed.push(lastIdx + 1);
-      }
-    }
-
-    if (!defs.has(normLabel)) defs.set(normLabel, parsed.destination);
-    for (const lineIdx of consumed) defLines.set(lineIdx, parsed.destination);
-    i = consumed[consumed.length - 1]!;
-  }
-
-  return { defs, defLines };
-}
-
-interface ScannedMediaNode {
-  isImage: boolean;
-  start: number;
-  end: number;
-  label: string;
-  destination: string;
-}
-
-/** 从 `pos`（指向 `![` 或 `[`）解析 CommonMark 图片或链接节点（行内 / 完整引用 / 折叠引用 / 快捷引用）。 */
-function parseMediaAt(
-  text: string,
-  pos: number,
-  defs: ReadonlyMap<string, string>,
-): ScannedMediaNode | null {
-  const isImage = text[pos] === "!" && text[pos + 1] === "[";
-  const bracketStart = isImage ? pos + 1 : pos;
-  if (text[bracketStart] !== "[") return null;
-
-  const altBracket = parseBalancedBrackets(text, bracketStart);
-  if (!altBracket) return null;
-
-  const nextChar = text[altBracket.end];
-  if (nextChar === "(") {
-    const inline = parseInlineTarget(text, altBracket.end, isImage);
-    if (inline) {
-      return {
-        isImage,
-        start: pos,
-        end: inline.end,
-        label: altBracket.content,
-        destination: inline.destination,
-      };
-    }
-  }
-
-  if (nextChar === "[") {
-    const refBracket = parseBalancedBrackets(text, altBracket.end);
-    if (refBracket) {
-      const key = normalizeRefLabel(refBracket.content || altBracket.content);
-      const dest = key ? defs.get(key) : undefined;
-      if (dest !== undefined) {
-        return {
-          isImage,
-          start: pos,
-          end: refBracket.end,
-          label: altBracket.content,
-          destination: dest,
-        };
-      }
-    }
-  }
-
-  const shortcutKey = normalizeRefLabel(altBracket.content);
-  const shortcutDest = shortcutKey ? defs.get(shortcutKey) : undefined;
-  if (shortcutDest !== undefined) {
-    return {
-      isImage,
-      start: pos,
-      end: altBracket.end,
-      label: altBracket.content,
-      destination: shortcutDest,
-    };
-  }
-
-  return null;
-}
-
-/**
- * CommonMark §6.4 图片纯文本 alt 提取：
- * 递归剥离标签内嵌套图片与链接语法，仅提取纯文本（绝不触发内层图片读取，杜绝 alt 泄露本地路径）。
- */
-export function extractPlainAltText(
-  rawLabel: string,
-  defs: ReadonlyMap<string, string>,
-  depth = 0,
-): string {
-  if (!rawLabel) return "";
-  if (depth >= 6) return rawLabel.replace(/\s+/g, " ").trim();
-
-  let out = "";
-  let pos = 0;
-  while (pos < rawLabel.length) {
-    const ch = rawLabel[pos]!;
-    if (ch === "\\" && pos + 1 < rawLabel.length && ASCII_PUNCT_RE.test(rawLabel[pos + 1]!)) {
-      out += rawLabel[pos + 1]!;
+    if (ch === "\\" && pos + 1 < text.length && ASCII_PUNCT_RE.test(text[pos + 1]!)) {
       pos += 2;
       continue;
     }
-    if (ch === "`") {
-      const codeEnd = findCodeSpanEnd(rawLabel, pos);
-      if (codeEnd > pos) {
-        let ticks = 0;
-        while (pos + ticks < codeEnd && rawLabel[pos + ticks] === "`") ticks += 1;
-        out += rawLabel.slice(pos + ticks, codeEnd - ticks);
-        pos = codeEnd;
-        continue;
-      }
+    if (quote) {
+      if (ch === quote) quote = null;
+      pos += 1;
+      continue;
     }
-    if ((ch === "!" && rawLabel[pos + 1] === "[") || ch === "[") {
-      const node = parseMediaAt(rawLabel, pos, defs);
-      if (node) {
-        out += extractPlainAltText(node.label, defs, depth + 1);
-        pos = node.end;
-        continue;
-      }
+    if ((ch === "\"" || ch === "'") && pos > openPos && /\s/.test(text[pos - 1]!)) {
+      quote = ch;
+      pos += 1;
+      continue;
     }
-    out += ch === "\n" ? " " : ch;
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return pos;
+    }
     pos += 1;
   }
-
-  return out
-    .replace(/\*\*([^*\n]+?)\*\*/g, "$1")
-    .replace(/~~([^~\n]+?)~~/g, "$1")
-    .replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1$2")
-    .replace(/[ \t]+/g, " ")
-    .trim();
+  return -1;
 }
 
-function stripLocalImagesInSpan(span: string, defs: ReadonlyMap<string, string>): string {
-  let out = "";
-  let pos = 0;
-  while (pos < span.length) {
-    if (span[pos] === "`") {
-      const codeEnd = findCodeSpanEnd(span, pos);
-      if (codeEnd > pos) {
-        out += span.slice(pos, codeEnd);
-        pos = codeEnd;
-        continue;
-      }
-    }
-    if (span[pos] === "!" && span[pos + 1] === "[") {
-      const node = parseMediaAt(span, pos, defs);
-      if (node && node.isImage) {
-        if (isLocalFilesystemTarget(node.destination)) {
-          out += extractPlainAltText(node.label, defs);
-          pos = node.end;
-          continue;
-        }
-        // 外链图片若 alt 内嵌本地图片或链接，同样剥离内层本地路径
-        const safeAlt = extractPlainAltText(node.label, defs);
-        if (safeAlt !== node.label && node.label.includes("[")) {
-          out += `![${safeAlt}](${node.destination})`;
-          pos = node.end;
-          continue;
-        }
-      }
-    }
-    out += span[pos]!;
-    pos += 1;
+/** 仅对代码区间外的含空格裸本地路径或含转义冲突的 Windows 路径做最小预处理，使 remark-parse 精确识别。 */
+function computeDestReplacement(rawSlice: string, alreadyBracketed: boolean): string | null {
+  if (!rawSlice || /[\n\r<>]/.test(rawSlice)) return null;
+  const isWin = WINDOWS_PATH_PREFIX_RE.test(rawSlice);
+  const isLocal = isLocalFilesystemTarget(rawSlice) || (isWin && isImageReference(rawSlice));
+  if (!isLocal) return null;
+  const escaped = isWin ? rawSlice.replace(WIN_PUNCT_ESCAPE_RE, "\\\\$1") : rawSlice;
+  if (alreadyBracketed) {
+    return escaped !== rawSlice ? escaped : null;
   }
-  return out;
+  const needsAngle = /[ \t]/.test(escaped);
+  if (!needsAngle && escaped === rawSlice) return null;
+  return needsAngle ? `<${escaped}>` : escaped;
+}
+
+function inspectDestinationFragment(
+  src: string,
+  fragStart: number,
+  fragEnd: number,
+  edits: PendingEdit[],
+): void {
+  let start = fragStart;
+  while (start < fragEnd && (src[start] === " " || src[start] === "\t" || src[start] === "\n")) start += 1;
+  let end = fragEnd;
+  while (end > start && (src[end - 1] === " " || src[end - 1] === "\t" || src[end - 1] === "\n")) end -= 1;
+  if (start >= end) return;
+
+  if (src[start] === "<") {
+    const closeGt = src.indexOf(">", start + 1);
+    if (closeGt > start + 1 && closeGt < end) {
+      const inner = src.slice(start + 1, closeGt);
+      const rep = computeDestReplacement(inner, true);
+      if (rep !== null) {
+        edits.push({ origStart: start + 1, origEnd: closeGt, replacement: rep });
+      }
+    }
+    return;
+  }
+
+  const rawText = src.slice(start, end);
+  const titleMatch = TRAILING_QUOTED_TITLE_RE.exec(rawText);
+  const destEnd = titleMatch ? start + titleMatch.index : end;
+  let trimmedEnd = destEnd;
+  while (trimmedEnd > start && (src[trimmedEnd - 1] === " " || src[trimmedEnd - 1] === "\t")) {
+    trimmedEnd -= 1;
+  }
+  if (trimmedEnd <= start) return;
+  const destSlice = src.slice(start, trimmedEnd);
+  const rep = computeDestReplacement(destSlice, false);
+  if (rep !== null) {
+    edits.push({ origStart: start, origEnd: trimmedEnd, replacement: rep });
+  }
+}
+
+/**
+ * 同源两阶段 AST 解析：
+ * 1) 先用 Streamdown 原样解析取得精确 CommonMark `code`/`inlineCode` 区间；
+ * 2) 仅在代码区间外为含空格本地图片路径与 Windows 标点反斜杠做偏移可逆预处理，
+ *    无须改写时零二次解析；发生改写时记录精确 `OffsetEdit` 表供 `text/plain` 零偏移回写。
+ */
+function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] } {
+  const pass1Ast = parseRawMdast(src);
+  if (!src.includes("![") && !src.includes("]:")) {
+    return { ast: pass1Ast, edits: [] };
+  }
+
+  const codeSpans = collectCodeSpans(pass1Ast);
+  const pending: PendingEdit[] = [];
+
+  // 1) 扫描代码区间外的行内图片 `![...](...)`（含嵌套在 alt 内的图片）
+  for (let i = 0; i < src.length - 1; i += 1) {
+    if (src[i] !== "!" || src[i + 1] !== "[") continue;
+    if (overlapsRange(codeSpans, i, i + 2)) continue;
+    const closeBracket = findBalancedBracketEnd(src, i + 1);
+    if (closeBracket === -1 || src[closeBracket + 1] !== "(") continue;
+    const closeParen = findBalancedParenEnd(src, closeBracket + 1);
+    if (closeParen === -1) continue;
+    if (overlapsRange(codeSpans, closeBracket + 1, closeParen + 1)) continue;
+    inspectDestinationFragment(src, closeBracket + 2, closeParen, pending);
+  }
+
+  // 2) 扫描代码区间外的引用定义 `[label]: dest`（支持单行、次行、引用与列表容器内定义）
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < src.length; i += 1) {
+    if (src[i] === "\n") lineStarts.push(i + 1);
+  }
+  for (let li = 0; li < lineStarts.length; li += 1) {
+    const lineStart = lineStarts[li]!;
+    const lineEnd = li + 1 < lineStarts.length ? lineStarts[li + 1]! - 1 : src.length;
+    if (overlapsRange(codeSpans, lineStart, lineEnd)) continue;
+    const line = src.slice(lineStart, lineEnd);
+    const prefixMatch = CONTAINER_PREFIX_HEAD_RE.exec(line);
+    const contentStart = lineStart + (prefixMatch ? prefixMatch[0].length : 0);
+    if (src[contentStart] !== "[") continue;
+    const closeBracket = findBalancedBracketEnd(src, contentStart);
+    if (closeBracket === -1 || closeBracket >= lineEnd || src[closeBracket + 1] !== ":") continue;
+
+    const afterColonStart = closeBracket + 2;
+    if (src.slice(afterColonStart, lineEnd).trim()) {
+      inspectDestinationFragment(src, afterColonStart, lineEnd, pending);
+    } else if (li + 1 < lineStarts.length) {
+      const nextStart = lineStarts[li + 1]!;
+      const nextEnd = li + 2 < lineStarts.length ? lineStarts[li + 2]! - 1 : src.length;
+      if (!overlapsRange(codeSpans, nextStart, nextEnd)) {
+        const nextLine = src.slice(nextStart, nextEnd);
+        const nextPrefix = CONTAINER_PREFIX_HEAD_RE.exec(nextLine);
+        const nextContent = nextStart + (nextPrefix ? nextPrefix[0].length : 0);
+        inspectDestinationFragment(src, nextContent, nextEnd, pending);
+      }
+    }
+  }
+
+  if (pending.length === 0) {
+    return { ast: pass1Ast, edits: [] };
+  }
+
+  pending.sort((a, b) => a.origStart - b.origStart || b.origEnd - a.origEnd);
+  const edits: OffsetEdit[] = [];
+  let normalized = "";
+  let cursor = 0;
+  for (const edit of pending) {
+    if (edit.origStart < cursor) continue;
+    normalized += src.slice(cursor, edit.origStart);
+    const normStart = normalized.length;
+    normalized += edit.replacement;
+    const normEnd = normalized.length;
+    edits.push({
+      origStart: edit.origStart,
+      origEnd: edit.origEnd,
+      normStart,
+      normEnd,
+    });
+    cursor = edit.origEnd;
+  }
+  normalized += src.slice(cursor);
+
+  return { ast: parseRawMdast(normalized), edits };
+}
+
+function mapNormStartToOrig(normOffset: number, edits: readonly OffsetEdit[]): number {
+  let delta = 0;
+  for (const edit of edits) {
+    if (normOffset < edit.normStart) break;
+    if (normOffset < edit.normEnd) return edit.origStart;
+    delta += (edit.normEnd - edit.normStart) - (edit.origEnd - edit.origStart);
+  }
+  return normOffset - delta;
+}
+
+function mapNormEndToOrig(normOffset: number, edits: readonly OffsetEdit[]): number {
+  let delta = 0;
+  for (const edit of edits) {
+    if (normOffset <= edit.normStart) break;
+    if (normOffset <= edit.normEnd) return edit.origEnd;
+    delta += (edit.normEnd - edit.normStart) - (edit.origEnd - edit.origStart);
+  }
+  return normOffset - delta;
+}
+
+function collectDefinitionsMap(root: MdastRoot): Map<string, string> {
+  const defs = new Map<string, string>();
+  const walk = (node: MdastNode) => {
+    if (node.type === "code" || node.type === "inlineCode") return;
+    if (node.type === "definition" && typeof node.identifier === "string") {
+      const id = normalizeIdentifier(node.identifier);
+      if (id && !defs.has(id)) {
+        defs.set(id, decodeAstImageUrl(node.url ?? ""));
+      }
+      return;
+    }
+    if (node.children) {
+      for (const child of node.children) walk(child);
+    }
+  };
+  walk(root);
+  return defs;
+}
+
+function expandDefinitionLineDeletion(src: string, origStart: number, origEnd: number): OffsetRange {
+  const prevNl = src.lastIndexOf("\n", Math.max(0, origStart - 1));
+  const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+  const nextNl = src.indexOf("\n", origEnd);
+  const lineEnd = nextNl === -1 ? src.length : nextNl;
+  const leadPrefix = src.slice(lineStart, origStart);
+  const trailSuffix = src.slice(origEnd, lineEnd);
+  if (CONTAINER_PREFIX_ONLY_RE.test(leadPrefix) && /^[ \t]*$/.test(trailSuffix)) {
+    return {
+      start: lineStart,
+      end: lineEnd < src.length && src[lineEnd] === "\n" ? lineEnd + 1 : lineEnd,
+    };
+  }
+  return { start: origStart, end: origEnd };
 }
 
 /**
  * 仅用于富文本复制附带的 `text/plain` 分支：
- * - 共用统一容器感知代码块保护（围栏 + 列表围栏 + 缩进代码块）；
- * - 按完整段落跨度剥离跨行/单行/引用式/嵌套 alt 本地图片路径并移除本地路径定义行；
- * - 完整保留围栏代码块、缩进代码块、行内代码、段首全角缩进与外链图片。
+ * 基于与聊天渲染器 100% 同源的 Streamdown `mdast` AST，按原串精确偏移替换本地图片与删除本地路径定义，
+ * 完整保留代码块、行内代码、段首全角缩进、普通排版与外链图片（外链图片 alt 若内嵌本地路径亦安全剥离）。
  */
 export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
-  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const blockStates = computeCodeFenceLineStates(lines);
-  const { defs, defLines } = extractMarkdownReferenceDefs(lines, blockStates);
-  const out: string[] = [];
+  const src = String(markdown ?? "").replace(/\r\n?/g, "\n");
+  if (!src) return src;
+  const { ast, edits } = parseMarkdownToAst(src);
+  const defs = collectDefinitionsMap(ast);
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
 
-  for (let i = 0; i < lines.length; ) {
-    const state = blockStates[i]!;
-    const line = lines[i]!;
-
-    if (state.inCode) {
-      out.push(line);
-      i += 1;
-      continue;
-    }
-
-    const defTarget = defLines.get(i);
-    if (defTarget !== undefined && isLocalFilesystemTarget(defTarget)) {
-      i += 1;
-      continue;
-    }
-
-    if (state.isBlank) {
-      out.push(line);
-      i += 1;
-      continue;
-    }
-
-    // 同一 blockquote 深度下连续的非空正文行合并成完整段落跨度处理，覆盖跨行目标/标题。
-    const bqDepth = state.bqDepth;
-    const chunkLines: Array<{ prefix: string; body: string }> = [];
-    while (i < lines.length) {
-      const cur = blockStates[i]!;
-      const curDef = defLines.get(i);
-      if (
-        cur.inCode ||
-        cur.isBlank ||
-        cur.bqDepth !== bqDepth ||
-        (curDef !== undefined && isLocalFilesystemTarget(curDef))
-      ) {
-        break;
-      }
-      const raw = lines[i]!;
-      const bqPrefix = bqDepth > 0 ? raw.slice(0, cur.afterBqPos) : "";
-      const body = bqDepth > 0 ? raw.slice(cur.afterBqPos) : raw;
-      chunkLines.push({ prefix: bqPrefix, body });
-      i += 1;
-    }
-
-    if (bqDepth === 0) {
-      out.push(stripLocalImagesInSpan(chunkLines.map((c) => c.body).join("\n"), defs));
-    } else {
-      const stripped = stripLocalImagesInSpan(chunkLines.map((c) => c.body).join("\n"), defs);
-      const leadPrefix = chunkLines[0]?.prefix ?? "> ";
-      out.push(
-        stripped
-          .split("\n")
-          .map((seg, idx) => `${chunkLines[idx]?.prefix ?? leadPrefix}${seg}`)
-          .join("\n"),
-      );
-    }
-  }
-
-  return out.join("\n");
-}
-
-function formatPlainTextSegment(segment: string): string {
-  const NBSP_TOKEN = "\uE000NBSP\uE001";
-  let escaped = escapeHtmlTextLocal(segment.replace(/&nbsp;/gi, NBSP_TOKEN)).replaceAll(NBSP_TOKEN, "&nbsp;");
-  escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
-  escaped = escaped.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
-  escaped = escaped.replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1<em>$2</em>");
-  return escaped.replace(/\n/g, "<br>");
-}
-
-/**
- * CommonMark 行内渲染（支持完整段落跨度、跨行目标/标题、链接包裹图片与 CommonMark §6.4 纯文本 alt 提取）。
- */
-export function renderMarkdownInlineToHtml(
-  text: string,
-  defs: ReadonlyMap<string, string>,
-  depth = 0,
-): string {
-  let out = "";
-  let textBuf = "";
-  const flushText = () => {
-    if (textBuf) {
-      out += formatPlainTextSegment(textBuf);
-      textBuf = "";
+  const maybeStripNestedAltOnExternalImage = (origStart: number, origEnd: number, alt: string) => {
+    if (origStart + 1 >= origEnd || src[origStart] !== "!" || src[origStart + 1] !== "[") return;
+    const closeBracket = findBalancedBracketEnd(src, origStart + 1);
+    if (closeBracket === -1 || closeBracket >= origEnd) return;
+    const rawLabel = src.slice(origStart + 2, closeBracket);
+    if (
+      rawLabel !== alt &&
+      (rawLabel.includes("![") || rawLabel.includes("](") || rawLabel.includes("]["))
+    ) {
+      replacements.push({ start: origStart + 2, end: closeBracket, text: alt });
     }
   };
 
-  let pos = 0;
-  while (pos < text.length) {
-    if (text[pos] === "`") {
-      const codeEnd = findCodeSpanEnd(text, pos);
-      if (codeEnd > pos) {
-        flushText();
-        let ticks = 0;
-        while (pos + ticks < codeEnd && text[pos + ticks] === "`") ticks += 1;
-        const inner = text.slice(pos + ticks, codeEnd - ticks);
-        out += `<code>${escapeHtmlTextLocal(inner)}</code>`;
-        pos = codeEnd;
-        continue;
+  const walk = (node: MdastNode) => {
+    if (node.type === "code" || node.type === "inlineCode") return;
+
+    const normStart = node.position?.start?.offset;
+    const normEnd = node.position?.end?.offset;
+    const hasPos = typeof normStart === "number" && typeof normEnd === "number" && normEnd > normStart;
+
+    if (node.type === "definition" && hasPos) {
+      const url = decodeAstImageUrl(node.url ?? "");
+      if (isLocalFilesystemTarget(url)) {
+        const origStart = mapNormStartToOrig(normStart, edits);
+        const origEnd = mapNormEndToOrig(normEnd, edits);
+        const range = expandDefinitionLineDeletion(src, origStart, origEnd);
+        replacements.push({ start: range.start, end: range.end, text: "" });
       }
+      return;
     }
 
-    if ((text[pos] === "!" && text[pos + 1] === "[") || text[pos] === "[") {
-      const node = parseMediaAt(text, pos, defs);
-      if (node) {
-        flushText();
-        if (node.isImage) {
-          const safeAlt = extractPlainAltText(node.label, defs);
-          out += `<img src="${escapeHtmlAttrLocal(node.destination)}" alt="${escapeHtmlAttrLocal(safeAlt)}">`;
-        } else {
-          const innerHtml = depth < 4
-            ? renderMarkdownInlineToHtml(node.label, defs, depth + 1)
-            : formatPlainTextSegment(node.label);
-          if (depth === 0 && SAFE_LINK_HREF_RE.test(node.destination)) {
-            out += `<a href="${escapeHtmlAttrLocal(node.destination)}">${innerHtml}</a>`;
-          } else {
-            out += innerHtml;
-          }
-        }
-        pos = node.end;
-        continue;
+    if (node.type === "image" && hasPos) {
+      const url = decodeAstImageUrl(node.url ?? "");
+      const alt = node.alt ?? "";
+      const origStart = mapNormStartToOrig(normStart, edits);
+      const origEnd = mapNormEndToOrig(normEnd, edits);
+      if (isLocalFilesystemTarget(url)) {
+        replacements.push({ start: origStart, end: origEnd, text: alt });
+      } else {
+        maybeStripNestedAltOnExternalImage(origStart, origEnd, alt);
       }
+      return;
     }
 
-    textBuf += text[pos]!;
-    pos += 1;
+    if (node.type === "imageReference" && hasPos) {
+      const id = normalizeIdentifier(node.identifier ?? node.label ?? "");
+      const targetUrl = defs.get(id);
+      const alt = node.alt ?? "";
+      const origStart = mapNormStartToOrig(normStart, edits);
+      const origEnd = mapNormEndToOrig(normEnd, edits);
+      if (targetUrl !== undefined && isLocalFilesystemTarget(targetUrl)) {
+        replacements.push({ start: origStart, end: origEnd, text: alt });
+      } else if (targetUrl !== undefined) {
+        maybeStripNestedAltOnExternalImage(origStart, origEnd, alt);
+      }
+      return;
+    }
+
+    if (node.children) {
+      for (const child of node.children) walk(child);
+    }
+  };
+
+  walk(ast);
+  if (replacements.length === 0) return src;
+
+  replacements.sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = src;
+  let lastAppliedStart = Number.POSITIVE_INFINITY;
+  for (const rep of replacements) {
+    if (rep.end > lastAppliedStart) continue;
+    out = out.slice(0, rep.start) + rep.text + out.slice(rep.end);
+    lastAppliedStart = rep.start;
   }
-
-  flushText();
   return out;
+}
+
+function renderMdastChildren(
+  children: readonly MdastNode[] | undefined,
+  defs: ReadonlyMap<string, string>,
+  joiner = "",
+): string {
+  if (!children?.length) return "";
+  const parts: string[] = [];
+  for (const child of children) {
+    const rendered = renderMdastNode(child, defs);
+    if (rendered) parts.push(rendered);
+  }
+  return parts.join(joiner);
+}
+
+function renderMdastNode(node: MdastNode, defs: ReadonlyMap<string, string>): string {
+  switch (node.type) {
+    case "root":
+      return renderMdastChildren(node.children, defs, "\n");
+    case "heading": {
+      const level = Math.min(6, Math.max(1, node.depth ?? 1));
+      const inner = renderMdastChildren(node.children, defs);
+      return inner ? `<h${level}>${inner}</h${level}>` : "";
+    }
+    case "paragraph": {
+      const inner = renderMdastChildren(node.children, defs);
+      return inner ? `<p>${inner}</p>` : "";
+    }
+    case "blockquote": {
+      const inner = renderMdastChildren(node.children, defs);
+      return inner ? `<blockquote>${inner}</blockquote>` : "";
+    }
+    case "list": {
+      const inner = renderMdastChildren(node.children, defs);
+      if (!inner) return "";
+      if (node.ordered) {
+        const startAttr = typeof node.start === "number" && node.start !== 1 ? ` start="${node.start}"` : "";
+        return `<ol${startAttr}>${inner}</ol>`;
+      }
+      return `<ul>${inner}</ul>`;
+    }
+    case "listItem": {
+      const kids = node.children ?? [];
+      const nonDefKids = kids.filter((k) => k.type !== "definition");
+      const inner =
+        nonDefKids.length === 1 && nonDefKids[0]!.type === "paragraph"
+          ? renderMdastChildren(nonDefKids[0]!.children, defs)
+          : renderMdastChildren(nonDefKids, defs);
+      if (!inner && typeof node.checked !== "boolean") return "";
+      const prefix = typeof node.checked === "boolean" ? (node.checked ? "☑ " : "☐ ") : "";
+      return `<li>${prefix}${inner}</li>`;
+    }
+    case "thematicBreak":
+      return "<hr>";
+    case "code":
+      return `<pre><code>${escapeHtmlTextLocal(node.value ?? "")}</code></pre>`;
+    case "table": {
+      const rows = (node.children ?? []).filter((r) => r.type === "tableRow");
+      if (rows.length === 0) return "";
+      const align = node.align ?? [];
+      const alignAttr = (idx: number) =>
+        align[idx] === "center" || align[idx] === "right" ? ` style="text-align:${align[idx]}"` : "";
+      const renderCells = (row: MdastNode, tag: "th" | "td") =>
+        (row.children ?? [])
+          .map((cell, idx) => `<${tag}${alignAttr(idx)}>${renderMdastChildren(cell.children, defs)}</${tag}>`)
+          .join("");
+      const thead = `<thead><tr>${renderCells(rows[0]!, "th")}</tr></thead>`;
+      const bodyRows = rows.slice(1);
+      const tbody = bodyRows.length
+        ? `<tbody>${bodyRows.map((r) => `<tr>${renderCells(r, "td")}</tr>`).join("")}</tbody>`
+        : "";
+      return `<table>${thead}${tbody}</table>`;
+    }
+    case "strong":
+      return `<strong>${renderMdastChildren(node.children, defs)}</strong>`;
+    case "emphasis":
+      return `<em>${renderMdastChildren(node.children, defs)}</em>`;
+    case "delete":
+      return `<del>${renderMdastChildren(node.children, defs)}</del>`;
+    case "inlineCode":
+      return `<code>${escapeHtmlTextLocal(node.value ?? "")}</code>`;
+    case "break":
+      return "<br>";
+    case "text":
+      return escapeHtmlTextLocal(node.value ?? "").replace(/\n/g, "<br>");
+    case "link": {
+      const inner = renderMdastChildren(node.children, defs);
+      const href = (node.url ?? "").trim();
+      return SAFE_LINK_HREF_RE.test(href) ? `<a href="${escapeHtmlAttrLocal(href)}">${inner}</a>` : inner;
+    }
+    case "linkReference": {
+      const inner = renderMdastChildren(node.children, defs);
+      const href = (defs.get(normalizeIdentifier(node.identifier ?? node.label ?? "")) ?? "").trim();
+      return SAFE_LINK_HREF_RE.test(href) ? `<a href="${escapeHtmlAttrLocal(href)}">${inner}</a>` : inner;
+    }
+    case "image": {
+      const src = decodeAstImageUrl(node.url ?? "");
+      if (!src) return "";
+      const alt = node.alt ?? "";
+      return `<img src="${escapeHtmlAttrLocal(src)}"${alt ? ` alt="${escapeHtmlAttrLocal(alt)}"` : ""}>`;
+    }
+    case "imageReference": {
+      const src = defs.get(normalizeIdentifier(node.identifier ?? node.label ?? "")) ?? "";
+      if (!src) return "";
+      const alt = node.alt ?? "";
+      return `<img src="${escapeHtmlAttrLocal(src)}"${alt ? ` alt="${escapeHtmlAttrLocal(alt)}"` : ""}>`;
+    }
+    case "definition":
+      return "";
+    case "html": {
+      const raw = node.value ?? "";
+      const trimmed = raw.trim();
+      if (/^<br\s*\/?>$/i.test(trimmed)) return "<br>";
+      if (/^(?:&nbsp;)+$/i.test(trimmed)) return trimmed;
+      return escapeHtmlTextLocal(raw);
+    }
+    case "footnoteReference":
+      return `<sup>[${escapeHtmlTextLocal(node.label ?? node.identifier ?? "")}]</sup>`;
+    case "footnoteDefinition": {
+      const inner = renderMdastChildren(node.children, defs);
+      return inner ? `<section>${inner}</section>` : "";
+    }
+    default:
+      return node.children ? renderMdastChildren(node.children, defs) : "";
+  }
+}
+
+/** 基于与聊天渲染器同源的 Streamdown `mdast` AST 输出干净语义 HTML（零手写 CommonMark 扫描器偏差）。 */
+export function markdownToRichHtml(markdown: string): string {
+  const src = String(markdown ?? "").replace(/\r\n?/g, "\n");
+  if (!src || /^[ \t\n\r\f]*$/.test(src)) return "";
+  const { ast } = parseMarkdownToAst(src);
+  const defs = collectDefinitionsMap(ast);
+  return renderMdastNode(ast, defs);
 }
