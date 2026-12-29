@@ -497,4 +497,58 @@ describe("useTimelineScroll bottom inset resilience", () => {
     expect(rafSpy).not.toHaveBeenCalled();
     expect(metrics.getScrollTop()).toBe(720);
   });
+
+  it("skips pinToBottom on ResizeObserver while data-disclosure-animating is active in a finished chat", () => {
+    globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeObserver;
+
+    const { getByTestId, rerender } = render(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "done" }}
+        onHandle={() => {}}
+      />,
+    );
+    const viewport = getByTestId("viewport");
+    const metrics = setupViewportMetrics(viewport, {
+      scrollHeight: 1200,
+      clientHeight: 600,
+      scrollTop: 600,
+    });
+    const observer = RecordingResizeObserver.instances[0]!;
+
+    // User expands a tool block near the bottom: disclosure sets data-disclosure-animating.
+    viewport.dataset.disclosureAnimating = "1";
+    metrics.setScrollHeight(1540);
+    act(() => {
+      observer.trigger();
+    });
+    // scrollTop must stay put so the clicked tool header never catapults upward.
+    expect(metrics.getScrollTop()).toBe(600);
+
+    // While actively streaming, new content still follows bottom even if a disclosure is animating.
+    rerender(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "live" }}
+        onHandle={() => {}}
+      />,
+    );
+    metrics.setScrollHeight(1700);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBeGreaterThanOrEqual(600);
+
+    // Once disclosure finishes and attribute is cleared, normal non-streaming resizes resume pinning.
+    delete viewport.dataset.disclosureAnimating;
+    rerender(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "done" }}
+        onHandle={() => {}}
+      />,
+    );
+    metrics.setScrollHeight(1750);
+    act(() => {
+      observer.trigger();
+    });
+    expect(metrics.getScrollTop()).toBe(1150);
+  });
 });

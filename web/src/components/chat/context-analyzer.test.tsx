@@ -161,19 +161,38 @@ describe("ContextAnalyzer", () => {
     expect(mocks.refetch).not.toHaveBeenCalled();
   });
 
-  it("uses normal speed collapsibles and transitions smoothly when toggling categories and deferred tools", async () => {
-    vi.useFakeTimers();
-    const origGetComputedStyle = window.getComputedStyle;
-    vi.spyOn(window, "getComputedStyle").mockImplementation((el) => ({
-      ...origGetComputedStyle(el),
-      transitionDuration: "0.2s, 0.2s",
-    }));
-    const rafQueue: FrameRequestCallback[] = [];
+  it("uses normal speed collapsibles and transitions smoothly via Monoid Move rAF when toggling categories and deferred tools", async () => {
+    let now = 1_000;
+    let nextRafId = 1;
+    const rafMap = new Map<number, FrameRequestCallback>();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
+      const id = nextRafId++;
+      rafMap.set(id, cb);
+      return id;
     });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      rafMap.delete(id);
+    });
+    const stepRaf = (dtMs: number) => {
+      now += dtMs;
+      const batch = Array.from(rafMap.values());
+      rafMap.clear();
+      batch.forEach((cb) => cb(now));
+    };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.parentElement?.hasAttribute("data-collapsible")) {
+        return { top: 0, left: 0, bottom: 160, right: 320, width: 320, height: 160, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      if (this.hasAttribute("data-collapsible")) {
+        const h = Number.parseFloat(this.style.height);
+        const resolved = Number.isFinite(h) ? h : 160;
+        return { top: 0, left: 0, bottom: resolved, right: 320, width: 320, height: resolved, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
 
     mocks.state = {
       status: "ready",
@@ -198,46 +217,53 @@ describe("ContextAnalyzer", () => {
         expect(chevron.getAttribute("data-open")).toBe("false");
       }
 
-      // Click "技能" -> mounts at 0fr, then double-rAF reveals to data-open="true"
+      // Click "技能" -> mounts synchronously at 0px in "opening" state, moves immediately on frame 1 (no double-rAF dead wait)
       await click("技能");
-      const skillsPanel = host.querySelector("[data-collapsible]")!;
+      const skillsPanel = host.querySelector<HTMLElement>("[data-collapsible]")!;
       expect(skillsPanel.getAttribute("data-speed")).toBe("normal");
-      expect(skillsPanel.getAttribute("data-open")).toBe("false");
+      expect(skillsPanel.getAttribute("data-state")).toBe("opening");
+      expect(skillsPanel.getAttribute("data-open")).toBe("true");
+      expect(skillsPanel.getAttribute("data-duration-ms")).toBe("300");
+      expect(skillsPanel.style.height).toBe("0px");
       expect(button("技能").querySelector("[data-collapsible-chevron]")?.getAttribute("data-open")).toBe("true");
 
       act(() => {
-        rafQueue.shift()?.(16);
+        stepRaf(16);
       });
-      expect(skillsPanel.getAttribute("data-open")).toBe("false");
+      expect(Number.parseFloat(skillsPanel.style.height)).toBeGreaterThan(0);
 
       act(() => {
-        rafQueue.shift()?.(32);
+        stepRaf(300);
       });
-      expect(skillsPanel.getAttribute("data-open")).toBe("true");
+      expect(skillsPanel.getAttribute("data-state")).toBe("open");
+      expect(skillsPanel.style.height).toBe("auto");
 
-      // Switch to "用到才加载" -> previous panel starts closing while deferred opens
+      // Switch to "用到才加载" -> previous panel stays mounted while closing and deferred opens smoothly
       await click("用到才加载");
+      expect(skillsPanel.getAttribute("data-state")).toBe("closing");
       expect(skillsPanel.getAttribute("data-open")).toBe("false");
-      const panels = [...host.querySelectorAll("[data-collapsible]")];
+      expect(skillsPanel.hasAttribute("inert")).toBe(true);
+      const panels = [...host.querySelectorAll<HTMLElement>("[data-collapsible]")];
       expect(panels).toHaveLength(2);
       const deferredPanel = panels[1]!;
       expect(deferredPanel.getAttribute("data-speed")).toBe("normal");
-      expect(deferredPanel.getAttribute("data-open")).toBe("false");
-
-      act(() => {
-        rafQueue.shift()?.(48);
-        rafQueue.shift()?.(64);
-      });
+      expect(deferredPanel.getAttribute("data-state")).toBe("opening");
       expect(deferredPanel.getAttribute("data-open")).toBe("true");
 
-      // After 260ms fallback, previous category unmounts while deferred stays open
+      // Mid-flight: both panels stay mounted
       act(() => {
-        vi.advanceTimersByTime(260);
+        stepRaf(150);
+      });
+      expect(host.querySelectorAll("[data-collapsible]")).toHaveLength(2);
+
+      // After Monoid Move(160px -> 300ms) completes, previous category unmounts while deferred settles open
+      act(() => {
+        stepRaf(160);
       });
       expect(host.querySelectorAll("[data-collapsible]")).toHaveLength(1);
+      expect(host.querySelector("[data-collapsible]")?.getAttribute("data-state")).toBe("open");
       expect(host.querySelector("[data-collapsible]")?.getAttribute("data-open")).toBe("true");
     } finally {
-      vi.useRealTimers();
       vi.restoreAllMocks();
     }
   });

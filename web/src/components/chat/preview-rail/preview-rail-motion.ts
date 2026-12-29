@@ -1,54 +1,40 @@
 import type { PreviewPanel } from "@/lib/preview-rail";
+import {
+  MOVE_EASE_LINEAR_CSS,
+  MOVE_END,
+  MOVE_K,
+  MOVE_LEAST_MS,
+  MOVE_MOST_MS,
+  MOVE_WHOLE_FRAMES_MS,
+  moveAt,
+  moveMs,
+  prefersReducedMotion,
+} from "@/lib/monoid-move-motion";
 
 /**
- * Critically damped Move spring parameters (matching AFK-surf/monoid & AFK-surf/invar):
+ * Critically damped Move spring parameters (reused from shared Monoid/Invar kernel):
  *   - Curve: f(t) = (1 - (1 + k*t) * exp(-k*t)) / (1 - (1 + k) * exp(-k)), k = 7.4
  *     Zero velocity jump on frame 0, peak speed near 13.5%, ~88.8% at t = 0.5, zero overshoot.
  *   - Duration: move_ms(d) = clamp(round((200 + 7.5 * sqrt(d)) / 50) * 50, 200, 500)
  *     350ms for 360-480px rails, 400ms for 720-840px rails, 450ms for 920px wide rails.
  */
-export const RAIL_MOVE_K = 7.4;
-export const RAIL_MOVE_END = 1 - (1 + RAIL_MOVE_K) * Math.exp(-RAIL_MOVE_K);
-export const RAIL_MOVE_WHOLE_FRAMES_MS = 50;
-export const RAIL_MOVE_LEAST_MS = 200;
-export const RAIL_MOVE_MOST_MS = 500;
+export const RAIL_MOVE_K = MOVE_K;
+export const RAIL_MOVE_END = MOVE_END;
+export const RAIL_MOVE_WHOLE_FRAMES_MS = MOVE_WHOLE_FRAMES_MS;
+export const RAIL_MOVE_LEAST_MS = MOVE_LEAST_MS;
+export const RAIL_MOVE_MOST_MS = MOVE_MOST_MS;
 export const RAIL_MOVE_FALLBACK_BUFFER_MS = 80;
 export const RAIL_EASE_OUT_FALLBACK = "cubic-bezier(0.2, 0.7, 0.2, 1)";
 
-export function railMoveEase(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  const x = RAIL_MOVE_K * t;
-  return (1 - (1 + x) * Math.exp(-x)) / RAIL_MOVE_END;
-}
+export const railMoveEase = moveAt;
 
 /** 31-stop CSS `linear()` encoding of `railMoveEase` (exact match to --h-ease-move). */
-export const RAIL_MOVE_EASE_CSS = `linear(${Array.from({ length: 31 }, (_, i) => railMoveEase(i / 30).toFixed(4)).join(", ")})`;
+export const RAIL_MOVE_EASE_CSS = MOVE_EASE_LINEAR_CSS;
 
 /** Distance-scaled Move duration in ms, snapped to 50ms whole-frame steps in [200, 500]. */
-export function railMoveDurationMs(distancePx: number): number {
-  const d = Number.isFinite(distancePx) && distancePx > 0 ? distancePx : 0;
-  const snapped =
-    Math.round((200 + 7.5 * Math.sqrt(d)) / RAIL_MOVE_WHOLE_FRAMES_MS) *
-    RAIL_MOVE_WHOLE_FRAMES_MS;
-  return Math.max(RAIL_MOVE_LEAST_MS, Math.min(RAIL_MOVE_MOST_MS, snapped));
-}
+export const railMoveDurationMs = moveMs;
 
-export function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined") return false;
-  if (
-    typeof document !== "undefined" &&
-    document.documentElement?.hasAttribute("data-reduced-motion")
-  ) {
-    return true;
-  }
-  if (typeof window.matchMedia !== "function") return false;
-  try {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
-}
+export { prefersReducedMotion };
 
 export type PreviewRailPhase = "closed" | "opening" | "open" | "closing";
 

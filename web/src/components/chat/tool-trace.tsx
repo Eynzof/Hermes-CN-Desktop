@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   AiMemoryIcon,
   AiReasoningIcon,
@@ -13,7 +13,7 @@ import {
   DocMarkdownIcon,
   NavAgentIcon,
 } from "@hermes/icons";
-import { Collapsible } from "@/components/ui/collapsible";
+import { Collapsible, type CollapsibleMode } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useThinkingHeadline } from "@/lib/thinking-headline";
 import { truncateMiddle } from "@/lib/truncate-middle";
@@ -34,6 +34,7 @@ import s from "./tool-trace.module.css";
 const MAX_COLLAPSED_ERRORS = 3;
 const LONG_OUTPUT_LINE_LIMIT = 14;
 const LONG_OUTPUT_CHAR_LIMIT = 1200;
+const DETAIL_COLLAPSED_HEIGHT_PX = 240;
 
 /** 折叠摘要里的一项：工具调用或中间推理，按出现顺序展开。 */
 export type ActivityEntry =
@@ -77,8 +78,41 @@ function ToolCategoryIcon({ kind }: { kind: ToolSemanticKind }) {
   }
 }
 
-export function SmoothCollapse({ open, children }: { open: boolean; children: ReactNode }) {
-  return <Collapsible open={open} speed="fast">{children}</Collapsible>;
+export interface SmoothCollapseProps {
+  open: boolean;
+  mode?: CollapsibleMode;
+  collapsedHeightPx?: number;
+  progressTargetRef?: RefObject<HTMLElement | null>;
+  anchorRef?: RefObject<HTMLElement | null>;
+  className?: string;
+  innerClassName?: string;
+  children: ReactNode;
+}
+
+export function SmoothCollapse({
+  open,
+  mode = "reveal",
+  collapsedHeightPx,
+  progressTargetRef,
+  anchorRef,
+  className,
+  innerClassName,
+  children,
+}: SmoothCollapseProps) {
+  return (
+    <Collapsible
+      open={open}
+      speed="fast"
+      mode={mode}
+      collapsedHeightPx={collapsedHeightPx}
+      progressTargetRef={progressTargetRef}
+      anchorRef={anchorRef}
+      className={className}
+      innerClassName={innerClassName}
+    >
+      {children}
+    </Collapsible>
+  );
 }
 
 /** 轻量思考过程：默认收起为 1 行 `--h-text-3`，展示零成本规则打分提炼的智能标题。 */
@@ -92,11 +126,14 @@ export function ReasoningBlock({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const headline = useThinkingHeadline(text, Boolean(streaming));
 
   return (
-    <div className={className ? `${s.reasoning} ${className}` : s.reasoning}>
+    <div ref={rootRef} className={className ? `${s.reasoning} ${className}` : s.reasoning}>
       <button
+        ref={triggerRef}
         type="button"
         className={s.reasoningSummary}
         onClick={() => setOpen((value) => !value)}
@@ -113,7 +150,7 @@ export function ReasoningBlock({
           </>
         ) : null}
       </button>
-      <SmoothCollapse open={open}>
+      <SmoothCollapse open={open} progressTargetRef={rootRef} anchorRef={triggerRef}>
         <div className={s.reasoningBody}>{text}</div>
       </SmoothCollapse>
     </div>
@@ -130,19 +167,25 @@ function DetailCodeSection({
   statusDot?: "running" | "error";
 }) {
   const [expanded, setExpanded] = useState(false);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const expandTriggerRef = useRef<HTMLButtonElement>(null);
   const lineCount = useMemo(() => block.text.split("\n").length, [block.text]);
   const isLong = lineCount > LONG_OUTPUT_LINE_LIMIT || block.text.length > LONG_OUTPUT_CHAR_LIMIT;
-  const shownText = useMemo(() => {
-    if (!isLong || expanded) return block.text;
-    const lines = block.text.split("\n");
-    if (lines.length > LONG_OUTPUT_LINE_LIMIT) {
-      return lines.slice(0, LONG_OUTPUT_LINE_LIMIT).join("\n");
-    }
-    return `${block.text.slice(0, LONG_OUTPUT_CHAR_LIMIT)}…`;
-  }, [block.text, expanded, isLong]);
+
+  const preNode = (
+    <pre
+      className={s.detailPre}
+      data-mono={block.mono === false ? "false" : "true"}
+      data-error={block.isError ? "true" : undefined}
+      data-long={isLong ? "true" : undefined}
+      data-expanded={expanded ? "true" : undefined}
+    >
+      {block.text}
+    </pre>
+  );
 
   return (
-    <div className={s.detailSection}>
+    <div ref={sectionRef} className={s.detailSection}>
       <div className={s.detailHead}>
         <span className={s.detailHeadLead}>
           {statusDot ? <span className={s.statusMicroDot} data-status={statusDot} /> : null}
@@ -154,34 +197,44 @@ function DetailCodeSection({
             <span className={s.detailHeadLabel}>{block.label}</span>
           )}
         </span>
-        {block.copyText ? (
-          <CopyButton
-            text={block.copyText}
-            className={s.detailCopy}
-            showStatusIcon={false}
-            copiedLabel="已复制"
-          >
-            复制
-          </CopyButton>
-        ) : null}
+        <span className={s.detailHeadActions}>
+          {isLong ? (
+            <button
+              ref={expandTriggerRef}
+              type="button"
+              className={s.detailExpand}
+              aria-expanded={expanded}
+              data-open={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              <span>{expanded ? "收起输出" : `展开全部（共 ${lineCount} 行）`}</span>
+              <CtrlChevronRightIcon className={s.chevron} size={12} aria-hidden="true" />
+            </button>
+          ) : null}
+          {block.copyText ? (
+            <CopyButton
+              text={block.copyText}
+              className={s.detailCopy}
+              showStatusIcon={false}
+              copiedLabel="已复制"
+            >
+              复制
+            </CopyButton>
+          ) : null}
+        </span>
       </div>
-      <pre
-        className={s.detailPre}
-        data-mono={block.mono === false ? "false" : "true"}
-        data-error={block.isError ? "true" : undefined}
-        data-expanded={expanded ? "true" : undefined}
-      >
-        {shownText}
-      </pre>
       {isLong ? (
-        <button
-          type="button"
-          className={s.detailExpand}
-          onClick={() => setExpanded((value) => !value)}
+        <SmoothCollapse
+          open={expanded}
+          collapsedHeightPx={DETAIL_COLLAPSED_HEIGHT_PX}
+          progressTargetRef={sectionRef}
+          anchorRef={expandTriggerRef}
         >
-          {expanded ? "收起输出" : `展开全部（共 ${lineCount} 行）`}
-        </button>
-      ) : null}
+          {preNode}
+        </SmoothCollapse>
+      ) : (
+        preNode
+      )}
     </div>
   );
 }
@@ -189,6 +242,8 @@ function DetailCodeSection({
 function ToolRow({ tool }: { tool: ChatToolItem }) {
   const subagentChat = useSubagentChat();
   const [open, setOpen] = useState(tool.status === "error");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [elapsed, setElapsed] = useState(() =>
     tool.status === "running" ? Math.max(0, Date.now() - tool.startedAt) : 0,
   );
@@ -222,9 +277,10 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
   const showSubagentEntry = semantic.kind === "agent" && Boolean(subagentChat);
 
   return (
-    <div className={s.toolItem} data-status={tool.status}>
+    <div ref={rootRef} className={s.toolItem} data-status={tool.status}>
       <div className={s.toolRowLine}>
         <button
+          ref={triggerRef}
           type="button"
           className={s.toolRow}
           onClick={() => setOpen((value) => !value)}
@@ -269,7 +325,7 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
       </div>
 
       {detail.hasDetail ? (
-        <SmoothCollapse open={open}>
+        <SmoothCollapse open={open} progressTargetRef={rootRef} anchorRef={triggerRef}>
           <div className={s.detailCard} data-error={tool.status === "error" || Boolean(detail.errorMessage) ? "true" : undefined}>
             {detail.meta.length > 0 ? (
               <div className={s.detailMeta}>
@@ -313,14 +369,17 @@ function ToolRow({ tool }: { tool: ChatToolItem }) {
 
 function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const head = tools[0]!;
   const semantic = useMemo(() => toolSemanticMeta(head.name), [head.name]);
   const rowSummary = useMemo(() => formatToolRowSummary(head), [head]);
   const elapsedLabel = formatToolElapsed(groupElapsedMs(tools));
 
   return (
-    <div className={s.toolItem} data-status="done">
+    <div ref={rootRef} className={s.toolItem} data-status="done">
       <button
+        ref={triggerRef}
         type="button"
         className={s.toolRow}
         onClick={() => setOpen((value) => !value)}
@@ -343,7 +402,7 @@ function ToolGroupRow({ tools }: { tools: ChatToolItem[] }) {
         <span className={s.toolCount}>×{tools.length}</span>
         {elapsedLabel ? <span className={s.elapsed}>{elapsedLabel}</span> : null}
       </button>
-      <SmoothCollapse open={open}>
+      <SmoothCollapse open={open} progressTargetRef={rootRef} anchorRef={triggerRef}>
         <div className={s.toolGroupBody}>
           {tools.map((tool, index) => (
             <ToolRow key={`${tool.tool_id}-${index}`} tool={tool} />
@@ -404,6 +463,8 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
   );
   const hasRunning = tools.some((tool) => tool.status === "running");
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -422,9 +483,10 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
   const showDot = summary.status === "running" || summary.status === "error";
 
   return (
-    <div className={s.activity} data-status={summary.status}>
+    <div ref={rootRef} className={s.activity} data-status={summary.status}>
       <div className={s.activityHeader}>
         <button
+          ref={triggerRef}
           type="button"
           className={s.activitySummary}
           onClick={() => setOpen((value) => !value)}
@@ -463,20 +525,22 @@ export function ToolActivity({ entries }: { entries: ActivityEntry[] }) {
           </button>
         ) : null}
       </div>
-      {!open && shownErrors.length ? (
-        <div className={s.activityErrors} role="alert">
-          {shownErrors.map((item, index) => (
-            <div key={index} className={s.activityError}>
-              <span className={s.activityErrorName}>{item.name}</span>
-              {item.error}
-            </div>
-          ))}
-          {hiddenErrorCount > 0 ? (
-            <div className={s.activityError}>{`另有 ${hiddenErrorCount} 个失败，展开查看`}</div>
-          ) : null}
-        </div>
+      {shownErrors.length > 0 ? (
+        <SmoothCollapse open={!open}>
+          <div className={s.activityErrors} role="alert">
+            {shownErrors.map((item, index) => (
+              <div key={index} className={s.activityError}>
+                <span className={s.activityErrorName}>{item.name}</span>
+                {item.error}
+              </div>
+            ))}
+            {hiddenErrorCount > 0 ? (
+              <div className={s.activityError}>{`另有 ${hiddenErrorCount} 个失败，展开查看`}</div>
+            ) : null}
+          </div>
+        </SmoothCollapse>
       ) : null}
-      <SmoothCollapse open={open}>
+      <SmoothCollapse open={open} progressTargetRef={rootRef} anchorRef={triggerRef}>
         <ActivityDetails entries={entries} />
       </SmoothCollapse>
     </div>
