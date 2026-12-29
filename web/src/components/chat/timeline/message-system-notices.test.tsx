@@ -168,4 +168,20 @@ describe("ErrorNotice — zero-dead-end actions, stale auto-settlement & ×N fol
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("P1-3: hides compress_session primary CTA without clipboard fallback when compressDisabled is true while preserving 新开对话", () => {
+    render(
+      <MemoryRouter>
+        <ErrorNotice
+          text="This model's maximum context length is 128000 tokens"
+          isLatest
+          compressDisabled
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("button", { name: "压缩上下文 (/compress)" })).toBeNull();
+    expect(screen.queryByTestId("error-compress-feedback")).toBeNull();
+    expect(screen.getByRole("button", { name: "新开对话" })).toBeTruthy();
+  });
 });

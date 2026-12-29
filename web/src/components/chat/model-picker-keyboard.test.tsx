@@ -129,9 +129,13 @@ it("uses Collapsible for provider overflow models, auto-expands on search, and k
   expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
 
   // Expand via Collapsible: all 8 rows mounted inside [data-collapsible="true"] and navigable via ArrowDown
+  const controlledId = expandBtn.getAttribute("aria-controls");
+  expect(controlledId).toBeTruthy();
   fireEvent.click(expandBtn);
   expect(within(dialog).getByRole("button", { name: /大厂模型 收起/ }).getAttribute("aria-expanded")).toBe("true");
-  expect(dialog.querySelector('[data-collapsible="true"]')).toBeTruthy();
+  const collapsibleEl = dialog.querySelector('[data-collapsible="true"]');
+  expect(collapsibleEl).toBeTruthy();
+  expect(collapsibleEl?.id).toBe(controlledId);
   const expandedRows = within(list).getAllByRole("option");
   expect(expandedRows).toHaveLength(8);
   for (let i = 0; i < 8; i += 1) {

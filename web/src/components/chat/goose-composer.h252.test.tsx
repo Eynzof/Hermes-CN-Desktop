@@ -8,6 +8,7 @@ import type { ModelOptionsResult } from "@hermes/protocol";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { classicModeAtom } from "@/stores/ui";
+import type { ComposerDraftController } from "./composer-types";
 import { GooseComposer } from "./goose-composer";
 
 const options: ModelOptionsResult = {
@@ -180,6 +181,116 @@ describe("H252 Task 3 — sessionBusy pass-through & instantModelPicker async er
     await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByTestId("composer-model-switch-error")).toBeNull());
   });
+
+  it("P1-2: switching sessions during a slow model switch never locks Session B or leaks stale errors/finally", async () => {
+    const store = createStore();
+    let rejectA!: (err: Error) => void;
+    let resolveB!: () => void;
+    const onSelectA = vi.fn(() => new Promise<void>((_res, rej) => { rejectA = rej; }));
+    const onSelectB = vi.fn(() => new Promise<void>((res) => { resolveB = res; }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GooseComposer
+              draftScopeKey="session-a"
+              modelPicker={{
+                selected: { provider: "openai", model: "gpt-4o" },
+                initialOptions: options,
+                loadOptions: async () => options,
+                onSelect: onSelectA,
+              }}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    // Start slow model switch in Session A
+    fireEvent.click(screen.getByRole("button", { name: /模型.*gpt-4o/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
+    expect(onSelectA).toHaveBeenCalledTimes(1);
+
+    // Switch to Session B while Session A's switch is still pending
+    rerender(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GooseComposer
+              draftScopeKey="session-b"
+              modelPicker={{
+                selected: { provider: "openai", model: "gpt-4o" },
+                initialOptions: options,
+                loadOptions: async () => options,
+                onSelect: onSelectB,
+              }}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    // Session B MUST immediately allow switching models (not locked by Session A)
+    fireEvent.click(screen.getByRole("button", { name: /模型.*gpt-4o/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("option", { name: "切换到 OpenAI 的 gpt-5.4" }));
+    expect(onSelectB).toHaveBeenCalledTimes(1);
+
+    // Now Session A's stale RPC rejects -> MUST NOT leak error or clobber Session B's in-flight state!
+    await act(async () => {
+      rejectA(new Error("stale session A failure"));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("composer-model-switch-error")).toBeNull();
+    expect(screen.queryByText(/stale session A failure/)).toBeNull();
+
+    // Session B finishes cleanly and closes its picker
+    await act(async () => {
+      resolveB();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByTestId("composer-model-switch-error")).toBeNull();
+  });
+
+  it("P2-3: slow instantModelPicker resolve does not close a picker the user reopened in the meantime", async () => {
+    const store = createStore();
+    store.set(classicModeAtom, { instantModelPicker: true });
+
+    let resolveSlow!: () => void;
+    const onSelect = vi.fn(() => new Promise<void>((res) => { resolveSlow = res; }));
+
+    renderComposer(
+      {
+        modelPicker: {
+          selected: { provider: "openai", model: "gpt-4o" },
+          initialOptions: options,
+          loadOptions: async () => options,
+          onSelect,
+        },
+      },
+      store,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /模型.*gpt-4o/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // User manually reopens picker while slow switch is still in flight
+    fireEvent.click(screen.getByRole("button", { name: /模型.*gpt-4o/ }));
+    await screen.findByRole("dialog");
+
+    // Slow switch resolves -> MUST NOT close the newly opened picker!
+    await act(async () => {
+      resolveSlow();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
 });
 
 describe("H252 Task 4 — classicMode remaining flags & H246 P2 paste clear", () => {
@@ -274,10 +385,26 @@ describe("H252 Task 4 — classicMode remaining flags & H246 P2 paste clear", ()
     expect(textarea.value).toBe("");
     expect(onStop).not.toHaveBeenCalled();
 
-    // 9. Clean Escape while busy & idle focus (or composer textarea with no selection/overlay) DOES stop!
+    // 9. P1-4: Docked non-popup listboxes (TraceList / CheckpointDrawer) MUST NOT block Esc-to-stop!
+    const tracePane = document.createElement("div");
+    tracePane.setAttribute("data-testid", "trace-list-pane");
+    tracePane.setAttribute("role", "listbox");
+    document.body.appendChild(tracePane);
+
+    const checkpointDrawer = document.createElement("aside");
+    checkpointDrawer.setAttribute("data-testid", "checkpoint-drawer");
+    const cpList = document.createElement("div");
+    cpList.setAttribute("role", "listbox");
+    checkpointDrawer.appendChild(cpList);
+    document.body.appendChild(checkpointDrawer);
+
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(onStop).toHaveBeenCalledTimes(1);
 
+    tracePane.remove();
+    checkpointDrawer.remove();
+
+    // 10. Clean Escape while busy & non-editable focus DOES stop!
     (document.activeElement as HTMLElement | null)?.blur?.();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onStop).toHaveBeenCalledTimes(2);
@@ -344,6 +471,80 @@ describe("H252 Task 4 — classicMode remaining flags & H246 P2 paste clear", ()
 
     // Suppress unused rerender warning
     expect(rerender).toBeDefined();
+  });
+
+  it("P1-1: resets keepMultilineOnBlur height across session switch and after sending or clearing accepted draft", async () => {
+    const store = createStore();
+    store.set(classicModeAtom, { keepMultilineOnBlur: true });
+    const onSend = vi.fn().mockResolvedValue(undefined);
+    const controllerRef: { current: ComposerDraftController | null } = { current: null };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const { rerender } = render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GooseComposer
+              draftScopeKey="session-a"
+              draftControllerRef={controllerRef}
+              onSend={onSend}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+    let simulatedHeight = 128;
+    Object.defineProperty(textarea, "scrollHeight", {
+      configurable: true,
+      get: () => simulatedHeight,
+    });
+
+    // 1. Expand multiline in Session A, manually clear -> height stays 128px
+    fireEvent.change(textarea, { target: { value: "a\nb\nc\nd" } });
+    expect(textarea.style.height).toBe("128px");
+    simulatedHeight = 44;
+    fireEvent.change(textarea, { target: { value: "" } });
+    expect(textarea.style.height).toBe("128px");
+
+    // 2. Switch to empty Session B -> height MUST reset to "" (no cross-session leak!)
+    rerender(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <GooseComposer
+              draftScopeKey="session-b"
+              draftControllerRef={controllerRef}
+              onSend={onSend}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    expect(textarea.style.height).toBe("");
+
+    // 3. Expand multiline in Session B and send -> height MUST reset to "" (not locked tall!)
+    simulatedHeight = 136;
+    fireEvent.change(textarea, { target: { value: "1\n2\n3\n4\n5" } });
+    expect(textarea.style.height).toBe("136px");
+    simulatedHeight = 44;
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(textarea.value).toBe(""));
+    expect(textarea.style.height).toBe("");
+
+    // 4. Expand multiline again and clear via draftControllerRef.clearDraftIfVersion -> height resets to ""
+    simulatedHeight = 140;
+    fireEvent.change(textarea, { target: { value: "x\ny\nz\nw" } });
+    expect(textarea.style.height).toBe("140px");
+    const snap = controllerRef.current!.readDraft();
+    simulatedHeight = 44;
+    act(() => {
+      controllerRef.current!.clearDraftIfVersion(snap.version);
+    });
+    expect(textarea.value).toBe("");
+    expect(textarea.style.height).toBe("");
   });
 
   it("H246 P2: clears folded paste cards on external initialNonce override while preserving fresh manual pastes", async () => {

@@ -68,6 +68,8 @@ function setupDetail(opts?: {
   busy?: boolean;
   errorText?: string;
   withSettledDecision?: boolean;
+  imReadOnly?: boolean;
+  deferCompress?: () => Promise<unknown>;
 }) {
   const store = createStore();
   store.set(activeProfileAtom, owner);
@@ -88,13 +90,22 @@ function setupDetail(opts?: {
 
   const runtime = createEmptyChatRuntime(1_000);
   runtime.ownerProfile = owner;
-  if (opts?.busy) {
-    runtime.streamStatus = "streaming";
-    runtime.turnStartedAt = 1_000;
+  if (opts?.imReadOnly) {
+    runtime.sessionSurfaceMode = "read_only";
   }
   store.set(chatRuntimeBySessionAtom, { [sid]: runtime });
   if (opts?.errorText) {
     store.set(setSessionErrorAtom, { sessionId: sid, message: opts.errorText });
+  }
+  if (opts?.busy) {
+    store.set(chatRuntimeBySessionAtom, (prev) => ({
+      ...prev,
+      [sid]: {
+        ...(prev[sid] ?? runtime),
+        streamStatus: "streaming",
+        turnStartedAt: 1_000,
+      },
+    }));
   }
 
   const tracker = new SessionBindings();
@@ -123,6 +134,7 @@ function setupDetail(opts?: {
       };
     }
     if (method === "session.compress" || (method === "session.mutate" && params.operation === "compress")) {
+      if (opts?.deferCompress) await opts.deferCompress();
       return { operation: "compress", status: "compressed", revision: 2, before_tokens: 120_000, after_tokens: 18_000 };
     }
     if (method === "model.options") {
@@ -175,7 +187,7 @@ function setupDetail(opts?: {
     id: sid,
     profile: owner,
     model: route.model,
-    source: "local",
+    source: opts?.imReadOnly ? "feishu" : "local",
     title: "H252 Test Session",
     archived: Boolean(opts?.archived),
     message_count: opts?.emptyMessages ? 0 : 2,
@@ -267,25 +279,54 @@ describe("H252 DetailRoute cross-fence wiring", () => {
     });
   });
 
-  it("Task 2: wires ErrorNotice one-click /compress to DetailRoute compressSession without dirtying composer draft", async () => {
-    const { rpcCalls } = setupDetail({
+  it("Task 2 & P1-3: wires ErrorNotice one-click /compress with double-click dedupe and hides compress without clipboard fallback when busy or locked", async () => {
+    let releaseCompress!: () => void;
+    const compressGate = new Promise<void>((res) => { releaseCompress = res; });
+    const first = setupDetail({
       errorText: "This model's maximum context length is 128000 tokens",
+      deferCompress: () => compressGate,
     });
 
     const compressBtn = screen.getByRole("button", { name: "压缩上下文 (/compress)" });
+    // Rapid double-click must only trigger ONE session.compress / session.mutate(compress) RPC
+    fireEvent.click(compressBtn);
     fireEvent.click(compressBtn);
 
     await waitFor(() => {
-      expect(
-        rpcCalls.some(
-          (call) =>
-            call.method === "session.compress" ||
-            (call.method === "session.mutate" && call.params.operation === "compress"),
-        ),
-      ).toBe(true);
+      const compressCalls = first.rpcCalls.filter(
+        (call) =>
+          call.method === "session.compress" ||
+          (call.method === "session.mutate" && call.params.operation === "compress"),
+      );
+      expect(compressCalls).toHaveLength(1);
     });
+    releaseCompress();
+    await act(async () => { await compressGate; });
     const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
+    first.view.unmount();
+    cleanup();
+
+    // When runtimeIsBusy -> hide /compress (no misleading clipboard fallback), keep 新开对话
+    const busyView = setupDetail({
+      busy: true,
+      errorText: "This model's maximum context length is 128000 tokens",
+    });
+    expect(screen.getByRole("button", { name: "停止回复" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "压缩上下文 (/compress)" })).toBeNull();
+    expect(screen.queryByTestId("error-compress-feedback")).toBeNull();
+    expect(screen.getByRole("button", { name: "新开对话" })).toBeTruthy();
+    busyView.view.unmount();
+    cleanup();
+
+    // When composerLocked (IM read-only mirror) -> hide /compress (no misleading clipboard fallback!)
+    setupDetail({
+      imReadOnly: true,
+      errorText: "This model's maximum context length is 128000 tokens",
+    });
+    expect(screen.queryByRole("textbox", { name: "输入消息" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "压缩上下文 (/compress)" })).toBeNull();
+    expect(screen.queryByTestId("error-compress-feedback")).toBeNull();
   });
 
   it("Task 3: passes sessionBusy={runtimeIsBusy} into GooseComposer modelPicker so mid-turn hint renders while busy", async () => {

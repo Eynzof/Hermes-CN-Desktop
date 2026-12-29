@@ -309,6 +309,10 @@ export function GooseComposer({
   const [modelOpen, setModelOpen] = useState(false);
   const modelOpenRef = useRef(modelOpen);
   modelOpenRef.current = modelOpen;
+  const modelOpenSeqRef = useRef(0);
+  const modelSwitchSeqRef = useRef(0);
+  const modelSwitchPending = useRef(false);
+  const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
   const [closedModelError, setClosedModelError] = useState<ClosedModelSwitchFailure | null>(null);
   const [modelSearch, setModelSearch] = useState("");
   const [failedProvider, setFailedProvider] = useState<string>();
@@ -398,12 +402,16 @@ export function GooseComposer({
   // 切换会话时原地同步草稿状态，避免卸载重挂整棵 Composer 组件树。
   // 同步递增 draftRevision / draftScopeEpoch / voiceSession，使切换前在途的
   // 发送回调与语音转写结果在落回时全部失效，防止串草稿或误清新会话草稿。
-  if (draftScopeKey !== undefined && draftScopeKey !== activeDraftScope) {
+  const scopeChangedInRender = draftScopeKey !== undefined && draftScopeKey !== activeDraftScope;
+  if (scopeChangedInRender) {
     setActiveDraftScope(draftScopeKey);
     draftScopeKeyRef.current = draftScopeKey;
     draftScopeEpochRef.current += 1;
     draftRevision.current += 1;
     mentionReqIdRef.current += 1;
+    modelSwitchSeqRef.current += 1;
+    modelSwitchPending.current = false;
+    sendAfterModelSwitch.current = null;
     valueRef.current = initial;
     setDraftValue(initial);
     setSelectionStart(initial.length);
@@ -415,6 +423,8 @@ export function GooseComposer({
     setWorkspacePickerOpen(false);
     modelOpenRef.current = false;
     setModelOpen(false);
+    setSwitchingModel(false);
+    setFailedProvider(undefined);
     setClosedModelError(null);
     setSelectedSkill(null);
     setDismissedSlashToken("");
@@ -450,6 +460,9 @@ export function GooseComposer({
     pickerOpen: modelOpen,
     scopeKey: modelPicker?.profileScope ?? voiceProfile ?? undefined,
   });
+  if (scopeChangedInRender && modelError) {
+    setModelError("");
+  }
   const baseSubmitText = selectedSkill
     ? buildSkillCommandText(selectedSkill.commandToken, value)
     : value.trim();
@@ -652,6 +665,9 @@ export function GooseComposer({
     attachmentsRef.current = attachments;
   }, [attachments]);
 
+  const resetHeightAfterSendRef = useRef(classicMode.resetHeightAfterSend);
+  resetHeightAfterSendRef.current = classicMode.resetHeightAfterSend;
+
   useEffect(() => {
     if (!draftControllerRef) return;
     draftControllerRef.current = {
@@ -664,6 +680,7 @@ export function GooseComposer({
         if (draftRevision.current !== acceptedVersion) return;
         valueRef.current = "";
         setDraftValue("");
+        resetHeightAfterSendRef.current();
         setSelectedSkill(null);
         setSelectionStart(0);
         setSelectionEnd(0);
@@ -1422,8 +1439,6 @@ export function GooseComposer({
     }
   };
 
-  const modelSwitchPending = useRef(false);
-  const sendAfterModelSwitch = useRef<(() => Promise<void>) | null>(null);
   const closeModelPicker = useCallback(() => {
     modelOpenRef.current = false;
     sendAfterModelSwitch.current = null;
@@ -1437,17 +1452,17 @@ export function GooseComposer({
     modelOpenRef.current = next;
     setModelOpen(next);
     if (next) {
+      modelOpenSeqRef.current += 1;
       setClosedModelError(null);
-      if (failedProvider) {
-        setFailedProvider(undefined);
-        setModelError("");
-      }
+      setFailedProvider(undefined);
+      setModelError("");
       void refreshOnPickerOpen();
     }
   };
 
   const reopenModelPickerAfterError = () => {
     if (!modelPicker || modelPickerDisabled) return;
+    modelOpenSeqRef.current += 1;
     setClosedModelError(null);
     modelOpenRef.current = true;
     setModelOpen(true);
@@ -1458,6 +1473,11 @@ export function GooseComposer({
     const select = asDefault ? modelPicker?.onSelectAndSetDefault : modelPicker?.onSelect;
     if (!select || modelPickerDisabled || modelSwitchPending.current) return;
     const switchEpoch = draftScopeEpochRef.current;
+    const switchSeq = (modelSwitchSeqRef.current += 1);
+    const openSeqAtStart = modelOpenSeqRef.current;
+    const wasInstantPicker = classicMode.instantModelPicker;
+    const isCurrentSwitch = () =>
+      modelSwitchSeqRef.current === switchSeq && draftScopeEpochRef.current === switchEpoch;
     modelSwitchPending.current = true;
     setSwitchingModel(true);
     setFailedProvider(undefined);
@@ -1468,17 +1488,21 @@ export function GooseComposer({
         const result = await select(selection);
         const returnedError = extractModelSelectError(result);
         if (returnedError) throw new Error(returnedError);
-        if (draftScopeEpochRef.current !== switchEpoch) return;
+        if (!isCurrentSwitch()) return;
         selectedModelRef.current = selection;
-        modelOpenRef.current = false;
-        setModelOpen(false);
+        if (!wasInstantPicker && modelOpenSeqRef.current === openSeqAtStart) {
+          modelOpenRef.current = false;
+          setModelOpen(false);
+        }
         void sendAfterModelSwitch.current?.();
       }, composerBoxRef.current, textareaRef.current);
     } catch (error) {
-      if (draftScopeEpochRef.current !== switchEpoch) return;
+      if (!isCurrentSwitch()) return;
       if (error instanceof ModelSelectionCancelled) {
-        modelOpenRef.current = false;
-        setModelOpen(false);
+        if (!wasInstantPicker && modelOpenSeqRef.current === openSeqAtStart) {
+          modelOpenRef.current = false;
+          setModelOpen(false);
+        }
         return;
       }
       const message = messageFromError(error);
@@ -1488,9 +1512,11 @@ export function GooseComposer({
       setModelError(formatted);
       if (!modelOpenRef.current) setClosedModelError({ selection, asDefault, message: formatted });
     } finally {
-      modelSwitchPending.current = false;
-      sendAfterModelSwitch.current = null;
-      setSwitchingModel(false);
+      if (isCurrentSwitch()) {
+        modelSwitchPending.current = false;
+        sendAfterModelSwitch.current = null;
+        setSwitchingModel(false);
+      }
     }
   };
 

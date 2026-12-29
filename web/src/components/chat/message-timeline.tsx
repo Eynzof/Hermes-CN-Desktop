@@ -103,6 +103,8 @@ export interface MessageTimelineProps {
   onRetryError?: () => void;
   /** 上下文超限错误卡一键执行 `/compress`。 */
   onCompress?: () => void;
+  /** 会话运行中或只读锁态时禁用 `/compress`，避免退化成误导性剪贴板提示。 */
+  compressDisabled?: boolean;
   /** 会话内查找栏（⌘F / Ctrl+F）状态（独立浮条模式）。 */
   findOpen?: boolean;
   findFocusNonce?: number;
@@ -156,7 +158,7 @@ export function MessageTimeline({
   jumpRef, pinRef,
   messages, deliveryNotices, onEditDeliveryNotice, onDismissDeliveryNotice,
   loading = false, statusMessage, retryWait, onRetryNow, pendingApproval, hasPendingOverlay,
-  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError, onCompress,
+  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError, onCompress, compressDisabled,
   findOpen = false, findFocusNonce = 0, onCloseFind, findExternal, messageActions, emptyState,
   windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
   active = true, sessionKey, sessionId, profile,
@@ -714,6 +716,7 @@ export function MessageTimeline({
               return (
                 <div
                   key={message.id} className={s.timelineItem} data-part="timeline-item" data-message-id={message.id}
+                  data-folded-ids={matchIds && matchIds.length > 1 ? matchIds.join("\0") : undefined}
                   data-turn-anchor={isUserTurn ? "true" : undefined} data-turn-id={isUserTurn ? message.id : undefined}
                   data-streaming={isStreaming ? "true" : undefined} data-editing={isEditing ? "true" : undefined}
                 >
@@ -728,7 +731,9 @@ export function MessageTimeline({
                     liveStatusMessage={isStreamingTarget ? liveStatusMessage : undefined}
                     retryWait={isStreamingTarget ? retryWait : undefined}
                     onRetryNow={isStreamingTarget ? onRetryNow : undefined}
-                    speech={speechControls} onRetry={isLast && isErrorNotice ? onRetryError : undefined} onCompress={isLast && isErrorNotice ? onCompress : undefined}
+                    speech={speechControls} onRetry={isLast && isErrorNotice ? onRetryError : undefined}
+                    onCompress={isLast && isErrorNotice && !compressDisabled ? onCompress : undefined}
+                    compressDisabled={isLast && isErrorNotice ? compressDisabled : undefined}
                     actionPlan={actionPlans?.get(message.id)} actions={messageActions} editing={isEditing} onStartEdit={handleStartEdit} onCancelEdit={handleCancelEdit}
                   />
                   {deliveryNotices?.filter((notice) => matchIds ? matchIds.includes(notice.messageId) : notice.messageId === message.id).map((notice) => (

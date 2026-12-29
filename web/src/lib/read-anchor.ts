@@ -332,6 +332,19 @@ function escapeAttr(value: string): string {
     : value.replace(/["\\]/g, "\\$&");
 }
 
+function findTimelineMessageNode(content: HTMLElement, messageId: string): HTMLElement | null {
+  const direct = content.querySelector<HTMLElement>(
+    `[data-part="timeline-item"][data-message-id="${escapeAttr(messageId)}"]`,
+  );
+  if (direct) return direct;
+  const folded = content.querySelectorAll<HTMLElement>('[data-part="timeline-item"][data-folded-ids]');
+  for (const item of folded) {
+    const ids = item.dataset.foldedIds;
+    if (ids && ids.split("\0").includes(messageId)) return item;
+  }
+  return null;
+}
+
 export interface UseTimelineReadAnchorParams {
   anchorKey: string | null;
   active: boolean;
@@ -596,13 +609,9 @@ export function useTimelineReadAnchor({
       if (unreadDividerMessageId !== pending.messageId) return;
       targetNode =
         content.querySelector<HTMLElement>('[data-part="unread-divider"]') ??
-        content.querySelector<HTMLElement>(
-          `[data-part="timeline-item"][data-message-id="${escapeAttr(pending.messageId)}"]`,
-        );
+        findTimelineMessageNode(content, pending.messageId);
     } else if (pending.kind === "anchor") {
-      targetNode = content.querySelector<HTMLElement>(
-        `[data-part="timeline-item"][data-message-id="${escapeAttr(pending.messageId)}"]`,
-      );
+      targetNode = findTimelineMessageNode(content, pending.messageId);
     }
     if (!targetNode) return;
 

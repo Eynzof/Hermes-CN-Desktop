@@ -102,6 +102,7 @@ export interface MessageBubbleProps {
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
   onCompress?: () => void;
+  compressDisabled?: boolean;
   isLatestError?: boolean;
   errorRepeatCount?: number;
   actionPlan?: MessageActionPlan;
@@ -125,6 +126,7 @@ export const MessageBubble = memo(function MessageBubble({
   speech,
   onRetry,
   onCompress,
+  compressDisabled,
   isLatestError,
   errorRepeatCount,
   actionPlan,
@@ -376,6 +378,7 @@ export const MessageBubble = memo(function MessageBubble({
                 text={text}
                 onRetry={onRetry}
                 onCompress={onCompress}
+                compressDisabled={compressDisabled}
                 isLatest={isLatestError}
                 repeatCount={errorRepeatCount}
               />

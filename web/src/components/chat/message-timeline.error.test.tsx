@@ -7,10 +7,14 @@ import { createStore } from "jotai";
 
 import { MessageTimeline } from "./message-timeline";
 import type { ChatMessage } from "./chat-types";
+import { __resetReadAnchorsForTests, writeSessionReadAnchor } from "@/lib/read-anchor";
+import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime, setSessionErrorAtom } from "@/stores/chat";
 
 afterEach(() => {
   cleanup();
+  __resetReadAnchorsForTests();
+  __resetUiStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -166,6 +170,73 @@ describe("P0-3 error card & H252 timeline error wiring", () => {
     // Only the post-unread pair folded into ×2 and kept the Retry action
     expect(screen.getByTestId("error-repeat-badge").textContent).toBe("×2");
     expect(screen.getAllByTestId("error-notice-actions")).toHaveLength(1);
+  });
+
+  it("P2-2: restores saved read anchor even when the anchored error ID was folded into a newer identical error", () => {
+    __resetUiStoreForTests({});
+    const day1 = new Date("2026-12-28T10:00:00Z").getTime();
+    writeSessionReadAnchor(
+      "default:s-anchor",
+      {
+        messageId: "e-folded-old",
+        offsetPx: 0,
+        wasAtBottom: false,
+        lastReadMessageId: "e-folded-latest",
+      },
+      { immediate: true },
+    );
+
+    const protoGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.part === "timeline-scroll") {
+        return { top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 0, toJSON() {} } as DOMRect;
+      }
+      if (this.dataset?.messageId === "e-folded-latest") {
+        return { top: 320, bottom: 380, left: 0, right: 600, width: 600, height: 60, x: 0, y: 320, toJSON() {} } as DOMRect;
+      }
+      return protoGetRect.call(this);
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).dataset?.part === "timeline-scroll" ? 1200 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).dataset?.part === "timeline-scroll" ? 400 : 0;
+      },
+    });
+
+    try {
+      const { container } = rtlRender(
+        <MemoryRouter>
+          <MessageTimeline
+            sessionId="s-anchor"
+            profile="default"
+            messages={[
+              { id: "u1", role: "user", createdAt: day1, text: "首问" },
+              errorNotice("e-folded-old", "429 Too Many Requests", day1 + 1_000),
+              errorNotice("e-folded-latest", "429 rate limit", day1 + 2_000),
+            ]}
+          />
+        </MemoryRouter>,
+      );
+
+      const foldedItem = container.querySelector<HTMLElement>('[data-message-id="e-folded-latest"]')!;
+      expect(foldedItem.dataset.foldedIds).toBe("e-folded-old\0e-folded-latest");
+      expect(screen.getByTestId("error-repeat-badge").textContent).toBe("×2");
+
+      // Saved anchor targeting folded ID `e-folded-old` restores scrollTop to 320 (not stranded at 0!)
+      const scrollEl = container.querySelector<HTMLElement>('[data-part="timeline-scroll"]')!;
+      expect(scrollEl.scrollTop).toBe(320);
+    } finally {
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+    }
   });
 
   it("records a session error once, as a timeline card", () => {

@@ -78,6 +78,7 @@ const MemoTimelineSlot = memo(
           onRetryNow: undefined,
           onRetryError: undefined,
           onCompress: undefined,
+          compressDisabled: true,
           loading: false,
         };
 

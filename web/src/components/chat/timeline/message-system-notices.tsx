@@ -214,8 +214,10 @@ export interface ErrorNoticeProps {
   isLatest?: boolean;
   /** Count of consecutive identical errors folded into this notice; renders `×N` badge when > 1. */
   repeatCount?: number;
-  /** Optional `/compress` handler; falls back to copying `/compress` with inline guidance. */
+  /** Optional `/compress` handler; falls back to copying `/compress` with inline guidance only when `compressDisabled` is not set. */
   onCompress?: () => void;
+  /** Explicit disable flag for `/compress` (e.g. busy turn or read-only locked session); hides the action without falling back to clipboard guidance. */
+  compressDisabled?: boolean;
   /** Optional custom navigation handler for in-app routes. */
   onNavigate?: (to: string) => void;
 }
@@ -227,6 +229,7 @@ export function ErrorNotice({
   isLatest,
   repeatCount = 1,
   onCompress,
+  compressDisabled,
   onNavigate,
 }: ErrorNoticeProps) {
   const [compressFeedback, setCompressFeedback] = useState("");
@@ -249,10 +252,14 @@ export function ErrorNotice({
   let primaryAction: ErrorPresentationAction | undefined;
   let secondaryAction: ErrorPresentationAction | undefined;
   if (!isSettled) {
-    if (shown.action) {
-      primaryAction = shown.action;
+    const primaryCandidate =
+      shown.action?.kind === "compress_session" && compressDisabled
+        ? undefined
+        : shown.action;
+    if (primaryCandidate) {
+      primaryAction = primaryCandidate;
       secondaryAction =
-        shown.action.kind === "compress_session"
+        primaryCandidate.kind === "compress_session"
           ? shown.secondaryAction
           : showRetry
             ? { kind: "retry", label: "重试" }
@@ -284,6 +291,7 @@ export function ErrorNotice({
         }
         return;
       case "compress_session":
+        if (compressDisabled) return;
         if (onCompress) {
           onCompress();
           return;

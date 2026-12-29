@@ -620,11 +620,13 @@ function ModelPickerBody({
       if (leadRows.length === 0 && extraRows.length === 0) return null;
       const providerName = (leadRows[0] ?? extraRows[0])!.providerName;
       const isExpanded = filtering || expandedProviders.has(slug);
+      const overflowId = `${listId}-${group}-overflow-${encodeURIComponent(slug)}`;
       return (
         <Fragment key={slug}>
           {leadRows.map(candidate => renderRow(candidate, group))}
           {extraRows.length > 0 ? (
             <Collapsible
+              id={overflowId}
               open={isExpanded}
               speed="fast"
               className={mpStyles.overflowCollapsible}
@@ -637,6 +639,7 @@ function ModelPickerBody({
               type="button"
               className={s.mpExpand}
               aria-expanded={isExpanded}
+              aria-controls={overflowId}
               aria-label={`${providerName} ${isExpanded ? "收起" : "显示全部"}（${total}）`}
               onClick={() => setExpandedProviders(prev => {
                 const next = new Set(prev);

@@ -25,9 +25,13 @@ const BIG_MAX_TEXTAREA_HEIGHT_PX = 360;
 const DEFAULT_SINGLE_LINE_THRESHOLD_PX = 48;
 const BIG_SINGLE_LINE_THRESHOLD_PX = 100;
 
+const DOCKED_NON_POPUP_LISTBOX_SELECTOR =
+  '[data-testid="trace-list-pane"], [data-testid="checkpoint-drawer"]';
+
 /**
- * True when any visible modal, dialog, menu, listbox, search bar, or fullscreen overlay
- * currently owns Escape (ignoring hidden Keep-Alive or closed aria-hidden/inert shells).
+ * True when any visible modal, dialog, menu, popup listbox, search bar, or fullscreen overlay
+ * currently owns Escape (ignoring hidden Keep-Alive or closed aria-hidden/inert shells, as well
+ * as docked non-popup side-panel listboxes like TraceList and CheckpointDrawer).
  */
 export function hasVisibleEscStopBlocker(): boolean {
   if (typeof document === "undefined") return false;
@@ -35,6 +39,12 @@ export function hasVisibleEscStopBlocker(): boolean {
   for (const el of matches) {
     if (el.hidden) continue;
     if (el.closest('[aria-hidden="true"], [inert]')) continue;
+    if (
+      el.getAttribute("role") === "listbox" &&
+      el.closest(DOCKED_NON_POPUP_LISTBOX_SELECTOR)
+    ) {
+      continue;
+    }
     return true;
   }
   return false;
@@ -104,7 +114,7 @@ export function useComposerClassicMode({
   draftScopeKey,
 }: UseComposerClassicModeArgs) {
   const classicMode = useAtomValue(classicModeAtom);
-  const { escStopsGeneration, alwaysShowStopButton, keepMultilineOnBlur } = classicMode;
+  const { escStopsGeneration, alwaysShowStopButton, keepMultilineOnBlur, instantModelPicker } = classicMode;
 
   const overlayOpenRef = useRef(hasActiveComposerOverlay);
   overlayOpenRef.current = hasActiveComposerOverlay;
@@ -151,6 +161,11 @@ export function useComposerClassicMode({
   const syncTextareaHeight = useCallback(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
+    if (!value && (!keepMultilineOnBlur || expandedHeightRef.current === 0)) {
+      expandedHeightRef.current = 0;
+      textarea.style.height = "";
+      return;
+    }
     textarea.style.height = "auto";
     const natural = Math.min(textarea.scrollHeight, maxHeight);
     if (natural > singleLineThreshold) {
@@ -163,14 +178,24 @@ export function useComposerClassicMode({
         ? Math.max(natural, expandedHeightRef.current)
         : natural;
     textarea.style.height = `${targetHeight}px`;
-  }, [keepMultilineOnBlur, maxHeight, singleLineThreshold, textareaRef]);
+  }, [keepMultilineOnBlur, maxHeight, singleLineThreshold, textareaRef, value]);
 
+  const prevEffectScopeRef = useRef(draftScopeKey);
   useEffect(() => {
+    const scopeChanged = prevEffectScopeRef.current !== draftScopeKey;
+    prevEffectScopeRef.current = draftScopeKey;
+    if (scopeChanged) {
+      expandedHeightRef.current = 0;
+      if (textareaRef.current && !value) {
+        textareaRef.current.style.height = "";
+        return;
+      }
+    }
     if (!keepMultilineOnBlur) {
       expandedHeightRef.current = 0;
     }
     syncTextareaHeight();
-  }, [keepMultilineOnBlur, syncTextareaHeight, value]);
+  }, [draftScopeKey, keepMultilineOnBlur, syncTextareaHeight, textareaRef, value]);
 
   const handleTextareaBlur = useCallback(() => {
     const textarea = textareaRef.current;
@@ -188,19 +213,14 @@ export function useComposerClassicMode({
   }, [keepMultilineOnBlur, textareaRef, value]);
 
   const resetHeightAfterSend = useCallback(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    if (keepMultilineOnBlur && expandedHeightRef.current > 0) {
-      textarea.style.height = `${expandedHeightRef.current}px`;
-      return;
-    }
     expandedHeightRef.current = 0;
-    textarea.style.height = "";
-  }, [keepMultilineOnBlur, textareaRef]);
+    if (textareaRef.current) textareaRef.current.style.height = "";
+  }, [textareaRef]);
 
   return {
     alwaysShowStopButton,
     keepMultilineOnBlur,
+    instantModelPicker,
     handleTextareaBlur,
     resetHeightAfterSend,
   };

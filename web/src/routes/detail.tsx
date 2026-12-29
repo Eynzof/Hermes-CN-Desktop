@@ -968,13 +968,20 @@ export function DetailRoute() {
     void onSend(retryPayload, { updateAttachment: () => {} });
   }, [chatMessages, onSend, ownerProfile, restSessionId, runtimeSessionId, taskId]);
 
-  // 上下文超限错误卡一键执行 `/compress`：走现有斜杠命令发送路径，不留脏草稿。
+  // 上下文超限错误卡一键执行 `/compress`：走现有压缩链路且按会话防连点重入，不留脏草稿。
+  const compressInFlightRef = useRef<Set<string>>(new Set());
   const compressFromError = useCallback(() => {
     if (!taskId || runtimeIsBusy || stop) return;
-    void onSend({ text: "/compress", attachments: [] }, { updateAttachment: () => {} }).catch((error) => {
-      appendNotice({ sessionId: runtimeSessionId ?? taskId, text: `压缩上下文失败：${humanizeGatewayError(error)}`, level: "error" });
-    });
-  }, [appendNotice, onSend, runtimeIsBusy, runtimeSessionId, stop, taskId]);
+    const lockKey = `${ownerProfile}:${restSessionId ?? taskId}`;
+    if (compressInFlightRef.current.has(lockKey)) return;
+    compressInFlightRef.current.add(lockKey);
+    void ensureGatewaySession()
+      .then((sid) => runManualCompress(sid, ""))
+      .catch((error) => {
+        appendNotice({ sessionId: runtimeSessionId ?? taskId, text: `压缩上下文失败：${humanizeGatewayError(error)}`, level: "error" });
+      })
+      .finally(() => { compressInFlightRef.current.delete(lockKey); });
+  }, [appendNotice, ensureGatewaySession, ownerProfile, restSessionId, runManualCompress, runtimeIsBusy, runtimeSessionId, stop, taskId]);
 
   // ---- Send queue (drain on settle, send-now / edit / delete) --------------
   const enabledSkillNames = useMemo(() => enabledSkills.map((skill) => skill.name), [enabledSkills]);
@@ -1297,6 +1304,7 @@ export function DetailRoute() {
                       ownerProfile,
                       onRetryError: runtimeIsBusy || h232.composerLocked ? undefined : retryLastPrompt,
                       onCompress: runtimeIsBusy || stop || h232.composerLocked ? undefined : compressFromError,
+                      compressDisabled: Boolean(runtimeIsBusy || stop || h232.composerLocked),
                       findExternal: find.timelineFindExternal,
                       messageActions: h232.guardTimelineActions(timelineMessageActions),
                       emptyState:
