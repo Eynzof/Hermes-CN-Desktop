@@ -31,7 +31,13 @@ import {
 import {
   buildBundledRemoteConfigState,
   buildStateFromLkgCache,
+  clearVerifiedRevisionFloors,
   getRemoteConfigGeneration,
+  getRemoteConfigState,
+  getVerifiedRevisionFloor,
+  isRevisionOlderThanInMemoryFloor,
+  readCachedManifestRevision,
+  recordVerifiedRevisionFloor,
   setRemoteConfigState,
   UNVERIFIED_LKG_TRUST,
   type VerifiedLkgTrust,
@@ -67,25 +73,6 @@ let pollerCleanup: (() => void) | null = null;
 /** Monotonic epoch incremented on every committed snapshot (200/304/disabled/reset) to block stale async hydration rollbacks. */
 let appliedSnapshotEpoch = 0;
 let resetEpoch = 0;
-/** Per-(channel, manifestUrl) highest cryptographically Ed25519-verified revision seen in this process. */
-const verifiedRevisionFloorByScope = new Map<string, string>();
-
-function scopeFloorKey(channel: RemoteConfigChannel, manifestUrl: string): string {
-  return `${channel}\0${manifestUrl}`;
-}
-
-function recordVerifiedRevisionFloor(
-  channel: RemoteConfigChannel,
-  manifestUrl: string,
-  revision: string | undefined,
-): void {
-  if (!revision?.trim()) return;
-  const key = scopeFloorKey(channel, manifestUrl);
-  const existing = verifiedRevisionFloorByScope.get(key);
-  if (!existing || compareVersionStamps(revision, existing) > 0) {
-    verifiedRevisionFloorByScope.set(key, revision);
-  }
-}
 
 /**
  * Derives the anti-rollback floor EXCLUSIVELY from cryptographically Ed25519-verified
@@ -96,8 +83,7 @@ async function resolveCachedManifestProvenance(
   channel: RemoteConfigChannel,
   manifestUrl: string,
 ): Promise<{ trustedFloor?: string; acceptedCachedRevision?: string }> {
-  const key = scopeFloorKey(channel, manifestUrl);
-  let trustedFloor = verifiedRevisionFloorByScope.get(key);
+  let trustedFloor = getVerifiedRevisionFloor(channel, manifestUrl);
   let acceptedCachedRevision: string | undefined;
 
   if (sameChannelLkg?.manifest) {
@@ -161,9 +147,18 @@ async function runRefresh(
       ? existingLkg
       : null;
 
+  // R5 P1: If disk cache is older than the in-memory verified floor (e.g. a previous save
+  // threw QuotaExceededError leaving older signed cache A on disk), NEVER send A's stale ETag.
+  const cachedDiskRev = readCachedManifestRevision(sameChannelLkg, channel);
+  const diskCacheStaleAgainstMemory = Boolean(
+    sameChannelLkg && isRevisionOlderThanInMemoryFloor(cachedDiskRev, channel, manifestUrl),
+  );
+  const initialEtag =
+    options.force || diskCacheStaleAgainstMemory ? undefined : sameChannelLkg?.etag;
+
   try {
-    const manifestResponse = await fetchExternalConditionalJSON<unknown>(manifestUrl, {
-      etag: options.force ? undefined : sameChannelLkg?.etag,
+    let manifestResponse = await fetchExternalConditionalJSON<unknown>(manifestUrl, {
+      etag: initialEtag,
       maxBytes: REMOTE_CONFIG_SIZE_LIMITS.manifest,
       signal: options.signal,
     });
@@ -174,49 +169,80 @@ async function runRefresh(
 
     const now = Date.now();
     if (manifestResponse.status === 304) {
-      lastSuccessAt = now;
-      lastFailed = false;
-      if (sameChannelLkg) {
-        const evaluated = await evaluateLkgCacheForSync(sameChannelLkg, channel, manifestUrl);
+      // Check whether applying the cached 304 snapshot would roll back behind the in-memory floor.
+      let evaluated304 = sameChannelLkg
+        ? await evaluateLkgCacheForSync(sameChannelLkg, channel, manifestUrl)
+        : null;
+      if (resetEpoch !== startResetEpoch) {
+        return { status: "error", reason: "aborted_by_reset" };
+      }
+
+      const evaluatedRev = evaluated304?.sanitizedLkg.manifest?.revision;
+      const stale304AgainstMemory = isRevisionOlderThanInMemoryFloor(
+        evaluatedRev,
+        channel,
+        manifestUrl,
+      );
+
+      if (stale304AgainstMemory) {
+        // Never publish or write back stale disk cache A; retry unconditionally without If-None-Match.
+        manifestResponse = await fetchExternalConditionalJSON<unknown>(manifestUrl, {
+          etag: undefined,
+          maxBytes: REMOTE_CONFIG_SIZE_LIMITS.manifest,
+          signal: options.signal,
+        });
         if (resetEpoch !== startResetEpoch) {
           return { status: "error", reason: "aborted_by_reset" };
         }
-        if (evaluated.verifiedManifestRevision) {
-          recordVerifiedRevisionFloor(channel, manifestUrl, evaluated.verifiedManifestRevision);
+        if (manifestResponse.status === 304) {
+          throw new Error("manifest_revision_rollback");
         }
-        const updatedLkg: RemoteConfigLkgCache = {
-          ...evaluated.sanitizedLkg,
-          etag: evaluated.dropEtag ? undefined : (manifestResponse.etag ?? evaluated.sanitizedLkg.etag),
-          fetchedAt: now,
-        };
-        writeRemoteConfigLkgCache(updatedLkg);
-        appliedSnapshotEpoch += 1;
-        const hydrated = buildStateFromLkgCache(updatedLkg, evaluated.trust, {
-          channel,
-          url: manifestUrl,
-        });
-        setRemoteConfigState({
-          ...hydrated,
-          refreshing: false,
-          providerStatusMessage: options.force
-            ? `服务商预设已是最新（${hydrated.providers.version}）`
-            : hydrated.providerStatusMessage,
-        });
+        evaluated304 = null;
+      }
+
+      if (manifestResponse.status === 304) {
+        lastSuccessAt = now;
+        lastFailed = false;
+        if (sameChannelLkg && evaluated304) {
+          if (evaluated304.verifiedManifestRevision) {
+            recordVerifiedRevisionFloor(channel, manifestUrl, evaluated304.verifiedManifestRevision);
+          }
+          const updatedLkg: RemoteConfigLkgCache = {
+            ...evaluated304.sanitizedLkg,
+            etag: evaluated304.dropEtag
+              ? undefined
+              : (manifestResponse.etag ?? evaluated304.sanitizedLkg.etag),
+            fetchedAt: now,
+          };
+          writeRemoteConfigLkgCache(updatedLkg);
+          appliedSnapshotEpoch += 1;
+          const hydrated = buildStateFromLkgCache(updatedLkg, evaluated304.trust, {
+            channel,
+            url: manifestUrl,
+          });
+          setRemoteConfigState({
+            ...hydrated,
+            refreshing: false,
+            providerStatusMessage: options.force
+              ? `服务商预设已是最新（${hydrated.providers.version}）`
+              : hydrated.providerStatusMessage,
+          });
+          return {
+            status: "not-modified",
+            revision: hydrated.revision,
+            verified: evaluated304.trust.manifestVerified,
+          };
+        }
+        setRemoteConfigState(
+          (prev) => ({ ...prev, refreshing: false, lastFetchedAt: now }),
+          { metadataOnly: true },
+        );
         return {
           status: "not-modified",
-          revision: hydrated.revision,
-          verified: evaluated.trust.manifestVerified,
+          revision: getRemoteConfigState().revision,
+          verified: getRemoteConfigState().manifestVerified,
         };
       }
-      setRemoteConfigState(
-        (prev) => ({ ...prev, refreshing: false, lastFetchedAt: now }),
-        { metadataOnly: true },
-      );
-      return {
-        status: "not-modified",
-        revision: null,
-        verified: false,
-      };
     }
 
     const parsedManifest = RemoteConfigManifestSchema.safeParse(manifestResponse.data);
@@ -492,14 +518,27 @@ export async function hydrateVerifiedRemoteConfigFromLkg(
     return false;
   }
 
+  // R5 P1: Never hydrate a stale disk cache behind this process's verified in-memory floor
+  // (e.g. remount after exiting Demo Mode following a QuotaExceededError on saving a newer revision).
+  const cachedRevBeforeVerify = readCachedManifestRevision(lkg, channel);
+  if (isRevisionOlderThanInMemoryFloor(cachedRevBeforeVerify, channel, manifestUrl)) {
+    return false;
+  }
+
   const evaluated = await evaluateLkgCacheForSync(lkg, channel, manifestUrl);
 
   // Strict stale-hydration barrier: discard BEFORE buildStateFromLkgCache, store write,
-  // disk write, or telemetry registration if ANY newer snapshot was committed while awaiting.
+  // disk write, or telemetry registration if ANY newer snapshot was committed while awaiting,
+  // OR if the evaluated cache revision is older than the in-memory verified floor.
   if (
     appliedSnapshotEpoch !== startAppliedEpoch ||
     getRemoteConfigGeneration() !== startStoreGen ||
-    resetEpoch !== startResetEpoch
+    resetEpoch !== startResetEpoch ||
+    isRevisionOlderThanInMemoryFloor(
+      evaluated.sanitizedLkg.manifest?.revision,
+      channel,
+      manifestUrl,
+    )
   ) {
     return false;
   }
@@ -667,6 +706,6 @@ export function __resetRemoteConfigClientForTests(): void {
   lastFailed = false;
   resetEpoch += 1;
   appliedSnapshotEpoch += 1;
-  verifiedRevisionFloorByScope.clear();
+  clearVerifiedRevisionFloors();
   setRemoteConfigState(buildBundledRemoteConfigState());
 }

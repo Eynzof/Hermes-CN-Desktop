@@ -41,6 +41,7 @@ import {
 } from "@/lib/recommendations";
 import { registerRemoteTelemetryProviderIds } from "@/lib/telemetry-dimensions";
 import {
+  compareVersionStamps,
   isRemoteNotOlderThanBundled,
   readRemoteConfigLkgCache,
   type RemoteConfigLkgCache,
@@ -415,6 +416,79 @@ export function buildStateFromLkgCache(
 
 type Listener = () => void;
 
+/** Per-(channel, manifestUrl) highest cryptographically Ed25519-verified revision seen in this process. */
+const verifiedRevisionFloorByScope = new Map<string, string>();
+
+function scopeFloorKey(channel: RemoteConfigChannel, manifestUrl: string): string {
+  return `${channel}\0${manifestUrl}`;
+}
+
+export function getVerifiedRevisionFloor(
+  channel: RemoteConfigChannel,
+  manifestUrl: string,
+): string | undefined {
+  return verifiedRevisionFloorByScope.get(scopeFloorKey(channel, manifestUrl));
+}
+
+export function recordVerifiedRevisionFloor(
+  channel: RemoteConfigChannel,
+  manifestUrl: string,
+  revision: string | undefined,
+): void {
+  if (!revision?.trim()) return;
+  const key = scopeFloorKey(channel, manifestUrl);
+  const existing = verifiedRevisionFloorByScope.get(key);
+  if (!existing || compareVersionStamps(revision, existing) > 0) {
+    verifiedRevisionFloorByScope.set(key, revision);
+  }
+}
+
+export function clearVerifiedRevisionFloors(): void {
+  verifiedRevisionFloorByScope.clear();
+}
+
+/**
+ * Extracts the manifest revision from a cached LKG snapshot strictly from its
+ * schema-valid `manifest` payload for the matching `channel` (never trusting outer `lkg.revision`).
+ */
+export function readCachedManifestRevision(
+  lkg: RemoteConfigLkgCache | null,
+  expectedChannel: RemoteConfigChannel,
+): string | undefined {
+  if (!lkg?.manifest) return undefined;
+  const parsed = RemoteConfigManifestSchema.safeParse(lkg.manifest);
+  if (!parsed.success || parsed.data.channel !== expectedChannel) return undefined;
+  return parsed.data.revision;
+}
+
+/**
+ * True when a cached LKG revision is strictly older than this process's verified
+ * revision floor (or current higher in-memory state revision for the same scope),
+ * e.g. when `localStorage.setItem` threw `QuotaExceededError` while saving a newer revision.
+ */
+export function isRevisionOlderThanInMemoryFloor(
+  candidateRevision: string | undefined,
+  channel: RemoteConfigChannel,
+  manifestUrl: string,
+  currentInMemoryState: RemoteConfigState = currentState,
+): boolean {
+  const verifiedFloor = getVerifiedRevisionFloor(channel, manifestUrl);
+  if (verifiedFloor) {
+    if (!candidateRevision || compareVersionStamps(candidateRevision, verifiedFloor) < 0) {
+      return true;
+    }
+  }
+  if (
+    currentInMemoryState.channel === channel &&
+    currentInMemoryState.revision &&
+    candidateRevision &&
+    compareVersionStamps(candidateRevision, currentInMemoryState.revision) < 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 let stateGeneration = 0;
 let currentState: RemoteConfigState = buildStateFromLkgCache(readRemoteConfigLkgCache());
 syncRemoteTelemetryIds(currentState.providers, currentState.manifestVerified);
@@ -452,7 +526,17 @@ export function subscribeRemoteConfigState(listener: Listener): () => void {
 }
 
 export function rehydrateRemoteConfigStoreFromLkg(): RemoteConfigState {
-  const next = buildStateFromLkgCache(readRemoteConfigLkgCache());
+  const expected = resolveRemoteConfigManifestUrl();
+  const lkg = readRemoteConfigLkgCache();
+  if (expected.url) {
+    const sameScopeLkg =
+      lkg && lkg.channel === expected.channel && lkg.manifestUrl === expected.url ? lkg : null;
+    const cachedRev = readCachedManifestRevision(sameScopeLkg, expected.channel);
+    if (isRevisionOlderThanInMemoryFloor(cachedRev, expected.channel, expected.url, currentState)) {
+      return currentState;
+    }
+  }
+  const next = buildStateFromLkgCache(lkg);
   return setRemoteConfigState(next);
 }
 

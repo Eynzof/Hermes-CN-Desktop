@@ -179,11 +179,14 @@ export function readRemoteConfigLkgCache(
 export function writeRemoteConfigLkgCache(
   cache: RemoteConfigLkgCache,
   storage: Pick<Storage, "setItem"> | undefined = safeStorage(),
-): void {
+): boolean {
   try {
-    storage?.setItem(REMOTE_CONFIG_CACHE_STORAGE_KEY, JSON.stringify(cache));
+    if (!storage) return false;
+    storage.setItem(REMOTE_CONFIG_CACHE_STORAGE_KEY, JSON.stringify(cache));
+    return true;
   } catch {
-    // Ignore storage quota or serialization errors.
+    // Ignore storage quota or serialization errors; caller preserves in-memory floor.
+    return false;
   }
 }
 

@@ -698,6 +698,7 @@ describe("unified remote-config client", () => {
     expect(getRemoteConfigState().about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
 
     // 3. Corrupt LKG cache entries (placements: [null], numeric community image) are discarded safely without throwing (P1-8)
+    __resetRemoteConfigClientForTests();
     writeRemoteConfigLkgCache({
       schemaVersion: 1,
       channel: "stable",
@@ -749,7 +750,8 @@ describe("unified remote-config client", () => {
     expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
     expect(getRemoteConfigState().about.brand.title).toBe("Hermes Agent 远端关于标题");
 
-    // Seed an older LKG cache (simulating Desktop upgrade with newer bundled snapshots)
+    // Seed an older LKG cache (simulating cold boot after Desktop upgrade with newer bundled snapshots)
+    __resetRemoteConfigClientForTests();
     writeRemoteConfigLkgCache({
       schemaVersion: 1,
       channel: "stable",
@@ -1397,5 +1399,149 @@ describe("unified remote-config client", () => {
     expect(getRemoteConfigState().about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
     expect(readRemoteConfigLkgCache()?.modules.about).toBeUndefined();
     expect(readRemoteConfigLkgCache()?.etag).toBeUndefined();
+  });
+
+  it("blocks stale disk ETag/304 rollback and remount hydration after QuotaExceededError when saving newer signed revision B (both full success and 503 downgrade) (R5 P1)", async () => {
+    const fixtureA = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      providersVersion: "2026.12.31.1",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+      includeSignature: true,
+    });
+    const fixtureB = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      providersVersion: "2026.12.31.2",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+      includeSignature: true,
+    });
+
+    // ── Part (a): B full success fails to persist (QuotaExceededError) -> disk stays on A ("rev-A") ──
+    wireProbeResponses(fixtureA, {
+      etag: '"rev-A"',
+      verifyResult: { verified: true, configured: true },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.1",
+      verified: true,
+    });
+    expect(telemetryProvider("new-relay-cn")).toBe("new-relay-cn");
+
+    // Simulate QuotaExceededError when persisting B so memory advances to B while disk remains on signed A!
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+    try {
+      wireProbeResponses(fixtureB, {
+        etag: '"rev-B"',
+        verifyResult: { verified: true, configured: true },
+      });
+      expect(await refreshRemoteConfig({ force: true })).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.2",
+        verified: true,
+      });
+    } finally {
+      setItemSpy.mockRestore();
+    }
+
+    // Confirm split state: memory is B (provider/voice/critical removed), disk still holds signed A + ETag "rev-A"
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.2");
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.1");
+    expect(readRemoteConfigLkgCache()?.etag).toBe('"rev-A"');
+
+    // (a1) Normal refresh MUST NOT send A's stale ETag ("rev-A") and fetches B unconditionally!
+    const manifestRequestHeaders: Array<Record<string, string> | undefined> = [];
+    let forceStale304Once = true;
+    mockExternalRequest.mockImplementation(async (input: { path: string; headers?: Record<string, string> }) => {
+      if (input.path.endsWith("/manifest.json")) {
+        manifestRequestHeaders.push(input.headers);
+        // First call simulates an aggressive CDN/proxy returning a stale 304 anyway!
+        if (forceStale304Once) {
+          forceStale304Once = false;
+          return { ok: false, status: 304, statusText: "Not Modified", headers: { ETag: '"rev-A"' }, body: "" };
+        }
+        return makeRawExternalResponse(JSON.stringify(fixtureB.manifest), { ETag: '"rev-B"' });
+      }
+      for (const [name, body] of Object.entries(fixtureB.moduleBodies)) {
+        if (input.path.includes(`/config/v1/${name}.json?v=`)) {
+          return makeRawExternalResponse(body);
+        }
+      }
+      return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+    });
+
+    // Keep disk pinned on A during the 304-rejection + unconditional-retry test so we verify:
+    // 1. Neither request carries A's stale If-None-Match header
+    // 2. Stale 304 is rejected WITHOUT rolling back memory to A, and triggers unconditional retry returning B!
+    const afterRefresh = await refreshRemoteConfig();
+    expect(afterRefresh).toMatchObject({
+      status: "updated",
+      revision: "2026.12.31.2",
+      verified: true,
+    });
+    expect(manifestRequestHeaders).toHaveLength(2);
+    expect(manifestRequestHeaders[0]?.["If-None-Match"]).toBeUndefined();
+    expect(manifestRequestHeaders[1]?.["If-None-Match"]).toBeUndefined();
+    expect(getRemoteConfigState().revision).toBe("2026.12.31.2");
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    // ── Part (b): Remount hydration (e.g. exiting Demo Mode) MUST NOT roll back B to stale disk A ──
+    // Test BOTH (b1) B full success AND (b2) B degraded via providers 503!
+    for (const b503 of [false, true] as const) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      wireProbeResponses(fixtureA, {
+        etag: '"rev-A"',
+        verifyResult: { verified: true, configured: true },
+      });
+      expect(await refreshRemoteConfig()).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.1",
+        verified: true,
+      });
+
+      const quotaSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      });
+      try {
+        wireProbeResponses(fixtureB, {
+          etag: '"rev-B"',
+          ...(b503 ? { failModuleStatus: { providers: 503 } } : {}),
+          verifyResult: { verified: true, configured: true },
+        });
+        expect(await refreshRemoteConfig({ force: true })).toMatchObject({
+          status: "updated",
+          revision: "2026.12.31.2",
+          verified: !b503,
+        });
+      } finally {
+        quotaSpy.mockRestore();
+      }
+
+      expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.1");
+
+      // Simulate <App> remount (exiting Demo Mode): both async startup hydration AND sync rehydration
+      // MUST discard stale disk A and keep in-memory B untouched!
+      expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(false);
+      rehydrateRemoteConfigStoreFromLkg();
+
+      const state = getRemoteConfigState();
+      expect(state.revision).toBe("2026.12.31.2");
+      expect(state.manifestVerified).toBe(!b503);
+      expect(state.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+      expect(telemetryProvider("new-relay-cn")).toBe("other");
+      expect(state.announcementsVerified).toBe(!b503);
+      expect(state.recommendationsVerified).toBe(!b503);
+      expect(state.recommendations.placements.some((p) => p.slot === "voice.stt")).toBe(false);
+    }
   });
 });
