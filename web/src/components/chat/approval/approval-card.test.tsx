@@ -14,6 +14,7 @@ import {
   reduceGatewayEvent,
   type PendingApproval,
 } from "@/stores/chat";
+import { settledDecisionsBySessionAtom } from "@/stores/settled-decisions";
 import {
   ApprovalCard,
   SessionYoloNoticeToast,
@@ -688,5 +689,45 @@ describe("Per-session restart-free YOLO (config.set/get, session.info sync, isol
     expect(screen.queryByTestId("session-yolo-banner")).toBeNull();
     fireEvent.click(screen.getByTestId("session-yolo-toggle"));
     await waitFor(() => expect(setSessionYolo).toHaveBeenCalledWith("chat-live", false, { profile: undefined }));
+  });
+});
+
+describe("ApprovalCard — settled decision recording (H247 1.7) & width-locked StableActionButton (1.11)", () => {
+  it("records a settled approval decision and locks choice button widths across busy state", async () => {
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
+    const onRespond = vi.fn().mockResolvedValue(undefined);
+    const approval: PendingApproval = {
+      requestId: "req-settle-1",
+      sessionId: "sess-settle",
+      command: "rm -rf ./cache",
+      reason: "清理构建缓存",
+    };
+
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ApprovalCard approval={approval} onRespond={onRespond} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    const approveBtn = screen.getByRole("button", { name: "允许执行" });
+    expect(approveBtn.getAttribute("data-stable-action-button")).toBe("true");
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      expect(onRespond).toHaveBeenCalledWith("approve");
+    });
+
+    const settled = store.get(settledDecisionsBySessionAtom)["sess-settle"] ?? [];
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({
+      kind: "approval",
+      tone: "approved",
+      summary: "已允许本次执行：rm -rf ./cache",
+    });
   });
 });

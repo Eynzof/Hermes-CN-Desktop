@@ -1,0 +1,21 @@
+.midTurnHint {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  padding: var(--h-space-2) var(--h-space-4);
+  border-bottom: 1px solid var(--h-color-info-border);
+  background: var(--h-color-info-bg);
+  color: var(--h-color-info-fg);
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+}
+
+.midTurnHint svg {
+  flex: 0 0 auto;
+}
+
+.speedBadge {
+  font-family: var(--h-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-2);
+}

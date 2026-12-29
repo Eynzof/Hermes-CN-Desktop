@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { presentError } from "./error-presentation";
+import { errorNoticeSignature, presentError } from "./error-presentation";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -138,5 +138,57 @@ describe("presentError", () => {
     vi.stubGlobal("window", { __HERMES_RUNTIME__: { platform: "web" } });
     const webShown = presentError("Connection error: [Errno 65] No route to host");
     expect((webShown as { action?: unknown }).action).toBeUndefined();
+  });
+
+  it("provides zero-dead-end 1-click exits for all major non-retryable and retryable error families (H247 1.8)", () => {
+    // 401 -> navigate /models + secondary /subscriptions
+    expect(presentError("401 invalid_api_key")).toMatchObject({
+      signature: "invalid_api_key",
+      retryable: false,
+      action: { kind: "navigate", to: "/models" },
+      secondaryAction: { kind: "navigate", to: "/subscriptions" },
+    });
+
+    // 402 -> navigate /subscriptions + secondary /models
+    expect(presentError("402 insufficient_quota")).toMatchObject({
+      signature: "insufficient_balance",
+      retryable: false,
+      action: { kind: "navigate", to: "/subscriptions" },
+      secondaryAction: { kind: "navigate", to: "/models" },
+    });
+
+    // Context length -> compress_session (/compress) primary
+    expect(presentError("maximum context length exceeded")).toMatchObject({
+      signature: "context_length_exceeded",
+      retryable: true,
+      action: { kind: "compress_session", command: "/compress" },
+    });
+
+    // 403 / region -> navigate /advanced diagnostics
+    expect(presentError("403 unsupported_country_region_territory")).toMatchObject({
+      signature: "forbidden_region",
+      retryable: false,
+      action: { kind: "navigate", to: "/advanced" },
+    });
+
+    // 429 rate limit -> retryable + secondary fallback chain config
+    expect(presentError("429 Too Many Requests")).toMatchObject({
+      signature: "rate_limit",
+      retryable: true,
+      secondaryAction: { kind: "navigate", to: "/models" },
+    });
+
+    // Generic fallback -> retryable + secondary /debug diagnostics
+    const generic = presentError("unexpected provider hiccup");
+    expect(generic.retryable).toBe(true);
+    expect(generic.secondaryAction).toMatchObject({ kind: "navigate", to: "/debug" });
+
+    // Consecutive errors of the same family share the exact same signature
+    expect(errorNoticeSignature("429 Too Many Requests")).toBe(
+      errorNoticeSignature("Rate limit exceeded on gpt-6.3-astra"),
+    );
+    expect(errorNoticeSignature("401 invalid_api_key")).not.toBe(
+      errorNoticeSignature("429 Too Many Requests"),
+    );
   });
 });

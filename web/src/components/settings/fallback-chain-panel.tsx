@@ -8,6 +8,7 @@ import {
 } from "@hermes/icons";
 import { ConfigResponse } from "@hermes/protocol";
 import { Alert, Button, Input, Select } from "@hermes/shared-ui";
+import { StableActionButton } from "@/components/ui/stable-action-button";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
@@ -50,8 +51,32 @@ interface RawSyncToken {
   syncKey: string;
 }
 
+const CACHE_WAIT_THRESHOLD_PRESETS = [
+  { value: 0, label: "关闭" },
+  { value: 30, label: "30 秒" },
+  { value: 60, label: "60 秒" },
+  { value: 120, label: "120 秒" },
+] as const;
+
+const PRESET_THRESHOLD_VALUES = new Set<number>(
+  CACHE_WAIT_THRESHOLD_PRESETS.map((preset) => preset.value),
+);
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function readMinSwitchResetSeconds(raw: Record<string, unknown> | undefined): number {
+  if (!raw || !isPlainRecord(raw.fallback)) return 0;
+  const candidate = raw.fallback.min_switch_reset_seconds;
+  if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {
+    return Math.round(candidate);
+  }
+  if (typeof candidate === "string" && candidate.trim()) {
+    const parsed = Number(candidate);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+  }
+  return 0;
 }
 
 function selectValueForItem(
@@ -117,14 +142,21 @@ export function FallbackChainPanel({
     () => (resolvedRawConfig ? hasLegacyFallbackModel(resolvedRawConfig) : false),
     [resolvedRawConfig],
   );
+  const savedWaitThresholdSeconds = useMemo(
+    () => (resolvedRawConfig ? readMinSwitchResetSeconds(resolvedRawConfig) : 0),
+    [resolvedRawConfig],
+  );
   const serverSyncKey = useMemo(
     () =>
-      `${rawConfigReady ? 1 : 0}|${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
-    [legacyPresent, rawConfigReady, savedFingerprint, savedItems],
+      `${rawConfigReady ? 1 : 0}|${savedFingerprint}|${savedWaitThresholdSeconds}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
+    [legacyPresent, rawConfigReady, savedFingerprint, savedItems, savedWaitThresholdSeconds],
   );
 
   const [items, setItems] = useState<FallbackChainItem[]>(() =>
     rawConfigProp !== undefined ? savedItems : [],
+  );
+  const [waitThresholdSeconds, setWaitThresholdSeconds] = useState<number>(() =>
+    rawConfigProp !== undefined ? savedWaitThresholdSeconds : 0,
   );
   const [syncedToken, setSyncedToken] = useState<RawSyncToken>(() => ({
     rawData: rawConfigProp,
@@ -147,7 +179,8 @@ export function FallbackChainPanel({
   const rawConfigBlocked = !rawConfigReady || rawConfigRefreshing || !isSyncedToLatestRaw;
 
   const currentFingerprint = useMemo(() => fallbackChainFingerprint(items), [items]);
-  const isDirty = rawConfigReady && currentFingerprint !== savedFingerprint;
+  const waitThresholdDirty = rawConfigReady && waitThresholdSeconds !== savedWaitThresholdSeconds;
+  const isDirty = rawConfigReady && (currentFingerprint !== savedFingerprint || waitThresholdDirty);
 
   useEffect(() => {
     if (!rawConfigReady) {
@@ -156,6 +189,7 @@ export function FallbackChainPanel({
         syncedTokenRef.current = cleared;
         setSyncedToken(cleared);
         setItems([]);
+        setWaitThresholdSeconds(0);
         setError("");
       }
       return;
@@ -174,9 +208,10 @@ export function FallbackChainPanel({
       syncedTokenRef.current = next;
       setSyncedToken(next);
       setItems(savedItems);
+      setWaitThresholdSeconds(savedWaitThresholdSeconds);
       setError("");
     }
-  }, [rawConfigReady, rawConfigRefreshing, rawVersion, resolvedRawConfig, savedItems, serverSyncKey]);
+  }, [rawConfigReady, rawConfigRefreshing, rawVersion, resolvedRawConfig, savedItems, savedWaitThresholdSeconds, serverSyncKey]);
 
   const { configuredProviders, otherProviders } = useMemo(() => {
     const configured: ProviderPreset[] = [];
@@ -315,6 +350,14 @@ export function FallbackChainPanel({
     setError("");
     setSavedNotice(false);
     setItems(savedItems);
+    setWaitThresholdSeconds(savedWaitThresholdSeconds);
+  };
+
+  const handleSelectWaitThreshold = (seconds: number) => {
+    if (rawConfigBlocked) return;
+    setError("");
+    setSavedNotice(false);
+    setWaitThresholdSeconds(seconds);
   };
 
   const handleSave = async () => {
@@ -327,6 +370,15 @@ export function FallbackChainPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       return;
+    }
+    if (waitThresholdSeconds !== savedWaitThresholdSeconds) {
+      const existingFallback = isPlainRecord(resolvedRawConfig?.fallback)
+        ? resolvedRawConfig.fallback
+        : {};
+      patch.fallback = {
+        ...existingFallback,
+        min_switch_reset_seconds: waitThresholdSeconds,
+      };
     }
 
     setSaving(true);
@@ -568,6 +620,44 @@ export function FallbackChainPanel({
         </div>
       )}
 
+      {rawConfigReady ? (
+        <div className={s.cacheWaitBox} data-testid="fallback-cache-wait-box">
+          <div className={s.cacheWaitHead}>
+            <div className={s.cacheWaitTitleWrap}>
+              <span className={s.cacheWaitTitle}>保缓存等待阈值</span>
+              {!PRESET_THRESHOLD_VALUES.has(waitThresholdSeconds) ? (
+                <span className={s.cacheWaitCustomBadge} data-testid="fallback-cache-wait-custom">
+                  当前自定义：{waitThresholdSeconds} 秒
+                </span>
+              ) : null}
+            </div>
+            <div
+              className={s.cacheWaitPresets}
+              role="radiogroup"
+              aria-label="保缓存等待阈值"
+            >
+              {CACHE_WAIT_THRESHOLD_PRESETS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={waitThresholdSeconds === preset.value}
+                  data-active={waitThresholdSeconds === preset.value ? "true" : undefined}
+                  className={s.cacheWaitPresetBtn}
+                  disabled={saving || rawConfigBlocked}
+                  onClick={() => handleSelectWaitThreshold(preset.value)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className={s.cacheWaitHint}>
+            主模型遇到短限流且预计恢复时间短于该阈值时，优先原地等待重试而不立即切换备用模型，以保留已有对话的 Prompt Cache 避免重建上下文成本；设为「关闭」时立即走回退链。
+          </p>
+        </div>
+      ) : null}
+
       {error && (
         <Alert tone="danger" size="sm">
           {error}
@@ -576,22 +666,20 @@ export function FallbackChainPanel({
 
       <div className={s.footer}>
         <div className={s.footerGroup}>
-          <Button
+          <StableActionButton
             type="button"
-            variant="solid"
-            tone="accent"
-            size="sm"
-            loading={saving}
+            variant="primary"
+            className={s.saveActionBtn}
+            label="保存回退链"
+            busyLabel="保存中…"
+            busy={saving}
             disabled={
-              saving ||
               rawConfigBlocked ||
               hasUnsafeMigration ||
               (!isDirty && !legacyPresent && !hasStrippedInlineSecret)
             }
             onClick={() => void handleSave()}
-          >
-            保存回退链
-          </Button>
+          />
           {isDirty && (
             <Button
               type="button"

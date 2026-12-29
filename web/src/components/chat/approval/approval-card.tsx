@@ -17,7 +17,12 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { useGateway } from "@/hooks/use-gateway";
+import { StableActionButton } from "@/components/ui/stable-action-button";
 import { removeApprovalAtom, type PendingApproval } from "@/stores/chat";
+import {
+  buildSettledApprovalDecision,
+  recordSettledDecisionAtom,
+} from "@/stores/settled-decisions";
 import { ApprovalCommandView } from "./approval-command";
 import { ApprovalFileDiffView } from "./approval-file-diff";
 import { ApprovalRunsOn } from "./approval-runs-on";
@@ -133,6 +138,7 @@ export function ApprovalCard({
   const navigate = useNavigate();
   const gateway = useGateway();
   const removeApproval = useSetAtom(removeApprovalAtom);
+  const recordSettledDecision = useSetAtom(recordSettledDecisionAtom);
   const [responding, setResponding] = useState<CanonicalApprovalChoice | null>(null);
   const [savingRule, setSavingRule] = useState(false);
   const [ruleFeedback, setRuleFeedback] = useState<SaveRuleFeedback | null>(null);
@@ -171,6 +177,7 @@ export function ApprovalCard({
           ? { ...params, ...(profile ? { profile } : {}), execution_generation: approval.executionGeneration }
           : ApprovalRespondParams.parse(params));
       }
+      recordSettledDecision(buildSettledApprovalDecision(approval, choice));
       dismiss();
     } catch (err) {
       const message = humanizeGatewayError(err);
@@ -291,22 +298,18 @@ export function ApprovalCard({
 
           <div className={s.actions}>
             {approval.ruleProposal && approval.ruleProposal.pattern_keys.length > 0 ? (
-              <button
+              <StableActionButton
                 type="button"
                 className={s.btnSaveRule}
+                leadingIcon={<ChatBookmarkIcon size={12} aria-hidden="true" />}
+                label={ruleFeedback?.settled ? "已处理规则" : "保存为后续规则"}
+                busyLabel="保存中…"
+                reserveLabels={["保存为后续规则", "保存中…", "已处理规则"]}
+                busy={savingRule}
+                disabled={Boolean(ruleFeedback?.settled)}
                 onClick={() => void handleSaveRule()}
-                disabled={savingRule || Boolean(ruleFeedback?.settled)}
                 data-testid="approval-save-rule-btn"
-              >
-                <ChatBookmarkIcon size={12} aria-hidden="true" />
-                <span>
-                  {savingRule
-                    ? "保存中…"
-                    : ruleFeedback?.settled
-                      ? "已处理规则"
-                      : "保存为后续规则"}
-                </span>
-              </button>
+              />
             ) : null}
             <button type="button" className={s.btnSecondary} onClick={dismiss}>
               关闭
@@ -318,15 +321,16 @@ export function ApprovalCard({
           {error ? <div className={s.errorText} role="alert">发送失败：{error}</div> : null}
           <div className={s.actions}>
             {choices.map((choice) => (
-              <button
+              <StableActionButton
                 key={choice}
                 type="button"
                 className={choice === "once" ? s.btnPrimary : s.btnSecondary}
-                onClick={() => void handleRespond(choice)}
+                label={APPROVAL_LABELS[choice]}
+                busyLabel="发送中…"
+                busy={responding === choice}
                 disabled={responding !== null}
-              >
-                {responding === choice ? "发送中…" : APPROVAL_LABELS[choice]}
-              </button>
+                onClick={() => void handleRespond(choice)}
+              />
             ))}
             <button
               type="button"

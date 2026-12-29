@@ -1,10 +1,16 @@
 import { useState } from "react";
-import { ImResetIcon, NavExternalIcon } from "@hermes/icons";
-import { presentError } from "@/lib/error-presentation";
+import { useInRouterContext, useNavigate } from "react-router-dom";
+import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
+import {
+  errorNoticeSignature,
+  presentError,
+  type ErrorPresentationAction,
+} from "@/lib/error-presentation";
 import { openExternalUrl } from "@/lib/external-links";
 import { SmoothCollapse } from "../tool-trace";
 import s from "../message-timeline.module.css";
 import b from "./message-bubble.module.css";
+import ns from "./message-system-notices.module.css";
 
 export function CompressedSummaryNotice({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
@@ -30,13 +36,239 @@ export function CompressedSummaryNotice({ text }: { text: string }) {
   );
 }
 
-export function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
-  const shown = presentError(text);
-  const showRetry = Boolean(onRetry && shown.retryable);
-  const showActions = showRetry || Boolean(shown.action);
+export interface FoldableErrorNoticeItem {
+  id: string;
+  text: string;
+  error?: boolean;
+  createdAt?: number;
+}
+
+export interface FoldedErrorNoticeEntry<T extends FoldableErrorNoticeItem = FoldableErrorNoticeItem> {
+  item: T;
+  /** Number of consecutive identical errors folded into this entry (>= 1). */
+  repeatCount: number;
+  /** Stable signature shared by all items in this run. */
+  signature: string | null;
+  /** IDs of all folded items in chronological order. */
+  foldedIds: string[];
+}
+
+/**
+ * Fold consecutive identical error notices into a single entry with `repeatCount` (`×N`).
+ * Non-error items or errors with different signatures break the run cleanly.
+ */
+export function foldConsecutiveErrorNotices<T extends FoldableErrorNoticeItem>(
+  items: readonly T[],
+): FoldedErrorNoticeEntry<T>[] {
+  const result: FoldedErrorNoticeEntry<T>[] = [];
+  for (const item of items) {
+    if (!item.error) {
+      result.push({
+        item,
+        repeatCount: 1,
+        signature: null,
+        foldedIds: [item.id],
+      });
+      continue;
+    }
+    const signature = errorNoticeSignature(item.text);
+    const previous = result.at(-1);
+    if (previous && previous.item.error && previous.signature === signature) {
+      previous.item = item;
+      previous.repeatCount += 1;
+      previous.foldedIds.push(item.id);
+    } else {
+      result.push({
+        item,
+        repeatCount: 1,
+        signature,
+        foldedIds: [item.id],
+      });
+    }
+  }
+  return result;
+}
+
+function RouterSafeActionButton({
+  action,
+  roleStyle,
+  onExecute,
+}: {
+  action: ErrorPresentationAction;
+  roleStyle: "primary" | "secondary";
+  onExecute: (action: ErrorPresentationAction, navigate?: (to: string) => void) => void;
+}) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return (
+      <RouterBoundActionButton
+        action={action}
+        roleStyle={roleStyle}
+        onExecute={onExecute}
+      />
+    );
+  }
   return (
-    <>
-      <div className={s.systemNoticeTitle}>{shown.title}</div>
+    <ActionButtonInner
+      action={action}
+      roleStyle={roleStyle}
+      onClick={() => onExecute(action, undefined)}
+    />
+  );
+}
+
+function RouterBoundActionButton({
+  action,
+  roleStyle,
+  onExecute,
+}: {
+  action: ErrorPresentationAction;
+  roleStyle: "primary" | "secondary";
+  onExecute: (action: ErrorPresentationAction, navigate?: (to: string) => void) => void;
+}) {
+  const navigate = useNavigate();
+  return (
+    <ActionButtonInner
+      action={action}
+      roleStyle={roleStyle}
+      onClick={() => onExecute(action, navigate)}
+    />
+  );
+}
+
+function ActionButtonInner({
+  action,
+  roleStyle,
+  onClick,
+}: {
+  action: ErrorPresentationAction;
+  roleStyle: "primary" | "secondary";
+  onClick: () => void;
+}) {
+  const icon =
+    action.kind === "open_macos_local_network_settings" || action.kind === "open_external" ? (
+      <NavExternalIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+    ) : action.kind === "retry" ? (
+      <ImResetIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+    ) : action.kind === "navigate" ? (
+      <CtrlArrowRightIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+    ) : null;
+
+  return (
+    <button
+      type="button"
+      className={roleStyle === "primary" ? ns.primaryBtn : ns.secondaryLink}
+      data-action-role={roleStyle}
+      data-action-kind={action.kind}
+      onClick={onClick}
+    >
+      {icon}
+      {action.label}
+    </button>
+  );
+}
+
+export interface ErrorNoticeProps {
+  text: string;
+  onRetry?: () => void;
+  /** Explicit stale/settled override. When true, hides all action buttons while preserving factual error copy. */
+  settled?: boolean;
+  /** Convenience inverse of `settled` (`isLatest === false` auto-settles action buttons). */
+  isLatest?: boolean;
+  /** Count of consecutive identical errors folded into this notice; renders `×N` badge when > 1. */
+  repeatCount?: number;
+  /** Optional `/compress` handler; falls back to copying `/compress` with inline guidance. */
+  onCompress?: () => void;
+  /** Optional custom navigation handler for in-app routes. */
+  onNavigate?: (to: string) => void;
+}
+
+export function ErrorNotice({
+  text,
+  onRetry,
+  settled,
+  isLatest,
+  repeatCount = 1,
+  onCompress,
+  onNavigate,
+}: ErrorNoticeProps) {
+  const [compressFeedback, setCompressFeedback] = useState("");
+  const shown = presentError(text);
+
+  // Stale-action auto-settlement (H247 1.8):
+  // - Explicit `settled` or `isLatest` wins when provided.
+  // - In `MessageTimeline`, `onRetry` is passed ONLY to the latest turn-tail error and omitted
+  //   on historical errors after newer turns follow, so `onRetry === undefined` auto-settles
+  //   stale action buttons on older notices without touching `message-timeline.tsx`.
+  const isSettled =
+    settled !== undefined ? settled : isLatest !== undefined ? !isLatest : onRetry === undefined;
+
+  const showRetry = Boolean(!isSettled && onRetry && shown.retryable);
+
+  // Enforce at most 1 solid primary button + 1 secondary text link.
+  let primaryAction: ErrorPresentationAction | undefined;
+  let secondaryAction: ErrorPresentationAction | undefined;
+  if (!isSettled) {
+    if (shown.action) {
+      primaryAction = shown.action;
+      secondaryAction = showRetry ? { kind: "retry", label: "重试" } : shown.secondaryAction;
+    } else if (showRetry) {
+      primaryAction = { kind: "retry", label: "重试" };
+      secondaryAction = shown.secondaryAction;
+    } else {
+      primaryAction = shown.secondaryAction;
+    }
+  }
+
+  const handleAction = (action: ErrorPresentationAction, routerNavigate?: (to: string) => void) => {
+    switch (action.kind) {
+      case "open_macos_local_network_settings":
+      case "open_external":
+        void openExternalUrl(action.url);
+        return;
+      case "retry":
+        onRetry?.();
+        return;
+      case "navigate":
+        if (onNavigate) {
+          onNavigate(action.to);
+        } else if (routerNavigate) {
+          routerNavigate(action.to);
+        } else if (typeof window !== "undefined") {
+          window.location.hash = `#${action.to}`;
+        }
+        return;
+      case "compress_session":
+        if (onCompress) {
+          onCompress();
+          return;
+        }
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(action.command).catch(() => {});
+        }
+        setCompressFeedback("已复制 /compress，粘贴到输入框发送即可压缩上下文。");
+        return;
+    }
+  };
+
+  return (
+    <div
+      className={ns.noticeRoot}
+      data-settled={isSettled ? "true" : undefined}
+      data-error-signature={shown.signature}
+    >
+      <div className={ns.titleRow}>
+        <div className={s.systemNoticeTitle}>{shown.title}</div>
+        {repeatCount > 1 ? (
+          <span
+            className={ns.repeatBadge}
+            data-testid="error-repeat-badge"
+            aria-label={`连续重复 ${repeatCount} 次`}
+          >
+            ×{repeatCount}
+          </span>
+        ) : null}
+      </div>
       <div className={s.systemNoticeText}>{shown.hint}</div>
       {shown.detail && shown.detail !== shown.title ? (
         <details className={s.errorDetail}>
@@ -44,25 +276,68 @@ export function ErrorNotice({ text, onRetry }: { text: string; onRetry?: () => v
           <pre>{shown.detail}</pre>
         </details>
       ) : null}
-      {showActions ? (
-        <div className={s.errorActions}>
-          {shown.action ? (
-            <button
-              type="button"
-              onClick={() => void openExternalUrl(shown.action!.url)}
-            >
-              <NavExternalIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-              {shown.action.label}
-            </button>
+      {primaryAction || secondaryAction ? (
+        <div className={ns.actionsRow} data-testid="error-notice-actions">
+          {primaryAction ? (
+            <RouterSafeActionButton
+              action={primaryAction}
+              roleStyle="primary"
+              onExecute={handleAction}
+            />
           ) : null}
-          {showRetry ? (
-            <button type="button" onClick={onRetry}>
-              <ImResetIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-              重试
-            </button>
+          {secondaryAction ? (
+            <RouterSafeActionButton
+              action={secondaryAction}
+              roleStyle="secondary"
+              onExecute={handleAction}
+            />
           ) : null}
         </div>
       ) : null}
-    </>
+      {compressFeedback ? (
+        <div className={ns.actionFeedback} role="status" data-testid="error-compress-feedback">
+          {compressFeedback}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Convenience renderer that folds consecutive identical error notices (`×N`) and
+ * auto-settles all non-tail notices (or all notices when `hasNewerTurns` is true).
+ */
+export function FoldedErrorNoticeList({
+  items,
+  hasNewerTurns = false,
+  onRetry,
+  onCompress,
+  onNavigate,
+}: {
+  items: readonly FoldableErrorNoticeItem[];
+  hasNewerTurns?: boolean;
+  onRetry?: () => void;
+  onCompress?: () => void;
+  onNavigate?: (to: string) => void;
+}) {
+  const folded = foldConsecutiveErrorNotices(items);
+  if (folded.length === 0) return null;
+  return (
+    <div className={ns.foldedList} data-testid="folded-error-notice-list">
+      {folded.map((entry, index) => {
+        const isTail = !hasNewerTurns && index === folded.length - 1;
+        return (
+          <ErrorNotice
+            key={entry.item.id}
+            text={entry.item.text}
+            repeatCount={entry.repeatCount}
+            isLatest={isTail}
+            onRetry={isTail ? onRetry : undefined}
+            onCompress={isTail ? onCompress : undefined}
+            onNavigate={onNavigate}
+          />
+        );
+      })}
+    </div>
   );
 }

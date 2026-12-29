@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import { SysHelpIcon, SysKeyIcon, SysLockIcon } from "@hermes/icons";
 import { requestClarifyRespond, requestSecretRespond } from "@/lib/gateway-rpc";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { clarifyChoiceLabel } from "@/lib/gateway-server-requests";
 import { ApprovalCard } from "@/components/chat/approval";
+import { SettledDecisionsList } from "@/components/chat/decision-outcome-row";
+import { StableActionButton } from "@/components/ui/stable-action-button";
 import {
   answerClarificationQuestionAtom,
   nextClarificationIndex,
@@ -14,6 +16,13 @@ import {
   type PendingClarification,
   type PendingSecretPrompt,
 } from "@/stores/chat";
+import {
+  buildSettledClarificationDecision,
+  buildSettledSecretDecision,
+  recordSettledDecisionAtom,
+  settledDecisionsBySessionAtom,
+} from "@/stores/settled-decisions";
+import { activeSessionIdAtom } from "@/stores/ui";
 import s from "./detail.module.css";
 
 export function DetailPendingOverlays({
@@ -21,15 +30,33 @@ export function DetailPendingOverlays({
   pendingSecret,
   pendingClarification,
   ownerProfile,
+  sessionId,
 }: {
   pendingApproval?: PendingApproval | null;
   pendingSecret?: PendingSecretPrompt | null;
   pendingClarification?: PendingClarification | null;
   ownerProfile: string;
+  sessionId?: string | null;
 }) {
-  if (!pendingApproval && !pendingSecret && !pendingClarification) return null;
+  const activeSessionId = useAtomValue(activeSessionIdAtom);
+  const resolvedSessionId =
+    sessionId ??
+    pendingApproval?.sessionId ??
+    pendingClarification?.sessionId ??
+    pendingSecret?.sessionId ??
+    activeSessionId ??
+    null;
+  const settledBySession = useAtomValue(settledDecisionsBySessionAtom);
+  const settledDecisions = resolvedSessionId ? (settledBySession[resolvedSessionId] ?? []) : [];
+
+  if (!pendingApproval && !pendingSecret && !pendingClarification && settledDecisions.length === 0) {
+    return null;
+  }
   return (
     <>
+      {settledDecisions.length > 0 ? (
+        <SettledDecisionsList decisions={settledDecisions} />
+      ) : null}
       {pendingApproval ? (
         <ApprovalCard
           key={`${ownerProfile}:${pendingApproval.sessionId}:${pendingApproval.requestId}`}
@@ -97,6 +124,7 @@ async function sendClarificationAnswer(request: PendingClarification, profile: s
 export function ClarificationDialog({ request, profile }: { request: PendingClarification; profile: string }) {
   const closeCard = useSetAtom(removeClarificationAtom);
   const saveAnswer = useSetAtom(answerClarificationQuestionAtom);
+  const recordSettledDecision = useSetAtom(recordSettledDecisionAtom);
   const [chosen, setChosen] = useState<string[]>([]);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -115,6 +143,16 @@ export function ClarificationDialog({ request, profile }: { request: PendingClar
     setFailure("");
     try {
       const hasMore = await sendClarificationAnswer(request, profile, answer, batchItem?.qid);
+      recordSettledDecision(
+        buildSettledClarificationDecision(
+          request,
+          current.question,
+          current.choices,
+          current.multiSelect,
+          answer,
+          batchItem?.qid,
+        ),
+      );
       if (hasMore && batchItem) {
         saveAnswer({ sessionId: request.sessionId, requestId: request.requestId, qid: batchItem.qid, answer });
         setChosen([]);
@@ -160,9 +198,14 @@ export function ClarificationDialog({ request, profile }: { request: PendingClar
       />
       {failure && <div className={s.approvalError}>发送失败：{failure}</div>}
       <div className={s.approvalActions}>
-        <button className={s.approvalApprove} type="submit" disabled={busy || answer === null}>
-          {busy ? "发送中…" : "提交回答"}
-        </button>
+        <StableActionButton
+          className={s.approvalApprove}
+          type="submit"
+          label="提交回答"
+          busyLabel="发送中…"
+          busy={busy}
+          disabled={answer === null}
+        />
       </div>
     </form>
   );
@@ -172,6 +215,7 @@ export function ClarificationDialog({ request, profile }: { request: PendingClar
 // 新内核由 GatewayClient 按 request_id 改成服务端请求的 response 帧。空字符串 = 跳过。
 export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }) {
   const remove = useSetAtom(removeSecretPromptAtom);
+  const recordSettledDecision = useSetAtom(recordSettledDecisionAtom);
   const [value, setValue] = useState("");
   const [sending, setSending] = useState<"submit" | "skip" | null>(null);
   const [error, setError] = useState("");
@@ -182,6 +226,7 @@ export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }
     setError("");
     try {
       await requestSecretRespond(request.kind, request.requestId, answer);
+      recordSettledDecision(buildSettledSecretDecision(request, action));
       setValue("");
       remove(request);
     } catch (err) {
@@ -216,12 +261,23 @@ export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }
       />
       {error && <div className={s.approvalError}>发送失败：{error}</div>}
       <div className={s.approvalActions}>
-        <button className={s.approvalApprove} type="submit" disabled={sending !== null || !value}>
-          {sending === "submit" ? "发送中…" : "提交"}
-        </button>
-        <button className={s.approvalDeny} type="button" onClick={() => void respond("", "skip")} disabled={sending !== null}>
-          {sending === "skip" ? "发送中…" : "跳过"}
-        </button>
+        <StableActionButton
+          className={s.approvalApprove}
+          type="submit"
+          label="提交"
+          busyLabel="发送中…"
+          busy={sending === "submit"}
+          disabled={sending !== null || !value}
+        />
+        <StableActionButton
+          className={s.approvalDeny}
+          type="button"
+          label="跳过"
+          busyLabel="发送中…"
+          busy={sending === "skip"}
+          disabled={sending !== null}
+          onClick={() => void respond("", "skip")}
+        />
       </div>
     </form>
   );

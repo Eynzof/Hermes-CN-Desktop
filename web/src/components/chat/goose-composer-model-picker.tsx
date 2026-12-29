@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import { Dialog, LoadingState } from "@hermes/shared-ui";
+import { useAtomValue } from "jotai";
 import {
   AiSkillsIcon,
   ChatSearchIcon,
@@ -27,6 +28,7 @@ import {
   ImResetIcon,
   ModelBrandIcon,
   resolveModelBrand,
+  SysInfoIcon,
   SysWarnIcon,
 } from "@hermes/icons";
 import type { ModelOptionsResult, PendingRouteView } from "@hermes/protocol";
@@ -47,6 +49,13 @@ import { useConfig } from "@/hooks/use-config";
 import { backendScopeKey, MODEL_OPTIONS_FALLBACK_TTL_MS } from "@/lib/model-options-cache";
 import { isMissingFromListing, providerListingRoute, useProviderListings } from "@/lib/provider-listings";
 import { useOAuthProviders } from "@/hooks/use-oauth-providers";
+import {
+  formatCompactTokPerSec,
+  lookupModelSpeed,
+  useRecentModelSpeeds,
+} from "@/hooks/use-recent-model-speeds";
+import { formatDurationMs } from "@/lib/format";
+import { activeGwStreamStatusAtom } from "@/stores/chat";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
@@ -79,6 +88,7 @@ import {
   ModelPickerProviderFilters,
 } from "./model-picker-controls";
 import s from "./goose-composer.module.css";
+import mpStyles from "./goose-composer-model-picker.module.css";
 
 export {
   buildCandidates,
@@ -159,6 +169,8 @@ interface ModelPickerViewProps {
   modelOptions: ModelOptionsResult | null;
   selected?: ComposerModelSelection | null;
   pendingRoute?: PendingRouteView | null;
+  /** Optional explicit busy-session override (falls back to active stream status). */
+  sessionBusy?: boolean;
   switchingModel: boolean;
   onSelectModel: (selection: ComposerModelSelection) => void;
   onSelectAndSetDefault?: (selection: ComposerModelSelection) => void;
@@ -189,6 +201,7 @@ function ModelPickerBody({
   modelOptions,
   selected,
   pendingRoute,
+  sessionBusy,
   switchingModel,
   onConfigureProvider,
   onSelectModel,
@@ -211,6 +224,11 @@ function ModelPickerBody({
   const profile = useActiveProfileName();
   const hasListings = Object.keys(listings).length > 0;
   const { data: config } = useConfig();
+  const { data: recentModelSpeeds } = useRecentModelSpeeds();
+  const activeStreamStatus = useAtomValue(activeGwStreamStatusAtom);
+  const effectiveSessionBusy =
+    sessionBusy ?? (activeStreamStatus === "connecting" || activeStreamStatus === "streaming");
+  const showMidTurnHint = Boolean(pendingRoute) || effectiveSessionBusy;
   const backend = backendScopeKey();
   const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
   const listId = useId();
@@ -456,6 +474,7 @@ function ModelPickerBody({
       getProviderEntry(config, candidate.catalogId), candidate.model,
     );
     const usage = usageByKey.get(candidate.key);
+    const speed = lookupModelSpeed(recentModelSpeeds, candidate.providerSlug, candidate.model);
     const baseUrlHost = modelPickerHost(candidate, config);
     const isFavorite = favoriteKeys.includes(modelUsageKey(candidate.providerSlug, candidate.model));
     const showSourcePill = group === "favorite" || group === "recent";
@@ -509,6 +528,22 @@ function ModelPickerBody({
               <span>{candidate.providerName}</span>
               {moaHint && <><span className={s.mpMetaDot}>·</span><span>{moaHint}</span></>}
               {!moaHint && baseUrlHost && <><span className={s.mpMetaDot}>·</span><span>{baseUrlHost}</span></>}
+              {speed && (
+                <>
+                  <span className={s.mpMetaDot}>·</span>
+                  <span
+                    className={mpStyles.speedBadge}
+                    data-testid="model-picker-speed"
+                    title={
+                      speed.medianTtftMs != null
+                        ? `近 ${speed.window === "24h" ? "24 小时" : "7 天"}中位输出速率（${speed.sampleCount} 次采样，TTFT 中位数 ${formatDurationMs(speed.medianTtftMs)}）`
+                        : `近 ${speed.window === "24h" ? "24 小时" : "7 天"}中位输出速率（${speed.sampleCount} 次采样）`
+                    }
+                  >
+                    {formatCompactTokPerSec(speed.medianTokPerSec)}
+                  </span>
+                </>
+              )}
               {usage && <><span className={s.mpMetaDot}>·</span><ImResetIcon aria-hidden="true" /><span>{formatUsageMeta(usage)}</span></>}
             </div>
           </div>
@@ -726,6 +761,17 @@ function ModelPickerBody({
         </div>
         <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>
       </div>
+
+      {showMidTurnHint ? (
+        <div
+          className={mpStyles.midTurnHint}
+          role="status"
+          data-testid="model-picker-midturn-hint"
+        >
+          <SysInfoIcon size={12} aria-hidden="true" />
+          <span>当前回合继续运行，所选将于下一轮生效</span>
+        </div>
+      ) : null}
 
       {reasoningPicker ? (
         <ModelPickerReasoningBar

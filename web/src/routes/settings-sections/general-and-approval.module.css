@@ -1,0 +1,113 @@
+:global(html[data-classic-no-motion="true"]) {
+  --h-duration-instant: 0.01ms;
+  --h-duration-fast: 0.01ms;
+  --h-duration-normal: 0.01ms;
+  --h-duration-slow: 0.01ms;
+  --h-rail-move-duration: 0ms;
+}
+
+.classicBox {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.classicMasterRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-4);
+  padding: var(--h-space-3) var(--h-space-4);
+  background: var(--h-bg-soft);
+  border-bottom: 1px solid var(--h-line-soft);
+}
+
+.classicMasterLead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+  min-width: 0;
+}
+
+.classicMasterTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  font-size: var(--h-font-size-md);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.classicCountBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--h-space-2);
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+}
+
+.classicCountBadge[data-active="true"] {
+  border-color: var(--h-accent-border);
+  background: var(--h-accent-soft);
+  color: var(--h-text);
+}
+
+.classicMasterSub {
+  margin: 0;
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  color: var(--h-text-3);
+}
+
+.classicItems {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--h-space-4);
+}
+
+.classicSwitch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-pill);
+  background: var(--h-bg-chip);
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.classicSwitch[aria-checked="true"] {
+  background: var(--h-accent);
+  border-color: var(--h-accent);
+}
+
+.classicSwitchThumb {
+  position: absolute;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--h-bg-thumb);
+  box-shadow: var(--h-shadow-thumb);
+  transform: translateX(0px);
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.classicSwitch[aria-checked="true"] .classicSwitchThumb {
+  transform: translateX(16px);
+  background: var(--h-accent-contrast);
+}
