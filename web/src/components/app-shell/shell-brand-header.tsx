@@ -41,11 +41,32 @@ function resolveTargetVersion(state: SoftwareUpdateState): string | null {
   return raw ? versionLabel(raw) : null;
 }
 
-function resolveVersionTag(
+const COMPACT_VERSION_MAX_CHARS = 7;
+
+function resolveCompactAvailableLabel(targetVer: string | null): string {
+  if (!targetVer) return "有更新";
+  const bare = targetVer.replace(/^v/i, "").trim();
+  if (!bare || bare.length > COMPACT_VERSION_MAX_CHARS || /-cn\./i.test(bare) || bare.includes("-")) {
+    return "有更新";
+  }
+  return bare;
+}
+
+function resolveCompactCheckingLabel(uiVersion: string): string {
+  const bare = uiVersion.replace(/^v/i, "").trim();
+  if (!bare || bare.length > COMPACT_VERSION_MAX_CHARS || /-cn\./i.test(bare) || bare.includes("-")) {
+    return "检查中";
+  }
+  return uiVersion;
+}
+
+export function resolveVersionTag(
   state: SoftwareUpdateState,
   supported: boolean,
   uiVersion: string,
+  options?: { compact?: boolean },
 ): VersionTagPresentation {
+  const compact = options?.compact ?? false;
   if (!supported) {
     return {
       tone: "neutral",
@@ -79,7 +100,7 @@ function resolveVersionTag(
       return {
         tone: "available",
         iconKind: "arrow",
-        label: targetVer ?? "有更新",
+        label: compact ? resolveCompactAvailableLabel(targetVer) : (targetVer ?? "有更新"),
         ariaLabel: prompt,
         title: prompt,
         attention: true,
@@ -87,7 +108,11 @@ function resolveVersionTag(
     }
     case "downloading": {
       const progressText =
-        state.progress != null ? `${Math.floor(state.progress)}%` : "下载中";
+        state.progress != null
+          ? `${Math.floor(state.progress)}%`
+          : compact
+            ? "下载"
+            : "下载中";
       return {
         tone: "downloading",
         iconKind: "spinner",
@@ -106,7 +131,7 @@ function resolveVersionTag(
       return {
         tone: "ready",
         iconKind: "arrow",
-        label: targetVer ?? "待重启",
+        label: compact ? "待重启" : (targetVer ?? "待重启"),
         ariaLabel: prompt,
         title: prompt,
         attention: true,
@@ -116,7 +141,7 @@ function resolveVersionTag(
       return {
         tone: "neutral",
         iconKind: "spinner",
-        label: uiVersion,
+        label: compact ? resolveCompactCheckingLabel(uiVersion) : uiVersion,
         ariaLabel: `软件更新：${statusText}`,
         title: `${statusText} · 当前 ${uiVersion}`,
         attention: false,
@@ -125,7 +150,7 @@ function resolveVersionTag(
       return {
         tone: "downloading",
         iconKind: "spinner",
-        label: "升级中",
+        label: compact ? "升级" : "升级中",
         ariaLabel: `软件更新：${statusText}`,
         title: `${statusText} · 点击查看详情`,
         attention: true,
@@ -134,7 +159,7 @@ function resolveVersionTag(
       return {
         tone: "waiting",
         iconKind: "arrow",
-        label: targetVer ?? "待升级",
+        label: compact ? "待升级" : (targetVer ?? "待升级"),
         ariaLabel: `软件更新：${statusText}`,
         title: `${statusText} · 点击前往软件更新`,
         attention: true,
@@ -143,7 +168,7 @@ function resolveVersionTag(
       return {
         tone: "error",
         iconKind: "warn",
-        label: "更新失败",
+        label: compact ? "失败" : "更新失败",
         ariaLabel: `软件更新：${statusText}`,
         title: `${statusText} · 点击前往软件更新`,
         attention: true,
@@ -242,6 +267,62 @@ export function ShellBrandHeader() {
         to="/updates"
         className={s.versionTag}
         data-testid="shell-version-pill"
+        data-phase={effectivePhase}
+        data-tone={tag.tone}
+        data-has-icon={tag.iconKind !== "none" ? "true" : "false"}
+        data-icon-kind={tag.iconKind}
+        data-attention={tag.attention ? "true" : "false"}
+        aria-label={tag.ariaLabel}
+        title={tag.title}
+        data-no-drag
+      >
+        <VersionTagIcon kind={tag.iconKind} />
+        <span className={s.versionText}>{tag.label}</span>
+      </Link>
+    </div>
+  );
+}
+
+/** Windows / non-macOS desktop Proposal B: compact 72px rail-top logo + version pill. */
+export function RailBrandHeader() {
+  const { state: updateState, supported: updateSupported } = useSoftwareUpdate();
+
+  const uiVersion = versionLabel(
+    updateSupported && updateState.currentVersion
+      ? updateState.currentVersion
+      : DESKTOP_VERSION,
+  );
+  const effectivePhase = updateSupported ? updateState.phase : "idle";
+  const tag = resolveVersionTag(updateState, updateSupported, uiVersion, {
+    compact: true,
+  });
+
+  const openBrandSite = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    void openExternalUrl(BRAND_URL);
+  };
+
+  return (
+    <div className={s.compactHeader} data-testid="rail-brand-header">
+      <a
+        className={s.compactBrand}
+        href={BRAND_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="打开 Hermes Agent 中文社区官网"
+        title="打开 Hermes Agent 中文社区官网 (hermesagent.org.cn)"
+        onClick={openBrandSite}
+        data-testid="rail-brand-logo"
+        data-no-drag
+      >
+        <HermesLogoMark className={s.brandMark} size={24} />
+      </a>
+
+      <Link
+        to="/updates"
+        className={s.versionTag}
+        data-testid="shell-version-pill"
+        data-compact="true"
         data-phase={effectivePhase}
         data-tone={tag.tone}
         data-has-icon={tag.iconKind !== "none" ? "true" : "false"}

@@ -1,7 +1,7 @@
 // 智能体（档案）资料卡：点常驻对话、群聊里的智能体头像弹出。头部是这个档案自己的头像、名字、@名字，
 // 下面是简介、档案名、模型；底部按入口给不同的按钮。卡里打开的编辑框都作用在这个档案上，
 // 不是当前激活的档案。各入口放哪些按钮见总控笔记 group-chat-polish/avatar-menu.zh.md。
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSetAtom } from "jotai";
 import {
@@ -38,7 +38,15 @@ function asEditable(profile: RosterProfile, profiles: readonly RosterProfile[]):
 /** 打开着的编辑框。只在打开时才去读名册和档案列表。 */
 function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKind; profile: string; onClose: () => void }) {
   const { profiles, agents } = useAgents();
-  const summaries = useProfiles().data ?? [];
+  const profilesQuery = useProfiles();
+  const summaries = profilesQuery.data ?? [];
+  const summary = summaries.find((row) => row.name === name);
+  const missingSummary = kind !== "edit" && !profilesQuery.isPending && !summary;
+
+  useEffect(() => {
+    if (missingSummary) onClose();
+  }, [missingSummary, onClose]);
+
   if (kind === "edit") {
     const agent = agents.find((row) => row.name === name);
     const profile = agent ?? profiles.find((row) => row.name === name);
@@ -53,7 +61,6 @@ function AgentDialogHost({ kind, profile: name, onClose }: { kind: AgentDialogKi
       />
     );
   }
-  const summary = summaries.find((row) => row.name === name);
   if (!summary) return null;
   return kind === "soul" ? (
     <ProfileSoulDialog profile={summary} onClose={onClose} />
@@ -72,7 +79,7 @@ export function canEditAgentProfile(profile: { isDefault: boolean } | undefined,
   return !!agent || !profile.isDefault;
 }
 
-type OpenAgentDialog = (kind: AgentDialogKind, profile: string) => void;
+export type OpenAgentDialog = (kind: AgentDialogKind, profile: string) => void;
 
 /**
  * 编辑某个档案的资料、人格、模型的三个编辑框。`open` 打开，`element` 放进页面里。
@@ -84,13 +91,19 @@ export function useAgentDialogs(): {
 } {
   const [current, setCurrent] = useState<{ kind: AgentDialogKind; profile: string } | null>(null);
   const open = useCallback<OpenAgentDialog>((kind, profile) => setCurrent({ kind, profile }), []);
+  const close = useCallback(() => setCurrent(null), []);
   return {
     open,
-    element: current ? <AgentDialogHost kind={current.kind} profile={current.profile} onClose={() => setCurrent(null)} /> : null,
+    element: current ? <AgentDialogHost kind={current.kind} profile={current.profile} onClose={close} /> : null,
   };
 }
 
 const AgentDialogsContext = createContext<OpenAgentDialog | null>(null);
+
+/** 读取页面级 AgentDialogsProvider 提供的弹窗调度器；未包裹时返回 null 安全降级。 */
+export function useOpenAgentDialog(): OpenAgentDialog | null {
+  return useContext(AgentDialogsContext);
+}
 
 /**
  * 把资料卡打开的编辑框放到页面一级：群聊里「正在回复…」那一行答完就没了，
@@ -148,6 +161,8 @@ interface AgentProfileCardProps {
   name: string;
   /** @ 名字；不给就按档案名算。 */
   handle?: string;
+  /** 远端 peer 成员：不查询本机同名档案，也不允许触发任何本机编辑/配置动作。 */
+  remote?: boolean;
   /** 卡头的大头像（64px）。 */
   avatar: ReactNode;
   /** 弹出资料卡的按钮（作为 Popover.Trigger 渲染）。 */
@@ -164,6 +179,7 @@ export function AgentProfileCard({
   profile: profileName,
   name,
   handle,
+  remote = false,
   avatar,
   trigger,
   actions,
@@ -174,8 +190,8 @@ export function AgentProfileCard({
 }: AgentProfileCardProps) {
   const navigate = useNavigate();
   const { profiles, agents } = useAgents();
-  const agent = agents.find((row) => row.name === profileName);
-  const profile = agent ?? profiles.find((row) => row.name === profileName);
+  const agent = remote ? undefined : agents.find((row) => row.name === profileName);
+  const profile = remote ? undefined : (agent ?? profiles.find((row) => row.name === profileName));
   const openChat = useOpenAgentChat();
   const activeProfile = useActiveProfileName();
   const setNewChatProfile = useSetAtom(newChatProfileAtom);
@@ -185,8 +201,8 @@ export function AgentProfileCard({
   const shownHandle = handle ?? agent?.handle ?? agentHandle(profileName, profiles.map((row) => row.name));
   const title = agent && typeof agent.meta.title === "string" ? agent.meta.title.trim() : "";
   const description = stripMarkdownPreview(profile?.description) || (profile?.description ?? "").trim();
-  // 名册还没拉到时不说「不在了」。
-  const missing = !profile && profiles.length > 0;
+  // 名册还没拉到时不说「不在了」；远端 peer 本身不在本机名册里。
+  const missing = !remote && !profile && profiles.length > 0;
 
   const chat = () => {
     if (!profile) return;
@@ -200,6 +216,7 @@ export function AgentProfileCard({
   };
 
   const run = (action: AgentCardAction | AgentCardLink) => {
+    if (remote && action !== "mention") return;
     switch (action) {
       case "mention":
         onMention?.(shownHandle);
@@ -252,6 +269,12 @@ export function AgentProfileCard({
             {description ? <p className={s.cardDescription}>{description}</p> : null}
 
             <div className={card.divider} />
+            {remote ? (
+              <div className={card.infoRow}>
+                <span className={card.infoLabel}>来源</span>
+                <span className={card.infoValue}>远端成员</span>
+              </div>
+            ) : null}
             <div className={card.infoRow}>
               <span className={card.infoLabel}>档案</span>
               <span className={card.infoValue}>{profileName}</span>

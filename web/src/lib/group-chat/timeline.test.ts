@@ -4,6 +4,7 @@ import {
   awaitingRoute,
   buildGroupTimeline,
   handedOffThreads,
+  isModelConfigFailure,
   memberLiveStatus,
   mergeRoomEvents,
   pausedDiscussions,
@@ -567,5 +568,134 @@ describe("H191：reason_code 为 unknown 时保留并翻译真实错误", () => 
     expect(texts[1]).toBe("有成员暂时联系不上：模型 'qwen3.8-test' 不可用（custom）");
     expect(texts[2]).toBe("老鲍 暂时联系不上：模型服务暂时不可用：HTTP 502 Bad Gateway");
     expect(texts[3]).toBe("alice 暂时联系不上");
+  });
+});
+
+describe("H222：turn.failed 模型错误识别与成员档案元数据", () => {
+  it("isModelConfigFailure 精准识别模型 404/not loaded、含点号版本号模型、鉴权 401/403、限流 429 与配置错误，排除非模型误报", () => {
+    expect(
+      isModelConfigFailure(
+        "unknown",
+        "HTTP 404: The model 'qwen3.8-flash-next' is not loaded; currently serving 'huihui-qwen4-35b'",
+      ),
+    ).toBe(true);
+    // P2-2: model name containing dots must not be truncated by regex
+    expect(isModelConfigFailure("unknown", "Model 'qwen3.8' isn't available")).toBe(true);
+    expect(isModelConfigFailure("unknown", "Model 'qwen3.8' isn't available on custom")).toBe(true);
+    expect(isModelConfigFailure("unknown", "Model 'gpt-missing' isn't available on custom")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 401 Unauthorized: invalid_api_key")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 403 Forbidden: region not supported")).toBe(true);
+    expect(isModelConfigFailure("unknown", "HTTP 429 Too Many Requests: rate_limit_exceeded")).toBe(true);
+    expect(isModelConfigFailure("unknown", "invalid model id on provider endpoint")).toBe(true);
+    expect(isModelConfigFailure("unknown", "模型配置异常：服务商未响应")).toBe(true);
+    expect(isModelConfigFailure("model_unavailable", "")).toBe(true);
+    expect(isModelConfigFailure("missing_config", "")).toBe(true);
+    expect(isModelConfigFailure("provider_auth_or_access", "")).toBe(true);
+    expect(isModelConfigFailure("provider_quota_limit", "")).toBe(true);
+    expect(isModelConfigFailure("provider_rate_limit", "")).toBe(true);
+    expect(isModelConfigFailure("provider_server_error", "")).toBe(true);
+
+    // Non-model failures must NOT trigger switch-model CTA
+    expect(isModelConfigFailure("cancelled", "回复已取消")).toBe(false);
+    expect(isModelConfigFailure("max_rounds", "讨论轮数到上限")).toBe(false);
+    expect(isModelConfigFailure("max_messages", "发言条数到上限")).toBe(false);
+    expect(isModelConfigFailure("user_stop", "你停止了讨论")).toBe(false);
+    expect(isModelConfigFailure("queued_expired", "排队太久，已过期")).toBe(false);
+    expect(isModelConfigFailure("runtime_offline", "这个身份的运行环境不在线")).toBe(false);
+    expect(isModelConfigFailure("unknown", "回复已取消")).toBe(false);
+    expect(isModelConfigFailure("unknown", "讨论轮次上限")).toBe(false);
+    expect(isModelConfigFailure("unknown", "未知错误")).toBe(false);
+    expect(isModelConfigFailure(undefined, undefined)).toBe(false);
+
+    // P2-2: attachment 404, approval Access denied, and TLS errors under "Provider said" must NOT trigger
+    expect(isModelConfigFailure("unknown", "HTTP 404: attachment att_01 not found")).toBe(false);
+    expect(isModelConfigFailure("unknown", "Failed to fetch attachment (404)")).toBe(false);
+    expect(isModelConfigFailure("unknown", "Approval policy rejected tool call: Access denied")).toBe(false);
+    expect(isModelConfigFailure("unknown", "Access denied")).toBe(false);
+    expect(isModelConfigFailure("unknown", "Provider said: TLS handshake failed")).toBe(false);
+    expect(isModelConfigFailure("unknown", "Provider said: SSL certificate_verify_failed")).toBe(false);
+  });
+
+  it("turn.failed 仅为当前活跃本地成员写入 profile，远端 peer 与已移出成员不附带本地 profile", () => {
+    nextSeq = 1;
+    const rawError =
+      "HTTP 404: The model 'qwen3.8-flash-next' is not loaded; currently serving 'huihui-qwen4-35b'";
+    const activeMembers: GroupRoomMember[] = [
+      {
+        member_id: "bob",
+        profile: "bob",
+        handle: "bob",
+        display_name: "老鲍",
+        target: { kind: "local", profile: "bob" },
+      },
+      {
+        member_id: "member-reviewer",
+        profile: "reviewer",
+        handle: "reviewer",
+        display_name: "远端评审员",
+        target: { kind: "peer", peer_id: "peer-1", installation_id: "inst-remote", profile: "reviewer" },
+      },
+    ];
+    const events = [
+      ev("turn.failed", {
+        member_id: "bob",
+        reason_code: "unknown",
+        error: rawError,
+      }),
+      // P1: remote peer with colliding local profile name must NOT expose profile for local switching
+      ev(
+        "turn.failed",
+        {
+          member_id: "member-reviewer",
+          reason_code: "model_unavailable",
+          error: "Model 'qwen3.8' isn't available",
+        },
+        { kind: "member", id: "member-reviewer", profile: "reviewer" },
+      ),
+      // P2-1: departed member from previous_members must NOT expose profile for local switching
+      ev("turn.failed", {
+        member_id: "departed",
+        reason_code: "model_unavailable",
+        error: "Model 'qwen3.8' isn't available",
+      }),
+      ev("room.members_changed", {
+        previous_members: [
+          ...activeMembers,
+          {
+            member_id: "departed",
+            profile: "departed",
+            handle: "departed",
+            display_name: "已离群成员",
+            target: { kind: "local", profile: "departed" },
+          },
+        ],
+        members: activeMembers,
+      }),
+    ];
+
+    const items = buildGroupTimeline(events, activeMembers);
+    const notices = items.filter(
+      (item): item is Extract<(typeof items)[number], { type: "notice" }> =>
+        item.type === "notice" && item.tone === "error",
+    );
+    expect(notices).toHaveLength(3);
+
+    expect(notices[0]).toMatchObject({
+      memberId: "bob",
+      profile: "bob",
+      memberName: "老鲍",
+      reasonCode: "unknown",
+      errorText: rawError,
+    });
+    expect(notices[0]!.text).toContain("老鲍 没能回复：");
+    expect(notices[0]!.text).toContain("HTTP 404");
+
+    // Remote peer notice keeps error text, but strips profile
+    expect(notices[1]!.text).toContain("远端评审员 没能回复：");
+    expect(notices[1]!.profile).toBeUndefined();
+
+    // Departed member notice keeps name & error text, but strips profile
+    expect(notices[2]!.text).toContain("已离群成员 没能回复：");
+    expect(notices[2]!.profile).toBeUndefined();
   });
 });

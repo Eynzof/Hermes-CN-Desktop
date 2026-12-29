@@ -82,6 +82,7 @@ import {
   useRememberChatRoute,
   useRememberGroupRoute,
 } from "./use-active-top-tab";
+import { RailBrandHeader } from "./shell-brand-header";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
 import s from "./workbench-rail-nav.module.css";
 
@@ -169,6 +170,7 @@ function useRailIconMotion(
 export interface WorkbenchRailNavProps {
   activeRailView: WorkbenchRailView;
   liveCount?: number;
+  showCompactBrand?: boolean;
   onSelectRailView: (view: WorkbenchRailView) => void;
 }
 
@@ -451,6 +453,7 @@ function ComingSoonRailButton({ railDragging }: ComingSoonRailButtonProps) {
 export function WorkbenchRailNav({
   activeRailView,
   liveCount: liveCountProp,
+  showCompactBrand = false,
   onSelectRailView,
 }: WorkbenchRailNavProps) {
   const navigate = useNavigate();
@@ -663,6 +666,16 @@ export function WorkbenchRailNav({
       data-testid="workbench-rail-nav"
       data-dragging={isRailDragging ? "true" : undefined}
     >
+      {showCompactBrand ? (
+        <>
+          <RailBrandHeader />
+          <div
+            className={s.railBrandDivider}
+            data-testid="rail-brand-divider"
+            aria-hidden="true"
+          />
+        </>
+      ) : null}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}

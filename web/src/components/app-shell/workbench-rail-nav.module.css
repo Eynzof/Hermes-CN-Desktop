@@ -59,6 +59,14 @@
   z-index: 5;
 }
 
+.railBrandDivider {
+  width: 28px;
+  height: 1px;
+  margin: 8px 0 4px;
+  background: var(--h-line);
+  flex-shrink: 0;
+}
+
 .railGroupDivider {
   width: 28px;
   height: 1px;

@@ -7,6 +7,7 @@ import { AgentProfileCard } from "@/components/bots/agent-profile-card";
 import { useAgents } from "@/hooks/use-agents";
 import type { Agent, RosterProfile } from "@/lib/bots/roster";
 import { memberLabel } from "@/lib/group-chat/roster";
+import { resolveLocalMemberProfile } from "@/lib/group-chat/timeline";
 import { MemberAvatar } from "./member-avatar";
 
 /** 群成员对应的档案：是智能体时带上智能体资料。档案已经删掉时两样都没有。 */
@@ -32,8 +33,12 @@ export function MemberDirectoryProvider({ children }: { children: ReactNode }) {
 }
 
 export function identityOf(directory: Directory, member: GroupRoomMember): MemberIdentity {
-  const agent = directory.agents.find((row) => row.name === member.profile);
-  const profile = agent ?? directory.profiles.find((row) => row.name === member.profile);
+  const localProfile = resolveLocalMemberProfile(member);
+  if (!localProfile) {
+    return { profile: undefined, agent: undefined, name: memberLabel(member) };
+  }
+  const agent = directory.agents.find((row) => row.name === localProfile);
+  const profile = agent ?? directory.profiles.find((row) => row.name === localProfile);
   return { profile, agent, name: agent?.label ?? memberLabel(member) };
 }
 
@@ -92,18 +97,21 @@ interface GroupMemberCardProps {
   side?: "right" | "bottom";
 }
 
-/** 群成员的资料卡：@ 此成员、发消息、编辑资料，下面是人格、模型、技能。 */
+/** 群成员的资料卡：本机成员提供 @ / 发消息 / 编辑 / 人格 / 模型 / 技能；远端 peer 仅保留 @ 此成员，绝不绑定本机同名档案。 */
 export function GroupMemberCard({ member, trigger, onMention, onError, side = "right" }: GroupMemberCardProps) {
   const { name } = useMemberIdentity(member);
+  const localProfile = resolveLocalMemberProfile(member);
+  const isLocal = Boolean(localProfile);
   return (
     <AgentProfileCard
-      profile={member.profile}
+      profile={localProfile ?? member.profile}
       name={name}
       handle={member.handle}
+      remote={!isLocal}
       avatar={<GroupMemberAvatar member={member} size={64} />}
       trigger={trigger}
-      actions={["mention", "chat", "edit"]}
-      links={["soul", "model", "skills"]}
+      actions={isLocal ? ["mention", "chat", "edit"] : ["mention"]}
+      links={isLocal ? ["soul", "model", "skills"] : []}
       onMention={onMention}
       onError={onError}
       side={side}

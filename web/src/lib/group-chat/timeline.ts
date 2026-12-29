@@ -1,6 +1,7 @@
 import type { GroupMemberActivity, GroupRoomEvent, GroupRoomMember } from "@hermes/protocol";
 import { messageAttachments, type GroupMessageAttachment } from "./attachments";
-import { isHandoffMismatch, resolveGroupEventReason } from "./labels";
+import { isHandoffMismatch, isModelConfigFailure, resolveGroupEventReason } from "./labels";
+export { isModelConfigFailure };
 import { parseMentions } from "./mentions";
 import { memberLabel } from "./roster";
 
@@ -81,6 +82,11 @@ export type GroupTimelineItem =
       tone: "info" | "warn" | "error";
       text: string;
       at: number;
+      memberId?: string;
+      profile?: string;
+      memberName?: string;
+      reasonCode?: string;
+      errorText?: string;
     }
   | {
       type: "paused";
@@ -96,6 +102,20 @@ export type GroupTimelineItem =
     };
 
 export type GroupUserMessageStatus = "queued" | "unanswered" | "unreadable";
+
+/** 仅当成员是当前群内本机成员（非远端 peer）且 target.profile 与 member.profile 一致时返回本机档案名。 */
+export function resolveLocalMemberProfile(member: GroupRoomMember | undefined): string | null {
+  if (!member) return null;
+  const profile = member.profile?.trim();
+  if (!profile) return null;
+  const target = member.target;
+  if (target != null) {
+    if (target.kind !== "local") return null;
+    const targetProfile = typeof target.profile === "string" ? target.profile.trim() : "";
+    if (targetProfile && targetProfile !== profile) return null;
+  }
+  return profile;
+}
 
 /**
  * 用户消息排队到哪了，和内核挑下一轮讨论的规则一致（hosted_room_discussion._pending_discussion）：
@@ -416,7 +436,11 @@ export function buildGroupTimeline(
       }
     }
   }
-  for (const member of members) roster.set(member.member_id, member);
+  const activeMembers = new Map<string, GroupRoomMember>();
+  for (const member of members) {
+    roster.set(member.member_id, member);
+    activeMembers.set(member.member_id, member);
+  }
 
   const nameOf = (id: string, actorLabel?: string | null) => {
     const member = roster.get(id);
@@ -427,8 +451,11 @@ export function buildGroupTimeline(
   const tools = toolsByMessage(events);
   const items: GroupTimelineItem[] = [];
   const lastInThread = new Map<string, { seq: number; author: string; quote: string; isUser: boolean }>();
-  const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string) => {
-    items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at });
+  type NoticeMeta = Partial<
+    Pick<Extract<GroupTimelineItem, { type: "notice" }>, "memberId" | "profile" | "memberName" | "reasonCode" | "errorText">
+  >;
+  const notice = (event: GroupRoomEvent, tone: "info" | "warn" | "error", text: string, extra?: NoticeMeta) => {
+    items.push({ type: "notice", key: `n${event.seq}`, seq: event.seq, tone, text, at: event.created_at, ...extra });
   };
 
   for (const event of events) {
@@ -537,9 +564,34 @@ export function buildGroupTimeline(
           }
         }
         break;
-      case "turn.failed":
-        notice(event, "error", `${nameOf(memberId)} 没能回复${reason ? `：${reason}` : ""}`);
+      case "turn.failed": {
+        const id = memberId || (event.actor.kind === "member" ? event.actor.id : "");
+        const localProfile = resolveLocalMemberProfile(id ? activeMembers.get(id) : undefined);
+        const actorProfile = str(event.actor.profile).trim();
+        const payloadProfile = str(payload.profile).trim();
+        const profile =
+          localProfile &&
+          (!actorProfile || actorProfile === localProfile) &&
+          (!payloadProfile || payloadProfile === localProfile)
+            ? localProfile
+            : undefined;
+        const displayName = nameOf(id, event.actor.kind === "member" ? event.actor.display_name : undefined);
+        const rawError = str(payload.error).trim();
+        const rawReason = str(payload.reason).trim();
+        const errorText =
+          (rawError && rawError.toLowerCase() !== "unknown" ? rawError : "") ||
+          (rawReason && rawReason.toLowerCase() !== "unknown" ? rawReason : "") ||
+          reason ||
+          undefined;
+        notice(event, "error", `${displayName} 没能回复${reason ? `：${reason}` : ""}`, {
+          ...(id ? { memberId: id } : {}),
+          ...(profile ? { profile } : {}),
+          ...(displayName ? { memberName: displayName } : {}),
+          ...(code ? { reasonCode: code } : {}),
+          ...(errorText ? { errorText } : {}),
+        });
         break;
+      }
       case "turn.cancelled":
         notice(event, "info", `${nameOf(memberId)} 的回复已取消`);
         break;
