@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Button } from "@hermes/shared-ui";
 import {
   MAX_MEMORY_CHAR_LIMIT,
   MIN_MEMORY_CHAR_LIMIT,
   useSaveMemoryCharLimit,
 } from "@/hooks/use-memory";
+import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
 import s from "./memory-limit-control.module.css";
 
 export interface MemoryLimitControlProps {
@@ -19,6 +20,11 @@ function errorMessage(error: unknown): string {
 }
 
 export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: MemoryLimitControlProps) {
+  const authorityLocked = useSyncExternalStore(
+    subscribeUiStore,
+    isProfileAuthorityLocked,
+    () => false,
+  );
   const saveLimit = useSaveMemoryCharLimit(profile);
   const [draft, setDraft] = useState(String(currentLimit));
   const [saved, setSaved] = useState(false);
@@ -47,7 +53,7 @@ export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: Mem
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (invalid || unchanged) return;
+    if (invalid || unchanged || authorityLocked) return;
     saveLimit.mutate(limit, {
       onSuccess: () => {
         setSaved(true);
@@ -73,6 +79,7 @@ export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: Mem
             step={1}
             inputMode="numeric"
             value={draft}
+            disabled={authorityLocked || saveLimit.isPending}
             aria-invalid={invalid}
             onChange={(event) => setDraft(event.target.value)}
           />
@@ -83,7 +90,7 @@ export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: Mem
           variant="outline"
           size="sm"
           loading={saveLimit.isPending}
-          disabled={invalid || unchanged}
+          disabled={invalid || unchanged || authorityLocked}
         >
           {saved ? "已保存" : "保存上限"}
         </Button>

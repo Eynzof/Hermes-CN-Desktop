@@ -245,6 +245,13 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   }, [savedUserCharLimit, userLimitDirty]);
 
   useEffect(() => {
+    if (!authorityLocked) return;
+    setConfirmDelete(null);
+    setEditingIndex(null);
+    setShowAdd(false);
+  }, [authorityLocked]);
+
+  useEffect(() => {
     if (!data || userDirty) return;
     setUserContent(data.user.content);
   }, [data, userDirty]);
@@ -657,7 +664,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                   <strong>{data.memory.entries.length} 条记忆</strong>
                   <span>保存在当前档案的 memories/MEMORY.md</span>
                 </div>
-                <Button type="button" variant="solid" tone="accent" size="sm" onClick={() => setShowAdd((v) => !v)}>
+                <Button type="button" variant="solid" tone="accent" size="sm" disabled={authorityLocked} onClick={() => setShowAdd((v) => !v)}>
                   <CtrlPlusIcon size={16} /> 添加记忆
                 </Button>
               </div>
@@ -666,6 +673,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 <div className={s.formCard}>
                   <textarea
                     value={newEntry}
+                    disabled={authorityLocked}
                     onChange={(event) => setNewEntry(event.target.value)}
                     placeholder="例如：我习惯用 TypeScript，改代码前先跑一遍类型检查。"
                     rows={3}
@@ -674,7 +682,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                   <div className={s.formActions}>
                     <span>{newEntry.length} 字符</span>
                     <Button type="button" variant="outline" size="sm" onClick={() => { setShowAdd(false); setNewEntry(""); }}>取消</Button>
-                    <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleAdd} loading={addEntry.isPending} disabled={!newEntry.trim()}>保存</Button>
+                    <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleAdd} loading={addEntry.isPending} disabled={!newEntry.trim() || authorityLocked}>保存</Button>
                   </div>
                 </div>
               )}
@@ -695,18 +703,18 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                     >
                       {editingIndex === entry.index ? (
                         <div className={s.formCard}>
-                          <textarea value={editContent} onChange={(event) => setEditContent(event.target.value)} rows={3} autoFocus />
+                          <textarea value={editContent} disabled={authorityLocked} onChange={(event) => setEditContent(event.target.value)} rows={3} autoFocus />
                           <div className={s.formActions}>
                             <span>{editContent.length} 字符</span>
                             <Button type="button" variant="outline" size="sm" onClick={() => setEditingIndex(null)}>取消</Button>
-                            <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveEdit} loading={updateEntry.isPending} disabled={!editContent.trim()}>保存</Button>
+                            <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveEdit} loading={updateEntry.isPending} disabled={!editContent.trim() || authorityLocked}>保存</Button>
                           </div>
                         </div>
                       ) : (
                         <>
                           <p>{entry.content}</p>
                           <div className={s.entryActions}>
-                            <Button type="button" variant="plain" size="xs" onClick={() => { setEditingIndex(entry.index); setEditContent(entry.content); }}>编辑</Button>
+                            <Button type="button" variant="plain" size="xs" disabled={authorityLocked} onClick={() => { setEditingIndex(entry.index); setEditContent(entry.content); }}>编辑</Button>
                             {confirmDelete === entry.index ? (
                               <span className={s.confirmDelete}>
                                 确定删除？
@@ -714,9 +722,9 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                                   type="button"
                                   variant="plain"
                                   size="xs"
-                                  disabled={removeEntry.isPending}
+                                  disabled={removeEntry.isPending || authorityLocked}
                                   onClick={() => {
-                                    if (removeEntry.isPending) return;
+                                    if (removeEntry.isPending || authorityLocked) return;
                                     removeEntry.mutate(entry.index, { onSuccess: () => setConfirmDelete(null) });
                                   }}
                                 >
@@ -725,7 +733,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                                 <Button type="button" variant="plain" size="xs" disabled={removeEntry.isPending} onClick={() => setConfirmDelete(null)}>否</Button>
                               </span>
                             ) : (
-                              <Button type="button" variant="plain" size="xs" aria-label="删除记忆" onClick={() => setConfirmDelete(entry.index)}><ChatDeleteIcon size={12} /></Button>
+                              <Button type="button" variant="plain" size="xs" aria-label="删除记忆" disabled={authorityLocked} onClick={() => setConfirmDelete(entry.index)}><ChatDeleteIcon size={12} /></Button>
                             )}
                           </div>
                         </>
@@ -750,13 +758,14 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
                 <textarea
                   className={s.profileTextarea}
                   value={userContent}
+                  disabled={authorityLocked}
                   onChange={(event) => { setUserContent(event.target.value); setUserDirty(true); }}
                   placeholder="姓名小李，使用 macOS 和 zsh，偏好简洁的中文回答。"
                   rows={9}
                 />
                 <div className={`${s.formActions} ${s.profileFooter}`}>
                   <span>{userContent.length} / {data.user.charLimit} 字符</span>
-                  <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveUser} loading={saveUser.isPending} disabled={!userDirty}>保存画像</Button>
+                  <Button type="button" variant="solid" tone="accent" size="sm" onClick={handleSaveUser} loading={saveUser.isPending} disabled={!userDirty || authorityLocked}>保存画像</Button>
                 </div>
               </div>
             </section>

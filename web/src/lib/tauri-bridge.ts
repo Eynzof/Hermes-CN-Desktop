@@ -687,20 +687,20 @@ const tauriBridge = {
     return invokeCommand("read_memory");
   },
 
-  async addMemoryEntry(content: string) {
-    return invokeCommand("add_memory_entry", { content });
+  async addMemoryEntry(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("add_memory_entry", { content, ...guard });
   },
 
-  async updateMemoryEntry(index: number, content: string) {
-    return invokeCommand("update_memory_entry", { index, content });
+  async updateMemoryEntry(index: number, content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("update_memory_entry", { index, content, ...guard });
   },
 
-  async removeMemoryEntry(index: number) {
-    return invokeCommand("remove_memory_entry", { index });
+  async removeMemoryEntry(index: number, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("remove_memory_entry", { index, ...guard });
   },
 
-  async writeUserProfile(content: string) {
-    return invokeCommand("write_user_profile", { content });
+  async writeUserProfile(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("write_user_profile", { content, ...guard });
   },
 
   async soulStoreRead(input: { profile: string; name: string }): Promise<string | null> {

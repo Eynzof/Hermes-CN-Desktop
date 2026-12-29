@@ -655,10 +655,10 @@ declare global {
       imOnboardingPoll?(input: ImOnboardingPollInput): Promise<ImOnboardingPollResult>;
       imOnboardingApply?(input: ImOnboardingApplyInput): Promise<ImOnboardingApplyResult>;
       readMemory?(): Promise<MemoryInfo>;
-      addMemoryEntry?(content: string): Promise<MemoryMutationResult>;
-      updateMemoryEntry?(index: number, content: string): Promise<MemoryMutationResult>;
-      removeMemoryEntry?(index: number): Promise<boolean>;
-      writeUserProfile?(content: string): Promise<MemoryMutationResult>;
+      addMemoryEntry?(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<MemoryMutationResult>;
+      updateMemoryEntry?(index: number, content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<MemoryMutationResult>;
+      removeMemoryEntry?(index: number, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<boolean>;
+      writeUserProfile?(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<MemoryMutationResult>;
       soulStoreRead?(input: { profile: string; name: string }): Promise<string | null>;
       soulStoreWrite?(input: { profile: string; name: string; content: string }): Promise<boolean>;
       soulStoreRemove?(input: { profile: string; name: string }): Promise<boolean>;

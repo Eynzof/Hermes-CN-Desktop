@@ -460,4 +460,62 @@ describe("LocalMemoryRoute profile isolation & delete/edit guards (T1-1 / T1-8)"
     });
     expect(approvalBtn.disabled).toBe(false);
   });
+
+  it("blocks entry deletion, stale delete confirmation, add/edit/user writes, and MemoryLimitControl drawer save while authority locked (R7 P0-1)", async () => {
+    const uiStore = await import("@/lib/ui-store");
+    const transport = await import("@/lib/transport");
+    const putSpy = vi.spyOn(transport, "putJSON").mockResolvedValue({ ok: true });
+    const removeMemoryEntry = vi.fn(async () => true);
+    const addMemoryEntry = vi.fn(async () => ({ success: true }));
+    window.hermesDesktop = {
+      readMemory: vi.fn(async () => memoryFixture("A")),
+      removeMemoryEntry,
+      updateMemoryEntry: vi.fn(async () => ({ success: true })),
+      addMemoryEntry,
+      writeUserProfile: vi.fn(async () => ({ success: true })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    qc.setQueryData(["memory", "profile-a"], memoryFixture("A"));
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <MemoryRoute />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    // Open limit drawer AND inline delete confirmation before lock engages.
+    fireEvent.click(screen.getByRole("button", { name: "上限" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "删除记忆" })[0]);
+    expect(screen.getByRole("button", { name: "是" })).toBeTruthy();
+    const drawerInput = screen.getByLabelText("MEMORY.md 容量上限") as HTMLInputElement;
+    fireEvent.change(drawerInput, { target: { value: "4444" } });
+
+    // Engage reconciliation lock (e.g. failed post-restore authority read).
+    await act(async () => {
+      uiStore.invalidateUiStoreForReconciliation();
+    });
+
+    // Stale inline delete confirmation must be closed and delete/add buttons disabled.
+    expect(screen.queryByRole("button", { name: "是" })).toBeNull();
+    expect((screen.getAllByRole("button", { name: "删除记忆" })[0] as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /添加记忆/ }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Drawer input & submit button must be disabled and submitting form must NOT call PUT /api/config.
+    const drawerSaveBtn = screen.getByRole("button", { name: "保存上限" }) as HTMLButtonElement;
+    expect(drawerInput.disabled).toBe(true);
+    expect(drawerSaveBtn.disabled).toBe(true);
+    fireEvent.submit(drawerSaveBtn.closest("form")!);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(removeMemoryEntry).not.toHaveBeenCalled();
+    expect(addMemoryEntry).not.toHaveBeenCalled();
+  });
 });

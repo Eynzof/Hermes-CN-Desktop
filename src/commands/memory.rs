@@ -268,7 +268,11 @@ fn write_file_safe(path: &Path, content: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn active_hermes_home(state: &State<'_, AppState>) -> AppResult<PathBuf> {
+fn active_hermes_home_checked(
+    state: &AppState,
+    expected_profile: Option<&str>,
+    expected_profile_generation: Option<u64>,
+) -> AppResult<PathBuf> {
     let inner = state.inner.lock()?;
     if inner.connection_mode == crate::connection::ConnectionMode::Remote {
         return Err(AppError::InvalidRequest(
@@ -278,7 +282,27 @@ fn active_hermes_home(state: &State<'_, AppState>) -> AppResult<PathBuf> {
     if inner.hermes_home.trim().is_empty() {
         return Err(AppError::NotReady);
     }
+    if let Some(expected) = expected_profile.map(str::trim).filter(|s| !s.is_empty()) {
+        if inner.current_profile != expected {
+            return Err(AppError::InvalidRequest(format!(
+                "当前活跃档案已切换为 {}（期望 {}），已拒绝写入旧档案记忆，请刷新后重试。",
+                inner.current_profile, expected
+            )));
+        }
+    }
+    if let Some(expected_gen) = expected_profile_generation {
+        if inner.profile_generation != expected_gen {
+            return Err(AppError::InvalidRequest(format!(
+                "当前档案代次已更新（当前 {}，期望 {}），已拒绝写入旧档案记忆，请刷新后重试。",
+                inner.profile_generation, expected_gen
+            )));
+        }
+    }
     Ok(PathBuf::from(inner.hermes_home.clone()))
+}
+
+fn active_hermes_home(state: &State<'_, AppState>) -> AppResult<PathBuf> {
+    active_hermes_home_checked(state, None, None)
 }
 
 fn read_memory_from_home(home: &Path) -> AppResult<MemoryInfo> {
@@ -440,9 +464,15 @@ pub async fn read_memory(state: State<'_, AppState>) -> AppResult<MemoryInfo> {
 #[tauri::command]
 pub async fn add_memory_entry(
     content: String,
+    expected_profile: Option<String>,
+    expected_profile_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
-    let home = active_hermes_home(&state)?;
+    let home = active_hermes_home_checked(
+        &state,
+        expected_profile.as_deref(),
+        expected_profile_generation,
+    )?;
     run_memory_io(move || add_memory_entry_in_home(&home, content)).await
 }
 
@@ -450,24 +480,45 @@ pub async fn add_memory_entry(
 pub async fn update_memory_entry(
     index: usize,
     content: String,
+    expected_profile: Option<String>,
+    expected_profile_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
-    let home = active_hermes_home(&state)?;
+    let home = active_hermes_home_checked(
+        &state,
+        expected_profile.as_deref(),
+        expected_profile_generation,
+    )?;
     run_memory_io(move || update_memory_entry_in_home(&home, index, content)).await
 }
 
 #[tauri::command]
-pub async fn remove_memory_entry(index: usize, state: State<'_, AppState>) -> AppResult<bool> {
-    let home = active_hermes_home(&state)?;
+pub async fn remove_memory_entry(
+    index: usize,
+    expected_profile: Option<String>,
+    expected_profile_generation: Option<u64>,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    let home = active_hermes_home_checked(
+        &state,
+        expected_profile.as_deref(),
+        expected_profile_generation,
+    )?;
     run_memory_io(move || remove_memory_entry_in_home(&home, index)).await
 }
 
 #[tauri::command]
 pub async fn write_user_profile(
     content: String,
+    expected_profile: Option<String>,
+    expected_profile_generation: Option<u64>,
     state: State<'_, AppState>,
 ) -> AppResult<MemoryMutationResult> {
-    let home = active_hermes_home(&state)?;
+    let home = active_hermes_home_checked(
+        &state,
+        expected_profile.as_deref(),
+        expected_profile_generation,
+    )?;
     run_memory_io(move || write_user_profile_in_home(&home, content)).await
 }
 
@@ -772,6 +823,47 @@ mod tests {
         assert_eq!(
             files,
             BTreeSet::from(["MEMORY.md".to_string(), "MEMORY.md.lock".to_string()])
+        );
+    }
+
+    #[test]
+    fn r7_p0_1_active_hermes_home_checked_rejects_mismatched_profile_or_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let clone_home = dir.path().join("profiles/restored-work");
+        fs::create_dir_all(&clone_home).unwrap();
+        add_memory_entry_in_home(&clone_home, "work-entry".to_string()).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = clone_home.to_string_lossy().to_string();
+            inner.current_profile = "restored-work".to_string();
+            inner.profile_generation = 9;
+        }
+
+        // Mismatched expected_profile ("alpha" vs "restored-work") must be rejected.
+        let err_profile = active_hermes_home_checked(&state, Some("alpha"), Some(8))
+            .expect_err("mismatched profile must be rejected");
+        assert!(matches!(err_profile, AppError::InvalidRequest(_)));
+
+        // Matching profile but stale expected_profile_generation (8 vs 9) must be rejected.
+        let err_gen = active_hermes_home_checked(&state, Some("restored-work"), Some(8))
+            .expect_err("stale profile_generation must be rejected");
+        assert!(matches!(err_gen, AppError::InvalidRequest(_)));
+
+        // Matching profile + generation succeeds, and omitted args stay backward compatible.
+        assert_eq!(
+            active_hermes_home_checked(&state, Some("restored-work"), Some(9)).unwrap(),
+            clone_home
+        );
+        assert_eq!(
+            active_hermes_home_checked(&state, None, None).unwrap(),
+            clone_home
+        );
+        assert_eq!(
+            read_memory_from_home(&clone_home).unwrap().memory.entries[0].content,
+            "work-entry"
         );
     }
 }

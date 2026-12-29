@@ -68,6 +68,8 @@ let initialized = false;
 let storeReadable = false;
 let storeState: UiStoreState = "uninitialized";
 let profileAuthorityUnresolved = false;
+let nextReconcileLockToken = 1;
+let activeReconcileLockToken: number | null = null;
 let initPromise: Promise<UiStoreLoadResult> | null = null;
 
 export type UiStoreLoadResult =
@@ -154,8 +156,12 @@ function activeStoreProfile(): string | undefined {
   return storeProfile ?? currentRuntimeProfile();
 }
 
+function isReconciliationLocked(): boolean {
+  return profileAuthorityUnresolved || activeReconcileLockToken !== null;
+}
+
 function canMutateUiStore(): boolean {
-  if (profileAuthorityUnresolved) return false;
+  if (isReconciliationLocked()) return false;
   if (storeState === "ready") return true;
   if (storeState === "loading" || storeState === "failed") return false;
   // In native Tauri mode, wait until initial hydration finishes before accepting writes.
@@ -341,7 +347,7 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       if (initPromise === run) {
         initPromise = null;
       }
-      if (seq === loadSeq) {
+      if (seq === loadSeq && !isUiStoreReady()) {
         // No newer reload replaced this one (e.g. snapshot owner/generation mismatch):
         // keep store fail-closed until a valid recovery load succeeds (R6 P2).
         storeReadable = false;
@@ -354,6 +360,7 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       storeReadable = false;
       initialized = true;
       storeState = "failed";
+      activeReconcileLockToken = null;
       storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
       generation += 1;
       installGlobalUiStoreBridge();
@@ -379,6 +386,7 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     initialized = true;
     storeState = "ready";
     profileAuthorityUnresolved = false;
+    activeReconcileLockToken = null;
     storeProfile = authoritativeOwner ?? expectedProfile ?? currentRuntimeProfile();
     generation += 1;
     installGlobalUiStoreBridge();
@@ -412,6 +420,59 @@ export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void>
 }
 
 /**
+ * Engage an operation-scoped reconciliation lock BEFORE awaiting the first
+ * authoritative `fetchRuntimeConfig()` check after a committed native transition
+ * (R7 P1-1). Returns `null` if a newer native `profileGeneration` has already
+ * settled (R7 P1-2) so a stale transition can never lock a newer profile.
+ */
+export function beginProfileReconciliationLock(expectedNativeGen?: number): number | null {
+  const liveGen = currentRuntimeProfileGeneration();
+  if (
+    typeof expectedNativeGen === "number" &&
+    typeof liveGen === "number" &&
+    liveGen > expectedNativeGen
+  ) {
+    return null;
+  }
+  const token = nextReconcileLockToken++;
+  activeReconcileLockToken = token;
+  notify();
+  return token;
+}
+
+/** Release the reconciliation lock ONLY if `token` still owns it (R7 P1-1/P1-2). */
+export function releaseProfileReconciliationLock(token: number | null): void {
+  if (token === null || activeReconcileLockToken !== token) return;
+  activeReconcileLockToken = null;
+  notify();
+}
+
+/**
+ * Escalate an owned reconciliation lock into persistent failed/unresolved state
+ * after authority retries exhaust. Returns `false` (no-op) if a newer native
+ * profile generation or newer valid hydration already superseded `token` (R7 P1-2).
+ */
+export function failProfileReconciliationLock(
+  token: number | null,
+  expectedNativeGen?: number,
+): boolean {
+  const liveGen = currentRuntimeProfileGeneration();
+  if (
+    typeof expectedNativeGen === "number" &&
+    typeof liveGen === "number" &&
+    liveGen > expectedNativeGen
+  ) {
+    releaseProfileReconciliationLock(token);
+    return false;
+  }
+  if (token !== null && activeReconcileLockToken !== token) {
+    return false;
+  }
+  invalidateUiStoreForReconciliation();
+  return true;
+}
+
+/**
  * Fail-closed lock when an authoritative native transition committed (e.g. backup restore)
  * but renderer reconciliation (`fetchRuntimeConfig`) failed after retries (R6 P1).
  * Blocks preference writes and profile-dependent edits until a valid `initUiStore` or
@@ -427,19 +488,20 @@ export function invalidateUiStoreForReconciliation(): void {
   storeReadable = false;
   storeState = "failed";
   profileAuthorityUnresolved = true;
+  activeReconcileLockToken = null;
   generation += 1;
   installGlobalUiStoreBridge();
   notify();
 }
 
-/** True while profile ownership is loading, failed hydration, or awaiting reconciliation (R6 P1/P2). */
+/** True while profile ownership is loading, failed hydration, or awaiting reconciliation (R6 P1/P2, R7 P1-1). */
 export function isProfileAuthorityLocked(): boolean {
-  return profileAuthorityUnresolved || storeState === "loading" || storeState === "failed";
+  return isReconciliationLocked() || storeState === "loading" || storeState === "failed";
 }
 
 /** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
 export function isUiStoreReady(): boolean {
-  return storeState === "ready" && initialized && storeReadable && !profileAuthorityUnresolved;
+  return storeState === "ready" && initialized && storeReadable && !isReconciliationLocked();
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -575,6 +637,7 @@ export function __resetUiStoreForTests(
   storeReadable = options.readable ?? initialized;
   storeState = !initialized ? "uninitialized" : storeReadable ? "ready" : "failed";
   profileAuthorityUnresolved = false;
+  activeReconcileLockToken = null;
   storeProfile = currentRuntimeProfile();
   generation += 1;
   loadSeq += 1;
