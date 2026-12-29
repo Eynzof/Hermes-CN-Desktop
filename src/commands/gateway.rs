@@ -29,6 +29,8 @@ pub struct RuntimeConfig {
     pub guide_state: String,
     pub managed_runtime_desired_state: String,
     pub managed_runtime_lifecycle_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_runtime_error: Option<String>,
     /// Running as the portable (unzip-and-run) distribution — the desktop
     /// update dialog switches to "download the zip and re-extract" guidance.
     pub portable: bool,
@@ -124,7 +126,6 @@ fn is_backend_restarting(
 #[tauri::command]
 pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, AppError> {
     let inner = state.inner.lock()?;
-    let control = crate::desktop_control::read();
     let current_runtime = crate::process::runtime::read_current_record();
     let installed = current_runtime.is_some();
     let kernel_version = if inner.connection_mode == crate::connection::ConnectionMode::Managed {
@@ -139,8 +140,8 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
             .dashboard_handle
             .as_ref()
             .is_some_and(|handle| handle.is_managed());
-    let lifecycle =
-        crate::desktop_control::managed_runtime_lifecycle_state(installed, managed_running);
+    let view = crate::desktop_control::observe_runtime(installed, managed_running);
+    let control = view.control;
     let backend_restarting = is_backend_restarting(
         inner.connection_mode,
         inner.dashboard_restart_in_flight,
@@ -162,7 +163,8 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         backend_restarting,
         guide_state: control.guide_state.as_str().to_string(),
         managed_runtime_desired_state: control.managed_runtime_desired_state.as_str().to_string(),
-        managed_runtime_lifecycle_state: lifecycle.to_string(),
+        managed_runtime_lifecycle_state: view.lifecycle.into(),
+        managed_runtime_error: view.error,
         portable: crate::process::runtime::portable_mode_active(),
         native_gateway: inner.native_gateway.is_some(),
     })

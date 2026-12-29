@@ -118,6 +118,8 @@ impl LaunchGate {
 }
 
 /// Attach first, otherwise install and start a compatible managed Gateway.
+/// A newly launched child remains owned by the returned handle until
+/// `finalize_bootstrap_with_native_gateway` publishes the connection.
 pub async fn acquire_managed_backend(
     app: &tauri::AppHandle,
     hermes_home: &str,
@@ -271,17 +273,16 @@ where
         gate.check().map_err(|e| e.to_string())?;
         return Ok(live);
     }
-    preparing.policy.check().map_err(|e| e.to_string())?;
+    preparing.validate().map_err(|e| e.to_string())?;
     gate.check().map_err(|e| e.to_string())?;
-    prepare().await?;
+    preparing.stage(prepare()).await?;
     gate.check().map_err(|e| e.to_string())?;
     let env = preparing.after_install().map_err(|e| e.to_string())?;
-    crate::process::managed_gateway::ensure_with(&lock, &env, |backend| {
-        gate.check()?;
-        Ok(backend)
-    })
-    .await
-    .map_err(|e| e.to_string())
+    let backend = crate::process::managed_gateway::acquire_pending(&lock, &env)
+        .await
+        .map_err(|e| e.to_string())?;
+    gate.check().map_err(|e| e.to_string())?;
+    Ok(backend)
 }
 
 fn require_boot_intent() -> Result<(), AppError> {
@@ -292,16 +293,36 @@ fn require_boot_intent() -> Result<(), AppError> {
     Ok(())
 }
 
-/// Acquisition and finalization can run in separate tasks. Reacquire the
-/// lifecycle lock and revalidate the exact admitted peer before publication.
-/// Never publish the profile captured when the desktop queued the task.
 pub(crate) async fn publish_managed_boot(
     state: &AppState,
     backend: ManagedBackend,
 ) -> Result<(), AppError> {
+    publish_managed(state, backend, LaunchGate::AutomaticBoot)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn publish_managed_switch(
+    state: &AppState,
+    backend: ManagedBackend,
+) -> Result<(String, String), AppError> {
+    publish_managed(state, backend, LaunchGate::ExplicitSwitch).await
+}
+
+/// A new child retains its original OS lock and read reservation. For an
+/// existing peer, reacquire the lock but never assume cleanup ownership.
+async fn publish_managed(
+    state: &AppState,
+    mut backend: ManagedBackend,
+    gate: LaunchGate,
+) -> Result<(String, String), AppError> {
     use crate::commands::{profiles, restart};
-    let lock = lifecycle::LifecycleLock::acquire().await?;
-    require_boot_intent()?;
+    let pending = backend.take_pending();
+    let lock = match &pending {
+        Some(child) => child.lock.clone(),
+        None => lifecycle::LifecycleLock::acquire().await?,
+    };
+    gate.check()?;
     let env = LaunchEnv::acquire()?;
     let meta = backend
         .handle
@@ -318,12 +339,13 @@ pub(crate) async fn publish_managed_boot(
         return Err(AppError::ProfileNotOwner);
     }
     let base = lock.home.to_string_lossy();
+    let switching = matches!(gate, LaunchGate::ExplicitSwitch);
     let mut inner = state.inner.lock()?;
-    if inner.connection_mode != ConnectionMode::Managed || inner.dashboard_restart_in_flight {
+    if !switching
+        && (inner.connection_mode != ConnectionMode::Managed || inner.dashboard_restart_in_flight)
+    {
         return Err(AppError::ProfileSwitchInFlight);
     }
-    require_boot_intent()?;
-    meta.policy.check()?;
     let profile = profiles::read_active_profile_sticky(&base);
     if !crate::profile_name::is_valid_profile_name(&profile) {
         return Err(AppError::ProfileInvalidName(profile));
@@ -334,16 +356,40 @@ pub(crate) async fn publish_managed_boot(
     }
     let home = home.to_string_lossy();
     let offline = crate::ui_store::artifact_sandbox_offline(&home);
-    if inner.current_profile != profile {
-        inner.profile_generation = inner
-            .profile_generation
-            .checked_add(1)
-            .ok_or(AppError::NotReady)?;
-    }
+    let generation = inner
+        .profile_generation
+        .checked_add(u64::from(inner.current_profile != profile))
+        .ok_or(AppError::NotReady)?;
+    inner
+        .backend_generation
+        .checked_add(if switching { 2 } else { 1 })
+        .ok_or(AppError::NotReady)?;
+    gate.check()?;
+    meta.policy.check()?;
+    // Everything fallible, including intent persistence, precedes retiring
+    // the current connection. No await separates the disk and memory commits.
+    let previous = if switching {
+        crate::desktop_control::commit_explicit_switch()?;
+        let previous = inner.hermes_home.clone();
+        inner.detach();
+        inner.connection_mode = ConnectionMode::Managed;
+        Some(previous)
+    } else {
+        None
+    };
+    inner.profile_generation = generation;
     inner.hermes_home_base = base.into_owned();
     inner.current_profile = profile;
-    restart::adopt_backend(&mut inner, backend, &home, offline);
-    Ok(())
+    let urls = restart::adopt_backend(&mut inner, backend, &home, offline);
+    if let Some(child) = pending {
+        child.detach();
+    }
+    drop(inner);
+    if let Some(previous) = previous {
+        crate::commands::kanban_events::shutdown();
+        crate::state::checkpoint_ui_wal(&previous);
+    }
+    Ok(urls)
 }
 
 /// Attach to a remote Hermes Agent: no runtime install, no spawn, no ownership

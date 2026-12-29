@@ -61,6 +61,13 @@ pub struct DesktopControlState {
 }
 
 impl DesktopControlState {
+    fn offline() -> Self {
+        Self {
+            managed_runtime_desired_state: ManagedRuntimeDesiredState::Stopped,
+            ..Self::migrated_existing_install()
+        }
+    }
+
     fn fresh_install() -> Self {
         Self {
             schema_version: CONTROL_SCHEMA_VERSION,
@@ -105,16 +112,23 @@ struct StoredControl {
 impl StoredControl {
     fn load(path: &Path) -> AppResult<Self> {
         let raw = match fs::read(path) {
-            Ok(raw) => Some(raw),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err.into()),
-        };
-        if let Some(stored) = raw.and_then(|v| serde_json::from_slice::<Self>(&v).ok()) {
-            if stored.state.schema_version == CONTROL_SCHEMA_VERSION {
-                return Ok(stored);
+            Ok(raw) => raw,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self::initial());
             }
+            Err(err) => return Err(AppError::FileError(format!("无法读取桌面控制状态：{err}"))),
+        };
+        let stored: Self = serde_json::from_slice(&raw)
+            .map_err(|err| AppError::FileError(format!("桌面控制状态损坏：{err}")))?;
+        if stored.state.schema_version != CONTROL_SCHEMA_VERSION {
+            return Err(AppError::FileError("不支持的桌面控制状态版本".into()));
         }
-        Ok(Self::initial())
+        Ok(stored)
     }
 
     fn initial() -> Self {
@@ -140,11 +154,26 @@ impl StoredControl {
         }
         Ok(())
     }
+
+    fn require_switch_allowed(&self) -> AppResult<()> {
+        self.require_committed()?;
+        if self.recovery.is_some() {
+            return Err(AppError::RuntimeUnavailable("内核已停止".into()));
+        }
+        Ok(())
+    }
 }
 
 // Guide updates, migration and runtime intent all share the entire read /
 // modify / replace transaction. Never lock the inode that is being replaced.
 fn update<T>(edit: impl FnOnce(&mut StoredControl) -> AppResult<T>) -> AppResult<T> {
+    update_control(false, edit)
+}
+
+fn update_control<T>(
+    repair: bool,
+    edit: impl FnOnce(&mut StoredControl) -> AppResult<T>,
+) -> AppResult<T> {
     use std::io::Write;
     let path = control_path();
     let parent = path.parent().ok_or(AppError::NotReady)?;
@@ -156,7 +185,16 @@ fn update<T>(edit: impl FnOnce(&mut StoredControl) -> AppResult<T>) -> AppResult
         .truncate(false)
         .open(parent.join("desktop-control.lock"))?;
     fs2::FileExt::lock_exclusive(&lock)?;
-    let mut stored = StoredControl::load(&path)?;
+    let mut stored = match StoredControl::load(&path) {
+        Ok(stored) => stored,
+        // Only explicit host recovery can replace an invalid control file.
+        // A stop without clearing the policy cannot prove the old pair safe.
+        Err(_) if repair => StoredControl {
+            state: DesktopControlState::offline(),
+            recovery: Some(Recovery::Pending),
+        },
+        Err(err) => return Err(err),
+    };
     let result = edit(&mut stored)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut tmp, &stored)
@@ -183,8 +221,8 @@ pub fn initialize() -> AppResult<DesktopControlState> {
 
 pub fn read() -> DesktopControlState {
     StoredControl::load(&control_path())
-        .unwrap_or_else(|_| StoredControl::initial())
-        .state
+        .map(|stored| stored.state)
+        .unwrap_or_else(|_| DesktopControlState::offline())
 }
 
 pub fn write(state: &DesktopControlState) -> AppResult<()> {
@@ -226,10 +264,7 @@ pub(crate) fn require_committed_policy() -> AppResult<()> {
 /// A recovery marker takes precedence even over a stale Running value.
 pub(crate) fn control_for_start() -> AppResult<DesktopControlState> {
     let stored = StoredControl::load(&control_path())?;
-    stored.require_committed()?;
-    if stored.recovery.is_some() {
-        return Err(AppError::RuntimeUnavailable("内核已停止".into()));
-    }
+    stored.require_switch_allowed()?;
     Ok(stored.state)
 }
 
@@ -240,13 +275,53 @@ pub(crate) fn require_explicit_switch_allowed() -> AppResult<()> {
     crate::process::managed_env::check_current_policy()
 }
 
-pub(crate) fn control_snapshot() -> AppResult<(DesktopControlState, bool)> {
-    let stored = StoredControl::load(&control_path())?;
-    Ok((stored.state, stored.recovery == Some(Recovery::Stopping)))
+pub(crate) fn commit_explicit_switch() -> AppResult<()> {
+    update(|stored| {
+        stored.require_switch_allowed()?;
+        crate::process::managed_env::check_current_policy()?;
+        stored.state.managed_runtime_desired_state = ManagedRuntimeDesiredState::Running;
+        Ok(())
+    })
+}
+
+pub(crate) struct RuntimeObservation {
+    pub control: DesktopControlState,
+    pub running: bool,
+    pub lifecycle: &'static str,
+    pub error: Option<String>,
+}
+
+/// An unattached owner can still serve requests. During a failed stop only
+/// a verified peer proves liveness, and missing proof never proves exit.
+pub(crate) fn observe_runtime(installed: bool, attached: bool) -> RuntimeObservation {
+    let (control, stopping, mut error) = match StoredControl::load(&control_path()) {
+        Ok(stored) => (
+            stored.state,
+            stored.recovery == Some(Recovery::Stopping),
+            None,
+        ),
+        Err(err) => (DesktopControlState::offline(), false, Some(err.to_string())),
+    };
+    let running =
+        (attached && !stopping) || crate::process::managed_gateway::recorded_owner_alive();
+    let lifecycle = if error.is_some() || (stopping && !running) {
+        "error"
+    } else {
+        managed_runtime_lifecycle_state(installed, running)
+    };
+    if stopping {
+        error = Some("托管网关尚未确认退出".into());
+    }
+    RuntimeObservation {
+        control,
+        running,
+        lifecycle,
+        error,
+    }
 }
 
 pub(crate) fn begin_recovery() -> AppResult<bool> {
-    update(|stored| {
+    update_control(true, |stored| {
         let pending = stored.require_committed().is_err();
         stored.state.managed_runtime_desired_state = ManagedRuntimeDesiredState::Stopped;
         stored.recovery = Some(Recovery::Stopping);
@@ -266,7 +341,7 @@ pub(crate) fn confirm_recovery_stop(pending: bool) -> AppResult<()> {
 }
 
 pub(crate) fn commit_policy() -> AppResult<()> {
-    update(|stored| {
+    update_control(true, |stored| {
         stored.recovery = None;
         stored.state.managed_runtime_desired_state = ManagedRuntimeDesiredState::Running;
         Ok(())

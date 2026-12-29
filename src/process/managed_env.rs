@@ -228,26 +228,45 @@ pub(crate) struct LaunchEnv {
     pub(crate) policy: PolicySnapshot,
     pub(super) entries: Vec<(&'static str, Option<PathBuf>)>,
     pub(super) hash: String,
-    _reader: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    reader: Option<Arc<tokio::sync::RwLockReadGuard<'static, ()>>>,
+}
+
+// Staging invokes the runtime's infallible Command::envs adapter. Carry the
+// same preflight through that async call without setting process variables.
+tokio::task_local! {
+    static STAGING: Arc<LaunchEnv>;
 }
 
 impl LaunchEnv {
     pub(crate) fn acquire() -> Result<Arc<Self>, AppError> {
+        if let Ok(saved) = STAGING.try_with(Arc::clone) {
+            saved.validate()?;
+            return Ok(saved);
+        }
         let guard = POLICY_ACCESS
             .try_read()
             .map_err(|_| AppError::ProfileSwitchInFlight)?;
         crate::desktop_control::require_committed_policy()?;
-        Ok(Self::new(PolicySnapshot::capture()?, Some(guard)))
+        Ok(Self::new(PolicySnapshot::capture()?, Some(Arc::new(guard))))
     }
 
-    // Publication can change the installed resource paths, never the policy
-    // reserved for the candidate. Keep both read leases until this check.
-    pub(crate) fn after_install(&self) -> Result<Arc<Self>, AppError> {
-        let installed = Self::acquire()?;
-        if installed.policy != self.policy {
-            return Err(changed());
+    pub(crate) async fn stage<F: std::future::Future>(self: &Arc<Self>, work: F) -> F::Output {
+        STAGING.scope(self.clone(), work).await
+    }
+
+    // Ordinary launches must still have a committed pair after any await.
+    // An exclusive host switch is itself the operation committing the pair.
+    pub(crate) fn validate(&self) -> Result<(), AppError> {
+        if self.reader.is_some() {
+            crate::desktop_control::require_committed_policy()?;
         }
-        Ok(installed)
+        self.policy.check()
+    }
+
+    // Only installed resource paths may change. Retain the original lease.
+    pub(crate) fn after_install(&self) -> Result<Arc<Self>, AppError> {
+        self.validate()?;
+        Ok(Self::new(self.policy.clone(), self.reader.clone()))
     }
 
     pub(super) fn for_drain() -> Arc<Self> {
@@ -263,7 +282,7 @@ impl LaunchEnv {
 
     fn new(
         policy: PolicySnapshot,
-        reader: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+        reader: Option<Arc<tokio::sync::RwLockReadGuard<'static, ()>>>,
     ) -> Arc<Self> {
         let entries: Vec<_> = bundled_env().chain(policy.entry()).collect();
         let mut hash = Sha256::new();
@@ -279,7 +298,7 @@ impl LaunchEnv {
             policy,
             entries,
             hash: format!("{:x}", hash.finalize()),
-            _reader: reader,
+            reader,
         })
     }
 
@@ -302,7 +321,13 @@ impl LaunchEnv {
 // preflight, omission would still execute Core. A NUL is unrepresentable in
 // both native environments, so Command rejects the spawn before execution.
 pub(super) fn policy_env() -> Option<(&'static str, PathBuf)> {
-    match PolicySnapshot::capture() {
+    let policy = STAGING
+        .try_with(|env| env.validate().map(|_| env.policy.clone()))
+        .unwrap_or_else(|_| {
+            crate::desktop_control::require_committed_policy()
+                .and_then(|_| PolicySnapshot::capture())
+        });
+    match policy {
         Ok(policy) => policy
             .entry()
             .map(|(key, value)| (key, value.unwrap_or_default())),
@@ -354,7 +379,7 @@ fn managed_gateway_cli_env(
     ]
 }
 
-fn bundled_env() -> impl Iterator<Item = (&'static str, Option<PathBuf>)> {
+pub(super) fn bundled_env() -> impl Iterator<Item = (&'static str, Option<PathBuf>)> {
     [
         (
             "HERMES_WEBAPP_DIST",

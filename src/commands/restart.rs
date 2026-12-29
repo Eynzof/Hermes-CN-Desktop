@@ -211,7 +211,7 @@ pub(crate) async fn spawn_and_adopt_with(
     let urls = managed_gateway::ensure_with(lock, env, |backend| {
         let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
         let mut inner = state.inner.lock()?;
-        env.policy.check()?;
+        env.validate()?;
         Ok(adopt_backend(
             &mut inner,
             backend,

@@ -189,7 +189,7 @@ struct Change<'a> {
     _restart: restart::RestartGuard<'a>,
     // Fields drop in declaration order. Synchronous listeners must be able
     // to acquire every guard above, on failure and cancellation too.
-    notify: AfterChange<'a>,
+    notify: AfterChange,
 }
 
 impl<'a> Change<'a> {
@@ -216,7 +216,10 @@ impl<'a> Change<'a> {
         }
         Ok(Self {
             state,
-            notify: AfterChange(None),
+            notify: AfterChange(
+                None,
+                Some(std::fs::File::open(lock.host.join("lifecycle.lock"))?),
+            ),
             policy: PolicyUpdate::begin()?,
             lock,
             _operation: operation,
@@ -224,14 +227,15 @@ impl<'a> Change<'a> {
         })
     }
 
-    async fn stop(&mut self, app: Option<&'a AppHandle>) -> Result<bool, AppError> {
+    async fn stop(&mut self, app: Option<&AppHandle>) -> Result<bool, AppError> {
         // Persist the fail-closed intent *before* the first destructive step.
         // This covers a failed policy write, probe, launch, or dropped future.
         let pending = desktop_control::begin_recovery()?;
         if let Some(app) = app {
+            let app = app.clone();
             self.notify.0 = Some(Box::new(move || {
                 let _ = app.emit("managed-runtime-changed", ());
-                crate::tray::sync_menu_from_runtime(app);
+                crate::tray::sync_menu_from_runtime(&app);
             }));
         }
         if let Some(meta) = restart::owner_for_drain(self.state, &self.lock).await? {
@@ -244,12 +248,33 @@ impl<'a> Change<'a> {
     }
 }
 
-struct AfterChange<'a>(Option<Box<dyn FnOnce() + Send + 'a>>);
+// Use a separate open of the stable lock inode. An abandoned force drain
+// can still hold a clone of the original lock in its blocking worker.
+struct AfterChange(Option<Box<dyn FnOnce() + Send>>, Option<std::fs::File>);
 
-impl Drop for AfterChange<'_> {
+impl Drop for AfterChange {
     fn drop(&mut self) {
-        if let Some(notify) = self.0.take() {
+        let (Some(notify), Some(file)) = (self.0.take(), self.1.take()) else {
+            return;
+        };
+        if fs2::FileExt::try_lock_exclusive(&file).is_ok() {
+            drop(file);
             notify();
+            return;
+        }
+        // Waiting here could deadlock the executor that the worker uses.
+        if let Err(err) = std::thread::Builder::new()
+            .name("gateway-notify".into())
+            .spawn(move || {
+                if let Err(err) = fs2::FileExt::lock_exclusive(&file) {
+                    log::error!("Could not confirm lifecycle lock release: {err}");
+                    return;
+                }
+                drop(file);
+                notify();
+            })
+        {
+            log::error!("Could not schedule gateway notification: {err}");
         }
     }
 }

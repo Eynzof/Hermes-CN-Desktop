@@ -2,6 +2,7 @@
 //! authority for readiness, identity and restarts.
 
 mod launch;
+pub(crate) use launch::ensure_with;
 
 use super::lifecycle::{self, Identified, LifecycleLock};
 use super::managed_env::{LaunchEnv, PolicySnapshot};
@@ -27,8 +28,8 @@ const PLANNED_STOP_MARKER_FILENAME: &str = ".gateway-planned-stop.json";
 const RUNNING: i32 = i32::MIN;
 const PLANNED_DRAIN: i32 = 75;
 
-#[derive(Clone)]
 pub struct ManagedGatewayMeta {
+    pub(crate) pending: Option<Box<launch::PendingChild>>,
     pub(crate) peer: Peer,
     pub(crate) policy: PolicySnapshot,
     exit_code: Arc<AtomicI32>,
@@ -366,8 +367,8 @@ pub(crate) async fn validate_candidate(program: &Path) -> Result<(), AppError> {
     probe_with(program, &env).await
 }
 
-async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(), AppError> {
-    snapshot.policy.check()?;
+pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(), AppError> {
+    snapshot.validate()?;
     let disposable = tempfile::tempdir().map_err(|e| AppError::FileError(e.to_string()))?;
     let env = snapshot.cli(
         disposable.path(),
@@ -377,7 +378,7 @@ async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(), AppError
     let result = probe_gateway_tickets(program, &[], &env, MANAGED_GATEWAY_PROBE_TIMEOUT)
         .await
         .map_err(|e| incompatible(format!("无法确认网关能力：{e}")))?;
-    snapshot.policy.check()?;
+    snapshot.validate()?;
     if !result.supports_managed_gateway_v1() {
         return Err(incompatible("缺少托管网关能力"));
     }
@@ -441,7 +442,7 @@ impl LiveOwner {
                 return Err(AppError::NotReady);
             }
         }
-        self.env.policy.check()?;
+        self.env.validate()?;
         let native_gateway = self.meta.native_client.clone();
         let handle = DashboardHandle {
             api_base_url: native_gateway.endpoint().api_origin.clone(),
@@ -529,7 +530,7 @@ pub(crate) async fn attach_for_boot_with(
     if !lifecycle::idle(&live.meta).await {
         return live.admit(lock).await.map(Some);
     }
-    env.policy.check()?;
+    env.validate()?;
     if let Err(e) = lifecycle::drain(lock, &live.meta, None).await {
         if live.meta.peer.verify() {
             log::warn!("Deferring gateway replacement after drain failure: {e}");
@@ -624,6 +625,7 @@ async fn discover(
         ),
     ));
     let meta = ManagedGatewayMeta {
+        pending: None,
         policy: env.policy.clone(),
         gateway_home: lock.home.clone(),
         host_state_dir: lock.host.clone(),
@@ -688,17 +690,16 @@ pub(crate) async fn ensure_locked(lock: &LifecycleLock) -> Result<ManagedBackend
     ensure_with(lock, &env, Ok).await
 }
 
-pub(crate) async fn ensure_with<T>(
+pub(crate) async fn acquire_pending(
     lock: &LifecycleLock,
     env: &Arc<LaunchEnv>,
-    publish: impl FnOnce(ManagedBackend) -> Result<T, AppError>,
-) -> Result<T, AppError> {
-    env.policy.check()?;
+) -> Result<ManagedBackend, AppError> {
+    env.validate()?;
     if process_util::app_exiting() {
         return Err(process_util::app_exiting_error());
     }
     if let Some(live) = discover_with(lock, env).await? {
-        return publish(live.admit(lock).await?);
+        return live.admit(lock).await;
     }
     let (record, _) = runtime::current_runtime_with_cli().ok_or_else(|| {
         AppError::RuntimeUnavailable(format!(
@@ -719,7 +720,7 @@ pub(crate) async fn ensure_with<T>(
     let _ = fs::create_dir_all(&gateway_lock_dir);
 
     if let Some(live) = discover_with(lock, env).await? {
-        return publish(live.admit(lock).await?);
+        return live.admit(lock).await;
     }
     let spawn_args = ["--profile", "default", "gateway", "run"];
     let mut cmd = Command::new(&record.executable_path);
@@ -777,7 +778,7 @@ pub(crate) async fn ensure_with<T>(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    launch::spawn_and_publish(lock, env, record, cmd, &effective_path, publish).await
+    launch::spawn_for_admission(lock, env, record, cmd, &effective_path).await
 }
 
 #[cfg(test)]

@@ -83,9 +83,11 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
         .await
         .map_err(|err| AppError::Internal(format!("runtime info task failed: {}", err)))?;
     info.process = process;
-    if managed_running {
-        info.managed_runtime_lifecycle_state = "running".to_string();
-    }
+    let view = desktop_control::observe_runtime(info.current.is_some(), managed_running);
+    info.managed_runtime_lifecycle_state = view.lifecycle.into();
+    info.guide_state = view.control.guide_state.as_str().into();
+    info.managed_runtime_desired_state = view.control.managed_runtime_desired_state.as_str().into();
+    info.last_error = view.error.or(info.last_error);
     Ok(info)
 }
 
@@ -93,8 +95,6 @@ fn runtime_control_snapshot(
     state: &State<'_, AppState>,
     error: Option<String>,
 ) -> Result<RuntimeControlResult, AppError> {
-    let (control, unresolved) = desktop_control::control_snapshot()?;
-    let error = error.or_else(|| unresolved.then(|| "托管网关尚未确认退出".into()));
     let installed = runtime::read_current_record().is_some();
     let (running, backend_ready) = {
         let inner = state.inner.lock()?;
@@ -107,20 +107,16 @@ fn runtime_control_snapshot(
             inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty(),
         )
     };
-    let running =
-        running || (unresolved && crate::process::managed_gateway::recorded_owner_alive());
-    let lifecycle_state = if unresolved && !running {
-        "unresolved"
-    } else {
-        desktop_control::managed_runtime_lifecycle_state(installed, running)
-    };
+    let view = desktop_control::observe_runtime(installed, running);
+    let control = view.control;
+    let error = error.or(view.error);
     Ok(RuntimeControlResult {
         ok: error.is_none(),
         guide_state: control.guide_state.as_str().to_string(),
         desired_state: control.managed_runtime_desired_state.as_str().to_string(),
-        lifecycle_state: lifecycle_state.to_string(),
+        lifecycle_state: view.lifecycle.into(),
         installed,
-        running,
+        running: view.running,
         backend_ready,
         error,
     })
@@ -189,15 +185,15 @@ pub(crate) async fn install_update(
     let _guard = restart::RestartGuard::try_begin(state)?.ok_or(AppError::ProfileSwitchInFlight)?;
     crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "Runtime 更新")?;
     let lock = LifecycleLock::acquire().await?;
-    let _preflight = LaunchEnv::acquire()?;
-    let staged = match runtime::stage_update(None, false).await {
+    let preflight = LaunchEnv::acquire()?;
+    let staged = match preflight.stage(runtime::stage_update(None, false)).await {
         Ok(staged) => staged,
         Err(e) => return Ok(runtime::RuntimeInstallUpdateResult::failed(e)),
     };
     staged
         .stage_resources(resources)
         .map_err(AppError::RuntimeInstallFailed)?;
-    replace_runtime(state, &lock, Replacement::Install(staged), true).await
+    replace_with(state, &lock, Replacement::Install(staged), true, &preflight).await
 }
 
 /// The payload, the previous version, and dev venv each have a different
@@ -215,14 +211,28 @@ pub(crate) async fn replace_runtime(
     start: bool,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
     let preparing = LaunchEnv::acquire()?;
+    replace_with(state, lock, candidate, start, &preparing).await
+}
+
+async fn replace_with(
+    state: &AppState,
+    lock: &LifecycleLock,
+    candidate: Replacement,
+    start: bool,
+    preparing: &std::sync::Arc<LaunchEnv>,
+) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
+    preparing.validate()?;
     // Check every candidate before drain or publication, even for an
     // offline install. A failed rollback must leave the live owner intact.
     match &candidate {
-        Replacement::Install(staged) => staged.validate_gateway().await?,
+        Replacement::Install(staged) => preparing.stage(staged.validate_gateway()).await?,
         Replacement::LocalSource(record) | Replacement::Rollback(record) => {
             crate::process::managed_gateway::check_release(&record.runtime_version)?;
-            crate::process::managed_gateway::validate_candidate(Path::new(&record.executable_path))
-                .await?;
+            crate::process::managed_gateway::probe_with(
+                Path::new(&record.executable_path),
+                preparing,
+            )
+            .await?;
         }
     }
     let running = state
@@ -231,8 +241,9 @@ pub(crate) async fn replace_runtime(
         .dashboard_handle
         .as_ref()
         .is_some_and(|h| h.is_managed());
-    preparing.policy.check()?;
+    preparing.validate()?;
     stop_managed_backend(state, lock).await?;
+    preparing.validate()?;
     let mut result = match candidate {
         Replacement::Install(staged) => staged.publish(),
         Replacement::LocalSource(record) | Replacement::Rollback(record) => {
@@ -240,7 +251,7 @@ pub(crate) async fn replace_runtime(
         }
     };
     if (result.ok && start) || (!result.ok && running) {
-        if let Err(err) = resume_after_install(state, lock, &preparing).await {
+        if let Err(err) = resume_after_install(state, lock, preparing).await {
             result.ok = false;
             result.error = Some(format!(
                 "{}；内核启动失败：{err}",
@@ -517,21 +528,33 @@ pub async fn managed_runtime_reinstall(
         inner.connection_mode == ConnectionMode::Managed
     };
     let lock = LifecycleLock::acquire().await?;
-    let _preflight = LaunchEnv::acquire()?;
+    let preflight = LaunchEnv::acquire()?;
     let resources = app.path().resource_dir().ok();
     let candidate = if runtime::bundled_runtime_available(resources.as_deref()) {
-        runtime::stage_bundled(resources.as_deref()).await
+        preflight
+            .stage(runtime::stage_bundled(resources.as_deref()))
+            .await
     } else {
-        runtime::stage_update(None, true).await.and_then(|staged| {
-            staged.stage_resources(resources.as_deref())?;
-            Ok(staged)
-        })
+        preflight
+            .stage(runtime::stage_update(None, true))
+            .await
+            .and_then(|staged| {
+                staged.stage_resources(resources.as_deref())?;
+                Ok(staged)
+            })
     };
     let staged = match candidate {
         Ok(staged) => staged,
         Err(e) => return runtime_control_snapshot(&state, Some(e)),
     };
-    let result = replace_runtime(&state, &lock, Replacement::Install(staged), was_managed).await?;
+    let result = replace_with(
+        &state,
+        &lock,
+        Replacement::Install(staged),
+        was_managed,
+        &preflight,
+    )
+    .await?;
     if result.ok {
         desktop_control::set_managed_runtime_desired_state(if was_managed {
             ManagedRuntimeDesiredState::Running
@@ -623,12 +646,19 @@ pub async fn runtime_rollback(
         ));
     };
     let lock = LifecycleLock::acquire().await?;
-    let _preflight = LaunchEnv::acquire()?;
-    let target = match runtime::stage_rollback().await {
+    let preflight = LaunchEnv::acquire()?;
+    let target = match preflight.stage(runtime::stage_rollback()).await {
         Ok(target) => target,
         Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
     };
-    let result = replace_runtime(&state, &lock, Replacement::Rollback(target), true).await?;
+    let result = replace_with(
+        &state,
+        &lock,
+        Replacement::Rollback(target),
+        true,
+        &preflight,
+    )
+    .await?;
     if result.ok {
         desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     }

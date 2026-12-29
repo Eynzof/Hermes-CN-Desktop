@@ -54,21 +54,24 @@ async fn explicit_switch_and_boot_reject_recovery_even_with_stale_running_intent
 #[tokio::test]
 #[serial]
 async fn synchronous_listener_can_reenter_after_all_guards_drop() {
-    let f = Fixture::new();
-    let notified = std::sync::atomic::AtomicBool::new(false);
+    let f = std::sync::Arc::new(Fixture::new());
+    let listener = f.clone();
+    let (sent, notified) = std::sync::mpsc::channel();
     let mut change = Change::begin(&f.state).await.unwrap();
     change.stop(None).await.unwrap();
-    change.notify.0 = Some(Box::new(|| {
-        let _guard = restart::RestartGuard::try_begin(&f.state).unwrap().unwrap();
+    change.notify.0 = Some(Box::new(move || {
+        let _guard = restart::RestartGuard::try_begin(&listener.state)
+            .unwrap()
+            .unwrap();
         let _update = UpdateOperation::begin().unwrap();
         let _policy = PolicyUpdate::begin().unwrap();
         let file =
             fs::File::open(runtime::managed_host_state_dir().join("lifecycle.lock")).unwrap();
         fs2::FileExt::try_lock_exclusive(&file).unwrap();
-        notified.store(true, std::sync::atomic::Ordering::SeqCst);
+        sent.send(()).unwrap();
     }));
     drop(change);
-    assert!(notified.load(std::sync::atomic::Ordering::SeqCst));
+    notified.try_recv().unwrap();
 }
 
 #[tokio::test]
@@ -205,4 +208,56 @@ fn unconfigured_and_explicit_clear_have_distinct_environment_and_hash() {
         assert_eq!(legacy, cleared.entries);
         assert_eq!(hash, cleared.hash);
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn round3_invalid_control_never_becomes_a_fresh_install() {
+    let f = Fixture::new();
+    let path = desktop_control::control_path();
+    let valid = desktop_control::initialize().unwrap();
+    let mut unsupported = valid.clone();
+    unsupported.schema_version += 1;
+    for raw in [
+        vec![],
+        b"{".to_vec(),
+        serde_json::to_vec(&unsupported).unwrap(),
+    ] {
+        fs::write(&path, &raw).unwrap();
+        assert_eq!(
+            desktop_control::read().managed_runtime_desired_state,
+            ManagedRuntimeDesiredState::Stopped
+        );
+        assert!(matches!(
+            desktop_control::initialize(),
+            Err(AppError::FileError(_))
+        ));
+        assert!(desktop_control::set_guide_state(GuideState::Completed).is_err());
+        assert!(desktop_control::set_managed_runtime_desired_state(
+            ManagedRuntimeDesiredState::Running
+        )
+        .is_err());
+        assert!(desktop_control::write(&valid).is_err());
+        assert!(
+            crate::commands::connection::apply_managed_with(&f.state, |_| async {
+                panic!("corrupt state cannot reach managed preparation")
+            })
+            .await
+            .is_err()
+        );
+        assert!(crate::bootstrap::acquire_or_attach(None, false, || async {
+            panic!("corrupt state cannot boot")
+        })
+        .await
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), raw);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        desktop_control::initialize(),
+        Err(AppError::FileError(_))
+    ));
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(desktop_control::initialize().unwrap(), valid);
 }

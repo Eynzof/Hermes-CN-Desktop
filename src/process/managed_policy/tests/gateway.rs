@@ -1,4 +1,5 @@
 use super::*;
+mod round3;
 use crate::bootstrap::acquire_or_attach_for_switch;
 use crate::process::gateway_control::{REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES};
 use serde_json::json;
@@ -416,12 +417,14 @@ async fn audit_edge_discovered_busy_owner() {
     assert_eq!(snapshot.desired_state, "stopped");
     assert!(!snapshot.ok && snapshot.running && !snapshot.backend_ready);
     assert_eq!(snapshot.lifecycle_state, "running");
+    round3::assert_views(&app, "running", true).await;
     server.reset().await;
     f.stop(true).await.unwrap();
     assert!(old.peer.exited());
     let snapshot = runtime_manager::get_desktop_control_state(app.state()).unwrap();
     assert!(snapshot.ok && !snapshot.running);
     assert_eq!(snapshot.lifecycle_state, "stopped");
+    round3::assert_views(&app, "stopped", false).await;
 }
 
 #[tokio::test]
@@ -500,12 +503,25 @@ async fn switch_from_offline(intent: ManagedRuntimeDesiredState) {
     })
     .await
     .expect("a manual switch may prepare and start an ordinary offline runtime");
-    let peer = backend.handle.managed_gateway.unwrap().peer;
+    let peer = backend
+        .handle
+        .managed_gateway
+        .as_ref()
+        .unwrap()
+        .peer
+        .clone();
     assert!(peer.verify());
     assert_eq!(peer.pid, launcher(&f));
     assert_eq!(
         desktop_control::read().managed_runtime_desired_state,
         intent
+    );
+    crate::bootstrap::publish_managed_switch(&f.state, backend)
+        .await
+        .unwrap();
+    assert_eq!(
+        desktop_control::read().managed_runtime_desired_state,
+        ManagedRuntimeDesiredState::Running
     );
     let attached = acquire_or_attach_for_switch(None, false, || async {
         panic!("a live owner must be reused")

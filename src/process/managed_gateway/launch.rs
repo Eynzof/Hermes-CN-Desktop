@@ -3,49 +3,91 @@
 
 use super::*;
 
-pub(super) async fn spawn_and_publish<T>(
+// Discovery and drain clone peer metadata, never the right to publish a
+// child. The original DashboardHandle carries that right across boot tasks.
+impl Clone for ManagedGatewayMeta {
+    fn clone(&self) -> Self {
+        Self {
+            pending: None,
+            peer: self.peer.clone(),
+            policy: self.policy.clone(),
+            exit_code: self.exit_code.clone(),
+            gateway_home: self.gateway_home.clone(),
+            host_state_dir: self.host_state_dir.clone(),
+            instance_id: self.instance_id.clone(),
+            native_client: self.native_client.clone(),
+        }
+    }
+}
+
+impl ManagedBackend {
+    pub(crate) fn take_pending(&mut self) -> Option<Box<PendingChild>> {
+        self.handle.managed_gateway.as_mut()?.pending.take()
+    }
+}
+
+pub(crate) async fn ensure_with<T>(
+    lock: &LifecycleLock,
+    env: &Arc<LaunchEnv>,
+    publish: impl FnOnce(ManagedBackend) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let mut backend = acquire_pending(lock, env).await?;
+    let pending = backend.take_pending();
+    let result = publish(backend)?;
+    if let Some(child) = pending {
+        child.detach();
+    }
+    Ok(result)
+}
+
+pub(super) async fn spawn_for_admission(
     lock: &LifecycleLock,
     env: &Arc<LaunchEnv>,
     record: runtime::RuntimeInstallRecord,
     mut cmd: Command,
     effective_path: &std::ffi::OsStr,
-    publish: impl FnOnce(ManagedBackend) -> Result<T, AppError>,
-) -> Result<T, AppError> {
+) -> Result<ManagedBackend, AppError> {
     let mut pending = {
         let gate = process_util::spawn_gate();
         if *gate {
             return Err(process_util::app_exiting_error());
         }
-        env.policy.check()?;
+        env.validate()?;
         let child = spawn_detached(&mut cmd)
             .map_err(|e| AppError::DashboardStartup(crate::spawn_error::describe(&cmd, &e)))?;
         PendingChild {
             child: Some(child),
-            _lock: lock.clone(),
+            lock: lock.clone(),
+            _env: env.clone(),
+            exit: Arc::new(AtomicI32::new(RUNNING)),
         }
     };
     crate::path_resolver::mark_applied_to_runtime(effective_path);
-    let exit_code = Arc::new(AtomicI32::new(RUNNING));
     let start = Instant::now();
     let mut exited_since = None;
     loop {
         // A competing gateway may have won the Core lock or a launcher
         // delegated to another process. Never signal the discovered PID.
         if let Some(ready) = lock.ready().await? {
-            env.policy.check()?;
+            env.validate()?;
             let child = pending.child.as_mut().unwrap();
             let ours = child.id() == ready.peer.pid && child.try_wait()?.is_none();
             let launched = ours.then(|| Launched {
                 pid: child.id(),
-                exit_code: exit_code.clone(),
+                exit_code: pending.exit.clone(),
                 record,
             });
             let live = discover(lock, ready, launched, env).await?;
-            let result = publish(live.admit(lock).await?)?;
+            let mut backend = live.admit(lock).await?;
             if ours {
-                pending.detach(exit_code);
+                let meta = backend
+                    .handle
+                    .managed_gateway
+                    .as_mut()
+                    .ok_or(AppError::ProfileNotOwner)?;
+                meta.pending = Some(Box::new(pending));
             }
-            return Ok(result);
+            return Ok(backend);
         }
         if let Some(status) = pending.child.as_mut().unwrap().try_wait()? {
             if exited_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
@@ -64,15 +106,18 @@ pub(super) async fn spawn_and_publish<T>(
     }
 }
 
-struct PendingChild {
+pub(crate) struct PendingChild {
     child: Option<Child>,
     // The future can be dropped at any await, in any executor. The OS
     // transaction must survive until even a not-yet-bound child is reaped.
-    _lock: LifecycleLock,
+    pub(crate) lock: LifecycleLock,
+    _env: Arc<LaunchEnv>,
+    exit: Arc<AtomicI32>,
 }
 
 impl PendingChild {
-    fn detach(mut self, exit: Arc<AtomicI32>) {
+    pub(crate) fn detach(mut self) {
+        let exit = self.exit.clone();
         let mut child = self.child.take().unwrap();
         std::thread::spawn(move || {
             let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
@@ -152,7 +197,9 @@ mod tests {
             .unwrap();
         let pending = PendingChild {
             child: Some(child),
-            _lock: lock,
+            lock,
+            _env: LaunchEnv::for_drain(),
+            exit: Arc::new(AtomicI32::new(RUNNING)),
         };
         assert!(fs2::FileExt::try_lock_exclusive(&file).is_err());
         drop(pending);
