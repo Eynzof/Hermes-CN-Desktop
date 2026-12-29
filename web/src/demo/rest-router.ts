@@ -1,0 +1,536 @@
+import type { AttachmentUploadResult } from "@hermes/protocol";
+import { emitDemoNotice, type DemoParser, type DemoTransportHooks } from "./flag";
+import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
+import { toMessagesResponse } from "./fixtures/sessions";
+import type { DemoKanbanEventBus } from "./kanban-events";
+import {
+  handleArtifactRoute,
+  handleCronRoute,
+  handleDashboardPluginsRoute,
+  handleKanbanRoute,
+} from "./rest-domains";
+import type { DemoStore } from "./store";
+
+function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
+  if (typeof body !== "string" || !body.trim()) return {};
+  try {
+    const parsed = JSON.parse(body);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...target };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+      out[k] = deepMerge(out[k] as Record<string, unknown>, v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function createDemoTransportHooks(
+  store: DemoStore,
+  kanbanBus: DemoKanbanEventBus,
+): DemoTransportHooks {
+  async function dispatch(rawPath: string, init?: RequestInit): Promise<unknown> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const url = new URL(rawPath, "http://demo.hermes.local");
+    const pathname = url.pathname;
+    const body = parseJsonBody(init?.body);
+
+    // Health & version & status
+    if (pathname === "/api/version" || pathname === "/api/health") {
+      return { version: store.status.version, name: "hermes-demo-sandbox", ok: true };
+    }
+    if (pathname === "/api/status") {
+      return clone(store.status);
+    }
+    if (
+      pathname.startsWith("/api/dashboard/plugins/") ||
+      pathname.startsWith("/api/dashboard/agent-plugins/")
+    ) {
+      return handleDashboardPluginsRoute(pathname, method, body);
+    }
+
+    // Kanban plugin
+    if (pathname.startsWith("/api/plugins/kanban")) {
+      const subpath = pathname.slice("/api/plugins/kanban".length) || "/";
+      return handleKanbanRoute(store, kanbanBus, subpath, method, url, body);
+    }
+
+    // Artifacts
+    if (pathname.startsWith("/api/artifacts")) {
+      return handleArtifactRoute(store, pathname, method, url, body);
+    }
+
+    // Sessions
+    if (pathname === "/api/sessions" && method === "GET") {
+      const profile = url.searchParams.get("profile");
+      const includeArchived = url.searchParams.get("include_archived") === "true";
+      const sessions = store.listSessions(profile, includeArchived);
+      return { sessions, total: sessions.length, limit: 100, offset: 0, has_more: false };
+    }
+    if (pathname === "/api/sessions/search" && method === "GET") {
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const results = Array.from(store.sessions.values())
+        .filter((rec) => !q || `${rec.summary.title ?? ""}\n${rec.summary.preview ?? ""}`.toLowerCase().includes(q))
+        .map((rec) => ({
+          session_id: rec.summary.id,
+          snippet: rec.summary.preview ?? rec.summary.title ?? "",
+          role: "assistant",
+          source: rec.summary.source ?? "gui",
+          model: rec.summary.model,
+          session_started: rec.summary.started_at,
+        }));
+      return { results };
+    }
+    const sessMsgMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/messages$/);
+    if (sessMsgMatch && method === "GET") {
+      const id = decodeURIComponent(sessMsgMatch[1]!);
+      const rec = store.sessions.get(id);
+      if (!rec) return { session_id: id, profile: "default", messages: [], ui_messages: [] };
+      return clone(toMessagesResponse(rec));
+    }
+    const sessArchiveMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/archive$/);
+    if (sessArchiveMatch) {
+      const id = decodeURIComponent(sessArchiveMatch[1]!);
+      if (method === "DELETE") store.archivedSessions.delete(id);
+      else store.archivedSessions.add(id);
+      return { ok: true, session_id: id, archived: method !== "DELETE" };
+    }
+    const sessReadMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/read$/);
+    if (sessReadMatch) {
+      const id = decodeURIComponent(sessReadMatch[1]!);
+      const rec = store.sessions.get(id);
+      if (rec) rec.summary.unread = false;
+      return { ok: true };
+    }
+    const sessMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (sessMatch) {
+      const id = decodeURIComponent(sessMatch[1]!);
+      const rec = store.sessions.get(id);
+      if (method === "GET") {
+        if (!rec) throw new Error(`HTTP 404: session ${id} not found`);
+        return { ...clone(rec.summary), route: clone(rec.route) };
+      }
+      if (method === "PATCH") {
+        if (rec && typeof body.title === "string") rec.summary.title = body.title;
+        return { ok: true };
+      }
+      if (method === "DELETE") {
+        store.sessions.delete(id);
+        return { ok: true, deleted: true };
+      }
+    }
+    if (pathname.startsWith("/__hermes_session_log/")) {
+      const id = decodeURIComponent(pathname.slice("/__hermes_session_log/".length));
+      const rec = store.sessions.get(id);
+      return rec ? clone(toMessagesResponse(rec)) : { session_id: id, messages: [] };
+    }
+
+    // Media
+    if (pathname === "/api/media") {
+      const mediaPath = url.searchParams.get("path") ?? "";
+      const dataUrl = store.mediaFiles.get(mediaPath);
+      if (!dataUrl) throw new Error(`HTTP 404: media ${mediaPath} not found`);
+      return { data_url: dataUrl };
+    }
+
+    // Profiles & Soul
+    if (pathname === "/api/profiles" && method === "GET") {
+      return { profiles: clone(store.profiles) };
+    }
+    if (pathname === "/api/profiles" && method === "POST") {
+      const name = String(body.name || "").trim();
+      if (!name) throw new Error("HTTP 400: profile name required");
+      if (!store.profiles.some((p) => p.name === name)) {
+        store.profiles.push({
+          name,
+          path: `/demo/.hermes/profiles/${name}`,
+          is_default: false,
+          model: String(body.model || "deepseek-v3.2"),
+          provider: String(body.provider || "deepseek"),
+          has_env: true,
+          skill_count: 4,
+          gateway_running: true,
+          description: String(body.description || "演示模式新建智能体档案"),
+          description_auto: false,
+          distribution_name: null,
+          distribution_version: null,
+          distribution_source: null,
+          has_alias: false,
+        });
+        store.roster.push({
+          name,
+          is_default: false,
+          display_name: name,
+          description: String(body.description || "演示模式新建智能体档案"),
+          model: String(body.model || "deepseek-v3.2"),
+          provider: String(body.provider || "deepseek"),
+          has_avatar: false,
+          ui_meta: null,
+          ui_meta_revisions: {},
+          canonical_session: null,
+        });
+      }
+      return { ok: true, name, path: `/demo/.hermes/profiles/${name}`, hub_installs: [] };
+    }
+    if (pathname === "/api/profiles/active") {
+      return { active: store.activeProfile, current: store.activeProfile };
+    }
+    const soulMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/soul$/);
+    if (soulMatch) {
+      const profile = decodeURIComponent(soulMatch[1]!);
+      if (method === "GET") {
+        const content = store.soulByProfile[profile] ?? "";
+        return { content, exists: content.length > 0 };
+      }
+      if (method === "PUT") {
+        store.soulByProfile[profile] = String(body.content ?? "");
+        return { ok: true };
+      }
+    }
+
+    // Config, Model, MoA, Env, OAuth
+    if (pathname === "/api/config") {
+      if (method === "PUT") {
+        const patch = (body.config && typeof body.config === "object" ? body.config : body) as Record<string, unknown>;
+        store.config = deepMerge(store.config, patch);
+        return { ok: true };
+      }
+      return clone(store.config);
+    }
+    if (pathname === "/api/config/schema") {
+      return { fields: {}, category_order: [] };
+    }
+    if (pathname === "/api/config/raw") {
+      return { yaml: "model:\n  default: deepseek-v3.2\n  provider: deepseek\n" };
+    }
+    if (pathname === "/api/model/info") {
+      return clone(store.modelInfo);
+    }
+    if (pathname === "/api/model/moa") {
+      if (method === "PUT") {
+        store.moaConfig = { ...store.moaConfig, ...(body as Record<string, never>) };
+      }
+      return clone(store.moaConfig);
+    }
+    if (pathname === "/api/env") {
+      if (method === "PUT" || method === "DELETE") {
+        emitDemoNotice("演示模式不会保存或改动真实 API 密钥，退出演示后可配置你自己的模型。");
+        return { ok: true };
+      }
+      return clone(store.envVars);
+    }
+    if (pathname === "/api/providers/oauth") {
+      return { providers: [] };
+    }
+
+    // Capabilities & Toolsets
+    if (pathname === "/api/tools/toolsets" && method === "GET") {
+      return clone(store.toolsets);
+    }
+    const toolsetConfigMatch = pathname.match(/^\/api\/tools\/toolsets\/([^/]+)\/config$/);
+    if (toolsetConfigMatch && method === "GET") {
+      const name = decodeURIComponent(toolsetConfigMatch[1]!);
+      return clone(store.toolsetConfigs[name] ?? { name, has_category: false, providers: [] });
+    }
+    const toolsetModelsMatch = pathname.match(/^\/api\/tools\/toolsets\/([^/]+)\/models$/);
+    if (toolsetModelsMatch && method === "GET") {
+      return {
+        name: decodeURIComponent(toolsetModelsMatch[1]!),
+        has_models: true,
+        provider: "dashscope",
+        models: [
+          { id: "wanx-v2", display: "通义万相 V2（封面与配图）", speed: "fast", strengths: "高对比版式与中文海报", price: "演示占位" },
+        ],
+        current: "wanx-v2",
+        default: "wanx-v2",
+      };
+    }
+
+    // Skills
+    if (pathname === "/api/skills" && method === "GET") {
+      return clone(store.skills);
+    }
+    if (pathname === "/api/skills/bundled") {
+      const bundled = store.skills.filter((s) => s.provenance === "bundled");
+      return {
+        off: false,
+        total: bundled.length,
+        enabled: bundled.filter((s) => s.enabled).length,
+        restore_disabled: [],
+        essential: ["desktop-code-review"],
+      };
+    }
+    if (pathname === "/api/skills/content") {
+      const name = url.searchParams.get("name") || String(body.name || "");
+      if (method === "PUT") {
+        store.skillContents[name] = String(body.content ?? "");
+        return { success: true, message: "已在演示内存中更新技能内容" };
+      }
+      return {
+        name,
+        content: store.skillContents[name] ?? `# ${name}\n\n演示技能说明。`,
+        path: `/demo/.hermes/skills/${name}/SKILL.md`,
+      };
+    }
+    if (pathname === "/api/skills/toggle" && method === "PUT") {
+      const name = String(body.name || "");
+      const skill = store.skills.find((s) => s.name === name);
+      if (skill) skill.enabled = typeof body.enabled === "boolean" ? body.enabled : !skill.enabled;
+      return { ok: true, enabled: skill?.enabled ?? true };
+    }
+    if (pathname === "/api/skills/lock" && method === "PUT") {
+      const name = String(body.name || "");
+      const skill = store.skills.find((s) => s.name === name);
+      if (skill) skill.locked = Boolean(body.locked);
+      return { ok: true, name, locked: Boolean(skill?.locked) };
+    }
+    if (pathname === "/api/skills/hub/official") {
+      return { skills: [] };
+    }
+
+    // MCP
+    if (pathname === "/api/mcp-servers" && method === "GET") {
+      return {
+        summary: { total: store.mcpServers.length, enabled: store.mcpServers.filter((s) => s.enabled).length },
+        servers: store.mcpServers.map((s) => ({ name: s.name, enabled: s.enabled })),
+      };
+    }
+    if (pathname === "/api/mcp/servers" && method === "GET") {
+      return { servers: clone(store.mcpServers) };
+    }
+    if (pathname === "/api/mcp/servers" && method === "POST") {
+      const created = {
+        name: String(body.name || store.nextId("mcp")),
+        transport: body.url ? "http" : "stdio",
+        url: typeof body.url === "string" ? body.url : null,
+        command: typeof body.command === "string" ? body.command : null,
+        args: Array.isArray(body.args) ? (body.args as string[]) : [],
+        env: {},
+        auth: typeof body.auth === "string" ? body.auth : null,
+        enabled: true,
+        tools: null,
+        source: "config",
+      };
+      store.mcpServers.push(created);
+      return clone(created);
+    }
+    const mcpActionMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)\/(enabled|test)$/);
+    if (mcpActionMatch) {
+      const name = decodeURIComponent(mcpActionMatch[1]!);
+      const action = mcpActionMatch[2]!;
+      const server = store.mcpServers.find((s) => s.name === name);
+      if (action === "enabled" && method === "PUT") {
+        if (server) server.enabled = Boolean(body.enabled);
+        return { ok: true, name, enabled: Boolean(server?.enabled) };
+      }
+      if (action === "test" && method === "POST") {
+        return {
+          ok: true,
+          error: null,
+          tools: clone(store.mcpToolsByServer[name] ?? [{ name: "ping", description: "演示模拟连接成功（18ms）" }]),
+        };
+      }
+    }
+    const mcpDeleteMatch = pathname.match(/^\/api\/mcp\/servers\/([^/]+)$/);
+    if (mcpDeleteMatch && method === "DELETE") {
+      const name = decodeURIComponent(mcpDeleteMatch[1]!);
+      store.mcpServers = store.mcpServers.filter((s) => s.name !== name);
+      return { ok: true };
+    }
+
+    // Memory & Pending Memory
+    if (pathname === "/api/memory" && method === "GET") {
+      store.memoryProviders.pending_count = store.pendingMemory.length;
+      return clone(store.memoryProviders);
+    }
+    if (pathname === "/api/memory/pending" && method === "GET") {
+      return { write_approval: true, items: clone(store.pendingMemory) };
+    }
+    if (pathname.startsWith("/api/memory/pending/") && method === "POST") {
+      const ids = Array.isArray(body.ids) ? (body.ids as string[]) : [];
+      const isApprove = pathname.endsWith("/approve");
+      const targetIds = ids.length ? new Set(ids) : new Set(store.pendingMemory.map((item) => item.id));
+      let count = 0;
+      const kept: typeof store.pendingMemory = [];
+      for (const item of store.pendingMemory) {
+        if (!targetIds.has(item.id)) {
+          kept.push(item);
+          continue;
+        }
+        count += 1;
+        if (isApprove) {
+          for (const op of item.operations) {
+            if (op.target === "memory" && op.after) {
+              store.memoryInfo.memory.entries.push({
+                index: store.memoryInfo.memory.entries.length,
+                content: op.after,
+              });
+            }
+          }
+        }
+      }
+      store.pendingMemory = kept;
+      store.syncMemoryMetadata();
+      return {
+        ok: true,
+        applied: isApprove ? count : 0,
+        discarded: isApprove ? 0 : count,
+        failed: [],
+        warnings: [],
+        remaining: store.pendingMemory.length,
+      };
+    }
+    const memProvStatusMatch = pathname.match(/^\/api\/memory\/providers\/([^/]+)\/status$/);
+    if (memProvStatusMatch) {
+      const provider = decodeURIComponent(memProvStatusMatch[1]!);
+      return {
+        provider,
+        active: store.memoryProviders.active === provider,
+        configured: provider === "openviking",
+        reachable: provider === "openviking",
+        healthy: provider === "openviking",
+        endpoint: "http://127.0.0.1:18400 (demo)",
+        console_url: "",
+        version: "demo-1.0",
+        checked_at: new Date().toISOString(),
+        error: "",
+        details: provider === "openviking" ? { kind: "openviking", auth_mode: "local", ready_checks: { storage: true } } : null,
+      };
+    }
+
+    // Cron
+    if (pathname.startsWith("/api/cron/")) {
+      return handleCronRoute(store, pathname, method, url, body);
+    }
+
+    // Messaging & Pairing
+    if (pathname === "/api/messaging/platforms" && method === "GET") {
+      return { platforms: clone(store.messagingPlatforms) };
+    }
+    const imTestMatch = pathname.match(/^\/api\/messaging\/platforms\/([^/]+)\/test$/);
+    if (imTestMatch && method === "POST") {
+      const id = decodeURIComponent(imTestMatch[1]!);
+      const found = store.messagingPlatforms.find((p) => p.id === id);
+      return {
+        ok: Boolean(found?.configured),
+        message: found?.configured ? `${found.name} 演示通道连通正常（模拟延迟 24ms）` : `${found?.name ?? id} 尚未在演示中启用`,
+        state: found?.state ?? "disabled",
+      };
+    }
+    if (pathname === "/api/pairing") {
+      return { pending: [], approved: [{ platform: "feishu", user_id: "ou_demo_ops_01", user_name: "Enzo（演示）" }] };
+    }
+
+    // Analytics
+    if (pathname === "/api/analytics/usage") {
+      const days = Math.max(1, Math.min(90, Number(url.searchParams.get("days") || 30)));
+      const sliced = store.analytics.daily.slice(-Math.min(days, store.analytics.daily.length));
+      return { ...clone(store.analytics), period_days: days, daily: sliced };
+    }
+
+    // Filesystem listing for virtual demo workspace
+    if (pathname === "/api/fs/list") {
+      const entries = Array.from(store.workspaceFiles.keys()).map((rel) => ({
+        name: rel,
+        path: `${DEMO_WORKSPACE_ROOT}/${rel}`,
+        is_dir: false,
+      }));
+      return { path: DEMO_WORKSPACE_ROOT, parent: "/demo/workspace", home: "/demo", entries };
+    }
+
+    // Logs & Webapp access & Dashboard themes
+    if (pathname === "/api/logs") {
+      return {
+        file: "/demo/.hermes/logs/gateway.log",
+        lines: [
+          "[INFO] Hermes Demo Sandbox initialized (pure memory, 0 disk writes)",
+          "[INFO] Loaded 4 everyday scenarios, 3 decoupled agents, 2 group rooms, 8 kanban tasks",
+        ],
+      };
+    }
+    if (pathname === "/api/webapp-access/status") {
+      return { running: false, supported: true, urls: [] };
+    }
+    if (pathname === "/api/dashboard/themes") {
+      return { themes: [{ name: "default", label: "默认主题" }], active: "default" };
+    }
+
+    // Catch-all safe fallback for any other auxiliary read/write
+    return { ok: true };
+  }
+
+  return {
+    async fetchJSON<T>(path: string, init?: RequestInit, parser?: DemoParser<T>): Promise<T> {
+      const data = await dispatch(path, init);
+      return parser ? parser.parse(data) : (data as T);
+    },
+    async fetchMediaDataUrl(path: string): Promise<string> {
+      const direct = store.mediaFiles.get(path);
+      if (direct) return direct;
+      try {
+        const parsed = new URL(path, "http://demo.hermes.local");
+        if (parsed.pathname === "/api/media") {
+          const mediaPath = parsed.searchParams.get("path") ?? "";
+          const found = store.mediaFiles.get(mediaPath);
+          if (found) return found;
+        }
+        const artMatch = parsed.pathname.match(/^\/api\/artifacts\/([^/]+)\/versions\/(\d+)\/files\/(.+)$/);
+        if (artMatch) {
+          const slug = decodeURIComponent(artMatch[1]!);
+          const version = Number(artMatch[2]);
+          const filePath = decodeURIComponent(artMatch[3]!);
+          const content = store.getArtifactContent(slug, version, filePath);
+          if (content) {
+            if (content.encoding === "base64") {
+              return `data:${content.mime_type};base64,${content.content}`;
+            }
+            const encoded = typeof btoa === "function"
+              ? btoa(unescape(encodeURIComponent(content.content)))
+              : Buffer.from(content.content, "utf8").toString("base64");
+            return `data:${content.mime_type};base64,${encoded}`;
+          }
+        }
+      } catch {
+        // Fall through to not-found error.
+      }
+      throw new Error(`演示媒体文件不存在：${path}`);
+    },
+    async uploadAttachmentFile(
+      sessionId: string,
+      file: File,
+      onProgress?: (percent: number) => void,
+    ): Promise<AttachmentUploadResult> {
+      onProgress?.(50);
+      const virtualPath = `/demo/uploads/${sessionId}/${file.name}`;
+      onProgress?.(100);
+      return {
+        ok: true,
+        filename: file.name,
+        path: virtualPath,
+        size: file.size,
+        mime_type: file.type || "application/octet-stream",
+      };
+    },
+    async uploadKanbanAttachment(taskId: string, _board: string, file: File): Promise<unknown> {
+      emitDemoNotice(`演示模式已模拟上传附件「${file.name}」（仅保存在内存中）。`);
+      return {
+        id: store.nextId("att"),
+        filename: file.name,
+        stored_path: `/demo/kanban/${taskId}/${file.name}`,
+        size: file.size,
+      };
+    },
+  };
+}

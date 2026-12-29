@@ -3,6 +3,7 @@ import { previewEditorDirtyAtom } from "@/stores/preview-rail";
 import { activeCliDelegationCount, cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { hasNonSerializableQueuedAttachments } from "@/stores/composer-queue";
 import { activeSubagentCount, subagentsBySessionAtom } from "@/stores/subagents";
+import { isDemoMode } from "@/demo/flag";
 import { isAppVisible, subscribeAppVisibility } from "./app-visibility";
 import { flushPageState, pageHasPendingWrites } from "./exit-flush-host";
 import {
@@ -113,7 +114,7 @@ export function installMemoryWatchdogHost(): () => void {
   // Normal must reach WebView2 even while Low's independent memory probe is
   // outstanding. The native epoch cancels it and a late Low reply is ignored.
   async function normal() {
-    if (!target || request === "normal" || request === "unsupported") return;
+    if (isDemoMode() || !target || request === "normal" || request === "unsupported") return;
     request = "normal";
     try {
       if (await target(false)) {
@@ -143,7 +144,7 @@ export function installMemoryWatchdogHost(): () => void {
   }
 
   async function evaluate() {
-    if (disposed || sampling || request !== "idle" || swapping) return;
+    if (isDemoMode() || disposed || sampling || request !== "idle" || swapping) return;
     if (!awaitingAfter && !state.low && !isIdleForRelease(idleTimes(Date.now()))) return;
     if (!readWatchdogEnabled() && !state.low) return;
     sampling = true;
@@ -206,7 +207,7 @@ export function installMemoryWatchdogHost(): () => void {
   }
 
   function check(returned = false) {
-    if (disposed || (request !== "idle" && request !== "low")) return;
+    if (isDemoMode() || disposed || (request !== "idle" && request !== "low")) return;
     if (state.low || request === "low") {
       const action = decideMemoryAction(sample(returned), state);
       if (typeof action === "object" && !action.low) return void normal();

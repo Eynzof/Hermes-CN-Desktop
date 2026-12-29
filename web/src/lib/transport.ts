@@ -5,6 +5,7 @@ import { handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { activeProfileAtom } from "@/stores/ui";
 import { AttachmentUploadResult } from "@hermes/protocol";
 import { ensureBackendCompatible } from "./version-check";
+import { getDemoTransportHooks, isDemoMode } from "@/demo/flag";
 import type { DownloadExternalImageInput, DownloadedImageResult } from "./runtime";
 
 interface Parser<T> {
@@ -140,6 +141,14 @@ export async function fetchJSON<T>(
   init?: RequestInit,
   parser?: Parser<T>,
 ): Promise<T> {
+  if (isDemoMode()) {
+    throwIfAborted(init?.signal ?? null);
+    const demo = getDemoTransportHooks();
+    if (!demo) {
+      throw new Error("演示模式网络路由尚未就绪");
+    }
+    return demo.fetchJSON(path, init, parser);
+  }
   await ensureBackendCompatible();
   if (shouldUseNativeIpc(path)) {
     return fetchViaElectron(path, init, parser);
@@ -173,6 +182,11 @@ export async function fetchMediaDataUrl(
   ownerProfile?: string | null,
   gatewayOnly = false,
 ): Promise<string> {
+  if (isDemoMode()) {
+    const demo = getDemoTransportHooks();
+    if (!demo) throw new Error("演示模式媒体服务尚未就绪");
+    return demo.fetchMediaDataUrl(path, ownerProfile);
+  }
   const profile = ownerProfile?.trim() || profileHeader();
   const readFileDataUrl = window.hermesDesktop?.readFileDataUrl;
   if (!gatewayOnly && (!profile || profile === "default") && !isRemoteConnection() && readFileDataUrl) {
@@ -248,6 +262,7 @@ async function fetchExternalBrowser<T>(
 
 /** Vite-only bootstrap. No session or compatible backend is required yet. */
 export async function fetchDevSessionToken(): Promise<string | undefined> {
+  if (isDemoMode()) return undefined;
   return fetchExternalBrowser("/__hermes_token", { credentials: "same-origin" }, async (response) => {
     if (!response.ok) return undefined;
     const { token } = await response.json();
@@ -265,6 +280,9 @@ export async function fetchExternalProbe(
   path: string,
   init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) {
+  if (isDemoMode()) {
+    throw new Error("演示模式已拦截外部探测请求");
+  }
   const { signal, method, headers, body } = init;
   throwIfAborted(signal);
   const externalRequest = window.hermesDesktop?.externalRequest;
@@ -305,6 +323,9 @@ export async function fetchExternalJSON<T>(
   init?: ExternalRequestInit,
   parser?: Parser<T>,
 ): Promise<T> {
+  if (isDemoMode()) {
+    throw new Error("演示模式已拦截外部网络请求");
+  }
   const { redactSecrets, omitErrorBody, ...fetchInit } = init ?? {};
   const headers = (fetchInit.headers as Record<string, string>) ?? {};
   const safeUrl = sanitizeTransportText(url, redactSecrets);
@@ -364,6 +385,9 @@ export async function fetchExternalJSON<T>(
  * metadata scrapes like reading a page's <title>.
  */
 export async function fetchExternalText(url: string, init?: RequestInit): Promise<string> {
+  if (isDemoMode()) {
+    throw new Error("演示模式已拦截外部文本请求");
+  }
   const headers = (init?.headers as Record<string, string>) ?? {};
   const externalRequest = window.hermesDesktop?.externalRequest;
   if (externalRequest) {
@@ -412,6 +436,9 @@ function filenameFromUrl(url: string, mimeType?: string): string {
 }
 
 export async function downloadExternalImageFile(url: string): Promise<File> {
+  if (isDemoMode()) {
+    throw new Error("演示模式已拦截外部图片下载");
+  }
   const input: DownloadExternalImageInput = { url };
   const nativeDownload = window.hermesDesktop?.downloadExternalImage;
   if (nativeDownload) {
@@ -433,22 +460,22 @@ export async function downloadExternalImageFile(url: string): Promise<File> {
 }
 
 export async function putJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  await ensureBackendCompatible();
+  if (!isDemoMode()) await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "PUT", body: JSON.stringify(body) }, parser);
 }
 
 export async function postJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  await ensureBackendCompatible();
+  if (!isDemoMode()) await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "POST", body: JSON.stringify(body) }, parser);
 }
 
 export async function patchJSON<T>(path: string, body: unknown, parser?: Parser<T>): Promise<T> {
-  await ensureBackendCompatible();
+  if (!isDemoMode()) await ensureBackendCompatible();
   return fetchJSON<T>(path, { method: "PATCH", body: JSON.stringify(body) }, parser);
 }
 
 export async function deleteJSON<T>(path: string, body?: unknown, parser?: Parser<T>): Promise<T> {
-  await ensureBackendCompatible();
+  if (!isDemoMode()) await ensureBackendCompatible();
   return fetchJSON<T>(path, {
     method: "DELETE",
     ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -461,6 +488,11 @@ export async function uploadAttachmentFile(
   onProgress?: (percent: number) => void,
   profile?: string | null,
 ): Promise<AttachmentUploadResult> {
+  if (isDemoMode()) {
+    const demo = getDemoTransportHooks();
+    if (!demo) throw new Error("演示模式上传服务尚未就绪");
+    return demo.uploadAttachmentFile(sessionId, file, onProgress, profile);
+  }
   await ensureBackendCompatible();
   const explicitTargetProfile = profile?.trim() || undefined;
   const uploadFile = window.hermesDesktop?.uploadFile;
@@ -530,6 +562,11 @@ export async function uploadKanbanAttachment(
   board: string,
   file: File,
 ): Promise<unknown> {
+  if (isDemoMode()) {
+    const demo = getDemoTransportHooks();
+    if (!demo) throw new Error("演示模式看板附件服务尚未就绪");
+    return demo.uploadKanbanAttachment(taskId, board, file);
+  }
   await ensureBackendCompatible();
   const uploadFile = window.hermesDesktop?.uploadFile;
   if (uploadFile) {
