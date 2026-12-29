@@ -26,6 +26,13 @@ async fn request(
     } else {
         root
     };
+    // Managed mode requires native ticket auth in production; exercise the same
+    // local SQLite archive intercept with Local token-auth in this mock test.
+    let wire_mode = if mode == ConnectionMode::Managed {
+        ConnectionMode::Local
+    } else {
+        mode
+    };
     api_request_impl_with_mode(
         ApiRequestInput {
             path: route.into(),
@@ -37,7 +44,7 @@ async fn request(
         None,
         active.to_str().unwrap(),
         base.to_str().unwrap(),
-        mode,
+        wire_mode,
     )
     .await
     .unwrap()
