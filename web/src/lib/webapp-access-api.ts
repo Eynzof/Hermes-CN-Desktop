@@ -155,14 +155,16 @@ export function verifyWebappServing(
   status: WebappAccessStatus | null | undefined,
   expectedProvider: "basic" | "nous" = "basic",
 ): boolean {
-  if (!status || !status.enabled) return false;
+  if (!status || typeof status !== "object" || !status.enabled) return false;
   if (status.restart_required === true) return false;
   // Remote web access must explicitly be in a remote mode (`lan` or `public`);
   // never treat `local` or `null` modes as verified remote serving (#12).
   if (status.mode !== "lan" && status.mode !== "public") return false;
-  if (status.gateway.state !== "serving" || !status.gateway.url) return false;
+  const gateway = status.gateway;
+  if (!gateway || typeof gateway !== "object") return false;
+  if (gateway.state !== "serving" || typeof gateway.url !== "string" || !gateway.url) return false;
   try {
-    const parsedPort = effectiveUrlPort(new URL(status.gateway.url));
+    const parsedPort = effectiveUrlPort(new URL(gateway.url));
     if (parsedPort !== status.port) return false;
   } catch {
     return false;
@@ -170,24 +172,24 @@ export function verifyWebappServing(
   // Verify the live listener's bind_host and public_url actually match the
   // configured mode so a failed same-port `lan -> public` restart never shows
   // the new public URL over an old 0.0.0.0 LAN listener (#12).
-  const liveBindHost = status.gateway.bind_host?.trim();
+  const liveBindHost = typeof gateway.bind_host === "string" ? gateway.bind_host.trim() : "";
   if (liveBindHost) {
     if (status.mode === "lan" && isLoopbackBindHost(liveBindHost)) return false;
     if (status.mode === "public" && !isLoopbackBindHost(liveBindHost)) return false;
   }
-  if (typeof status.gateway.public_url === "string") {
-    const livePub = status.gateway.public_url.trim().replace(/\/+$/, "");
-    const cfgPub = (status.public_url || "").trim().replace(/\/+$/, "");
+  if (typeof gateway.public_url === "string") {
+    const livePub = gateway.public_url.trim().replace(/\/+$/, "");
+    const cfgPub = (typeof status.public_url === "string" ? status.public_url : "").trim().replace(/\/+$/, "");
     if (status.mode === "public" && livePub !== cfgPub) return false;
     if (status.mode === "lan" && livePub !== "") return false;
   }
   // Fail closed (#12): never report LAN/public serving live unless Core
   // explicitly verified runtime auth is active with the expected provider.
-  if (status.gateway.auth_verified === false) return false;
-  if (status.gateway.auth_required !== true) return false;
+  if (gateway.auth_verified === false) return false;
+  if (gateway.auth_required !== true) return false;
   if (
-    !Array.isArray(status.gateway.auth_providers) ||
-    !status.gateway.auth_providers.includes(expectedProvider)
+    !Array.isArray(gateway.auth_providers) ||
+    !gateway.auth_providers.includes(expectedProvider)
   ) {
     return false;
   }
@@ -195,9 +197,10 @@ export function verifyWebappServing(
 }
 
 export function verifyWebappStopped(status: WebappAccessStatus | null | undefined): boolean {
-  if (!status || status.enabled) return false;
+  if (!status || typeof status !== "object" || status.enabled) return false;
+  const state = status.gateway && typeof status.gateway === "object" ? status.gateway.state : null;
   // Fail closed (#12): `starting`, `unavailable`, `unknown`, or `serving` are NOT stopped.
-  return status.gateway.state === "off" || status.gateway.state === "stopped";
+  return state === "off" || state === "stopped";
 }
 
 export function resolveLiveWebappUrl(

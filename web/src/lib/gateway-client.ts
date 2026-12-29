@@ -611,6 +611,12 @@ export class GatewayClient {
     let legacyParams = params;
     if (guardedWrite) {
       const { expected_route: _dropped, ...rest } = rawParams;
+      if (
+        method === "prompt.submit" &&
+        (!Array.isArray(rest.attachments) || rest.attachments.length === 0)
+      ) {
+        delete rest.attachments;
+      }
       if (method === "session.mutate" && rest.payload && typeof rest.payload === "object") {
         const { expected_route: _token, ...payload } = rest.payload as Record<string, unknown>;
         rest.payload = payload;

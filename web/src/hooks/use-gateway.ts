@@ -443,8 +443,13 @@ export function useGateway() {
         // Always pass expectedRoute through to GatewayClient so it is never stripped
         // before runtime.describe completes (H192 P0-1). GatewayClient + canonical
         // adapter enforce route-guard-v1 or strip cleanly for confirmed legacy Core.
-        const sendExplicitAttachments =
-          gateway.isCanonicalGateway && !options?.images?.length;
+        const explicitAttachments =
+          gateway.isCanonicalGateway &&
+          !options?.images?.length &&
+          Array.isArray(options?.attachments) &&
+          options.attachments.length > 0
+            ? options.attachments
+            : undefined;
         const expectedRoute = options?.expectedRoute?.trim() || undefined;
         const params = {
           session_id: sessionId,
@@ -453,7 +458,7 @@ export function useGateway() {
           ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(stop || options?.afterStop ? { queued: true } : {}),
           ...(options?.images?.length ? { images: options.images } : {}),
-          ...(sendExplicitAttachments ? { attachments: options?.attachments ?? [] } : {}),
+          ...(explicitAttachments ? { attachments: explicitAttachments } : {}),
           ...(expectedRoute ? { expected_route: expectedRoute } : {}),
         } satisfies PromptSubmitParams;
 

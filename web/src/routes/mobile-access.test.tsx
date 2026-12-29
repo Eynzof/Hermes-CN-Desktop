@@ -12,6 +12,7 @@ import {
 } from "@/components/mobile-access/mobile-access-diagnostics";
 import { MOBILE_GUIDE_STEPS } from "@/components/mobile-access/mobile-guide-steps";
 import { MobileAccessRoute } from "./mobile-access";
+import { OfflineShell } from "./offline-shell";
 
 vi.mock("qrcode", () => ({
   default: {
@@ -136,7 +137,7 @@ describe("mobile-access diagnostics pure evaluator", () => {
       authProvidersStatus: "unconfigured",
       profiles: ["default"],
       pluginsHub: null,
-      pluginsHubUnavailable: true,
+      pluginsHubState: "not_found",
     };
     const report = buildMobileAccessReport(raw, 1000);
     const byId = Object.fromEntries(report.items.map((item) => [item.id, item]));
@@ -148,7 +149,8 @@ describe("mobile-access diagnostics pure evaluator", () => {
     expect(byId["address-tls"].level).toBe("warn");
     expect(byId["address-tls"].summary).toContain("未自动开放公网端口");
     expect(byId["push-plugin"].level).toBe("info");
-    expect(byId["push-plugin"].summary).toContain("当前未安装手机通知插件（hermes-mobile-app-connector）");
+    expect(byId["push-plugin"].badge).toBe("旧版接口未返回");
+    expect(byId["push-plugin"].summary).toContain("HTTP 404");
     expect(byId["push-plugin"].summary).toContain("聊天与审批仍可正常使用，暂不支持手机离线推送");
     expect(byId["push-plugin"].detail).not.toContain("hermes plugins install");
   });
@@ -165,7 +167,7 @@ describe("mobile-access diagnostics pure evaluator", () => {
       pluginsHub: {
         plugins: [{ name: "hermes-mobile-app-connector", runtime_status: "enabled" }],
       },
-      pluginsHubUnavailable: false,
+      pluginsHubState: "ok",
     };
     const report = buildMobileAccessReport(raw, 2000);
     const push = report.items.find((item) => item.id === "push-plugin")!;
@@ -247,7 +249,8 @@ describe("MobileAccessRoute", () => {
     // Download guidance & mainland zero-store-barrier fallback.
     const downloadBanner = screen.getByTestId("mobile-app-download-guidance");
     expect(downloadBanner.textContent).toContain("Nous Research");
-    expect(downloadBanner.textContent).toContain("美区 App Store");
+    expect(downloadBanner.textContent).toContain("海外区 App Store");
+    expect(downloadBanner.textContent).not.toContain("仅上架美区");
     expect(downloadBanner.textContent).toContain("ai.nousresearch.hermes.mobile");
 
     // All 4 real screenshots are offline static imports with exact English UI callouts.
@@ -274,8 +277,10 @@ describe("MobileAccessRoute", () => {
       expect(guideText).toContain(label);
     }
 
-    // Clicking a step screenshot opens the zoom dialog and supports stepping forward/back.
-    fireEvent.click(screen.getByRole("button", { name: /放大查看步骤 2/ }));
+    // Clicking a step screenshot opens the zoom dialog, supports stepping, and restores focus on close (R2 P2).
+    const step2OpenBtn = screen.getByRole("button", { name: /放大查看步骤 2/ });
+    step2OpenBtn.focus();
+    fireEvent.click(step2OpenBtn);
     const dialog = await screen.findByTestId("mobile-guide-zoom-dialog");
     expect(dialog.textContent).toContain("步骤 2 / 4");
     fireEvent.click(within(dialog).getByRole("button", { name: "下一步" }));
@@ -286,6 +291,18 @@ describe("MobileAccessRoute", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("mobile-guide-zoom-dialog")).toBeNull();
     });
+    expect(document.activeElement).toBe(step2OpenBtn);
+
+    // Thumbnail opener also restores focus cleanly on Escape dismissal.
+    const step2ThumbBtn = screen.getByRole("button", { name: /点击放大步骤 2 截图/ });
+    step2ThumbBtn.focus();
+    fireEvent.click(step2ThumbBtn);
+    const thumbDialog = await screen.findByTestId("mobile-guide-zoom-dialog");
+    fireEvent.keyDown(thumbDialog, { key: "Escape", code: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("mobile-guide-zoom-dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(step2ThumbBtn);
   });
 
   it("warns about LAN HTTP VPN/tun0 drops and gracefully handles older Core + 404 plugins hub + 503 auth providers", async () => {
@@ -307,8 +324,9 @@ describe("MobileAccessRoute", () => {
     expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).toContain("unknown");
     expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("tun0");
     expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("Tailscale Serve");
+    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("旧版接口未返回");
     expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain(
-      "当前未安装手机通知插件（hermes-mobile-app-connector），聊天与审批仍可正常使用，暂不支持手机离线推送",
+      "聊天与审批仍可正常使用，暂不支持手机离线推送",
     );
 
     // Quick link navigates to /webapp-access without mutating any port or relay config.
@@ -339,5 +357,163 @@ describe("MobileAccessRoute", () => {
     expect((await screen.findByTestId("mobile-access-live-url")).textContent).toBe(
       "https://hermes.example.com",
     );
+  });
+
+  it("never displays, copies, or encodes loopback 127.0.0.1 when lan_address is null, and rejects non-HTTPS public URLs (R2 P0-2)", async () => {
+    const lanNoAddress: webappApi.WebappAccessStatus = {
+      ...lanHttpStatus(),
+      lan_address: null,
+      gateway: {
+        state: "serving",
+        url: "http://127.0.0.1:9121",
+        bind_host: "0.0.0.0",
+        public_url: "",
+        auth_required: true,
+        auth_providers: ["basic"],
+        auth_verified: true,
+      },
+    };
+    const publicPlainHttp: webappApi.WebappAccessStatus = {
+      ...publicHttpsStatus(),
+      public_url: "http://hermes.example",
+      gateway: {
+        state: "serving",
+        url: "http://127.0.0.1:9121",
+        bind_host: "127.0.0.1",
+        public_url: "http://hermes.example",
+        auth_required: true,
+        auth_providers: ["basic"],
+        auth_verified: true,
+      },
+    };
+    vi.spyOn(webappApi, "fetchWebappAccessStatus")
+      .mockResolvedValueOnce(lanNoAddress)
+      .mockResolvedValueOnce(publicPlainHttp);
+    vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
+      if (path === "/api/health") return { ok: true, version: "1.0.3" } as never;
+      if (path === "/api/status") return { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+      if (path === "/api/auth/providers") return { providers: [{ name: "basic", supports_password: true }] } as never;
+      if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+      if (path === "/api/dashboard/plugins/hub") return { plugins: [], orphan_dashboard_plugins: [] } as never;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderMobileAccess();
+    await screen.findByTestId("mobile-diagnostics-list");
+
+    // Loopback URL must NEVER appear in the address panel, copy button, or QR.
+    expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
+    expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("未检测到可用");
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).not.toContain("局域网 HTTP");
+
+    // Refresh with non-HTTPS public URL -> must NOT be mislabeled as LAN HTTP or offered as shareable URL.
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("https://");
+    });
+    expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).not.toContain("局域网 HTTP");
+  });
+
+  it("clears stale verified URL and QR on malformed HTTP 200 refresh without throwing, while keeping static guide (R2 P1-2)", async () => {
+    vi.spyOn(webappApi, "fetchWebappAccessStatus")
+      .mockResolvedValueOnce(publicHttpsStatus())
+      // Malformed HTTP 200: missing `gateway` object.
+      .mockResolvedValueOnce({ enabled: true, mode: "lan", port: 9121 } as unknown as webappApi.WebappAccessStatus);
+    vi.spyOn(transport, "fetchJSON")
+      .mockImplementation(async (path: string) => {
+        if (path === "/api/health") return { ok: true, version: "1.0.3" } as never;
+        if (path === "/api/status") return { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+        if (path === "/api/auth/providers") return { providers: [null] } as never;
+        if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+        if (path === "/api/dashboard/plugins/hub") return { plugins: [] } as never;
+        throw new Error(`Unexpected path: ${path}`);
+      });
+
+    renderMobileAccess();
+    expect((await screen.findByTestId("mobile-access-live-url")).textContent).toBe("https://hermes.example.com");
+
+    // Expand QR while valid.
+    fireEvent.click(screen.getAllByRole("button", { name: "在手机浏览器打开中文网页版" })[0]!);
+    expect(await screen.findByTestId("mobile-webapp-browser-qr")).toBeTruthy();
+
+    // Refresh returns malformed HTTP 200 responses -> must NOT throw and MUST clear stale URL & QR.
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    });
+    expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
+    expect(screen.getByTestId("mobile-guide-step-1")).toBeTruthy();
+    expect(screen.getByTestId("mobile-guide-step-4")).toBeTruthy();
+  });
+
+  it("distinguishes hub 401/500/404 from confirmed absence, ignores orphan dashboard manifests, and prefers parseable status.version over health unknown (R2 P1-3)", async () => {
+    vi.spyOn(webappApi, "fetchWebappAccessStatus").mockResolvedValue(publicHttpsStatus());
+    const hubErr = vi.fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce(new Error("HTTP 500: internal error"))
+      .mockResolvedValueOnce({
+        plugins: [],
+        orphan_dashboard_plugins: [{ name: "hermes-mobile-app-connector" }],
+      });
+    vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
+      if (path === "/api/health") return { ok: true, version: "unknown" } as never;
+      if (path === "/api/status") return { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+      if (path === "/api/auth/providers") return { providers: [{ name: "basic", supports_password: true }] } as never;
+      if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+      if (path === "/api/dashboard/plugins/hub") return (await hubErr()) as never;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderMobileAccess();
+    await screen.findByTestId("mobile-diagnostics-list");
+
+    // status.version ("1.0.3") must not be masked by health.version ("unknown").
+    expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).toContain("v1.0.3");
+    expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).not.toContain("未能解析");
+
+    // Hub HTTP 500 must say 暂时无法核查 and MUST NOT claim 当前未安装手机通知插件.
+    const pushOn500 = screen.getByTestId("mobile-diagnostic-push-plugin").textContent ?? "";
+    expect(pushOn500).toContain("暂时无法核查");
+    expect(pushOn500).not.toContain("当前未安装手机通知插件");
+
+    // Refresh returns orphan dashboard manifest only -> must NOT count as installed runtime plugin.
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("当前未安装手机通知插件");
+    });
+    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).not.toContain("已检测到手机通知插件");
+  });
+
+  it("renders built-in offline 4-step guide directly inside OfflineShell at /mobile-access when backendReady is false (R2 P1-1)", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      nativeGateway: true,
+      backendReady: false,
+      guideState: "completed",
+      backendRecoveryReason: "managed-runtime-offline",
+    };
+
+    function OfflineLoc() {
+      const loc = useLocation();
+      return <div data-testid="offline-loc">{loc.pathname}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/mobile-access"]}>
+        <OfflineLoc />
+        <OfflineShell />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId("mobile-guide-section")).toBeTruthy();
+    expect(screen.getByTestId("offline-loc").textContent).toBe("/mobile-access");
+    expect(screen.getByTestId("mobile-offline-banner")).toBeTruthy();
+    expect(screen.getByTestId("mobile-guide-step-1")).toBeTruthy();
+    expect(screen.getByTestId("mobile-guide-step-4")).toBeTruthy();
+    // Online-only hub tabs must not leak into OfflineShell.
+    expect(screen.queryByRole("tab", { name: "连接与访问" })).toBeNull();
   });
 });

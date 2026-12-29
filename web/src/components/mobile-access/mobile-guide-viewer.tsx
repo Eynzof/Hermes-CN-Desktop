@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ChatExpandIcon,
   CtrlChevronLeftIcon,
@@ -21,8 +21,14 @@ export interface MobileGuideViewerProps {
 
 export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuideViewerProps) {
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
+  const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const activeStep: MobileGuideStep | null =
     zoomIndex !== null ? (MOBILE_GUIDE_STEPS[zoomIndex] ?? null) : null;
+
+  const openZoom = (index: number, triggerEl: HTMLButtonElement | null) => {
+    lastTriggerRef.current = triggerEl;
+    setZoomIndex(index);
+  };
 
   const moveZoom = (delta: number) => {
     setZoomIndex((current) => {
@@ -96,7 +102,7 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
                 variant="plain"
                 size="xs"
                 leadingIcon={<ChatExpandIcon size={12} aria-hidden="true" />}
-                onClick={() => setZoomIndex(index)}
+                onClick={(event) => openZoom(index, event.currentTarget)}
                 aria-label={`放大查看步骤 ${step.stepNumber}：${step.title}`}
               >
                 放大看图
@@ -107,7 +113,7 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
               <button
                 type="button"
                 className={s.phoneThumbButton}
-                onClick={() => setZoomIndex(index)}
+                onClick={(event) => openZoom(index, event.currentTarget)}
                 aria-label={`点击放大步骤 ${step.stepNumber} 截图：${step.title}`}
               >
                 <img
@@ -146,6 +152,13 @@ export function MobileGuideViewer({ liveUrl, onOpenWebappFallback }: MobileGuide
           <Dialog.Content
             className={s.lightboxContent}
             data-testid="mobile-guide-zoom-dialog"
+            onCloseAutoFocus={(event) => {
+              const trigger = lastTriggerRef.current;
+              if (trigger && trigger.isConnected) {
+                event.preventDefault();
+                trigger.focus();
+              }
+            }}
           >
             {activeStep ? (
               <>

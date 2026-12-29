@@ -1,7 +1,9 @@
 .stack {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--h-space-5);
+  min-width: 0;
   padding-bottom: var(--h-space-8);
 }
 
@@ -9,6 +11,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--h-space-4);
+  min-width: 0;
   padding: var(--h-space-5);
   border-radius: var(--h-radius-xl);
   background: var(--h-bg-pane);
@@ -57,6 +60,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--h-space-3);
+  min-width: 0;
   padding: var(--h-space-4);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-app);
@@ -85,6 +89,7 @@
   font-family: var(--h-font-mono);
   font-size: var(--h-font-size-md);
   color: var(--h-text);
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 
@@ -93,6 +98,8 @@
   font-size: var(--h-font-size-sm);
   line-height: var(--h-line-height-normal);
   color: var(--h-text-2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .subtleText {
@@ -100,6 +107,8 @@
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
   color: var(--h-text-3);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .actions {
@@ -225,6 +234,8 @@
   font-size: var(--h-font-size-sm);
   line-height: var(--h-line-height-normal);
   color: var(--h-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .diagnosticDetail {
@@ -232,6 +243,8 @@
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
   color: var(--h-text-3);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .downloadBanner {
@@ -276,6 +289,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--h-space-3);
+  min-width: 0;
   padding: var(--h-space-4);
   border-radius: var(--h-radius-lg);
   background: var(--h-bg-app);
@@ -369,6 +383,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--h-space-1);
+  min-width: 0;
   padding: var(--h-space-2);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-pane);
@@ -380,12 +395,16 @@
   font-size: var(--h-font-size-xs);
   font-weight: 600;
   color: var(--h-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .calloutZh {
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
   color: var(--h-text-2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .cautionBox {
@@ -396,6 +415,8 @@
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
   color: var(--h-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .boundaryGrid {
@@ -408,6 +429,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--h-space-2);
+  min-width: 0;
   padding: var(--h-space-4);
   border-radius: var(--h-radius-md);
   background: var(--h-bg-app);
@@ -460,20 +482,25 @@
   gap: var(--h-space-3);
 }
 
-@media (max-width: 960px) {
+@container (max-width: 760px) {
   .heroGrid,
   .stepsGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 640px) {
-  .stepBody,
-  .lightboxBody {
+@container (max-width: 480px) {
+  .stepBody {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .phoneThumbButton {
     width: 180px;
+  }
+}
+
+@media (max-width: 640px) {
+  .lightboxBody {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

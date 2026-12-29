@@ -3,6 +3,7 @@ import { DebugRoute } from "./debug";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
   ImDriveIcon,
+  ImMobileIcon,
   ImNetworkIcon,
   NavExternalIcon,
   NavGuideIcon,
@@ -15,6 +16,7 @@ import { openExternalUrl } from "@/lib/external-links";
 import { ThemeSection } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
+import { MobileAccessRoute } from "./mobile-access";
 import s from "./offline-shell.module.css";
 import { UpdatesRoute } from "./updates";
 import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-status";
@@ -151,6 +153,7 @@ export function OfflineShell() {
           <Link data-active={pathname === "/kernel" ? "true" : undefined} to="/kernel"><ImDriveIcon size={16} />内核</Link>
           <Link data-active={pathname === "/theme" ? "true" : undefined} to="/theme"><UiPaletteIcon size={16} />主题</Link>
           <Link data-active={pathname === "/updates" ? "true" : undefined} to="/updates"><ImDriveIcon size={16} />软件更新</Link>
+          <Link data-active={pathname === "/mobile-access" ? "true" : undefined} to="/mobile-access"><ImMobileIcon size={16} />手机教程</Link>
           <Link data-active={pathname === "/about" ? "true" : undefined} to="/about"><NavGuideIcon size={16} />关于</Link>
         </nav>
       </aside>
@@ -161,6 +164,7 @@ export function OfflineShell() {
           <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
           <Route path="/theme" element={<OfflinePage title="主题" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
           <Route path="/updates" element={<UpdatesRoute showHubTabs={false} />} />
+          <Route path="/mobile-access" element={<MobileAccessRoute offlineMode showHubTabs={false} />} />
           <Route path="/about" element={<OfflineAbout />} />
           <Route path="/debug" element={<DebugRoute showHubTabs={false} />} />
           <Route path="*" element={<Navigate to="/" replace />} />

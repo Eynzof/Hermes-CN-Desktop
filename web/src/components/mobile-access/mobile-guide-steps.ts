@@ -23,7 +23,8 @@ export const OFFICIAL_MOBILE_APP_INFO = {
   appName: "Hermes Agent",
   publisher: "Nous Research",
   androidPackage: "ai.nousresearch.hermes.mobile",
-  iosStoreNote: "iOS 仅上架美区 App Store（中国大陆区 App Store 未上架）",
+  iosStoreNote:
+    "iOS 请在海外区 App Store（如美区 / 加区 / 英区）搜索 Hermes Agent by Nous Research，具体可用性随商店地区而定（中国大陆区商店通常不可见）",
   androidStoreNote: "Android 需通过 Google Play 下载（包名 ai.nousresearch.hermes.mobile）",
   languageNote: "官方手机 App 当前仅提供英文界面，请按下方中英文按钮对照操作。",
   mainlandFallbackNote:

@@ -190,10 +190,9 @@ export function translateCanonicalRequest(
       };
       if (effectiveProfile) out.profile = effectiveProfile;
       if (params.queued === true) out.queued = true;
-      if (Array.isArray(params.attachments)) {
-        if (params.attachments.length > 0) {
-          out.attachments = params.attachments;
-        }
+      const explicitAttachments = Array.isArray(params.attachments) ? params.attachments : [];
+      if (explicitAttachments.length > 0) {
+        out.attachments = explicitAttachments;
       } else if (Array.isArray(params.images) && params.images.length > 0) {
         const mapped = params.images
           .filter((item): item is string => typeof item === "string" && item.trim().length > 0)

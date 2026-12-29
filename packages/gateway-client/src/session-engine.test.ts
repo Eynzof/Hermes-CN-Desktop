@@ -560,4 +560,113 @@ describe("prompt.submit empty attachments omission (H224 P0)", () => {
       },
     });
   });
+
+  it("maps images when attachments is explicitly empty [] and prefers non-empty explicit attachments over images (R2 P0-1)", async () => {
+    const tracker = guardedBindings();
+    const token = "rt1:404131f792eba16a20fb198ca7b112dd";
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = {
+      send: async <T,>(method: string, params: Record<string, unknown> = {}) => {
+        sent.push({ method, params });
+        return { admission_id: "adm-mixed", request_id: String(params.submission_id ?? ""), status: "started" } as T;
+      },
+      replayOpenRequests: () => {},
+      isRpcError: (_e: unknown): _e is never => false,
+    };
+
+    const mixedAction = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "mixed empty attachments + image",
+        submission_id: "sub-mixed-1",
+        attachments: [],
+        images: ["/tmp/uploads/mixed.webp"],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+    );
+    expect(mixedAction).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "mixed empty attachments + image",
+        submission_id: "sub-mixed-1",
+        profile: "default",
+        expected_route: token,
+        attachments: [{ path: "/tmp/uploads/mixed.webp", mime: "image/webp" }],
+      },
+    });
+
+    // Same mixed shape dispatched & retried through executeSessionAction preserves media.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await executeSessionAction(
+        "prompt.submit",
+        {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          attachments: [],
+          images: ["/tmp/uploads/retry.webp"],
+          profile: "default",
+          expected_route: token,
+        },
+        tracker,
+        bridge,
+      );
+    }
+    expect(sent).toEqual([
+      {
+        method: "prompt.submit",
+        params: {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          profile: "default",
+          expected_route: token,
+          attachments: [{ path: "/tmp/uploads/retry.webp", mime: "image/webp" }],
+        },
+      },
+      {
+        method: "prompt.submit",
+        params: {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          profile: "default",
+          expected_route: token,
+          attachments: [{ path: "/tmp/uploads/retry.webp", mime: "image/webp" }],
+        },
+      },
+    ]);
+
+    // Non-empty explicit attachments still take precedence over images.
+    const explicitWins = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "explicit wins",
+        submission_id: "sub-explicit-wins",
+        attachments: [{ path: "/tmp/uploads/explicit.png", mime: "image/png" }],
+        images: ["/tmp/uploads/ignored.webp"],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+    );
+    expect(explicitWins).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "explicit wins",
+        submission_id: "sub-explicit-wins",
+        profile: "default",
+        expected_route: token,
+        attachments: [{ path: "/tmp/uploads/explicit.png", mime: "image/png" }],
+      },
+    });
+  });
 });

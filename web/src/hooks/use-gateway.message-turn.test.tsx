@@ -545,3 +545,45 @@ it("adopting a draft keeps the close callback stable and a late close cannot cle
   await act(async () => { resolve(); await closing; });
   expect(result.current.gwSessionId).toBe("next");
 });
+
+it("omits empty attachments from sendPrompt params on canonical gateways while preserving non-empty attachments (R2 P0-1)", async () => {
+  mockFlags.isCanonicalGateway = true;
+  const { result } = setup();
+  gatewayRequest.mockClear();
+
+  const submitPayloads = () =>
+    gatewayRequest.mock.calls
+      .filter(([method]) => method === "prompt.submit")
+      .map(([, params]) => params as Record<string, unknown>);
+
+  await act(async () => {
+    await result.current.sendPrompt(gatewayId, "plain text", { submissionId: "sub-plain" });
+  });
+  expect(submitPayloads().at(-1)).toMatchObject({
+    session_id: gatewayId,
+    text: "plain text",
+    client_message_id: "sub-plain",
+  });
+  expect(submitPayloads().at(-1)).not.toHaveProperty("attachments");
+
+  await act(async () => {
+    await result.current.sendPrompt(gatewayId, "explicit empty", { submissionId: "sub-empty", attachments: [] });
+  });
+  expect(submitPayloads().at(-1)).not.toHaveProperty("attachments");
+
+  await act(async () => {
+    await result.current.sendPrompt(gatewayId, "mixed empty + image", {
+      submissionId: "sub-mixed",
+      attachments: [],
+      images: ["/tmp/uploads/shot.webp"],
+    });
+  });
+  expect(submitPayloads().at(-1)).toMatchObject({ images: ["/tmp/uploads/shot.webp"] });
+  expect(submitPayloads().at(-1)).not.toHaveProperty("attachments");
+
+  const media = [{ path: "/tmp/uploads/demo.webp", mime: "image/webp" }];
+  await act(async () => {
+    await result.current.sendPrompt(gatewayId, "with media", { submissionId: "sub-media", attachments: media });
+  });
+  expect(submitPayloads().at(-1)).toMatchObject({ attachments: media });
+});
