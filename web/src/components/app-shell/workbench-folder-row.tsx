@@ -188,7 +188,7 @@ export function WorkbenchFolderRow({
                       </div>
                     ) : (
                       <SortableContext
-                        items={sessions.map((sess) => sessionDragId(sess.id))}
+                        items={sessions.map((sess) => sessionDragId(sess))}
                         strategy={verticalListSortingStrategy}
                       >
                         {sessions.map((sess, index) => (

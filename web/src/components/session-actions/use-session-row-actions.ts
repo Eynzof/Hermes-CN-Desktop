@@ -2,7 +2,8 @@ import { useCallback, useState } from "react";
 import type { SessionSummary } from "@hermes/protocol";
 import { exportSessionJson } from "@/lib/session-export";
 import { renameSession, type RenameDeps } from "@/lib/session-rename";
-import { togglePinnedSession, unpinSessions } from "@/lib/session-ui-state";
+import { togglePinnedSession, unpinScopedSessions } from "@/lib/session-ui-state";
+import { scopedSessionKey } from "@/lib/session-key";
 import {
   describeDeleteFailure,
   describeSessionMutationError,
@@ -24,6 +25,8 @@ export interface UseSessionRowActionsOptions {
   profile?: string | null;
   /** Side effect after a successful delete (e.g. clear active session / route). */
   onDeleted?: (succeededIds: string[]) => void;
+  /** Profile-scoped variant of onDeleted (prevents clearing another profile's colliding active session). */
+  onDeletedTargets?: (succeededTargets: ReadonlyArray<{ id: string; profile?: string }>) => void;
 }
 
 export interface UseSessionRowActions {
@@ -33,7 +36,7 @@ export interface UseSessionRowActions {
   /** True while a delete request is in flight (mirrors the injected option). */
   isDeleting: boolean;
   // pin (state itself lives in the caller via subscribeSessionUiStateChanges)
-  togglePin: (sessionId: string) => void;
+  togglePin: (sessionId: string, ownerProfile?: string | null) => void;
   // rename
   renamingSession: SessionSummary | null;
   renameValue: string;
@@ -74,6 +77,7 @@ export function useSessionRowActions({
   archive,
   profile,
   onDeleted,
+  onDeletedTargets,
 }: UseSessionRowActionsOptions): UseSessionRowActions {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<SessionSummary | null>(null);
@@ -84,9 +88,12 @@ export function useSessionRowActions({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [exportError, setExportError] = useState("");
 
-  const togglePin = useCallback((sessionId: string) => {
-    togglePinnedSession(sessionId);
-  }, []);
+  const togglePin = useCallback(
+    (sessionId: string, ownerProfile?: string | null) => {
+      togglePinnedSession(sessionId, ownerProfile ?? profile);
+    },
+    [profile],
+  );
 
   // Editing the field clears any prior error, mirroring history's onChange.
   const setRenameValue = useCallback((next: string) => {
@@ -152,15 +159,23 @@ export function useSessionRowActions({
     [profile],
   );
 
-  const openDeleteDialog = useCallback((targets: SessionSummary[]) => {
-    const uniqueTargets = Array.from(
-      new Map(targets.map((session) => [session.id, session])).values(),
-    );
-    if (uniqueTargets.length === 0) return;
-    setOpenMenuId(null);
-    setDeleteError(null);
-    setDeleteTargets(uniqueTargets);
-  }, []);
+  const openDeleteDialog = useCallback(
+    (targets: SessionSummary[]) => {
+      const uniqueTargets = Array.from(
+        new Map(
+          targets.map((session) => [
+            scopedSessionKey({ id: session.id, profile: session.profile ?? profile }),
+            session,
+          ]),
+        ).values(),
+      );
+      if (uniqueTargets.length === 0) return;
+      setOpenMenuId(null);
+      setDeleteError(null);
+      setDeleteTargets(uniqueTargets);
+    },
+    [profile],
+  );
 
   const closeDeleteDialog = useCallback(() => {
     if (isDeleting) return;
@@ -171,7 +186,10 @@ export function useSessionRowActions({
   const confirmDelete = useCallback(async () => {
     if (!deleteTargets?.length) return;
     const targets = deleteTargets.map((session) => ({ id: session.id, profile: session.profile ?? profile }));
-    let result: DeleteOutcome | undefined;
+    let result: (DeleteOutcome & {
+      succeededTargets?: ReadonlyArray<{ id: string; profile?: string; key?: string }>;
+      failed?: Array<{ id: string; profile?: string; key?: string; error: string }>;
+    }) | undefined;
     try {
       result = await deleteSessions(targets);
     } catch (error) {
@@ -179,23 +197,41 @@ export function useSessionRowActions({
       return;
     }
     const succeededIds = result?.succeededIds ?? [];
-    if (succeededIds.length > 0) {
-      // Defensive: the delete mutation already unpins, but unpinSessions is
-      // idempotent (no write/event when nothing changed).
-      unpinSessions(succeededIds);
+    const succeededTargets =
+      result?.succeededTargets ??
+      deleteTargets
+        .filter((s) => succeededIds.includes(s.id))
+        .map((s) => ({ id: s.id, profile: s.profile ?? profile ?? undefined }));
+    if (succeededIds.length > 0 || succeededTargets.length > 0) {
+      unpinScopedSessions(succeededTargets);
       onDeleted?.(succeededIds);
+      onDeletedTargets?.(succeededTargets);
     }
     const failure = result ? describeDeleteFailure(result) : null;
     if (failure && result?.failed?.length) {
       // 失败的对话留在对话框里，原因写清楚，用户可以直接重试或取消。
-      const failedIds = new Set(result.failed.map((item) => item.id));
-      setDeleteTargets(deleteTargets.filter((session) => failedIds.has(session.id)));
+      const hasScopedFail = result.failed.some((item) => item.key || item.profile !== undefined);
+      if (hasScopedFail) {
+        const failedKeys = new Set(
+          result.failed.map(
+            (item) => item.key ?? scopedSessionKey({ id: item.id, profile: item.profile }),
+          ),
+        );
+        setDeleteTargets(
+          deleteTargets.filter((session) =>
+            failedKeys.has(scopedSessionKey({ id: session.id, profile: session.profile ?? profile })),
+          ),
+        );
+      } else {
+        const failedIds = new Set(result.failed.map((item) => item.id));
+        setDeleteTargets(deleteTargets.filter((session) => failedIds.has(session.id)));
+      }
       setDeleteError(failure);
       return;
     }
     setDeleteError(null);
     setDeleteTargets(null);
-  }, [deleteSessions, deleteTargets, onDeleted, profile]);
+  }, [deleteSessions, deleteTargets, onDeleted, onDeletedTargets, profile]);
 
   return {
     openMenuId,

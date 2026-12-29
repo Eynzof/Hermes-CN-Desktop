@@ -1,5 +1,7 @@
 import { readUiValue, removeUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
 import { resolveSessionIdAliases } from "@/lib/session-map";
+import { scopedSessionKey } from "@/lib/session-key";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 import { runtime } from "@/lib/runtime";
 /**
  * 一个项目：名字 + 零到多个文件夹，其中一个是主文件夹（`path`）。
@@ -472,6 +474,8 @@ function readRawSessionWorkspaceMap(): Record<string, string> {
 function withSessionIdAliases(map: Record<string, string>): Record<string, string> {
   const expanded = { ...map };
   for (const [sessionId, workspacePath] of Object.entries(map)) {
+    // Composite keys are already scoped to (connection, profile, sessionId) and must not bleed onto bare aliases.
+    if (sessionId.startsWith("[")) continue;
     for (const alias of resolveSessionIdAliases(sessionId, { includeExpired: true })) {
       if (!expanded[alias]) {
         expanded[alias] = workspacePath;
@@ -525,18 +529,54 @@ export function readSessionWorkspaceMap(): Record<string, string> {
   return withSessionIdAliases(readRawSessionWorkspaceMap());
 }
 
-export function rememberSessionWorkspace(sessionId: string | null | undefined, path: string): void {
+export function rememberSessionWorkspace(
+  sessionId: string | null | undefined,
+  path: string,
+  profile?: string | null,
+): void {
   const normalizedSessionId = sessionId?.trim();
   const normalizedPath = normalizeWorkspacePath(path);
   if (!normalizedSessionId || !normalizedPath) return;
 
   const map = readRawSessionWorkspaceMap();
+  const cleanProfile = profile?.trim();
   const aliases = resolveSessionIdAliases(normalizedSessionId, { includeExpired: true });
   for (const alias of aliases.length > 0 ? aliases : [normalizedSessionId]) {
-    map[alias] = normalizedPath;
+    if (cleanProfile) {
+      map[scopedSessionKey({ id: alias, profile: cleanProfile })] = normalizedPath;
+    } else {
+      map[alias] = normalizedPath;
+    }
   }
   writeJSON(SESSION_WORKSPACE_STORAGE_KEY, map);
   rememberRecentWorkspacePath(normalizedPath);
+}
+
+/**
+ * P0-6 profile-safe workspace lookup for a session row:
+ * 1. Exact `(connection, profile, session_id)` override in the local workspace map.
+ * 2. Legacy bare `session_id` override ONLY when `profile` owns legacy bare keys.
+ * 3. Otherwise fall back to the row's authoritative backend `cwd` (never let a bare
+ *    override from `default` pull a sibling `alpha` session into `/default`).
+ */
+export function resolveSessionWorkspaceForOwner(
+  workspaceMap: Readonly<Record<string, string>>,
+  sessionId: string | null | undefined,
+  backendCwd: string | null | undefined,
+  profile?: string | null,
+): string {
+  const cleanId = sessionId?.trim();
+  if (cleanId) {
+    const scoped = normalizeWorkspacePath(
+      workspaceMap[scopedSessionKey({ id: cleanId, profile })],
+    );
+    if (scoped) return scoped;
+    if (profile === undefined || profile === null || isLegacyBareKeyOwner(profile)) {
+      const bare = normalizeWorkspacePath(workspaceMap[cleanId]);
+      if (bare) return bare;
+    }
+  }
+  return normalizeWorkspacePath(backendCwd);
 }
 
 /**
@@ -588,16 +628,22 @@ export function sessionIdsInWorkspace(path: string): string[] {
 export function resolveSessionWorkspace(
   backendCwd: string | null | undefined,
   sessionIds: Array<string | null | undefined>,
+  profile?: string | null,
 ): string {
   const fromBackend = normalizeWorkspacePath(backendCwd);
   if (fromBackend) return fromBackend;
 
   const map = readSessionWorkspaceMap();
+  const allowBare = profile === undefined || profile === null || isLegacyBareKeyOwner(profile);
   for (const sessionId of sessionIds) {
     const key = sessionId?.trim();
     if (!key) continue;
-    const fromMap = normalizeWorkspacePath(map[key]);
-    if (fromMap) return fromMap;
+    const fromScoped = normalizeWorkspacePath(map[scopedSessionKey({ id: key, profile })]);
+    if (fromScoped) return fromScoped;
+    if (allowBare) {
+      const fromMap = normalizeWorkspacePath(map[key]);
+      if (fromMap) return fromMap;
+    }
   }
   return "";
 }

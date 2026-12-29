@@ -1,5 +1,13 @@
 import { deleteJSON, fetchJSON, patchJSON } from "@/lib/transport";
 import { sessionProfileOf, wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { currentConnectionScope } from "@/lib/session-key";
+import {
+  assertConnectionFence,
+  captureConnectionFence,
+  isConnectionSwitchedError,
+  type BackendConnectionFence,
+  type ConnectionFenceCheckOptions,
+} from "@/lib/connection-fence";
 
 /**
  * 内核 v1.0 起，按会话修改的 HTTP 写接口（DELETE / PATCH /api/sessions/{id}、
@@ -39,11 +47,11 @@ export class SessionMutationSnapshotError extends Error {
 }
 
 const DEFINITIVE_REJECTION =
-  /revision_conflict|stale_generation|permission_denied|profile_mismatch|invalid_params|invalid_project|admission_conflict|session_busy|session_pinned|retained_receipts|runtime_coordination_required|unknown_execution|not_found|mutation_identity_required|client_upgrade_required/;
+  /connection_switched|mutation_aborted|revision_conflict|stale_generation|permission_denied|profile_mismatch|invalid_params|invalid_project|admission_conflict|session_busy|session_pinned|retained_receipts|runtime_coordination_required|unknown_execution|not_found|mutation_identity_required|client_upgrade_required/;
 
 /** 内核明确拒绝了这次修改（什么都没写）。其它失败（超时、断线）可能发生在写入之后。 */
 export function isDefinitiveSessionMutationRejection(error: unknown): boolean {
-  if (error instanceof SessionMutationSnapshotError) return true;
+  if (error instanceof SessionMutationSnapshotError || isConnectionSwitchedError(error)) return true;
   return DEFINITIVE_REJECTION.test(error instanceof Error ? error.message : String(error));
 }
 
@@ -98,7 +106,12 @@ function identityFromSnapshot(snapshot: SessionMutationSnapshot, importing: bool
 function sessionOfKey(key: string): string | null {
   try {
     const parsed: unknown = JSON.parse(key);
-    return Array.isArray(parsed) && parsed.length > 1 ? String(parsed[0]) : null;
+    if (!Array.isArray(parsed) || parsed.length < 2) return null;
+    // Scoped keys place connection scope in [0] and session id in [1]; legacy test keys place session id in [0].
+    if (parsed.length >= 3 && (parsed[2] === "DELETE" || parsed[2] === "PATCH")) {
+      return `${String(parsed[0])}\0${String(parsed[1])}`;
+    }
+    return String(parsed[0]);
   } catch {
     return null;
   }
@@ -216,16 +229,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface FencedMutationGuardOptions extends ConnectionFenceCheckOptions {
+  fence?: BackendConnectionFence;
+  beforeSend?: () => void;
+}
+
 export async function deleteSessionFenced(
   target: string | SessionRef,
   transport: SessionMutationTransport = defaultTransport,
   mutate: SessionMutate = sharedMutate,
   wait: (ms: number) => Promise<void> = sleep,
+  guard: FencedMutationGuardOptions = {},
 ): Promise<DeleteSessionResult> {
   const { id, profile } = refOf(target);
+  const fence = guard.fence ?? captureConnectionFence();
   for (let attempt = 0; ; attempt += 1) {
+    assertConnectionFence(fence, guard);
+    guard.beforeSend?.();
     try {
-      return await deleteSessionOnce(id, profile, transport, mutate);
+      return await deleteSessionOnce(id, profile, transport, mutate, fence, guard);
     } catch (error) {
       // 撞上内核的维护锁时凭据还留着（不是明确拒绝），重试沿用同一个 request_id。
       const delay = LOCK_RETRY_DELAYS_MS[attempt];
@@ -240,13 +262,22 @@ async function deleteSessionOnce(
   owner: string | undefined,
   transport: SessionMutationTransport,
   mutate: SessionMutate,
+  fence: BackendConnectionFence,
+  guard: FencedMutationGuardOptions,
 ): Promise<DeleteSessionResult> {
   const path = sessionPath(id);
   const profile = wireProfile(owner);
+  const scope = fence.connectionScope || currentConnectionScope();
   const result = await mutate(
-    JSON.stringify(profile ? [id, "DELETE", profile] : [id, "DELETE"]),
-    () => fetchSessionMutationSnapshot(id, transport, owner),
+    JSON.stringify(profile ? [scope, id, "DELETE", profile] : [scope, id, "DELETE"]),
+    () => {
+      assertConnectionFence(fence, guard);
+      guard.beforeSend?.();
+      return fetchSessionMutationSnapshot(id, transport, owner);
+    },
     (identity) => {
+      assertConnectionFence(fence, guard);
+      guard.beforeSend?.();
       const params = new URLSearchParams();
       for (const [name, value] of Object.entries(identity)) params.set(name, String(value));
       if (profile) params.set("profile", profile);
@@ -267,35 +298,49 @@ export interface PatchSessionFields {
 }
 
 /**
- * Fenced `PATCH /api/sessions/{id}` (used for unread watermark clear, etc.):
+ * Fenced `PATCH /api/sessions/{id}` (used for unread watermark clear, remote archive, etc.):
  * reads mutation-snapshot first, then sends `{ ...identity, ...fields, profile }`
- * with `?profile=` query aligned for proxy/auth routing.
+ * with `?profile=` query aligned for proxy/auth routing. Re-checks backend fence
+ * before snapshot AND immediately before sending PATCH.
  */
 export async function patchSessionFenced(
   target: string | SessionRef,
   fields: PatchSessionFields,
   transport: SessionMutationTransport = defaultTransport,
   mutate: SessionMutate = sharedMutate,
+  guard: FencedMutationGuardOptions = {},
 ): Promise<{ ok?: boolean; already_absent?: boolean }> {
   const { id, profile: owner } = refOf(target);
+  const fence = guard.fence ?? captureConnectionFence();
+  assertConnectionFence(fence, guard);
+  guard.beforeSend?.();
   const path = withProfileQuery(sessionPath(id), owner);
   const wired = wireProfile(owner);
+  const scope = fence.connectionScope || currentConnectionScope();
   const sendPatch = transport.patchJSON ?? patchJSON;
   const result = await mutate(
-    JSON.stringify(wired ? [id, "PATCH", wired, fields] : [id, "PATCH", fields]),
-    () => fetchSessionMutationSnapshot(id, transport, owner),
-    (identity) =>
-      sendPatch<{ ok?: boolean }>(path, {
+    JSON.stringify(wired ? [scope, id, "PATCH", wired, fields] : [scope, id, "PATCH", fields]),
+    () => {
+      assertConnectionFence(fence, guard);
+      guard.beforeSend?.();
+      return fetchSessionMutationSnapshot(id, transport, owner);
+    },
+    (identity) => {
+      assertConnectionFence(fence, guard);
+      guard.beforeSend?.();
+      return sendPatch<{ ok?: boolean }>(path, {
         ...identity,
         ...fields,
         ...(wired ? { profile: wired } : {}),
-      }),
+      });
+    },
   );
   if (result === SESSION_ABSENT) return { ok: true, already_absent: true };
   return result ?? { ok: true };
 }
 
 const ERROR_TEXT: Array<[RegExp, string]> = [
+  [/connection_switched/, "连接环境已切换，已中止剩余操作"],
   [/session_busy/, "这个对话正在运行或还有排队的消息，等它结束后再删除"],
   [/unknown_execution/, "这个对话上一轮在内核重启时中断了，暂时不能删除"],
   [/session_pinned/, "这个对话已置顶，先取消置顶再删除"],
@@ -345,7 +390,8 @@ export function describeSessionMutationError(error: unknown): string {
 
 export interface DeleteOutcome {
   succeededIds: string[];
-  failed?: Array<{ id: string; error: string }>;
+  succeededTargets?: Array<{ id: string; profile?: string; key?: string }>;
+  failed?: Array<{ id: string; profile?: string; key?: string; error: string }>;
 }
 
 /** 删除有失败时给用户看的一句话，例如“已删除 0 个对话，1 个删除失败：…”；全部成功返回 null。 */

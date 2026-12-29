@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Popover } from "@hermes/shared-ui";
 import { ChatMoreIcon, ChatPinIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
@@ -29,13 +30,13 @@ export interface HistorySessionRowProps {
   workspacePath: string;
   workspaceName: string;
   updatedDisplay: string;
-  onSelect: (session: SessionSummary) => void;
-  onToggleSelected: (rowKey: string, checked: boolean) => void;
+  onSelect: (session: SessionSummary, shiftKey?: boolean) => void;
+  onToggleSelected: (rowKey: string, checked: boolean, shiftKey?: boolean) => void;
   onHover: (session: SessionSummary) => void;
   onLeave: () => void;
   onOpenMenu: (rowKey: string) => void;
   onCloseMenu: () => void;
-  onTogglePin: (sessionId: string) => void;
+  onTogglePin: (sessionId: string, owner: string) => void;
   onRename: (session: SessionSummary) => void;
   onBranch: (session: SessionSummary) => void;
   onExport: (session: SessionSummary) => void;
@@ -79,6 +80,7 @@ export function HistorySessionRow({
 }: HistorySessionRowProps) {
   const meta = getSourceMeta(session.source);
   const menuDisabled = live || bulkBusy;
+  const pendingShiftRef = useRef(false);
 
   return (
     <div
@@ -87,7 +89,7 @@ export function HistorySessionRow({
       data-visual-status={visualState.status}
       data-selected={selected ? "true" : undefined}
       data-bulk={bulkMode ? "true" : undefined}
-      onClick={() => onSelect(session)}
+      onClick={(event) => onSelect(session, event.shiftKey)}
       onMouseEnter={() => onHover(session)}
       onMouseLeave={onLeave}
     >
@@ -98,8 +100,15 @@ export function HistorySessionRow({
             checked={selected}
             disabled={bulkBusy}
             aria-label={`选择对话 ${sessionDisplayTitle(session)}`}
-            onChange={(event) => onToggleSelected(rowKey, event.currentTarget.checked)}
-            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => {
+              const shiftKey = pendingShiftRef.current;
+              pendingShiftRef.current = false;
+              onToggleSelected(rowKey, event.currentTarget.checked, shiftKey);
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              pendingShiftRef.current = event.shiftKey;
+            }}
           />
         </span>
       ) : null}
@@ -158,7 +167,7 @@ export function HistorySessionRow({
             pinned={pinned}
             disabled={branching}
             archived={archivedScope}
-            onTogglePin={() => onTogglePin(session.id)}
+            onTogglePin={() => onTogglePin(session.id, owner)}
             onRename={() => onRename(session)}
             onBranch={() => onBranch(session)}
             onExport={() => onExport(session)}

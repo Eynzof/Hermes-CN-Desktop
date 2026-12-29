@@ -13,6 +13,7 @@ import {
   getSourceMeta,
   isImSession,
   isMobileSession,
+  parseStatusPlatformChannelKey,
   sessionMatchesChannelFilter,
   sessionOriginCategory,
 } from "@/lib/source-meta";
@@ -72,6 +73,7 @@ export function useWorkbenchSessionFilters({
   // Passive cache read (enabled: false) so we reflect app-level /api/status without extra fetches.
   const { data: status } = useQuery<StatusResponse>({
     queryKey: ["status", activeProfile],
+    queryFn: () => undefined as unknown as StatusResponse,
     enabled: false,
   });
   useEffect(() => {
@@ -89,8 +91,8 @@ export function useWorkbenchSessionFilters({
     if (!platforms || typeof platforms !== "object") return [];
     const keys = new Set<string>();
     for (const key of Object.keys(platforms)) {
-      const canonical = canonicalChannelKey(key);
-      if (canonical && canonical !== "unknown") keys.add(canonical);
+      const canonical = parseStatusPlatformChannelKey(key);
+      if (canonical) keys.add(canonical);
     }
     return Array.from(keys);
   }, [status?.gateway_platforms]);

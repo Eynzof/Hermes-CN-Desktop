@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { fetchJSON, deleteJSON, postJSON } from "@/lib/transport";
+import { fetchJSON } from "@/lib/transport";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { evictTimelinePoolEntry } from "@/components/chat/timeline-pool";
 import {
@@ -52,15 +52,22 @@ import {
   wireProfile,
   withProfileQuery,
 } from "@/lib/session-profile";
-import { isSessionPinned, readSessionTitleOverrides, unpinSessions } from "@/lib/session-ui-state";
+import {
+  isSessionPinned,
+  readSessionTitleOverrides,
+  resolveSessionTitleOverride,
+  unpinScopedSessions,
+} from "@/lib/session-ui-state";
 import { removeSessionFromGrouping } from "@/lib/session-folders";
 import { pruneDeletedScopedSessionsFromFolders } from "@/lib/session-folders-organize";
 import { forgetArchivedSession, rememberArchivedSession } from "@/stores/archive-undo";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { forgetRememberedChatSessions } from "@/lib/chat-route-memory";
 import { scopedSessionKey } from "@/lib/session-key";
+import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
 import {
   DELETE_SESSION_CONCURRENCY,
+  archiveSessionRequest,
   archiveSessionsInBatches,
   deleteSessionRequest,
   deleteSessionsInBatches,
@@ -76,7 +83,6 @@ import {
 } from "@/lib/session-bulk-ops";
 import {
   MessagesResponse,
-  MutationOkResponse,
   SearchResponse,
   SessionDetail,
   SessionsResponse,
@@ -186,9 +192,16 @@ export function isUninitializedSessionStoreError(error: unknown): boolean {
   return /^HTTP 503:/.test(error.message) && /session store is not initialized/i.test(error.message);
 }
 
+function isRemoteConnection(): boolean {
+  return typeof window !== "undefined" && runtime.isRemote();
+}
+
 function sessionsPath(limit: number, offset: number, includeArchived: boolean, profile?: string | null): string {
+  const archiveParam = includeArchived
+    ? (isRemoteConnection() ? "&archived=include" : "&include_archived=true")
+    : "";
   return withProfileQuery(
-    `/api/sessions?limit=${limit}&offset=${offset}&order=recent${includeArchived ? "&include_archived=true" : ""}`,
+    `/api/sessions?limit=${limit}&offset=${offset}&order=recent${archiveParam}`,
     profile,
   );
 }
@@ -447,10 +460,7 @@ function normalizeSessionIds(ids: Iterable<string>): string[] {
 }
 
 function safeUnpinDeletedTargets(targets: readonly NormalizedSessionTarget[]): void {
-  const bareIds = targets
-    .filter((target) => !target.profile || canUseBareSessionKey(target.id, target.profile))
-    .map((target) => target.id);
-  if (bareIds.length > 0) unpinSessions(bareIds);
+  if (targets.length > 0) unpinScopedSessions(targets);
 }
 
 export function withoutSessions(
@@ -529,19 +539,22 @@ export function useDeleteSession() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (target: SessionTarget) => {
+      const fence = captureConnectionFence();
       const [ref] = normalizeSessionTargets([target]);
       if (!ref) throw new Error("缺少会话 ID");
-      await deleteSessionRequest(ref.id, ref.profile);
-      return ref;
+      await deleteSessionRequest(ref.id, ref.profile, fence);
+      return { ref, fence };
     },
-    onSuccess: (ref) => {
+    onSuccess: ({ ref, fence }) => {
+      if (!isConnectionFenceValid(fence)) return;
       forgetRememberedChatSessions([ref]);
       safeUnpinDeletedTargets([ref]);
       pruneDeletedScopedSessionsFromFolders([ref]);
       removeDeletedSessionsFromCache(qc, [ref]);
     },
-    onSettled: (ref) => {
-      invalidateSessionLists(qc, ref ? [ref] : undefined);
+    onSettled: (outcome) => {
+      if (outcome && !isConnectionFenceValid(outcome.fence)) return;
+      invalidateSessionLists(qc, outcome ? [outcome.ref] : undefined);
     },
   });
 }
@@ -551,6 +564,7 @@ export function useDeleteSessions() {
   return useMutation({
     mutationFn: (ids: Iterable<SessionTarget>) => deleteSessionsInBatches(ids),
     onSuccess: (result) => {
+      if (!isConnectionFenceValid(result.fence)) return;
       if (result.succeededTargets.length > 0) {
         forgetRememberedChatSessions(result.succeededTargets);
         safeUnpinDeletedTargets(result.succeededTargets);
@@ -559,6 +573,7 @@ export function useDeleteSessions() {
       }
     },
     onSettled: (result) => {
+      if (result && !isConnectionFenceValid(result.fence)) return;
       invalidateSessionLists(qc, result?.requestedTargets);
     },
   });
@@ -585,13 +600,13 @@ interface ArchiveTarget {
 function useArchiveMutation(archived: boolean, recordUndoToast = false) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, profile }: ArchiveTarget) => {
-      const path = `/api/sessions/${encodeURIComponent(id)}/archive?profile=${encodeURIComponent(profile)}`;
-      return archived
-        ? postJSON(path, {}, MutationOkResponse)
-        : deleteJSON(path, undefined, MutationOkResponse);
+    mutationFn: async ({ id, profile }: ArchiveTarget) => {
+      const fence = captureConnectionFence();
+      await archiveSessionRequest(id, profile, archived, fence);
+      return { fence };
     },
     onMutate: async ({ id, profile, cacheProfile }) => {
+      const fence = captureConnectionFence();
       const scope = runtime.isManaged() ? profile : cacheProfile?.trim() || launchProfile();
       const lists = { queryKey: ["sessions", scope] };
       const searches = { queryKey: ["sessions-search", scope] };
@@ -599,15 +614,17 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       await Promise.all([qc.cancelQueries(lists), qc.cancelQueries(searches)]);
       const sessionSnapshots = qc.getQueriesData<SessionsResponse>(lists);
       const searchSnapshots = qc.getQueriesData<{ results: SearchResult[] }>(searches);
-      qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
-      qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
+      if (isConnectionFenceValid(fence)) {
+        qc.setQueriesData<SessionsResponse>(lists, (data) => withoutSessions(data, [id]));
+        qc.setQueriesData<{ results: SearchResult[] }>(searches, (data) => withoutSearchResults(data, [id]));
+      }
 
-      const snapshots = { sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
+      const snapshots = { fence, sessionSnapshots, searchSnapshots, lists, searches, preserveBareKey };
       if (!recordUndoToast) return { ...snapshots, title: undefined };
       const row = sessionSnapshots
         .map(([, data]) => data?.sessions.find((session) => session.id === id))
         .find(Boolean);
-      const override = preserveBareKey ? undefined : readSessionTitleOverrides()[id];
+      const override = resolveSessionTitleOverride(readSessionTitleOverrides(), id, profile);
       return {
         ...snapshots,
         title: row
@@ -615,7 +632,8 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
           : override ?? `对话 ${id.slice(0, 8)}`,
       };
     },
-    onSuccess: (_result, { id, profile }, context) => {
+    onSuccess: (result, { id, profile }, context) => {
+      if (!isConnectionFenceValid(result.fence)) return;
       if (!archived) {
         forgetArchivedSession(id, profile);
         return;
@@ -623,23 +641,24 @@ function useArchiveMutation(archived: boolean, recordUndoToast = false) {
       forgetRememberedChatSessions([{ id, profile }]);
       // An owner switch or a newly discovered duplicate can also happen in flight.
       const preserveBareKey = context?.preserveBareKey || !canUseBareSessionKey(id, profile);
-      const wasPinned = !preserveBareKey && isSessionPinned(id);
-      if (wasPinned) unpinSessions([id]);
+      const wasPinned = isSessionPinned(id, profile);
+      if (wasPinned) unpinScopedSessions([{ id, profile }]);
       const { previousFolderId } = removeSessionFromGrouping(id, profile, { preserveBareKey });
       if (context?.title !== undefined) {
         rememberArchivedSession({ sessionId: id, profile, title: context.title, wasPinned, previousFolderId });
       }
     },
     onError: (_error, _target, context) => {
-      for (const [queryKey, data] of context?.sessionSnapshots ?? []) {
+      if (!context || !isConnectionFenceValid(context.fence)) return;
+      for (const [queryKey, data] of context.sessionSnapshots) {
         qc.setQueryData(queryKey, data);
       }
-      for (const [queryKey, data] of context?.searchSnapshots ?? []) {
+      for (const [queryKey, data] of context.searchSnapshots) {
         qc.setQueryData(queryKey, data);
       }
     },
     onSettled: (_result, _error, _target, context) => {
-      if (!context) return;
+      if (!context || !isConnectionFenceValid(context.fence)) return;
       void qc.invalidateQueries(context.lists);
       void qc.invalidateQueries(context.searches);
     },
@@ -667,6 +686,7 @@ export function useBulkArchiveSessions() {
     mutationFn: ({ targets, archived, onProgress }: BulkArchiveVariables) =>
       archiveSessionsInBatches(targets, archived, undefined, onProgress),
     onSuccess: (result) => {
+      if (!isConnectionFenceValid(result.fence)) return;
       if (result.succeededTargets.length === 0) return;
       const byScope = new Map<string, string[]>();
       for (const target of result.succeededTargets) {
@@ -677,8 +697,8 @@ export function useBulkArchiveSessions() {
         if (result.archived) {
           forgetRememberedChatSessions([{ id: target.id, profile: target.profile }]);
           const preserveBareKey = !canUseBareSessionKey(target.id, target.profile);
-          if (!preserveBareKey && isSessionPinned(target.id)) {
-            unpinSessions([target.id]);
+          if (isSessionPinned(target.id, target.profile)) {
+            unpinScopedSessions([{ id: target.id, profile: target.profile }]);
           }
           removeSessionFromGrouping(target.id, target.profile, { preserveBareKey });
         } else {
@@ -708,6 +728,7 @@ export function useBulkArchiveSessions() {
       }
     },
     onSettled: (result) => {
+      if (result && !isConnectionFenceValid(result.fence)) return;
       const scopes = new Set<string>();
       for (const target of result?.requestedTargets ?? []) {
         scopes.add(

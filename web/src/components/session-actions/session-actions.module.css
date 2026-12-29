@@ -234,6 +234,33 @@
   text-overflow: ellipsis;
 }
 
+.confirmListItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.confirmListTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.confirmListProfile {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 20px;
+}
+
 .confirmListItem + .confirmListItem,
 .confirmListMore {
   border-top: 1px solid var(--h-line-soft);

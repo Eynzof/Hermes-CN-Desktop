@@ -7,7 +7,11 @@ function isSessionNotFoundError(error: unknown): boolean {
 }
 
 export interface RenameDeps {
-  setSessionTitle: (gatewaySessionId: string, title: string) => Promise<string | undefined>;
+  setSessionTitle: (
+    gatewaySessionId: string,
+    title: string,
+    ownerProfile?: string | null,
+  ) => Promise<string | undefined>;
   resumeSession: (persistentSessionId: string, ownerProfile?: string | null) => Promise<string>;
 }
 
@@ -15,11 +19,12 @@ export interface RenameDeps {
  * Persist a new title for a session.
  *
  * Tries the live gateway first; if that session no longer exists, attempts to
- * resume it and retry. Always writes the title to the local override store so
- * the UI reflects the change even if the gateway can't be reached.
+ * resume it and retry. Always writes the title to the local override store
+ * scoped by `(connection, profile, session_id)` so the UI reflects the change
+ * without leaking across profiles that share an identical `session_id`.
  *
  * `profile` 是这个对话所属的档案（列表行上的）。同一个 id 可能在几个档案里（导入备份）：
- * 已经连着的网关会话属于别的档案时不用它，按这个档案重新恢复。
+ * 已经连着的网关会话属于别的档案时不用它，按这个档案重新恢复，且首调与重试都显式透传档案。
  */
 export async function renameSession(
   persistentSessionId: string,
@@ -31,27 +36,35 @@ export async function renameSession(
   if (!cleanTitle) throw new Error("请输入对话名称");
 
   const owner = profile?.trim() || undefined;
-  const mapped = resolveGatewaySessionId(persistentSessionId);
-  const initialSessionId = mapped && (!owner || sessionProfileOf(mapped) === owner) ? mapped : persistentSessionId;
+  const mapped = resolveGatewaySessionId(
+    persistentSessionId,
+    (id) => !owner || sessionProfileOf(id) === owner,
+  );
+  const initialSessionId = mapped ?? persistentSessionId;
   let savedTitle: string | undefined;
 
+  const callSetTitle = (sid: string) =>
+    owner !== undefined
+      ? deps.setSessionTitle(sid, cleanTitle, owner)
+      : deps.setSessionTitle(sid, cleanTitle);
+
   try {
-    savedTitle = await deps.setSessionTitle(initialSessionId, cleanTitle);
+    savedTitle = await callSetTitle(initialSessionId);
   } catch (error) {
     if (!isSessionNotFoundError(error)) throw error;
     try {
       const resumedSessionId = await deps.resumeSession(persistentSessionId, owner);
-      savedTitle = await deps.setSessionTitle(resumedSessionId, cleanTitle);
-      rememberSessionTitleOverride(resumedSessionId, savedTitle ?? cleanTitle);
+      savedTitle = await callSetTitle(resumedSessionId);
+      rememberSessionTitleOverride(resumedSessionId, savedTitle ?? cleanTitle, owner);
     } catch (resumeError) {
       if (!isSessionNotFoundError(resumeError)) throw resumeError;
       savedTitle = cleanTitle;
     }
   }
 
-  rememberSessionTitleOverride(persistentSessionId, savedTitle ?? cleanTitle);
+  rememberSessionTitleOverride(persistentSessionId, savedTitle ?? cleanTitle, owner);
   if (initialSessionId !== persistentSessionId) {
-    rememberSessionTitleOverride(initialSessionId, savedTitle ?? cleanTitle);
+    rememberSessionTitleOverride(initialSessionId, savedTitle ?? cleanTitle, owner);
   }
   return savedTitle ?? cleanTitle;
 }

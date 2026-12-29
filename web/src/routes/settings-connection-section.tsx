@@ -20,6 +20,7 @@ import type {
 } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingIndicator } from "@hermes/shared-ui";
 import { notifyConnectionAuthRestored } from "@/lib/connection-auth-events";
+import { bumpBackendConnectionEpoch } from "@/lib/connection-fence";
 import { runtime } from "@/lib/runtime";
 import { SettingsHero } from "./settings-hero";
 import { ManagedKernelStrip } from "./managed-kernel-strip";
@@ -345,6 +346,7 @@ export function ConnectionSection({
         remoteAuthMode: mode === "remote" ? (gated ? ("oauth" as const) : ("token" as const)) : undefined,
       };
       if (apply) {
+        bumpBackendConnectionEpoch();
         const result = await desktop!.applyConnectionConfig!(payload);
         if (result.ok) {
           setMessage({ tone: "ok", text: "已切换，正在重新加载界面…" });

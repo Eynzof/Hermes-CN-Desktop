@@ -387,7 +387,7 @@ export function WorkbenchChatsPane({
   const pinnedTopSortableIds = useMemo(
     () =>
       pinnedTopItems.map((item) =>
-        item.type === "folder" ? folderTopDragId(item.folder.id) : sessionDragId(item.session.id),
+        item.type === "folder" ? folderTopDragId(item.folder.id) : sessionDragId(item.session),
       ),
     [pinnedTopItems],
   );
@@ -487,7 +487,7 @@ export function WorkbenchChatsPane({
                   <span className={s.labelNum}>{active.length}</span>
                 </h2>
                 <SortableContext
-                  items={active.map((sess) => sessionDragId(sess.id))}
+                  items={active.map((sess) => sessionDragId(sess))}
                   strategy={verticalListSortingStrategy}
                 >
                   {active.map((sess) => (
@@ -612,7 +612,7 @@ export function WorkbenchChatsPane({
                     ) : null
                   ) : (
                     <SortableContext
-                      items={recent.map((sess) => sessionDragId(sess.id))}
+                      items={recent.map((sess) => sessionDragId(sess))}
                       strategy={verticalListSortingStrategy}
                     >
                       {recent.map((sess, index) => {

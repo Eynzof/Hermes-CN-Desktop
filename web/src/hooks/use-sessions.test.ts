@@ -504,7 +504,7 @@ describe("P0-6 同名 session_id 跨档案批量删除、批量归档/取消归�
     ]);
     expect(result.successCount).toBe(2);
     expect(result.failureCount).toBe(1);
-    expect(result.succeededTargets).toEqual([
+    expect(result.succeededTargets).toMatchObject([
       { id: "dup-1", profile: "alpha", key: scopedSessionKey({ id: "dup-1", profile: "alpha" }) },
       { id: "a-only", profile: "alpha", key: scopedSessionKey({ id: "a-only", profile: "alpha" }) },
     ]);

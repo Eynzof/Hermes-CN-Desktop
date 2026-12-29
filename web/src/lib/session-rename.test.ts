@@ -86,9 +86,9 @@ describe("renameSession", () => {
 
     await renameSession("sess_9", "标题", { setSessionTitle, resumeSession }, "default");
 
-    expect(setSessionTitle).toHaveBeenNthCalledWith(1, "sess_9", "标题");
+    expect(setSessionTitle).toHaveBeenNthCalledWith(1, "sess_9", "标题", "default");
     expect(resumeSession).toHaveBeenCalledWith("sess_9", "default");
-    expect(setSessionTitle).toHaveBeenNthCalledWith(2, "gw-new", "标题");
+    expect(setSessionTitle).toHaveBeenNthCalledWith(2, "gw-new", "标题", "default");
     invalidateAttachedSessions();
     __resetSessionProfilesForTests();
   });

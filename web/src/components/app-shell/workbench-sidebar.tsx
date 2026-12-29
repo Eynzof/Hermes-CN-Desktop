@@ -20,6 +20,7 @@ import {
   useUnarchiveSession,
 } from "@/hooks/use-sessions";
 import { explicitProfile, sessionProfileOf, sessionRoute, sessionRowKey } from "@/lib/session-profile";
+import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import { preloadRoute } from "@/lib/route-preload";
 import { useGateway } from "@/hooks/use-gateway";
@@ -33,9 +34,11 @@ import {
   type SessionVisualState,
 } from "@/lib/session-activity";
 import {
+  isSessionPinned,
   readPinnedSessionIds,
   readSessionTitleOverrides,
   subscribeSessionUiStateChanges,
+  unpinScopedSessions,
   unpinSessions,
 } from "@/lib/session-ui-state";
 import {
@@ -221,12 +224,23 @@ export function WorkbenchSidebar({
     ) {
       return;
     }
+    if (pinnedSessionIds.size === 0) return;
+    const conn = currentConnectionScope();
     const liveIds = new Set(mergedSessions.map((session) => session.id));
-    if (pinnedSessionIds.size > 0) {
-      const staleIds = Array.from(pinnedSessionIds).filter((id) => !liveIds.has(id));
-      if (staleIds.length > 0) setPinnedSessionIds(unpinSessions(staleIds));
-    }
-  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions]);
+    const liveKeys = new Set(
+      mergedSessions.map((session) =>
+        scopedSessionKey({ id: session.id, profile: session.profile ?? sessionProfileOf(session.id) ?? profile, connection: conn }),
+      ),
+    );
+    const staleEntries = Array.from(pinnedSessionIds).filter((entry) => {
+      const parsed = parseScopedSessionKey(entry);
+      if (parsed) {
+        return parsed.connection === conn && !liveKeys.has(entry);
+      }
+      return !liveIds.has(entry);
+    });
+    if (staleEntries.length > 0) setPinnedSessionIds(unpinSessions(staleEntries));
+  }, [agentsLoading, allProfilesLoaded, data, includeArchived, pinnedSessionIds, mergedSessions, profile]);
 
   const visualStateByKey = useMemo(() => {
     const map = new Map<string, SessionVisualState>();
@@ -254,7 +268,7 @@ export function WorkbenchSidebar({
 
   const summaryOf = useCallback(
     (sess: SessionSummary): string => {
-      const runtimeSummary = findSummaryForSession(sess.id, summaryBySession);
+      const runtimeSummary = findSummaryForSession(sess.id, summaryBySession, ownerOf(sess));
       const botAgent = botAgentBySessionId.get(sess.id);
       const text = resolveWorkbenchRowSummary(sess, visualStateOf(sess), {
         title: botAgent?.label,
@@ -262,7 +276,7 @@ export function WorkbenchSidebar({
       });
       return botAgent && text === "新对话" ? "常驻对话" : text;
     },
-    [botAgentBySessionId, summaryBySession, visualStateOf],
+    [botAgentBySessionId, ownerOf, summaryBySession, visualStateOf],
   );
 
   const folderById = useMemo(
@@ -276,10 +290,12 @@ export function WorkbenchSidebar({
     [grouping, ownerOf],
   );
 
-  const sessions = useMemo(() => mergedSessions.filter((sess) =>
-    !isClosedHomeDraft(sess) || sess.id === activeSessionId || pinnedSessionIds.has(sess.id) ||
-    botAgentBySessionId.has(sess.id) || folderIdOf(sess) || findSummaryForSession(sess.id, summaryBySession),
-  ), [activeSessionId, botAgentBySessionId, folderIdOf, mergedSessions, pinnedSessionIds, summaryBySession]);
+  const sessions = useMemo(() => mergedSessions.filter((sess) => {
+    const owner = ownerOf(sess);
+    return !isClosedHomeDraft(sess) || (owner === activeOwner && sess.id === activeSessionId) ||
+      isSessionPinned(sess.id, owner, pinnedSessionIds) ||
+      botAgentBySessionId.has(sess.id) || folderIdOf(sess) || findSummaryForSession(sess.id, summaryBySession, owner);
+  }), [activeOwner, activeSessionId, botAgentBySessionId, folderIdOf, mergedSessions, ownerOf, pinnedSessionIds, summaryBySession]);
 
   const folderNameOf = useCallback(
     (sess: SessionSummary): string | undefined => {
@@ -369,8 +385,8 @@ export function WorkbenchSidebar({
       }
       const target = folderById.get(targetFolderId);
       if (!target) return;
-      if (pinnedSessionIds.has(sess.id)) {
-        setPinnedSessionIds(unpinSessions([sess.id]));
+      if (isSessionPinned(sess.id, owner, pinnedSessionIds)) {
+        setPinnedSessionIds(unpinScopedSessions([{ id: sess.id, profile: owner }]));
       }
       assignSessionToFolder(sess.id, targetFolderId, owner);
       showFeedbackToast(`已移入文件夹「${target.name}」`, "ok");
@@ -449,14 +465,20 @@ export function WorkbenchSidebar({
     (row: SessionSummary) => cancelArchive(sessionRowKey(row)), [cancelArchive],
   );
 
-  const onSessionsDeleted = useCallback(
-    (succeededIds: string[]) => {
-      if (succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
+  const onSessionsDeletedTargets = useCallback(
+    (succeededTargets: ReadonlyArray<{ id: string; profile?: string }>) => {
+      if (
+        succeededTargets.some(
+          (target) =>
+            explicitProfile(target.profile) === activeOwner &&
+            sessionIdMatches(activeSessionId, target.id),
+        )
+      ) {
         setActiveId(null);
         navigate("/");
       }
     },
-    [activeSessionId, navigate, setActiveId],
+    [activeOwner, activeSessionId, navigate, setActiveId],
   );
 
   const rowActions = useSessionRowActions({
@@ -466,7 +488,7 @@ export function WorkbenchSidebar({
     resumeSession,
     archive: handleScheduleArchive,
     profile,
-    onDeleted: onSessionsDeleted,
+    onDeletedTargets: onSessionsDeletedTargets,
   });
 
   const handleDragStartItem = useCallback(() => {
@@ -490,10 +512,11 @@ export function WorkbenchSidebar({
         if (created) {
           if (folderModalState.moveSessionAfterCreate) {
             const targetSess = folderModalState.moveSessionAfterCreate;
-            if (pinnedSessionIds.has(targetSess.id)) {
-              setPinnedSessionIds(unpinSessions([targetSess.id]));
+            const targetOwner = ownerOf(targetSess);
+            if (isSessionPinned(targetSess.id, targetOwner, pinnedSessionIds)) {
+              setPinnedSessionIds(unpinScopedSessions([{ id: targetSess.id, profile: targetOwner }]));
             }
-            assignSessionToFolder(targetSess.id, created.id, ownerOf(targetSess));
+            assignSessionToFolder(targetSess.id, created.id, targetOwner);
             showFeedbackToast(`已创建并移入「${created.name}」`, "ok");
           } else {
             showFeedbackToast(`已创建文件夹「${created.name}」`, "ok");
@@ -586,7 +609,7 @@ export function WorkbenchSidebar({
         profileLabel={ownerDisplay?.label}
         profileSlug={crossProfile ? owner : undefined}
         botAgent={botAgent}
-        pinned={pinnedSessionIds.has(sess.id)}
+        pinned={isSessionPinned(sess.id, owner, pinnedSessionIds)}
         unread={isSessionUnread(sess)}
         allowQuickArchive={botAgent ? false : opts.allowQuickArchive}
         actionsDisabled={

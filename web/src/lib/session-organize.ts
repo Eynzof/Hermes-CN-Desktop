@@ -605,7 +605,7 @@ export async function requestSessionOrganizePlan(
       onlySessions,
       () => onlyProfile,
       locale,
-      input.profile ?? onlyProfile,
+      onlyProfile,
       input.signal,
     );
   }

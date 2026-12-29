@@ -1,6 +1,37 @@
 import { ChatArchiveIcon, ChatDeleteIcon } from "@hermes/icons";
 import s from "./history.module.css";
 
+/**
+ * Apply single-row or Shift+click contiguous range selection over scoped
+ * composite row keys in visible DOM order.
+ */
+export function applyScopedRangeSelection(
+  prev: ReadonlySet<string>,
+  visibleKeys: readonly string[],
+  anchorKey: string | null,
+  targetKey: string,
+  checked: boolean,
+  shiftKey: boolean,
+): Set<string> {
+  const next = new Set(prev);
+  if (shiftKey && anchorKey) {
+    const startIdx = visibleKeys.indexOf(anchorKey);
+    const endIdx = visibleKeys.indexOf(targetKey);
+    if (startIdx >= 0 && endIdx >= 0) {
+      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      for (let i = lo; i <= hi; i += 1) {
+        const key = visibleKeys[i]!;
+        if (checked) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    }
+  }
+  if (checked) next.add(targetKey);
+  else next.delete(targetKey);
+  return next;
+}
+
 export interface HistoryBulkBarProps {
   archiveScope: "active" | "archived";
   selectedCount: number;

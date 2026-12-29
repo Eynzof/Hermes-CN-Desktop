@@ -1,5 +1,6 @@
 import { Dialog } from "@hermes/shared-ui";
 import type { SessionSummary } from "@hermes/protocol";
+import { scopedSessionKey } from "@/lib/session-key";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import s from "./session-actions.module.css";
 
@@ -49,11 +50,22 @@ export function SessionDeleteModal({
             将删除 {count} 个对话，删除后无法恢复。
           </Dialog.Description>
           <div className={s.confirmList}>
-            {preview.map((session) => (
-              <div key={session.id} className={s.confirmListItem}>
-                {sessionDisplayTitle(session)}
-              </div>
-            ))}
+            {preview.map((session) => {
+              const owner = session.profile?.trim();
+              return (
+                <div
+                  key={scopedSessionKey({ id: session.id, profile: owner })}
+                  className={s.confirmListItem}
+                >
+                  <span className={s.confirmListTitle}>{sessionDisplayTitle(session)}</span>
+                  {owner ? (
+                    <span className={s.confirmListProfile} title={`所属档案：${owner}`}>
+                      {owner}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
             {count > preview.length ? (
               <div className={s.confirmListMore}>另有 {count - preview.length} 个对话</div>
             ) : null}

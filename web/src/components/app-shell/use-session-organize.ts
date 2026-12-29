@@ -15,6 +15,8 @@ import {
   type EffectiveOrganizeSelection,
   type OrganizePlan,
 } from "@/lib/session-organize";
+import { currentConnectionScope, scopedSessionKey } from "@/lib/session-key";
+import { explicitProfile } from "@/lib/session-profile";
 import type { WorkbenchFeedbackToast } from "./workbench-sidebar-overlays";
 
 export interface UseSessionOrganizeOptions {
@@ -39,6 +41,8 @@ export function useSessionOrganize({
   const toastTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const serialRef = useRef(0);
+  const planConnectionRef = useRef<string | null>(null);
+  const planOwnerKeysRef = useRef<ReadonlySet<string>>(new Set());
 
   useEffect(
     () =>
@@ -114,6 +118,12 @@ export function useSessionOrganize({
 
     serialRef.current += 1;
     const serial = serialRef.current;
+    const launchConnection = currentConnectionScope();
+    const capturedOwnerKeys = new Set(
+      uncategorizedSessions.map((sess) =>
+        scopedSessionKey({ id: sess.id, profile: ownerOf(sess), connection: launchConnection }),
+      ),
+    );
     const controller = new AbortController();
     abortRef.current = controller;
     setIsAnalyzing(true);
@@ -135,6 +145,10 @@ export function useSessionOrganize({
         abortRef.current = null;
         setIsAnalyzing(false);
         clearFeedbackToast();
+        if (currentConnectionScope() !== launchConnection) {
+          showRichToast({ text: "连接环境已切换，已取消本次整理方案", tone: "error" }, 3200);
+          return;
+        }
         if (plan.moves.length === 0) {
           showRichToast(
             {
@@ -148,6 +162,8 @@ export function useSessionOrganize({
           );
           return;
         }
+        planConnectionRef.current = launchConnection;
+        planOwnerKeysRef.current = capturedOwnerKeys;
         setPreviewPlan(plan);
       })
       .catch((error: unknown) => {
@@ -194,9 +210,39 @@ export function useSessionOrganize({
 
   const applyPreview = useCallback(
     (selection: EffectiveOrganizeSelection) => {
+      const currentConn = currentConnectionScope();
+      if (planConnectionRef.current && planConnectionRef.current !== currentConn) {
+        setPreviewPlan(null);
+        showRichToast({ text: "连接环境已切换，已取消应用整理方案", tone: "error" }, 3200);
+        return;
+      }
+      const liveOwnersById = new Map<string, Set<string>>();
+      for (const sess of uncategorizedSessions) {
+        const owner = explicitProfile(ownerOf(sess));
+        const set = liveOwnersById.get(sess.id);
+        if (set) set.add(owner);
+        else liveOwnersById.set(sess.id, new Set([owner]));
+      }
+      const validatedMoves = selection.moves.filter((move) => {
+        const owner = explicitProfile(move.profile);
+        const key = scopedSessionKey({ id: move.sessionId, profile: owner, connection: currentConn });
+        if (planOwnerKeysRef.current.size > 0 && !planOwnerKeysRef.current.has(key)) {
+          return false;
+        }
+        const liveOwners = liveOwnersById.get(move.sessionId);
+        if (liveOwners && !liveOwners.has(owner)) {
+          return false;
+        }
+        return true;
+      });
+      const usedNewFolderNames = new Set(
+        validatedMoves.map((m) => m.newFolderName).filter((name): name is string => Boolean(name)),
+      );
       const result = applySessionOrganizePlan({
-        newFolders: selection.newFolders.map((f) => ({ name: f.name })),
-        moves: selection.moves,
+        newFolders: selection.newFolders
+          .filter((f) => usedNewFolderNames.has(f.name))
+          .map((f) => ({ name: f.name })),
+        moves: validatedMoves,
       });
       setPreviewPlan(null);
       if (result.appliedCount === 0) {
@@ -214,7 +260,7 @@ export function useSessionOrganize({
         8000,
       );
     },
-    [handleUndo, showRichToast],
+    [handleUndo, ownerOf, showRichToast, uncategorizedSessions],
   );
 
   return {

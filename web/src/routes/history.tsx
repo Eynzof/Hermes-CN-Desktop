@@ -19,6 +19,7 @@ import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { runtime } from "@/lib/runtime";
 import { sessionRoute } from "@/lib/session-profile";
+import { isConnectionFenceValid } from "@/lib/connection-fence";
 import { scopedSessionKey } from "@/lib/session-key";
 import { isSessionUnread, markSessionRead } from "@/lib/session-unread";
 import {
@@ -54,26 +55,27 @@ import {
   timeOfDay,
 } from "@/lib/format";
 import {
+  isSessionPinned,
   readPinnedSessionIds,
   readSessionTitleOverrides,
+  resolveSessionTitleOverride,
   subscribeSessionUiStateChanges,
   togglePinnedSession,
-  unpinSessions,
+  unpinScopedSessions,
 } from "@/lib/session-ui-state";
 import {
   normalizeWorkspacePath,
   projectForWorkspace,
   readSessionWorkspaceMap,
   readWorkspaceProjects,
+  resolveSessionWorkspaceForOwner,
   subscribeWorkspaceChanges,
   workspaceNameFromPath,
 } from "@/lib/workspaces";
 import {
-  MOBILE_CHANNEL_KEY,
   getSourceMeta,
-  isMobileSession,
-  sessionChannelKey,
   sessionMatchesChannelFilter,
+  sessionSourceFilterKeys,
 } from "@/lib/source-meta";
 import {
   readPinnedSources,
@@ -90,7 +92,7 @@ import {
   SessionRenameModal,
 } from "@/components/session-actions";
 import { TopBar } from "@/components/top-bar/top-bar";
-import { HistoryBulkBar } from "./history-bulk-bar";
+import { HistoryBulkBar, applyScopedRangeSelection } from "./history-bulk-bar";
 import { HistorySessionRow } from "./history-row";
 import { SourcePopover } from "./history-source-popover";
 import s from "./history.module.css";
@@ -248,13 +250,17 @@ export function HistoryRoute() {
     const folders = workspace ? new Set(project?.folders ?? [workspace]) : null;
     const all = data?.sessions ?? [];
     const matching = folders
-      ? all.filter((session) => folders.has(normalizeWorkspacePath(workspaceMap[session.id] ?? session.cwd)))
+      ? all.filter((session) =>
+          folders.has(
+            resolveSessionWorkspaceForOwner(workspaceMap, session.id, session.cwd, ownerOf(session)),
+          ),
+        )
       : all;
     return matching.map((session) => {
-      const overridden = titleOverrides[session.id];
+      const overridden = resolveSessionTitleOverride(titleOverrides, session.id, ownerOf(session));
       return overridden ? { ...session, title: overridden } : session;
     });
-  }, [data?.sessions, project, titleOverrides, workspace, workspaceMap]);
+  }, [data?.sessions, ownerOf, project, titleOverrides, workspace, workspaceMap]);
 
   // Counts for the scope toggle, derived from the single archived-inclusive set.
   const activeCount = useMemo(() => sessions.filter((x) => !x.archived).length, [sessions]);
@@ -308,10 +314,8 @@ export function HistoryRoute() {
           `${session.title ?? ""} ${session.preview ?? ""} ${session.id} ${ownerOf(session)}`.toLowerCase();
         if (!haystack.includes(q)) continue;
       }
-      const key = sessionChannelKey(session);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-      if (key !== MOBILE_CHANNEL_KEY && isMobileSession(session)) {
-        counts.set(MOBILE_CHANNEL_KEY, (counts.get(MOBILE_CHANNEL_KEY) ?? 0) + 1);
+      for (const key of sessionSourceFilterKeys(session)) {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }
     return counts;
@@ -367,8 +371,12 @@ export function HistoryRoute() {
     return Array.from(groups.values()).sort((a, b) => b.sortKey - a.sortKey);
   }, [filtered]);
 
-  const visibleSessionKeys = useMemo(() => filtered.map(rowKeyOf), [filtered, rowKeyOf]);
+  const visibleSessionKeys = useMemo(
+    () => dayGroups.flatMap((group) => group.sessions).map(rowKeyOf),
+    [dayGroups, rowKeyOf],
+  );
   const visibleSessionKeySet = useMemo(() => new Set(visibleSessionKeys), [visibleSessionKeys]);
+  const selectionAnchorKeyRef = useRef<string | null>(null);
   const selectedSessions = useMemo(
     () => filtered.filter((session) => selectedSessionKeys.has(rowKeyOf(session))),
     [filtered, rowKeyOf, selectedSessionKeys],
@@ -376,7 +384,14 @@ export function HistoryRoute() {
   const allVisibleSelected = visibleSessionKeys.length > 0 && visibleSessionKeys.every((key) => selectedSessionKeys.has(key));
 
   useEffect(() => {
+    selectionAnchorKeyRef.current = null;
+  }, [archiveScope, listProfile, workspace]);
+
+  useEffect(() => {
     if (!bulkMode) return;
+    if (selectionAnchorKeyRef.current && !visibleSessionKeySet.has(selectionAnchorKeyRef.current)) {
+      selectionAnchorKeyRef.current = null;
+    }
     setSelectedSessionKeys((prev) => {
       const next = new Set(Array.from(prev).filter((key) => visibleSessionKeySet.has(key)));
       return next.size === prev.size ? prev : next;
@@ -387,26 +402,32 @@ export function HistoryRoute() {
     setPinnedSources(togglePinnedSource(key));
   }, []);
 
-  const onTogglePinSession = useCallback((sessionId: string) => {
-    setPinnedSessionIds(togglePinnedSession(sessionId));
+  const onTogglePinSession = useCallback((sessionId: string, owner?: string) => {
+    setPinnedSessionIds(togglePinnedSession(sessionId, owner));
   }, []);
 
-  const toggleSelectedSession = useCallback((sessionKey: string, checked: boolean) => {
-    setSelectedSessionKeys((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(sessionKey);
-      else next.delete(sessionKey);
-      return next;
-    });
-  }, []);
+  const toggleSelectedSession = useCallback(
+    (sessionKey: string, checked: boolean, shiftKey = false) => {
+      const anchorKey = selectionAnchorKeyRef.current;
+      setSelectedSessionKeys((prev) =>
+        applyScopedRangeSelection(prev, visibleSessionKeys, anchorKey, sessionKey, checked, shiftKey),
+      );
+      selectionAnchorKeyRef.current = sessionKey;
+    },
+    [visibleSessionKeys],
+  );
 
-  const clearSelectedSessions = useCallback(() => setSelectedSessionKeys(new Set()), []);
+  const clearSelectedSessions = useCallback(() => {
+    selectionAnchorKeyRef.current = null;
+    setSelectedSessionKeys(new Set());
+  }, []);
   const selectVisibleSessions = useCallback(() => setSelectedSessionKeys(new Set(visibleSessionKeys)), [visibleSessionKeys]);
 
   const startBulkMode = useCallback(() => {
     setOpenMenuKey(null);
     setBulkFeedback(null);
     setBulkProgress(null);
+    selectionAnchorKeyRef.current = null;
     setSelectedSessionKeys(new Set());
     setBulkMode(true);
   }, []);
@@ -414,6 +435,7 @@ export function HistoryRoute() {
   const stopBulkMode = useCallback(() => {
     if (bulkBusy) return;
     setBulkMode(false);
+    selectionAnchorKeyRef.current = null;
     setSelectedSessionKeys(new Set());
     setBulkFeedback(null);
     setBulkProgress(null);
@@ -445,10 +467,10 @@ export function HistoryRoute() {
     [cancelHoverSession, ownerOf, queryClient],
   );
   const goSession = useCallback(
-    (session: SessionSummary) => {
+    (session: SessionSummary, shiftKey = false) => {
       const key = rowKeyOf(session);
       if (bulkMode) {
-        toggleSelectedSession(key, !selectedSessionKeys.has(key));
+        toggleSelectedSession(key, !selectedSessionKeys.has(key), shiftKey);
         return;
       }
       const owner = ownerOf(session);
@@ -549,6 +571,11 @@ export function HistoryRoute() {
         return;
       }
       setBulkProgress(null);
+      if (result.fence && !isConnectionFenceValid(result.fence)) {
+        setBulkMode(false);
+        setSelectedSessionKeys(new Set());
+        return;
+      }
       const succeededKeys = result.succeededTargets.map((item) => item.key);
       if (succeededKeys.length > 0) {
         setSelectedSessionKeys((prev) => {
@@ -598,24 +625,28 @@ export function HistoryRoute() {
       setBulkFeedback(`删除失败：${describeSessionMutationError(error)}`);
       return;
     }
+    if (result.fence && !isConnectionFenceValid(result.fence)) {
+      setDeleteTargets(null);
+      setBulkMode(false);
+      setSelectedSessionKeys(new Set());
+      return;
+    }
     const succeededKeys = result.succeededTargets.map((item) => item.key);
     if (succeededKeys.length > 0) {
-      const deletedKeySet = new Set(succeededKeys);
-      const survivingIds = new Set(
-        sessions.filter((sRow) => !deletedKeySet.has(rowKeyOf(sRow))).map((sRow) => sRow.id),
-      );
-      const safeUnpinIds = result.succeededIds.filter((id) => !survivingIds.has(id));
-      if (safeUnpinIds.length > 0) {
-        unpinSessions(safeUnpinIds);
-        setPinnedSessionIds(readPinnedSessionIds());
-      }
+      setPinnedSessionIds(unpinScopedSessions(result.succeededTargets));
       setSelectedSessionKeys((prev) => {
         const next = new Set(prev);
         for (const key of succeededKeys) next.delete(key);
         return next;
       });
-      // activeSessionId 可能是运行时 id，删除结果是持久 id，按别名比对。
-      if (result.succeededIds.some((id) => sessionIdMatches(activeSessionId, id))) {
+      // Only clear activeSessionId when the deleted target matches the active profile (P1-2).
+      if (
+        result.succeededTargets.some(
+          (target) =>
+            (target.profile?.trim() || activeProfile) === activeProfile &&
+            sessionIdMatches(activeSessionId, target.id),
+        )
+      ) {
         setActiveSessionId(null);
       }
     }
@@ -950,7 +981,12 @@ export function HistoryRoute() {
                     deriveSessionVisualState(session, visualInput);
                   const live = isSessionActiveStatus(visualState.status);
                   const status = classifyVisualState(visualState);
-                  const workspacePath = normalizeWorkspacePath(workspaceMap[session.id] ?? session.cwd);
+                  const workspacePath = resolveSessionWorkspaceForOwner(
+                    workspaceMap,
+                    session.id,
+                    session.cwd,
+                    owner,
+                  );
                   const workspaceName = workspacePath ? workspaceNameFromPath(workspacePath) : "";
                   const ts = lastActivitySec(session);
                   const updatedDisplay =
@@ -971,7 +1007,7 @@ export function HistoryRoute() {
                       bulkMode={bulkMode}
                       bulkBusy={bulkBusy}
                       selected={selectedSessionKeys.has(rowKey)}
-                      pinned={pinnedSessionIds.has(session.id)}
+                      pinned={isSessionPinned(session.id, owner, pinnedSessionIds)}
                       unread={isSessionUnread(session)}
                       live={live}
                       menuOpen={!(live || bulkBusy) && openMenuKey === rowKey}

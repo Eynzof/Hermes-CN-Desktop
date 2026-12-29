@@ -17,6 +17,7 @@ import {
   type SessionFolder,
 } from "@/lib/session-folders";
 import { canUseBareSessionKey, explicitProfile } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 
 export const UNCATEGORIZED_COLLAPSED_STORAGE_KEY = "hermes-cn-ui.uncategorizedCollapsed.v1";
 const UNCATEGORIZED_COLLAPSED_CHANGED_EVENT = "hermes-cn-ui.uncategorizedCollapsed.changed";
@@ -146,7 +147,9 @@ export function applySessionOrganizePlan(input: {
     const previousFolderId = resolveSessionFolderId(current, cleanId, owner);
     if (previousFolderId === targetFolderId) continue;
 
-    delete nextAssignments[cleanId];
+    if (isLegacyBareKeyOwner(owner)) {
+      delete nextAssignments[cleanId];
+    }
     nextAssignments[composite] = targetFolderId;
     movedKeys.add(composite);
     undoEntries.push({
@@ -190,7 +193,9 @@ export function undoSessionOrganizePlan(
     const currentFolderId = resolveSessionFolderId(current, entry.sessionId, entry.profile);
     if (currentFolderId !== entry.appliedFolderId) continue;
     const composite = sessionFolderKey(entry.sessionId, entry.profile);
-    delete nextAssignments[entry.sessionId];
+    if (isLegacyBareKeyOwner(entry.profile)) {
+      delete nextAssignments[entry.sessionId];
+    }
     if (entry.previousFolderId && validFolderIds.has(entry.previousFolderId)) {
       nextAssignments[composite] = entry.previousFolderId;
     } else {
@@ -227,7 +232,7 @@ export function pruneDeletedScopedSessionsFromFolders(
       continue;
     }
     compositeKeys.add(sessionFolderKey(cleanId, rawProfile));
-    if (canUseBareSessionKey(cleanId, rawProfile)) {
+    if (canUseBareSessionKey(cleanId, rawProfile) || isLegacyBareKeyOwner(rawProfile)) {
       safeBareIds.add(cleanId);
     }
   }

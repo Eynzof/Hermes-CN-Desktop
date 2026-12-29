@@ -1,4 +1,6 @@
 import type { SessionSummary } from "@hermes/protocol";
+import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { isLegacyBareKeyOwner } from "@/lib/session-ui-state";
 
 export const RECENT_SESSION_LIMIT = 8;
 
@@ -18,19 +20,39 @@ export function deriveSidebarSessionLists(
   isRunning: (session: SessionSummary) => boolean,
   recentLimit = RECENT_SESSION_LIMIT,
 ): SidebarSessionLists {
-  const sessionById = new Map(sessions.map((session) => [session.id, session]));
-  const pinned = Array.from(pinnedIds).flatMap((id) => {
-    const session = sessionById.get(id);
-    return session ? [session] : [];
-  });
-  const pinnedIdSet = new Set(pinned.map((session) => session.id));
+  const sessionByScopedKey = new Map<string, SessionSummary>();
+  const legacyByBareId = new Map<string, SessionSummary>();
+  for (const session of sessions) {
+    const key = scopedSessionKey({ id: session.id, profile: session.profile });
+    sessionByScopedKey.set(key, session);
+    if (
+      (session.profile === undefined || isLegacyBareKeyOwner(session.profile)) &&
+      !legacyByBareId.has(session.id)
+    ) {
+      legacyByBareId.set(session.id, session);
+    }
+  }
+
+  const pinned: SessionSummary[] = [];
+  const pinnedKeySet = new Set<string>();
+  for (const entry of pinnedIds) {
+    const exact = sessionByScopedKey.get(entry);
+    const matched = exact ?? (parseScopedSessionKey(entry) ? undefined : legacyByBareId.get(entry));
+    if (!matched) continue;
+    const key = scopedSessionKey({ id: matched.id, profile: matched.profile });
+    if (pinnedKeySet.has(key)) continue;
+    pinnedKeySet.add(key);
+    pinned.push(matched);
+  }
+
   const active: SessionSummary[] = [];
   const recent: SessionSummary[] = [];
 
   for (const session of sessions) {
+    const key = scopedSessionKey({ id: session.id, profile: session.profile });
     if (isRunning(session)) {
       active.push(session);
-    } else if (!pinnedIdSet.has(session.id)) {
+    } else if (!pinnedKeySet.has(key)) {
       recent.push(session);
     }
   }

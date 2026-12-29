@@ -81,6 +81,7 @@ import { sessionOwnerKey } from "@/lib/connection-scope";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   readSessionTitleOverrides,
+  resolveSessionTitleOverride,
   subscribeSessionUiStateChanges,
 } from "@/lib/session-ui-state";
 import { voiceAutoTtsFromConfig } from "@/lib/voice";
@@ -430,9 +431,9 @@ export function DetailRoute() {
   const [workspaceRecordVersion, setWorkspaceRecordVersion] = useState(0);
   useEffect(() => subscribeWorkspaceChanges(() => setWorkspaceRecordVersion((version) => version + 1)), []);
   const recordedWorkspace = useMemo(
-    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId]),
+    () => resolveSessionWorkspace(null, [storedSessionId, restSessionId, taskId], ownerProfile),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 本地记录变了要重读
-    [restSessionId, storedSessionId, taskId, workspaceRecordVersion],
+    [ownerProfile, restSessionId, storedSessionId, taskId, workspaceRecordVersion],
   );
   const driftedFrom = healedWorkspaceOrigin(recordedWorkspace, backendWorkspace);
   const driftedFromStatus = useFolderStatus(driftedFrom, ownerProfile);
@@ -441,8 +442,8 @@ export function DetailRoute() {
     // The Projects view indexes sessions by their confirmed workspace.
     if (!storedSessionId || !backendWorkspace) return;
     if (driftedFrom && driftedFromStatus !== "ok") return;
-    rememberSessionWorkspace(storedSessionId, backendWorkspace);
-  }, [backendWorkspace, driftedFrom, driftedFromStatus, storedSessionId]);
+    rememberSessionWorkspace(storedSessionId, backendWorkspace, ownerProfile);
+  }, [backendWorkspace, driftedFrom, driftedFromStatus, ownerProfile, storedSessionId]);
   const sessionWorkspaceMissing = useFolderStatus(sessionWorkspace, ownerProfile) === "missing";
   // 文件夹不存在时不把它当工作区告诉模型，工具实际用的是内核的 cwd。
   const effectiveWorkspace = sessionWorkspaceMissing ? backendWorkspace : sessionWorkspace;
@@ -1101,9 +1102,9 @@ export function DetailRoute() {
     ? sessionDisplayTitle({
         id: sessionData?.id ?? sessionSummary?.id ?? taskId ?? "",
         title:
-          sessionTitleOverrides[sessionData?.id ?? ""] ??
-          sessionTitleOverrides[sessionSummary?.id ?? ""] ??
-          sessionTitleOverrides[restSessionId ?? ""] ??
+          resolveSessionTitleOverride(sessionTitleOverrides, sessionData?.id, ownerProfile) ??
+          resolveSessionTitleOverride(sessionTitleOverrides, sessionSummary?.id, ownerProfile) ??
+          resolveSessionTitleOverride(sessionTitleOverrides, restSessionId, ownerProfile) ??
           sessionData?.title ??
           sessionSummary?.title ?? liveTitle,
         preview: sessionData?.preview ?? sessionSummary?.preview,

@@ -50,7 +50,19 @@ export function useDetailOriginAndRead({
     const key = `${profile}\0${sessionId}\0${activityStamp}`;
     if (lastClearedKeyRef.current === key) return;
     lastClearedKeyRef.current = key;
-    void markSessionRead(queryClient, { id: sessionId, profile });
+    const controller = new AbortController();
+    void markSessionRead(
+      queryClient,
+      { id: sessionId, profile },
+      { signal: controller.signal },
+    ).then(() => {
+      if (controller.signal.aborted && lastClearedKeyRef.current === key) {
+        lastClearedKeyRef.current = null;
+      }
+    });
+    return () => {
+      controller.abort();
+    };
   }, [activityStamp, profile, queryClient, sessionId, unread]);
 
   if (hidden) return undefined;

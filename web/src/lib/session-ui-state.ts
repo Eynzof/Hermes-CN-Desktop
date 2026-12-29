@@ -1,4 +1,6 @@
 import { readUiValue, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
+import { explicitProfile, launchProfile } from "@/lib/session-profile";
 
 const SESSION_TITLE_OVERRIDES_STORAGE_KEY = "hermes-cn-ui.sessionTitleOverrides";
 const PINNED_SESSION_IDS_STORAGE_KEY = "hermes-cn-ui.pinnedSessionIds";
@@ -19,24 +21,59 @@ function writeJSON(key: string, value: unknown): void {
   emitSessionUiStateChange();
 }
 
+/** Legacy bare keys (written prior to composite-key scoping) belong only to the active launch profile. */
+export function isLegacyBareKeyOwner(profile?: string | null): boolean {
+  return explicitProfile(profile) === launchProfile();
+}
+
 export function readSessionTitleOverrides(): Record<string, string> {
   const raw = readJSON<unknown>(SESSION_TITLE_OVERRIDES_STORAGE_KEY, {});
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   return Object.fromEntries(
-    Object.entries(raw as Record<string, unknown>).flatMap(([sessionId, title]) => {
-      const cleanSessionId = sessionId.trim();
+    Object.entries(raw as Record<string, unknown>).flatMap(([sessionKey, title]) => {
+      const cleanSessionKey = sessionKey.trim();
       const cleanTitle = typeof title === "string" ? title.trim() : "";
-      return cleanSessionId && cleanTitle ? [[cleanSessionId, cleanTitle]] : [];
+      return cleanSessionKey && cleanTitle ? [[cleanSessionKey, cleanTitle]] : [];
     }),
   );
 }
 
-export function rememberSessionTitleOverride(sessionId: string, title: string): void {
+/**
+ * Resolve a local title override for `(connection, profile, sessionId)`:
+ * 1. Exact composite key match first.
+ * 2. Legacy bare `sessionId` fallback ONLY when `profile` is the legacy bare-key owner
+ *    (never lets a bare override leak across sibling profiles with colliding IDs).
+ */
+export function resolveSessionTitleOverride(
+  overrides: Readonly<Record<string, string>>,
+  sessionId: string | null | undefined,
+  profile?: string | null,
+): string | undefined {
+  const cleanId = sessionId?.trim();
+  if (!cleanId) return undefined;
+  const scoped = overrides[scopedSessionKey({ id: cleanId, profile })];
+  if (scoped) return scoped;
+  if (profile === undefined || profile === null || isLegacyBareKeyOwner(profile)) {
+    return overrides[cleanId];
+  }
+  return undefined;
+}
+
+export function rememberSessionTitleOverride(
+  sessionId: string,
+  title: string,
+  profile?: string | null,
+): void {
   const cleanSessionId = sessionId.trim();
   const cleanTitle = title.trim();
   if (!cleanSessionId || !cleanTitle) return;
   const overrides = readSessionTitleOverrides();
-  overrides[cleanSessionId] = cleanTitle;
+  const cleanProfile = profile?.trim();
+  if (cleanProfile) {
+    overrides[scopedSessionKey({ id: cleanSessionId, profile: cleanProfile })] = cleanTitle;
+  } else {
+    overrides[cleanSessionId] = cleanTitle;
+  }
   writeJSON(SESSION_TITLE_OVERRIDES_STORAGE_KEY, overrides);
 }
 
@@ -62,25 +99,54 @@ export function writePinnedSessionIds(ids: Iterable<string>): Set<string> {
   return new Set(cleanIds);
 }
 
-export function isSessionPinned(sessionId: string): boolean {
+export function isSessionPinned(
+  sessionId: string,
+  profile?: string | null,
+  pinnedIds?: ReadonlySet<string>,
+): boolean {
   const cleanSessionId = sessionId.trim();
-  return cleanSessionId ? readPinnedSessionIds().has(cleanSessionId) : false;
+  if (!cleanSessionId) return false;
+  const ids = pinnedIds ?? readPinnedSessionIds();
+  if (profile !== undefined && profile !== null) {
+    const key = scopedSessionKey({ id: cleanSessionId, profile });
+    if (ids.has(key)) return true;
+    return isLegacyBareKeyOwner(profile) && ids.has(cleanSessionId);
+  }
+  return ids.has(cleanSessionId) || ids.has(scopedSessionKey({ id: cleanSessionId }));
 }
 
-export function togglePinnedSession(sessionId: string): Set<string> {
+export function togglePinnedSession(sessionId: string, profile?: string | null): Set<string> {
   const cleanSessionId = sessionId.trim();
   const ids = readPinnedSessionIds();
   if (!cleanSessionId) return ids;
+  const cleanProfile = profile?.trim();
+  if (cleanProfile) {
+    const key = scopedSessionKey({ id: cleanSessionId, profile: cleanProfile });
+    const allowBare = isLegacyBareKeyOwner(cleanProfile);
+    const currentlyPinned = ids.has(key) || (allowBare && ids.has(cleanSessionId));
+    if (currentlyPinned) {
+      ids.delete(key);
+      if (allowBare) ids.delete(cleanSessionId);
+    } else {
+      ids.add(key);
+    }
+    return writePinnedSessionIds(ids);
+  }
   if (ids.has(cleanSessionId)) ids.delete(cleanSessionId);
   else ids.add(cleanSessionId);
   return writePinnedSessionIds(ids);
 }
 
-export function pinSession(sessionId: string): Set<string> {
+export function pinSession(sessionId: string, profile?: string | null): Set<string> {
   const cleanSessionId = sessionId.trim();
   const ids = readPinnedSessionIds();
-  if (!cleanSessionId || ids.has(cleanSessionId)) return ids;
-  ids.add(cleanSessionId);
+  if (!cleanSessionId) return ids;
+  const cleanProfile = profile?.trim();
+  const entry = cleanProfile
+    ? scopedSessionKey({ id: cleanSessionId, profile: cleanProfile })
+    : cleanSessionId;
+  if (ids.has(entry)) return ids;
+  ids.add(entry);
   return writePinnedSessionIds(ids);
 }
 
@@ -89,9 +155,39 @@ export function unpinSessions(sessionIds: Iterable<string>): Set<string> {
   let changed = false;
   for (const sessionId of sessionIds) {
     const cleanSessionId = sessionId.trim();
-    if (cleanSessionId && ids.delete(cleanSessionId)) changed = true;
+    if (!cleanSessionId) continue;
+    if (ids.delete(cleanSessionId)) changed = true;
+    const defaultScoped = scopedSessionKey({ id: cleanSessionId });
+    if (ids.delete(defaultScoped)) changed = true;
   }
   return changed ? writePinnedSessionIds(ids) : ids;
+}
+
+/**
+ * P0-6 profile-safe unpinning: removes only each target's exact `(connection, profile, session_id)`
+ * pin entry, plus a legacy bare `id` pin ONLY when that target owns legacy bare keys.
+ */
+export function unpinScopedSessions(
+  targets: Iterable<{ id: string; profile?: string | null }>,
+): Set<string> {
+  const ids = readPinnedSessionIds();
+  let changed = false;
+  for (const target of targets) {
+    const cleanId = target.id.trim();
+    if (!cleanId) continue;
+    const cleanProfile = target.profile?.trim();
+    const scoped = scopedSessionKey({ id: cleanId, profile: cleanProfile });
+    if (ids.delete(scoped)) changed = true;
+    if (!cleanProfile || isLegacyBareKeyOwner(cleanProfile)) {
+      if (ids.delete(cleanId)) changed = true;
+    }
+  }
+  return changed ? writePinnedSessionIds(ids) : ids;
+}
+
+/** Extract the raw session ID from either a bare pin entry or a P0-6 composite pin entry. */
+export function pinEntrySessionId(entry: string): string {
+  return parseScopedSessionKey(entry)?.sessionId ?? entry;
 }
 
 export function subscribeSessionUiStateChanges(listener: () => void): () => void {

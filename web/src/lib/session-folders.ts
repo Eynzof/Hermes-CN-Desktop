@@ -1,11 +1,7 @@
-import {
-  peekUiValue,
-  readUiValue,
-  subscribeUiKey,
-  subscribeUiStore,
-  writeUiValue,
-} from "@/lib/ui-store";
-import { readPinnedSessionIds } from "@/lib/session-ui-state";
+import { peekUiValue, readUiValue, subscribeUiKey, subscribeUiStore, writeUiValue } from "@/lib/ui-store";
+import { sessionStorageKey } from "@/lib/connection-scope";
+import { isSharedSessionId, sessionProfileOf } from "@/lib/session-profile";
+import { isLegacyBareKeyOwner, readPinnedSessionIds } from "@/lib/session-ui-state";
 import { readWorkbenchSessionOrderMap } from "@/lib/workbench-session-order";
 import {
   normalizeWorkspacePath,
@@ -404,43 +400,33 @@ function buildMigratedStateFromLegacy(): { state: SessionGroupingStateV1; hadLeg
   return { state: normalizeSessionGroupingState(state), hadLegacy: true };
 }
 
+const foldersStorageKey = () => sessionStorageKey(SESSION_FOLDERS_STORAGE_KEY);
+
 function writeState(state: SessionGroupingStateV1): SessionGroupingStateV1 {
   const normalized = normalizeSessionGroupingState(state);
-  writeUiValue(SESSION_FOLDERS_STORAGE_KEY, normalized);
+  writeUiValue(foldersStorageKey(), normalized);
   emitChange();
   return normalized;
 }
 
 export function readSessionGroupingState(): SessionGroupingStateV1 {
-  const raw = peekUiValue(SESSION_FOLDERS_STORAGE_KEY);
-  if (raw !== undefined) {
-    return normalizeSessionGroupingState(readUiValue(SESSION_FOLDERS_STORAGE_KEY, null));
-  }
+  const key = foldersStorageKey();
+  const raw = peekUiValue(key);
+  if (raw !== undefined) return normalizeSessionGroupingState(readUiValue(key, null));
   const { state, hadLegacy } = buildMigratedStateFromLegacy();
-  if (hadLegacy) {
-    writeUiValue(SESSION_FOLDERS_STORAGE_KEY, state);
-  }
+  if (hadLegacy) writeUiValue(key, state);
   return state;
 }
 
 export function subscribeSessionFoldersChanges(listener: () => void): () => void {
-  const unsubKey = subscribeUiKey(SESSION_FOLDERS_STORAGE_KEY, listener);
+  const unsubKey = subscribeUiKey(foldersStorageKey(), listener);
   const unsubAll = subscribeUiStore(listener);
-  if (typeof window === "undefined") {
-    return () => {
-      unsubKey();
-      unsubAll();
-    };
-  }
+  if (typeof window === "undefined") return () => { unsubKey(); unsubAll(); };
   window.addEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener);
-  return () => {
-    window.removeEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener);
-    unsubKey();
-    unsubAll();
-  };
+  return () => { window.removeEventListener(SESSION_FOLDERS_CHANGED_EVENT, listener); unsubKey(); unsubAll(); };
 }
 
-/** Resolve which virtual folder a session belongs to (composite key first, bare id fallback). */
+/** Resolve which virtual folder a session belongs to (composite key first, legacy bare fallback for active owner only). */
 export function resolveSessionFolderId(
   state: SessionGroupingStateV1,
   sessionId: string,
@@ -450,7 +436,13 @@ export function resolveSessionFolderId(
   const cleanId = sessionId.trim();
   if (!cleanId) return null;
   const composite = sessionFolderKey(cleanId, profile);
-  const rawFolderId = state.assignments[composite] ?? (includeBareFallback ? state.assignments[cleanId] : undefined);
+  const allowBare =
+    includeBareFallback &&
+    (profile === undefined ||
+      profile === null ||
+      isLegacyBareKeyOwner(profile) ||
+      (!isSharedSessionId(cleanId) && !sessionProfileOf(cleanId)));
+  const rawFolderId = state.assignments[composite] ?? (allowBare ? state.assignments[cleanId] : undefined);
   if (!rawFolderId) return null;
   return state.folders.some((folder) => folder.id === rawFolderId) ? rawFolderId : null;
 }
@@ -576,8 +568,8 @@ export function assignSessionToFolder(
 
   const composite = sessionFolderKey(cleanId, profile);
   const nextAssignments = { ...current.assignments };
-  // Undo can restore a sibling's composite key alongside a legacy assignment.
-  if (!preserveBareKey) delete nextAssignments[cleanId];
+  // Never consume another profile's legacy bare assignment when moving a sibling copy.
+  if (!preserveBareKey && (profile === undefined || profile === null || isLegacyBareKeyOwner(profile))) delete nextAssignments[cleanId];
 
   if (folderId === null) {
     delete nextAssignments[composite];
@@ -609,20 +601,15 @@ export function removeSessionFromGrouping(
   const current = readSessionGroupingState();
   if (!cleanId) return { state: current, previousFolderId: null };
 
-  const previousFolderId = resolveSessionFolderId(current, cleanId, profile, { includeBareFallback: !preserveBareKey });
+  const allowBareDelete = !preserveBareKey && (profile === undefined || profile === null || isLegacyBareKeyOwner(profile));
+  const previousFolderId = resolveSessionFolderId(current, cleanId, profile, { includeBareFallback: allowBareDelete });
   const composite = sessionFolderKey(cleanId, profile);
-  const keep = (key: string) => key !== composite && (preserveBareKey || key !== cleanId);
+  const keep = (key: string) => key !== composite && (!allowBareDelete || key !== cleanId);
 
   const nextAssignments = { ...current.assignments };
   let changed = false;
-  if (composite in nextAssignments) {
-    delete nextAssignments[composite];
-    changed = true;
-  }
-  if (!preserveBareKey && cleanId in nextAssignments) {
-    delete nextAssignments[cleanId];
-    changed = true;
-  }
+  if (composite in nextAssignments) { delete nextAssignments[composite]; changed = true; }
+  if (allowBareDelete && cleanId in nextAssignments) { delete nextAssignments[cleanId]; changed = true; }
 
   const nextPinnedTopOrder = current.pinnedTopOrder.filter((entry) => {
     if (!entry.startsWith(PIN_TOP_PREFIX)) return true;

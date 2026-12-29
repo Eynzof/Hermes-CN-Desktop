@@ -1,5 +1,6 @@
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { scopedSessionKey } from "@/lib/session-key";
+import { explicitProfile, isSharedSessionId, sessionProfileOf } from "@/lib/session-profile";
 import { atom } from "jotai";
 import type { HermesMessagePart, HermesUIMessage, SessionSummary } from "@hermes/protocol";
 import { resolvePersistentSessionId, resolveSessionIdAliases } from "@/lib/session-map";
@@ -11,7 +12,7 @@ import {
   type ChatSessionRuntime,
   type StreamStatus,
 } from "@/stores/chat";
-import type { CliDelegationEntry } from "@/stores/cli-delegations";
+import { delegationsForProfile, type CliDelegationEntry } from "@/stores/cli-delegations";
 import type { SubagentProgress } from "@/stores/subagents";
 
 export type SessionVisualStatus =
@@ -81,13 +82,30 @@ export function hasRunningTool(runtime: ChatSessionRuntime): boolean {
   );
 }
 
+function runtimeOwnerMatches(
+  sessionId: string,
+  runtimeSessionId: string,
+  runtimeOwnerProfile: string | undefined,
+  expectedOwner: string | undefined,
+): boolean {
+  if (!expectedOwner) return true;
+  const declared = runtimeOwnerProfile?.trim();
+  if (declared) return explicitProfile(declared) === expectedOwner;
+  if (isSharedSessionId(sessionId) || isSharedSessionId(runtimeSessionId)) {
+    return explicitProfile(undefined) === expectedOwner;
+  }
+  const recorded = sessionProfileOf(runtimeSessionId) ?? sessionProfileOf(sessionId);
+  return !recorded || explicitProfile(recorded) === expectedOwner;
+}
+
 function findRuntimeForSession(
   sessionId: string,
   runtimeBySession: ChatRuntimeBySession,
   ownerProfile?: string,
 ): ChatSessionRuntime | undefined {
+  const expectedOwner = ownerProfile ? explicitProfile(ownerProfile) : undefined;
   for (const [runtimeSessionId, runtime] of Object.entries(runtimeBySession)) {
-    if (ownerProfile && runtime.ownerProfile && runtime.ownerProfile !== ownerProfile) continue;
+    if (!runtimeOwnerMatches(sessionId, runtimeSessionId, runtime.ownerProfile, expectedOwner)) continue;
     if (
       runtimeSessionId === sessionId ||
       resolvePersistentSessionId(runtimeSessionId) === sessionId
@@ -166,7 +184,10 @@ export function deriveSessionVisualState(
     pendingApprovalCount + pendingClarificationCount + pendingSecretCount;
 
   const subagents = collectUniqueSessionEntries(session.id, input.subagentsBySession);
-  const cliDelegations = collectUniqueSessionEntries(session.id, input.cliDelegationsBySession);
+  const cliDelegations = delegationsForProfile(
+    collectUniqueSessionEntries(session.id, input.cliDelegationsBySession),
+    explicitProfile(owner),
+  );
   const activeSubagents = subagents.filter(
     (item) => item.status === "queued" || item.status === "running",
   ).length;
@@ -519,12 +540,13 @@ export function findSummaryForSession(
   summaryBySession: ChatSessionSummaryMap,
   ownerProfile?: string,
 ): ChatSessionSummary | undefined {
+  const expectedOwner = ownerProfile ? explicitProfile(ownerProfile) : undefined;
   const direct = summaryBySession[sessionId];
-  if (direct && (!ownerProfile || !direct.ownerProfile || direct.ownerProfile === ownerProfile)) {
+  if (direct && runtimeOwnerMatches(sessionId, sessionId, direct.ownerProfile, expectedOwner)) {
     return direct;
   }
   for (const [runtimeSessionId, summary] of Object.entries(summaryBySession)) {
-    if (ownerProfile && summary.ownerProfile && summary.ownerProfile !== ownerProfile) continue;
+    if (!runtimeOwnerMatches(sessionId, runtimeSessionId, summary.ownerProfile, expectedOwner)) continue;
     if (resolvePersistentSessionId(runtimeSessionId) === sessionId) {
       return summary;
     }
@@ -536,7 +558,11 @@ export function isSessionRunningFromSummary(
   session: SessionSummary,
   summaryBySession: ChatSessionSummaryMap = {},
 ): boolean {
-  const summary = findSummaryForSession(session.id, summaryBySession);
+  const summary = findSummaryForSession(
+    session.id,
+    summaryBySession,
+    session.profile?.trim() || undefined,
+  );
   if (summary) return summary.running;
   return session.is_active === true && session.message_count === 0;
 }

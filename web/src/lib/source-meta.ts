@@ -56,10 +56,48 @@ const KNOWN: Record<string, Omit<SourceMeta, "key">> = {
   dingtalk: { label: "钉钉", group: "im", tone: "dingtalk" },
 };
 
+const NON_IM_PLATFORM_KEYS = new Set([
+  "api_server",
+  "api-server",
+  "apiserver",
+  "http",
+  "ws",
+  "websocket",
+  "webhook_server",
+  "gateway",
+  "local",
+  "web",
+  "gui",
+  "desktop",
+  "cli",
+  "tui",
+  "cron",
+  "dashboard",
+  "api",
+  "mobile",
+  "unknown",
+]);
+
 export function canonicalChannelKey(source: string | undefined | null): string {
   const key = (source ?? "").trim().toLowerCase();
   if (!key) return "unknown";
   return CHANNEL_ALIASES[key] ?? key;
+}
+
+/**
+ * Parse a `status.gateway_platforms` key (which may be profile-namespaced like
+ * `"alpha:weixin"` or `"work:feishu"`) into its canonical IM channel key.
+ * Returns `null` for non-IM services such as `api_server`, `web`, or `cli`.
+ */
+export function parseStatusPlatformChannelKey(rawKey: string | undefined | null): string | null {
+  const trimmed = (rawKey ?? "").trim().toLowerCase();
+  if (!trimmed) return null;
+  const lastColon = trimmed.lastIndexOf(":");
+  const bare = lastColon >= 0 ? trimmed.slice(lastColon + 1).trim() : trimmed;
+  if (!bare || NON_IM_PLATFORM_KEYS.has(bare)) return null;
+  const canonical = canonicalChannelKey(bare);
+  if (!canonical || canonical === "unknown" || NON_IM_PLATFORM_KEYS.has(canonical)) return null;
+  return getSourceMeta(canonical).group === "im" ? canonical : null;
 }
 
 export function getSourceMeta(source: string | undefined | null): SourceMeta {
@@ -153,14 +191,29 @@ export function sessionChannelKey(
   return canonicalChannelKey(session.source);
 }
 
+/**
+ * Every source/channel filter key that matches `session` under
+ * `sessionMatchesChannelFilter`. Ensures filter chips and list filtering
+ * always use the exact same predicate.
+ */
+export function sessionSourceFilterKeys(
+  session: Pick<SessionSummary, "source" | "initiated_client_kind" | "last_client_kind">,
+): string[] {
+  const primary = canonicalChannelKey(session.source);
+  const keys = [primary];
+  if (isMobileSession(session) && primary !== MOBILE_CHANNEL_KEY) {
+    keys.push(MOBILE_CHANNEL_KEY);
+  }
+  return keys;
+}
+
 export function sessionMatchesChannelFilter(
   session: Pick<SessionSummary, "source" | "initiated_client_kind" | "last_client_kind">,
   channelKey: string | null | undefined,
 ): boolean {
   if (!channelKey) return true;
   const target = canonicalChannelKey(channelKey);
-  if (target === MOBILE_CHANNEL_KEY) return isMobileSession(session);
-  return canonicalChannelKey(session.source) === target;
+  return sessionSourceFilterKeys(session).includes(target);
 }
 
 export function groupSourcesByCategory(

@@ -1,12 +1,25 @@
 import {
   deleteSessionFenced,
   describeSessionMutationError,
+  patchSessionFenced,
   type SessionRef,
 } from "@/lib/session-mutations";
+import {
+  assertConnectionFence,
+  captureConnectionFence,
+  isConnectionFenceValid,
+  isConnectionSwitchedError,
+  type BackendConnectionFence,
+} from "@/lib/connection-fence";
+import { runtime } from "@/lib/runtime";
 import { scopedSessionKey } from "@/lib/session-key";
 import { explicitProfile } from "@/lib/session-profile";
 import { deleteJSON, postJSON } from "@/lib/transport";
 import { MutationOkResponse } from "@hermes/protocol";
+
+function isRemoteConnection(): boolean {
+  return typeof window !== "undefined" && runtime.isRemote();
+}
 
 // v1.0 内核在没有网关的 Desktop 后端里，每次删除都要拿 profile 的独占维护锁；
 // 并发删除会互相撞锁，返回 409 "Exclusive maintenance refused"。和上游 Desktop
@@ -19,6 +32,7 @@ export type SessionTarget = string | SessionRef;
 export interface NormalizedSessionTarget {
   id: string;
   profile?: string;
+  connection?: string;
   key: string;
 }
 
@@ -38,11 +52,14 @@ export interface DeleteSessionsResult {
   failedTargets: Array<NormalizedSessionTarget & { error: string }>;
   successCount: number;
   failureCount: number;
+  abortedByConnectionSwitch: boolean;
+  fence: BackendConnectionFence;
 }
 
 export interface ArchiveTargetRef {
   id: string;
   profile: string;
+  connection: string;
   key: string;
   cacheProfile?: string;
 }
@@ -61,6 +78,8 @@ export interface ArchiveSessionsResult {
   failed: ArchiveSessionsFailure[];
   successCount: number;
   failureCount: number;
+  abortedByConnectionSwitch: boolean;
+  fence: BackendConnectionFence;
 }
 
 /**
@@ -103,34 +122,52 @@ function groupNormalizedTargetsByProfile<T extends { profile?: string }>(
 }
 
 // v1.0 内核的 DELETE 必须带 mutation-snapshot 读到的修改凭据，裸 DELETE 一律 409。
-export async function deleteSessionRequest(id: string, profile?: string): Promise<void> {
-  await deleteSessionFenced({ id, profile });
+export async function deleteSessionRequest(
+  id: string,
+  profile?: string,
+  fence?: BackendConnectionFence,
+): Promise<void> {
+  await deleteSessionFenced({ id, profile }, undefined, undefined, undefined, { fence });
 }
 
 export async function deleteSessionsInBatches(
   ids: Iterable<SessionTarget>,
-  deleteOne: (id: string, profile?: string) => Promise<void> = deleteSessionRequest,
+  deleteOne?: (id: string, profile?: string) => Promise<void>,
   concurrency = DELETE_SESSION_CONCURRENCY,
 ): Promise<DeleteSessionsResult> {
-  const targets = groupNormalizedTargetsByProfile(normalizeSessionTargets(ids));
+  const fence = captureConnectionFence();
+  const targets = groupNormalizedTargetsByProfile(normalizeSessionTargets(ids)).map((target) => ({
+    ...target,
+    connection: fence.connectionScope,
+  }));
   const requestedIds = targets.map((target) => target.id);
   const succeededKeys = new Set<string>();
   const failedByKey = new Map<string, NormalizedSessionTarget & { error: string }>();
   const workers = Math.max(1, Math.floor(concurrency));
   let cursor = 0;
+  let abortedByConnectionSwitch = false;
+  const runDelete = deleteOne ?? ((id: string, profile?: string) => deleteSessionRequest(id, profile, fence));
 
   async function runWorker(): Promise<void> {
     while (cursor < targets.length) {
+      if (abortedByConnectionSwitch || !isConnectionFenceValid(fence)) {
+        abortedByConnectionSwitch = true;
+        break;
+      }
       const target = targets[cursor]!;
       cursor += 1;
       try {
-        await deleteOne(target.id, target.profile);
+        await runDelete(target.id, target.profile);
         succeededKeys.add(target.key);
       } catch (error) {
+        if (isConnectionSwitchedError(error) || !isConnectionFenceValid(fence)) {
+          abortedByConnectionSwitch = true;
+        }
         failedByKey.set(target.key, {
           ...target,
           error: describeSessionMutationError(error),
         });
+        if (abortedByConnectionSwitch) break;
       }
     }
   }
@@ -138,6 +175,15 @@ export async function deleteSessionsInBatches(
   await Promise.all(
     Array.from({ length: Math.min(workers, targets.length) }, () => runWorker()),
   );
+
+  if (abortedByConnectionSwitch) {
+    const abortMessage = describeSessionMutationError("connection_switched");
+    for (const target of targets) {
+      if (!succeededKeys.has(target.key) && !failedByKey.has(target.key)) {
+        failedByKey.set(target.key, { ...target, error: abortMessage });
+      }
+    }
+  }
 
   const succeededTargets = targets.filter((target) => succeededKeys.has(target.key));
   const failedTargets = targets.flatMap((target) => {
@@ -159,6 +205,8 @@ export async function deleteSessionsInBatches(
     failedTargets,
     successCount: succeededTargets.length,
     failureCount: failedTargets.length,
+    abortedByConnectionSwitch,
+    fence,
   };
 }
 
@@ -166,7 +214,16 @@ export async function archiveSessionRequest(
   id: string,
   profile: string,
   archived: boolean,
+  fence?: BackendConnectionFence,
 ): Promise<void> {
+  assertConnectionFence(fence);
+  // Core's HTTP router does not expose POST/DELETE /api/sessions/{id}/archive
+  // (that subresource is intercepted locally by Desktop's Rust api_proxy only
+  // when not in remote mode). In Remote mode, archive via Core's fenced PATCH.
+  if (isRemoteConnection()) {
+    await patchSessionFenced({ id, profile }, { archived }, undefined, undefined, { fence });
+    return;
+  }
   const path = `/api/sessions/${encodeURIComponent(id)}/archive?profile=${encodeURIComponent(profile)}`;
   if (archived) {
     await postJSON(path, {}, MutationOkResponse);
@@ -178,21 +235,23 @@ export async function archiveSessionRequest(
 export async function archiveSessionsInBatches(
   rawTargets: Iterable<{ id: string; profile?: string | null; cacheProfile?: string }>,
   archived: boolean,
-  archiveOne: (id: string, profile: string, archived: boolean) => Promise<void> = archiveSessionRequest,
+  archiveOne?: (id: string, profile: string, archived: boolean) => Promise<void>,
   onProgress?: (completed: number, total: number) => void,
 ): Promise<ArchiveSessionsResult> {
+  const fence = captureConnectionFence();
   const seen = new Set<string>();
   const normalized: ArchiveTargetRef[] = [];
   for (const raw of rawTargets) {
     const id = raw.id.trim();
     if (!id) continue;
     const profile = explicitProfile(raw.profile);
-    const key = scopedSessionKey({ id, profile });
+    const key = scopedSessionKey({ id, profile, connection: fence.connectionScope });
     if (seen.has(key)) continue;
     seen.add(key);
     normalized.push({
       id,
       profile,
+      connection: fence.connectionScope,
       key,
       ...(raw.cacheProfile ? { cacheProfile: raw.cacheProfile } : {}),
     });
@@ -202,12 +261,29 @@ export async function archiveSessionsInBatches(
   const succeededTargets: ArchiveTargetRef[] = [];
   const failed: ArchiveSessionsFailure[] = [];
   let completed = 0;
+  let abortedByConnectionSwitch = false;
+  const runArchive = archiveOne ?? ((id: string, profile: string, arch: boolean) => archiveSessionRequest(id, profile, arch, fence));
 
   for (const target of ordered) {
+    if (abortedByConnectionSwitch || !isConnectionFenceValid(fence)) {
+      abortedByConnectionSwitch = true;
+      failed.push({
+        id: target.id,
+        profile: target.profile,
+        key: target.key,
+        error: describeSessionMutationError("connection_switched"),
+      });
+      completed += 1;
+      onProgress?.(completed, ordered.length);
+      continue;
+    }
     try {
-      await archiveOne(target.id, target.profile, archived);
+      await runArchive(target.id, target.profile, archived);
       succeededTargets.push(target);
     } catch (error) {
+      if (isConnectionSwitchedError(error) || !isConnectionFenceValid(fence)) {
+        abortedByConnectionSwitch = true;
+      }
       failed.push({
         id: target.id,
         profile: target.profile,
@@ -226,6 +302,8 @@ export async function archiveSessionsInBatches(
     failed,
     successCount: succeededTargets.length,
     failureCount: failed.length,
+    abortedByConnectionSwitch,
+    fence,
   };
 }
 
