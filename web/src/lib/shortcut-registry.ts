@@ -54,6 +54,17 @@ export interface RegisteredShortcutMeta extends ShortcutMetadata {
   capture: boolean;
 }
 
+export interface EscapeHandlerRegistration {
+  /** Diagnostic identifier (e.g. "composer.classic-esc-stop"). */
+  id: string;
+  /** Higher priority runs earlier; use negative values (e.g. -100) for lowest-priority fallbacks. */
+  priority?: number;
+  /** Allow firing while focus is inside an editable element (default false). */
+  allowInEditable?: boolean;
+  /** Return `true` if Escape was handled (stops lower-priority Escape handlers). */
+  handler: (event: KeyboardEvent) => boolean | void;
+}
+
 interface InternalEntry
   extends Required<
     Pick<
@@ -245,6 +256,34 @@ export function registerGlobalShortcut(reg: GlobalShortcutRegistration): () => v
     syncListeners();
     notifyRegistryChange();
   };
+}
+
+/**
+ * Register a layered bare-Escape handler on the unified IME-safe shortcut registry.
+ * Higher `priority` runs first; once a handler returns `true` or calls `preventDefault()`,
+ * lower-priority Escape handlers (such as `priority: -100` classic Esc-to-stop) do not fire.
+ */
+export function registerEscapeHandler(reg: EscapeHandlerRegistration): () => void {
+  return registerGlobalShortcut({
+    id: reg.id,
+    priority: reg.priority ?? 0,
+    capture: false,
+    allowInEditable: reg.allowInEditable ?? false,
+    allowDuringIme: false,
+    handler: (event) => {
+      if (
+        event.defaultPrevented ||
+        event.key !== "Escape" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return false;
+      }
+      return reg.handler(event);
+    },
+  });
 }
 
 /** Subscribe to shortcut registration / unregistration changes (for live cheatsheet updates). */

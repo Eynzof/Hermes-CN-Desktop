@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import {
   errorNoticeSignature,
   presentError,
@@ -168,6 +169,42 @@ function ActionButtonInner({
   );
 }
 
+function ErrorDetailDisclosure({ detail }: { detail: string }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+
+  return (
+    <div
+      ref={rootRef}
+      className={s.errorDetail}
+      data-open={open ? "true" : undefined}
+      data-testid="error-detail-disclosure"
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className={ns.errorDetailToggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <CollapsibleChevron open={open} lockstep size={12} />
+        <span>详情</span>
+      </button>
+      <Collapsible
+        open={open}
+        speed="fast"
+        progressTargetRef={rootRef}
+        anchorRef={triggerRef}
+      >
+        <pre id={panelId}>{detail}</pre>
+      </Collapsible>
+    </div>
+  );
+}
+
 export interface ErrorNoticeProps {
   text: string;
   onRetry?: () => void;
@@ -177,8 +214,10 @@ export interface ErrorNoticeProps {
   isLatest?: boolean;
   /** Count of consecutive identical errors folded into this notice; renders `×N` badge when > 1. */
   repeatCount?: number;
-  /** Optional `/compress` handler; falls back to copying `/compress` with inline guidance. */
+  /** Optional `/compress` handler; falls back to copying `/compress` with inline guidance only when `compressDisabled` is not set. */
   onCompress?: () => void;
+  /** Explicit disable flag for `/compress` (e.g. busy turn or read-only locked session); hides the action without falling back to clipboard guidance. */
+  compressDisabled?: boolean;
   /** Optional custom navigation handler for in-app routes. */
   onNavigate?: (to: string) => void;
 }
@@ -190,6 +229,7 @@ export function ErrorNotice({
   isLatest,
   repeatCount = 1,
   onCompress,
+  compressDisabled,
   onNavigate,
 }: ErrorNoticeProps) {
   const [compressFeedback, setCompressFeedback] = useState("");
@@ -212,10 +252,14 @@ export function ErrorNotice({
   let primaryAction: ErrorPresentationAction | undefined;
   let secondaryAction: ErrorPresentationAction | undefined;
   if (!isSettled) {
-    if (shown.action) {
-      primaryAction = shown.action;
+    const primaryCandidate =
+      shown.action?.kind === "compress_session" && compressDisabled
+        ? undefined
+        : shown.action;
+    if (primaryCandidate) {
+      primaryAction = primaryCandidate;
       secondaryAction =
-        shown.action.kind === "compress_session"
+        primaryCandidate.kind === "compress_session"
           ? shown.secondaryAction
           : showRetry
             ? { kind: "retry", label: "重试" }
@@ -247,6 +291,7 @@ export function ErrorNotice({
         }
         return;
       case "compress_session":
+        if (compressDisabled) return;
         if (onCompress) {
           onCompress();
           return;
@@ -279,10 +324,7 @@ export function ErrorNotice({
       </div>
       <div className={s.systemNoticeText}>{shown.hint}</div>
       {shown.detail && shown.detail !== shown.title ? (
-        <details className={s.errorDetail}>
-          <summary>详情</summary>
-          <pre>{shown.detail}</pre>
-        </details>
+        <ErrorDetailDisclosure detail={shown.detail} />
       ) : null}
       {primaryAction || secondaryAction ? (
         <div className={ns.actionsRow} data-testid="error-notice-actions">

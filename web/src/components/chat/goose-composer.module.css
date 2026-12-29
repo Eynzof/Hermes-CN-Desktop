@@ -1895,6 +1895,11 @@ button.toolButton:hover:not(:disabled),
   padding: 0 12px;
 }
 
+.sendButton[data-mode="stop"][data-classic-stop="true"] {
+  min-width: 72px;
+  padding: 0 12px;
+}
+
 .sendButton[data-mode="stop"]:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--composer-send-accent) 84%, var(--h-text));
   background: color-mix(in srgb, var(--composer-send-accent) 84%, var(--h-text));
@@ -2029,6 +2034,16 @@ button.toolButton:hover:not(:disabled),
 
   .sendButton span {
     display: none;
+  }
+
+  .sendButton[data-mode="stop"][data-classic-stop="true"] {
+    width: auto;
+    min-width: 68px;
+    padding: 0 12px;
+  }
+
+  .sendButton[data-mode="stop"][data-classic-stop="true"] span {
+    display: inline;
   }
 }
 

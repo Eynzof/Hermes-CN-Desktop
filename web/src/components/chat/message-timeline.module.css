@@ -1390,11 +1390,6 @@
   color: var(--h-text-3);
 }
 
-.errorDetail summary {
-  cursor: pointer;
-  user-select: none;
-}
-
 .errorDetail pre {
   margin: 4px 0 0;
   padding: 8px;
