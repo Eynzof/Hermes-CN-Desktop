@@ -468,9 +468,9 @@ export const BUILTIN_CN_PROVIDERS: ProviderPreset[] = [
     // 2026-12-29 核对 siliconflow.cn/pricing 与 release notes：原 Qwen/Qwen3-Coder-480B-A35B-Instruct 已于 4 月 22 日下线。
     defaultModel: "deepseek-ai/DeepSeek-V4.1-Flash",
     models: [
-      { id: "deepseek-ai/DeepSeek-V4.1-Flash", contextWindow: 1_049_000, supportsTools: true, supportsVision: true, supportsReasoning: true },
-      { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
-      { id: "deepseek-ai/DeepSeek-V4-Flash", contextWindow: 1_049_000, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4.1-Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
+      { id: "deepseek-ai/DeepSeek-V4-Flash", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.3-Flash", contextWindow: 1_048_576, supportsTools: true, supportsVision: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.3", contextWindow: 1_048_576, supportsTools: true, supportsReasoning: true },
       { id: "zai-org/GLM-5.2", supportsTools: true, supportsReasoning: true },

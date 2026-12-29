@@ -188,14 +188,20 @@ describe("builtin provider catalog", () => {
         }),
         expect.objectContaining({
           id: "deepseek-ai/DeepSeek-V4.1-Flash",
-          contextWindow: 1_049_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsVision: true,
           supportsReasoning: true,
         }),
         expect.objectContaining({
+          id: "deepseek-ai/DeepSeek-V4-Pro",
+          contextWindow: 1_048_576,
+          supportsTools: true,
+          supportsReasoning: true,
+        }),
+        expect.objectContaining({
           id: "deepseek-ai/DeepSeek-V4-Flash",
-          contextWindow: 1_049_000,
+          contextWindow: 1_048_576,
           supportsTools: true,
           supportsReasoning: true,
         }),

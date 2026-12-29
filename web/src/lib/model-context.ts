@@ -126,9 +126,18 @@ const LEGACY_BUILTIN_CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
     "qwen-vl-max": 131_072,
   },
   "alibaba-coding-cn": {
+    "qwen3.8-max": 1_000_000,
+    "qwen3.8-flash": 1_000_000,
     "qwen3-coder-plus": 1_000_000,
     "qwen3-coder-next": 262_144,
     "glm-4.7": 202_752,
+  },
+  ccsub: {
+    "gpt-6.3-astra": 1_050_000,
+    "gpt-6.2-astra": 1_050_000,
+    "gpt-6.2-sol": 1_050_000,
+    "gpt-6.1-terra": 1_050_000,
+    "gpt-5.6-sol": 1_050_000,
   },
   "kimi-for-coding": {
     "kimi-k2-0905-preview": 262_144,
@@ -139,6 +148,12 @@ const LEGACY_BUILTIN_CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
   "minimax-cn": {
     "MiniMax-M4-Highspeed": 1_000_000,
   },
+  "opencode-go": {
+    "glm-5.2": 204_800,
+    "glm-5.1": 204_800,
+    "kimi-k2.7-code": 262_144,
+    "mimo-v2.5-pro": 1_048_576,
+  },
   "zai-coding-cn": {
     "glm-5.3-flashx": 1_000_000,
   },
@@ -146,6 +161,17 @@ const LEGACY_BUILTIN_CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
     "Qwen/Qwen3-Coder-480B-A35B-Instruct": 262_144,
   },
 };
+
+function ownNestedLookup<T>(
+  table: Record<string, Record<string, T>>,
+  providerKey: string,
+  modelId: string,
+): T | undefined {
+  if (!Object.hasOwn(table, providerKey)) return undefined;
+  const providerMap = table[providerKey];
+  if (!providerMap || !Object.hasOwn(providerMap, modelId)) return undefined;
+  return providerMap[modelId];
+}
 
 function modelContextFromBuiltinCatalog(selection: ModelContextSelection): number | undefined {
   const matchingProviders = BUILTIN_PROVIDER_CATALOG.providers.filter(
@@ -162,14 +188,16 @@ function modelContextFromBuiltinCatalog(selection: ModelContextSelection): numbe
 
   for (const provider of matchingProviders) {
     const providerKey = normalizeProviderId(provider.id);
-    const canonicalModelId = LEGACY_BUILTIN_MODEL_ALIASES[providerKey]?.[selection.model];
-    if (canonicalModelId) {
+    const canonicalModelId = ownNestedLookup(LEGACY_BUILTIN_MODEL_ALIASES, providerKey, selection.model);
+    if (typeof canonicalModelId === "string" && canonicalModelId) {
       const aliased = provider.models.find((item) => item.id === canonicalModelId);
       if (aliased?.contextWindow) return aliased.contextWindow;
     }
 
-    const legacyContext = LEGACY_BUILTIN_CONTEXT_WINDOWS[providerKey]?.[selection.model];
-    if (legacyContext) return legacyContext;
+    const legacyContext = ownNestedLookup(LEGACY_BUILTIN_CONTEXT_WINDOWS, providerKey, selection.model);
+    if (typeof legacyContext === "number" && Number.isFinite(legacyContext) && legacyContext > 0) {
+      return legacyContext;
+    }
   }
   return undefined;
 }
