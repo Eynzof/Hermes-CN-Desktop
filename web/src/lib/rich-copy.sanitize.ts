@@ -1,4 +1,5 @@
 import type { ChatImageItem, ChatMessage } from "@/components/chat/chat-types";
+import { isLikelyLocalFilePath } from "@/lib/message-images";
 
 export const SAFE_HREF_RE = /^(?:https?:|mailto:)/i;
 
@@ -10,7 +11,12 @@ export const DROP_TAGS = new Set([
 
 const SVG_DROP_TAGS = new Set(["script", "foreignobject", "image", "use", "animate", "set", "a"]);
 const FORBIDDEN_ATTRS = new Set(["srcset", "poster", "background", "ping", "action", "formaction"]);
-const UNSAFE_CSS_VALUE_RE = /url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:|-moz-binding/i;
+const UNSAFE_CSS_VALUE_RE =
+  /url\s*\(|(?:-(?:webkit|moz)-)?image-set\s*\(|expression\s*\(|@import|javascript:|behavior\s*:|-moz-binding/i;
+
+export function trimOuterAsciiWs(text: string): string {
+  return text.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "");
+}
 
 export function escapeHtmlText(text: string): string {
   return text
@@ -24,12 +30,37 @@ export function escapeHtmlAttr(value: string): string {
   return escapeHtmlText(value).replace(/"/g, "&quot;");
 }
 
+function stripCssFunctionCall(cssText: string, fnPattern: RegExp, replacement: string): string {
+  let out = "";
+  let pos = 0;
+  while (pos < cssText.length) {
+    fnPattern.lastIndex = pos;
+    const match = fnPattern.exec(cssText);
+    if (!match) {
+      out += cssText.slice(pos);
+      break;
+    }
+    out += cssText.slice(pos, match.index);
+    let depth = 1;
+    let cursor = match.index + match[0].length;
+    while (cursor < cssText.length && depth > 0) {
+      const ch = cssText[cursor];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+      cursor += 1;
+    }
+    out += replacement;
+    pos = cursor;
+  }
+  return out;
+}
+
 export function stripUnsafeCss(cssText: string): string {
-  return cssText
-    .replace(/@import[^;]*;?/gi, "")
-    .replace(/url\s*\([^)]*\)/gi, "none")
-    .replace(/expression\s*\([^)]*\)/gi, "")
-    .replace(/javascript\s*:/gi, "");
+  let out = cssText.replace(/@import[^;]*;?/gi, "");
+  out = stripCssFunctionCall(out, /(?:-(?:webkit|moz)-)?image-set\s*\(/gi, "none");
+  out = stripCssFunctionCall(out, /url\s*\(/gi, "none");
+  out = stripCssFunctionCall(out, /expression\s*\(/gi, "");
+  return out.replace(/javascript\s*:/gi, "");
 }
 
 function sanitizeInlineStyleAttr(raw: string): string {
@@ -134,6 +165,38 @@ export function sanitizeHtmlInTemplate(
     return tpl.content;
   })();
 
+  const sanitizeElementAttrs = (el: Element, tag: string) => {
+    for (const attr of Array.from(el.attributes)) {
+      const lower = attr.name.toLowerCase();
+      if (lower.startsWith("on") || FORBIDDEN_ATTRS.has(lower)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (lower === "style") {
+        const cleaned = sanitizeInlineStyleAttr(attr.value);
+        if (cleaned) el.setAttribute("style", cleaned);
+        else el.removeAttribute("style");
+        continue;
+      }
+      if (lower === "href" || lower === "xlink:href") {
+        if (tag !== "a" || !SAFE_HREF_RE.test(attr.value.trim())) {
+          el.removeAttribute(attr.name);
+        }
+        continue;
+      }
+      if (lower === "src") {
+        if (tag === "img") {
+          const rawSrc = attr.value.trim();
+          if (rawSrc) {
+            el.setAttribute("data-rich-copy-src", rawSrc);
+            imageSources.add(rawSrc);
+          }
+        }
+        el.removeAttribute("src");
+      }
+    }
+  };
+
   const walk = (container: ParentNode) => {
     for (const child of Array.from(container.childNodes)) {
       if (child.nodeType !== 1) continue;
@@ -172,40 +235,15 @@ export function sanitizeHtmlInTemplate(
         continue;
       }
 
-      for (const attr of Array.from(el.attributes)) {
-        const lower = attr.name.toLowerCase();
-        if (lower.startsWith("on") || FORBIDDEN_ATTRS.has(lower)) {
-          el.removeAttribute(attr.name);
-          continue;
-        }
-        if (lower === "style") {
-          const cleaned = sanitizeInlineStyleAttr(attr.value);
-          if (cleaned) el.setAttribute("style", cleaned);
-          else el.removeAttribute("style");
-          continue;
-        }
-        if (lower === "href" || lower === "xlink:href") {
-          if (tag !== "a" || !SAFE_HREF_RE.test(attr.value.trim())) {
-            el.removeAttribute(attr.name);
-          }
-          continue;
-        }
-        if (lower === "src") {
-          if (tag === "img") {
-            const rawSrc = attr.value.trim();
-            if (rawSrc) {
-              el.setAttribute("data-rich-copy-src", rawSrc);
-              imageSources.add(rawSrc);
-            }
-          }
-          el.removeAttribute("src");
-        }
-      }
-
+      sanitizeElementAttrs(el, tag);
       walk(el);
     }
   };
 
+  // 若抽取了单个 <article> 根节点，必须对根节点自身同样执行属性清洗（防 onclick / image-set）。
+  if (root instanceof Element) {
+    sanitizeElementAttrs(root, root.tagName.toLowerCase());
+  }
   walk(root);
 
   const bodyHtml =
@@ -387,15 +425,23 @@ export function markdownToRichHtml(markdown: string): string {
 
     if (line.includes("|") && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]!)) {
       const headers = splitTableCells(line);
+      const alignments = splitTableCells(lines[i + 1]!).map((cell) => {
+        const c = cell.replace(/\s+/g, "");
+        if (c.startsWith(":") && c.endsWith(":")) return "center";
+        if (c.endsWith(":")) return "right";
+        return "";
+      });
+      const alignAttr = (idx: number) =>
+        alignments[idx] ? ` style="text-align:${alignments[idx]}"` : "";
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim()) {
         rows.push(splitTableCells(lines[i]!));
         i += 1;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${escapeMarkdownInline(h)}</th>`).join("")}</tr></thead>`;
+      const thead = `<thead><tr>${headers.map((h, idx) => `<th${alignAttr(idx)}>${escapeMarkdownInline(h)}</th>`).join("")}</tr></thead>`;
       const tbody = rows.length
-        ? `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${escapeMarkdownInline(c)}</td>`).join("")}</tr>`).join("")}</tbody>`
+        ? `<tbody>${rows.map((r) => `<tr>${r.map((c, idx) => `<td${alignAttr(idx)}>${escapeMarkdownInline(c)}</td>`).join("")}</tr>`).join("")}</tbody>`
         : "";
       out.push(`<table>${thead}${tbody}</table>`);
       continue;
@@ -461,11 +507,54 @@ function imageBlockHtml(image: ChatImageItem): string {
   return `<p><img src="${escapeHtmlAttr(src)}"${alt ? ` alt="${escapeHtmlAttr(alt)}"` : ""}></p>`;
 }
 
+function stripLocalImagesInInlineText(line: string): string {
+  // 跳过行内代码 `...`，仅替换普通文本中指向本地文件系统路径的 Markdown 图片语法。
+  const codeTokens: string[] = [];
+  let work = line.replace(/`[^`\n]+`/g, (m) => `\uE002CODE${codeTokens.push(m) - 1}\uE003`);
+  work = work.replace(/!\[([^\]\n]*)\]\(([^)\n]+)\)/g, (full, alt: string, rawTarget: string) => {
+    const trimmed = rawTarget.trim();
+    const target = trimmed.startsWith("<") && trimmed.includes(">")
+      ? trimmed.slice(1, trimmed.indexOf(">")).trim()
+      : trimmed.split(/\s+/)[0] ?? "";
+    if (target && (isLikelyLocalFilePath(target) || /^file:/i.test(target))) {
+      return alt.trim();
+    }
+    return full;
+  });
+  return work.replace(/\uE002CODE(\d+)\uE003/g, (_, idx: string) => codeTokens[Number(idx)] ?? "");
+}
+
+/**
+ * 仅用于富文本复制附带的 `text/plain` 分支：移除指向本地路径的 Markdown 图片引用
+ * （保留 alt 文本或清空），同时完整保留围栏代码块、行内代码与段首全角缩进。
+ */
+export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
+  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+  let activeFence: string | null = null;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (activeFence) {
+      out.push(line);
+      if (line.trim().startsWith(activeFence)) activeFence = null;
+      continue;
+    }
+    const fence = FENCE_RE.exec(line);
+    if (fence) {
+      activeFence = fence[1]!;
+      out.push(line);
+      continue;
+    }
+    out.push(stripLocalImagesInInlineText(line));
+  }
+  return out.join("\n");
+}
+
 /**
  * 基于助手回复数据模型生成权威富文本 HTML 与纯文本：
  * - 完整保留超长折叠代码块的原始 Markdown 围栏源码（不被 ArtifactCard 折叠丢失）
  * - 自动纳入独立 `image` 块（不泄露加载占位符里的本地路径）
  * - 彻底排除 `moa_reference`、`reasoning`、`tool`、`progress`、`steer`
+ * - 附带 `plainText` 剥离本地图片路径，避免 `text/plain` 分支泄露路径
  */
 export function buildAssistantRichCopySource(message: ChatMessage): {
   html: string;
@@ -479,7 +568,7 @@ export function buildAssistantRichCopySource(message: ChatMessage): {
       if (block.type === "text") {
         if (!/^[ \t\n\r\f]*$/.test(block.text)) {
           htmlParts.push(markdownToRichHtml(block.text));
-          plainParts.push(block.text);
+          plainParts.push(stripLocalImagePathsFromPlainMarkdown(block.text));
         }
       } else if (block.type === "image") {
         const tag = imageBlockHtml(block.image);
@@ -489,7 +578,7 @@ export function buildAssistantRichCopySource(message: ChatMessage): {
   } else {
     if (message.text && !/^[ \t\n\r\f]*$/.test(message.text)) {
       htmlParts.push(markdownToRichHtml(message.text));
-      plainParts.push(message.text);
+      plainParts.push(stripLocalImagePathsFromPlainMarkdown(message.text));
     }
     for (const img of message.images ?? []) {
       const tag = imageBlockHtml(img);
@@ -520,7 +609,7 @@ export function serializeSvgMarkup(node: Node): string {
       (a) =>
         !/^on/i.test(a.name) &&
         !/^(?:xlink:)?href$/i.test(a.name) &&
-        !/url\s*\(|javascript:/i.test(a.value),
+        !/(?:url|image-set)\s*\(|javascript:/i.test(a.value),
     )
     .map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`)
     .join("");
@@ -534,7 +623,7 @@ export function hasMeaningfulRichContent(html: string): boolean {
     .replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/gi, "\u00A0")
     .replace(/&(?:amp|lt|gt|quot);/gi, "x");
-  return !/^[ \t\n\r\f]*$/.test(text);
+  return !/^[\s\u00A0\u3000\u200B-\u200D\uFEFF]*$/.test(text);
 }
 
 /**

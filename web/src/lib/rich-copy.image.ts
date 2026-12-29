@@ -1,21 +1,39 @@
+import { parseArtifactSandboxInfo, type ArtifactSandboxInfo } from "@hermes/protocol";
 import { getArtifactContent } from "@/hooks/use-artifacts";
 import { isLikelyLocalFilePath, normalizeLocalFilePath } from "@/lib/message-images";
 import { runtime } from "@/lib/runtime";
 import { downloadExternalImageFile, fetchMediaDataUrl } from "@/lib/transport";
+import {
+  MAX_IMAGE_DIMENSION,
+  MAX_IMAGE_ENCODED_BYTES,
+  MAX_IMAGE_PIXELS,
+  assertImageBlobHeaderWithinBudget,
+  assertPixelsWithinBudget,
+} from "./rich-copy.image-header";
 
-/** 编码字节上限（20 MiB），在 base64 解码与画布分配前执行。 */
-export const MAX_IMAGE_ENCODED_BYTES = 20 * 1024 * 1024;
-/** 单边像素上限与总像素上限（16M 像素 ≈ 64 MiB RGBA），防范超大解码图 OOM。 */
-export const MAX_IMAGE_DIMENSION = 8192;
-export const MAX_IMAGE_PIXELS = 16_777_216;
+export { MAX_IMAGE_DIMENSION, MAX_IMAGE_ENCODED_BYTES, MAX_IMAGE_PIXELS };
 export const DEFAULT_IMAGE_COPY_TIMEOUT_MS = 15_000;
+
+export interface TrustedArtifactTarget {
+  slug: string;
+  version: number;
+  path: string;
+}
 
 export interface CopyOriginalImageSource {
   src?: string;
   localPath?: string;
   blob?: Blob | null;
+  /** 显式可信产物元信息（优先于 URL 路由解析）。 */
+  artifact?: TrustedArtifactTarget | null;
+  /** 仅采信调用方上下文中的可信档案名，绝不信任 URL `?profile=` 查询参数。 */
   profile?: string | null;
+  sandboxInfo?: ArtifactSandboxInfo | null;
   imgElement?: HTMLImageElement | null;
+}
+
+export interface NativeClipboardImageHandle {
+  close: () => Promise<void>;
 }
 
 export interface CopyOriginalImageOptions {
@@ -23,6 +41,8 @@ export interface CopyOriginalImageOptions {
   signal?: AbortSignal;
   shouldCommit?: () => boolean;
   timeoutMs?: number;
+  sandboxInfo?: ArtifactSandboxInfo | null;
+  getSandboxInfo?: () => Promise<ArtifactSandboxInfo | null>;
   fetchLocalDataUrl?: (path: string) => Promise<string>;
   downloadExternalImage?: (url: string) => Promise<File>;
   fetchArtifactContent?: typeof getArtifactContent;
@@ -34,6 +54,8 @@ export interface CopyOriginalImageOptions {
     blob: Blob,
     signal?: AbortSignal,
   ) => Promise<{ blob: Blob; width: number; height: number }>;
+  createTauriImage?: (rgba: Uint8Array, width: number, height: number) => Promise<NativeClipboardImageHandle>;
+  writeTauriNativeImage?: (image: NativeClipboardImageHandle) => Promise<void>;
   writeTauriRgba?: (rgba: Uint8Array, width: number, height: number) => Promise<void>;
   writeWebImageBlob?: (blob: Blob) => Promise<void>;
 }
@@ -63,15 +85,6 @@ export function formatClipboardError(error: unknown, fallback: string): string {
     return "剪贴板写入权限不足，请检查权限设置";
   }
   return msg ? msg.slice(0, 120) : fallback;
-}
-
-function assertPixelsWithinBudget(width: number, height: number): void {
-  if (!(width > 0 && height > 0)) {
-    throw new Error("无法获取原图尺寸");
-  }
-  if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION || width * height > MAX_IMAGE_PIXELS) {
-    throw new Error(`原图尺寸过大（${width}×${height}），超出安全解码上限`);
-  }
 }
 
 export function decodeBase64ToImageBlob(base64: string, mimeRaw: string): Blob | null {
@@ -123,40 +136,111 @@ export interface ParsedArtifactRoute {
   slug: string;
   version: number;
   path: string;
-  profile?: string;
+}
+
+function decodeRouteSegments(rawPath: string): string | null {
+  try {
+    const decoded = rawPath
+      .split("/")
+      .map((seg) => decodeURIComponent(seg))
+      .join("/");
+    if (!decoded || decoded.startsWith("/") || decoded.split("/").includes("..")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function getAppOriginHref(): string {
+  if (typeof window !== "undefined" && window.location?.href && !window.location.href.startsWith("about:")) {
+    return window.location.href;
+  }
+  return "http://localhost/";
+}
+
+function isLoopbackSandboxCandidate(rawSrc: string): boolean {
+  try {
+    const u = new URL(rawSrc, getAppOriginHref());
+    return (
+      (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
+      /^\/p\/[^/]+\/a\/[^/]+\/v\/\d+\/.+$/.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function defaultGetSandboxInfo(): Promise<ArtifactSandboxInfo | null> {
+  if (typeof window === "undefined" || typeof window.hermesDesktop?.artifactSandboxInfo !== "function") {
+    return null;
+  }
+  try {
+    const raw = await window.hermesDesktop.artifactSandboxInfo();
+    return parseArtifactSandboxInfo(raw);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * 识别产物沙箱 URL（`/p/<nonce>/a/<slug>/v/<ver>/<path>`）与 Core REST 文件 URL
- * （`.../api/artifacts/<slug>/versions/<ver>/files/<path>?profile=...`），统一走
- * `getArtifactContent` 档案感知安全读取，杜绝裸 XHR 绕过 transport 边界。
+ * 严格按应用配置的同源/基路径或当前会话沙箱 origin + nonce 识别可信产物 URL：
+ * - 外部 origin 即使路径形如 `/api/artifacts/...` 或 `/p/.../a/...` 也一律返回 `null`；
+ * - 绝不读取或信任 URL `?profile=` 查询参数（档案名一律取调用方 React 上下文状态）。
  */
-export function parseArtifactFileRoute(rawSrc: string): ParsedArtifactRoute | null {
+export function parseArtifactFileRoute(
+  rawSrc: string,
+  context: { sandboxInfo?: ArtifactSandboxInfo | null } = {},
+): ParsedArtifactRoute | null {
   try {
-    const parsed = new URL(rawSrc, "http://hermes.local");
-    const profileParam = parsed.searchParams.get("profile")?.trim() || undefined;
+    const appOriginHref = getAppOriginHref();
+    const candidate = new URL(rawSrc, appOriginHref);
 
-    const restMatch = /\/api\/artifacts\/([^/]+)\/versions\/(\d+)\/files\/(.+)$/.exec(parsed.pathname);
-    if (restMatch) {
-      return {
-        slug: decodeURIComponent(restMatch[1]!),
-        version: Number(restMatch[2]),
-        path: restMatch[3]!.split("/").map((seg) => decodeURIComponent(seg)).join("/"),
-        profile: profileParam,
-      };
+    // 1. 匹配当前应用配置的 Core REST API origin + basePath
+    const expectedApiBase = new URL(runtime.getApiUrl("/api/artifacts/"), appOriginHref);
+    if (
+      candidate.origin === expectedApiBase.origin &&
+      candidate.pathname.startsWith(expectedApiBase.pathname)
+    ) {
+      const restSuffix = candidate.pathname.slice(expectedApiBase.pathname.length);
+      const restMatch = /^([^/]+)\/versions\/(\d+)\/files\/(.+)$/.exec(restSuffix);
+      if (restMatch) {
+        const path = decodeRouteSegments(restMatch[3]!);
+        if (path) {
+          return {
+            slug: decodeURIComponent(restMatch[1]!),
+            version: Number(restMatch[2]),
+            path,
+          };
+        }
+      }
     }
 
-    const sandboxMatch = /^\/p\/[^/]+\/a\/([^/]+)\/v\/(\d+)\/(.+)$/.exec(parsed.pathname);
-    if (sandboxMatch) {
-      return {
-        slug: decodeURIComponent(sandboxMatch[1]!),
-        version: Number(sandboxMatch[2]),
-        path: sandboxMatch[3]!.split("/").map((seg) => decodeURIComponent(seg)).join("/"),
-        profile: profileParam,
-      };
+    // 2. 匹配当前桌面预览沙箱的精确 loopback origin + 活体 nonce
+    if (context.sandboxInfo?.baseUrl && context.sandboxInfo?.nonce) {
+      const expectedSandboxBase = new URL(
+        `/p/${encodeURIComponent(context.sandboxInfo.nonce)}/a/`,
+        context.sandboxInfo.baseUrl,
+      );
+      if (
+        candidate.origin === expectedSandboxBase.origin &&
+        candidate.pathname.startsWith(expectedSandboxBase.pathname)
+      ) {
+        const sandboxSuffix = candidate.pathname.slice(expectedSandboxBase.pathname.length);
+        const sandboxMatch = /^([^/]+)\/v\/(\d+)\/(.+)$/.exec(sandboxSuffix);
+        if (sandboxMatch) {
+          const path = decodeRouteSegments(sandboxMatch[3]!);
+          if (path) {
+            return {
+              slug: decodeURIComponent(sandboxMatch[1]!),
+              version: Number(sandboxMatch[2]),
+              path,
+            };
+          }
+        }
+      }
     }
   } catch {
-    // Not a valid artifact URL
+    // Not a valid trusted artifact URL
   }
   return null;
 }
@@ -206,45 +290,6 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-function readBlobHeadBytes(blob: Blob, maxBytes = 32): Promise<Uint8Array | null> {
-  const slice = blob.slice(0, maxBytes);
-  if (typeof slice.arrayBuffer === "function") {
-    return slice.arrayBuffer().then((buf) => new Uint8Array(buf)).catch(() => null);
-  }
-  if (typeof FileReader === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve(reader.result instanceof ArrayBuffer ? new Uint8Array(reader.result) : null);
-    reader.onerror = () => resolve(null);
-    reader.readAsArrayBuffer(slice);
-  });
-}
-
-async function assertBlobHeaderWithinBudget(blob: Blob): Promise<void> {
-  const head = await readBlobHeadBytes(blob, 32);
-  if (!head || head.length < 10) return;
-  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-  // PNG IHDR: magic 89 50 4E 47 0D 0A 1A 0A + chunk type 'IHDR' @ 12..15, width/height BE u32 @ 16/20
-  if (
-    head.length >= 24 &&
-    head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
-    head[12] === 0x49 && head[13] === 0x48 && head[14] === 0x44 && head[15] === 0x52
-  ) {
-    assertPixelsWithinBudget(view.getUint32(16, false), view.getUint32(20, false));
-    return;
-  }
-  // GIF87a / GIF89a: width/height LE u16 @ 6/8
-  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x38) {
-    assertPixelsWithinBudget(view.getUint16(6, true), view.getUint16(8, true));
-    return;
-  }
-  // BMP: 'BM', width/height LE i32 @ 18/22
-  if (head.length >= 26 && head[0] === 0x42 && head[1] === 0x4d) {
-    assertPixelsWithinBudget(Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true)));
-  }
-}
-
 async function decodeImageSourceToCanvas(
   source: Blob | HTMLImageElement,
   signal?: AbortSignal,
@@ -255,10 +300,7 @@ async function decodeImageSourceToCanvas(
   let objectUrl: string | null = null;
   try {
     if (source instanceof Blob) {
-      if (source.size > MAX_IMAGE_ENCODED_BYTES) {
-        throw new Error("原图体积超过 20MB 安全上限，无法复制到剪贴板");
-      }
-      await assertBlobHeaderWithinBudget(source);
+      await assertImageBlobHeaderWithinBudget(source);
       if (signal?.aborted) throw new CopyCancelledError();
       if (typeof createImageBitmap === "function") {
         const bitmap = await createImageBitmap(source);
@@ -324,14 +366,49 @@ async function defaultEncodeBlobToPng(
   return { blob: pngBlob, width, height };
 }
 
-async function defaultWriteTauriRgba(rgba: Uint8Array, width: number, height: number): Promise<void> {
-  const [{ Image }, { writeImage }] = await Promise.all([
-    import("@tauri-apps/api/image"),
-    import("@tauri-apps/plugin-clipboard-manager"),
-  ]);
-  const nativeImage = await Image.new(rgba, width, height);
+async function writeTauriRgbaChecked(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  options: CopyOriginalImageOptions,
+  signal: AbortSignal,
+  assertStillValid: () => void,
+): Promise<void> {
+  if (options.writeTauriRgba) {
+    assertStillValid();
+    await raceWithAbort(options.writeTauriRgba(rgba, width, height), signal);
+    return;
+  }
+
+  let createNative = options.createTauriImage;
+  let writeNative = options.writeTauriNativeImage;
+  if (!createNative || !writeNative) {
+    const [{ Image }, { writeImage }] = await raceWithAbort(
+      Promise.all([
+        import("@tauri-apps/api/image"),
+        import("@tauri-apps/plugin-clipboard-manager"),
+      ]),
+      signal,
+    );
+    assertStillValid();
+    createNative ??= (bytes, w, h) => Image.new(bytes, w, h);
+    writeNative ??= (img) => writeImage(img as Parameters<typeof writeImage>[0]);
+  }
+
+  assertStillValid();
+  // Image.new 期间若请求被取消/超时，仍需在它晚到 resolve 时主动 close 且保证仅 close 一次。
+  const guardedNative = createNative(rgba, width, height).then((img) => {
+    if (signal.aborted) {
+      void img.close().catch(() => {});
+      throw new CopyCancelledError();
+    }
+    return img;
+  });
+  const nativeImage = await raceWithAbort(guardedNative, signal);
   try {
-    await writeImage(nativeImage);
+    // 紧邻 writeImage 前最后一次校验最新序号与超时/取消状态，杜绝陈旧请求抢写。
+    assertStillValid();
+    await raceWithAbort(writeNative(nativeImage), signal);
   } finally {
     await nativeImage.close().catch(() => {});
   }
@@ -400,15 +477,29 @@ async function resolveOriginalImageBlob(
     throw new Error("无法解析本地原图数据");
   }
 
-  // 产物图片（沙箱 URL 或 /api/artifacts/.../files/...）：统一走档案感知的 getArtifactContent。
-  const artifactRoute = rawSrc ? parseArtifactFileRoute(rawSrc) : null;
+  // 产物图片：仅采信显式强类型 artifact 元信息，或严格匹配同源 API 基路径 / 当前沙箱 origin+nonce；
+  // profile 一律使用调用方可信上下文状态，绝不采信 URL 参数。
+  let artifactRoute: ParsedArtifactRoute | null = source.artifact ?? null;
+  if (!artifactRoute && rawSrc) {
+    let sandboxInfo = source.sandboxInfo ?? options.sandboxInfo ?? null;
+    if (!sandboxInfo && isLoopbackSandboxCandidate(rawSrc)) {
+      sandboxInfo = await raceWithAbort(
+        (options.getSandboxInfo ?? defaultGetSandboxInfo)(),
+        signal,
+      );
+    }
+    artifactRoute = parseArtifactFileRoute(rawSrc, { sandboxInfo });
+  }
   if (artifactRoute) {
     const fetchArtifact = options.fetchArtifactContent ?? getArtifactContent;
-    const res = await fetchArtifact(
-      artifactRoute.slug,
-      artifactRoute.version,
-      artifactRoute.path,
-      artifactRoute.profile ?? source.profile ?? undefined,
+    const res = await raceWithAbort(
+      fetchArtifact(
+        artifactRoute.slug,
+        artifactRoute.version,
+        artifactRoute.path,
+        source.profile ?? undefined,
+        signal,
+      ),
       signal,
     );
     if (res.encoding !== "base64" || !res.content) {
@@ -519,7 +610,12 @@ export async function copyOriginalImageToClipboard(
         assertStillValid();
         const originalBlob = await resolveOriginalImageBlob(source, options, signal);
         assertStillValid();
-        if (originalBlob.type === "image/png") return originalBlob;
+        const headerDims = await raceWithAbort(assertImageBlobHeaderWithinBudget(originalBlob), signal);
+        assertStillValid();
+        if (originalBlob.type === "image/png") {
+          dims = { width: headerDims.width, height: headerDims.height };
+          return originalBlob;
+        }
         const encoded = await encodePng(originalBlob, signal);
         assertStillValid();
         dims = { width: encoded.width, height: encoded.height };
@@ -533,26 +629,35 @@ export async function copyOriginalImageToClipboard(
       let wroteWithPromise = false;
       try {
         const item = new ClipboardItem({ "image/png": pngPromise as unknown as Blob });
-        await navigator.clipboard.write([item]);
-        await pngPromise;
+        await raceWithAbort(navigator.clipboard.write([item]), signal);
+        await raceWithAbort(pngPromise, signal);
+        assertStillValid();
         wroteWithPromise = true;
       } catch (err) {
-        if (err instanceof CopyCancelledError || !isStillValid()) {
-          return { ok: false, aborted: !bounded.timedOut(), error: bounded.timedOut() ? "复制原图超时，请重试" : undefined };
+        if (err instanceof CopyCancelledError || signal.aborted || !isStillValid()) {
+          return bounded.timedOut()
+            ? { ok: false, error: "复制原图超时，请重试" }
+            : { ok: false, aborted: true };
         }
         // 仅当环境不支持 Promise-backed ClipboardItem（同步 TypeError）时，回退到先 resolve 再写 Blob。
         if (err instanceof TypeError) {
-          const resolvedBlob = await pngPromise;
+          const resolvedBlob = await raceWithAbort(pngPromise, signal);
           assertStillValid();
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": resolvedBlob })]);
+          await raceWithAbort(
+            navigator.clipboard.write([new ClipboardItem({ "image/png": resolvedBlob })]),
+            signal,
+          );
+          assertStillValid();
           wroteWithPromise = true;
         } else {
           // 若 pngPromise 自身带着业务错误（如坏图/超限），优先返回业务错误而非浏览器泛化错误。
           try {
-            await pngPromise;
+            await raceWithAbort(pngPromise, signal);
           } catch (prepErr) {
-            if (prepErr instanceof CopyCancelledError) {
-              return { ok: false, aborted: !bounded.timedOut(), error: bounded.timedOut() ? "复制原图超时，请重试" : undefined };
+            if (prepErr instanceof CopyCancelledError || signal.aborted) {
+              return bounded.timedOut()
+                ? { ok: false, error: "复制原图超时，请重试" }
+                : { ok: false, aborted: true };
             }
             return { ok: false, error: formatClipboardError(prepErr, "读取原图失败") };
           }
@@ -566,19 +671,23 @@ export async function copyOriginalImageToClipboard(
     assertStillValid();
     const originalBlob = await resolveOriginalImageBlob(source, options, signal);
     assertStillValid();
+    const headerDims = await raceWithAbort(assertImageBlobHeaderWithinBudget(originalBlob), signal);
+    assertStillValid();
 
     if (isTauri) {
       try {
         const { rgba, width, height } = await decodeRgba(originalBlob, signal);
         assertStillValid();
-        await (options.writeTauriRgba ?? defaultWriteTauriRgba)(rgba, width, height);
+        await writeTauriRgbaChecked(rgba, width, height, options, signal, assertStillValid);
         return { ok: true, width, height };
       } catch (tauriError) {
-        if (tauriError instanceof CopyCancelledError || !isStillValid()) {
-          return { ok: false, aborted: !bounded.timedOut(), error: bounded.timedOut() ? "复制原图超时，请重试" : undefined };
+        if (tauriError instanceof CopyCancelledError || signal.aborted || !isStillValid()) {
+          return bounded.timedOut()
+            ? { ok: false, error: "复制原图超时，请重试" }
+            : { ok: false, aborted: true };
         }
         // 尺寸超限/坏图等校验失败直接终止，不降级重试。
-        if (tauriError instanceof Error && /尺寸过大|20MB|加载失败|损坏/.test(tauriError.message)) {
+        if (tauriError instanceof Error && /尺寸过大|20MB|加载失败|损坏|合法原图尺寸/.test(tauriError.message)) {
           return { ok: false, error: tauriError.message };
         }
         try {
@@ -588,16 +697,22 @@ export async function copyOriginalImageToClipboard(
               : (await encodePng(originalBlob, signal)).blob;
           assertStillValid();
           if (options.writeWebImageBlob) {
-            await options.writeWebImageBlob(pngBlob);
+            await raceWithAbort(options.writeWebImageBlob(pngBlob), signal);
           } else if (typeof ClipboardItem === "function" && navigator.clipboard?.write) {
-            await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+            await raceWithAbort(
+              navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]),
+              signal,
+            );
           } else {
             throw tauriError;
           }
-          return { ok: true };
+          assertStillValid();
+          return { ok: true, width: headerDims.width, height: headerDims.height };
         } catch (fallbackErr) {
-          if (fallbackErr instanceof CopyCancelledError || !isStillValid()) {
-            return { ok: false, aborted: !bounded.timedOut(), error: bounded.timedOut() ? "复制原图超时，请重试" : undefined };
+          if (fallbackErr instanceof CopyCancelledError || signal.aborted || !isStillValid()) {
+            return bounded.timedOut()
+              ? { ok: false, error: "复制原图超时，请重试" }
+              : { ok: false, aborted: true };
           }
           return { ok: false, error: formatClipboardError(tauriError, "复制原图失败") };
         }
@@ -607,12 +722,14 @@ export async function copyOriginalImageToClipboard(
     // 自定义 writeWebImageBlob 路径（测试或外部注入）
     if (originalBlob.type === "image/png") {
       assertStillValid();
-      await options.writeWebImageBlob!(originalBlob);
-      return { ok: true };
+      await raceWithAbort(options.writeWebImageBlob!(originalBlob), signal);
+      assertStillValid();
+      return { ok: true, width: headerDims.width, height: headerDims.height };
     }
     const { blob: pngBlob, width, height } = await encodePng(originalBlob, signal);
     assertStillValid();
-    await options.writeWebImageBlob!(pngBlob);
+    await raceWithAbort(options.writeWebImageBlob!(pngBlob), signal);
+    assertStillValid();
     return { ok: true, width, height };
   } catch (error) {
     if (error instanceof CopyCancelledError) {

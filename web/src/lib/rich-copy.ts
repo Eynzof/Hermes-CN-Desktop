@@ -3,22 +3,23 @@ import { runtime } from "@/lib/runtime";
 import { fetchMediaDataUrl } from "@/lib/transport";
 import { formatClipboardError } from "./rich-copy.image";
 import {
-  DROP_TAGS,
   EDITORIAL_STYLESHEET,
-  FALLBACK_TAG_STYLES,
-  SAFE_HREF_RE,
-  buildAssistantRichCopySource,
-  escapeHtmlAttr,
-  escapeHtmlText,
   extractAssistantProseHtml,
   hasMeaningfulRichContent,
   markdownToRichHtml,
-  normalizeTextColorForSurface,
   pickCopyRoot,
-  resolveEffectiveBgLuminance,
   sanitizeHtmlInTemplate,
-  serializeSvgMarkup,
+  stripLocalImagePathsFromPlainMarkdown,
+  trimOuterAsciiWs,
 } from "./rich-copy.sanitize";
+import {
+  RICH_COPY_PROPS,
+  RICH_COPY_WIDTH,
+  createBudgetedImageEmitter,
+  serializeRichCopyHtml,
+  serializeWithFallbackDom,
+  type StyleLike,
+} from "./rich-copy.serialize";
 
 export {
   copyOriginalImageToClipboard,
@@ -29,6 +30,8 @@ export {
   type CopyOriginalImageOptions,
   type CopyOriginalImageResult,
   type CopyOriginalImageSource,
+  type NativeClipboardImageHandle,
+  type TrustedArtifactTarget,
 } from "./rich-copy.image";
 export {
   buildAssistantRichCopySource,
@@ -36,251 +39,24 @@ export {
   markdownToRichHtml,
   pickCopyRoot,
   sanitizeHtmlInTemplate,
+  stripLocalImagePathsFromPlainMarkdown,
 } from "./rich-copy.sanitize";
-
-/** 公众号 / 小红书富文本排版列宽（4px 网格对齐，贴近公众号正文约 578px 列宽）。 */
-export const RICH_COPY_WIDTH = 576;
-/** 左右外边距相等且 ≥ 40px 的块级元素视作居中窄块，写回 `margin: auto` + `max-width`。 */
-export const CENTERED_MARGIN_PX = 40;
+export {
+  CENTERED_MARGIN_PX,
+  INHERITED_COPY_PROPS,
+  MAX_TOTAL_RICH_COPY_IMAGE_CHARS,
+  RICH_COPY_PROPS,
+  RICH_COPY_WIDTH,
+  inlineStyleFor,
+  serializeRichCopyHtml,
+  type SerializeRichCopyOptions,
+  type SerializeRichCopyResult,
+  type StyleLike,
+} from "./rich-copy.serialize";
 
 export const MAX_SINGLE_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024;
-export const MAX_TOTAL_RICH_COPY_IMAGE_CHARS = 16 * 1024 * 1024;
 export const DEFAULT_RICH_COPY_TIMEOUT_MS = 15_000;
 const IFRAME_LOAD_TIMEOUT_MS = 4_000;
-
-/** 写回元素行内 style 的非简写排版属性（仅保留公众号/小红书/飞书/Word 识别项）。 */
-export const RICH_COPY_PROPS = Object.freeze([
-  "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
-  "text-align", "text-indent", "text-transform", "text-shadow", "white-space", "word-break", "overflow-wrap",
-  "text-decoration-line", "text-decoration-color", "text-decoration-style",
-  "display", "max-width", "vertical-align", "opacity",
-  "margin-top", "margin-right", "margin-bottom", "margin-left",
-  "padding-top", "padding-right", "padding-bottom", "padding-left",
-  "border-top-width", "border-top-style", "border-top-color",
-  "border-right-width", "border-right-style", "border-right-color",
-  "border-bottom-width", "border-bottom-style", "border-bottom-color",
-  "border-left-width", "border-left-style", "border-left-color",
-  "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
-  "background-color", "background-image", "box-shadow",
-  "list-style-type", "border-collapse",
-  "flex-direction", "flex-wrap", "justify-content", "align-items", "flex-grow", "flex-shrink", "flex-basis",
-] as const);
-
-export const INHERITED_COPY_PROPS = new Set<string>([
-  "color", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
-  "text-align", "text-indent", "text-transform", "text-shadow", "white-space", "word-break", "overflow-wrap",
-  "list-style-type", "border-collapse",
-]);
-
-const KEEP_TAGS = new Set([
-  "section", "p", "span", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "br", "hr",
-  "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "code",
-  "table", "thead", "tbody", "tfoot", "tr", "th", "td", "img", "a",
-]);
-const VOID_TAGS = new Set(["br", "hr", "img"]);
-const INLINE_DEFAULT_TAGS = new Set([
-  "span", "strong", "b", "em", "i", "u", "s", "del", "mark", "sub", "sup", "a", "code",
-]);
-
-/** 仅折叠 ASCII 空白，完整保留段首全角空格 U+3000 (`　　`) 与不换行空格 U+00A0 (`&nbsp;`)。 */
-const COLLAPSIBLE_ASCII_WS = /[ \t\n\r\f]+/g;
-
-export type StyleLike = Pick<CSSStyleDeclaration, "getPropertyValue"> | Record<string, string>;
-
-export interface SerializeRichCopyOptions {
-  styleOf: (el: Element) => StyleLike;
-  defaultStyleOf?: (tag: string) => StyleLike;
-  imageSrc?: (src: string) => string;
-  rootWidth?: number;
-}
-
-export interface SerializeRichCopyResult {
-  html: string;
-  dropped: number;
-}
-
-function tagOf(node: Element | null | undefined): string {
-  return String(node?.tagName ?? "").toLowerCase();
-}
-
-function readStyleProp(cs: StyleLike | null | undefined, prop: string): string {
-  if (!cs) return "";
-  if (typeof (cs as CSSStyleDeclaration).getPropertyValue === "function") {
-    return String((cs as CSSStyleDeclaration).getPropertyValue(prop) ?? "").trim();
-  }
-  return String((cs as Record<string, string>)[prop] ?? "").trim();
-}
-
-function parsePx(value: string): number {
-  const n = Number.parseFloat(value);
-  return Number.isFinite(n) ? n : 0;
-}
-
-export function inlineStyleFor(
-  el: Element,
-  cs: StyleLike,
-  parentCs: StyleLike | null,
-  defaults: StyleLike,
-  effectiveBgLuminance = 1,
-): string[] {
-  const decls: string[] = [];
-  const tag = tagOf(el);
-  const sideOff = (side: string) =>
-    readStyleProp(cs, `border-${side}-style`) === "none" ||
-    parsePx(readStyleProp(cs, `border-${side}-width`)) === 0;
-  const ml = readStyleProp(cs, "margin-left");
-  const mr = readStyleProp(cs, "margin-right");
-  const centered =
-    Boolean(parentCs) &&
-    tag !== "img" &&
-    /^(?:block|flex|table|list-item)$/.test(readStyleProp(cs, "display")) &&
-    ml !== "" &&
-    ml === mr &&
-    parsePx(ml) >= CENTERED_MARGIN_PX;
-
-  for (const prop of RICH_COPY_PROPS) {
-    let val = readStyleProp(cs, prop);
-    if (!val) continue;
-    if (prop === "background-image" && /url\s*\(/i.test(val)) continue;
-    if (prop === "color") {
-      val = normalizeTextColorForSurface(val, effectiveBgLuminance);
-    }
-
-    if (centered && (prop === "margin-left" || prop === "margin-right")) {
-      decls.push(`${prop}:auto`);
-      continue;
-    }
-    if (centered && prop === "max-width" && val === "none") {
-      const widthPx = Math.round(parsePx(readStyleProp(cs, "width")));
-      if (widthPx > 0) decls.push(`max-width:${widthPx}px`);
-      continue;
-    }
-    const borderMatch = /^border-(top|right|bottom|left)-(width|style|color)$/.exec(prop);
-    if (borderMatch && sideOff(borderMatch[1]!)) continue;
-    if (
-      prop.startsWith("text-decoration-") &&
-      prop !== "text-decoration-line" &&
-      readStyleProp(cs, "text-decoration-line") === "none"
-    ) continue;
-    if ((prop === "background-image" || prop === "box-shadow" || prop === "text-shadow") && val === "none") {
-      continue;
-    }
-
-    if (INHERITED_COPY_PROPS.has(prop)) {
-      const parentVal = parentCs
-        ? (prop === "color"
-            ? normalizeTextColorForSurface(readStyleProp(parentCs, prop), effectiveBgLuminance)
-            : readStyleProp(parentCs, prop))
-        : "";
-      if (parentCs) {
-        if (val === parentVal) continue;
-      } else if (
-        val === readStyleProp(defaults, prop) &&
-        prop !== "color" &&
-        prop !== "font-size" &&
-        prop !== "line-height"
-      ) {
-        continue;
-      }
-    } else if (val === readStyleProp(defaults, prop)) {
-      continue;
-    }
-
-    if (prop === "display" && (tag === "li" || /^table/.test(val))) continue;
-    decls.push(`${prop}:${val}`);
-  }
-  return decls;
-}
-
-function imageSizingDecls(cs: StyleLike, rootWidth: number): string[] {
-  const widthPx = parsePx(readStyleProp(cs, "width"));
-  const sized =
-    widthPx > 0 && rootWidth > 0 && widthPx < rootWidth * 0.9
-      ? `width:${Math.round(widthPx)}px`
-      : "width:100%";
-  return [sized, "max-width:100%", "height:auto"];
-}
-
-export function serializeRichCopyHtml(
-  root: Element | null | undefined,
-  options: SerializeRichCopyOptions,
-): SerializeRichCopyResult {
-  let dropped = 0;
-  if (!root || typeof options?.styleOf !== "function") return { html: "", dropped };
-
-  const {
-    styleOf,
-    defaultStyleOf,
-    imageSrc = (src: string) => src,
-    rootWidth = RICH_COPY_WIDTH,
-  } = options;
-  const defaultsCache = new Map<string, StyleLike>();
-  const defaultsFor = (tag: string): StyleLike => {
-    if (!defaultsCache.has(tag)) defaultsCache.set(tag, defaultStyleOf ? defaultStyleOf(tag) : {});
-    return defaultsCache.get(tag)!;
-  };
-
-  const walk = (node: Node, parentCs: StyleLike, parentBgLum: number): string => {
-    if (node.nodeType === 3) {
-      const text = node.nodeValue ?? "";
-      return /^pre/.test(readStyleProp(parentCs, "white-space"))
-        ? escapeHtmlText(text)
-        : escapeHtmlText(text.replace(COLLAPSIBLE_ASCII_WS, " "));
-    }
-    if (node.nodeType !== 1) return "";
-    const el = node as Element;
-    const tag = tagOf(el);
-    if (tag === "svg") return serializeSvgMarkup(el);
-    if (DROP_TAGS.has(tag)) {
-      dropped += 1;
-      return "";
-    }
-    const cs = styleOf(el);
-    const display = readStyleProp(cs, "display");
-    if (display === "none" || readStyleProp(cs, "visibility") === "hidden") return "";
-
-    const bgLum = resolveEffectiveBgLuminance(readStyleProp(cs, "background-color"), parentBgLum);
-    const outTag = KEEP_TAGS.has(tag)
-      ? tag
-      : /^(?:inline|inline-block|inline-flex|contents)$/.test(display)
-        ? "span"
-        : "section";
-    const decls = inlineStyleFor(el, cs, parentCs, defaultsFor(tag), bgLum);
-    let attrs = "";
-
-    if (tag === "img") {
-      const stashed = el.getAttribute("data-rich-copy-src") ?? el.getAttribute("src") ?? "";
-      const resolvedSrc = imageSrc(stashed);
-      if (!resolvedSrc) return "";
-      const alt = el.getAttribute("alt") ?? "";
-      attrs += ` src="${escapeHtmlAttr(resolvedSrc)}"${alt ? ` alt="${escapeHtmlAttr(alt)}"` : ""}`;
-      decls.push(...imageSizingDecls(cs, rootWidth));
-    } else if (tag === "a") {
-      const href = el.getAttribute("href") ?? "";
-      if (SAFE_HREF_RE.test(href)) attrs += ` href="${escapeHtmlAttr(href)}"`;
-    } else if (tag === "td" || tag === "th") {
-      for (const attrName of ["colspan", "rowspan"]) {
-        const val = el.getAttribute(attrName);
-        if (val && /^\d+$/.test(val)) attrs += ` ${attrName}="${val}"`;
-      }
-    } else if (tag === "ol") {
-      const start = el.getAttribute("start");
-      if (start && /^-?\d+$/.test(start)) attrs += ` start="${start}"`;
-    }
-
-    const styleAttr = decls.length > 0 ? ` style="${escapeHtmlAttr(decls.join(";"))}"` : "";
-    if (VOID_TAGS.has(outTag)) return `<${outTag}${attrs}${styleAttr}>`;
-    const children = Array.from(el.childNodes).map((child) => walk(child, cs, bgLum)).join("");
-    return `<${outTag}${attrs}${styleAttr}>${children}</${outTag}>`;
-  };
-
-  const rootCs = styleOf(root);
-  const rootBgLum = resolveEffectiveBgLuminance(readStyleProp(rootCs, "background-color"), 1);
-  const rootDecls = inlineStyleFor(root, rootCs, null, defaultsFor(tagOf(root)), rootBgLum);
-  const inner = Array.from(root.childNodes).map((child) => walk(child, rootCs, rootBgLum)).join("");
-  const styleAttr = rootDecls.length > 0 ? ` style="${escapeHtmlAttr(rootDecls.join(";"))}"` : "";
-  return { html: `<section${styleAttr}>${inner}</section>`, dropped };
-}
 
 const IFRAME_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none';";
@@ -320,37 +96,45 @@ function createHiddenSandboxFrame(srcdoc: string, signal?: AbortSignal): Managed
     frame.remove();
   };
 
+  let settled = false;
   const loaded = new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
+      settled = true;
       reject(new Error("富文本排版已取消"));
       return;
     }
-    timer = window.setTimeout(() => {
-      timer = null;
-      reject(new Error("富文本排版超时"));
-    }, IFRAME_LOAD_TIMEOUT_MS);
-    onLoad = () => {
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
       }
-      if (onAbort && signal) signal.removeEventListener("abort", onAbort);
-      resolve();
-    };
-    onAbort = () => {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
+      if (onLoad) {
+        frame.removeEventListener("load", onLoad);
+        onLoad = null;
       }
-      if (onLoad) frame.removeEventListener("load", onLoad);
-      reject(new Error("富文本排版已取消"));
+      if (onAbort && signal) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = null;
+      }
+      fn();
     };
+    timer = window.setTimeout(() => finish(() => reject(new Error("富文本排版超时"))), IFRAME_LOAD_TIMEOUT_MS);
+    onLoad = () => finish(resolve);
+    onAbort = () => finish(() => reject(new Error("富文本排版已取消")));
     frame.addEventListener("load", onLoad, { once: true });
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 
-  frame.srcdoc = srcdoc;
-  document.body.append(frame);
+  try {
+    frame.srcdoc = srcdoc;
+    document.body.append(frame);
+  } catch (err) {
+    cleanup();
+    loaded.catch(() => {});
+    throw err;
+  }
   return { frame, loaded, cleanup };
 }
 
@@ -398,22 +182,19 @@ async function resolveApprovedImages(
   rawSources: readonly string[],
   fetchLocalDataUrl: (path: string) => Promise<string>,
   resolveRelativeAsset: ((src: string, signal?: AbortSignal) => Promise<string | null>) | undefined,
+  policy: { allowLocalFilePaths: boolean; allowExternalHttpImages: boolean },
   signal: AbortSignal,
-): Promise<{ imageMap: Map<string, string>; missingImages: number }> {
+): Promise<Map<string, string>> {
   const imageMap = new Map<string, string>();
-  let missingImages = 0;
-  let totalDataChars = 0;
 
   const admitDataUrl = (rawSrc: string, dataUrl: string): boolean => {
     if (
       !safeImageSrc(dataUrl) ||
       !dataUrl.startsWith("data:image/") ||
-      dataUrl.length > MAX_SINGLE_IMAGE_DATA_URL_CHARS ||
-      totalDataChars + dataUrl.length > MAX_TOTAL_RICH_COPY_IMAGE_CHARS
+      dataUrl.length > MAX_SINGLE_IMAGE_DATA_URL_CHARS
     ) {
       return false;
     }
-    totalDataChars += dataUrl.length;
     imageMap.set(rawSrc, dataUrl);
     return true;
   };
@@ -424,35 +205,32 @@ async function resolveApprovedImages(
 
     if (/^data:image\/svg\+xml/i.test(rawSrc)) {
       imageMap.set(rawSrc, "");
-      missingImages += 1;
       continue;
     }
     if (/^data:image\//i.test(rawSrc)) {
-      if (!admitDataUrl(rawSrc, rawSrc)) {
-        imageMap.set(rawSrc, "");
-        missingImages += 1;
-      }
+      if (!admitDataUrl(rawSrc, rawSrc)) imageMap.set(rawSrc, "");
       continue;
     }
     if (/^https?:\/\//i.test(rawSrc)) {
-      imageMap.set(rawSrc, rawSrc);
+      imageMap.set(rawSrc, policy.allowExternalHttpImages ? rawSrc : "");
       continue;
     }
-    if (isLikelyLocalFilePath(rawSrc)) {
-      try {
-        const dataUrl = await raceSignal(
-          fetchLocalDataUrl(normalizeLocalFilePath(rawSrc)),
-          signal,
-        );
-        if (admitDataUrl(rawSrc, dataUrl)) continue;
-      } catch (err) {
-        if (signal.aborted) throw err;
+    if (isLikelyLocalFilePath(rawSrc) || /^file:/i.test(rawSrc)) {
+      if (policy.allowLocalFilePaths && isLikelyLocalFilePath(rawSrc)) {
+        try {
+          const dataUrl = await raceSignal(
+            fetchLocalDataUrl(normalizeLocalFilePath(rawSrc)),
+            signal,
+          );
+          if (admitDataUrl(rawSrc, dataUrl)) continue;
+        } catch (err) {
+          if (signal.aborted) throw err;
+        }
       }
       imageMap.set(rawSrc, "");
-      missingImages += 1;
       continue;
     }
-    if (resolveRelativeAsset && !/^[a-z][a-z0-9+.-]*:/i.test(rawSrc)) {
+    if (resolveRelativeAsset && !/^[a-z][a-z0-9+.-]*:/i.test(rawSrc) && !rawSrc.startsWith("/")) {
       try {
         const resolved = await raceSignal(resolveRelativeAsset(rawSrc, signal), signal);
         if (resolved && admitDataUrl(rawSrc, resolved)) continue;
@@ -461,42 +239,9 @@ async function resolveApprovedImages(
       }
     }
     imageMap.set(rawSrc, "");
-    missingImages += 1;
   }
 
-  return { imageMap, missingImages };
-}
-
-function serializeWithFallbackDom(
-  sanitizedBodyHtml: string,
-  imageMap: Map<string, string>,
-): SerializeRichCopyResult {
-  // 此时 sanitizedBodyHtml 已通过惰性 <template> 剥离全部 src/url()/script，绝不会发起任何请求。
-  const tpl = document.createElement("template");
-  tpl.innerHTML = sanitizedBodyHtml;
-  const wrapper = document.createElement("div");
-  wrapper.append(tpl.content);
-
-  return serializeRichCopyHtml(wrapper, {
-    styleOf: (el) => {
-      const tag = tagOf(el);
-      const base = el === wrapper
-        ? FALLBACK_TAG_STYLES.body!
-        : (FALLBACK_TAG_STYLES[tag] ?? { display: INLINE_DEFAULT_TAGS.has(tag) ? "inline" : "block" });
-      const merged: Record<string, string> = { ...base };
-      const htmlEl = el as HTMLElement;
-      if (htmlEl.style) {
-        for (const prop of RICH_COPY_PROPS) {
-          const val = htmlEl.style.getPropertyValue(prop);
-          if (val) merged[prop] = val;
-        }
-      }
-      return merged;
-    },
-    defaultStyleOf: (tag) => ({ display: INLINE_DEFAULT_TAGS.has(tag) ? "inline" : "block" }),
-    imageSrc: (src) => (imageMap.has(src) ? imageMap.get(src)! : ""),
-    rootWidth: RICH_COPY_WIDTH,
-  });
+  return imageMap;
 }
 
 async function buildInlineStyledHtml(
@@ -504,6 +249,8 @@ async function buildInlineStyledHtml(
   options: {
     allowStyleTags?: boolean;
     extractArticle?: boolean;
+    allowLocalFilePaths: boolean;
+    allowExternalHttpImages: boolean;
     fetchLocalDataUrl: (path: string) => Promise<string>;
     resolveRelativeAsset?: (src: string, signal?: AbortSignal) => Promise<string | null>;
     signal: AbortSignal;
@@ -513,30 +260,35 @@ async function buildInlineStyledHtml(
     return { html: "", dropped: 0, missingImages: 0, plainFallback: "" };
   }
 
-  // 第一步：统一在惰性 <template> 内白名单清洗并剥离所有 src/url()/script。
+  // 第一步：统一在惰性 <template> 内白名单清洗并剥离所有 src/url()/image-set()/script。
   const inert = sanitizeHtmlInTemplate(rawHtml, {
     allowStyleTags: options.allowStyleTags,
     extractArticle: options.extractArticle,
   });
-  const { imageMap, missingImages } = await resolveApprovedImages(
+  const imageMap = await resolveApprovedImages(
     inert.imageSources,
     options.fetchLocalDataUrl,
     options.resolveRelativeAsset,
+    {
+      allowLocalFilePaths: options.allowLocalFilePaths,
+      allowExternalHttpImages: options.allowExternalHttpImages,
+    },
     options.signal,
   );
 
   const plainFromInert = (() => {
     const tpl = document.createElement("template");
     tpl.innerHTML = inert.bodyHtml;
-    return String(tpl.content.textContent ?? "").replace(/[ \t\n\r\f]+/g, " ").trim();
+    return trimOuterAsciiWs(String(tpl.content.textContent ?? "").replace(/[ \t\n\r\f]+/g, " "));
   })();
 
   const runFallback = () => {
-    const serialized = serializeWithFallbackDom(inert.bodyHtml, imageMap);
+    const emitter = createBudgetedImageEmitter(imageMap);
+    const serialized = serializeWithFallbackDom(inert.bodyHtml, emitter.emit);
     return {
       html: serialized.html,
       dropped: inert.dropped + serialized.dropped,
-      missingImages,
+      missingImages: emitter.getMissingCount(),
       plainFallback: plainFromInert,
     };
   };
@@ -568,17 +320,18 @@ async function buildInlineStyledHtml(
     const root = pickCopyRoot(pageDoc);
     if (!pageWin || !pageDoc || !blankWin || !blankDoc || !root) return runFallback();
 
+    const emitter = createBudgetedImageEmitter(imageMap);
     const serialized = serializeRichCopyHtml(root, {
       styleOf: (el) => pageWin.getComputedStyle(el),
       defaultStyleOf: createDefaultStyleReader(blankWin, blankDoc),
-      imageSrc: (src) => (imageMap.has(src) ? imageMap.get(src)! : ""),
+      imageSrc: emitter.emit,
       rootWidth: root.getBoundingClientRect?.().width || RICH_COPY_WIDTH,
     });
     return {
       html: serialized.html,
       dropped: inert.dropped + serialized.dropped,
-      missingImages,
-      plainFallback: String((root as HTMLElement).innerText || root.textContent || plainFromInert).trim(),
+      missingImages: emitter.getMissingCount(),
+      plainFallback: trimOuterAsciiWs(String((root as HTMLElement).innerText || root.textContent || plainFromInert)),
     };
   } catch (err) {
     if (options.signal.aborted) throw err;
@@ -589,9 +342,25 @@ async function buildInlineStyledHtml(
   }
 }
 
-async function defaultWriteTauriHtml(html: string, plainText: string): Promise<void> {
-  const { writeHtml } = await import("@tauri-apps/plugin-clipboard-manager");
-  await writeHtml(html, plainText);
+async function writeTauriHtmlChecked(
+  html: string,
+  plainText: string,
+  input: CopyRichContentInput,
+  signal: AbortSignal,
+  assertStillValid: () => void,
+): Promise<void> {
+  if (input.writeTauriHtml) {
+    assertStillValid();
+    await raceSignal(input.writeTauriHtml(html, plainText), signal);
+    return;
+  }
+  const { writeHtml } = await raceSignal(
+    import("@tauri-apps/plugin-clipboard-manager"),
+    signal,
+  );
+  // 动态 import 返回后紧邻写入前再次校验，阻断陈旧请求抢写。
+  assertStillValid();
+  await raceSignal(writeHtml(html, plainText), signal);
 }
 
 export interface CopyRichContentInput {
@@ -601,6 +370,10 @@ export interface CopyRichContentInput {
   plainText?: string;
   allowStyleTags?: boolean;
   extractArticle?: boolean;
+  /** 是否允许读取本地绝对路径图片（默认聊天允许，产物页须设为 false）。 */
+  allowLocalFilePaths?: boolean;
+  /** 是否允许在富文本中保留外部 HTTP(S) 图片链接（默认聊天允许，产物页须设为 false）。 */
+  allowExternalHttpImages?: boolean;
   isTauri?: boolean;
   signal?: AbortSignal;
   shouldCommit?: () => boolean;
@@ -651,22 +424,31 @@ export async function copyRichContentToClipboard(
   };
 
   try {
+    const assertStillValid = () => {
+      if (controller.signal.aborted || !isStillValid()) {
+        throw new Error(timedOut ? "__RICH_COPY_TIMEOUT__" : "__RICH_COPY_ABORTED__");
+      }
+    };
+
     const prepare = async () => {
       const built = await buildInlineStyledHtml(extracted, {
         allowStyleTags: input.allowStyleTags,
         extractArticle: input.extractArticle,
+        allowLocalFilePaths: input.allowLocalFilePaths ?? true,
+        allowExternalHttpImages: input.allowExternalHttpImages ?? true,
         fetchLocalDataUrl: input.fetchLocalDataUrl ?? fetchMediaDataUrl,
         resolveRelativeAsset: input.resolveRelativeAsset,
         signal: controller.signal,
       });
-      if (!isStillValid()) throw new Error("__RICH_COPY_ABORTED__");
+      assertStillValid();
       if (!built.html || !hasMeaningfulRichContent(built.html)) {
         throw new Error("没有可复制的有效正文内容");
       }
-      return {
-        ...built,
-        plainText: input.plainText ?? input.markdown ?? built.plainFallback,
-      };
+      const rawPlain = input.plainText ?? input.markdown;
+      const safePlain = rawPlain !== undefined
+        ? stripLocalImagePathsFromPlainMarkdown(rawPlain)
+        : built.plainFallback;
+      return { ...built, plainText: safePlain };
     };
 
     const isTauri = input.isTauri ?? runtime.platform === "tauri";
@@ -679,24 +461,28 @@ export async function copyRichContentToClipboard(
       const payloadPromise = prepare();
       payloadPromise.catch(() => {});
       const htmlBlobPromise = payloadPromise.then((p) => {
-        if (!isStillValid()) throw new Error("__RICH_COPY_ABORTED__");
+        assertStillValid();
         return new Blob([p.html], { type: "text/html" });
       });
       const plainBlobPromise = payloadPromise.then((p) => {
-        if (!isStillValid()) throw new Error("__RICH_COPY_ABORTED__");
+        assertStillValid();
         return new Blob([p.plainText], { type: "text/plain" });
       });
       htmlBlobPromise.catch(() => {});
       plainBlobPromise.catch(() => {});
 
       try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": htmlBlobPromise as unknown as Blob,
-            "text/plain": plainBlobPromise as unknown as Blob,
-          }),
-        ]);
-        const payload = await payloadPromise;
+        await raceSignal(
+          navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": htmlBlobPromise as unknown as Blob,
+              "text/plain": plainBlobPromise as unknown as Blob,
+            }),
+          ]),
+          controller.signal,
+        );
+        const payload = await raceSignal(payloadPromise, controller.signal);
+        assertStillValid();
         return {
           ok: true,
           html: payload.html,
@@ -704,15 +490,24 @@ export async function copyRichContentToClipboard(
           missingImages: payload.missingImages,
         };
       } catch (err) {
+        if (controller.signal.aborted || !isStillValid()) {
+          return timedOut
+            ? { ok: false, error: "富文本生成超时，请改用普通复制" }
+            : { ok: false, aborted: true };
+        }
         if (err instanceof TypeError) {
-          const payload = await payloadPromise;
-          if (!isStillValid()) return { ok: false, aborted: true };
-          await navigator.clipboard.write([
-            new ClipboardItem({
-              "text/html": new Blob([payload.html], { type: "text/html" }),
-              "text/plain": new Blob([payload.plainText], { type: "text/plain" }),
-            }),
-          ]);
+          const payload = await raceSignal(payloadPromise, controller.signal);
+          assertStillValid();
+          await raceSignal(
+            navigator.clipboard.write([
+              new ClipboardItem({
+                "text/html": new Blob([payload.html], { type: "text/html" }),
+                "text/plain": new Blob([payload.plainText], { type: "text/plain" }),
+              }),
+            ]),
+            controller.signal,
+          );
+          assertStillValid();
           return {
             ok: true,
             html: payload.html,
@@ -721,12 +516,14 @@ export async function copyRichContentToClipboard(
           };
         }
         try {
-          await payloadPromise;
+          await raceSignal(payloadPromise, controller.signal);
         } catch (prepErr) {
           if (prepErr instanceof Error && prepErr.message === "__RICH_COPY_ABORTED__") {
             return { ok: false, aborted: true };
           }
-          if (timedOut) return { ok: false, error: "富文本生成超时，请改用普通复制" };
+          if (timedOut || (prepErr instanceof Error && prepErr.message === "__RICH_COPY_TIMEOUT__")) {
+            return { ok: false, error: "富文本生成超时，请改用普通复制" };
+          }
           return { ok: false, error: formatClipboardError(prepErr, "富文本生成失败，请改用普通复制") };
         }
         return { ok: false, error: formatClipboardError(err, "当前环境不支持富文本剪贴板") };
@@ -734,11 +531,12 @@ export async function copyRichContentToClipboard(
     }
 
     const payload = await prepare();
-    if (!isStillValid()) return { ok: false, aborted: true };
+    assertStillValid();
 
     if (isTauri) {
       try {
-        await (input.writeTauriHtml ?? defaultWriteTauriHtml)(payload.html, payload.plainText);
+        await writeTauriHtmlChecked(payload.html, payload.plainText, input, controller.signal, assertStillValid);
+        assertStillValid();
         return {
           ok: true,
           html: payload.html,
@@ -746,20 +544,28 @@ export async function copyRichContentToClipboard(
           missingImages: payload.missingImages,
         };
       } catch (tauriErr) {
-        if (!isStillValid()) return { ok: false, aborted: true };
+        if (controller.signal.aborted || !isStillValid()) {
+          return timedOut
+            ? { ok: false, error: "富文本生成超时，请改用普通复制" }
+            : { ok: false, aborted: true };
+        }
         try {
           if (input.writeWebRich) {
-            await input.writeWebRich(payload.html, payload.plainText);
+            await raceSignal(input.writeWebRich(payload.html, payload.plainText), controller.signal);
           } else if (typeof ClipboardItem === "function" && navigator.clipboard?.write) {
-            await navigator.clipboard.write([
-              new ClipboardItem({
-                "text/html": new Blob([payload.html], { type: "text/html" }),
-                "text/plain": new Blob([payload.plainText], { type: "text/plain" }),
-              }),
-            ]);
+            await raceSignal(
+              navigator.clipboard.write([
+                new ClipboardItem({
+                  "text/html": new Blob([payload.html], { type: "text/html" }),
+                  "text/plain": new Blob([payload.plainText], { type: "text/plain" }),
+                }),
+              ]),
+              controller.signal,
+            );
           } else {
             throw tauriErr;
           }
+          assertStillValid();
           return {
             ok: true,
             html: payload.html,
@@ -767,12 +573,18 @@ export async function copyRichContentToClipboard(
             missingImages: payload.missingImages,
           };
         } catch {
+          if (controller.signal.aborted || !isStillValid()) {
+            return timedOut
+              ? { ok: false, error: "富文本生成超时，请改用普通复制" }
+              : { ok: false, aborted: true };
+          }
           return { ok: false, error: formatClipboardError(tauriErr, "富文本写入剪贴板失败") };
         }
       }
     }
 
-    await input.writeWebRich!(payload.html, payload.plainText);
+    await raceSignal(input.writeWebRich!(payload.html, payload.plainText), controller.signal);
+    assertStillValid();
     return {
       ok: true,
       html: payload.html,
@@ -783,7 +595,9 @@ export async function copyRichContentToClipboard(
     if (error instanceof Error && error.message === "__RICH_COPY_ABORTED__") {
       return { ok: false, aborted: true };
     }
-    if (timedOut) return { ok: false, error: "富文本生成超时，请改用普通复制" };
+    if (timedOut || (error instanceof Error && error.message === "__RICH_COPY_TIMEOUT__")) {
+      return { ok: false, error: "富文本生成超时，请改用普通复制" };
+    }
     return { ok: false, error: formatClipboardError(error, "当前环境不支持富文本剪贴板") };
   } finally {
     cleanup();

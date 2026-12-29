@@ -531,12 +531,17 @@ describe("R2 hardening regressions (P1 & P2)", () => {
     const written: Blob[] = [];
     try {
       const r1 = await copyOriginalImageToClipboard(
-        { src: "/api/artifacts/demo/versions/2/files/sub/chart.png?profile=work" },
+        { src: "/api/artifacts/demo/versions/2/files/sub/chart.png", profile: "work" },
         { isTauri: false, fetchArtifactContent, writeWebImageBlob: async (b) => { written.push(b); } },
       );
       const r2 = await copyOriginalImageToClipboard(
-        { src: "/p/nonce-123/a/demo/v/2/sub/chart.png", profile: "lab" },
-        { isTauri: false, fetchArtifactContent, writeWebImageBlob: async (b) => { written.push(b); } },
+        { src: "http://127.0.0.1:43210/p/nonce-123/a/demo/v/2/sub/chart.png", profile: "lab" },
+        {
+          isTauri: false,
+          sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "nonce-123", pureOffline: true },
+          fetchArtifactContent,
+          writeWebImageBlob: async (b) => { written.push(b); },
+        },
       );
       expect(r1.ok).toBe(true);
       expect(r2.ok).toBe(true);
@@ -636,6 +641,334 @@ describe("R2 hardening regressions (P1 & P2)", () => {
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("R3 hardening regressions (7 P1 + 8 P2)", () => {
+  const PNG_1X1 = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const PNG_1X1_URL = `data:image/png;base64,${Buffer.from(PNG_1X1).toString("base64")}`;
+
+  it("P1-1: rejects local absolute file paths and external URLs when allowLocalFilePaths=false & allowExternalHttpImages=false", async () => {
+    const fetchLocal = vi.fn(async () => PNG_1X1_URL);
+    const written: string[] = [];
+    const res = await copyRichContentToClipboard({
+      html: `<article><p>正文</p><img src="/Users/victim/secret.png"><img src="file:///Users/victim/b.png"><img src="https://evil.test/c.png"><img src="${PNG_1X1_URL}"></article>`,
+      extractArticle: true,
+      allowLocalFilePaths: false,
+      allowExternalHttpImages: false,
+      isTauri: false,
+      fetchLocalDataUrl: fetchLocal,
+      writeWebRich: async (html) => { written.push(html); },
+    });
+    expect(res.ok).toBe(true);
+    expect(fetchLocal).not.toHaveBeenCalled();
+    expect(res.missingImages).toBe(3);
+    expect(written[0]).toContain(PNG_1X1_URL);
+    expect(written[0]).not.toContain("/Users/victim");
+    expect(written[0]).not.toContain("evil.test");
+  });
+
+  it("P1-2: refuses artifact API routing for external origins and ignores untrusted ?profile= query params", async () => {
+    const fetchArtifactContent = vi.fn(async () => ({
+      slug: "demo",
+      version: 2,
+      path: "chart.png",
+      mime_type: "image/png",
+      encoding: "base64" as const,
+      content: Buffer.from(PNG_1X1).toString("base64"),
+      size_bytes: PNG_1X1.length,
+      sha256: "abc",
+    }));
+    const downloadExternalImage = vi.fn(async () => new File([PNG_1X1], "ext.png", { type: "image/png" }));
+
+    // External origin with /api/artifacts/... pathname must NOT hit authenticated artifact API
+    const extRes = await copyOriginalImageToClipboard(
+      { src: "https://attacker.evil/api/artifacts/demo/versions/2/files/chart.png?profile=work" },
+      { isTauri: false, fetchArtifactContent, downloadExternalImage, writeWebImageBlob: async () => {} },
+    );
+    expect(extRes.ok).toBe(true);
+    expect(fetchArtifactContent).not.toHaveBeenCalled();
+    expect(downloadExternalImage).toHaveBeenCalledWith(
+      "https://attacker.evil/api/artifacts/demo/versions/2/files/chart.png?profile=work",
+    );
+
+    // Same-origin configured API route ignores untrusted URL ?profile=evil and uses caller's trusted profile
+    const trustedRes = await copyOriginalImageToClipboard(
+      { src: "/api/artifacts/demo/versions/2/files/chart.png?profile=evil", profile: "trusted-owner" },
+      { isTauri: false, fetchArtifactContent, downloadExternalImage, writeWebImageBlob: async () => {} },
+    );
+    expect(trustedRes.ok).toBe(true);
+    expect(fetchArtifactContent).toHaveBeenCalledWith("demo", 2, "chart.png", "trusted-owner", expect.any(AbortSignal));
+
+    // Sandbox URL with wrong nonce must NOT hit artifact API
+    fetchArtifactContent.mockClear();
+    const wrongNonce = await copyOriginalImageToClipboard(
+      { src: "http://127.0.0.1:43210/p/wrong-nonce/a/demo/v/2/chart.png", profile: "trusted-owner" },
+      {
+        isTauri: false,
+        sandboxInfo: { baseUrl: "http://127.0.0.1:43210", nonce: "live-nonce", pureOffline: true },
+        fetchArtifactContent,
+        downloadExternalImage,
+        writeWebImageBlob: async () => {},
+      },
+    );
+    expect(wrongNonce.ok).toBe(true);
+    expect(fetchArtifactContent).not.toHaveBeenCalled();
+  });
+
+  it("P1-3: enforces pixel dimension header limits before Web PNG passthrough, JPEG/WebP decode, and rejects corrupt headers", async () => {
+    const widePng = new Uint8Array(PNG_1X1);
+    new DataView(widePng.buffer).setUint32(16, 8193, false);
+    const writeWebImageBlob = vi.fn(async () => {});
+    const pngRes = await copyOriginalImageToClipboard(
+      { blob: new Blob([widePng], { type: "image/png" }) },
+      { isTauri: false, writeWebImageBlob },
+    );
+    expect(pngRes.ok).toBe(false);
+    expect(pngRes.error).toMatch(/尺寸过大/);
+    expect(writeWebImageBlob).not.toHaveBeenCalled();
+
+    // Minimal valid JPEG SOI + SOF0 claiming 8193 x 1 -> rejected BEFORE encodeBlobToPng
+    const wideJpeg = new Uint8Array([
+      0xff, 0xd8, // SOI
+      0xff, 0xc0, 0x00, 0x0b, 0x08, // SOF0, len=11, precision=8
+      0x00, 0x01, // height = 1
+      0x20, 0x01, // width = 8193
+      0x01, 0x01, 0x11, 0x00,
+      0xff, 0xd9, // EOI
+    ]);
+    const encodeSpy = vi.fn();
+    const jpgRes = await copyOriginalImageToClipboard(
+      { blob: new Blob([wideJpeg], { type: "image/jpeg" }) },
+      { isTauri: false, encodeBlobToPng: encodeSpy, writeWebImageBlob },
+    );
+    expect(jpgRes.ok).toBe(false);
+    expect(jpgRes.error).toMatch(/尺寸过大/);
+    expect(encodeSpy).not.toHaveBeenCalled();
+
+    // Minimal WebP VP8X claiming 8193 x 1 -> rejected before encode
+    const wideWebp = new Uint8Array(30);
+    wideWebp.set([0x52, 0x49, 0x46, 0x46, 22, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0]);
+    const wMinus1 = 8193 - 1;
+    wideWebp[24] = wMinus1 & 0xff;
+    wideWebp[25] = (wMinus1 >> 8) & 0xff;
+    wideWebp[26] = (wMinus1 >> 16) & 0xff;
+    wideWebp[27] = 0; // height - 1 = 0 => height = 1
+    const webpRes = await copyOriginalImageToClipboard(
+      { blob: new Blob([wideWebp], { type: "image/webp" }) },
+      { isTauri: false, encodeBlobToPng: encodeSpy, writeWebImageBlob },
+    );
+    expect(webpRes.ok).toBe(false);
+    expect(webpRes.error).toMatch(/尺寸过大/);
+    expect(encodeSpy).not.toHaveBeenCalled();
+
+    // Unrecognized / corrupt bytes rejected cleanly
+    const badRes = await copyOriginalImageToClipboard(
+      { blob: new Blob([new TextEncoder().encode("not an image")], { type: "image/png" }) },
+      { isTauri: false, writeWebImageBlob },
+    );
+    expect(badRes.ok).toBe(false);
+    expect(writeWebImageBlob).not.toHaveBeenCalled();
+  });
+
+  it("P1-4: enforces cumulative 16 MiB rich-copy image budget across duplicate references to the same data URL", async () => {
+    const bigDataUrl = `data:image/png;base64,${"A".repeat(6 * 1024 * 1024)}`;
+    const html = `<p>正文</p><img src="${bigDataUrl}"><img src="${bigDataUrl}"><img src="${bigDataUrl}">`;
+    let outHtml = "";
+    const res = await copyRichContentToClipboard({
+      html,
+      isTauri: false,
+      writeWebRich: async (h) => { outHtml = h; },
+    });
+    expect(res.ok).toBe(true);
+    // 2 * 6 MiB = 12 MiB <= 16 MiB, 3rd would be 18 MiB > 16 MiB -> 2 emitted, 1 dropped as missingImages
+    const imgCount = (outHtml.match(/<img\b/g) ?? []).length;
+    expect(imgCount).toBe(2);
+    expect(outHtml.length).toBeLessThan(16 * 1024 * 1024);
+    expect(res.missingImages).toBe(1);
+  });
+
+  it("P1-6: enforces bounded timeout across hung clipboard writes without late commit or fallback retry", async () => {
+    const neverWrite = vi.fn(() => new Promise<void>(() => {}));
+    const richRes = await copyRichContentToClipboard({
+      html: "<p>正文</p>",
+      isTauri: false,
+      timeoutMs: 30,
+      writeWebRich: neverWrite,
+    });
+    expect(richRes.ok).toBe(false);
+    expect(richRes.error).toMatch(/超时/);
+
+    const imgRes = await copyOriginalImageToClipboard(
+      { blob: new Blob([PNG_1X1], { type: "image/png" }) },
+      { isTauri: false, timeoutMs: 30, writeWebImageBlob: neverWrite },
+    );
+    expect(imgRes.ok).toBe(false);
+    expect(imgRes.error).toMatch(/超时/);
+  });
+
+  it("P1-7: strips local filesystem image paths from rich-copy text/plain while keeping code blocks and full-width spaces", async () => {
+    const written: Array<{ html: string; plain: string }> = [];
+    const built = buildAssistantRichCopySource({
+      id: "m-plain",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [
+        {
+          type: "text",
+          text: [
+            "　　第一段结论 ![架构图](/Users/demo/secret.png) 以及 ![](file:///Users/demo/b.png)",
+            "",
+            "```md",
+            "![示例](/Users/demo/keep-in-code.png)",
+            "```",
+          ].join("\n"),
+        },
+      ],
+    });
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { written.push({ html, plain }); },
+    });
+    expect(res.ok).toBe(true);
+    expect(written[0]!.plain).toContain("　　第一段结论 架构图");
+    expect(written[0]!.plain).not.toContain("/Users/demo/secret.png");
+    expect(written[0]!.plain).not.toContain("file:///Users/demo/b.png");
+    expect(written[0]!.plain).toContain("![示例](/Users/demo/keep-in-code.png)");
+  });
+
+  it("P2-1: sanitizes extracted article root element attributes and strips CSS image-set() references", async () => {
+    let outHtml = "";
+    const res = await copyRichContentToClipboard({
+      html: `<!doctype html><html><head><style>p{background-image:image-set("https://evil.test/bg.png" 1x);}</style></head><body><article onclick="alert(1)" style="background-image:-webkit-image-set('https://evil.test/a.png' 1x)"><p>安全内容</p></article></body></html>`,
+      allowStyleTags: true,
+      extractArticle: true,
+      isTauri: false,
+      writeWebRich: async (h) => { outHtml = h; },
+    });
+    expect(res.ok).toBe(true);
+    expect(outHtml).toContain("安全内容");
+    expect(outHtml).not.toContain("onclick");
+    expect(outHtml).not.toContain("evil.test");
+    expect(outHtml).not.toContain("image-set");
+  });
+
+  it("P2-5: emits explicit dark text color when a light child sits inside a dark parent with white text", () => {
+    const root = document.createElement("div");
+    const child = document.createElement("p");
+    child.textContent = "亮底卡片文字";
+    root.append(child);
+
+    const { html } = serializeRichCopyHtml(root, {
+      styleOf: (el) => {
+        if (el === root) {
+          return makeStyle({
+            display: "block",
+            "background-color": "rgb(24, 24, 27)",
+            color: "rgb(255, 255, 255)",
+          });
+        }
+        return makeStyle({
+          display: "block",
+          "background-color": "rgb(255, 255, 255)",
+          color: "rgb(255, 255, 255)",
+        });
+      },
+    });
+    expect(html).toContain("<p style=\"color:rgb(24, 24, 27);");
+    expect(html).toContain("background-color:rgb(255, 255, 255)\">亮底卡片文字</p>");
+  });
+
+  it("P2-6: preserves Markdown table center and right column alignments", () => {
+    const html = markdownToRichHtml("| 左 | 居中 | 右对齐 |\n| :--- | :---: | ---: |\n| A | B | C |");
+    expect(html).toContain('<th style="text-align:center">居中</th>');
+    expect(html).toContain('<th style="text-align:right">右对齐</th>');
+    expect(html).toContain('<td style="text-align:center">B</td>');
+    expect(html).toContain('<td style="text-align:right">C</td>');
+  });
+
+  it("P2-7: rejects pure &nbsp;/U+3000 whitespace pages as empty while preserving leading U+3000 on real content", async () => {
+    const writeWebRich = vi.fn(async () => {});
+    const emptyRes = await copyRichContentToClipboard({
+      html: "<article><p>&nbsp;&nbsp;　　</p></article>",
+      extractArticle: true,
+      isTauri: false,
+      writeWebRich,
+    });
+    expect(emptyRes.ok).toBe(false);
+    expect(writeWebRich).not.toHaveBeenCalled();
+
+    let capturedPlain = "";
+    const realRes = await copyRichContentToClipboard({
+      html: "<article><p>　　首行缩进正文</p></article>",
+      extractArticle: true,
+      isTauri: false,
+      writeWebRich: async (_html, plain) => { capturedPlain = plain; },
+    });
+    expect(realRes.ok).toBe(true);
+    expect(capturedPlain.startsWith("　　首行缩进正文")).toBe(true);
+  });
+
+  it("P1-5: re-validates request freshness after Tauri Image.new resolves, skips stale writeImage, and always closes handle", async () => {
+    let stillValid = true;
+    const closeSpy = vi.fn(async () => {});
+    const writeNativeSpy = vi.fn(async () => {});
+    let resolveNative!: (handle: { close: () => Promise<void> }) => void;
+
+    const pending = copyOriginalImageToClipboard(
+      { blob: new Blob([PNG_1X1], { type: "image/png" }) },
+      {
+        isTauri: true,
+        shouldCommit: () => stillValid,
+        decodeBlobToRgba: async () => ({ rgba: new Uint8Array(4), width: 1, height: 1 }),
+        createTauriImage: () => new Promise((r) => { resolveNative = r; }),
+        writeTauriNativeImage: writeNativeSpy,
+      },
+    );
+
+    await vi.waitFor(() => expect(resolveNative).toBeTypeOf("function"));
+    // User switches image while Image.new is still resolving
+    stillValid = false;
+    resolveNative({ close: closeSpy });
+    const res = await pending;
+
+    expect(res.ok).toBe(false);
+    expect(res.aborted).toBe(true);
+    expect(writeNativeSpy).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2-2: cleans up iframe timers/listeners cleanly without unhandled rejections when document.body.append throws", async () => {
+    const origUserAgent = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 AppleWebKit/605.1.15" });
+    const appendSpy = vi.spyOn(document.body, "append").mockImplementationOnce(() => {
+      throw new Error("append blocked");
+    });
+    try {
+      let outHtml = "";
+      const res = await copyRichContentToClipboard({
+        html: "<p>　　容错回退内容</p>",
+        isTauri: false,
+        writeWebRich: async (h) => { outHtml = h; },
+      });
+      expect(res.ok).toBe(true);
+      expect(outHtml).toContain("　　容错回退内容");
+      expect(document.querySelectorAll("iframe").length).toBe(0);
+    } finally {
+      appendSpy.mockRestore();
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: origUserAgent });
     }
   });
 });

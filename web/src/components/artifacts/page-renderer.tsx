@@ -7,7 +7,10 @@ import {
   getArtifactContent,
   openArtifactUrlInBrowser,
 } from "@/hooks/use-artifacts";
-import { copyRichContentToClipboard } from "@/lib/rich-copy";
+import {
+  DEFAULT_RICH_COPY_TIMEOUT_MS,
+  copyRichContentToClipboard,
+} from "@/lib/rich-copy";
 import { runtime } from "@/lib/runtime";
 import {
   injectInlineHtmlTheme,
@@ -145,7 +148,7 @@ export function PageRenderer({
       copyTimerRef.current = null;
     }
     setRichCopyState("idle");
-  }, [identityKey]);
+  }, [htmlContent, identityKey, ownerProfile]);
 
   const resolvePageRelativeAsset = useCallback(
     async (rawSrc: string, signal?: AbortSignal): Promise<string | null> => {
@@ -171,15 +174,42 @@ export function PageRenderer({
     copyAbortRef.current = controller;
     setRichCopyState("copying");
 
+    // 单一 15s 截止时钟从点击起贯穿首读 HTML、相对图片拉取与剪贴板写入全过程。
+    let timedOut = false;
+    const deadlineAt = Date.now() + DEFAULT_RICH_COPY_TIMEOUT_MS;
+    const deadlineTimer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, DEFAULT_RICH_COPY_TIMEOUT_MS);
+
     try {
       let sourceHtml = typeof htmlContent === "string" && htmlContent.trim() ? htmlContent : "";
       if (!sourceHtml && slug && version) {
-        const fetched = await getArtifactContent(
-          slug,
-          version,
-          entryFile,
-          ownerProfile ?? undefined,
-          controller.signal,
+        const fetched = await new Promise<Awaited<ReturnType<typeof getArtifactContent>>>(
+          (resolve, reject) => {
+            const onAbort = () => reject(new Error(timedOut ? "__PAGE_COPY_TIMEOUT__" : "__PAGE_COPY_ABORTED__"));
+            if (controller.signal.aborted) {
+              onAbort();
+              return;
+            }
+            controller.signal.addEventListener("abort", onAbort, { once: true });
+            getArtifactContent(
+              slug,
+              version,
+              entryFile,
+              ownerProfile ?? undefined,
+              controller.signal,
+            ).then(
+              (val) => {
+                controller.signal.removeEventListener("abort", onAbort);
+                resolve(val);
+              },
+              (err) => {
+                controller.signal.removeEventListener("abort", onAbort);
+                reject(err);
+              },
+            );
+          },
         );
         if (!copyMountedRef.current || copySeqRef.current !== seq) return;
         sourceHtml = fetched.encoding === "utf-8" ? fetched.content : "";
@@ -195,18 +225,23 @@ export function PageRenderer({
         return;
       }
 
+      const remainingMs = Math.max(1, deadlineAt - Date.now());
       const result = await copyRichContentToClipboard({
         html: sourceHtml,
         allowStyleTags: true,
         extractArticle: true,
+        allowLocalFilePaths: false,
+        allowExternalHttpImages: false,
+        timeoutMs: remainingMs,
         signal: controller.signal,
-        shouldCommit: () => copyMountedRef.current && copySeqRef.current === seq,
+        shouldCommit: () => copyMountedRef.current && copySeqRef.current === seq && !timedOut,
         resolveRelativeAsset: slug && version ? resolvePageRelativeAsset : undefined,
       });
-      if (!copyMountedRef.current || copySeqRef.current !== seq || result.aborted) return;
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (result.aborted && !timedOut) return;
 
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      if (result.ok) {
+      if (result.ok && !timedOut) {
         setRichCopyState("copied");
         const missing = result.missingImages ?? 0;
         onNotice?.(
@@ -221,7 +256,7 @@ export function PageRenderer({
         }, 1800);
       } else {
         setRichCopyState("error");
-        onNotice?.("error", result.error ?? "富文本复制失败");
+        onNotice?.("error", timedOut ? "富文本复制超时，请重试" : (result.error ?? "富文本复制失败"));
         copyTimerRef.current = window.setTimeout(() => {
           copyTimerRef.current = null;
           if (copyMountedRef.current && copySeqRef.current === seq) setRichCopyState("idle");
@@ -229,8 +264,21 @@ export function PageRenderer({
       }
     } catch (error) {
       if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (!timedOut && error instanceof Error && error.message === "__PAGE_COPY_ABORTED__") return;
       setRichCopyState("error");
-      onNotice?.("error", error instanceof Error ? error.message : "富文本复制失败");
+      onNotice?.(
+        "error",
+        timedOut
+          ? "富文本复制超时，请重试"
+          : (error instanceof Error ? error.message : "富文本复制失败"),
+      );
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (copyMountedRef.current && copySeqRef.current === seq) setRichCopyState("idle");
+      }, 2800);
+    } finally {
+      window.clearTimeout(deadlineTimer);
     }
   };
 

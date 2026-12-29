@@ -102,4 +102,21 @@ describe("thinking-headline R2 strict tail-12 & long single-line boundaries", ()
     expect(longSingleLine.length).toBeGreaterThan(6000);
     expect(thinkingHeadline(longSingleLine)).toContain("根因在于重连状态机未重置游标");
   });
+
+  it("P2-8: enforces strict tail-12 window in live streaming mode and skips chopped leading word on >6000-char single line without sentence boundary", () => {
+    const staleFinding = "根因在于旧的连接池锁未释放。";
+    const twelveTransitions = Array.from(
+      { length: 12 },
+      (_, idx) => `好的，接下来让我来写第 ${idx + 1} 步代码。`,
+    );
+    expect(thinkingHeadline([staleFinding, ...twelveTransitions].join("\n"), { live: true })).toBe("");
+
+    // Single >6000-char line with no internal sentence boundary -> after slicing tail, skip chopped leading word
+    const hugeNoPunct = `${"unbrokenword ".repeat(500)}root cause confirmed in cursor state`;
+    expect(hugeNoPunct.length).toBeGreaterThan(6000);
+    const extracted = thinkingHeadline(hugeNoPunct);
+    expect(extracted).toBeTruthy();
+    expect(extracted.startsWith("brokenword")).toBe(false);
+    expect(extracted.startsWith("kenword")).toBe(false);
+  });
 });

@@ -529,4 +529,33 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
     );
     expect(screen.getByRole("button").textContent).toContain("正在思考");
   });
+
+  it("P2-4: filters legacy JSON reasoning/moa_reference parts and preserves assistant leading U+3000 without trimming", () => {
+    const legacyJsonAssistant = JSON.stringify([
+      { type: "reasoning", text: "内部思考不进正文" },
+      { type: "moa_reference", text: "并行参考不进正文" },
+      { type: "text", text: "　　首行全角缩进\n\n\n保留三连换行" },
+    ]);
+    const assistantMsg = storedMessageToChatMessage({
+      id: 42,
+      session_id: "s1",
+      role: "assistant",
+      content: legacyJsonAssistant,
+      timestamp: 200,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+
+    expect(getCopyableText(assistantMsg)).toBe("　　首行全角缩进\n\n\n保留三连换行");
+    expect(getCopyableText(assistantMsg)).not.toContain("内部思考");
+    expect(getCopyableText(assistantMsg)).not.toContain("并行参考");
+
+    const legacyJsonUser = JSON.stringify([{ type: "text", text: "  用户提问  " }]);
+    const userMsg = storedMessageToChatMessage({
+      id: 43,
+      session_id: "s1",
+      role: "user",
+      content: legacyJsonUser,
+      timestamp: 201,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(userMsg.text).toBe("用户提问");
+  });
 });

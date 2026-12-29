@@ -247,6 +247,56 @@ export function steerRowText(msg: Pick<SessionMessage, "role" | "content"> & { d
   return text || undefined;
 }
 
+const NON_PROSE_LEGACY_PART_TYPES = new Set([
+  "reasoning",
+  "thinking",
+  "moa_reference",
+  "tool",
+  "tool_use",
+  "tool_call",
+  "tool_result",
+  "progress",
+  "steer",
+]);
+
+/**
+ * 兼容旧版结构化 JSON 助手历史：按 part 类型剔除 reasoning / moa_reference / tool 等非正文块，
+ * 且不对助手正文做整段 `.trim()`，完整保留段首全角空格 `U+3000` / `U+00A0` 与代码块连续空行。
+ */
+function extractAssistantLegacyStructuredText(
+  content: string | null | undefined,
+  fallbackText: string | undefined,
+): string | undefined {
+  const parsed = parseJsonContent(content);
+  if (parsed === undefined) {
+    return typeof content === "string" ? content : fallbackText;
+  }
+
+  const textParts: string[] = [];
+  const visit = (value: unknown) => {
+    if (typeof value === "string") {
+      textParts.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    const partType = typeof record.type === "string" ? record.type.toLowerCase() : "";
+    if (partType && NON_PROSE_LEGACY_PART_TYPES.has(partType)) return;
+    if (typeof record.text === "string") {
+      textParts.push(record.text);
+    } else if (typeof record.content === "string" && (partType === "text" || partType === "output_text")) {
+      textParts.push(record.content);
+    }
+  };
+  visit(parsed);
+  if (textParts.length === 0) return undefined;
+  return textParts.join("\n");
+}
+
 export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): HermesUIMessage | null {
   const createdAt = msg.timestamp ? msg.timestamp * 1000 : Date.now();
 
@@ -287,7 +337,13 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     };
   }
 
-  const content = textAndImagesFromStructuredContent(msg.content);
+  const rawContent = textAndImagesFromStructuredContent(msg.content);
+  const content = msg.role === "assistant"
+    ? {
+        text: extractAssistantLegacyStructuredText(msg.content, rawContent.text),
+        images: rawContent.images,
+      }
+    : rawContent;
   const rawNormalizedText = msg.role === "assistant"
     ? normalizeAssistantText(content.text)
     : normalizeContent(content.text);

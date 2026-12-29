@@ -88,11 +88,16 @@ function extractTailBlocks(text: string): TailBlock[] {
     if (nl >= 0) {
       raw = raw.slice(nl + 1);
     } else {
-      // 单行超 6,000 字符且无换行：从尾部切片第一个句末边界之后保留完整句子，避免整行被清空。
+      // 单行超 6,000 字符且无换行：优先从首个完整句边界之后截取；若无句末标点则跳过残缺首词。
       const firstBoundary = /[。！？]|[.!?…](?=\s|$)/.exec(raw);
-      if (firstBoundary) {
-        const after = raw.slice(firstBoundary.index + firstBoundary[0].length).trimStart();
-        if (after) raw = after;
+      const afterBoundary = firstBoundary
+        ? raw.slice(firstBoundary.index + firstBoundary[0].length).trimStart()
+        : "";
+      if (afterBoundary) {
+        raw = afterBoundary;
+      } else {
+        const afterPartialWord = raw.replace(/^[^\s，,；;：:。！？.!?]+[\s，,；;：:]+/, "");
+        if (afterPartialWord) raw = afterPartialWord;
       }
     }
   }
@@ -285,32 +290,45 @@ function settledHeadline(text: string): string {
   return best && best.score >= 0 ? best.text : "";
 }
 
-function liveLineHeadline(line: string, open: boolean): string {
-  const heading = headingTextOf(line);
-  if (heading) {
-    const ok = acceptableHeadline(heading);
-    if (!ok || RULE_RE.test(ok.clean) || TRANSITION_RE.test(ok.clean)) return "";
-    return ok.fitted;
-  }
+interface LiveCandidate {
+  text: string;
+  valid: boolean;
+}
 
-  const parts = splitSentences(line.replace(LIST_MARK_RE, ""));
-  // 从当前行最后已完整结束的句子往前取，避免流式吐半截字引起标题闪烁。
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const part = parts[i]!;
-    const ok = acceptableHeadline(part.text);
-    if (!ok) continue;
-    if (open && !part.ended && displayWidth(ok.clean) < HEADLINE_MAX_WIDTH) continue;
-    if (RULE_RE.test(ok.clean) || TRANSITION_RE.test(ok.clean)) continue;
-    return ok.fitted;
+function collectLiveCandidates(blocks: TailBlock[]): LiveCandidate[] {
+  const entries: LiveCandidate[] = [];
+  for (const block of blocks) {
+    if (block.code) continue;
+    const heading = headingTextOf(block.line);
+    if (heading) {
+      const ok = acceptableHeadline(heading);
+      const valid = Boolean(ok && !RULE_RE.test(ok.clean) && !TRANSITION_RE.test(ok.clean));
+      entries.push({ text: valid && ok ? ok.fitted : "", valid });
+      continue;
+    }
+    const parts = splitSentences(block.line.replace(LIST_MARK_RE, ""));
+    for (const part of parts) {
+      const ok = acceptableHeadline(part.text);
+      if (!ok) {
+        entries.push({ text: "", valid: false });
+        continue;
+      }
+      if (block.open && !part.ended && displayWidth(ok.clean) < HEADLINE_MAX_WIDTH) {
+        // 正在流式吐出的未完残句不计入可用标题，但仍占尾部槽位防止越界翻旧句。
+        entries.push({ text: "", valid: false });
+        continue;
+      }
+      const valid = !RULE_RE.test(ok.clean) && !TRANSITION_RE.test(ok.clean);
+      entries.push({ text: valid ? ok.fitted : "", valid });
+    }
   }
-
-  return "";
+  return entries;
 }
 
 /**
  * 零成本提炼思考过程折叠标题（0 LLM 调用）：
- * - `live: false`（默认/定稿态）：对最后最多 12 句打分，跳过规则复述与空泛过渡句，优先提炼根因/判断/结论句。
- * - `live: true`（流式思考中）：取最新一句已完整结束的有效念头，跳过未写完的尾部残段与规则/过渡句。
+ * - `live: false`（默认/定稿态）：严格在末尾最多 12 句内打分，跳过规则复述与空泛过渡句，优先提炼根因/判断/结论句。
+ * - `live: true`（流式思考中）：与完成态一致严格截尾最多 12 句，取窗口内最新一句已完整结束的有效念头。
  * - 无有效内容时返回空串，由调用方优雅回退默认文案（“思考” / “正在思考”）。
  */
 export function thinkingHeadline(
@@ -323,21 +341,10 @@ export function thinkingHeadline(
   if (!options.live) return settledHeadline(raw);
 
   const blocks = extractTailBlocks(raw);
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const block = blocks[i]!;
-    if (block.code) continue;
-    const prev = blocks[i - 1];
-    const prevHeading =
-      prev && !prev.code && !headingTextOf(block.line) ? headingTextOf(prev.line) : "";
-    const fromLine = liveLineHeadline(block.line, block.open);
-    if (fromLine) return fromLine;
-
-    if (prevHeading) {
-      const ok = acceptableHeadline(prevHeading);
-      if (ok && !RULE_RE.test(ok.clean) && !TRANSITION_RE.test(ok.clean)) {
-        return ok.fitted;
-      }
-    }
+  const tailWindow = collectLiveCandidates(blocks).slice(-THINKING_HEADLINE_LOOKBACK);
+  for (let i = tailWindow.length - 1; i >= 0; i -= 1) {
+    const entry = tailWindow[i]!;
+    if (entry.valid && entry.text) return entry.text;
   }
 
   return "";
