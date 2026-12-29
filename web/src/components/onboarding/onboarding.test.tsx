@@ -10,6 +10,7 @@ import { TELEMETRY_ENABLED_KEY } from "@/lib/telemetry";
 import { __resetUiStoreForTests, readUiValue } from "@/lib/ui-store";
 import { __resetOnboardingStateCacheForTests, readOnboardingState } from "@/lib/onboarding-state";
 import { LocalDiscoveryCard } from "./local-discovery-card";
+import { formatFriendlyModelLabel } from "./onboarding-presets";
 import { StepWelcome } from "./step-welcome";
 import { StepModelSetup } from "./step-model-setup";
 import { StepQuickTour } from "./step-quick-tour";
@@ -246,7 +247,7 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
       ok: true,
       latency_ms: 280,
       model_count: 2,
-      sample_models: ["deepseek-v4-flash"],
+      sample_models: ["deepseek-flash"],
       status_code: 200,
       error: null,
       error_kind: null,
@@ -264,7 +265,11 @@ describe("Onboarding v2 Step 1 / Step 2 / Step 3", () => {
 
     fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "sk-test-demo-key" } });
     fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
-    expect(await screen.findByText(/已连通 · DeepSeek V4 Flash · 响应 280ms/)).toBeTruthy();
+    expect(await screen.findByText(/已连通 · DeepSeek Flash · 响应 280ms/)).toBeTruthy();
+    expect(formatFriendlyModelLabel("deepseek-flash")).toBe("DeepSeek Flash");
+    expect(formatFriendlyModelLabel("deepseek-v4-flash")).toBe("DeepSeek V4 Flash");
+    expect(formatFriendlyModelLabel("kimi-k3.2-flash")).toBe("Kimi K3.2 Flash");
+    expect(formatFriendlyModelLabel("qwen4-max")).toBe("Qwen4 Max");
 
     fireEvent.click(screen.getByRole("button", { name: /保存并下一步/ }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));

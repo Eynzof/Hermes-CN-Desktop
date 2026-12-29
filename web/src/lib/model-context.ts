@@ -107,18 +107,97 @@ function modelContextFromConfiguredProviders(
   return undefined;
 }
 
-function modelContextFromBuiltinCatalog(selection: ModelContextSelection): number | undefined {
-  for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
-    if (
-      selection.provider &&
-      normalizeProviderId(selection.provider) !== normalizeProviderId(provider.id) &&
-      normalizeProviderId(selection.provider) !== normalizeProviderId(provider.name)
-    ) {
-      continue;
-    }
+const LEGACY_BUILTIN_MODEL_ALIASES: Record<string, Record<string, string>> = {
+  deepseek: {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4-flash-vision-exp": "deepseek-flash",
+  },
+};
 
+/**
+ * Retired or plan-excluded model IDs removed from new-user dropdowns still retain
+ * built-in context window resolution for users with saved legacy configs.
+ */
+const LEGACY_BUILTIN_CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
+  alibaba: {
+    "qwen3-coder-plus": 1_000_000,
+    "qwen3-max": 262_144,
+    "qwen-vl-max": 131_072,
+  },
+  "alibaba-coding-cn": {
+    "qwen3.8-max": 1_000_000,
+    "qwen3.8-flash": 1_000_000,
+    "qwen3-coder-plus": 1_000_000,
+    "qwen3-coder-next": 262_144,
+    "glm-4.7": 202_752,
+  },
+  ccsub: {
+    "gpt-6.3-astra": 1_050_000,
+    "gpt-6.2-astra": 1_050_000,
+    "gpt-6.2-sol": 1_050_000,
+    "gpt-6.1-terra": 1_050_000,
+    "gpt-5.6-sol": 1_050_000,
+  },
+  "kimi-for-coding": {
+    "kimi-k2-0905-preview": 262_144,
+    "kimi-latest": 131_072,
+    "moonshot-v1-128k": 131_072,
+    "moonshot-v1-32k": 32_768,
+  },
+  "minimax-cn": {
+    "MiniMax-M4-Highspeed": 1_000_000,
+  },
+  "opencode-go": {
+    "glm-5.2": 204_800,
+    "glm-5.1": 204_800,
+    "kimi-k2.7-code": 262_144,
+    "mimo-v2.5-pro": 1_048_576,
+  },
+  "zai-coding-cn": {
+    "glm-5.3-flashx": 1_000_000,
+  },
+  siliconflow: {
+    "Qwen/Qwen3-Coder-480B-A35B-Instruct": 262_144,
+  },
+};
+
+function ownNestedLookup<T>(
+  table: Record<string, Record<string, T>>,
+  providerKey: string,
+  modelId: string,
+): T | undefined {
+  if (!Object.hasOwn(table, providerKey)) return undefined;
+  const providerMap = table[providerKey];
+  if (!providerMap || !Object.hasOwn(providerMap, modelId)) return undefined;
+  return providerMap[modelId];
+}
+
+function modelContextFromBuiltinCatalog(selection: ModelContextSelection): number | undefined {
+  const matchingProviders = BUILTIN_PROVIDER_CATALOG.providers.filter(
+    (provider) =>
+      !selection.provider ||
+      normalizeProviderId(selection.provider) === normalizeProviderId(provider.id) ||
+      normalizeProviderId(selection.provider) === normalizeProviderId(provider.name),
+  );
+
+  for (const provider of matchingProviders) {
     const model = provider.models.find((item) => item.id === selection.model);
     if (model?.contextWindow) return model.contextWindow;
+  }
+
+  for (const provider of matchingProviders) {
+    const providerKey = normalizeProviderId(provider.id);
+    const canonicalModelId = ownNestedLookup(LEGACY_BUILTIN_MODEL_ALIASES, providerKey, selection.model);
+    if (typeof canonicalModelId === "string" && canonicalModelId) {
+      const aliased = provider.models.find((item) => item.id === canonicalModelId);
+      if (aliased?.contextWindow) return aliased.contextWindow;
+    }
+
+    const legacyContext = ownNestedLookup(LEGACY_BUILTIN_CONTEXT_WINDOWS, providerKey, selection.model);
+    if (typeof legacyContext === "number" && Number.isFinite(legacyContext) && legacyContext > 0) {
+      return legacyContext;
+    }
   }
   return undefined;
 }
