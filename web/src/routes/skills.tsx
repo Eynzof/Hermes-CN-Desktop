@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
   CtrlPlusIcon,
-  DocDownloadIcon,
+  DocBundleIcon,
   ImRefreshIcon,
   NavArtifactsIcon,
   NavMarketplaceIcon,
@@ -54,6 +54,9 @@ import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
 import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
 import {
   CategorySwitch,
+  childPath,
+  parseSkillTabParam,
+  resolveSkillsManagementScope,
   SkillDetail,
   SkillMarket,
   SkillRow,
@@ -61,30 +64,12 @@ import {
   type SkillLang,
   type SkillTab,
 } from "./skills-panels";
-export { CategorySwitch, suggestedSkillCopyName };
+export { CategorySwitch, childPath, resolveSkillsManagementScope, suggestedSkillCopyName };
 import s from "./skills.module.css";
 
 type Tab = SkillTab;
 type Filter = "all" | "enabled" | "disabled";
 type Lang = SkillLang;
-
-export function childPath(parent: string | undefined, child: string): string | null {
-  const normalized = parent?.trim().replace(/[\\/]+$/, "");
-  if (!normalized) return null;
-  const separator = normalized.includes("\\") ? "\\" : "/";
-  return `${normalized}${separator}${child}`;
-}
-
-export function resolveSkillsManagementScope(
-  managementProfile: string | null,
-  activeProfile: string,
-  profileNames: readonly string[],
-  profilesLoaded: boolean,
-): string | null {
-  if (!managementProfile || managementProfile === activeProfile) return null;
-  if (profilesLoaded && !profileNames.includes(managementProfile)) return null;
-  return managementProfile;
-}
 
 export function SkillsRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -167,7 +152,11 @@ export function SkillsRoute() {
     }
     return set;
   }, [bundledStatus, skills]);
-  const [tab, setTab] = useState<Tab>("builtin");
+  const urlTab = parseSkillTabParam(searchParams.get("tab"));
+  const [tab, setTab] = useState<Tab>(() => urlTab ?? "builtin");
+  useEffect(() => {
+    if (urlTab) setTab(urlTab);
+  }, [urlTab]);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -460,7 +449,7 @@ export function SkillsRoute() {
         aria-label="技能页面"
         items={[
           { value: "builtin", label: "内置技能", icon: <NavArtifactsIcon />, count: builtin.length },
-          { value: "official", label: "官方技能库（离线）", icon: <DocDownloadIcon /> },
+          { value: "official", label: "官方技能库", icon: <DocBundleIcon /> },
           { value: "market", label: "技能市场", icon: <NavMarketplaceIcon /> },
           { value: "stats", label: "统计", icon: <SysAnalyticsIcon /> },
           { value: "user", label: "我的技能", icon: <NavUserIcon />, count: user.length },
@@ -472,6 +461,12 @@ export function SkillsRoute() {
             setTab(nextTab);
             setSelectedName(null);
             if (nextTab !== "user") setUserActionMessage(null);
+            setSearchParams((prev) => {
+              if (!prev.has("tab")) return prev;
+              const next = new URLSearchParams(prev);
+              next.delete("tab");
+              return next;
+            }, { replace: true });
           });
         }}
         end={tabActions}

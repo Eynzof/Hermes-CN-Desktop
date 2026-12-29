@@ -489,12 +489,12 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const homeChannelReview = shouldAutoHomeChannel ? `扫码用户 ${last(scannedOpenId)}` : homeChannel.trim() || "保持原配置";
   const homeChannelStatus = shouldAutoHomeChannel ? "自动设置" : homeChannel.trim() ? "已填写" : "不改动";
   const rows: Array<[string, string, string]> = [
-    ["连接模式", `FEISHU_CONNECTION_MODE=${effectiveConnectionMode}`, effectiveConnectionMode === "websocket" ? "推荐" : "高级"],
-    ["区域", `FEISHU_DOMAIN=${effectiveDomain}`, "已选择"],
-    ["私聊策略", `FEISHU_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, dmPolicy === "scanned" ? "只允许扫码用户" : dmPolicy === "pairing" ? "需要确认" : dmPolicy],
-    ["允许对话用户", `FEISHU_ALLOWED_USERS=${allowlistReview}`, allowlistStatus],
-    ["群聊入口", `FEISHU_GROUP_POLICY=${groupPolicy}`, groupEnabled ? "高级：仅 @ 时响应" : "默认关闭"],
-    ["默认通知对象", `FEISHU_HOME_CHANNEL=${homeChannelReview}`, homeChannelStatus],
+    ["连接模式", effectiveConnectionMode === "websocket" ? "长连接" : "Webhook 回调", effectiveConnectionMode === "websocket" ? "推荐" : "高级"],
+    ["区域", effectiveDomain === "feishu" ? "飞书中国区" : effectiveDomain, "已选择"],
+    ["私聊策略", dmPolicy === "open" ? "允许所有私聊" : "仅允许受控用户", dmPolicy === "scanned" ? "只允许扫码用户" : dmPolicy === "pairing" ? "需要确认" : dmPolicy === "allowlist" ? "只允许白名单" : dmPolicy === "open" ? "所有私聊可用" : "已关闭"],
+    ["允许对话用户", allowlistReview || "—", allowlistStatus],
+    ["群聊入口", groupEnabled ? "仅 @ 时响应" : "关闭", groupEnabled ? "高级：仅 @ 时响应" : "默认关闭"],
+    ["默认通知对象", homeChannelReview, homeChannelStatus],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "feishu",
@@ -594,7 +594,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             {scannedOpenId && (dmPolicy === "scanned" || dmPolicy === "allowlist") && (
               <div className={s.identityNote}>
                 <b>已拿到扫码用户 open_id</b>
-                <span>界面上只显示部分字符 <code>{last(scannedOpenId)}</code>，保存时桌面端会把完整 open_id 写入 <code>FEISHU_ALLOWED_USERS</code>；默认通知对象留空时，也会自动写入 <code>FEISHU_HOME_CHANNEL</code>。</span>
+                <span>界面上只显示部分字符 <code>{last(scannedOpenId)}</code>，保存时会自动加入允许列表；默认通知对象留空时，也会自动设为本次扫码用户。</span>
               </div>
             )}
             {dmPolicy === "allowlist" && <>
@@ -604,9 +604,9 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                   <span>同时加入本次扫码用户 <code>{last(scannedOpenId)}</code></span>
                 </label>
               )}
-              <Field label="允许对话用户 open_id" desc={scannedOpenId ? "可继续添加其他飞书用户 open_id；多个值用英文逗号分隔。" : "多个飞书 open_id 用英文逗号分隔；可从飞书消息事件 sender_id.open_id 获取。"} meta="FEISHU_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="ou_xxx,ou_yyy" /></Field>
+              <Field label="允许对话用户 open_id" desc={scannedOpenId ? "可继续添加其他飞书用户 open_id；多个值用英文逗号分隔。" : "多个飞书 open_id 用英文逗号分隔；可从飞书消息事件获取。"}><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="ou_xxx,ou_yyy" /></Field>
             </>}
-            <Field label="默认通知对象" desc={scannedOpenId ? "用于定时任务和跨平台通知；留空会自动使用本次扫码用户的私聊。" : "用于定时任务和跨平台通知；扫码成功后会自动填到当前用户，也可以手动填 chat_id。"} meta="FEISHU_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedOpenId ? "留空自动使用扫码用户" : "oc_xxx 或留空"} /></Field>
+            <Field label="默认通知对象" desc={scannedOpenId ? "用于定时任务和跨平台通知；留空会自动使用本次扫码用户的私聊。" : "用于定时任务和跨平台通知；扫码成功后会自动填到当前用户，也可以手动填会话 ID。"}><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder={scannedOpenId ? "留空自动使用扫码用户" : "oc_xxx 或留空"} /></Field>
             <div className={s.advancedPanel} data-open={showAdvanced ? "true" : undefined}>
               <button className={s.advancedHeader} type="button" onClick={() => setShowAdvanced((value) => !value)} aria-expanded={showAdvanced}>
                 <span>
@@ -619,7 +619,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                 <div className={s.advancedBody}>
                   <label className={s.checkToggle}>
                     <input type="checkbox" checked={groupEnabled} disabled={!stateQuery.data} onChange={(e) => setGroupDraft({ home: stateQuery.data!.hermesHome, enabled: e.target.checked })} />
-                    <span>允许在群聊里 @ 机器人。打开后会写入 <code>FEISHU_GROUP_POLICY=open</code>，并在权限清单里补充 <code>{FEISHU_GROUP_SCOPE}</code>；关闭时保持 <code>disabled</code>。</span>
+                    <span>允许在群聊里 @ 机器人。开启后需要在飞书后台同步勾选群聊权限（<code>{FEISHU_GROUP_SCOPE}</code>）；关闭时仅支持私聊。</span>
                   </label>
                   <div className={s.advancedHint}>
                     <b>先别急着开高级项</b>

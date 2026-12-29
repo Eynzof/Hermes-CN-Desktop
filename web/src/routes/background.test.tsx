@@ -192,7 +192,7 @@ describe("BackgroundRoute", () => {
     expect(screen.getByText("微信")).toBeTruthy();
     expect(screen.getByText("每日早报汇总")).toBeTruthy();
     expect(screen.getByText("保持后台常驻（推荐）")).toBeTruthy();
-    expect(screen.getByText("插电且 IM 网关运行时持续防休眠（7×24 主机模式）")).toBeTruthy();
+    expect(screen.getByText("插电且消息网关运行时持续防休眠（7×24 主机模式）")).toBeTruthy();
   });
 
   it("invokes wake reconnect and persists background setting changes", async () => {

@@ -517,7 +517,7 @@ describe("Wave 2C-UI Astra R1 fixes (P0 + P1 + P2)", () => {
 
     renderSkills();
 
-    expect(screen.getByText(/桌面端默认保持内置\/必选技能只读，锁定后同时禁止助手自动改写/)).toBeTruthy();
+    expect(screen.getByText(/内置技能默认只读，锁定后助手不会自动修改/)).toBeTruthy();
     expect(screen.queryByText(/仍允许你手动编辑/)).toBeNull();
   });
 });

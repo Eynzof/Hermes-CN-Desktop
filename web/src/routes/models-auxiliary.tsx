@@ -261,7 +261,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
               <div className={s.cardHeadMeta}>
                 <h3 className={s.cardTitle}>由专用页面管理的辅助任务</h3>
                 <p className={s.cardSub}>
-                  以下 {visibleMigratedLinks.length} 项已合并至各自对应的能力页中统一配置，这里仅展示当前生效状态。
+                  以下能力可在各自页面单独配置，这里展示当前生效的模型。
                 </p>
               </div>
             </div>
@@ -271,7 +271,6 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                   <div className={s.rowText}>
                     <div className={s.rowLabel}>
                       <span>{item.name}</span>
-                      <code className={s.mono}>{item.configKeys}</code>
                     </div>
                     <div className={s.rowSub}>
                       当前：{describeAuxiliarySlot(config, item.id)}
@@ -307,7 +306,7 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
                 disabled={patchConfig.isPending || profileBusy}
                 onClick={() => void handleResetOwned()}
               >
-                全部改回自动（仅本页 {AUXILIARY_OWNED_TASKS.length} 项）
+                全部改回自动
               </Button>
             </div>
 

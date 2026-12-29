@@ -41,11 +41,11 @@ function OrphanNotice({ profile }: { profile: string }) {
   if (hidden || pathname === "/memory/bridge") return null;
   return (
     <div role="status" className={s.hint + " " + s.orphan}>
-      <span>「{profileLabel(profile)}」有未授权的克隆镜像，已暂停同步。</span>
+      <span>「{profileLabel(profile)}」有未授权的同步副本，已暂停同步。</span>
       <Button variant="plain" size="sm" onClick={() => navigate("/memory/bridge", { state: { profile } })}>
-        处理克隆镜像
+        处理同步副本
       </Button>
-      <Button variant="plain" size="xs" aria-label="暂时关闭克隆镜像提示" onClick={() => setHidden(true)}>
+      <Button variant="plain" size="xs" aria-label="暂时关闭同步副本提示" onClick={() => setHidden(true)}>
         <CtrlCloseIcon size={12} />
       </Button>
     </div>

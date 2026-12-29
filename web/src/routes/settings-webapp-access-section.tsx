@@ -27,7 +27,7 @@ const LAN_HTTP_CAVEAT =
   "局域网纯 HTTP 地址下，浏览器会限制麦克风录音、剪贴板读取与系统通知权限；手机开启代理或 VPN 时也可能中断局域网连接，建议改用自定义 HTTPS 反向代理或 Tailscale 地址。";
 
 const SIGN_OUT_HONESTY_NOTE =
-  "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；原生 PKCE 登录相互独立。手机端 Choose Agents 关闭档案仅本地隐藏，不等于撤权。";
+  "退出登录（强制全部设备下线）会立即结束网页端及 Password 密码直连的手机 App 会话，不会清除手机本地缓存的历史标题；浏览器授权登录需在对应设备单独退出。手机端 Choose Agents 关闭档案仅本地隐藏，不等于撤权。";
 
 function MobileAccessRouterButton() {
   const navigate = useNavigate();
@@ -187,12 +187,12 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     }
     if (activeTurns === null) {
       return window.confirm(
-        "无法确认是否有进行中的桌面、浏览器或 IM 对话，应用远程网页访问设置需要重启托管 Gateway 并可能中断当前输出。是否继续？",
+        "无法确认是否有进行中的桌面、浏览器或消息平台对话，应用远程网页访问设置需要重启网关并可能中断当前回复。是否继续？",
       );
     }
     if (activeTurns > 0) {
       return window.confirm(
-        `当前有 ${activeTurns} 个进行中的对话或 IM 任务，应用远程网页访问设置需要重启托管 Gateway 并会中断当前流式输出。是否继续？`,
+        `当前有 ${activeTurns} 个进行中的对话或消息平台任务，应用远程网页访问设置需要重启网关并会中断当前回复。是否继续？`,
       );
     }
     return true;
@@ -201,7 +201,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
   const restartManagedGateway = async (): Promise<void> => {
     const res = await window.hermesDesktop?.restartManagedRuntime?.();
     if (res && !res.ok) {
-      throw new Error(res.error || "重启托管 Gateway 失败");
+      throw new Error(res.error || "重启网关失败");
     }
   };
 
@@ -258,7 +258,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
         if (!(await confirmActiveTurnsBeforeRestart())) {
           setNotice({
             tone: "warning",
-            text: `已保存用户名 ${creds.user} 的新密码，但你取消了重启；当前仍按旧密码验证，请手动重启托管网关后生效。`,
+            text: `已保存用户名 ${creds.user} 的新密码，但你取消了重启；当前仍按旧密码验证，请手动重启网关后生效。`,
           });
           return;
         }
@@ -329,7 +329,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       if (verifyWebappServing(verified, "basic")) {
         setNotice({ tone: "success", text: "远程网页访问已启动，且已核验密码鉴权与监听地址生效。" });
       } else {
-        const reason = verified?.gateway.reason || "托管 Gateway 未能在预期端口启用密码鉴权监听";
+        const reason = verified?.gateway.reason || "网关未能在预期端口启用密码访问";
         setNotice({ tone: "error", text: `启用后核验未通过：${reason}` });
       }
     } catch (error) {
@@ -372,7 +372,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       const closed = res.revoked?.connections_closed ?? 0;
       setNotice({
         tone: "success",
-        text: `已结束网页端及密码直连手机会话并断开 ${closed} 条活动连接；不清除手机本地缓存标题，原生 PKCE 登录保持独立。`,
+        text: `已结束网页端及密码直连手机会话并断开 ${closed} 条活动连接；不清除手机本地缓存标题，浏览器授权登录需在对应设备单独退出。`,
       });
     } catch (error) {
       setNotice({ tone: "error", text: extractApiErrorMessage(error, "强制下线失败") });
@@ -437,7 +437,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     return (
       <div className={s.stack}>
         <Alert tone="warning" size="sm">
-          当前未运行统一托管 Gateway，无法在此管理本机远程网页访问。请先在「连接」中切换到内置托管内核。
+          当前未运行内置内核，无法在此管理本机远程网页访问。请先在「连接」中切换到内置内核。
         </Alert>
       </div>
     );
@@ -477,7 +477,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
           <div>
             <h3 className={s.cardTitle}>服务状态</h3>
             <p className={s.cardSub}>
-              开启后，局域网或自定义 HTTPS 地址中的手机与电脑浏览器可通过用户名和密码访问当前托管 Gateway。
+              开启后，局域网或自定义 HTTPS 地址中的手机与电脑浏览器可通过用户名和密码访问当前内置内核。
             </p>
           </div>
           <span className={`${s.statusBadge} ${isLive ? s.statusOn : s.statusOff}`}>
@@ -604,7 +604,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
         <div className={s.mobileGuideCopy}>
           <h3 className={s.cardTitle}>官方手机 App 接入与诊断</h3>
           <p className={s.cardSub}>
-            复用此处已启用的地址与账号密码直连官方 Hermes Agent App，含实时环境诊断、代理 / VPN 排障与 4 步离线中文图文教程。
+            复用此处已启用的地址与账号密码直连官方 Hermes Agent App，含实时环境诊断、代理 / VPN 排障与 4 步中文图文教程。
           </p>
         </div>
         <MobileAccessEntryButton />
@@ -615,7 +615,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
           <div>
             <h3 className={s.cardTitle}>访问方式与密码</h3>
             <p className={s.cardSub}>
-              使用本地用户名与 scrypt 哈希密码登录，不依赖 Nous Portal。必须先设置密码才能启用网络访问。
+              使用本地用户名和密码登录，不依赖外部账号。必须先设置密码才能启用网络访问。
             </p>
           </div>
         </div>

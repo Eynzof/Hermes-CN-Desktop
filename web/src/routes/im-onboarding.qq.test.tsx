@@ -274,7 +274,7 @@ describe("QQ 扫码与手填兜底", () => {
     // Ensure all inline code hints use real <code> elements with zero raw Markdown backticks.
     expect(document.body.textContent).not.toContain("`");
     const codeTexts = Array.from(document.querySelectorAll("code")).map((el) => el.textContent);
-    expect(codeTexts).toEqual(expect.arrayContaining(["@", "/gateway", ".env", "@机器人"]));
+    expect(codeTexts).toEqual(expect.arrayContaining(["@", "@机器人"]));
 
     const appIdInput = screen.getByLabelText(/AppID/);
     const secretInput = screen.getByLabelText(/AppSecret/);

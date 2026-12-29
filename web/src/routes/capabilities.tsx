@@ -84,7 +84,7 @@ export function CapabilitiesRoute() {
   const partial = count("partial");
   const unknown = count("unknown");
   const visionLabel =
-    primaryVision === true ? "原生支持读图" : primaryVision === false ? "纯文本 · 可补视觉" : null;
+    primaryVision === true ? "原生支持看图" : primaryVision === false ? "纯文本 · 可补看图" : null;
 
   return (
     <SectionShell title="能力总览" sub={`当前档案 · ${profile === "default" ? "默认档案" : profile}`}>
@@ -124,7 +124,6 @@ export function CapabilitiesRoute() {
                 <span key={state}><i className={s.glyph} data-state={state} aria-hidden="true" />{label}</span>
               ))}
             </div>
-            <span className={s.hint}>点击任意节点或主模型直达配置</span>
           </div>
           <nav className={s.graph} aria-label="核心能力配置">
             <div className={s.zoneHeaders} aria-hidden="true">
@@ -160,9 +159,7 @@ export function CapabilitiesRoute() {
                 </Fragment>
               ))}
             </div>
-            <span className={s.hint}>
-              {loading ? "正在读取当前档案配置…" : "进度仅统计核心 5 项，未发起外部调用。"}
-            </span>
+            {loading ? <span className={s.hint}>正在读取当前档案配置…</span> : null}
           </footer>
         </section>
       </div>

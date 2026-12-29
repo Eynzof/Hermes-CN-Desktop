@@ -32,7 +32,7 @@ export function AppUpdateOverlay() {
           正在准备桌面端更新…
         </div>
         <div className={s.body}>
-          正在下载完整的安装包并校验签名。安装开始前才会停止内置内核，在此之前可以继续使用。
+          正在下载安装包，请稍候。下载完成后将自动重启并完成安装。
         </div>
         <div className={s.progressTrack} aria-hidden="true">
           <div

@@ -410,12 +410,12 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
     // Click locked-agent -> shows "防改写已锁" pill & clear explanation + "解除锁定" button
     fireEvent.click(screen.getByText("locked-agent"));
     expect(screen.getByText("防改写已锁")).toBeTruthy();
-    expect(screen.getByText(/禁止助手自动改写/)).toBeTruthy();
+    expect(screen.getByText(/助手不会自动修改此技能/)).toBeTruthy();
 
     // Older Core 405 -> degrades gracefully with clear notice and disabled lock button
     fireEvent.click(screen.getByRole("button", { name: /解除锁定/ }));
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("不支持防助手改写锁定");
+      expect(screen.getByRole("alert").textContent).toContain("不支持防改写锁定");
     });
     const unsupportedBtn = screen.getByRole("button", { name: /防改写锁不可用/ }) as HTMLButtonElement;
     expect(unsupportedBtn.disabled).toBe(true);
@@ -519,7 +519,7 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
     fireEvent.click(screen.getByRole("button", { name: /锁定防改写/ }));
 
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("不支持防助手改写锁定");
+      expect(screen.getByRole("alert").textContent).toContain("不支持防改写锁定");
     });
     expect((screen.getByRole("button", { name: /防改写锁不可用/ }) as HTMLButtonElement).disabled).toBe(true);
   });

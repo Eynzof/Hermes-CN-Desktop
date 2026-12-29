@@ -20,6 +20,7 @@ export interface ManagedRuntimePresentationInput {
   attached: boolean;
   lifecycleState: ManagedRuntimeLifecycleState;
   desiredState: ManagedRuntimeDesiredState;
+  bundledAvailable?: boolean;
 }
 
 export interface ManagedRuntimePresentation {
@@ -27,7 +28,8 @@ export interface ManagedRuntimePresentation {
   statusLabel: string;
   unavailable: boolean;
   explicitlyUninstalled: boolean;
-  installLabel: "安装内核" | "重新安装内核";
+  installLabel: "安装内核" | "重新安装内核" | "启用内置内核" | "恢复内置内核";
+  useBundledIcon: boolean;
   showInstall: boolean;
   showStart: boolean;
   showStop: boolean;
@@ -47,6 +49,7 @@ export function resolveManagedRuntimePresentation(
       ? "running"
       : input.lifecycleState;
   const available = input.installed && !unavailable;
+  const useBundledIcon = Boolean(input.bundledAvailable);
 
   return {
     lifecycleState,
@@ -55,7 +58,14 @@ export function resolveManagedRuntimePresentation(
       : LIFECYCLE_LABELS[lifecycleState],
     unavailable,
     explicitlyUninstalled,
-    installLabel: explicitlyUninstalled ? "重新安装内核" : "安装内核",
+    installLabel: useBundledIcon
+      ? explicitlyUninstalled
+        ? "恢复内置内核"
+        : "启用内置内核"
+      : explicitlyUninstalled
+        ? "重新安装内核"
+        : "安装内核",
+    useBundledIcon,
     showInstall: unavailable,
     showStart: available && !input.running && !input.attached,
     showStop: available && input.running && !input.attached,

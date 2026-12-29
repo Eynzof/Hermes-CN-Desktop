@@ -34,35 +34,35 @@ const STT_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   local: {
     id: "local",
     label: "本地识别",
-    description: "优先使用 faster-whisper 或本机的 whisper 命令行，不需要 API Key。",
+    description: "在本机完成语音转文字，无需 API Key。",
     local: true,
     configKeys: ["stt.local.model", "stt.local.language"],
   },
   groq: {
     id: "groq",
     label: "Groq Whisper",
-    description: "云端 Whisper，速度快，有免费额度。需要 GROQ_API_KEY。",
+    description: "云端 Whisper 语音识别，速度快、有免费额度，需填写 API Key。",
     envKey: "GROQ_API_KEY",
     configKeys: ["stt.groq.model"],
   },
   openai: {
     id: "openai",
     label: "OpenAI Whisper",
-    description: "OpenAI 语音转文字，优先使用 VOICE_TOOLS_OPENAI_KEY。",
+    description: "OpenAI 语音转文字，需填写 OpenAI API Key。",
     envKey: "VOICE_TOOLS_OPENAI_KEY",
     configKeys: ["stt.openai.model"],
   },
   xai: {
     id: "xai",
     label: "xAI Grok STT",
-    description: "xAI Grok 语音识别，需要 XAI_API_KEY 或已配置 xAI OAuth。",
+    description: "xAI Grok 语音识别，需填写 API Key 或登录 xAI 账号。",
     envKey: "XAI_API_KEY",
     configKeys: [],
   },
   elevenlabs: {
     id: "elevenlabs",
     label: "ElevenLabs Scribe",
-    description: "ElevenLabs Scribe 语音识别，需要 ELEVENLABS_API_KEY。",
+    description: "ElevenLabs Scribe 语音识别，需填写 API Key。",
     envKey: "ELEVENLABS_API_KEY",
     configKeys: [
       "stt.elevenlabs.model_id",
@@ -77,71 +77,71 @@ const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
   edge: {
     id: "edge",
     label: "Edge TTS",
-    description: "微软 Edge 的神经网络语音，免费，不需要 API Key，但要装 edge-tts。",
-    notice: "注意：Edge TTS 不是 macOS 或 Edge 浏览器自带的，需要内核能调用 edge-tts。如果试听时提示 edge-tts 不可用，请安装它，或改用 OpenAI、ElevenLabs、NeuTTS。",
+    description: "微软神经网络语音，免费且无需 API Key，需本机已安装语音组件。",
+    notice: "注意：Edge TTS 不是 macOS 或 Edge 浏览器自带的，需要本机能调用 edge-tts。如果试听不可用，请安装后重试，或切换为 OpenAI、ElevenLabs、NeuTTS。",
     local: true,
     configKeys: ["tts.edge.voice"],
   },
   openai: {
     id: "openai",
     label: "OpenAI TTS",
-    description: "OpenAI 语音合成，优先使用 VOICE_TOOLS_OPENAI_KEY。",
+    description: "OpenAI 语音合成，需填写 OpenAI API Key。",
     envKey: "VOICE_TOOLS_OPENAI_KEY",
     configKeys: ["tts.openai.model", "tts.openai.voice"],
   },
   elevenlabs: {
     id: "elevenlabs",
     label: "ElevenLabs TTS",
-    description: "ElevenLabs 高质量语音合成，需要 ELEVENLABS_API_KEY。",
+    description: "ElevenLabs 高质量语音合成，需填写 API Key。",
     envKey: "ELEVENLABS_API_KEY",
     configKeys: ["tts.elevenlabs.voice_id", "tts.elevenlabs.model_id"],
   },
   neutts: {
     id: "neutts",
     label: "NeuTTS",
-    description: "本地语音合成，需要本机装有 NeuTTS。",
+    description: "本地语音合成，需要本机已安装 NeuTTS。",
     local: true,
     configKeys: ["tts.neutts.model", "tts.neutts.device", "tts.neutts.ref_audio", "tts.neutts.ref_text"],
   },
   xai: {
     id: "xai",
     label: "xAI Grok TTS",
-    description: "xAI Grok 语音合成，使用 xAI OAuth 或 XAI_API_KEY。",
+    description: "xAI Grok 语音合成，支持 xAI 账号或 API Key。",
     envKey: "XAI_API_KEY",
     configKeys: ["tts.xai.voice_id", "tts.xai.language", "tts.xai.speed", "tts.xai.auto_speech_tags"],
   },
   minimax: {
     id: "minimax",
     label: "MiniMax TTS",
-    description: "MiniMax 语音合成，需要 MINIMAX_API_KEY。",
+    description: "MiniMax 语音合成，需填写 API Key。",
     envKey: "MINIMAX_API_KEY",
     configKeys: ["tts.minimax.model", "tts.minimax.voice_id"],
   },
   mistral: {
     id: "mistral",
     label: "Mistral TTS",
-    description: "Mistral Voxtral 语音合成，需要 MISTRAL_API_KEY。",
+    description: "Mistral Voxtral 语音合成，需填写 API Key。",
     envKey: "MISTRAL_API_KEY",
     configKeys: ["tts.mistral.model", "tts.mistral.voice_id"],
   },
   gemini: {
     id: "gemini",
     label: "Gemini TTS",
-    description: "Google Gemini 语音合成，需要 GEMINI_API_KEY。",
+    description: "Google Gemini 语音合成，需填写 API Key。",
     envKey: "GEMINI_API_KEY",
     configKeys: ["tts.gemini.model", "tts.gemini.voice"],
   },
   kittentts: {
     id: "kittentts",
     label: "KittenTTS",
-    description: "本地语音合成，需要本机装有 KittenTTS。",
+    description: "本地语音合成，需要本机已安装 KittenTTS。",
     local: true,
     configKeys: ["tts.kittentts.model", "tts.kittentts.voice"],
   },
   piper: {
     id: "piper",
     label: "Piper",
-    description: "轻量的本地语音合成，需要本机装有 piper。",
+    description: "轻量的本地语音合成，需要本机已安装 Piper。",
     local: true,
     configKeys: ["tts.piper.voice"],
   },
@@ -247,6 +247,10 @@ function providerMeta(kind: VoiceConfigKind, id: string): VoiceProviderMeta {
 
 export function voiceProviderEnvKey(kind: VoiceConfigKind, provider: string): string | undefined {
   return providerMeta(kind, provider).envKey;
+}
+
+export function voiceProviderLabel(kind: VoiceConfigKind, provider: string): string {
+  return providerMeta(kind, provider).label;
 }
 
 export function voiceProviderOptions(

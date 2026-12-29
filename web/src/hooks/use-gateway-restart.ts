@@ -245,24 +245,24 @@ export function useGatewayRestartAction() {
         }
         if (activeTurns === null || activeTurns > 0) {
           const prompt = activeTurns === null
-            ? "无法确认是否有进行中的桌面、浏览器或 IM 任务，重启托管网关可能中断当前回复。确认重启吗？"
-            : `当前有 ${activeTurns} 个活跃对话或 IM 任务正在执行，重启托管网关会中断当前回复并随后自动重连。确认重启吗？`;
+            ? "无法确认是否有进行中的桌面、浏览器或消息平台任务，重启网关可能中断当前回复。确认重启吗？"
+            : `当前有 ${activeTurns} 个活跃对话或消息平台任务正在执行，重启网关会中断当前回复并随后自动重连。确认重启吗？`;
           if (typeof window.confirm === "function" && !window.confirm(prompt)) {
             releaseTransition();
             setState(INITIAL_STATE);
             return;
           }
         }
-        setState({ phase: "running", message: "正在重启托管网关…" });
+        setState({ phase: "running", message: "正在重启网关…" });
         const result = await window.hermesDesktop!.restartManagedRuntime!();
         if (!mountedRef.current || runIdRef.current !== runId) {
           releaseTransition();
           return;
         }
         if (!result.ok) {
-          throw new Error(result.error || "托管网关重启失败");
+          throw new Error(result.error || "网关重启失败");
         }
-        await finishSuccess(runId, "托管网关已重启");
+        await finishSuccess(runId, "网关已重启");
         return;
       }
 
@@ -288,7 +288,7 @@ export function useGatewayRestartAction() {
       });
       setState({
         phase: "running",
-        message: pid ? `正在重启网关（PID ${pid}）…` : "正在重启网关…",
+        message: "正在重启网关…",
         pid,
       });
       void trackRestart(runId);

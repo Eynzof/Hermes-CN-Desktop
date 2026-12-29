@@ -25,6 +25,7 @@ import {
   buildVoiceSaveConfig,
   getVoiceConfigValue,
   voiceProviderEnvKey,
+  voiceProviderLabel,
   voiceProviderOptions,
   voiceSettingsDraftFromConfig,
   type VoiceSettingsDraft,
@@ -244,16 +245,16 @@ function VoiceRouteInner({ profile }: { profile: string }) {
     clearingKeyRef.current = envKey;
     try {
       const dependents = SHARED_KEY_DEPENDENTS[envKey];
-      const sharedNote = dependents ? `该变量被 ${dependents.join("、")} 共享。` : "";
+      const sharedNote = dependents ? `该密钥同时供 ${dependents.join("、")} 使用。` : "";
       const fallbackNote =
         envKey === "VOICE_TOOLS_OPENAI_KEY"
-          ? "仅清除此环境变量；如果当前档案已配置通用兜底密钥（如 OPENAI_API_KEY），语音服务仍可能回退使用该密钥。"
+          ? "仅清除此专用密钥；如果当前档案已配置通用 OpenAI 密钥，语音服务仍可能继续使用。"
           : envKey === "XAI_API_KEY"
-            ? "仅清除此环境变量；如果当前档案已配置 xAI OAuth 凭证，服务仍可能继续使用该凭证。"
-            : "仅清除此环境变量；若未配置其他通用兜底密钥，依赖它的语音服务将停止生效。";
+            ? "仅清除此密钥；如果当前档案已登录 xAI 账号，服务仍可能继续使用。"
+            : "清除后，依赖此密钥的语音服务将停止生效。";
       const ok = await confirm({
-        title: `清除密钥 ${envKey}`,
-        body: `将从当前档案（${targetProfile}）的 .env 中移除环境变量 ${envKey}。${sharedNote}${fallbackNote}此操作不可撤销。`,
+        title: "清除语音 API Key",
+        body: `将从档案「${targetProfile}」移除该语音密钥。${sharedNote}${fallbackNote}此操作不可撤销。`,
         confirmLabel: "确认清除",
         cancelLabel: "取消",
         danger: true,
@@ -302,8 +303,8 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       });
       setFeedback(
         serverStillConfigured
-          ? { tone: "info", message: `已从服务端刷新 ${envKey} 状态，当前档案（${targetProfile}）仍有最新密钥配置。` }
-          : { tone: "ok", message: `已清除当前档案（${targetProfile}）的 ${envKey}。` },
+          ? { tone: "info", message: "已刷新密钥状态，当前档案仍有可用密钥配置。" }
+          : { tone: "ok", message: "已清除当前档案的语音 API Key。" },
       );
     } catch (error) {
       if (isScopeActive(startGen)) {
@@ -447,7 +448,9 @@ function VoiceRouteInner({ profile }: { profile: string }) {
 
   const existingStt = getVoiceConfigValue(config, "stt.provider");
   const existingTts = getVoiceConfigValue(config, "tts.provider");
-  const sub = `语音识别：${typeof existingStt === "string" ? existingStt : "local"} · 回复朗读：${typeof existingTts === "string" ? existingTts : "edge"}`;
+  const sttId = typeof existingStt === "string" && existingStt.trim() ? existingStt : "local";
+  const ttsId = typeof existingTts === "string" && existingTts.trim() ? existingTts : "edge";
+  const sub = `语音识别：${voiceProviderLabel("stt", sttId)} · 回复朗读：${voiceProviderLabel("tts", ttsId)}`;
 
   return (
     <SectionShell title="语音" sub={sub}>

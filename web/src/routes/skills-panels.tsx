@@ -12,7 +12,6 @@ import {
   SysShieldIcon,
   SysShieldOkIcon,
   SysUnlockIcon,
-  UiLanguageIcon,
 } from "@hermes/icons";
 import type { SkillInfo } from "@hermes/protocol";
 import { Alert, Button, LoadingState } from "@hermes/shared-ui";
@@ -42,6 +41,31 @@ import s from "./skills.module.css";
 
 export type SkillTab = "builtin" | "official" | "market" | "stats" | "user";
 export type SkillLang = "zh" | "en";
+
+const VALID_SKILL_TABS = new Set<SkillTab>(["builtin", "official", "market", "stats", "user"]);
+
+export function parseSkillTabParam(raw: string | null): SkillTab | null {
+  if (!raw) return null;
+  return VALID_SKILL_TABS.has(raw as SkillTab) ? (raw as SkillTab) : null;
+}
+
+export function childPath(parent: string | undefined, child: string): string | null {
+  const normalized = parent?.trim().replace(/[\\/]+$/, "");
+  if (!normalized) return null;
+  const separator = normalized.includes("\\") ? "\\" : "/";
+  return `${normalized}${separator}${child}`;
+}
+
+export function resolveSkillsManagementScope(
+  managementProfile: string | null,
+  activeProfile: string,
+  profileNames: readonly string[],
+  profilesLoaded: boolean,
+): string | null {
+  if (!managementProfile || managementProfile === activeProfile) return null;
+  if (profilesLoaded && !profileNames.includes(managementProfile)) return null;
+  return managementProfile;
+}
 
 type Marketplace = {
   name: string;
@@ -89,7 +113,7 @@ const marketplaces: Marketplace[] = [
 
 function sourceLabel(skill: SkillInfo): string {
   if (skill.provenance === "bundled") return "Hermes 内置";
-  if (skill.provenance === "hub") return "官方可选 / Hub";
+  if (skill.provenance === "hub") return "官方技能库";
   if (skill.provenance === "external") return "外部目录";
   if (skill.provenance === "agent") return "用户自建";
   const origin = resolveSkillOrigin(skill);
@@ -355,7 +379,7 @@ export function SkillDetail({
                   type="button"
                   className={s.btn}
                   disabled
-                  title="当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。"
+                  title="当前内核版本不支持防改写锁定，请升级内核。"
                 >
                   <SysShieldIcon size={12} aria-hidden="true" />
                   防改写锁不可用
@@ -443,15 +467,15 @@ export function SkillDetail({
             <SysShieldOkIcon size={12} aria-hidden="true" />
             <span>
               {canEdit
-                ? "已开启防改写锁定：禁止助手自动改写或整理此技能，仍允许你手动编辑 SKILL.md（与「系统必选」的不可停用无关）。"
-                : "桌面端默认保持内置/必选技能只读，锁定后同时禁止助手自动改写；如需修改请先复制为我的技能。"}
+                ? "已开启防改写锁定，助手不会自动修改此技能，你仍可手动编辑。"
+                : "内置技能默认只读，锁定后助手不会自动修改；如需修改请先复制为我的技能。"}
             </span>
           </div>
         ) : null}
         {lockUnsupported ? (
           <div className={lockStyles.lockUnsupportedNotice} role="status">
             <SysInfoIcon size={12} aria-hidden="true" />
-            <span>当前内核版本不支持防助手改写锁定，请升级到 Core cn.16 或更新版本。</span>
+            <span>当前内核版本不支持防改写锁定，请升级内核。</span>
           </div>
         ) : null}
         {tab === "user" && !deletable && deleteBlockReason && (
@@ -496,12 +520,6 @@ export function SkillDetail({
             ) : (
               <p className={s.descriptionCardOriginal}>{skill.description}</p>
             )}
-            {isTranslated ? (
-              <div className={s.descriptionCardFooter}>
-                <UiLanguageIcon size={12} />
-                中文说明译自 SKILL.md 的 description 字段，完整内容请到来源目录查看。
-              </div>
-            ) : null}
           </div>
         </section>
 
@@ -615,7 +633,7 @@ export function SkillDetail({
             <div className={s.sourceRow}>
               <DocFolderIcon size={16} className={s.sourceIcon} />
               <div className={s.sourceText}>
-                <span className={s.sourceLabel}>实际安装目录</span>
+                <span className={s.sourceLabel}>所在目录</span>
                 <code>{sourcePath}</code>
               </div>
               {resolvedSourcePath && (
@@ -638,10 +656,6 @@ export function SkillDetail({
                 </CopyButton>
               </div>
             )}
-            <p className={s.sourceHint}>
-              这里显示的是内核实际加载的技能文件。内置技能会从自带的内核同步到当前 Hermes 主目录，
-              自建技能和外部目录中的技能则显示各自的位置。
-            </p>
           </div>
         </section>
       </div>
@@ -694,7 +708,6 @@ export function SkillMarket() {
   return (
     <section className={s.marketPage}>
       <div className={s.marketHero}>
-        <span className={s.marketEyebrow}>Skill Market</span>
         <h1>去哪找好用的技能？</h1>
         <p>
           下面这几个网站都能找技能：有的像精选书单，帮你先筛一遍；有的像搜索引擎，

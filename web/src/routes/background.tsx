@@ -30,10 +30,10 @@ import {
   useWakeReconnect,
 } from "@/hooks/use-background-service";
 import {
-  CLOSE_BEHAVIOR_OPTIONS,
   DEFAULT_BACKGROUND_SETTINGS,
   formatCronScheduleText,
   formatTimestampLabel,
+  getCloseBehaviorOptions,
   imPlatformLabel,
   imPlatformRoute,
   mergeGatewayPlatforms,
@@ -210,8 +210,8 @@ export function BackgroundRoute() {
       setActionNotice({
         tone: "ok",
         text: res.coreWakeAcknowledged
-          ? "已唤醒 Watchdog 并通知内核重置 IM 长连接退避。"
-          : "已唤醒后台 Watchdog 与内核巡检并清零重连退避。",
+          ? "已唤醒后台守护并通知内核立即重连消息平台。"
+          : "已唤醒后台守护与内核巡检并开始重连。",
       });
     } catch (error) {
       setActionNotice({
@@ -247,7 +247,7 @@ export function BackgroundRoute() {
       <div className={s.stack}>
         <ContentActionStrip
           className={s.actionStrip}
-          lead="集中管理常驻生命周期、消息网关自愈、后台任务与防休眠策略；关闭主窗口默认保持后台守护。"
+          lead="管理后台常驻、消息网关保活、定时任务与防休眠策略；关闭主窗口默认保持后台运行。"
           actions={(
             <>
               <Button
@@ -290,7 +290,7 @@ export function BackgroundRoute() {
               <div>
                 <h2 className={s.cardTitle}>后台运行状态总览</h2>
                 <p className={s.cardSub}>
-                  实时监控内置 Dashboard、IM 消息网关 Watchdog 与系统电源守卫状态。
+                  查看内置内核、消息网关守护与电源防休眠的当前状态。
                 </p>
               </div>
             </div>
@@ -321,7 +321,7 @@ export function BackgroundRoute() {
             <article className={s.metricTile}>
               <div className={s.tileHead}>
                 <span className={s.tileLabel}>
-                  <ImDesktopIcon size={16} /> 内置 Dashboard
+                  <ImDesktopIcon size={16} /> 内置内核
                 </span>
                 <span className={s.pill} data-tone={dashboardRunning ? "ok" : "error"}>
                   <span className={s.dot} data-tone={dashboardRunning ? "ok" : "error"} />
@@ -332,14 +332,14 @@ export function BackgroundRoute() {
               <dl className={s.kvList}>
                 <div>
                   <dt>运行模式</dt>
-                  <dd>{isManaged ? "桌面端托管" : dashboard?.connectionMode || "外部附着"}</dd>
+                  <dd>{isManaged ? "内置内核" : dashboard?.connectionMode || "外部 Hermes"}</dd>
                 </div>
                 <div>
                   <dt>内核版本</dt>
                   <dd>{dashboard?.kernelVersion || status?.version || "—"}</dd>
                 </div>
                 <div>
-                  <dt>自动拉起次数</dt>
+                  <dt>自动重启次数</dt>
                   <dd>{dashboard?.autoRestartCount ?? 0} 次</dd>
                 </div>
               </dl>
@@ -348,11 +348,11 @@ export function BackgroundRoute() {
               ) : null}
             </article>
 
-            {/* Tile 2: IM Gateway & Watchdog */}
+            {/* Tile 2: Message Gateway & Guard */}
             <article className={s.metricTile}>
               <div className={s.tileHead}>
                 <span className={s.tileLabel}>
-                  <SysActivityIcon size={16} /> IM 网关 &amp; Watchdog
+                  <SysActivityIcon size={16} /> 消息网关
                 </span>
                 <span className={s.pill} data-tone={watchdogInfo.tone}>
                   <span className={s.dot} data-tone={watchdogInfo.tone} />
@@ -360,12 +360,12 @@ export function BackgroundRoute() {
                 </span>
               </div>
               <div className={s.tileValue}>
-                {gatewayRunning ? `PID ${gateway?.pid ?? status?.gateway_pid ?? "在线"}` : "当前待命"}
+                {gatewayRunning ? "在线运行中" : "当前待命"}
               </div>
               <p className={s.tileHint}>{watchdogInfo.detail}</p>
               <dl className={s.kvList}>
                 <div>
-                  <dt>上次唤醒自愈</dt>
+                  <dt>上次唤醒重连</dt>
                   <dd>
                     {gateway?.lastWakeAtMs
                       ? `${formatTimestampLabel(gateway.lastWakeAtMs)} · ${wakeReasonLabel(gateway.lastWakeReason)}`
@@ -379,7 +379,7 @@ export function BackgroundRoute() {
             <article className={s.metricTile}>
               <div className={s.tileHead}>
                 <span className={s.tileLabel}>
-                  <SysPowerIcon size={16} /> 电源与防休眠守卫
+                  <SysPowerIcon size={16} /> 电源与防休眠
                 </span>
                 <span
                   className={s.pill}
@@ -392,7 +392,7 @@ export function BackgroundRoute() {
                   {sleepGuard?.idleSleepPrevented
                     ? "防休眠生效中"
                     : sleepGuard?.appNapGuarded
-                      ? "App Nap 已防护"
+                      ? "后台保活已开启"
                       : "常规节能"}
                 </span>
               </div>
@@ -405,23 +405,23 @@ export function BackgroundRoute() {
                 {sleepGuard?.activeReasons.length
                   ? `当前原因：${sleepGuard.activeReasons.join("、")}`
                   : hostOs === "macos"
-                    ? "默认阻止 macOS App Nap 降频后台定时器，不干扰电脑正常休眠。"
-                    : "有活跃任务或启用插电 7×24 主机模式时自动升级为防系统休眠。"}
+                    ? "默认防止系统后台限频影响定时任务，不干扰电脑正常休眠。"
+                    : "有活跃任务或启用插电 7×24 主机模式时自动开启防休眠。"}
               </p>
             </article>
           </div>
 
-          {/* Connected IM channels strip */}
+          {/* Connected messaging channels strip */}
           <div className={s.channelStrip}>
             <div className={s.channelStripHead}>
-              <span className={s.subHeading}>IM 消息通道连接状态</span>
+              <span className={s.subHeading}>消息平台连接状态</span>
               <Link to="/im/feishu" className={s.textLink}>
                 配置消息接入 <NavExternalIcon size={12} />
               </Link>
             </div>
             {platforms.length === 0 ? (
               <p className={s.emptyInline}>
-                暂未检测到已配置的飞书 / 微信 / 企业微信 / 钉钉 / QQ 通道。配置完成后将由 Watchdog 自动保活。
+                暂未接入飞书、微信、企业微信、钉钉或 QQ。接入后将自动保持后台在线。
               </p>
             ) : (
               <div className={s.channelPills}>
@@ -619,12 +619,12 @@ export function BackgroundRoute() {
               <div>
                 <h2 className={s.cardTitle}>后台保活与电源设置</h2>
                 <p className={s.cardSub}>
-                  控制关闭窗口行为、开机静默自启、系统防休眠与唤醒自愈策略。
+                  控制关闭窗口行为、开机静默自启、系统防休眠与唤醒重连策略。
                 </p>
               </div>
             </div>
             <span className={s.pill} data-tone="ok">
-              <SysShieldOkIcon size={12} /> 默认保护 IM 与定时任务
+              <SysShieldOkIcon size={12} /> 默认保护消息网关与定时任务
             </span>
           </div>
 
@@ -634,11 +634,11 @@ export function BackgroundRoute() {
               <div className={s.settingRowHead}>
                 <div className={s.settingLabel}>关闭主窗口与退出行为</div>
                 <p className={s.settingSub}>
-                  默认保持后台常驻，确保关掉窗口或按 {hostOs === "macos" ? "⌘Q" : "×"} 不会意外中断飞书/微信/钉钉/QQ 与计划任务。
+                  默认保持后台常驻，确保关掉窗口或按 {hostOs === "macos" ? "⌘Q" : "×"} 不会意外中断飞书、微信、钉钉、QQ 与定时任务。
                 </p>
               </div>
               <div className={s.behaviorGrid} role="radiogroup" aria-label="关闭主窗口行为">
-                {CLOSE_BEHAVIOR_OPTIONS.map((option) => {
+                {getCloseBehaviorOptions(hostOs).map((option) => {
                   const selected = settings.closeBehavior === option.value;
                   return (
                     <button
@@ -668,7 +668,7 @@ export function BackgroundRoute() {
               <div className={s.settingCopy}>
                 <div className={s.settingLabel}>开机静默自启到后台托盘</div>
                 <p className={s.settingSub}>
-                  {autostart.note || "登录系统后自动在后台启动内核与消息网关，不弹出主窗口，并与状态栏菜单勾选实时双向同步。"}
+                  {autostart.note || "登录系统后自动在后台启动内核与消息网关，不弹出主窗口，并与状态栏菜单实时同步。"}
                 </p>
               </div>
               <ToggleChoice
@@ -681,9 +681,9 @@ export function BackgroundRoute() {
             {/* App Nap */}
             <div className={s.settingRow}>
               <div className={s.settingCopy}>
-                <div className={s.settingLabel}>防 App Nap 后台节流保护</div>
+                <div className={s.settingLabel}>防后台限频保护</div>
                 <p className={s.settingSub}>
-                  启动时阻止 macOS App Nap 降频定时任务心跳与后台连接（仍允许电脑正常息屏和闲置休眠）。
+                  防止系统降低后台定时任务和消息连接的调度频率（仍允许电脑正常息屏和闲置休眠）。
                 </p>
               </div>
               <ToggleChoice
@@ -698,7 +698,7 @@ export function BackgroundRoute() {
               <div className={s.settingCopy}>
                 <div className={s.settingLabel}>任务与更新期间自动防休眠</div>
                 <p className={s.settingSub}>
-                  检测到活跃 Agent 对话、看板执行任务或软件更新下载时临时阻止系统休眠，任务结束后立即释放。
+                  检测到活跃对话、看板任务或软件更新下载时临时阻止系统休眠，结束后立即恢复。
                 </p>
               </div>
               <ToggleChoice
@@ -711,7 +711,7 @@ export function BackgroundRoute() {
             {/* 7x24 AC Gateway host mode */}
             <div className={s.settingRow}>
               <div className={s.settingCopy}>
-                <div className={s.settingLabel}>插电且 IM 网关运行时持续防休眠（7×24 主机模式）</div>
+                <div className={s.settingLabel}>插电且消息网关运行时持续防休眠（7×24 主机模式）</div>
                 <p className={s.settingSub}>
                   适合将 Mac / Windows 电脑作为常在线个人助手主机使用；拔掉电源切换电池后会自动恢复正常休眠。
                 </p>
@@ -726,9 +726,9 @@ export function BackgroundRoute() {
             {/* Wake & network reconnect */}
             <div className={s.settingRow}>
               <div className={s.settingCopy}>
-                <div className={s.settingLabel}>盒盖唤醒与断网自动重连 IM 网关</div>
+                <div className={s.settingLabel}>合盖唤醒与断网自动重连消息网关</div>
                 <p className={s.settingSub}>
-                  系统从睡眠唤醒或网络恢复在线时自动清零退避等待并立即拉起飞书 / 微信 / 钉钉 / QQ 长连接。
+                  系统从睡眠唤醒或网络恢复在线时，立即重连飞书、微信、钉钉、QQ 等消息平台。
                 </p>
               </div>
               <ToggleChoice
@@ -743,7 +743,7 @@ export function BackgroundRoute() {
               <div className={s.settingCopy}>
                 <div className={s.settingLabel}>退出前二次确认</div>
                 <p className={s.settingSub}>
-                  在有活跃任务或 IM 网关在线时，点击「停止后台服务并完全退出」前先弹出安全确认提示。
+                  在有活跃任务或消息网关在线时，点击「停止后台服务并完全退出」前先弹出确认提示。
                 </p>
               </div>
               <ToggleChoice
@@ -756,7 +756,7 @@ export function BackgroundRoute() {
 
           <div className={s.cardFooter}>
             <span className={s.footerHint}>
-              如需彻底停止内核、IM 消息网关与全部定时任务，可在状态栏/托盘菜单或此处执行完全退出。
+              如需彻底停止内置内核、消息网关与全部定时任务，可在状态栏托盘菜单或此处执行完全退出。
             </span>
             <Button
               variant="outline"

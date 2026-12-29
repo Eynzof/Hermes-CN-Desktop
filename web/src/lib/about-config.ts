@@ -137,12 +137,12 @@ export const BUNDLED_ABOUT_CONFIG: AboutConfig = {
       },
       {
         label: "桌面端仓库",
-        text: "github.com/Eynzof/hermes-agent-cn-desktop",
+        text: "Eynzof/Hermes-CN-Desktop",
         href: "https://github.com/Eynzof/hermes-agent-cn-desktop",
       },
       {
         label: "内核仓库",
-        text: "github.com/Eynzof/hermes-agent-cn",
+        text: "Eynzof/Hermes-CN-Core",
         href: "https://github.com/Eynzof/hermes-agent-cn",
       },
     ],

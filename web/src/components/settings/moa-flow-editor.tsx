@@ -15,6 +15,7 @@ import type { MoaModelSlot, MoaPresetConfig } from "@hermes/protocol";
 import { shortMoaModelName } from "@/lib/moa-display";
 import {
   formatMoaAdvancedSummary,
+  formatMoaFanoutLabel,
   MOA_DEGRADED_POLICIES,
   MOA_FANOUT_MODES,
   MOA_SLOT_REASONING_OPTIONS,
@@ -152,7 +153,7 @@ export function MoaFlowEditor({
     return `当前为 1+1 单席顾问模式（${refNames || "参考席"} 先出参考意见，${aggName} 结合上下文作答，首轮共 2 次模型调用，延迟更低）。如需两席互不可见交叉盲评，可点右上角「添加参考席」升为 2+1。参考席不继承全局思考深度，需按席位单独指定。`;
   })();
 
-  const fanoutLabel = preset.fanout?.trim() || "user_turn";
+  const fanoutLabel = formatMoaFanoutLabel(preset.fanout);
 
   return (
     <section className={s.detailCard} aria-label={`编辑预设 ${presetName}`}>
@@ -480,8 +481,7 @@ export function MoaFlowEditor({
 
           <div className={s.hintBox} data-tone={aggregatorIsCodex ? "warning" : undefined}>
             <strong>渠道与流式提示：</strong>
-            全部工具循环均在汇总席所在渠道计费。<code>google-ai-ultra</code> 支持逐字流式返回；
-            <code>openai-codex</code> 作为汇总席时受 Responses 适配限制，将等待完成后整段输出。
+            全部工具调用均按汇总席所在模型渠道计费。Google Gemini 支持逐字流式返回；ChatGPT（Codex）作为汇总席时会等待完成后整段输出。
           </div>
         </div>
 
@@ -513,7 +513,7 @@ export function MoaFlowEditor({
             <div className={s.advancedBody} data-testid="moa-advanced-body">
               <div className={s.advancedField}>
                 <label className={s.advancedFieldLabel} htmlFor="moa-fanout-mode">
-                  触发频次（fanout）
+                  触发频次
                 </label>
                 <div className={s.advancedInlineRow}>
                   <select
@@ -580,13 +580,13 @@ export function MoaFlowEditor({
                   }}
                 />
                 <span className={s.advancedFieldHelp}>
-                  单席参考调用超时阈值；留空继承 auxiliary.moa_reference.timeout（默认 900s）。
+                  单席参考调用超时阈值；留空沿用辅助模型默认超时（900 秒）。
                 </span>
               </div>
 
               <div className={s.advancedField}>
                 <label className={s.advancedFieldLabel} htmlFor="moa-degraded-policy">
-                  失败降级策略（degraded_reference_policy）
+                  失败降级策略
                 </label>
                 <select
                   id="moa-degraded-policy"
@@ -650,7 +650,7 @@ export function MoaFlowEditor({
                   />
                 </div>
                 <span className={s.advancedFieldHelp}>
-                  评审场景可设为 0.2~0.4 收敛输出；留空不传递 temperature 参数。
+                  评审场景可设为 0.2~0.4 让结论更稳定；留空沿用服务商默认温度。
                 </span>
               </div>
             </div>

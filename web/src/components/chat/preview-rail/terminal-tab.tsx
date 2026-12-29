@@ -7,5 +7,5 @@ export function TerminalTab() {
   if (!window.hermesDesktop?.terminalStart) {
     return <div className={s.empty}>终端只能在桌面端使用。</div>;
   }
-  return <EmbeddedTerminal purpose="shell" className={s.terminalSurface} />;
+  return <EmbeddedTerminal purpose="shell" showBanner={false} className={s.terminalSurface} />;
 }

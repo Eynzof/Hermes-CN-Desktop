@@ -342,12 +342,12 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
         ]) || "缺少用户 ID";
   const homeChannelReview = homeChannel.trim() || "保持原配置";
   const rows: Array<[string, string, string]> = [
-    ["账号 ID", `WEIXIN_ACCOUNT_ID=${useManualCredentials ? trimmedAccountId : useQrCredentials ? credential?.accountId?.redactedValue ?? "" : last(configured.WEIXIN_ACCOUNT_ID)}`, useManualCredentials ? "手动覆盖" : useQrCredentials ? "扫码返回" : "已保存"],
-    ["认证 Token", `WEIXIN_TOKEN=${useManualCredentials ? "••••" : useQrCredentials ? credential?.token?.redactedValue ?? "" : last(configured.WEIXIN_TOKEN)}`, "敏感"],
-    ["私聊策略", `WEIXIN_DM_POLICY=${dmPolicyValue}`, dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
-    ["允许用户", `WEIXIN_ALLOWED_USERS=${allowedUsersReview}`, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
-    ["允许所有用户", `WEIXIN_ALLOW_ALL_USERS=${dmPolicy === "open" ? "true" : "false"}`, "安全默认"],
-    ["默认通知对象", `WEIXIN_HOME_CHANNEL=${homeChannelReview}`, homeChannel.trim() ? "已填写" : "不改动"],
+    ["账号 ID", useManualCredentials ? trimmedAccountId : useQrCredentials ? credential?.accountId?.redactedValue ?? "" : last(configured.WEIXIN_ACCOUNT_ID), useManualCredentials ? "手动覆盖" : useQrCredentials ? "扫码返回" : "已保存"],
+    ["认证口令", useManualCredentials ? "••••" : useQrCredentials ? credential?.token?.redactedValue ?? "" : last(configured.WEIXIN_TOKEN), "敏感"],
+    ["私聊策略", dmPolicy === "open" ? "允许所有私聊" : dmPolicy === "pairing" ? "需要配对确认" : "仅允许名单内用户", dmPolicy === "open" ? "试用开放" : dmPolicy === "pairing" ? "需要确认" : "只允许白名单"],
+    ["允许用户", allowedUsersReview, dmPolicy === "pairing" ? "无需预填" : allowPolicyReady ? "可保存" : "缺少用户 ID"],
+    ["允许所有用户", dmPolicy === "open" ? "是" : "否", dmPolicy === "open" ? "已开放（注意风险）" : "安全默认"],
+    ["默认通知对象", homeChannelReview, homeChannel.trim() ? "已填写" : "不改动"],
   ];
   const diagnosticBundle = useMemo(() => buildImDiagnosticBundle({
     platform: "weixin",
@@ -442,7 +442,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
             {credential ? (
               <div className={s.identityNote}>
                 <b>已拿到微信扫码信息</b>
-                <span>账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；如果扫码返回了用户 ID，桌面端会自动写入 <code>WEIXIN_ALLOWED_USERS</code>。默认通知对象请在下方 Home 频道卡片配置，或由首条获准私聊自动设置。</span>
+                <span>账号 <code>{last(credential.accountId)}</code> 和口令会自动保存；如果扫码返回了用户 ID，会自动加入允许列表。默认通知对象请在下方「默认通知频道」配置，或由首条获准私聊自动设置。</span>
               </div>
             ) : (
               <div className={s.identityNote}>
@@ -498,7 +498,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
                 <Field label="额外允许用户" desc="可选。多个微信用户 ID 用英文逗号分隔；不确定就留空。" meta="WEIXIN_ALLOWED_USERS"><input value={allowedUsers} onChange={(e) => setAllowedUsers(e.target.value)} placeholder="wxid_xxx,wxid_yyy" /></Field>
               </>
             )}
-            <Field label="默认通知对象" desc="可选，留空不改动当前 Home 频道（推荐在下方 Home 频道卡片中统一管理）。" meta="WEIXIN_HOME_CHANNEL"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder="留空不改动，或填 wxid_xxx / filehelper" /></Field>
+            <Field label="默认通知对象" desc="可选，留空不改动当前默认通知频道（推荐在下方统一管理）。"><input value={homeChannel} onChange={(e) => setHomeChannel(e.target.value)} placeholder="留空不改动，或填 wxid_xxx / filehelper" /></Field>
           </section>
           <SectionTitle title="保存前看一眼" meta="口令会自动隐藏" />
           <ReviewTable rows={rows} />

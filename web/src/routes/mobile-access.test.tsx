@@ -149,9 +149,9 @@ describe("mobile-access diagnostics pure evaluator", () => {
     expect(byId["address-tls"].level).toBe("warn");
     expect(byId["address-tls"].summary).toContain("未自动开放公网端口");
     expect(byId["push-plugin"].level).toBe("info");
-    expect(byId["push-plugin"].badge).toBe("旧版接口未返回");
-    expect(byId["push-plugin"].summary).toContain("HTTP 404");
-    expect(byId["push-plugin"].summary).toContain("聊天与审批仍可正常使用，暂不支持手机离线推送");
+    expect(byId["push-plugin"].badge).toBe("旧版内核未提供");
+    expect(byId["push-plugin"].summary).toContain("插件查询接口");
+    expect(byId["push-plugin"].summary).toContain("聊天与审批仍可正常使用，暂不支持手机后台推送");
     expect(byId["push-plugin"].detail).not.toContain("hermes plugins install");
   });
 
@@ -223,12 +223,12 @@ describe("MobileAccessRoute", () => {
     // Live diagnostics verify all 5 items honestly.
     expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).toContain("1.0.8");
     expect(screen.getByTestId("mobile-diagnostic-auth-provider").textContent).toContain("enzo");
-    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("tun0");
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("VPN 或代理");
     expect(screen.getByTestId("mobile-diagnostic-profiles").textContent).toContain("default、work");
 
     const pushRow = screen.getByTestId("mobile-diagnostic-push-plugin");
     expect(pushRow.textContent).toContain(
-      "当前未安装手机通知插件（hermes-mobile-app-connector），聊天与审批仍可正常使用，暂不支持手机离线推送",
+      "当前未安装手机后台推送插件，聊天与审批仍可正常使用，暂不支持手机后台推送",
     );
     expect(pushRow.textContent).not.toMatch(/hermes\s+plugins\s+install/i);
 
@@ -242,7 +242,7 @@ describe("MobileAccessRoute", () => {
     const securityNotes = screen.getByTestId("mobile-security-notes");
     expect(securityNotes.textContent).toContain("Password");
     expect(securityNotes.textContent).toContain("不会清除手机本地已缓存的历史标题");
-    expect(securityNotes.textContent).toContain("PKCE");
+    expect(securityNotes.textContent).toContain("单独退出");
     expect(securityNotes.textContent).toContain("Choose Agents");
     expect(securityNotes.textContent).toContain("不会撤销账号访问权限");
 
@@ -322,11 +322,11 @@ describe("MobileAccessRoute", () => {
       "http://192.168.50.108:9121",
     );
     expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).toContain("unknown");
-    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("tun0");
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("VPN 或代理");
     expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("Tailscale Serve");
-    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("旧版接口未返回");
+    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("旧版内核未提供");
     expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain(
-      "聊天与审批仍可正常使用，暂不支持手机离线推送",
+      "聊天与审批仍可正常使用，暂不支持手机后台推送",
     );
 
     // Quick link navigates to /webapp-access without mutating any port or relay config.
@@ -473,17 +473,17 @@ describe("MobileAccessRoute", () => {
     expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).toContain("v1.0.3");
     expect(screen.getByTestId("mobile-diagnostic-core-version").textContent).not.toContain("未能解析");
 
-    // Hub HTTP 500 must say 暂时无法核查 and MUST NOT claim 当前未安装手机通知插件.
+    // Hub HTTP 500 must say 暂时无法核查 and MUST NOT claim 当前未安装手机后台推送插件.
     const pushOn500 = screen.getByTestId("mobile-diagnostic-push-plugin").textContent ?? "";
     expect(pushOn500).toContain("暂时无法核查");
-    expect(pushOn500).not.toContain("当前未安装手机通知插件");
+    expect(pushOn500).not.toContain("当前未安装手机后台推送插件");
 
     // Refresh returns orphan dashboard manifest only -> must NOT count as installed runtime plugin.
     fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
     await waitFor(() => {
-      expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("当前未安装手机通知插件");
+      expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).toContain("当前未安装手机后台推送插件");
     });
-    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).not.toContain("已检测到手机通知插件");
+    expect(screen.getByTestId("mobile-diagnostic-push-plugin").textContent).not.toContain("已检测到手机后台推送插件");
   });
 
   it("renders built-in offline 4-step guide directly inside OfflineShell at /mobile-access when backendReady is false (R2 P1-1)", async () => {

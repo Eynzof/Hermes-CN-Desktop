@@ -56,6 +56,17 @@ import {
   type SettingsSectionProps,
 } from "./shared";
 
+function formatCommunityLinkText(text: string): string {
+  const normalized = text.trim();
+  if (/^github\.com\/Eynzof\/hermes-agent-cn-desktop$/i.test(normalized)) {
+    return "Eynzof/Hermes-CN-Desktop";
+  }
+  if (/^github\.com\/Eynzof\/hermes-agent-cn$/i.test(normalized)) {
+    return "Eynzof/Hermes-CN-Core";
+  }
+  return normalized.replace(/^https?:\/\/github\.com\//i, "");
+}
+
 export function KernelSection({ showHeading = true }: SettingsSectionProps) {
   const statusQuery = useStatus();
   const runtimeInfo = useRuntimeInfo();
@@ -163,12 +174,12 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
         <Button
           variant="outline"
           type="button"
-          onClick={() => handleOpenPath(statusQuery.data?.hermes_home, " HERMES_HOME", setAboutMessage)}
+          onClick={() => handleOpenPath(statusQuery.data?.hermes_home, "数据目录", setAboutMessage)}
           disabled={isRemote || !hermesHomePath || !window.hermesDesktop?.openWorkspacePath}
-          title={isRemote ? "远程 Hermes 的主目录不在这台电脑上" : undefined}
+          title={isRemote ? "远程 Hermes 的数据目录不在这台电脑上" : undefined}
         >
           <DocFolderOpenIcon size={12} />
-          打开 HERMES_HOME
+          打开数据目录
         </Button>
         <Button
           variant="outline"
@@ -259,7 +270,7 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
               </div>
               {!info?.updatesConfigured && (
                 <p className={s.desc}>
-                  桌面端没有配置内核更新清单或公钥。开发模式下会优先使用本地安装脚本装好的内核。
+                  当前为本地开发构建，在线更新检查未启用。
                 </p>
               )}
             </>
@@ -296,8 +307,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </DebugCard>
 
-        <DebugCard icon={<AiGitBranchIcon size={16} />} title="最近提交" sub="内核源码仓库最近的 5 次提交" wide>
-          {source?.recentCommits.length ? (
+        {source?.recentCommits.length ? (
+          <DebugCard icon={<AiGitBranchIcon size={16} />} title="最近提交" sub="内核源码仓库最近的 5 次提交" wide>
             <div className={s.commitList}>
               {source.recentCommits.map((commit) => {
                 const active = commit.hash === info?.current?.sourceCommit;
@@ -313,10 +324,8 @@ export function KernelSection({ showHeading = true }: SettingsSectionProps) {
                 );
               })}
             </div>
-          ) : (
-            <p className={s.desc}>读不到 Git 提交记录。正式发布的内核通常不带源码历史，这属于正常情况。</p>
-          )}
-        </DebugCard>
+          </DebugCard>
+        ) : null}
 
         <DebugCard icon={<AiTerminalIcon size={16} />} title="路径与隔离" sub="确认内置内核没有用到系统里装的 hermes-agent" wide>
           <div className={s.runtimeGrid}>
@@ -449,7 +458,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           <div className={s.contactLayout}>
             <div className={s.runtimeGrid}>
               {aboutConfig.community.links.slice(0, 1).map((item) => (
-                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={item.text} />
+                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={formatCommunityLinkText(item.text)} />
               ))}
               <ExternalLinkField
                 label="社群"
@@ -457,7 +466,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
                 text={community.groupsPageUrl.replace(/^https:\/\//, "")}
               />
               {aboutConfig.community.links.slice(1).map((item) => (
-                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={item.text} />
+                <ExternalLinkField key={item.href} label={item.label} href={item.href} text={formatCommunityLinkText(item.text)} />
               ))}
               <ContactField label={aboutConfig.community.feedbackLabel}>
                 {aboutConfig.community.feedbackLinks.map((item) => (

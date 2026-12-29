@@ -49,14 +49,11 @@ export function ProfileSwitchConfirmDialog({
     >
       {isWeb ? (
         <p className={s.dialogNote}>
-          将默认档案切换为 <strong>{profileLabel}</strong> 后，需要在终端按{" "}
-          <code>Ctrl+C</code> 停止当前 Hermes，再重新运行{" "}
-          <code>hermes dashboard --no-open</code> 才会生效。
+          将默认档案切换为 <strong>{profileLabel}</strong> 后，请刷新或重新打开应用使配置生效。
         </p>
       ) : (
         <p className={s.dialogNote}>
-          切换到 <strong>{profileLabel}</strong> 时内核会自动重启，大约需要 20–30
-          秒，期间连接会短暂断开，完成后自动载入该档案的配置与对话。
+          切换到 <strong>{profileLabel}</strong> 后，将载入该档案的模型配置、技能与历史对话。
         </p>
       )}
     </ProfileDialogShell>
