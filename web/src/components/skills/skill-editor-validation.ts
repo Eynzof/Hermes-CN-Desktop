@@ -1,4 +1,4 @@
-import { parse as parseYaml } from "yaml";
+import { isMap, isScalar, parseDocument } from "yaml";
 
 export const MAX_SKILL_CONTENT_CHARS = 100_000;
 
@@ -20,13 +20,18 @@ interface FrontmatterSplit {
   body: string;
 }
 
+/**
+ * Aligns with Core `tools/skill_manager_tool.py::_validate_frontmatter`:
+ * strips optional UTF-8 BOM, checks leading `---` (preserving inline comments
+ * like `--- # frontmatter`), and locates the closing `---` line.
+ */
 function splitFrontmatter(content: string): FrontmatterSplit {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
-  if (!/^---[ \t]*(?:\r?\n|$)/.test(normalized)) {
+  if (!normalized.startsWith("---")) {
     return { hasFrontmatter: false, closed: false, frontmatterText: "", body: normalized };
   }
-  const afterOpen = normalized.replace(/^---[ \t]*\r?\n?/, "");
-  const closing = afterOpen.match(/(?:^|\r?\n)---[ \t]*(?:\r?\n|$)/);
+  const afterOpen = normalized.slice(3);
+  const closing = afterOpen.match(/\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!closing || closing.index === undefined) {
     return { hasFrontmatter: true, closed: false, frontmatterText: afterOpen, body: "" };
   }
@@ -38,21 +43,50 @@ function splitFrontmatter(content: string): FrontmatterSplit {
   };
 }
 
+// In PyYAML 1.1, plain leading-zero digit tokens containing 8 or 9 (e.g. `08`, `09`, `089`, `-08`)
+// fail the octal int regex (`^[-+]?0[0-7_]+$`) and therefore resolve as legal strings, whereas
+// JS `yaml`'s `yaml-1.1` schema parses them as base-10 numbers.
+const PYYAML_NON_OCTAL_LEADING_ZERO_RE = /^[+-]?0[0-9_]*[89][0-9_]*$/;
+
+type NameScalarResult =
+  | { ok: true; value: string }
+  | { ok: false; reason: "not_string" | "blank" };
+
+function resolvePyYaml11NameScalar(node: unknown): NameScalarResult {
+  if (!isScalar(node)) return { ok: false, reason: "not_string" };
+  let raw: string | null = null;
+  if (typeof node.value === "string") {
+    raw = node.value;
+  } else if (
+    typeof node.value === "number" &&
+    node.type === "PLAIN" &&
+    typeof node.source === "string" &&
+    PYYAML_NON_OCTAL_LEADING_ZERO_RE.test(node.source)
+  ) {
+    raw = node.source;
+  }
+  if (raw === null) return { ok: false, reason: "not_string" };
+  if (raw.trim().length === 0) return { ok: false, reason: "blank" };
+  // Preserve exact raw string (without `.trim()`) so trailing-space renames are detected.
+  return { ok: true, value: raw };
+}
+
 /**
- * Parses `name` from YAML frontmatter using YAML 1.1 rules (matching Python PyYAML
- * `yaml.safe_load`, where unquoted `on`/`off`/`yes`/`no`/`y`/`n`/`123`/`null` are
- * NOT strings). Returns the trimmed string or `null` when missing/invalid.
+ * Parses `name` from YAML frontmatter using PyYAML 1.1 scalar rules.
+ * Returns the exact raw non-blank string or `null` when missing/invalid.
  */
 export function extractYamlFrontmatterName(content: string): string | null {
   const split = splitFrontmatter(content);
   if (!split.hasFrontmatter || !split.closed) return null;
   try {
-    const parsed: unknown = parseYaml(split.frontmatterText, { schema: "yaml-1.1" });
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const rawName = (parsed as Record<string, unknown>).name;
-    if (typeof rawName !== "string") return null;
-    const trimmed = rawName.trim();
-    return trimmed.length > 0 ? trimmed : null;
+    const doc = parseDocument(split.frontmatterText, { schema: "yaml-1.1" });
+    if (doc.errors.length > 0 || !isMap(doc.contents)) return null;
+    const namePair = doc.contents.items.find(
+      (pair) => isScalar(pair.key) && String(pair.key.value) === "name",
+    );
+    if (!namePair) return null;
+    const resolved = resolvePyYaml11NameScalar(namePair.value);
+    return resolved.ok ? resolved.value : null;
   } catch {
     return null;
   }
@@ -80,51 +114,51 @@ export function validateSkillMarkdownDraft(
   } else if (!split.closed) {
     warnings.push("YAML frontmatter 缺少闭合的 --- 分隔线，保存时内核会校验失败。");
   } else {
-    let parsed: unknown;
-    try {
-      parsed = parseYaml(split.frontmatterText, { schema: "yaml-1.1" });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.split("\n")[0] : "语法错误";
+    const doc = parseDocument(split.frontmatterText, { schema: "yaml-1.1" });
+    if (doc.errors.length > 0) {
+      const msg = doc.errors[0]!.message.split("\n")[0];
       blockingError = `YAML frontmatter 解析失败：${msg}`;
-    }
-
-    if (!blockingError) {
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        blockingError = "YAML frontmatter 必须是键值对映射（key: value）。";
+    } else if (!isMap(doc.contents)) {
+      blockingError = "YAML frontmatter 必须是键值对映射（key: value）。";
+    } else {
+      const namePair = doc.contents.items.find(
+        (pair) => isScalar(pair.key) && String(pair.key.value) === "name",
+      );
+      if (!namePair) {
+        blockingError =
+          "YAML frontmatter 缺少必需的 name 字段（非空字符串），否则内核将拒绝保存或跳过该技能。";
       } else {
-        const map = parsed as Record<string, unknown>;
-        if (!("name" in map)) {
+        const resolvedName = resolvePyYaml11NameScalar(namePair.value);
+        if (!resolvedName.ok) {
           blockingError =
-            "YAML frontmatter 缺少必需的 name 字段（非空字符串），否则内核将拒绝保存或跳过该技能。";
-        } else if (typeof map.name !== "string") {
-          blockingError =
-            "YAML frontmatter 中的 name 必须是非空字符串（数字或 on/off/yes/no/true/false/null 等 YAML 1.1 关键字请加引号），否则内核下次扫描会跳过该技能。";
-        } else if (!map.name.trim()) {
-          blockingError =
-            "YAML frontmatter 中的 name 不能为空字符串，否则内核下次扫描会跳过该技能。";
+            resolvedName.reason === "blank"
+              ? "YAML frontmatter 中的 name 不能为空字符串，否则内核下次扫描会跳过该技能。"
+              : "YAML frontmatter 中的 name 必须是非空字符串（数字或 on/off/yes/no/true/false/null 等 YAML 1.1 关键字请加引号），否则内核下次扫描会跳过该技能。";
         } else if (originalContent) {
           const originalYamlName = extractYamlFrontmatterName(originalContent);
-          const currentYamlName = map.name.trim();
-          if (originalYamlName && currentYamlName !== originalYamlName) {
+          if (originalYamlName !== null && resolvedName.value !== originalYamlName) {
             warnings.push(
-              `你修改了 frontmatter 中的 name（从「${originalYamlName}」改为「${currentYamlName}」），保存后技能名称与引用标识可能变化。`,
+              `你修改了 frontmatter 中的 name（从「${originalYamlName}」改为「${resolvedName.value}」），保存后技能名称与引用标识可能变化。`,
             );
           }
         }
+      }
 
-        const rawDesc = map.description;
-        if (
-          !("description" in map) ||
-          rawDesc === null ||
-          rawDesc === undefined ||
-          String(rawDesc).trim() === ""
-        ) {
-          warnings.push("YAML frontmatter 缺少必需字段：description，保存时内核可能会拒绝。");
-        }
+      const descPair = doc.contents.items.find(
+        (pair) => isScalar(pair.key) && String(pair.key.value) === "description",
+      );
+      const rawDesc = descPair && isScalar(descPair.value) ? descPair.value.value : descPair?.value;
+      if (
+        !descPair ||
+        rawDesc === null ||
+        rawDesc === undefined ||
+        String(rawDesc).trim() === ""
+      ) {
+        warnings.push("YAML frontmatter 缺少必需字段：description，保存时内核可能会拒绝。");
+      }
 
-        if (!split.body.trim()) {
-          warnings.push("YAML frontmatter 下方还没有正文内容，内核要求正文不能为空。");
-        }
+      if (!split.body.trim()) {
+        warnings.push("YAML frontmatter 下方还没有正文内容，内核要求正文不能为空。");
       }
     }
   }

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   ChatCopyIcon,
   ChatDeleteIcon,
@@ -35,6 +36,7 @@ import {
   skillDirectory,
 } from "@/lib/skill-origin";
 import { SkillEditorPanel } from "@/components/skills/skill-editor-panel";
+import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
 import lockStyles from "@/components/skills/skill-lock-badges.module.css";
 import s from "./skills.module.css";
 
@@ -204,11 +206,13 @@ export interface SkillDetailProps {
   lockUnsupported?: boolean;
   editingSeed?: EditingSkillTarget | null;
   targetMissing?: boolean;
+  listStaleOrFailed?: boolean;
+  listDataUpdatedAt?: number;
   deletable?: boolean;
   deleteBlockReason?: string | null;
   deleting?: boolean;
   onToggle: () => void;
-  onToggleLock?: (loadedContentPath: string | null) => void;
+  onToggleLock?: (loadedContentPath: string | null, capturedEditPath: string | null) => void;
   onDelete?: () => void;
   onStartEdit?: (initialContent: string, capturedPath: string) => void;
   onCancelEdit?: () => void;
@@ -225,6 +229,8 @@ export function SkillDetail({
   lockUnsupported = false,
   editingSeed = null,
   targetMissing = false,
+  listStaleOrFailed = false,
+  listDataUpdatedAt = 0,
   deletable = false,
   deleteBlockReason = null,
   deleting = false,
@@ -255,12 +261,31 @@ export function SkillDetail({
   const markdownReady = Boolean(markdown && markdown.name === skill.name);
   const canEdit = !essential && isSkillEditable(skill);
   const canLock = isSkillLockable(skill);
+  const capturedEditPath =
+    editingSeed?.capturedPath ?? getParkedSkillDraft(profileName, skill.name)?.capturedPath ?? null;
   const pathConflict = detectSkillPathConflict(
     skill,
     markdownReady ? markdown?.path : null,
-    editingSeed?.capturedPath,
+    capturedEditPath,
   );
-  const showEditor = Boolean(canEdit && editingSeed && (markdownReady || editingSeed.initialContent !== undefined));
+  // Deduplicated one-shot list refresh when an initial path conflict is detected (R2 P2-1).
+  const autoRefetchedConflictRef = useRef<string | null>(null);
+  const conflictSignature = pathConflict
+    ? `${profileName}::${skill.name}::${skill.skill_file ?? skill.source_path ?? ""}::${markdownReady ? (markdown?.path ?? "") : ""}::${capturedEditPath ?? ""}`
+    : null;
+  useEffect(() => {
+    if (!conflictSignature || !onRefetchSkills) {
+      autoRefetchedConflictRef.current = null;
+      return;
+    }
+    if (autoRefetchedConflictRef.current === conflictSignature) return;
+    autoRefetchedConflictRef.current = conflictSignature;
+    onRefetchSkills();
+  }, [conflictSignature, onRefetchSkills]);
+
+  // Keep an active editor mounted even across transient editable -> bundled -> editable flickers (R2 P1-5).
+  const targetReadOnly = Boolean(editingSeed && !canEdit);
+  const showEditor = Boolean(editingSeed);
   const skillFile = markdown?.path || skill.skill_file || "";
   const resolvedSourcePath =
     skill.source_path || (markdown?.path ? skillDirectory(markdown.path) : "");
@@ -339,7 +364,9 @@ export function SkillDetail({
                   className={s.btn}
                   disabled={lockPending || deleting}
                   aria-busy={lockPending || undefined}
-                  onClick={() => onToggleLock(markdownReady ? (markdown?.path ?? null) : null)}
+                  onClick={() =>
+                    onToggleLock(markdownReady ? (markdown?.path ?? null) : null, capturedEditPath)
+                  }
                   title={lockToggleTitle}
                 >
                   {skill.locked ? (
@@ -541,13 +568,17 @@ export function SkillDetail({
               key={`${profileName}::${skill.name}`}
               skill={skill}
               displayName={tr.displayName}
-              initialContent={markdownReady && markdown ? markdown.content : editingSeed.initialContent}
+              baselineContent={editingSeed.initialContent}
+              latestDiskContent={markdownReady && markdown ? markdown.content : null}
               initialDraft={editingSeed.initialDraft}
               capturedPath={editingSeed.capturedPath}
               latestContentPath={markdownReady ? (markdown?.path ?? null) : null}
               profileName={profileName}
               profileOverride={profileOverride}
               targetMissing={targetMissing}
+              targetReadOnly={targetReadOnly}
+              listStaleOrFailed={listStaleOrFailed}
+              listDataUpdatedAt={listDataUpdatedAt}
               restoredFromPark={editingSeed.restoredFromPark}
               onDirtyChange={onEditorDirtyChange ?? (() => {})}
               onSaved={onSavedEdit ?? (() => {})}

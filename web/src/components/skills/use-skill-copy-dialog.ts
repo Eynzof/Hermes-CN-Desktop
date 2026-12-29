@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SkillInfo } from "@hermes/protocol";
 import { useCopyBuiltinSkill } from "@/hooks/use-skills";
 
@@ -19,7 +19,7 @@ export interface UseSkillCopyDialogOptions {
   skills: readonly SkillInfo[] | undefined;
   builtin: readonly SkillInfo[];
   refetch: () => Promise<unknown> | void;
-  onCopied: (name: string) => void;
+  onCopied: (name: string, copiedScope: string | null) => void;
 }
 
 export function useSkillCopyDialog({
@@ -35,6 +35,22 @@ export function useSkillCopyDialog({
   const [copyName, setCopyName] = useState("");
   const [validationError, setValidationError] = useState("");
 
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(scope);
+  const sessionGenRef = useRef(0);
+  if (scopeRef.current !== scope) {
+    scopeRef.current = scope;
+    sessionGenRef.current += 1;
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
+    };
+  }, []);
+
   const selectSource = (nextSource: string) => {
     setSourceName(nextSource);
     setCopyName(suggestedSkillCopyName(nextSource, (skills ?? []).map((skill) => skill.name)));
@@ -46,6 +62,7 @@ export function useSkillCopyDialog({
     const target =
       (preferredSource ? builtin.find((sk) => sk.name === preferredSource) : null) ?? builtin[0];
     if (!target) return;
+    sessionGenRef.current += 1;
     selectSource(target.name);
     setOpen(true);
   };
@@ -53,6 +70,8 @@ export function useSkillCopyDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (!nextOpen) {
+      // Closing the dialog invalidates any in-flight copy auto-navigation callback.
+      sessionGenRef.current += 1;
       setValidationError("");
       copyBuiltinSkill.reset();
     }
@@ -79,6 +98,8 @@ export function useSkillCopyDialog({
       setValidationError("请选择要复制的内置技能。");
       return;
     }
+    const startGen = sessionGenRef.current;
+    const startScope = scope;
     setValidationError("");
     try {
       await copyBuiltinSkill.mutateAsync({
@@ -87,8 +108,11 @@ export function useSkillCopyDialog({
         category: source.category,
       });
       await refetch();
+      if (!mountedRef.current || sessionGenRef.current !== startGen || scopeRef.current !== startScope) {
+        return;
+      }
       setOpen(false);
-      onCopied(name);
+      onCopied(name, startScope);
     } catch {
       // Mutation state renders the backend's validated error inside CopySkillDialog.
     }

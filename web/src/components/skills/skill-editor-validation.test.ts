@@ -34,6 +34,39 @@ describe("validateSkillMarkdownDraft", () => {
     expect(extractYamlFrontmatterName(quotedOff)).toBe("off");
   });
 
+  it("extracts frontmatter with inline trailing comment on opening fence and still blocks invalid YAML 1.1 name (R2 P1-4)", () => {
+    const commentedOff = "--- # frontmatter\nname: off\ndescription: Valid.\n---\n# Body\n";
+    const result = validateSkillMarkdownDraft(commentedOff);
+    expect(result.blockingError).toBeTruthy();
+    expect(result.blockingError).toContain("name");
+
+    const commentedValid = "--- # frontmatter\nname: my-skill\ndescription: Valid.\n---\n# Body\n";
+    expect(validateSkillMarkdownDraft(commentedValid)).toEqual({
+      blockingError: null,
+      warnings: [],
+    });
+  });
+
+  it("treats PyYAML 1.1 non-octal 08/09 scalars as valid strings and compares exact raw names without trimming trailing spaces (R2 P2-2)", () => {
+    for (const validPyYamlStr of ["08", "09", "089", "-08", "+09"]) {
+      const doc = `---\nname: ${validPyYamlStr}\ndescription: Valid.\n---\n# Body\n`;
+      expect(validateSkillMarkdownDraft(doc).blockingError).toBeNull();
+      expect(extractYamlFrontmatterName(doc)).toBe(validPyYamlStr);
+    }
+    // True octal / decimal ints are still blocked
+    for (const badInt of ["07", "010", "123"]) {
+      const doc = `---\nname: ${badInt}\ndescription: Valid.\n---\n# Body\n`;
+      expect(validateSkillMarkdownDraft(doc).blockingError).toBeTruthy();
+    }
+
+    // Trailing space rename ("foo" -> "foo ") must still emit rename warning
+    const orig = '---\nname: "foo"\ndescription: Original.\n---\n# Body\n';
+    const trailingRenamed = '---\nname: "foo "\ndescription: Original.\n---\n# Body\n';
+    const res = validateSkillMarkdownDraft(trailingRenamed, orig);
+    expect(res.blockingError).toBeNull();
+    expect(res.warnings.some((w) => w.includes("修改了 frontmatter 中的 name"))).toBe(true);
+  });
+
   it("compares rename warning against original YAML name rather than list load alias (R1 P1-4)", () => {
     const original = "---\nname: demo\ndescription: Original.\n---\n# Body\n";
     const sameNameEditedBody = "---\nname: demo\ndescription: Updated desc.\n---\n# New body\n";

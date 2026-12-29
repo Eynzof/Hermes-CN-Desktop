@@ -12,6 +12,7 @@ import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
   acquireSkillSaveSlot,
   consumeSkillSaveToken,
+  currentCoreConnectionKey,
   isLatestSkillSaveSeq,
   releaseSkillSaveSlot,
   resolveOwnedSkillSaveSlot,
@@ -323,14 +324,19 @@ export function useUpdateSkillContent(profileOverride?: string | null) {
       }
 
       const wired = wireProfile(targetProfile);
+      const startConnectionKey = currentCoreConnectionKey();
       try {
         const result = await putJSON(
           withProfileQuery("/api/skills/content", targetProfile),
           wired ? { name, content, profile: wired } : { name, content },
           SkillWriteResponse,
         );
-        // Drop stale cache mutations if a newer save sequence has already superseded this one.
-        if (isLatestSkillSaveSeq(slotKey, seq)) {
+        // Drop stale cache mutations if a newer save sequence superseded this one
+        // or if the REST backend target changed mid-flight.
+        if (
+          isLatestSkillSaveSeq(slotKey, seq) &&
+          currentCoreConnectionKey() === startConnectionKey
+        ) {
           qc.setQueryData<SkillContentResponse | undefined>(
             ["skill-markdown", targetProfile, name],
             (prev) => (prev ? { ...prev, name, content } : prev),

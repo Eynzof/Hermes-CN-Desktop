@@ -245,8 +245,8 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
     };
     state.updateContentMutateAsync
       .mockRejectedValueOnce(new Error('HTTP 400: {"detail":"Frontmatter must include \'description\' field."}'))
-      .mockRejectedValueOnce(new Error('HTTP 404: {"detail":"Skill \'my-agent\' not found."}'))
-      .mockRejectedValueOnce(new Error('HTTP 500: {"detail":"disk write failed"}'));
+      .mockRejectedValueOnce(new Error('HTTP 500: {"detail":"disk write failed"}'))
+      .mockRejectedValueOnce(new Error('HTTP 404: {"detail":"Skill \'my-agent\' not found."}'));
 
     renderSkills();
     fireEvent.click(screen.getByRole("tab", { name: /我的技能/ }));
@@ -272,18 +272,19 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
       "# Just markdown without frontmatter",
     );
 
-    // Server 404 missing skill triggers list refetch and keeps draft visible
-    fireEvent.keyDown(textarea, { key: "s", ctrlKey: true });
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("已不存在");
-    });
-    expect(state.refetch).toHaveBeenCalled();
-
     // Server 500 error surfaced cleanly
     fireEvent.keyDown(textarea, { key: "s", ctrlKey: true });
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("disk write failed");
     });
+
+    // Server 404 missing skill triggers list refetch, disables save until refreshed, and keeps draft visible
+    fireEvent.keyDown(textarea, { key: "s", ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("已不存在");
+    });
+    expect(state.refetch).toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: /保存修改/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("prompts confirmation before discarding dirty draft when switching skills or tabs", async () => {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SkillInfo } from "@hermes/protocol";
 import { fetchSkillContentFresh, useLockSkill } from "@/hooks/use-skills";
 import { detectSkillPathConflict, isSkillLockable } from "@/lib/skill-origin";
-import { currentCoreConnectionKey } from "@/lib/skill-save-guard";
+import { currentCoreCapabilityKey } from "@/lib/skill-save-guard";
 import {
   formatSkillLockError,
   isUnsupportedLockEndpointError,
@@ -32,7 +32,7 @@ export function useSkillLockController({
   refetch,
 }: UseSkillLockControllerOptions) {
   const lockSkill = useLockSkill(scope);
-  const connectionKey = currentCoreConnectionKey();
+  const connectionKey = currentCoreCapabilityKey();
 
   const mountedRef = useRef(true);
   const verifyControllersRef = useRef<Set<AbortController>>(new Set());
@@ -85,7 +85,11 @@ export function useSkillLockController({
     lockSkill.reset?.();
   };
 
-  const handleToggleLock = async (sk: SkillInfo, loadedContentPath?: string | null) => {
+  const handleToggleLock = async (
+    sk: SkillInfo,
+    loadedContentPath?: string | null,
+    capturedEditPath?: string | null,
+  ) => {
     const owner = managedProfileName;
     const startConn = connectionKey;
     const key = lockKeyOf(startConn, owner, sk.name);
@@ -114,8 +118,8 @@ export function useSkillLockController({
       ]);
     };
 
-    // P0 fast path check against already-loaded GET /api/skills/content path.
-    const staticConflict = detectSkillPathConflict(sk, loadedContentPath);
+    // P0 fast path check across list path, loaded content path, and captured editing/parked path.
+    const staticConflict = detectSkillPathConflict(sk, loadedContentPath, capturedEditPath);
     if (staticConflict) {
       recordError("skill", staticConflict);
       void refetch();
@@ -130,12 +134,18 @@ export function useSkillLockController({
     verifyControllersRef.current.add(controller);
 
     try {
-      // P0 live pre-lock verification when list item carries a canonical file/dir path.
-      if (sk.skill_file || sk.source_path) {
+      // P0 live pre-lock verification: whenever any canonical path exists (list, loaded, or captured),
+      // verify live GET /api/skills/content and FAIL CLOSED on any mismatch or verification error
+      // (including 405 / network errors — never fall through to PUT /api/skills/lock).
+      if (sk.skill_file || sk.source_path || capturedEditPath || loadedContentPath) {
         try {
           const fresh = await fetchSkillContentFresh(sk.name, owner, controller.signal);
           if (!mountedRef.current || controller.signal.aborted) return;
-          const liveConflict = detectSkillPathConflict(sk, fresh.path, loadedContentPath);
+          const liveConflict =
+            detectSkillPathConflict(sk, fresh.path, capturedEditPath) ??
+            (loadedContentPath
+              ? detectSkillPathConflict({ skill_file: loadedContentPath }, fresh.path, capturedEditPath)
+              : null);
           if (liveConflict) {
             recordError("skill", liveConflict);
             if (managedProfileRef.current === owner && scopeGenerationRef.current === startGen) {
@@ -145,19 +155,24 @@ export function useSkillLockController({
           }
         } catch (verifyErr) {
           if (!mountedRef.current || controller.signal.aborted) return;
-          if (!isUnsupportedLockEndpointError(verifyErr)) {
-            const { status } = parseSkillHttpError(verifyErr);
-            const formatted = formatSkillLockError(sk.name, nextLocked, verifyErr);
-            recordError("skill", formatted.message);
-            if (
-              (formatted.shouldRefetch || status === 404) &&
-              managedProfileRef.current === owner &&
-              scopeGenerationRef.current === startGen
-            ) {
-              void refetch();
-            }
+          if (isUnsupportedLockEndpointError(verifyErr)) {
+            recordError(
+              "skill",
+              "无法通过内核校验目标技能路径（当前内核不支持内容路径核验），为避免误锁其他目录已拦截本次操作。",
+            );
             return;
           }
+          const { status } = parseSkillHttpError(verifyErr);
+          const formatted = formatSkillLockError(sk.name, nextLocked, verifyErr);
+          recordError("skill", formatted.message);
+          if (
+            (formatted.shouldRefetch || status === 404) &&
+            managedProfileRef.current === owner &&
+            scopeGenerationRef.current === startGen
+          ) {
+            void refetch();
+          }
+          return;
         }
       }
 

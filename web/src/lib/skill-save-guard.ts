@@ -1,17 +1,32 @@
 import { useSyncExternalStore } from "react";
-import { attachmentGeneration } from "@/lib/session-map";
+
+function normalizeBaseUrl(raw: string | undefined | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "relative";
+  return trimmed.replace(/\/+$/, "");
+}
 
 /**
- * Stable identifier for the current Core backend connection (independent of
- * active profile). Changes when switching managed/local/remote target, port,
- * kernel version, or backend attachment generation.
+ * Stable REST backend connection key (independent of profile and WebSocket
+ * reconnect generations). Used for in-memory draft parking and single-flight
+ * save locks so transient WebSocket drops never orphan drafts or allow double PUTs.
  */
 export function currentCoreConnectionKey(): string {
   const rt = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const mode = (rt?.connectionMode ?? "managed").trim() || "managed";
-  const baseUrl = (rt?.dashboardApiBaseUrl ?? rt?.apiBaseUrl ?? "relative").trim() || "relative";
+  const baseUrl = normalizeBaseUrl(rt?.dashboardApiBaseUrl ?? rt?.apiBaseUrl);
+  return `${mode}::${baseUrl}`;
+}
+
+/**
+ * Capability-scoped connection key including kernel version, used exclusively
+ * to scope older-Core unsupported endpoint flags (e.g. `PUT /api/skills/lock` 405)
+ * so an in-place kernel upgrade clears the unsupported state.
+ */
+export function currentCoreCapabilityKey(): string {
+  const rt = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const version = (rt?.kernelVersion ?? "").trim();
-  return `${mode}::${baseUrl}::${version}::g${attachmentGeneration()}`;
+  return `${currentCoreConnectionKey()}::${version}`;
 }
 
 export function skillSaveSlotKey(profile: string, skillName: string): string {

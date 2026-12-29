@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invalidateAttachedSessions } from "@/lib/session-map";
 import { __bumpSkillSaveSeqForTests, __resetSkillSaveGuardForTests } from "@/lib/skill-save-guard";
 
 const transportMocks = vi.hoisted(() => ({
@@ -597,6 +598,46 @@ describe("useLockSkill & useUpdateSkillContent", () => {
       name: "order-skill",
       content: newerContent,
       path: "/tmp/.hermes/skills/order-skill/SKILL.md",
+    });
+  });
+
+  it("keeps single-flight save lock stable across WebSocket reconnects (invalidateAttachedSessions) (R2 P1-3)", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { wrapper } = createWrapper();
+    const hook1 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const hook2 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+
+    const p1 = hook1.result.current.mutateAsync({
+      name: "ws-skill",
+      content: "---\nname: ws-skill\ndescription: v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Simulate WebSocket disconnect/reconnect incrementing attachmentGeneration()
+    invalidateAttachedSessions();
+
+    // Concurrent second PUT MUST STILL be rejected (single-flight key did NOT drift!)
+    await expect(
+      hook2.result.current.mutateAsync({
+        name: "ws-skill",
+        content: "---\nname: ws-skill\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      }),
+    ).rejects.toThrow(/尚未完成/);
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ success: true });
+    await act(async () => {
+      await p1;
     });
   });
 });

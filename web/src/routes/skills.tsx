@@ -189,6 +189,7 @@ export function SkillsRoute() {
   });
   const {
     editingTarget,
+    editorDirtyRef,
     handleEditorDirtyChange,
     startEditing,
     clearEditing,
@@ -249,7 +250,15 @@ export function SkillsRoute() {
     skills,
     builtin,
     refetch,
-    onCopied: (name) => {
+    onCopied: (name, copiedScope) => {
+      if (copiedScope !== scope) return;
+      if (editorDirtyRef.current) {
+        setUserActionMessage({
+          tone: "ok",
+          text: `已创建 ${name}，当前有未保存修改，已保留在当前编辑页。`,
+        });
+        return;
+      }
       clearEditing();
       setSelectedName(name);
       setFilter("all");
@@ -729,11 +738,15 @@ export function SkillsRoute() {
               lockUnsupported={lockUnsupported}
               editingSeed={activeEditingTarget?.skill.name === selected.name ? activeEditingTarget : null}
               targetMissing={editingTargetMissing && activeEditingTarget?.skill.name === selected.name}
+              listStaleOrFailed={isError}
+              listDataUpdatedAt={dataUpdatedAt ?? 0}
               deletable={tab === "user" && !editingTargetMissing && isSkillDeletable(selected, essential)}
               deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
               deleting={isSkillDeletePending(selected.name)}
               onToggle={() => void handleToggleSkill(selected)}
-              onToggleLock={(loadedPath) => void handleToggleLock(selected, loadedPath)}
+              onToggleLock={(loadedPath, capturedPath) =>
+                void handleToggleLock(selected, loadedPath, capturedPath)
+              }
               onDelete={() => void handleDeleteSkill(selected)}
               onStartEdit={(initialContent, capturedPath) => {
                 setUserActionMessage(null);

@@ -8,6 +8,8 @@ import { detectSkillPathConflict } from "@/lib/skill-origin";
 import {
   acquireSkillSaveSlot,
   attachSkillSaveToken,
+  currentCoreConnectionKey,
+  isLatestSkillSaveSeq,
   releaseSkillSaveSlot,
   useIsSkillSaveInFlight,
 } from "@/lib/skill-save-guard";
@@ -17,20 +19,26 @@ import {
   getParkedSkillDraft,
   setParkedSkillDraft,
 } from "./skill-draft-store";
-import { formatSkillContentSaveError } from "./skill-errors";
+import { formatSkillContentSaveError, parseSkillHttpError } from "./skill-errors";
 import { countUnicodeCodePoints, validateSkillMarkdownDraft } from "./skill-editor-validation";
 import s from "./skill-editor-panel.module.css";
 
 export interface SkillEditorPanelProps {
   skill: SkillInfo;
   displayName: string;
-  initialContent: string;
+  /** Original SKILL.md baseline captured when editing began (preserved across draft park/restore). */
+  baselineContent: string;
+  /** Latest SKILL.md text observed on disk from `GET /api/skills/content`, if loaded. */
+  latestDiskContent?: string | null;
   initialDraft?: string;
   capturedPath: string;
   latestContentPath?: string | null;
   profileName: string;
   profileOverride?: string | null;
   targetMissing?: boolean;
+  targetReadOnly?: boolean;
+  listStaleOrFailed?: boolean;
+  listDataUpdatedAt?: number;
   restoredFromPark?: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onSaved: (message: string) => void;
@@ -41,13 +49,17 @@ export interface SkillEditorPanelProps {
 export function SkillEditorPanel({
   skill,
   displayName,
-  initialContent,
+  baselineContent,
+  latestDiskContent,
   initialDraft,
   capturedPath,
   latestContentPath,
   profileName,
   profileOverride,
   targetMissing = false,
+  targetReadOnly = false,
+  listStaleOrFailed = false,
+  listDataUpdatedAt = 0,
   restoredFromPark = false,
   onDirtyChange,
   onSaved,
@@ -58,10 +70,17 @@ export function SkillEditorPanel({
   const updateContent = useUpdateSkillContent(profileOverride);
   const inFlightSave = useIsSkillSaveInFlight(profileName, skill.name);
 
-  const [baseline, setBaseline] = useState(initialContent);
-  const [draft, setDraft] = useState(initialDraft ?? initialContent);
+  // Preserve parked draft/baseline even across an unexpected remount.
+  const [baseline, setBaseline] = useState(
+    () => getParkedSkillDraft(profileName, skill.name)?.baseline ?? baselineContent,
+  );
+  const [draft, setDraft] = useState(
+    () => initialDraft ?? getParkedSkillDraft(profileName, skill.name)?.draft ?? baselineContent,
+  );
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [targetUnverifiedSince, setTargetUnverifiedSince] = useState<number | null>(null);
+  const [liveDiskChangedContent, setLiveDiskChangedContent] = useState<string | null>(null);
 
   const savingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -71,21 +90,37 @@ export function SkillEditorPanel({
 
   const isDirty = draft !== baseline;
   const effectiveSaving = saving || inFlightSave;
-  const externallyModified = initialContent !== baseline;
+  const externallyModified =
+    (latestDiskContent != null && latestDiskContent !== baseline) ||
+    (liveDiskChangedContent != null && liveDiskChangedContent !== baseline);
+
   const staticPathConflict = useMemo(
     () => detectSkillPathConflict(skill, latestContentPath, capturedPath),
     [capturedPath, latestContentPath, skill],
   );
 
+  // Clear 404 unverified lock only once a fresher skills list refresh succeeds and target exists.
+  useEffect(() => {
+    if (
+      targetUnverifiedSince !== null &&
+      listDataUpdatedAt > targetUnverifiedSince &&
+      !listStaleOrFailed &&
+      !targetMissing
+    ) {
+      setTargetUnverifiedSince(null);
+    }
+  }, [listDataUpdatedAt, listStaleOrFailed, targetMissing, targetUnverifiedSince]);
+
   // If disk content refreshes while clean, sync both baseline and draft smoothly.
   useEffect(() => {
-    if (initialContent !== baseline && draft === baseline) {
-      setBaseline(initialContent);
-      setDraft(initialContent);
+    if (latestDiskContent != null && latestDiskContent !== baseline && draft === baseline) {
+      setBaseline(latestDiskContent);
+      setDraft(latestDiskContent);
+      setLiveDiskChangedContent(null);
     }
-  }, [baseline, draft, initialContent]);
+  }, [baseline, draft, latestDiskContent]);
 
-  // Continuously park unsaved drafts in memory so external profile switches never silently lose edits.
+  // Continuously park unsaved drafts in memory so external profile switches / flickers never lose edits.
   useEffect(() => {
     if (isDirty) {
       setParkedSkillDraft({
@@ -120,10 +155,13 @@ export function SkillEditorPanel({
   const lineCount = useMemo(() => (draft.length === 0 ? 0 : draft.split(/\r?\n/).length), [draft]);
   const charCount = useMemo(() => countUnicodeCodePoints(draft), [draft]);
 
-  const saveBlockedByState = effectiveSaving || !isDirty || targetMissing || Boolean(staticPathConflict);
+  const targetUnverified =
+    targetMissing || targetReadOnly || listStaleOrFailed || targetUnverifiedSince !== null;
+  const saveBlockedByState =
+    effectiveSaving || !isDirty || targetUnverified || Boolean(staticPathConflict);
 
   const handleSave = async () => {
-    if (savingRef.current || inFlightSave || targetMissing) return;
+    if (savingRef.current || inFlightSave || targetUnverified) return;
     if (staticPathConflict) {
       setSaveError(staticPathConflict);
       onRefetchSkills?.();
@@ -139,6 +177,8 @@ export function SkillEditorPanel({
     const targetSkill = skill.name;
     const startIdentity = `${targetProfile}::${targetSkill}`;
     const startSoftGen = getProfileSwitchGeneration();
+    const startConnKey = currentCoreConnectionKey();
+    const startListUpdatedAt = listDataUpdatedAt;
 
     const slot = acquireSkillSaveSlot(targetProfile, targetSkill);
     if (!slot) {
@@ -154,7 +194,7 @@ export function SkillEditorPanel({
     verifyControllerRef.current = controller;
 
     try {
-      // P0 live pre-save path verification against Core _find_skill resolution.
+      // P0 live pre-save path verification + concurrent disk-change check against live Core state.
       if (
         (skill.skill_file || skill.source_path || capturedPath) &&
         typeof fetchSkillContentFresh === "function"
@@ -166,10 +206,23 @@ export function SkillEditorPanel({
           if (
             mountedRef.current &&
             identityRef.current === startIdentity &&
-            getProfileSwitchGeneration() === startSoftGen
+            getProfileSwitchGeneration() === startSoftGen &&
+            currentCoreConnectionKey() === startConnKey
           ) {
             setSaveError(liveConflict);
             onRefetchSkills?.();
+          }
+          return;
+        }
+        if (fresh.content !== baseline && !externallyModified) {
+          if (
+            mountedRef.current &&
+            identityRef.current === startIdentity &&
+            getProfileSwitchGeneration() === startSoftGen &&
+            currentCoreConnectionKey() === startConnKey
+          ) {
+            setLiveDiskChangedContent(fresh.content);
+            setSaveError("检测到磁盘上的 SKILL.md 在编辑期间已被更新，请确认内容后再次点击「保存修改」以覆盖。");
           }
           return;
         }
@@ -186,14 +239,20 @@ export function SkillEditorPanel({
         ),
       );
 
-      const parked = getParkedSkillDraft(targetProfile, targetSkill);
-      if (!parked || parked.draft === draft) {
-        clearParkedSkillDraft(targetProfile, targetSkill);
+      if (
+        isLatestSkillSaveSeq(slot.key, slot.seq) &&
+        currentCoreConnectionKey() === startConnKey
+      ) {
+        const parked = getParkedSkillDraft(targetProfile, targetSkill);
+        if (!parked || parked.draft === draft) {
+          clearParkedSkillDraft(targetProfile, targetSkill);
+        }
       }
       if (
         mountedRef.current &&
         identityRef.current === startIdentity &&
-        getProfileSwitchGeneration() === startSoftGen
+        getProfileSwitchGeneration() === startSoftGen &&
+        currentCoreConnectionKey() === startConnKey
       ) {
         onDirtyChange(false);
         onSaved(`已保存「${displayName}」的 SKILL.md。`);
@@ -203,13 +262,16 @@ export function SkillEditorPanel({
         controller.signal.aborted ||
         !mountedRef.current ||
         identityRef.current !== startIdentity ||
-        getProfileSwitchGeneration() !== startSoftGen
+        getProfileSwitchGeneration() !== startSoftGen ||
+        currentCoreConnectionKey() !== startConnKey
       ) {
         return;
       }
+      const { status } = parseSkillHttpError(err);
       const formatted = formatSkillContentSaveError(targetSkill, err);
       setSaveError(formatted.message);
-      if (formatted.shouldRefetch) {
+      if (formatted.shouldRefetch || status === 404) {
+        setTargetUnverifiedSince(startListUpdatedAt);
         onRefetchSkills?.();
       }
     } finally {
@@ -307,6 +369,34 @@ export function SkillEditorPanel({
           }
         >
           该技能已不在当前档案列表中，已保留你的草稿以便复制保存；保存已禁用，刷新确认技能存在后方可保存。
+        </Alert>
+      ) : targetReadOnly ? (
+        <Alert
+          tone="warning"
+          size="sm"
+          actions={
+            onRefetchSkills ? (
+              <Button type="button" variant="outline" size="xs" onClick={onRefetchSkills}>
+                刷新列表
+              </Button>
+            ) : undefined
+          }
+        >
+          该技能当前处于只读/必选状态，已保留你的草稿以便复制挽救；恢复可编辑态后方可保存。
+        </Alert>
+      ) : listStaleOrFailed || targetUnverifiedSince !== null ? (
+        <Alert
+          tone="warning"
+          size="sm"
+          actions={
+            onRefetchSkills ? (
+              <Button type="button" variant="outline" size="xs" onClick={onRefetchSkills}>
+                刷新列表
+              </Button>
+            ) : undefined
+          }
+        >
+          技能列表尚未确认最新状态，已暂禁保存以防写入失效目标；请先刷新列表成功后再保存。
         </Alert>
       ) : null}
 
