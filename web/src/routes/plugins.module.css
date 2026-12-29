@@ -1,0 +1,491 @@
+/* /plugins Plugin Management Center — tokenized (--h-*), 4px grid, @container section-body */
+
+.pageWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.actionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+
+.actionLead {
+  flex: 1 1 280px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--h-text-2);
+}
+
+.actionControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.autoUpdateControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-md);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+}
+
+.autoUpdateLabel {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--h-text-2);
+  white-space: nowrap;
+}
+
+/* ── Feedback notice ────────────────────────────────────────────────── */
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--h-radius-md);
+  font-size: 12.5px;
+  line-height: 1.55;
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+}
+
+.notice[data-tone="ok"] {
+  border-color: var(--h-color-success-border);
+  background: var(--h-color-success-bg);
+}
+
+.notice[data-tone="warn"] {
+  border-color: var(--h-color-warning-border);
+  background: var(--h-color-warning-bg);
+}
+
+.notice[data-tone="err"] {
+  border-color: var(--h-color-danger-border);
+  background: var(--h-color-danger-bg);
+}
+
+.noticeBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.noticeReviewGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.noticeDismiss {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line);
+  background: transparent;
+  color: var(--h-text-2);
+  cursor: pointer;
+}
+
+.noticeDismiss:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+/* ── Search & filter pills (constant font-weight: 500, zero jitter) ── */
+
+.filterToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.searchBox {
+  position: relative;
+  flex: 1 1 260px;
+  min-width: 220px;
+  max-width: 440px;
+  display: flex;
+  align-items: center;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 12px;
+  color: var(--h-text-3);
+  pointer-events: none;
+}
+
+.searchInput {
+  padding-left: 36px;
+  padding-right: 36px;
+}
+
+.searchClear {
+  position: absolute;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.pillGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.categoryStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filterPill {
+  appearance: none;
+  height: 28px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--h-radius-pill);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  /* Constant font-weight across inactive/hover/active prevents horizontal jitter. */
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.filterPill:hover {
+  background: var(--h-fill-subtle);
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.filterPill[data-active="true"] {
+  background: var(--h-accent);
+  border-color: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-weight: 500;
+}
+
+.pillCount {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.resultSummaryRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+}
+
+.resultSummaryText {
+  font-size: 12px;
+  color: var(--h-text-3);
+}
+
+.resetLink {
+  appearance: none;
+  border: 0;
+  padding: 4px 8px;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--h-color-info-fg);
+  cursor: pointer;
+}
+
+.resetLink:hover {
+  background: var(--h-fill-subtle);
+}
+
+/* ── Installed plugins list & card ──────────────────────────────────── */
+
+.installedList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.pluginCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.pluginCard:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
+.pluginCard[data-status="error"] {
+  border-color: var(--h-color-danger-border);
+}
+
+.cardMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cardHeaderRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cardTitleBtn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cardTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.cardSlug {
+  font-family: var(--h-font-mono);
+  font-size: 11.5px;
+  color: var(--h-text-3);
+  word-break: break-all;
+}
+
+.cardDesc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--h-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.cardMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.metaPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.metaErrorText {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--h-color-danger-fg);
+}
+
+.cardActions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Catalog tab grid & cards ───────────────────────────────────────── */
+
+.catalogWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.catalogGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.catalogCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--h-radius-lg);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.catalogCard:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
+.catalogCardHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.catalogCardTitleWrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.catalogCardAction {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.catalogCardFoot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalogVersion {
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  color: var(--h-text-3);
+}
+
+.catalogMaintainer {
+  font-size: 11.5px;
+  color: var(--h-text-3);
+  margin-left: auto;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loadMoreRow {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+/* ── Container-responsive rules (1440x900 & 1120x760 clean adaptation) ─ */
+
+@container section-body (max-width: 760px) {
+  .actionBar {
+    align-items: flex-start;
+  }
+
+  .searchBox {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .pluginCard {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .cardActions {
+    justify-content: flex-end;
+    padding-top: 8px;
+    border-top: 1px solid var(--h-line-soft);
+  }
+
+  .catalogGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

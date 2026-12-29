@@ -12,6 +12,7 @@ import {
   AiTerminalIcon,
   AiVoiceIcon,
   ChatImageAddIcon,
+  DocBundleIcon,
   DocFileConfigIcon,
   DocImageIcon,
   DocTreeIcon,
@@ -161,6 +162,15 @@ export const RAIL_SHORTCUT_DEFS: Record<RailShortcutId, RailShortcutDef> = {
     icon: AiMcpIcon,
     section: "config",
     matches: (p) => isRoute(p, "/mcp"),
+  },
+  plugins: {
+    id: "plugins",
+    label: "插件",
+    fullLabel: "插件",
+    path: "/plugins",
+    icon: DocBundleIcon,
+    section: "config",
+    matches: (p) => isRoute(p, "/plugins"),
   },
   "coding-agents": {
     id: "coding-agents",

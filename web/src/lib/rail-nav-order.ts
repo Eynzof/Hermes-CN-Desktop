@@ -17,6 +17,7 @@ export const PINNABLE_RAIL_SHORTCUT_IDS = [
   "voice",
   "skills",
   "mcp",
+  "plugins",
   "coding-agents",
   "im",
   "cron",
