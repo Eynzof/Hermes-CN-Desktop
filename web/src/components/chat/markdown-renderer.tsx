@@ -24,6 +24,9 @@ import { defaultRemarkPlugins, Streamdown, type DiagramPlugin } from "streamdown
 import type { MermaidConfig } from "mermaid";
 import "katex/dist/katex.min.css";
 import { MessageImage } from "./message-image";
+import {
+  decodeVerifiedLocalLinkHref, MarkdownLocalPath, rehypeLocalFilePaths, remarkLocalFileLinks,
+} from "./markdown-local-path";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { splitMarkdownWithArtifacts } from "@/components/artifacts/artifact-detection";
@@ -169,6 +172,7 @@ const streamdownRehypePlugins: ComponentProps<typeof Streamdown>["rehypePlugins"
       allowDataImages: true,
     },
   ],
+  rehypeLocalFilePaths,
 ];
 
 function safeHref(value: unknown): string | undefined {
@@ -246,11 +250,10 @@ function handleHashAnchorClick(event: MouseEvent<HTMLAnchorElement>, href: strin
 }
 
 function MarkdownAnchor({
-  href,
-  children,
-  node: _node,
-  ...props
+  href, children, node: _node, ...props
 }: ComponentProps<"a"> & { node?: unknown }) {
+  const localPath = decodeVerifiedLocalLinkHref(href);
+  if (localPath) return <MarkdownLocalPath path={localPath} variant="link">{children}</MarkdownLocalPath>;
   const safe = safeHref(href);
   if (!safe) return <span>{children}</span>;
   const external = isExternalHref(safe);
@@ -461,6 +464,9 @@ function MarkdownSpan({ children, className, node: _node, style, ...props }: Ric
   }
 
   const record = props as Record<string, unknown>;
+  if (typeof record["data-local-path"] === "string") {
+    return <MarkdownLocalPath path={record["data-local-path"]} variant={record["data-local-variant"] === "text" ? "text" : "code"}>{children}</MarkdownLocalPath>;
+  }
   if (className && !hasRichInlineData(record)) {
     return (
       <span {...props} className={className} style={style as CSSProperties | undefined}>
@@ -626,6 +632,7 @@ function MarkdownSection({
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
+  remarkLocalFileLinks,
 ];
 
 // Override Streamdown's position-only memo containers so late-arriving reference

@@ -1,0 +1,42 @@
+.apiModeGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.apiModeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.apiModeBtn:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+}
+
+.apiModeBtn[data-active="true"] {
+  border-color: var(--h-accent);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-weight: 600;
+  box-shadow: var(--h-shadow-rest);
+}
+
+@media (max-width: 840px) {
+  .apiModeGrid {
+    grid-template-columns: 1fr;
+  }
+}
