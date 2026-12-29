@@ -161,6 +161,8 @@ interface AgentProfileCardProps {
   name: string;
   /** @ 名字；不给就按档案名算。 */
   handle?: string;
+  /** 远端 peer 成员：不查询本机同名档案，也不允许触发任何本机编辑/配置动作。 */
+  remote?: boolean;
   /** 卡头的大头像（64px）。 */
   avatar: ReactNode;
   /** 弹出资料卡的按钮（作为 Popover.Trigger 渲染）。 */
@@ -177,6 +179,7 @@ export function AgentProfileCard({
   profile: profileName,
   name,
   handle,
+  remote = false,
   avatar,
   trigger,
   actions,
@@ -187,8 +190,8 @@ export function AgentProfileCard({
 }: AgentProfileCardProps) {
   const navigate = useNavigate();
   const { profiles, agents } = useAgents();
-  const agent = agents.find((row) => row.name === profileName);
-  const profile = agent ?? profiles.find((row) => row.name === profileName);
+  const agent = remote ? undefined : agents.find((row) => row.name === profileName);
+  const profile = remote ? undefined : (agent ?? profiles.find((row) => row.name === profileName));
   const openChat = useOpenAgentChat();
   const activeProfile = useActiveProfileName();
   const setNewChatProfile = useSetAtom(newChatProfileAtom);
@@ -198,8 +201,8 @@ export function AgentProfileCard({
   const shownHandle = handle ?? agent?.handle ?? agentHandle(profileName, profiles.map((row) => row.name));
   const title = agent && typeof agent.meta.title === "string" ? agent.meta.title.trim() : "";
   const description = stripMarkdownPreview(profile?.description) || (profile?.description ?? "").trim();
-  // 名册还没拉到时不说「不在了」。
-  const missing = !profile && profiles.length > 0;
+  // 名册还没拉到时不说「不在了」；远端 peer 本身不在本机名册里。
+  const missing = !remote && !profile && profiles.length > 0;
 
   const chat = () => {
     if (!profile) return;
@@ -213,6 +216,7 @@ export function AgentProfileCard({
   };
 
   const run = (action: AgentCardAction | AgentCardLink) => {
+    if (remote && action !== "mention") return;
     switch (action) {
       case "mention":
         onMention?.(shownHandle);
@@ -265,6 +269,12 @@ export function AgentProfileCard({
             {description ? <p className={s.cardDescription}>{description}</p> : null}
 
             <div className={card.divider} />
+            {remote ? (
+              <div className={card.infoRow}>
+                <span className={card.infoLabel}>来源</span>
+                <span className={card.infoValue}>远端成员</span>
+              </div>
+            ) : null}
             <div className={card.infoRow}>
               <span className={card.infoLabel}>档案</span>
               <span className={card.infoValue}>{profileName}</span>

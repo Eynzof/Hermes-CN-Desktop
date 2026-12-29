@@ -211,6 +211,12 @@ describe("ShellBrandHeader", () => {
     expect(css).not.toContain("--h-color-success");
     expect(readyRule).toContain("var(--h-user-bubble-bg)");
     expect(readyRule).toContain("var(--h-user-bubble-fg)");
+
+    // R3: compact .versionText disables text-box-trim cap-height clipping for CJK labels
+    const compactVersionTextRule =
+      css.match(/\.versionTag\[data-compact="true"\]\s+\.versionText\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(compactVersionTextRule).toContain("text-box-trim: none");
+    expect(compactVersionTextRule).toMatch(/line-height:\s*(?:14px|16px)/);
   });
 
   it("renders RailBrandHeader and compact version tag states within 72px rail budget without losing full title/aria-label", () => {

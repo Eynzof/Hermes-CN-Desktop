@@ -227,6 +227,9 @@
 
 .versionTag[data-compact="true"] .versionText {
   min-width: 0;
+  line-height: 14px;
+  text-box-trim: none;
+  text-box: normal;
   overflow: hidden;
   text-overflow: ellipsis;
 }

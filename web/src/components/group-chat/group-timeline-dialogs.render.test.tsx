@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoomMember } from "@hermes/protocol";
 import { AgentDialogsProvider, useOpenAgentDialog } from "@/components/bots/agent-profile-card";
 import type { GroupMemberLive, GroupTimelineItem } from "@/lib/group-chat/timeline";
 import { GroupTimeline } from "./group-timeline";
-import { MemberDirectoryProvider } from "./member-card";
+import { GroupMemberCard, MemberDirectoryProvider, identityOf } from "./member-card";
 
 const alice = {
   name: "alice",
@@ -292,6 +292,62 @@ describe("「正在回复」那一行的资料卡", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByTestId("profile-model-dialog")).toBeNull();
+    expect(profileState.modelWriteSpy).not.toHaveBeenCalled();
+  });
+
+  it("H222-R3：远端 peer 触发 GroupMemberCard 与 identityOf 时不匹配本机同名档案，仅保留 @ 此成员，不展示模型设置或编辑入口", () => {
+    profileState.modelWriteSpy.mockClear();
+    const peerMember = members.find((m) => m.member_id === "member-reviewer")!;
+    const localMember = members.find((m) => m.member_id === "cfo")!;
+
+    // 1. identityOf must NOT resolve local profile/agent for a remote peer with colliding profile name
+    const directory = {
+      profiles: [alice, archivist, cfo, reviewer],
+      agents: [
+        { ...reviewer, meta: { title: "本机评审员" }, handle: "reviewer", label: "本机评审员", hidden: false },
+        { ...cfo, meta: { title: "财务官" }, handle: "cfo", label: "财务官", hidden: false },
+      ],
+    };
+    const peerIdentity = identityOf(directory, peerMember);
+    expect(peerIdentity.profile).toBeUndefined();
+    expect(peerIdentity.agent).toBeUndefined();
+    expect(peerIdentity.name).toBe("远端评审员");
+
+    const localIdentity = identityOf(directory, localMember);
+    expect(localIdentity.profile?.name).toBe("cfo");
+    expect(localIdentity.name).toBe("财务官");
+
+    // 2. GroupMemberCard for remote peer only exposes @ 此成员 and hides all local profile editing/model entries
+    const onMention = vi.fn();
+    render(
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <AgentDialogsProvider>
+            <GroupMemberCard
+              member={peerMember}
+              onMention={onMention}
+              trigger={<button type="button">打开远端资料卡</button>}
+            />
+          </AgentDialogsProvider>
+        </MemberDirectoryProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "打开远端资料卡" }));
+    const dialog = screen.getByRole("dialog", { name: "远端评审员 资料卡" });
+
+    // Must not leak local colliding model or offer edit/model/soul/chat/skills buttons
+    expect(dialog.textContent).not.toContain("local-reviewer-model");
+    expect(dialog.textContent).not.toContain("这个档案已经不在了");
+    expect(within(dialog).queryByRole("button", { name: "模型设置" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "编辑资料" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "编辑人格" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "发消息" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "管理技能" })).toBeNull();
+
+    // Safe @ mention action remains clickable
+    fireEvent.click(within(dialog).getByRole("button", { name: "@ 此成员" }));
+    expect(onMention).toHaveBeenCalledWith("reviewer");
     expect(profileState.modelWriteSpy).not.toHaveBeenCalled();
   });
 });
