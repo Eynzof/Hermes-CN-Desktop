@@ -1,11 +1,12 @@
 import { atom, getDefaultStore } from "jotai";
 import { previewEditorDirtyAtom } from "@/stores/preview-rail";
 import { activeCliDelegationCount, cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
+import { hasNonSerializableQueuedAttachments } from "@/stores/composer-queue";
 import { activeSubagentCount, subagentsBySessionAtom } from "@/stores/subagents";
 import { isAppVisible, subscribeAppVisibility } from "./app-visibility";
 import { flushPageState, pageHasPendingWrites } from "./exit-flush-host";
 import {
-  decideMemoryAction, readWatchdogEnabled, recordMemoryAction,
+  decideMemoryAction, isIdleForRelease, readWatchdogEnabled, recordMemoryAction,
   type MemorySample, type WatchdogState,
 } from "./memory-watchdog";
 import { queryClient } from "./query-client";
@@ -17,6 +18,16 @@ import { isProfileAuthorityLocked } from "./ui-store";
 const SAMPLE_INTERVAL = 60_000;
 const HISTORY = "hermes.memory-watchdog.release.v1";
 const initial: WatchdogState = { low: false, lastReleaseAt: null, lastAfter: 0 };
+
+type TargetRequest = "idle" | "low" | "normal" | "retry-normal" | "unsupported";
+
+function isUnsupportedTarget(error: unknown): boolean {
+  // windows-rs includes the HRESULT even when the OS message is localized.
+  const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+  const detail = `${code} ${String(error)}`;
+  return /E_NOINTERFACE|E_NOTIMPL|0x8000400[12]|no such interface/i.test(detail)
+    || /unsupported|not supported|unknown command|command set_low_memory_target not found/i.test(detail);
+}
 
 const streamingAtom = atom((get) => Object.values(get(chatSessionSummaryMapAtom)).some(
   (session) => session.running || session.hasRunningTool || session.pendingApprovalCount > 0,
@@ -75,42 +86,49 @@ export function installMemoryWatchdogHost(): () => void {
   let disposed = false;
   let sampling = false;
   let swapping = false;
-  let lowPending = false;
-  let normalPending = false;
-  let retryNormal = false;
+  let request: TargetRequest = "idle";
   let lastMemory: WebMemory = { ram: 0, footprint: 0 };
+
+  function idleTimes(now: number) {
+    return { idleMs: now - lastInput, awayMs: awaySince === null ? 0 : now - awaySince };
+  }
 
   function sample(returnedToForeground = false, nativeBusy = false): MemorySample {
     const now = Date.now();
     return {
       ...lastMemory, platform: hostPlatform,
-      enabled: readWatchdogEnabled(), now, lowPending, returnedToForeground,
-      idleMs: now - lastInput, awayMs: awaySince === null ? 0 : now - awaySince,
+      enabled: readWatchdogEnabled(), now, lowPending: request === "low", returnedToForeground,
+      ...idleTimes(now),
       streaming: store.get(streamingAtom),
-      runningTasks: nativeBusy || store.get(tasksAtom) || queryClient.isMutating() > 0 || isRuntimeTransitionActive(),
-      unsavedDraft: pageHasPendingWrites() || isProfileAuthorityLocked() || store.get(previewEditorDirtyAtom) || hasEditorContent(),
+      // WebContent replacement skips both terminal unmount and beforeunload.
+      runningTasks: nativeBusy || store.get(tasksAtom) || queryClient.isMutating() > 0
+        || isRuntimeTransitionActive() || Boolean(document.querySelector(".xterm")),
+      unsavedDraft: pageHasPendingWrites() || isProfileAuthorityLocked() || store.get(previewEditorDirtyAtom)
+        || hasNonSerializableQueuedAttachments() || hasEditorContent(),
       dialogOpen: !!document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]'),
       recording: !!document.querySelector('[data-update-blocked="true"], [data-status="recording"]'),
     };
   }
 
   // Normal must reach WebView2 even while Low's independent memory probe is
-  // outstanding. The native epoch cancels it and lowPending ignores late IPC.
+  // outstanding. The native epoch cancels it and a late Low reply is ignored.
   async function normal() {
-    if (!target || normalPending) return;
-    lowPending = false;
-    normalPending = true;
-    retryNormal = true;
+    if (!target || request === "normal" || request === "unsupported") return;
+    request = "normal";
     try {
       if (await target(false)) {
         state = { ...state, low: false };
-        retryNormal = false;
+        awaitingAfter = false;
       }
-    } catch {
-      // Try again on the next tick, including when the original Low lost its reply.
-    } finally {
-      normalPending = false;
+    } catch (error) {
+      if (isUnsupportedTarget(error)) {
+        request = "unsupported";
+        return;
+      }
     }
+    // Cancelling an unconfirmed Low is best effort. Only retry a confirmed
+    // Low on the next timer tick, never on every pointer or focus event.
+    request = state.low ? "retry-normal" : "idle";
   }
 
   async function nativeWorkActive(): Promise<boolean> {
@@ -125,14 +143,15 @@ export function installMemoryWatchdogHost(): () => void {
   }
 
   async function evaluate() {
-    if (disposed || sampling || normalPending || swapping) return;
+    if (disposed || sampling || request !== "idle" || swapping) return;
+    if (!awaitingAfter && !state.low && !isIdleForRelease(idleTimes(Date.now()))) return;
     if (!readWatchdogEnabled() && !state.low) return;
     sampling = true;
     try {
       const memory = await measure();
-      if (disposed || !memory || !(memory.footprint > 0) || !Number.isFinite(memory.footprint)) return;
+      if (disposed || request !== "idle" || !memory || !(memory.footprint > 0) || !Number.isFinite(memory.footprint)) return;
       lastMemory = memory;
-      if (awaitingAfter) {
+      if (awaitingAfter && (platform === "macos" || state.low)) {
         // Never substitute the pre-release measurement. The macOS caller is
         // already gone, so only the new page may consume this marker.
         state = { ...state, lastAfter: memory.footprint };
@@ -142,7 +161,7 @@ export function installMemoryWatchdogHost(): () => void {
       const proposed = decideMemoryAction(sample(), state);
       if (proposed === "none" && !state.low) return;
       const busy = await nativeWorkActive();
-      if (disposed || normalPending) return;
+      if (disposed || request !== "idle") return;
       const action = decideMemoryAction(sample(false, busy), state);
       if (action === "none") return;
       if (action === "swap" && swap) {
@@ -160,17 +179,19 @@ export function installMemoryWatchdogHost(): () => void {
         saveHistory(state, false);
       } else if (typeof action === "object" && target) {
         if (!action.low) return await normal();
-        lowPending = true;
+        request = "low";
         try {
           const applied = await target(true);
-          if (applied && lowPending && !disposed) {
+          if (applied && request === "low" && !disposed) {
             state = recordMemoryAction(state, action, Date.now());
             awaitingAfter = true;
           }
-        } catch {
-          if (lowPending) await normal();
+        } catch (error) {
+          if (request !== "low") return;
+          if (isUnsupportedTarget(error)) request = "unsupported";
+          else await normal();
         } finally {
-          lowPending = false;
+          if (request === "low") request = "idle";
         }
       }
     } catch {
@@ -185,9 +206,8 @@ export function installMemoryWatchdogHost(): () => void {
   }
 
   function check(returned = false) {
-    if (disposed) return;
-    if (retryNormal) return void normal();
-    if (state.low || lowPending) {
+    if (disposed || (request !== "idle" && request !== "low")) return;
+    if (state.low || request === "low") {
       const action = decideMemoryAction(sample(returned), state);
       if (typeof action === "object" && !action.low) return void normal();
     }
@@ -205,7 +225,7 @@ export function installMemoryWatchdogHost(): () => void {
   function input() {
     lastInput = Date.now();
     if (awaySince !== null) awaySince = lastInput;
-    if (state.low || lowPending) check(true);
+    if (state.low || request === "low") check(true);
   }
   const activityChanged = () => check();
   const unsubscribers = [
@@ -220,7 +240,10 @@ export function installMemoryWatchdogHost(): () => void {
   window.addEventListener("focus", focus);
   window.addEventListener("blur", blur);
   window.addEventListener("storage", activityChanged);
-  const timer = window.setInterval(activityChanged, SAMPLE_INTERVAL);
+  const timer = window.setInterval(() => {
+    if (request === "retry-normal") void normal();
+    else check();
+  }, SAMPLE_INTERVAL);
   check();
   return () => {
     disposed = true;
@@ -230,6 +253,6 @@ export function installMemoryWatchdogHost(): () => void {
     window.removeEventListener("focus", focus);
     window.removeEventListener("blur", blur);
     window.removeEventListener("storage", activityChanged);
-    if (state.low || lowPending) void normal();
+    if (state.low || request === "low") void normal();
   };
 }

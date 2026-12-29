@@ -2,6 +2,7 @@
 import { getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatRuntimeBySessionAtom, EMPTY_CHAT_RUNTIME } from "@/stores/chat";
+import { enqueueQueuedPrompt, removeQueuedPrompt, updateQueuedPrompt } from "@/stores/composer-queue";
 import { previewEditorDirtyAtom } from "@/stores/preview-rail";
 import { setNativeWindowHidden } from "./app-visibility";
 import { registerDraftFlusher } from "./exit-flush-host";
@@ -70,8 +71,10 @@ describe("WebView memory host", () => {
     start();
     setNativeWindowHidden(true);
     await clock(4);
+    expect(measure).not.toHaveBeenCalled();
     expect(swap).not.toHaveBeenCalled();
     await clock(1);
+    expect(measure).toHaveBeenCalledOnce();
     unregister();
     expect(flush).toHaveBeenCalledBefore(swap);
     expect(recorded).toEqual({ lastReleaseAt: releaseAt, lastAfter: 0, awaitingAfter: true });
@@ -141,6 +144,168 @@ describe("WebView memory host", () => {
     background.mockResolvedValue(idle);
     await clock(1);
     expect(swap).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a mounted terminal alive even when its hidden textarea is empty", async () => {
+    document.body.innerHTML = '<div class="xterm"><textarea class="xterm-helper-textarea"></textarea></div>';
+    start();
+    setNativeWindowHidden(true);
+    await clock(6);
+    expect(swap).not.toHaveBeenCalled();
+    expect(history()).toBeNull();
+    document.body.replaceChildren();
+    await clock(1);
+    expect(swap).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks terminal activity after asynchronous draft flushing", async () => {
+    const unregister = registerDraftFlusher(() => {
+      document.body.innerHTML = '<div class="xterm"></div>';
+    });
+    try {
+      start();
+      setNativeWindowHidden(true);
+      await clock(5);
+      expect(swap).not.toHaveBeenCalled();
+      expect(history()).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("protects an in-memory file in a stopped session until its queued attachment is persisted", async () => {
+    start();
+    store.set(chatRuntimeBySessionAtom, { other: { ...EMPTY_CHAT_RUNTIME, streamStatus: "streaming" } });
+    const file = new File(["screenshot"], "shot.png", { type: "image/png" });
+    const attachment = { id: "shot", kind: "image", name: file.name, status: "ready" } as const;
+    const queued = enqueueQueuedPrompt("other", {
+      text: "", attachments: [{ ...attachment, source: "browser", file }],
+    }, Date.now())!;
+    try {
+      store.set(chatRuntimeBySessionAtom, {});
+      setNativeWindowHidden(true);
+      await clock(6);
+      expect(swap).not.toHaveBeenCalled();
+      expect(history()).toBeNull();
+      updateQueuedPrompt("other", queued.id, {
+        attachments: [{ ...attachment, source: "uploaded", uploadedPath: "/uploads/shot.png" }],
+      });
+      await clock(1);
+      expect(swap).toHaveBeenCalledOnce();
+    } finally {
+      removeQueuedPrompt("other", queued.id);
+    }
+  });
+
+  it("skips sampling during foreground activity and short absences, up to the exact idle limits", async () => {
+    start("Win32");
+    await clock();
+    window.dispatchEvent(new Event("blur"));
+    await clock(4);
+    window.dispatchEvent(new Event("focus"));
+    await clock();
+    store.set(previewEditorDirtyAtom, true);
+    await clock();
+    store.set(previewEditorDirtyAtom, false);
+    await clock(19);
+    expect(measure).not.toHaveBeenCalled();
+    await clock(1);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(target.mock.calls).toEqual([[true]]);
+  });
+
+  it("does not take a Normal sample as the Low baseline after a quick foreground return", async () => {
+    start("Win32");
+    setNativeWindowHidden(true);
+    await clock(5);
+    expect(target.mock.calls).toEqual([[true]]);
+    setNativeWindowHidden(false);
+    await clock(1);
+    expect(target.mock.calls).toEqual([[true], [false]]);
+    setNativeWindowHidden(true);
+    // The same over-budget reading must qualify again once cooldown ends.
+    await clock(29);
+    expect(target.mock.calls).toEqual([[true], [false], [true]]);
+
+    // This time let the Low baseline arrive. It must survive the return to Normal.
+    await clock(1);
+    setNativeWindowHidden(false);
+    await clock();
+    setNativeWindowHidden(true);
+    await clock(30);
+    expect(target.mock.calls).toEqual([[true], [false], [true], [false]]);
+    measure.mockResolvedValue({ ...over, footprint: over.footprint * 1.5 + 1 });
+    await clock(1);
+    expect(target.mock.calls).toEqual([[true], [false], [true], [false], [true]]);
+  });
+
+  it("ignores an in-flight baseline reading while Normal is being restored", async () => {
+    start("Win32");
+    setNativeWindowHidden(true);
+    await clock(5);
+    let measured!: (value: WebMemory) => void;
+    let restored!: (value: boolean) => void;
+    measure.mockImplementationOnce(() => new Promise((resolve) => { measured = resolve; }));
+    target.mockImplementationOnce(() => new Promise((resolve) => { restored = resolve; }));
+    await clock(1);
+    setNativeWindowHidden(false);
+    measured(over);
+    await clock();
+    restored(true);
+    await clock();
+    setNativeWindowHidden(true);
+    await clock(29);
+    expect(target.mock.calls).toEqual([[true], [false], [true]]);
+  });
+
+  it.each(["E_NOINTERFACE", "不支持此接口 (0x80004002)", "unsupported"])(
+    "stops requesting a memory target after permanent WebView2 failure (%s)", async (message) => {
+      target.mockRejectedValue(new Error(message));
+      start("Win32");
+      setNativeWindowHidden(true);
+      await clock(5);
+      setNativeWindowHidden(false);
+      await clock(1);
+      setNativeWindowHidden(true);
+      await clock(6);
+      expect(target.mock.calls).toEqual([[true]]);
+    },
+  );
+
+  it("does not keep retrying Normal if Low was never confirmed", async () => {
+    target.mockRejectedValueOnce(new Error("lost reply")).mockResolvedValueOnce(false);
+    start("Win32");
+    setNativeWindowHidden(true);
+    await clock(5);
+    setNativeWindowHidden(false);
+    await clock(2);
+    expect(target.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("stops retries when a previously working Normal command becomes unsupported", async () => {
+    start("Win32");
+    setNativeWindowHidden(true);
+    await clock(5);
+    target.mockRejectedValue(new Error("E_NOINTERFACE"));
+    setNativeWindowHidden(false);
+    await clock(2);
+    expect(target.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("retries a transient failure restoring confirmed Low on the next tick, not every input", async () => {
+    start("Win32");
+    setNativeWindowHidden(true);
+    await clock(5);
+    target.mockRejectedValueOnce(new Error("temporary failure"));
+    setNativeWindowHidden(false);
+    await clock();
+    window.dispatchEvent(new Event("keydown"));
+    await clock();
+    expect(target.mock.calls).toEqual([[true], [false]]);
+    await clock(1);
+    expect(target.mock.calls).toEqual([[true], [false], [false]]);
+    await clock(1);
+    expect(target).toHaveBeenCalledTimes(3);
   });
 
   it("keeps Windows Low below budget until focus returns and observes the cooldown", async () => {
