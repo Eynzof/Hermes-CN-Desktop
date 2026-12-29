@@ -1,3 +1,4 @@
+mod guards;
 use super::*;
 use crate::bootstrap::{acquire_or_attach, publish_managed_boot, publish_managed_switch};
 use crate::process::managed_env::{

@@ -32,11 +32,14 @@ impl LifecycleLock {
     }
 
     fn homes(&self) -> Result<Vec<PathBuf>, AppError> {
-        let recorded = match fs::read(self.locator()) {
-            Ok(raw) => Some(
-                serde_json::from_slice::<DirectoryId>(&raw)
-                    .map_err(|_| AppError::ProfileNotOwner)?,
-            ),
+        // These are hints for finding the previous owner, never launch
+        // targets. Do not follow a replaced locator or open its replacement.
+        let path = self.locator();
+        let recorded = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                serde_json::from_slice::<DirectoryId>(&fs::read(&path).map_err(io_error)?).ok()
+            }
+            Ok(_) => None,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io_error(e)),
         };
@@ -49,12 +52,20 @@ impl LifecycleLock {
         .into_iter()
         .flatten()
         {
-            home.check_location()?;
-            if !homes.contains(&home.resolved) {
+            if home.check_location().is_ok() && !homes.contains(&home.resolved) {
                 homes.push(home.resolved);
             }
         }
         Ok(homes)
+    }
+
+    fn lost_owner(&self) -> Option<Owner> {
+        self.owner().filter(|owner| {
+            owner
+                .isolated_home
+                .as_ref()
+                .is_some_and(|home| home.check_location().is_err())
+        })
     }
 
     pub(crate) fn verify_home(&self, meta: &ManagedGatewayMeta) -> Result<(), AppError> {
@@ -65,9 +76,9 @@ impl LifecycleLock {
             let owner = self.owner().ok_or(AppError::ProfileNotOwner)?;
             if owner.peer != meta.peer
                 || owner.instance_id != meta.instance_id
-                || !owner
-                    .isolated_home
-                    .is_some_and(|home| home.resolved == meta.gateway_home)
+                || !owner.isolated_home.is_some_and(|home| {
+                    home.resolved == meta.gateway_home && home.check_location().is_ok()
+                })
             {
                 return Err(AppError::ProfileNotOwner);
             }
@@ -91,6 +102,11 @@ impl LifecycleLock {
     }
 
     async fn probe_owner(&self) -> Result<Probe, AppError> {
+        // An unreachable verified peer still excludes every other launch.
+        // Only explicit recovery may stop it without the original socket.
+        if self.lost_owner().is_some() {
+            return Err(AppError::ProfileNotOwner);
+        }
         let mut result = Probe::Absent;
         for home in self.homes()? {
             let probe = probe(&home).await?;
@@ -157,6 +173,8 @@ impl LifecycleLock {
         }
     }
 }
+
+mod recovery;
 
 #[cfg(test)]
 mod tests {

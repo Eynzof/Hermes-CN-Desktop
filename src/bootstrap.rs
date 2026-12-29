@@ -371,7 +371,7 @@ async fn publish_managed(
         .profile_generation
         .checked_add(u64::from(
             inner.current_profile != profile
-                || (env.policy.isolated().is_some() && inner.hermes_home_base != base),
+                || (!inner.hermes_home_base.is_empty() && inner.hermes_home_base != base),
         ))
         .ok_or(AppError::NotReady)?;
     inner

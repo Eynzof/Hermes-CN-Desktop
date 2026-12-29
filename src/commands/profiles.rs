@@ -96,17 +96,30 @@ pub fn read_active_profile_sticky(base: &str) -> String {
 
 /// Backup restore and migration can publish a new named home without
 /// going through switch_active_profile. Core's ticker would see it.
-pub(crate) fn require_named_profiles(inner: &crate::state::AppStateInner) -> Result<(), AppError> {
+pub(crate) fn allows_named_profiles(inner: &crate::state::AppStateInner) -> bool {
     use crate::process::managed_env::{current_managed_gateway_scope, ManagedGatewayScope};
     let attached = inner
         .dashboard_handle
         .as_ref()
         .and_then(|h| h.managed_gateway.as_ref());
-    if matches!(
+    !matches!(
         current_managed_gateway_scope(),
         ManagedGatewayScope::Isolated(_)
-    ) || attached.is_some_and(|meta| meta.policy.isolated().is_some())
-    {
+    ) && !attached.is_some_and(|meta| meta.policy.isolated().is_some())
+}
+
+pub(crate) fn require_profile(
+    inner: &crate::state::AppStateInner,
+    profile: &str,
+) -> Result<(), AppError> {
+    if profile != "default" {
+        require_named_profiles(inner)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_named_profiles(inner: &crate::state::AppStateInner) -> Result<(), AppError> {
+    if !allows_named_profiles(inner) {
         return Err(AppError::InvalidRequest("隔离网关仅支持默认档案".into()));
     }
     Ok(())

@@ -91,6 +91,11 @@ fn archive_home(
         } else {
             ("default", home_base)
         };
+    if profile.unwrap_or(own_name) != "default"
+        && crate::process::managed_env::is_isolated_base(Path::new(root))
+    {
+        return Err("隔离网关仅支持默认档案");
+    }
     let home = match profile {
         None => active_home.to_owned(),
         Some(name) if name == own_name => active_home.to_owned(),

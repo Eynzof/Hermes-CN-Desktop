@@ -19,7 +19,7 @@ const DISABLED: &str = "跨工具记忆只支持桌面端本机托管模式";
 const FAILURE: &str = "跨工具记忆操作失败，请重试";
 static SESSION: LazyLock<Arc<Mutex<Session>>> = LazyLock::new(Default::default);
 
-fn managed(state: &AppState) -> Result<(PathBuf, u64)> {
+fn managed(state: &AppState, profile: &str) -> Result<(PathBuf, u64)> {
     let inner = state.inner.lock().map_err(|_| DISABLED)?;
     if inner.connection_mode != ConnectionMode::Managed
         || inner.api_base_url.is_empty()
@@ -27,6 +27,7 @@ fn managed(state: &AppState) -> Result<(PathBuf, u64)> {
     {
         return Err(DISABLED);
     }
+    super::profiles::require_profile(&inner, profile).map_err(|_| "隔离网关仅支持默认档案")?;
     Ok((
         PathBuf::from(&inner.hermes_home_base),
         inner.backend_generation,
@@ -47,17 +48,18 @@ async fn run<T: Send + 'static>(
     profile: String,
     operation: impl FnOnce(&Bridge, &mut Session) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let scope = managed(state)?;
+    let scope = managed(state, &profile)?;
     let mut session = SESSION.clone().lock_owned().await;
-    if scope != managed(state)? {
+    if scope != managed(state, &profile)? {
         return Err(DISABLED);
     }
     let base = scope.0.clone();
+    let target = profile.clone();
     let result =
-        tokio::task::spawn_blocking(move || operation(&context(base, &profile)?, &mut session))
+        tokio::task::spawn_blocking(move || operation(&context(base, &target)?, &mut session))
             .await
             .map_err(|_| FAILURE)?;
-    if scope != managed(state)? {
+    if scope != managed(state, &profile)? {
         return Err(DISABLED);
     }
     result
@@ -78,7 +80,7 @@ pub async fn external_memory_discover(
 }
 
 async fn discover(state: &AppState, target_profile: String) -> Result<Discovery> {
-    if managed(state).is_err() {
+    if managed(state, "default").is_err() {
         return Ok(Discovery {
             enabled: false,
             agents: vec![],
@@ -166,10 +168,10 @@ pub async fn inspect_workspace_git_handoff(
     target_profile: String,
     workspace_path: PathBuf,
 ) -> Result<String> {
-    let scope = managed(&state)?;
-    run(&state, target_profile, |bridge, _| bridge.target()).await?;
+    let scope = managed(&state, &target_profile)?;
+    run(&state, target_profile.clone(), |bridge, _| bridge.target()).await?;
     let summary = memory::inspect_workspace_git_handoff(&workspace_path).await?;
-    if scope != managed(&state)? {
+    if scope != managed(&state, &target_profile)? {
         return Err(DISABLED);
     }
     Ok(summary)

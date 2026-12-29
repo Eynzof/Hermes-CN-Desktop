@@ -292,7 +292,27 @@ impl<'a> Change<'a> {
                 crate::tray::sync_menu_from_runtime(&app);
             }));
         }
-        let owner = restart::owner_for_drain(self.state, &self.lock).await?;
+        if let Some(target) = target {
+            target.recheck_target()?;
+        }
+        let cached = self
+            .state
+            .inner
+            .lock()?
+            .dashboard_handle
+            .as_ref()
+            .and_then(|handle| handle.managed_gateway.clone());
+        let owner = if self
+            .lock
+            .recover_lost_owner(cached.as_ref(), target)
+            .await?
+        {
+            None
+        } else if let Some(meta) = cached.filter(|meta| !meta.peer.exited()) {
+            Some(meta)
+        } else {
+            managed_gateway::discover_for_drain(&self.lock).await?
+        };
         // Discovery may have waited for a detached owner's control socket.
         // A lost target must not send even the first pause request.
         if let Some(target) = target {

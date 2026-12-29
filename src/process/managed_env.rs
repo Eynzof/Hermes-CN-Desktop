@@ -83,6 +83,27 @@ fn registration() -> Registration {
         .clone()
 }
 
+pub(crate) fn fallback_home() -> Result<PathBuf, AppError> {
+    Ok(isolated_home()?.unwrap_or_else(runtime::hermes_home_dir))
+}
+
+/// Resolve only the registered home. An offline desktop may still need to
+/// repair its policy, but must never substitute the shared tree.
+pub(crate) fn isolated_home() -> Result<Option<PathBuf>, AppError> {
+    registered_home()
+        .map(|home| {
+            home.check_launch_home()?;
+            Ok(home.resolved)
+        })
+        .transpose()
+}
+
+// Disk-only helpers also serve external local connections. Restrict only
+// the registered single-profile tree when no AppState is available.
+pub(crate) fn is_isolated_base(base: &Path) -> bool {
+    registered_home().is_some_and(|id| id.resolved == base)
+}
+
 pub(super) fn registered_home() -> Option<DirectoryId> {
     registration().isolated
 }
@@ -100,8 +121,27 @@ impl PolicyUpdate {
     }
 
     pub(super) fn replace(&self, dir: Option<PathBuf>) -> Result<Option<PathBuf>, AppError> {
-        let target = PolicySnapshot::prepare(dir)?;
-        self.install(&target)
+        if dir.is_some() {
+            return self.install(&PolicySnapshot::prepare(dir)?);
+        }
+        // Clearing a policy is also a recovery operation. Keep the original
+        // directory identity pinned even if it cannot currently be opened.
+        let mut slot = MANAGED_POLICY_DIR
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let cleared = PolicyDir::ExplicitlyCleared;
+        slot.pinned_policy = if slot.isolated.is_some() {
+            cleared
+                .effective()
+                .as_deref()
+                .map(DirectoryId::resolve)
+                .transpose()?
+        } else {
+            None
+        };
+        Ok(std::mem::replace(&mut slot.policy, cleared)
+            .path()
+            .map(Path::to_owned))
     }
 
     fn install(&self, target: &PolicySnapshot) -> Result<Option<PathBuf>, AppError> {

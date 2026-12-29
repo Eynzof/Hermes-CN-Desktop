@@ -30,6 +30,7 @@ fi
 if [ -f "$HERMES_HOME/previous" ] && kill -0 "$(cat "$HERMES_HOME/previous")" 2>/dev/null; then exit 10; fi
 printf '%s|%s|%s|%s|%s|%s\n' "$HERMES_HOME" "$GATEWAY_MULTIPLEX_PROFILES" "$HERMES_MANAGED_DIR" \
   "${{HERMES_TEST_SHARED_SECRET-unset}}" "${{HERMES_TEST_LOCAL_KEY-unset}}" "$HERMES_GATEWAY_RUNTIME_DIR" >> "$HERMES_HOME/launch-env"
+echo "${{HERMES_PROFILE-unset}}|${{HERMES_PROFILE_NAME-unset}}" > "$HERMES_HOME/selectors"
 echo $$ > "$HERMES_HOME/launcher"
 echo "${{HERMES_MANAGED_DIR-unset}}" >> "$HERMES_HOME/policies"
 while [ -f "$HERMES_HOME/before-bind" ]; do sleep 0.02; done

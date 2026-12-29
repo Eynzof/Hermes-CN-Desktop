@@ -30,6 +30,9 @@ const CONFIG_BACKEND: &str = "HERMES_CONFIG_BACKEND";
 /// `PATH` decides which executables the child resolves.
 const RESERVED_KEYS: &[&str] = &[
     "HERMES_HOME",
+    "GATEWAY_MULTIPLEX_PROFILES",
+    "HERMES_PROFILE",
+    "HERMES_PROFILE_NAME",
     MANAGED_DIR,
     CONFIG_BACKEND,
     crate::process::runtime::RUNTIME_ROOT_ENV,
@@ -409,6 +412,14 @@ mod tests {
                 (OsStr::new("KEEP"), Some(OsStr::new("value"))),
             ]
         );
+    }
+
+    #[test]
+    fn gateway_profile_keys_are_reserved() {
+        let dir = home_with_env(
+            "HERMES_PROFILE=work\nHERMES_PROFILE_NAME=work\nGATEWAY_MULTIPLEX_PROFILES=1\n",
+        );
+        assert!(read(&dir).is_empty());
     }
 
     #[test]

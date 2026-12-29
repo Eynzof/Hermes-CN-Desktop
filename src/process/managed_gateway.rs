@@ -739,7 +739,9 @@ pub(crate) async fn acquire_pending(
     // Security boundary (Core P-192): NEVER pass process-global HERMES_YOLO_MODE
     // into a multiplexed managed Gateway serving all profiles and IM bots.
     // Per-session YOLO is controlled via canonical `config.set(key="yolo")`.
-    cmd.env_remove("HERMES_YOLO_MODE");
+    cmd.env_remove("HERMES_YOLO_MODE")
+        .env_remove("HERMES_PROFILE")
+        .env_remove("HERMES_PROFILE_NAME");
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())

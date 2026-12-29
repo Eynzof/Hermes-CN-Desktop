@@ -19,7 +19,6 @@ use serde_json::Value;
 use crate::coding_agents::{collect_cli_presence_only, LocalCliPresence};
 use crate::environment::now_ms;
 use crate::error::{AppError, AppResult};
-use crate::process::runtime;
 
 pub const DEFAULT_MAGPIE_PORT: u16 = 3425;
 pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
@@ -767,7 +766,12 @@ pub async fn discover_local_ecosystem(desktop_hermes_home: Option<String>) -> Lo
     let hermes_home = desktop_hermes_home
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| runtime::hermes_home_dir().to_string_lossy().into_owned());
+        .unwrap_or_else(|| {
+            crate::process::managed_env::fallback_home()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
 
     let cc_switch_db = home.join(".cc-switch").join("cc-switch.db");
     let magpie_home = home.clone();

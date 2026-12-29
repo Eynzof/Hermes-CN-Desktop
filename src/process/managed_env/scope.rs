@@ -101,10 +101,10 @@ impl DirectoryId {
             dirs::data_local_dir().as_deref(),
             std::env::var("HERMES_DATA_DIR_SUFFIX").ok().as_deref(),
         );
-        if native
-            .iter()
-            .any(|path| root.starts_with(canonicalize_loose(path)))
-        {
+        if native.iter().any(|path| {
+            let native = canonicalize_loose(path);
+            root.starts_with(&native) || native.starts_with(root)
+        }) {
             return Err(invalid_home());
         }
         Ok(())

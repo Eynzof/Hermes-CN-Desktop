@@ -98,6 +98,9 @@ fn canonical_starts_with(path: &Path, root: &Path) -> bool {
 }
 
 fn ensure_profile_home(base: &Path, profile: &str) -> Result<PathBuf, (u16, Value)> {
+    if profile != "default" && crate::process::managed_env::is_isolated_base(base) {
+        return Err((403, error_body("only the default profile is available")));
+    }
     let home = profile_home(base, profile);
     if !home.exists() || !home.is_dir() {
         return Err((404, error_body("profile not found")));

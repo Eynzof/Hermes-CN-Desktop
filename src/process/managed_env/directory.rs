@@ -52,6 +52,23 @@ impl DirectoryId {
         Self::resolve(dir)
     }
 
+    // A rename need not destroy a live Unix control socket. Only consider
+    // the original inode in a trusted parent, never its former spelling.
+    #[cfg(unix)]
+    pub(crate) fn renamed_sibling(&self) -> Option<Self> {
+        use std::os::unix::fs::DirEntryExt;
+        let parent = self.resolved.parent()?;
+        if Self::required(parent).ok()?.resolved != parent {
+            return None;
+        }
+        std::fs::read_dir(parent)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.ino() == self.file.1 && entry.path() != self.resolved)
+            .filter_map(|entry| Self::required(&entry.path()).ok())
+            .find(|id| id.file == self.file && id.check_location().is_ok())
+    }
+
     pub(super) fn resolve(dir: &Path) -> Result<Self, AppError> {
         let resolved = dir.canonicalize().map_err(|_| invalid())?;
         if !resolved.is_dir() {

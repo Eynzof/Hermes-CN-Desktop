@@ -1028,13 +1028,33 @@ fn wsl_linux_path_to_unc(distro: &str, linux_path: &str) -> Option<PathBuf> {
     )))
 }
 
+fn verify_migration_owner(
+    inner: &crate::state::AppStateInner,
+    base: &Path,
+    profile: &str,
+    generation: u64,
+) -> AppResult<()> {
+    crate::connection::require_managed_mode(inner.connection_mode, "本机配置迁移")?;
+    super::profiles::require_profile(inner, profile)?;
+    if inner.backend_generation != generation
+        || Path::new(&inner.hermes_home_base) != base
+        || crate::process::managed_env::isolated_home()?.is_some_and(|home| home != base)
+    {
+        return Err(AppError::ProfileSwitchInFlight);
+    }
+    Ok(())
+}
+
 fn commit_migrated_profile_state(
     state: &AppState,
+    base: &Path,
+    expected_generation: u64,
     target_profile: &str,
     target_home: &str,
 ) -> AppResult<()> {
-    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
+    verify_migration_owner(&inner, base, target_profile, expected_generation)?;
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     inner.invalidate_backend();
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
@@ -1072,10 +1092,11 @@ async fn do_config_migration_import(
         });
     }
 
-    let (base, current_profile, current_home) = {
+    let (base, generation, current_profile, current_home) = {
         let inner = state.inner.lock()?;
         (
             PathBuf::from(&inner.hermes_home_base),
+            inner.backend_generation,
             inner.current_profile.clone(),
             PathBuf::from(&inner.hermes_home),
         )
@@ -1097,23 +1118,19 @@ async fn do_config_migration_import(
         input.target_profile_name.as_deref(),
         input.recommended_target_profile.as_deref(),
     );
-    if target_profile != "default" {
+    let verify = |expected| {
         let inner = state.inner.lock()?;
-        super::profiles::require_named_profiles(&inner)?;
-    }
+        verify_migration_owner(&inner, &base, &target_profile, expected)
+    };
+    verify(generation)?;
     let target_home = profile_hermes_home(&base, &target_profile);
     let staging_parent = base.join(".migration-staging");
     fs::create_dir_all(&staging_parent)?;
-    let staging = staging_parent.join(format!("{}-{}", target_profile, unix_timestamp()));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
-    }
-    fs::create_dir_all(&staging)?;
+    let staging = tempfile::tempdir_in(&staging_parent)?;
 
-    let (staged_entries, mut warnings) = match copy_migratable_entries(&source, &staging) {
+    let (staged_entries, mut warnings) = match copy_migratable_entries(&source, staging.path()) {
         Ok(result) => result,
         Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
             return Ok(ConfigMigrationImportResult {
                 ok: false,
                 error: Some(format!("复制到临时目录失败：{}", err)),
@@ -1123,7 +1140,6 @@ async fn do_config_migration_import(
     };
 
     if staged_entries.is_empty() {
-        let _ = fs::remove_dir_all(&staging);
         return Ok(ConfigMigrationImportResult {
             ok: false,
             error: Some("没有发现可迁移的配置文件。".to_string()),
@@ -1134,7 +1150,6 @@ async fn do_config_migration_import(
     // Hold the shared restart guard before mutating target_home and respawning
     // so migration cannot race another profile switch / YOLO toggle / update.
     let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
-        let _ = fs::remove_dir_all(&staging);
         return Ok(ConfigMigrationImportResult {
             ok: false,
             error: Some("运行时正在切换中，请稍后再试。".to_string()),
@@ -1143,14 +1158,18 @@ async fn do_config_migration_import(
     };
 
     let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
-    if let Err(err) = restart::stop_current_dashboard(state, &lock).await {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
-    let install_report = match install_staging(&staging, &target_home, &mut warnings) {
+    // The user can switch roots while files are being staged or while this
+    // task waits for the lifecycle lock. Pin the policy through publication.
+    let policy = crate::process::managed_env::LaunchEnv::acquire()?;
+    verify(generation)?;
+    let detached = generation.checked_add(1).ok_or(AppError::NotReady)?;
+    let adopted = detached.checked_add(1).ok_or(AppError::NotReady)?;
+    restart::stop_current_dashboard(state, &lock).await?;
+    policy.validate()?;
+    verify(detached)?;
+    let install_report = match install_staging(staging.path(), &target_home, &mut warnings) {
         Ok(report) => report,
         Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
             super::runtime_manager::resume_current(state, &lock).await?;
             return Ok(ConfigMigrationImportResult {
                 ok: false,
@@ -1160,7 +1179,7 @@ async fn do_config_migration_import(
             });
         }
     };
-    let _ = fs::remove_dir_all(&staging);
+    drop(staging);
 
     let InstallStagingReport {
         mut imported_entries,
@@ -1193,6 +1212,14 @@ async fn do_config_migration_import(
     match restart::resume_locked(state, &lock, &target_home_string, &previous_home_string).await {
         Ok(respawn) => match respawn.outcome {
             RespawnOutcome::Spawned => {
+                policy.validate()?;
+                commit_migrated_profile_state(
+                    state,
+                    &base,
+                    adopted,
+                    &target_profile,
+                    &target_home_string,
+                )?;
                 rollback.commit();
                 if let Err(err) = write_active_profile_sticky(&base, &target_profile) {
                     warnings.push(format!(
@@ -1200,7 +1227,6 @@ async fn do_config_migration_import(
                         err
                     ));
                 }
-                commit_migrated_profile_state(state, &target_profile, &target_home_string)?;
                 crate::app::seed_managed_profile(state, target_home, target_profile != "default");
                 Ok(ConfigMigrationImportResult {
                     ok: true,
@@ -1306,6 +1332,8 @@ mod tests {
             fs::rename(staging, target).unwrap();
             commit_migrated_profile_state(
                 &AppState::new(),
+                Path::new(""),
+                0,
                 "restored-default",
                 &target.to_string_lossy(),
             )
@@ -1610,6 +1638,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn config_migration_import_rejects_when_restart_is_in_flight_without_mutating_state() {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().join("desktop-home");

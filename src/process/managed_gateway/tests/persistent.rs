@@ -28,6 +28,10 @@ fn mock_core() {
     fs2::FileExt::lock_exclusive(&reservation).unwrap();
     let socket = home.join("gateway.sock");
     let listener = UnixListener::bind(&socket).unwrap();
+    // Match Core's cleanup: an old listener must not unlink a replacement.
+    use std::os::unix::fs::MetadataExt;
+    let file_id = |m: fs::Metadata| (m.dev(), m.ino());
+    let bound = file_id(socket.symlink_metadata().unwrap());
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let url = fs::read_to_string(home.join("origin")).unwrap();
     let watch = home.clone();
@@ -114,7 +118,9 @@ fn mock_core() {
                     let socket = socket.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(100));
-                        let _ = fs::remove_file(socket);
+                        if socket.symlink_metadata().map(file_id).ok() == Some(bound) {
+                            let _ = fs::remove_file(socket);
+                        }
                         std::thread::sleep(Duration::from_millis(180));
                         std::process::exit(75);
                     });
