@@ -1,5 +1,7 @@
 import type { ChatImageItem, ChatMessage } from "@/components/chat/chat-types";
+import { mediaImagePath } from "@/lib/message-images";
 import {
+  isLocalFilesystemTarget,
   markdownToRichHtml,
   stripLocalImagePathsFromPlainMarkdown,
 } from "./rich-copy.markdown";
@@ -341,10 +343,31 @@ export function normalizeTextColorForSurface(colorCss: string, bgLuminance: numb
 
 // ── 助手消息权威模型富文本构建（P1-1 / P1-3） ────────────────────────────────
 
+function safeImageBlockAlt(image: ChatImageItem, src: string): string {
+  const candidate = (image.alt || image.name || image.title || "").trim();
+  if (!candidate) return "";
+  const gatewayPath = mediaImagePath(src);
+  if (!gatewayPath && !isLocalFilesystemTarget(src)) return candidate;
+  // 兜底：避免历史/未清洗的 Core 媒体查询串或本地绝对路径经 alt 泄露到剪贴板 HTML。
+  const looksSensitive =
+    /[?&](?:path|profile)=/i.test(candidate) ||
+    /^\/?api\/media\b/i.test(candidate) ||
+    candidate.includes("%2F") ||
+    candidate.includes("%2f") ||
+    Boolean(mediaImagePath(candidate)) ||
+    isLocalFilesystemTarget(candidate);
+  if (!looksSensitive) return candidate;
+  if (gatewayPath) {
+    const file = gatewayPath.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim();
+    return file && !/[?&](?:path|profile)=/i.test(file) ? file : "";
+  }
+  return "";
+}
+
 function imageBlockHtml(image: ChatImageItem): string {
   const src = image.url?.trim();
   if (!src) return "";
-  const alt = image.alt || image.name || image.title || "";
+  const alt = safeImageBlockAlt(image, src);
   return `<p><img src="${escapeHtmlAttr(src)}"${alt ? ` alt="${escapeHtmlAttr(alt)}"` : ""}></p>`;
 }
 

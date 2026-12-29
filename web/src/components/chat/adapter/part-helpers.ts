@@ -4,6 +4,7 @@ import type {
   HermesUIMessage,
 } from "@hermes/protocol";
 import { stripHermesUiWorkspaceContext } from "@/lib/composer-prompt";
+import { mediaImagePath } from "@/lib/message-images";
 import { normalizeReasoningText } from "@/lib/reasoning-filter";
 import type { ChatImageItem } from "../chat-types";
 
@@ -25,6 +26,14 @@ export function normalizeAssistantText(value: string | null | undefined): string
 }
 
 
+function safeFileNameFromImageUrl(url: string): string | undefined {
+  if (!url || url.startsWith("data:")) return undefined;
+  const gatewayPath = mediaImagePath(url);
+  const base = gatewayPath ?? (url.split(/[?#]/, 1)[0] ?? "");
+  const file = base.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim();
+  return file || undefined;
+}
+
 export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
   const record = part as Record<string, unknown>;
   const url =
@@ -36,9 +45,11 @@ export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
     (record.image_url && typeof record.image_url === "object"
       ? (record.image_url as Record<string, unknown>).url
       : undefined);
-  const name = part.name || part.filename || part.file_name || (typeof url === "string" && !url.startsWith("data:")
-    ? url.replace(/\\/g, "/").split("/").pop()
-    : undefined);
+  const name =
+    part.name ||
+    part.filename ||
+    part.file_name ||
+    (typeof url === "string" ? safeFileNameFromImageUrl(url) : undefined);
   return {
     ...(typeof url === "string" && url ? { url } : {}),
     ...(part.alt || name ? { alt: part.alt || name } : {}),

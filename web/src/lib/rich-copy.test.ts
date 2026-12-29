@@ -2521,4 +2521,142 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
     expect(outMixed[0]!.plain).toContain("plot v1");
     expect(outMixed[0]!.plain).toContain("`![ex](/Users/demo/my photo.png)` and real");
   });
+
+  it("R13 P1-1: sanitizes leaked query/path alt on standalone Core media and local image blocks while keeping explicit alt", async () => {
+    const pngOk = makeUniquePngDataUrl(251);
+    const built = buildAssistantRichCopySource({
+      id: "r13-block-alt-fallback",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [
+        { type: "text", text: "摘要" },
+        {
+          type: "image",
+          image: {
+            url: "/api/media/file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign",
+            alt: "file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign",
+          },
+        },
+        {
+          type: "image",
+          image: {
+            url: "/Users/demo/secret.png",
+            alt: "/Users/demo/secret.png",
+          },
+        },
+        {
+          type: "image",
+          image: {
+            url: "/api/media?path=%2Fhome%2Fuploads%2Fkeep.png&profile=foreign",
+            alt: "Q1/Q2 营收图",
+          },
+        },
+      ],
+    });
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => pngOk,
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.missingImages).toBe(0);
+    expect(out[0]!.html).toContain('alt="shared.png"');
+    expect(out[0]!.html).toContain('alt="Q1/Q2 营收图"');
+    for (const leak of ["?path=", "%2F", "uploads", "foreign", "/Users/demo/secret.png"]) {
+      expect(out[0]!.html).not.toContain(leak);
+      expect(out[0]!.plain).not.toContain(leak);
+    }
+  });
+
+  it("R13 P1-2: unwraps image-wrapping links targeting Core media/local/blocked URLs in text/plain across approved, blocked, and failed modes", async () => {
+    const mediaUrl1 = "/api/media/file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign";
+    const mediaUrl2 = "/api/media?path=%2Fhome%2Fuploads%2Ffull.png&profile=foreign";
+    const localFull = "/Users/demo/full-res.png";
+    const pngOk = makeUniquePngDataUrl(252);
+
+    const md = [
+      `说明1：[![plot1](${mediaUrl1})](${mediaUrl1})`,
+      `说明2：[![plot2][pic]](${mediaUrl1})`,
+      `说明3：[![plot3](${mediaUrl1})][full]`,
+      `说明4：[![thumb](https://example.com/thumb.png)](${localFull})`,
+      `说明5：[![extlink](${mediaUrl1})](https://example.com/view)`,
+      "联系：[contact][m]",
+      "",
+      `[pic]: ${mediaUrl1}`,
+      `[full]: ${mediaUrl2}`,
+      "[m]: mailto:a@b.com",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r13-linked-media",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const leaks = ["/api/media", "%2F", "uploads", "foreign", localFull, "[pic]:", "[full]:"];
+
+    // 1) Approved mode
+    const outOk: Array<{ html: string; plain: string }> = [];
+    const resOk = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => pngOk,
+      writeWebRich: async (html, plain) => { outOk.push({ html, plain }); },
+    });
+    expect(resOk.ok).toBe(true);
+    expect(resOk.missingImages).toBe(0);
+
+    // 2) Blocked mode (allowLocalFilePaths: false)
+    const outBlocked: Array<{ html: string; plain: string }> = [];
+    const resBlocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { outBlocked.push({ html, plain }); },
+    });
+    expect(resBlocked.ok).toBe(true);
+    expect(resBlocked.missingImages).toBeGreaterThan(0);
+
+    // 3) Failed fetch mode
+    const outFailed: Array<{ html: string; plain: string }> = [];
+    const resFailed = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => { throw new Error("ENOENT"); },
+      writeWebRich: async (html, plain) => { outFailed.push({ html, plain }); },
+    });
+    expect(resFailed.ok).toBe(true);
+    expect(resFailed.missingImages).toBeGreaterThan(0);
+
+    for (const [mode, out] of [["approved", outOk[0]!], ["blocked", outBlocked[0]!], ["failed", outFailed[0]!]] as const) {
+      for (const leak of leaks) {
+        expect(out.html, `${mode} html`).not.toContain(leak);
+        expect(out.plain, `${mode} plain`).not.toContain(leak);
+      }
+      expect(out.plain, `${mode} plain`).toContain("说明1：plot1");
+      expect(out.plain, `${mode} plain`).toContain("说明2：plot2");
+      expect(out.plain, `${mode} plain`).toContain("说明3：plot3");
+      expect(out.plain, `${mode} plain`).toContain("说明4：thumb");
+      expect(out.plain, `${mode} plain`).toContain("说明5：[extlink](https://example.com/view)");
+      expect(out.plain, `${mode} plain`).toContain("[m]: mailto:a@b.com");
+      expect(out.html, `${mode} html`).toContain('href="https://example.com/view"');
+      expect(out.html, `${mode} html`).toContain('href="mailto:a@b.com"');
+    }
+  });
 });

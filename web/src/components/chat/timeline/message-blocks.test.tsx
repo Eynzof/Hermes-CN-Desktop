@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore, getDefaultStore, Provider } from "jotai";
 import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
 import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
+import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/rich-copy";
 import { resetVersionCheck } from "@/lib/version-check";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { activeProfileAtom, showReasoningAtom } from "@/stores/ui";
@@ -745,6 +746,45 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
       delete window.__HERMES_RUNTIME__;
       delete window.hermesDesktop;
       delete window.__TAURI_INTERNALS__;
+    }
+  });
+
+  it("R13 P1-1: derives safe filename alt without query/profile leaks for unnamed Core media image parts via hermesUIMessageToChatMessage", async () => {
+    const uiMsg: HermesUIMessage = {
+      id: "r13-unnamed-media",
+      sessionId: "s-r13",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      parts: [
+        { type: "text", text: "Intro" },
+        { type: "image", url: "/api/media/file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign" },
+        { type: "image", url: "/api/media?path=%2Fhome%2Fuploads%2Fchart.png&profile=foreign" },
+        { type: "image", url: "/api/media/file?path=%2Fhome%2Fuploads%2Fnamed.png&profile=foreign", alt: "显式标题 A/B" },
+      ],
+    };
+    const chatMsg = hermesUIMessageToChatMessage(uiMsg)!;
+    const built = buildAssistantRichCopySource(chatMsg);
+    const pngTwo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => pngTwo,
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.missingImages).toBe(0);
+    expect(out[0]!.html).toContain('alt="shared.png"');
+    expect(out[0]!.html).toContain('alt="chart.png"');
+    expect(out[0]!.html).toContain('alt="显式标题 A/B"');
+    for (const leak of ["?path=", "%2F", "uploads", "foreign", "file?path", "media?path"]) {
+      expect(out[0]!.html).not.toContain(leak);
+      expect(out[0]!.plain).not.toContain(leak);
     }
   });
 });

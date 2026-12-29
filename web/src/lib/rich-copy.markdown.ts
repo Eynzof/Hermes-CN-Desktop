@@ -406,8 +406,29 @@ function expandDefinitionLineDeletion(src: string, origStart: number, origEnd: n
   return { start: origStart, end: origEnd };
 }
 
-/** 收集全树所有 `imageReference` 引用到的规范化 `identifier`（不受定义与引用先后顺序影响）。 */
-function collectImageReferencedIds(root: MdastRoot): Set<string> {
+function containsImageNode(node: MdastNode): boolean {
+  if (node.type === "image" || node.type === "imageReference") return true;
+  if (node.type === "code" || node.type === "inlineCode" || !node.children) return false;
+  return node.children.some(containsImageNode);
+}
+
+function extractSanitizedInlineLabel(node: MdastNode): string {
+  switch (node.type) {
+    case "image":
+    case "imageReference":
+      return node.alt ?? "";
+    case "text":
+    case "inlineCode":
+      return node.value ?? "";
+    case "break":
+      return "\n";
+    default:
+      return (node.children ?? []).map(extractSanitizedInlineLabel).join("");
+  }
+}
+
+/** 收集全树所有图片引用（`imageReference`）及包裹图片的链接引用（`linkReference`）的规范化 `identifier`。 */
+function collectSensitiveRefIds(root: MdastRoot): Set<string> {
   const ids = new Set<string>();
   const walk = (node: MdastNode) => {
     if (node.type === "code" || node.type === "inlineCode") return;
@@ -415,6 +436,10 @@ function collectImageReferencedIds(root: MdastRoot): Set<string> {
       const id = normalizeIdentifier(node.identifier ?? node.label ?? "");
       if (id) ids.add(id);
       return;
+    }
+    if (node.type === "linkReference" && containsImageNode(node)) {
+      const id = normalizeIdentifier(node.identifier ?? node.label ?? "");
+      if (id) ids.add(id);
     }
     if (node.children) {
       for (const child of node.children) walk(child);
@@ -426,15 +451,15 @@ function collectImageReferencedIds(root: MdastRoot): Set<string> {
 
 /**
  * 仅用于富文本复制附带的 `text/plain` 分支：
- * 基于与聊天渲染器 100% 同源的 Streamdown `mdast` AST，按原串精确偏移替换本地/受拦截协议图片与删除对应定义，
- * 完整保留代码块、行内代码、段首全角缩进、普通排版、纯链接定义与外链图片（外链图片 alt 若内嵌本地路径亦安全剥离）。
+ * 基于与聊天渲染器 100% 同源的 Streamdown `mdast` AST，按原串精确偏移替换本地/受拦截协议图片与对应链接/定义，
+ * 完整保留代码块、行内代码、段首全角缩进、普通排版、外链包裹图片、纯链接定义与外链图片。
  */
 export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
   const src = String(markdown ?? "").replace(/\r\n?/g, "\n");
   if (!src) return src;
   const { ast, edits } = parseMarkdownToAst(src);
   const defs = collectRawDefinitionsMap(ast);
-  const imageRefIds = collectImageReferencedIds(ast);
+  const sensitiveRefIds = collectSensitiveRefIds(ast);
   const replacements: Array<{ start: number; end: number; text: string }> = [];
 
   const maybeStripNestedAltOnExternalImage = (origStart: number, origEnd: number, alt: string) => {
@@ -463,7 +488,7 @@ export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string 
       const normalizedUrl = normalizeAstImageUrl(rawUrl);
       if (
         isLocalFilesystemTarget(normalizedUrl) ||
-        (isBlockedImageScheme(rawUrl) && id !== "" && imageRefIds.has(id))
+        (isBlockedImageScheme(rawUrl) && id !== "" && sensitiveRefIds.has(id))
       ) {
         const origStart = mapNormStartToOrig(normStart, edits);
         const origEnd = mapNormEndToOrig(normEnd, edits);
@@ -471,6 +496,23 @@ export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string 
         replacements.push({ start: range.start, end: range.end, text: "" });
       }
       return;
+    }
+
+    if ((node.type === "link" || node.type === "linkReference") && hasPos && containsImageNode(node)) {
+      const rawHref =
+        node.type === "link"
+          ? (node.url ?? "").trim()
+          : (defs.get(normalizeIdentifier(node.identifier ?? node.label ?? "")) ?? "").trim();
+      if (rawHref && (isLocalFilesystemTarget(rawHref) || isBlockedImageScheme(rawHref))) {
+        const origStart = mapNormStartToOrig(normStart, edits);
+        const origEnd = mapNormEndToOrig(normEnd, edits);
+        replacements.push({
+          start: origStart,
+          end: origEnd,
+          text: extractSanitizedInlineLabel(node),
+        });
+        return;
+      }
     }
 
     if (node.type === "image" && hasPos) {
