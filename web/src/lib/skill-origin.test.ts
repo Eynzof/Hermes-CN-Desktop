@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
 import {
+  detectSkillPathConflict,
   isSkillDeletable,
   isSkillEditable,
   isSkillLockable,
@@ -175,5 +176,43 @@ describe("skill origin", () => {
     expect(isSkillLockable(skill({ provenance: "external" }))).toBe(true);
     expect(isSkillLockable(skill({ provenance: "bundled" }))).toBe(true);
     expect(isSkillLockable(skill({ name: "   " }))).toBe(false);
+  });
+
+  it("detects path mismatch between list entry, GET /api/skills/content path, and captured path (R1 P0)", () => {
+    const localSkill = skill({
+      name: "review-alpha",
+      provenance: "agent",
+      source_path: "/home/u/.hermes/skills/dir-a",
+      skill_file: "/home/u/.hermes/skills/dir-a/SKILL.md",
+    });
+
+    // Exact match (both POSIX and Windows separator variants)
+    expect(
+      detectSkillPathConflict(localSkill, "/home/u/.hermes/skills/dir-a/SKILL.md"),
+    ).toBeNull();
+    expect(
+      detectSkillPathConflict(
+        skill({
+          name: "review-alpha",
+          source_path: "C:\\Users\\u\\.hermes\\skills\\dir-a",
+        }),
+        "c:/Users/u/.hermes/skills/dir-a/SKILL.md",
+      ),
+    ).toBeNull();
+
+    // Mounted external dir shadows local dir -> MUST detect conflict!
+    const conflict = detectSkillPathConflict(
+      localSkill,
+      "/mnt/external/review-alpha/SKILL.md",
+    );
+    expect(conflict).toContain("路径不一致");
+
+    // Captured path changed between open and save (TOCTOU) -> MUST detect conflict!
+    const toctou = detectSkillPathConflict(
+      localSkill,
+      "/mnt/external/review-alpha/SKILL.md",
+      "/home/u/.hermes/skills/dir-a/SKILL.md",
+    );
+    expect(toctou).toContain("路径不一致");
   });
 });

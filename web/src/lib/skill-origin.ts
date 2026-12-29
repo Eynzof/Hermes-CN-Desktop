@@ -37,6 +37,40 @@ export function normalizedSkillDirPath(path: string | null | undefined): string 
   return posix.replace(/\/SKILL\.md$/i, "");
 }
 
+function sameSkillDir(a: string, b: string): boolean {
+  const isWindows = /^[a-zA-Z]:\//.test(a) || /^[a-zA-Z]:\//.test(b);
+  return isWindows ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/**
+ * Verifies that the list item's path (`skill_file` / `source_path`), Core's
+ * resolved `GET /api/skills/content` `path`, and (if editing) the path captured
+ * when opening the editor all point to the exact same skill directory.
+ *
+ * Prevents Core `_find_skill(name)` directory-name-first lookup from mutating
+ * or locking a shadowed external directory when a local skill declares that name.
+ */
+export function detectSkillPathConflict(
+  skill: Pick<SkillInfo, "skill_file" | "source_path">,
+  contentPath?: string | null,
+  capturedPath?: string | null,
+): string | null {
+  const expectedDir = normalizedSkillDirPath(skill.skill_file || skill.source_path);
+  const actualDir = normalizedSkillDirPath(contentPath);
+  const capturedDir = normalizedSkillDirPath(capturedPath);
+
+  if (expectedDir && actualDir && !sameSkillDir(expectedDir, actualDir)) {
+    return `目标技能路径不一致：列表指向「${expectedDir}」，但内核实际解析到「${actualDir}」。为避免误改其他目录，已拦截操作并刷新列表。`;
+  }
+  if (capturedDir && actualDir && !sameSkillDir(capturedDir, actualDir)) {
+    return `目标技能路径不一致：打开时指向「${capturedDir}」，当前内核解析到「${actualDir}」。为避免误改其他目录，已拦截操作并刷新列表。`;
+  }
+  if (capturedDir && expectedDir && !sameSkillDir(capturedDir, expectedDir)) {
+    return `目标技能路径不一致：打开时指向「${capturedDir}」，最新列表指向「${expectedDir}」。为避免误改其他目录，已拦截操作并刷新列表。`;
+  }
+  return null;
+}
+
 // Union of JS String.prototype.trim() and Python str.strip() whitespace:
 // Python additionally strips U+001C..U+001F (FS/GS/RS/US) and U+0085 (NEL),
 // while JS also strips U+FEFF (BOM) and Unicode White_Space.

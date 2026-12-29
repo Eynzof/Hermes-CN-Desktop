@@ -10,6 +10,13 @@ import {
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
+  acquireSkillSaveSlot,
+  consumeSkillSaveToken,
+  isLatestSkillSaveSeq,
+  releaseSkillSaveSlot,
+  resolveOwnedSkillSaveSlot,
+} from "@/lib/skill-save-guard";
+import {
   BundledSkillsStatus,
   MutationOkResponse,
   OfficialSkillInstallResponse,
@@ -136,6 +143,23 @@ export async function fetchSkillsFresh(
     explicitProfilePath("/api/skills", profile),
     { signal },
     SkillsResponse,
+  );
+}
+
+/**
+ * Non-cached fresh `GET /api/skills/content?name=<name>` fetch used before
+ * writing (`PUT /api/skills/content`) or locking (`PUT /api/skills/lock`) to
+ * verify Core's `_find_skill` target directory matches the list item path.
+ */
+export async function fetchSkillContentFresh(
+  name: string,
+  profile: string,
+  signal?: AbortSignal,
+): Promise<SkillContentResponse> {
+  return fetchJSON(
+    withProfileQuery(`/api/skills/content?name=${encodeURIComponent(name)}`, profile),
+    { signal },
+    SkillContentResponse,
   );
 }
 
@@ -270,29 +294,62 @@ export function useUpdateSkillContent(profileOverride?: string | null) {
   const active = useActiveProfileName();
   const eff = profileOverride || active;
   return useMutation<SkillWriteResponse, Error, UpdateSkillContentInput>({
-    mutationFn: ({ name, content, profile }) => {
+    mutationFn: async (input) => {
+      const { name, content, profile } = input;
+      const saveToken = consumeSkillSaveToken(input);
       const targetProfile = profile || eff;
+      let ownedLocally = false;
+      let slotKey: string;
+      let seq: number;
+      let token: symbol;
+
+      if (saveToken) {
+        const owned = resolveOwnedSkillSaveSlot(targetProfile, name, saveToken);
+        if (!owned) {
+          throw new Error("该技能上一次保存尚未完成，请等待完成后再保存。");
+        }
+        slotKey = owned.key;
+        seq = owned.seq;
+        token = saveToken;
+      } else {
+        const acquired = acquireSkillSaveSlot(targetProfile, name);
+        if (!acquired) {
+          throw new Error("该技能上一次保存尚未完成，请等待完成后再保存。");
+        }
+        ownedLocally = true;
+        slotKey = acquired.key;
+        seq = acquired.seq;
+        token = acquired.token;
+      }
+
       const wired = wireProfile(targetProfile);
-      return putJSON(
-        withProfileQuery("/api/skills/content", targetProfile),
-        wired ? { name, content, profile: wired } : { name, content },
-        SkillWriteResponse,
-      );
-    },
-    onSuccess: (_result, input) => {
-      const targetProfile = input.profile || eff;
-      qc.setQueryData<SkillContentResponse | undefined>(
-        ["skill-markdown", targetProfile, input.name],
-        (prev) => (prev ? { ...prev, name: input.name, content: input.content } : prev),
-      );
-      invalidateCommandsCatalogForProfile(targetProfile);
-      return Promise.all([
-        qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true }),
-        qc.invalidateQueries({
-          queryKey: ["skill-markdown", targetProfile, input.name],
-          exact: true,
-        }),
-      ]);
+      try {
+        const result = await putJSON(
+          withProfileQuery("/api/skills/content", targetProfile),
+          wired ? { name, content, profile: wired } : { name, content },
+          SkillWriteResponse,
+        );
+        // Drop stale cache mutations if a newer save sequence has already superseded this one.
+        if (isLatestSkillSaveSeq(slotKey, seq)) {
+          qc.setQueryData<SkillContentResponse | undefined>(
+            ["skill-markdown", targetProfile, name],
+            (prev) => (prev ? { ...prev, name, content } : prev),
+          );
+          invalidateCommandsCatalogForProfile(targetProfile);
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true }),
+            qc.invalidateQueries({
+              queryKey: ["skill-markdown", targetProfile, name],
+              exact: true,
+            }),
+          ]);
+        }
+        return result;
+      } finally {
+        if (ownedLocally) {
+          releaseSkillSaveSlot(slotKey, token);
+        }
+      }
     },
   });
 }

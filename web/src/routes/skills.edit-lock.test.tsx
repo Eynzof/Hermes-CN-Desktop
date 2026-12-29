@@ -4,6 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SkillContentResponse, SkillInfo } from "@hermes/protocol";
 import { ConfirmProvider } from "@/lib/use-confirm";
+import { __resetSkillSaveGuardForTests } from "@/lib/skill-save-guard";
+import { __resetParkedSkillDraftsForTests } from "@/components/skills/skill-draft-store";
 
 const state = vi.hoisted(() => ({
   skills: [] as SkillInfo[],
@@ -51,6 +53,10 @@ vi.mock("@/hooks/use-skills", () => ({
   }),
   useDeleteSkill: () => ({ mutateAsync: vi.fn(), isPending: false }),
   fetchSkillsFresh: vi.fn(async () => state.skills),
+  fetchSkillContentFresh: vi.fn(async (name: string, profile: string) => {
+    const key = `${profile}::${name}`;
+    return state.markdownByKey[key] ?? state.markdownByKey[name] ?? { name, content: "", path: "" };
+  }),
   useOfficialOfflineSkills: () => ({
     data: { supported: true, skills: [] },
     isLoading: false,
@@ -126,6 +132,8 @@ afterEach(() => {
   state.lockMutateAsync.mockReset();
   state.updateContentMutateAsync.mockReset();
   state.copyMutateAsync.mockReset();
+  __resetSkillSaveGuardForTests();
+  __resetParkedSkillDraftsForTests();
 });
 
 describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () => {

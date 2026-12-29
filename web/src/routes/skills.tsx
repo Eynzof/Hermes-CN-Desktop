@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   ChatSearchIcon,
@@ -23,11 +23,11 @@ import {
   useBundledSkills,
   useSkills,
   useSwitchBundledSkills,
-  useToggleSkill,
 } from "@/hooks/use-skills";
 import { useSafeSkillDelete } from "@/hooks/use-safe-skill-delete";
+import { useSkillEditorSession } from "@/hooks/use-skill-editor-session";
 import { useSkillLockController } from "@/hooks/use-skill-lock";
-import { useConfirm } from "@/lib/use-confirm";
+import { useSkillToggleController } from "@/hooks/use-skill-toggle";
 import {
   useActiveProfileName,
   useManagementProfile,
@@ -40,7 +40,6 @@ import {
   resolveSkillCategory,
   skillTranslations,
   translateCategory,
-  translateSkill,
 } from "@/lib/skill-translations";
 import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
 import { TopBar } from "@/components/top-bar/top-bar";
@@ -157,7 +156,6 @@ export function SkillsRoute() {
   }, [awaitingDeepLink, scope, setSearchParams]);
 
   const { data: skills, dataUpdatedAt, isLoading, isFetching, isError, error, refetch } = useSkills(scope);
-  const toggleSkill = useToggleSkill(scope);
   const bundledQuery = useBundledSkills(scope);
   const switchBundled = useSwitchBundledSkills(scope);
   const bundledStatus = bundledQuery.data ?? null;
@@ -175,25 +173,32 @@ export function SkillsRoute() {
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [lang, setLang] = useState<Lang>("zh");
   const [userActionMessage, setUserActionMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
-  const [toggleErrors, setToggleErrors] = useState<Array<{ key: string; owner: string; message: string }>>([]);
-  const [pendingToggleKeys, setPendingToggleKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingToggleKeysRef = useRef<Set<string>>(new Set());
-  const [editingSkillName, setEditingSkillName] = useState<string | null>(null);
-  const editorDirtyRef = useRef(false);
-  const { confirm } = useConfirm();
+  const pendingDeepLinkSkillRef = useRef<string | null>(null);
   const selectedFromQuery = searchParams.get("skill");
 
   const managedProfileName = scope || active;
   const {
-    handleToggleLock,
-    isSkillLockPending,
-    visibleLockErrors,
-    dismissLockErrors,
-    lockUnsupported,
-  } = useSkillLockController({
+    handleToggleSkill,
+    isSkillTogglePending,
+    visibleToggleErrors,
+    dismissToggleErrors,
+  } = useSkillToggleController({
     scope,
     managedProfileName,
-    refetch,
+    essential,
+  });
+  const {
+    editingTarget,
+    handleEditorDirtyChange,
+    startEditing,
+    clearEditing,
+    runAfterDiscardGuard,
+  } = useSkillEditorSession({
+    managedProfileName,
+    onRestoredDraft: (restoredName) => {
+      setTab("user");
+      setSelectedName(restoredName);
+    },
   });
   const { handleDeleteSkill, isSkillDeletePending } = useSafeSkillDelete({
     scope,
@@ -203,58 +208,14 @@ export function SkillsRoute() {
     refetch,
     onDeleted: (deletedName) => {
       setSelectedName((current) => (current === deletedName ? null : current));
-      setEditingSkillName((current) => {
-        if (current !== deletedName) return current;
-        editorDirtyRef.current = false;
-        return null;
-      });
+      clearEditing(deletedName);
     },
     onFeedback: setUserActionMessage,
   });
 
   useEffect(() => {
     setUserActionMessage(null);
-    setEditingSkillName(null);
-    editorDirtyRef.current = false;
-    toggleSkill.reset?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, active]);
-
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const handleEditorDirtyChange = useCallback((dirty: boolean) => {
-    editorDirtyRef.current = dirty;
-  }, []);
-
-  const runAfterDiscardGuard = useCallback(
-    (action: () => void) => {
-      if (!editingSkillName || !editorDirtyRef.current) {
-        editorDirtyRef.current = false;
-        if (editingSkillName) setEditingSkillName(null);
-        action();
-        return;
-      }
-      void confirm({
-        title: "放弃未保存的 SKILL.md 修改？",
-        body: "当前技能还有未保存的草稿，切换后这些修改将丢失。",
-        confirmLabel: "放弃修改",
-        cancelLabel: "继续编辑",
-        danger: true,
-      }).then((discard) => {
-        if (!discard || !mountedRef.current) return;
-        editorDirtyRef.current = false;
-        setEditingSkillName(null);
-        action();
-      });
-    },
-    [confirm, editingSkillName],
-  );
 
   const effectiveSkills = useMemo(
     () =>
@@ -289,8 +250,7 @@ export function SkillsRoute() {
     builtin,
     refetch,
     onCopied: (name) => {
-      editorDirtyRef.current = false;
-      setEditingSkillName(null);
+      clearEditing();
       setSelectedName(name);
       setFilter("all");
       setSearch("");
@@ -329,49 +289,49 @@ export function SkillsRoute() {
   };
 
   useEffect(() => {
-    if (!selectedFromQuery || !skills?.length) return;
+    if (!selectedFromQuery) {
+      pendingDeepLinkSkillRef.current = null;
+      return;
+    }
+    if (!skills?.length) return;
     if (urlProfile && urlProfile !== active && scope !== urlProfile) return;
     const target = skills.find((sk) => sk.name === selectedFromQuery);
     if (!target) return;
-    setTab(isUserSkill(target) ? "user" : "builtin");
-    setFilter("all");
-    setSearch("");
-    setSelectedName(target.name);
-    setSearchParams(
-      (prev) => {
-        if (!prev.has("skill")) return prev;
-        const next = new URLSearchParams(prev);
-        next.delete("skill");
-        return next;
-      },
-      { replace: true },
-    );
-  }, [active, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
+    if (pendingDeepLinkSkillRef.current === target.name) return;
 
-  const visibleToggleErrors = toggleErrors.filter((entry) => entry.owner === managedProfileName);
+    const stripSkillQuery = () => {
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("skill")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("skill");
+          return next;
+        },
+        { replace: true },
+      );
+    };
 
-  const toggleKeyOf = (owner: string, skillName: string) => `${owner}:${skillName}`;
-  const isSkillTogglePending = (skillName: string): boolean =>
-    pendingToggleKeys.has(toggleKeyOf(managedProfileName, skillName));
-
-  const handleToggleSkill = async (sk: SkillInfo) => {
-    const owner = managedProfileName;
-    const key = toggleKeyOf(owner, sk.name);
-    if (isRequiredCoreSkill(sk, essential) || pendingToggleKeysRef.current.has(key)) return;
-    pendingToggleKeysRef.current.add(key);
-    setToggleErrors((prev) => prev.filter((entry) => entry.key !== key));
-    setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
-    try {
-      await toggleSkill.mutateAsync({ name: sk.name, enabled: !sk.enabled });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || "未知错误");
-      const message = `切换技能「${translateSkill(sk.name, sk.description).displayName}」失败：${msg}`;
-      setToggleErrors((prev) => [...prev.filter((entry) => entry.key !== key), { key, owner, message }]);
-    } finally {
-      pendingToggleKeysRef.current.delete(key);
-      setPendingToggleKeys(new Set(pendingToggleKeysRef.current));
+    if (editingTarget && editingTarget.profile === managedProfileName && editingTarget.skill.name === target.name) {
+      stripSkillQuery();
+      return;
     }
-  };
+
+    pendingDeepLinkSkillRef.current = target.name;
+    runAfterDiscardGuard(
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        setTab(isUserSkill(target) ? "user" : "builtin");
+        setFilter("all");
+        setSearch("");
+        setSelectedName(target.name);
+        stripSkillQuery();
+      },
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        stripSkillQuery();
+      },
+    );
+  }, [active, editingTarget, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
 
   // 过滤 + 搜索
   const filtered = useMemo(() => {
@@ -417,9 +377,31 @@ export function SkillsRoute() {
     });
   }, [filtered]);
 
-  // 选中态：默认选第一个
-  const selected =
-    filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null;
+  // 编辑中保持当前编辑项聚焦，避免搜索、筛选、停用或 404 重拉静默卸载脏编辑器。
+  const activeEditingTarget =
+    editingTarget && editingTarget.profile === managedProfileName ? editingTarget : null;
+  const liveEditingSkill = activeEditingTarget
+    ? (effectiveSkills.find((sk) => sk.name === activeEditingTarget.skill.name) ?? null)
+    : null;
+  const editingTargetMissing = Boolean(activeEditingTarget && !liveEditingSkill);
+
+  // 选中态：编辑中锁定当前目标，否则默认选第一个
+  const selected = activeEditingTarget
+    ? (liveEditingSkill ?? activeEditingTarget.skill)
+    : (filtered.find((sk) => sk.name === selectedName) ?? filtered[0] ?? null);
+
+  const {
+    handleToggleLock,
+    isSkillLockPending,
+    visibleLockErrors,
+    dismissLockErrors,
+    lockUnsupported,
+  } = useSkillLockController({
+    scope,
+    managedProfileName,
+    selectedSkillName: selected?.name ?? null,
+    refetch,
+  });
 
   const tabActions = (
     <div className={s.tabActions}>
@@ -428,7 +410,7 @@ export function SkillsRoute() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => copyDialog.openCopyDialog()}
+          onClick={() => runAfterDiscardGuard(() => copyDialog.openCopyDialog())}
           disabled={builtin.length === 0}
           leadingIcon={<CtrlPlusIcon size={12} />}
         >
@@ -510,8 +492,7 @@ export function SkillsRoute() {
                 variant="ghost"
                 size="xs"
                 onClick={() => {
-                  setToggleErrors((prev) => prev.filter((entry) => entry.owner !== managedProfileName));
-                  toggleSkill.reset?.();
+                  dismissToggleErrors();
                   dismissLockErrors();
                 }}
               >
@@ -553,6 +534,31 @@ export function SkillsRoute() {
         </div>
       )}
 
+      {isError && (Boolean(skills?.length) || Boolean(activeEditingTarget)) && (tab === "builtin" || tab === "user") && (
+        <div className={s.scopeRail}>
+          <Alert
+            tone="error"
+            size="sm"
+            layout="inline"
+            role="alert"
+            actions={(
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={isFetching}
+                loading={isFetching}
+                onClick={() => void refetch()}
+              >
+                重试
+              </Button>
+            )}
+          >
+            技能列表刷新失败：{error instanceof Error ? error.message : "未知错误"}
+          </Alert>
+        </div>
+      )}
+
       {/* 主体 */}
       {tab === "official" ? (
         <OfflineOfficialSkillsPanel
@@ -570,7 +576,7 @@ export function SkillsRoute() {
         <SkillUsageStats profileOverride={scope} />
       ) : isLoading ? (
         <LoadingState variant="page" label="正在加载技能…" />
-      ) : isError ? (
+      ) : isError && !skills?.length && !activeEditingTarget ? (
         <div className={s.statePane} role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <span>技能加载失败：{error instanceof Error ? error.message : "未知错误"}</span>
@@ -579,7 +585,7 @@ export function SkillsRoute() {
             </Button>
           </div>
         </div>
-      ) : tab === "user" && user.length === 0 ? (
+      ) : tab === "user" && user.length === 0 && !activeEditingTarget ? (
         <UserEmptyState
           canCopy={builtin.length > 0}
           canOpen={Boolean(userSkillsPath && window.hermesDesktop?.openWorkspacePath)}
@@ -721,24 +727,21 @@ export function SkillsRoute() {
               pending={isSkillTogglePending(selected.name)}
               lockPending={isSkillLockPending(selected.name)}
               lockUnsupported={lockUnsupported}
-              isEditing={editingSkillName === selected.name}
-              deletable={tab === "user" && isSkillDeletable(selected, essential)}
+              editingSeed={activeEditingTarget?.skill.name === selected.name ? activeEditingTarget : null}
+              targetMissing={editingTargetMissing && activeEditingTarget?.skill.name === selected.name}
+              deletable={tab === "user" && !editingTargetMissing && isSkillDeletable(selected, essential)}
               deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
               deleting={isSkillDeletePending(selected.name)}
               onToggle={() => void handleToggleSkill(selected)}
-              onToggleLock={() => void handleToggleLock(selected)}
+              onToggleLock={(loadedPath) => void handleToggleLock(selected, loadedPath)}
               onDelete={() => void handleDeleteSkill(selected)}
-              onStartEdit={() => {
+              onStartEdit={(initialContent, capturedPath) => {
                 setUserActionMessage(null);
-                setEditingSkillName(selected.name);
+                startEditing(selected, initialContent, capturedPath);
               }}
-              onCancelEdit={() => {
-                editorDirtyRef.current = false;
-                setEditingSkillName(null);
-              }}
+              onCancelEdit={() => clearEditing(selected.name)}
               onSavedEdit={(msg) => {
-                editorDirtyRef.current = false;
-                setEditingSkillName(null);
+                clearEditing(selected.name);
                 setUserActionMessage({ tone: "ok", text: msg });
               }}
               onEditorDirtyChange={handleEditorDirtyChange}

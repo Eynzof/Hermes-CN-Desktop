@@ -1,32 +1,48 @@
 import { useEffect, useRef, useState } from "react";
 import type { SkillInfo } from "@hermes/protocol";
-import { useLockSkill } from "@/hooks/use-skills";
-import { isSkillLockable } from "@/lib/skill-origin";
-import { formatSkillLockError } from "@/components/skills/skill-errors";
+import { fetchSkillContentFresh, useLockSkill } from "@/hooks/use-skills";
+import { detectSkillPathConflict, isSkillLockable } from "@/lib/skill-origin";
+import { currentCoreConnectionKey } from "@/lib/skill-save-guard";
+import {
+  formatSkillLockError,
+  isUnsupportedLockEndpointError,
+  parseSkillHttpError,
+} from "@/components/skills/skill-errors";
 
 export interface UseSkillLockControllerOptions {
   scope: string | null;
   managedProfileName: string;
+  selectedSkillName: string | null;
   refetch: () => Promise<unknown> | void;
 }
 
 export interface SkillLockErrorEntry {
   key: string;
   owner: string;
+  skillName: string;
+  connectionKey: string;
+  scope: "skill" | "connection";
   message: string;
 }
 
 export function useSkillLockController({
   scope,
   managedProfileName,
+  selectedSkillName,
   refetch,
 }: UseSkillLockControllerOptions) {
   const lockSkill = useLockSkill(scope);
+  const connectionKey = currentCoreConnectionKey();
+
   const mountedRef = useRef(true);
+  const verifyControllersRef = useRef<Set<AbortController>>(new Set());
   useEffect(() => {
     mountedRef.current = true;
+    const controllers = verifyControllersRef.current;
     return () => {
       mountedRef.current = false;
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
     };
   }, []);
 
@@ -40,34 +56,111 @@ export function useSkillLockController({
   const [pendingLockKeys, setPendingLockKeys] = useState<ReadonlySet<string>>(() => new Set());
   const pendingLockKeysRef = useRef<Set<string>>(new Set());
   const [lockErrors, setLockErrors] = useState<SkillLockErrorEntry[]>([]);
-  const [lockUnsupported, setLockUnsupported] = useState(false);
+  const [unsupportedConnections, setUnsupportedConnections] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
-  const lockKeyOf = (owner: string, skillName: string) => `${owner}::${skillName}`;
+  const lockUnsupported = unsupportedConnections.has(connectionKey);
+  const lockKeyOf = (conn: string, owner: string, skillName: string) =>
+    `${conn}::${owner}::${skillName}`;
   const isSkillLockPending = (skillName: string): boolean =>
-    pendingLockKeys.has(lockKeyOf(managedProfileName, skillName));
+    pendingLockKeys.has(lockKeyOf(connectionKey, managedProfileName, skillName));
 
-  const visibleLockErrors = lockErrors.filter((entry) => entry.owner === managedProfileName);
+  const visibleLockErrors = lockErrors.filter((entry) => {
+    if (entry.connectionKey !== connectionKey || entry.owner !== managedProfileName) return false;
+    if (entry.scope === "connection") return true;
+    return selectedSkillName !== null && entry.skillName === selectedSkillName;
+  });
 
   const dismissLockErrors = () => {
-    setLockErrors((prev) => prev.filter((entry) => entry.owner !== managedProfileName));
+    setLockErrors((prev) =>
+      prev.filter((entry) => {
+        if (entry.connectionKey !== connectionKey || entry.owner !== managedProfileName) {
+          return true;
+        }
+        if (entry.scope === "connection") return false;
+        return selectedSkillName === null || entry.skillName !== selectedSkillName;
+      }),
+    );
     lockSkill.reset?.();
   };
 
-  const handleToggleLock = async (sk: SkillInfo) => {
+  const handleToggleLock = async (sk: SkillInfo, loadedContentPath?: string | null) => {
     const owner = managedProfileName;
-    const key = lockKeyOf(owner, sk.name);
-    if (lockUnsupported || !isSkillLockable(sk) || pendingLockKeysRef.current.has(key)) {
+    const startConn = connectionKey;
+    const key = lockKeyOf(startConn, owner, sk.name);
+    if (
+      unsupportedConnections.has(startConn) ||
+      !isSkillLockable(sk) ||
+      pendingLockKeysRef.current.has(key)
+    ) {
       return;
     }
 
     const nextLocked = !Boolean(sk.locked);
     const startGen = scopeGenerationRef.current;
 
+    const recordError = (entryScope: "skill" | "connection", message: string) => {
+      setLockErrors((prev) => [
+        ...prev.filter((entry) => entry.key !== key),
+        {
+          key,
+          owner,
+          skillName: sk.name,
+          connectionKey: startConn,
+          scope: entryScope,
+          message,
+        },
+      ]);
+    };
+
+    // P0 fast path check against already-loaded GET /api/skills/content path.
+    const staticConflict = detectSkillPathConflict(sk, loadedContentPath);
+    if (staticConflict) {
+      recordError("skill", staticConflict);
+      void refetch();
+      return;
+    }
+
     pendingLockKeysRef.current.add(key);
     setPendingLockKeys(new Set(pendingLockKeysRef.current));
     setLockErrors((prev) => prev.filter((entry) => entry.key !== key));
 
+    const controller = new AbortController();
+    verifyControllersRef.current.add(controller);
+
     try {
+      // P0 live pre-lock verification when list item carries a canonical file/dir path.
+      if (sk.skill_file || sk.source_path) {
+        try {
+          const fresh = await fetchSkillContentFresh(sk.name, owner, controller.signal);
+          if (!mountedRef.current || controller.signal.aborted) return;
+          const liveConflict = detectSkillPathConflict(sk, fresh.path, loadedContentPath);
+          if (liveConflict) {
+            recordError("skill", liveConflict);
+            if (managedProfileRef.current === owner && scopeGenerationRef.current === startGen) {
+              void refetch();
+            }
+            return;
+          }
+        } catch (verifyErr) {
+          if (!mountedRef.current || controller.signal.aborted) return;
+          if (!isUnsupportedLockEndpointError(verifyErr)) {
+            const { status } = parseSkillHttpError(verifyErr);
+            const formatted = formatSkillLockError(sk.name, nextLocked, verifyErr);
+            recordError("skill", formatted.message);
+            if (
+              (formatted.shouldRefetch || status === 404) &&
+              managedProfileRef.current === owner &&
+              scopeGenerationRef.current === startGen
+            ) {
+              void refetch();
+            }
+            return;
+          }
+        }
+      }
+
       await lockSkill.mutateAsync({
         name: sk.name,
         locked: nextLocked,
@@ -77,16 +170,18 @@ export function useSkillLockController({
       if (!mountedRef.current) return;
       const { message, unsupported, shouldRefetch } = formatSkillLockError(sk.name, nextLocked, err);
       if (unsupported) {
-        setLockUnsupported(true);
+        setUnsupportedConnections((prev) => {
+          const next = new Set(prev);
+          next.add(startConn);
+          return next;
+        });
       }
       if (shouldRefetch && managedProfileRef.current === owner && scopeGenerationRef.current === startGen) {
         void refetch();
       }
-      setLockErrors((prev) => [
-        ...prev.filter((entry) => entry.key !== key),
-        { key, owner, message },
-      ]);
+      recordError(unsupported ? "connection" : "skill", message);
     } finally {
+      verifyControllersRef.current.delete(controller);
       pendingLockKeysRef.current.delete(key);
       if (mountedRef.current) {
         setPendingLockKeys(new Set(pendingLockKeysRef.current));

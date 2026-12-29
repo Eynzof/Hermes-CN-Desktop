@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __bumpSkillSaveSeqForTests, __resetSkillSaveGuardForTests } from "@/lib/skill-save-guard";
 
 const transportMocks = vi.hoisted(() => ({
   fetchJSON: vi.fn(),
@@ -56,6 +57,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  __resetSkillSaveGuardForTests();
 });
 
 describe("useOfficialOfflineSkills", () => {
@@ -515,6 +517,86 @@ describe("useLockSkill & useUpdateSkillContent", () => {
     expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: ["skills", "default"],
       exact: true,
+    });
+  });
+
+  it("blocks concurrent double PUT for the same (profile, skill) across separate hook mounts (R1 P1-3)", async () => {
+    let resolveFirst!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { wrapper } = createWrapper();
+    const mount1 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const mount2 = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+
+    const firstPromise = mount1.result.current.mutateAsync({
+      name: "dup-save",
+      content: "---\nname: dup-save\ndescription: v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Unmount first hook and immediately try saving same skill from second mount -> MUST reject without 2nd PUT
+    mount1.unmount();
+    await expect(
+      mount2.result.current.mutateAsync({
+        name: "dup-save",
+        content: "---\nname: dup-save\ndescription: v2.\n---\n# v2\n",
+        profile: "default",
+      }),
+    ).rejects.toThrow(/尚未完成/);
+    expect(transportMocks.putJSON).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ success: true });
+    await act(async () => {
+      await firstPromise;
+    });
+  });
+
+  it("drops stale out-of-order PUT completion so it never rolls back newer cached markdown (R1 P1-3)", async () => {
+    let resolveStale!: (v: unknown) => void;
+    transportMocks.putJSON.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
+    );
+
+    const { qc, wrapper } = createWrapper();
+    const newerContent = "---\nname: order-skill\ndescription: Newer v2.\n---\n# v2\n";
+    qc.setQueryData(["skill-markdown", "default", "order-skill"], {
+      name: "order-skill",
+      content: newerContent,
+      path: "/tmp/.hermes/skills/order-skill/SKILL.md",
+    });
+
+    const { result } = renderHook(() => useUpdateSkillContent("default"), { wrapper });
+    const stalePromise = result.current.mutateAsync({
+      name: "order-skill",
+      content: "---\nname: order-skill\ndescription: Stale v1.\n---\n# v1\n",
+      profile: "default",
+    });
+
+    await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
+
+    // Simulate a newer save sequence having superseded the in-flight stale request
+    __bumpSkillSaveSeqForTests("default", "order-skill");
+
+    resolveStale({ success: true });
+    await act(async () => {
+      await stalePromise;
+    });
+
+    // Newer cached content MUST NOT be rolled back to stale v1!
+    expect(qc.getQueryData(["skill-markdown", "default", "order-skill"])).toEqual({
+      name: "order-skill",
+      content: newerContent,
+      path: "/tmp/.hermes/skills/order-skill/SKILL.md",
     });
   });
 });
