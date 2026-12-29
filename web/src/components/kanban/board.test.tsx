@@ -846,5 +846,217 @@ describe("看板页", () => {
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes[1]).toEqual({ method: "POST", path: "/tasks/bulk?board=default", body: { ids: ["t_ready1"], archive: true } });
   });
+
+  it("R5 P0 / P2：延迟失败的 Move 绝不把旧板 Copy B 写回重导入的 Replacement C；延迟成功的旧 DELETE 不隐藏 C；确认期间任务标题变化则中止删除", async () => {
+    restore();
+    let generation: "B" | "C" = "B";
+    let holdFollowupBoard = false;
+    let rejectOldMove!: (err: Error) => void;
+    let resolveOldDelete!: () => void;
+    const deletedPaths: string[] = [];
+
+    const makeBoard = (title: string): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: [] },
+        { name: "ready", tasks: [{ id: "t_same", title, status: "ready", assignee: "writer" }] },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: generation === "B" ? 10 : 1,
+      now: 0,
+    });
+
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "PATCH" && path.startsWith("/tasks/t_same")) {
+        return new Promise<T>((_resolve, reject) => {
+          rejectOldMove = reject;
+        });
+      }
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/t_same")) {
+        deletedPaths.push(path);
+        if (generation === "B") {
+          return new Promise<T>((resolve) => {
+            resolveOldDelete = () => resolve({} as T);
+          });
+        }
+        return {} as T;
+      }
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 1 },
+            { slug: "copy", name: generation === "B" ? "副本 B" : "重导入 C", total: 1 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        if (holdFollowupBoard) return new Promise<T>(() => undefined);
+        return makeBoard(generation === "B" ? "Copy B" : "Replacement C") as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 1. 在 Copy B 上发起 Move（挂起 404 失败）与一笔确认后的 DELETE（挂起 200 成功）。
+    const cardB = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "Copy B" });
+    fireEvent.contextMenu(cardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    await waitFor(() => expect(rejectOldMove).toBeTypeOf("function"));
+
+    const movedCardB = await screen.findByRole("button", { name: "Copy B" });
+    fireEvent.contextMenu(movedCardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const delDlgB = await screen.findByRole("dialog");
+    fireEvent.click(within(delDlgB).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(resolveOldDelete).toBeTypeOf("function"));
+    expect(deletedPaths).toEqual(["/tasks/t_same?board=copy"]);
+
+    // 2. 移除 copy -> 同 slug 重导入为 Replacement C -> 等待 C 显示在看板上。
+    generation = "C";
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板", total: 1 }], current: "default" });
+    });
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 1 },
+          { slug: "copy", name: "重导入 C", total: 1 },
+        ],
+        current: "default",
+      });
+    });
+    expect(await screen.findByRole("button", { name: "Replacement C" })).toBeTruthy();
+
+    // 挂起后续后台重拉，确保真正测到 onError 回滚 / onSuccess 剔除是否污染了 Replacement C 缓存。
+    holdFollowupBoard = true;
+
+    // 3. P0：放行旧板 Move 的 404 失败，绝不能把 Copy B 写回 Replacement C 缓存！
+    await act(async () => {
+      rejectOldMove(new Error("HTTP 404: board 'copy' does not exist"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Replacement C" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+
+    // 4. P2：放行旧板 DELETE 的 200 成功，绝不能把 Replacement C 从前端缓存隐藏！
+    await act(async () => {
+      resolveOldDelete();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Replacement C" })).toBeTruthy();
+    holdFollowupBoard = false;
+
+    // 5. 二次身份核对：打开确认框显示 Replacement C，期间缓存内该任务标题变为 Replacement C2，点确认必须中止删除。
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Replacement C" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const delDlgC = await screen.findByRole("dialog");
+    expect(delDlgC.textContent).toContain("Replacement C");
+    await act(async () => {
+      client.setQueryData(boardKey("local", "copy", false), makeBoard("Replacement C2"));
+    });
+    fireEvent.click(within(delDlgC).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toEqual(["/tasks/t_same?board=copy"]);
+  });
+
+  it("R5 P1：NewTaskDialog 打开时绑定看板归属，切板或移除重导入时自动关闭并清空草稿，不向新板建任务", async () => {
+    restore();
+    const created: Array<{ path: string; body?: unknown }> = [];
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "POST" && path.startsWith("/tasks")) {
+        created.push({ path, body: opts.body });
+        return { task: { id: "t_new", title: "new", status: "triage" } } as T;
+      }
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 1 },
+            { slug: "copy", name: "副本看板", total: 1 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    const titleInput = (await screen.findByRole("textbox", { name: "标题" })) as HTMLInputElement;
+    fireEvent.change(titleInput, { target: { value: "默认板草稿" } });
+    expect(titleInput.value).toBe("默认板草稿");
+
+    // 内核切换默认活跃看板到 copy -> 新建任务弹窗必须关闭，草稿不得发往 copy。
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 1 },
+          { slug: "copy", name: "副本看板", total: 1 },
+        ],
+        current: "copy",
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(created).toEqual([]);
+
+    // 显式选择 copy 后打开新建弹窗 -> copy 消失又重导入 -> 弹窗同样自动关闭且草稿清空。
+    $boardSlug.set("copy");
+    await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    const titleInput2 = (await screen.findByRole("textbox", { name: "标题" })) as HTMLInputElement;
+    expect(titleInput2.value).toBe("");
+    fireEvent.change(titleInput2, { target: { value: "旧 copy 草稿" } });
+
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板", total: 1 }], current: "default" });
+    });
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 1 },
+          { slug: "copy", name: "重导入副本", total: 1 },
+        ],
+        current: "default",
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(created).toEqual([]);
+  });
 });
 

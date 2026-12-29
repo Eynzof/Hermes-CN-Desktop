@@ -16,7 +16,7 @@ import {
   ImResetIcon,
   SysHelpIcon,
 } from "@hermes/icons";
-import { Button, CopyButton, LoadingState, Textarea } from "@hermes/shared-ui";
+import { Button, LoadingState, Textarea } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import {
   addComment,
@@ -45,8 +45,6 @@ import { columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import {
   SEVERITY_TONE,
-  type Diagnostic,
-  type DiagnosticAction,
   type KanbanTaskDetail,
   type WorkerLog,
 } from "@/lib/kanban/types";
@@ -66,7 +64,7 @@ import {
 import { eventText } from "./event-text";
 export { eventText } from "./event-text";
 import { ModelOverrideField, overridePatch } from "./model-override";
-import { AttachmentsSection, EstimateSection } from "./task-drawer-sections";
+import { AttachmentsSection, Diagnostics, EstimateSection, WorkspaceValue } from "./task-drawer-sections";
 import {
   Avatar,
   Callout,
@@ -105,64 +103,6 @@ function MetaRow({ children, label }: { children: ReactNode; label: string }) {
     <Section label={label}>
       <div className={s.metaValue}>{children}</div>
     </Section>
-  );
-}
-
-function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path: string }) {
-  return (
-    <div className={s.workspaceValue}>
-      <div className={s.workspaceText}>
-        {kind && kind !== "dir" ? <span className={s.chip}>{kind}</span> : null}
-        <span className={s.mono}>{path}</span>
-      </div>
-      <CopyButton text={path} variant="ghost" size="xs" aria-label="复制路径" copiedLabel="已复制">
-        复制
-      </CopyButton>
-    </div>
-  );
-}
-
-function Diagnostics({ items, onReclaim, onUnblock }: { items: Diagnostic[]; onReclaim: () => void; onUnblock: () => void }) {
-  const act = (action: DiagnosticAction) => {
-    if (action.kind === "reclaim") onReclaim();
-    else if (action.kind === "unblock") onUnblock();
-    else if (action.kind === "cli_hint") {
-      void copyText(String(action.payload?.command ?? action.label));
-      kanbanNotify({ kind: "info", message: K.commandCopied });
-    }
-  };
-  return (
-    <div className={s.stack}>
-      {items.map((diag) => {
-        const actions = diag.actions.filter(
-          (action) => action.kind === "reclaim" || action.kind === "unblock" || action.kind === "cli_hint",
-        );
-        return (
-          <Callout
-            key={`${diag.kind}-${diag.last_seen_at}`}
-            title={`${diag.title}${diag.count > 1 ? ` ×${diag.count}` : ""}`}
-            tone={SEVERITY_TONE[diag.severity]}
-          >
-            <p className={s.preWrap}>{diag.detail}</p>
-            {actions.length > 0 ? (
-              <div className={s.row}>
-                {actions.map((action) => (
-                  <Button
-                    key={`${action.kind}-${action.label}`}
-                    size="xs"
-                    variant={action.suggested ? "soft" : "outline"}
-                    onClick={() => act(action)}
-                    leadingIcon={action.kind === "cli_hint" ? <ChatCopyIcon size={12} /> : undefined}
-                  >
-                    {action.label}
-                  </Button>
-                ))}
-              </div>
-            ) : null}
-          </Callout>
-        );
-      })}
-    </div>
   );
 }
 
@@ -553,31 +493,55 @@ export function TaskDrawer({
     return snapshot;
   };
 
-  // 乐观改状态；内核拒绝（工作流不允许）时回滚并提示，全程按具体 boardSlug 隔离缓存。
+  // 乐观改状态；内核拒绝（工作流不允许）时仅在同一看板代次且乐观值仍生效时回滚，全程按具体 boardSlug 隔离。
   const moveMut = useMutation({
     mutationFn: ({
-      boardSlug: targetBoardSlug,
       result,
+      snapshot,
       status,
       taskId,
     }: {
-      boardSlug: string;
       result?: string;
+      snapshot: BoardOwnershipSnapshot;
       status: string;
       taskId: string;
-    }) => patchTask(taskId, result ? { result, status } : { status }, targetBoardSlug),
-    onMutate: async ({ boardSlug: targetBoardSlug, status, taskId }) => {
+    }) => patchTask(taskId, result ? { result, status } : { status }, snapshot.boardSlug),
+    onMutate: async ({ snapshot, status, taskId }) => {
+      const targetBoardSlug = snapshot.boardSlug;
       const key = taskKey(scope, targetBoardSlug, taskId);
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
       await qc.cancelQueries({ queryKey: key });
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
       const previous = qc.getQueryData<KanbanTaskDetail>(key);
-      if (previous) qc.setQueryData(key, { ...previous, task: { ...previous.task, status } });
-      return { key, previous };
+      if (!previous) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
+      const optimistic: KanbanTaskDetail = { ...previous, task: { ...previous.task, status } };
+      qc.setQueryData(key, optimistic);
+      return { applied: true, key, optimistic, previous, snapshot };
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) qc.setQueryData(context.key, context.previous);
+      if (
+        context?.applied &&
+        context.previous &&
+        getBoardEpoch(context.snapshot.boardSlug) === context.snapshot.epoch &&
+        boardOwnership.isValid(context.snapshot) &&
+        qc.getQueryData<KanbanTaskDetail>(context.key) === context.optimistic
+      ) {
+        qc.setQueryData(context.key, context.previous);
+      }
       kanbanNotify({ kind: "error", message: errText(err) });
     },
-    onSettled: (_data, _err, vars) => invalidate(vars.boardSlug, vars.taskId),
+    onSettled: (_data, _err, vars) => {
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !boardOwnership.isValid(vars.snapshot)) {
+        return;
+      }
+      invalidate(vars.snapshot.boardSlug, vars.taskId);
+    },
   });
 
   const mutate = (fn: (targetBoardSlug: string) => Promise<unknown>, onDone?: () => void) => () => {
@@ -652,10 +616,13 @@ export function TaskDrawer({
       taskId: string;
     }) => deleteTask(taskId, snapshot.boardSlug),
     onSuccess: (_data, vars) => {
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !boardOwnership.isValid(vars.snapshot)) {
+        return;
+      }
       void qc.invalidateQueries({ queryKey: taskKey(scope, vars.snapshot.boardSlug, vars.taskId) });
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
       void qc.invalidateQueries({ queryKey: boardsKey(scope) });
-      if (currentIdRef.current === vars.taskId && boardOwnership.isValid(vars.snapshot)) {
+      if (currentIdRef.current === vars.taskId) {
         onClose();
       }
     },
@@ -678,14 +645,26 @@ export function TaskDrawer({
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
+    const confirmedTitle = task.title ?? "";
+    const confirmedCreatedAt = task.created_at;
     if (isTaskDeleteLocked(snapshot.boardSlug, targetId)) return;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
-      const ok = await confirm(singleTaskDeleteConfirmSpec(task.title || task.id, task.status));
+      const ok = await confirm(singleTaskDeleteConfirmSpec(confirmedTitle || task.id, task.status));
       if (!ok || !mountedRef.current || !boardOwnership.isMounted() || currentIdRef.current !== targetId) return;
-      if (!boardOwnership.isValid(snapshot)) {
+      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
         kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        return;
+      }
+      const latestDetail = qc.getQueryData<KanbanTaskDetail>(taskKey(scope, snapshot.boardSlug, targetId));
+      const latestTask = latestDetail?.task;
+      if (
+        !latestTask ||
+        (latestTask.title ?? "") !== confirmedTitle ||
+        latestTask.created_at !== confirmedCreatedAt
+      ) {
+        kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
         return;
       }
       const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, [targetId]);
@@ -717,10 +696,10 @@ export function TaskDrawer({
     let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
-      if (note === null || !boardOwnership.isValid(snapshot)) return;
+      if (note === null || getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) return;
       result = note;
     }
-    moveMut.mutate({ boardSlug: snapshot.boardSlug, result, status, taskId: task.id });
+    moveMut.mutate({ result, snapshot, status, taskId: task.id });
   };
 
   const header = (

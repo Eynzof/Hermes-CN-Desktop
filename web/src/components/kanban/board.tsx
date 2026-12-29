@@ -30,10 +30,9 @@ import {
   NavExternalIcon,
   NavKanbanIcon,
   SysDebugIcon,
-  SysGaugeIcon,
   SysWarnIcon,
 } from "@hermes/icons";
-import { Button, Input, LoadingState, Select, Textarea } from "@hermes/shared-ui";
+import { Button, LoadingState, Textarea } from "@hermes/shared-ui";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
   $boardSlug,
@@ -43,28 +42,23 @@ import {
   boardKey,
   boardKeyPrefix,
   boardsKey,
-  createTask,
   deleteTask,
-  estimateNew,
   fetchBoard,
-  fetchBoards,
-  fetchProfiles,
   getBoardEpoch,
   patchTask,
-  profilesKey,
   taskKey,
   useKanbanScope,
 } from "@/lib/kanban/api";
-import { ago, arcState, compactNumber, errText, isLockedTarget, shortId, type ArcState } from "@/lib/kanban/format";
+import { ago, arcState, errText, isLockedTarget, shortId, type ArcState } from "@/lib/kanban/format";
 import { createPortal } from "react-dom";
 import { atom, useAtomValue } from "@/lib/kanban/store";
 import { columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
-import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
+import { columnTone, type KanbanBoard, type KanbanTask } from "@/lib/kanban/types";
 import { BoardSwitcher } from "./board-switcher";
-import { useKanbanBoardOwnership, type KanbanBoardOwnership } from "./board-ownership";
+import { useKanbanBoardOwnership, type BoardOwnershipSnapshot } from "./board-ownership";
 import {
   $pendingTaskDeletes,
   isTaskDeleteLocked,
@@ -82,21 +76,19 @@ import {
   useDefaultAssignee,
   useOrchestration,
 } from "./hooks";
-import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from "./model-override";
+import { NewTaskDialog } from "./new-task-dialog";
 import { OrchestrationPanel } from "./orchestration";
 import {
   Avatar,
   ContextMenu,
   cx,
   Dot,
-  Field,
   KanbanDialog,
   Menu,
   MenuItem,
   MenuSeparator,
   PriorityGlyph,
   RunClock,
-  Switch,
 } from "./primitives";
 import {
   edgeAutoScroll,
@@ -529,261 +521,6 @@ function Column({
   );
 }
 
-// ── 新建任务 ─────────────────────────────────────────────────────────────
-
-const NO_PARENT = "__none__";
-const PARKED = "__parked__";
-const WORKSPACE_KINDS = ["scratch", "worktree", "dir"] as const;
-
-function NewTaskDialog({
-  onClose,
-  ownership,
-  parents,
-  target,
-}: {
-  onClose: () => void;
-  ownership?: KanbanBoardOwnership;
-  parents: Array<{ id: string; title: string }>;
-  target: null | string;
-}) {
-  const qc = useQueryClient();
-  const scope = useKanbanScope();
-  const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 });
-  // 只填标题也要能跑：“默认”在创建时落到编排设置的默认负责人（最终是当前档案）。
-  // 搁置是显式选项，不是默认。
-  const resolvedDefault = useOrchestration()?.resolved_default_assignee || "default";
-  const selectedSlug = useAtomValue($boardSlug);
-  const { data: boards } = useQuery({ queryKey: boardsKey(scope), queryFn: fetchBoards, staleTime: 30_000 });
-  const currentBoard = boards?.boards.find((b) => b.slug === (selectedSlug || boards.current));
-  const boardDefaultKind = currentBoard?.default_workspace_kind || "scratch";
-  const boardDefaultDir = currentBoard?.default_workdir || "";
-  const isTriage = target === "triage";
-
-  const [title, setTitle] = useState("");
-  const [bodyText, setBodyText] = useState("");
-  const [assignee, setAssignee] = useState("");
-  const [priority, setPriority] = useState("0");
-  const [skills, setSkills] = useState("");
-  const [workspaceKind, setWorkspaceKind] = useState<string>(boardDefaultKind);
-  const [workspacePath, setWorkspacePath] = useState("");
-  const [parent, setParent] = useState("");
-  const [modelOverride, setModelOverride] = useState<TaskModelOverride>(EMPTY_OVERRIDE);
-  const [goalMode, setGoalMode] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<null | string>(null);
-  const [estimate, setEstimate] = useState<null | TaskEstimate>(null);
-
-  const estMut = useMutation({
-    mutationFn: () => estimateNew(title.trim(), bodyText.trim()),
-    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: (r) => {
-      if (r.ok) setEstimate(r);
-      else kanbanNotify({ kind: "warning", message: r.reason || K.couldNotEstimate });
-    },
-  });
-
-  useEffect(() => {
-    if (!target) return;
-    setTitle("");
-    setBodyText("");
-    setAssignee("");
-    setPriority("0");
-    setSkills("");
-    setWorkspaceKind(boardDefaultKind);
-    setWorkspacePath("");
-    setParent("");
-    setModelOverride(EMPTY_OVERRIDE);
-    setGoalMode(false);
-    setError(null);
-    setBusy(false);
-    setEstimate(null);
-  }, [target, boardDefaultKind]);
-
-  const submit = async () => {
-    const trimmed = title.trim();
-    if (!trimmed || !target || busy) return;
-    const snapshot = ownership ? ownership.capture() : null;
-    if (ownership && !snapshot) {
-      setError("无法确认当前看板归属，操作已取消。");
-      return;
-    }
-    const targetBoard = snapshot?.boardSlug;
-    setBusy(true);
-    setError(null);
-    try {
-      const skillList = skills
-        .split(/[,，]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      // 内核按 triage 标记决定状态（triage 或 ready）；和要建的列不同就再改一次，
-      // 这样在哪一列点“+”就落在哪一列。
-      const { task, warning } = await createTask(
-        {
-          assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
-          body: bodyText.trim() || undefined,
-          goal_mode: goalMode,
-          parents: parent ? [parent] : undefined,
-          priority: Number(priority) || 0,
-          skills: skillList.length ? skillList : undefined,
-          title: trimmed,
-          triage: isTriage,
-          workspace_kind: workspaceKind,
-          ...overrideCreateFields(modelOverride),
-          workspace_path: workspaceKind !== "scratch" && workspacePath.trim() ? workspacePath.trim() : undefined,
-        },
-        targetBoard,
-      );
-      if (task && task.status !== target && (!snapshot || ownership?.isValid(snapshot))) {
-        await patchTask(task.id, { status: target }, targetBoard);
-      }
-      // 调度器不在线之类的提醒：不是错误，但要让人知道。
-      if (warning) kanbanNotify({ kind: "warning", message: warning });
-      await qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-      onClose();
-    } catch (err) {
-      setError(errText(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <KanbanDialog
-      open={Boolean(target)}
-      onClose={onClose}
-      wide="lg"
-      title={target ? K.newTaskIn(columnLabel(target)) : K.newTask}
-      footer={
-        <>
-          <div className={s.footerLead}>
-            {estimate?.ok ? (
-              <>
-                <span className={s.strongNumber} title={estimate.rationale || K.roughEstimate}>
-                  ~{compactNumber(estimate.est_tokens)} {K.tokUnit}
-                  {estimate.complexity ? ` · ${K.complexity[estimate.complexity] ?? estimate.complexity}` : ""}
-                </span>
-                <Button size="xs" variant="ghost" disabled={!title.trim() || estMut.isPending} loading={estMut.isPending} onClick={() => estMut.mutate()}>
-                  {K.reEstimate}
-                </Button>
-              </>
-            ) : (
-              <Button
-                size="xs"
-                variant="ghost"
-                title={K.estimateTip}
-                leadingIcon={<SysGaugeIcon size={12} />}
-                loading={estMut.isPending}
-                disabled={!title.trim() || estMut.isPending}
-                onClick={() => estMut.mutate()}
-              >
-                {estMut.isPending ? K.estimating : K.estimate}
-              </Button>
-            )}
-          </div>
-          <Button variant="outline" onClick={onClose}>
-            {K.cancel}
-          </Button>
-          <Button variant="solid" tone="accent" disabled={!title.trim() || busy} onClick={() => void submit()}>
-            {busy ? K.creating : K.createTask}
-          </Button>
-        </>
-      }
-    >
-      <div className={s.dialogBody}>
-        <Input
-          autoFocus
-          aria-label={K.titlePlaceholder}
-          placeholder={isTriage ? K.titlePlaceholderTriage : K.titlePlaceholder}
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
-        />
-        <Textarea
-          rows={3}
-          aria-label={K.descPlaceholder}
-          placeholder={K.descPlaceholder}
-          value={bodyText}
-          onChange={(event) => setBodyText(event.target.value)}
-        />
-        <div className={s.grid2}>
-          <Field label={K.priority}>
-            <Input type="number" value={priority} onChange={(event) => setPriority(event.target.value)} />
-          </Field>
-          <Field label={K.workspace}>
-            <Select value={workspaceKind} onChange={(event) => setWorkspaceKind(event.target.value)}>
-              {WORKSPACE_KINDS.map((kind) => (
-                <option key={kind} value={kind}>
-                  {kind}
-                  {kind === boardDefaultKind ? K.boardDefaultSuffix : ""}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        {workspaceKind !== "scratch" ? (
-          <Field label={K.workspaceOverride}>
-            <Input
-              placeholder={boardDefaultDir || K.workspaceInherit}
-              value={workspacePath}
-              onChange={(event) => setWorkspacePath(event.target.value)}
-            />
-            <span className={s.hint}>{boardDefaultDir ? K.workspaceInheritDir(boardDefaultDir) : K.workspaceInheritGeneric}</span>
-          </Field>
-        ) : null}
-        <Field label={K.assignee}>
-          <Select
-            value={assignee || NO_PARENT}
-            onChange={(event) => setAssignee(event.target.value === NO_PARENT ? "" : event.target.value)}
-          >
-            <option value={NO_PARENT}>{K.defaultOption(resolvedDefault)}</option>
-            {(roster?.profiles ?? [])
-              .filter((profile) => profile.name !== resolvedDefault)
-              .map((profile) => (
-                <option key={profile.name} value={profile.name}>
-                  {profile.name}
-                </option>
-              ))}
-            <option value={PARKED}>{K.parkedOption}</option>
-          </Select>
-        </Field>
-        <Field label={K.skills}>
-          <Input placeholder={K.skillsPlaceholder} value={skills} onChange={(event) => setSkills(event.target.value)} />
-        </Field>
-        <div className={s.field}>
-          <span className={s.fieldLabel}>{K.model}</span>
-          <ModelOverrideField onChange={setModelOverride} value={modelOverride} />
-          <span className={s.hint}>{K.modelHint}</span>
-        </div>
-        {parents.length > 0 ? (
-          <Field label={K.parent}>
-            <Select value={parent || NO_PARENT} onChange={(event) => setParent(event.target.value === NO_PARENT ? "" : event.target.value)}>
-              <option value={NO_PARENT}>{K.noParent}</option>
-              {parents.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.title || option.id}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        ) : null}
-        <label className={s.switchLabel}>
-          <Switch label={K.goalMode} checked={goalMode} onCheckedChange={setGoalMode} />
-          {K.goalMode}
-        </label>
-        {error ? (
-          <p className={s.dangerText} role="alert">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </KanbanDialog>
-  );
-}
-
 // ── 完成说明 ─────────────────────────────────────────────────────────────
 
 /** 手动标完成时问一句完成说明（内核要求有结果才能完成），见 hooks.ts askCompletionNote。 */
@@ -971,12 +708,21 @@ export function KanbanBoardPage() {
   const error = boardQuery.error;
 
   const [openId, setOpenId] = useState<null | string>(null);
-  const [addStatus, setAddStatus] = useState<null | string>(null);
+  const [addDraft, setAddDraft] = useState<null | { lane: string; snapshot: BoardOwnershipSnapshot }>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [tenant, setTenant] = useState("");
   const [assignee, setAssignee] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+
+  const openNewTask = (lane: string) => {
+    const snapshot = ownership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
+      return;
+    }
+    setAddDraft({ lane, snapshot });
+  };
 
   const prevResetGenRef = useRef(ownership.resetGen);
   useEffect(() => {
@@ -984,16 +730,19 @@ export function KanbanBoardPage() {
       prevResetGenRef.current = ownership.resetGen;
       setSelected(new Set());
       setOpenId(null);
+      setAddDraft(null);
     }
   }, [ownership.resetGen]);
 
-  // 命令面板发来的新建请求：页面接住后清掉，重新挂载不会再打开。
+  // 命令面板发来的新建请求：等看板归属解析后绑定快照并接住，重新挂载不会再打开。
   const requestedLane = useAtomValue($newTaskLane);
   useEffect(() => {
     if (requestedLane === null) return;
-    setAddStatus(requestedLane);
+    const snapshot = ownership.capture();
+    if (!snapshot) return;
+    setAddDraft({ lane: requestedLane, snapshot });
     $newTaskLane.set(null);
-  }, [requestedLane]);
+  }, [ownership, requestedLane]);
 
   const toggleSelect = (id: string) => {
     setSelected((prev) => {
@@ -1050,31 +799,53 @@ export function KanbanBoardPage() {
 
   const moveMut = useMutation({
     mutationFn: ({
-      boardSlug: targetBoardSlug,
       id,
       result,
+      snapshot,
       status,
     }: {
-      boardSlug: string;
       id: string;
       result?: string;
+      snapshot: BoardOwnershipSnapshot;
       status: string;
-    }) => patchTask(id, result ? { result, status } : { status }, targetBoardSlug),
-    onMutate: async ({ boardSlug: targetBoardSlug, id, status }) => {
+    }) => patchTask(id, result ? { result, status } : { status }, snapshot.boardSlug),
+    onMutate: async ({ id, snapshot, status }) => {
+      const targetBoardSlug = snapshot.boardSlug;
       const key = boardKey(scope, targetBoardSlug, archived);
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanBoard | undefined, previous: undefined as KanbanBoard | undefined, snapshot };
+      }
       await qc.cancelQueries({ queryKey: key });
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanBoard | undefined, previous: undefined as KanbanBoard | undefined, snapshot };
+      }
       const previous = qc.getQueryData<KanbanBoard>(key);
-      if (previous) qc.setQueryData(key, moveCard(previous, id, status));
-      return { key, previous };
+      if (!previous) {
+        return { applied: false, key, optimistic: undefined as KanbanBoard | undefined, previous: undefined as KanbanBoard | undefined, snapshot };
+      }
+      const optimistic = moveCard(previous, id, status);
+      qc.setQueryData(key, optimistic);
+      return { applied: true, key, optimistic, previous, snapshot };
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) qc.setQueryData(context.key, context.previous);
+      if (
+        context?.applied &&
+        context.previous &&
+        getBoardEpoch(context.snapshot.boardSlug) === context.snapshot.epoch &&
+        ownership.isValid(context.snapshot) &&
+        qc.getQueryData<KanbanBoard>(context.key) === context.optimistic
+      ) {
+        qc.setQueryData(context.key, context.previous);
+      }
       kanbanNotify({ kind: "error", message: errText(err) });
     },
     onSettled: (_data, _err, vars) => {
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !ownership.isValid(vars.snapshot)) {
+        return;
+      }
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-      void qc.invalidateQueries({ queryKey: taskKey(scope, vars.boardSlug, vars.id) });
-      if (slug && slug !== vars.boardSlug) {
+      void qc.invalidateQueries({ queryKey: taskKey(scope, vars.snapshot.boardSlug, vars.id) });
+      if (slug && slug !== vars.snapshot.boardSlug) {
         void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.id) });
       }
     },
@@ -1099,21 +870,23 @@ export function KanbanBoardPage() {
       snapshot,
     }: {
       id: string;
-      snapshot: { boardSlug: string; gen: number };
+      snapshot: BoardOwnershipSnapshot;
       locks: string[];
     }) => deleteTask(id, snapshot.boardSlug),
     onSuccess: (_data, vars) => {
-      const current = qc.getQueryData<KanbanBoard>(boardKey(scope, vars.snapshot.boardSlug, archived));
-      if (current) qc.setQueryData(boardKey(scope, vars.snapshot.boardSlug, archived), removeCard(current, vars.id));
-      if (ownership.isValid(vars.snapshot)) {
-        setSelected((prev) => {
-          if (!prev.has(vars.id)) return prev;
-          const next = new Set(prev);
-          next.delete(vars.id);
-          return next;
-        });
-        setOpenId((prev) => (prev === vars.id ? null : prev));
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !ownership.isValid(vars.snapshot)) {
+        return;
       }
+      const key = boardKey(scope, vars.snapshot.boardSlug, archived);
+      const current = qc.getQueryData<KanbanBoard>(key);
+      if (current) qc.setQueryData(key, removeCard(current, vars.id));
+      setSelected((prev) => {
+        if (!prev.has(vars.id)) return prev;
+        const next = new Set(prev);
+        next.delete(vars.id);
+        return next;
+      });
+      setOpenId((prev) => (prev === vars.id ? null : prev));
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
       void qc.invalidateQueries({ queryKey: boardsKey(scope) });
     },
@@ -1134,14 +907,26 @@ export function KanbanBoardPage() {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
+    const confirmedTitle = task.title ?? "";
+    const confirmedCreatedAt = task.created_at;
     const lockKey = taskDeleteLockKey(snapshot.boardSlug, id);
     if (isTaskDeleteLocked(snapshot.boardSlug, id) || confirmingDeleteRef.current.has(lockKey)) return;
     confirmingDeleteRef.current.add(lockKey);
     try {
-      const ok = await confirm(singleTaskDeleteConfirmSpec(task.title || id, task.status));
+      const ok = await confirm(singleTaskDeleteConfirmSpec(confirmedTitle || id, task.status));
       if (!ok || !ownership.isMounted()) return;
-      if (!ownership.isValid(snapshot)) {
+      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
         kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        return;
+      }
+      const latestBoard = qc.getQueryData<KanbanBoard>(boardKey(scope, snapshot.boardSlug, archived));
+      const latestTask = latestBoard?.columns.flatMap((col) => col.tasks).find((candidate) => candidate.id === id);
+      if (
+        !latestTask ||
+        (latestTask.title ?? "") !== confirmedTitle ||
+        latestTask.created_at !== confirmedCreatedAt
+      ) {
+        kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
         return;
       }
       const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, [id]);
@@ -1169,10 +954,10 @@ export function KanbanBoardPage() {
     let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
-      if (note === null || !ownership.isValid(snapshot)) return;
+      if (note === null || getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) return;
       result = note;
     }
-    moveMut.mutate({ boardSlug: snapshot.boardSlug, id, result, status });
+    moveMut.mutate({ id, result, snapshot, status });
   };
 
   const lanesRef = useRef<HTMLDivElement>(null);
@@ -1242,7 +1027,7 @@ export function KanbanBoardPage() {
           >
             {K.orchestrationSettings}
           </Button>
-          <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => setAddStatus("triage")}>
+          <Button variant="solid" tone="accent" size="sm" leadingIcon={<CtrlPlusIcon size={16} />} onClick={() => openNewTask("triage")}>
             {K.newTask}
           </Button>
         </div>
@@ -1267,7 +1052,7 @@ export function KanbanBoardPage() {
           <div className={s.empty}>
             <NavKanbanIcon size={20} aria-hidden="true" />
             <p>{search || tenant || assignee ? K.noMatch : K.noTasks}</p>
-            <Button size="sm" variant="outline" leadingIcon={<CtrlPlusIcon size={12} />} onClick={() => setAddStatus("triage")}>
+            <Button size="sm" variant="outline" leadingIcon={<CtrlPlusIcon size={12} />} onClick={() => openNewTask("triage")}>
               {K.newTask}
             </Button>
           </div>
@@ -1283,7 +1068,7 @@ export function KanbanBoardPage() {
                 columns={columnNames}
                 deletingIds={deletingIds}
                 key={col.name}
-                onAdd={setAddStatus}
+                onAdd={openNewTask}
                 onDelete={(id) => void onDelete(id)}
                 onMove={onMove}
                 onOpen={setOpenId}
@@ -1316,7 +1101,13 @@ export function KanbanBoardPage() {
         />
       ) : null}
 
-      <NewTaskDialog onClose={() => setAddStatus(null)} ownership={ownership} parents={parentOptions} target={addStatus} />
+      <NewTaskDialog
+        onClose={() => setAddDraft(null)}
+        openSnapshot={addDraft?.snapshot ?? null}
+        ownership={ownership}
+        parents={parentOptions}
+        target={addDraft?.lane ?? null}
+      />
       <CompletionNoteDialog />
       <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} ownership={ownership} />
     </main>

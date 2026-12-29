@@ -1,15 +1,95 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChatAttachIcon, DocUploadIcon } from "@hermes/icons";
-import { Button } from "@hermes/shared-ui";
+import { ChatAttachIcon, ChatCopyIcon, DocUploadIcon } from "@hermes/icons";
+import { Button, CopyButton } from "@hermes/shared-ui";
 import { isRemoteConnection } from "@/lib/transport";
 import { estimateTask, KANBAN_ATTACHMENT_MAX_BYTES } from "@/lib/kanban/api";
 import { compactNumber, errText } from "@/lib/kanban/format";
 import { K } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
-import type { KanbanAttachment, TaskEstimate } from "@/lib/kanban/types";
-import { Section } from "./primitives";
+import {
+  SEVERITY_TONE,
+  type Diagnostic,
+  type DiagnosticAction,
+  type KanbanAttachment,
+  type TaskEstimate,
+} from "@/lib/kanban/types";
+import { Callout, Section } from "./primitives";
 import s from "./kanban.module.css";
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // 拿不到剪贴板就算了，提示照发。
+  }
+}
+
+export function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path: string }) {
+  return (
+    <div className={s.workspaceValue}>
+      <div className={s.workspaceText}>
+        {kind && kind !== "dir" ? <span className={s.chip}>{kind}</span> : null}
+        <span className={s.mono}>{path}</span>
+      </div>
+      <CopyButton text={path} variant="ghost" size="xs" aria-label="复制路径" copiedLabel="已复制">
+        复制
+      </CopyButton>
+    </div>
+  );
+}
+
+export function Diagnostics({
+  items,
+  onReclaim,
+  onUnblock,
+}: {
+  items: Diagnostic[];
+  onReclaim: () => void;
+  onUnblock: () => void;
+}) {
+  const act = (action: DiagnosticAction) => {
+    if (action.kind === "reclaim") onReclaim();
+    else if (action.kind === "unblock") onUnblock();
+    else if (action.kind === "cli_hint") {
+      void copyText(String(action.payload?.command ?? action.label));
+      kanbanNotify({ kind: "info", message: K.commandCopied });
+    }
+  };
+  return (
+    <div className={s.stack}>
+      {items.map((diag) => {
+        const actions = diag.actions.filter(
+          (action) => action.kind === "reclaim" || action.kind === "unblock" || action.kind === "cli_hint",
+        );
+        return (
+          <Callout
+            key={`${diag.kind}-${diag.last_seen_at}`}
+            title={`${diag.title}${diag.count > 1 ? ` ×${diag.count}` : ""}`}
+            tone={SEVERITY_TONE[diag.severity]}
+          >
+            <p className={s.preWrap}>{diag.detail}</p>
+            {actions.length > 0 ? (
+              <div className={s.row}>
+                {actions.map((action) => (
+                  <Button
+                    key={`${action.kind}-${action.label}`}
+                    size="xs"
+                    variant={action.suggested ? "soft" : "outline"}
+                    onClick={() => act(action)}
+                    leadingIcon={action.kind === "cli_hint" ? <ChatCopyIcon size={12} /> : undefined}
+                  >
+                    {action.label}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </Callout>
+        );
+      })}
+    </div>
+  );
+}
 
 /**
  * 附件：上传到内核；本机内核时点文件名在 Finder / 资源管理器里选中它。不直接用系统

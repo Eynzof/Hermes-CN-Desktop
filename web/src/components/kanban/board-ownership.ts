@@ -16,6 +16,7 @@ import type { BoardsResponse } from "@/lib/kanban/types";
 export interface BoardOwnershipSnapshot {
   boardSlug: string;
   gen: number;
+  epoch: number;
 }
 
 export interface KanbanBoardOwnership {
@@ -237,14 +238,19 @@ export function useKanbanBoardOwnership(
     if (parentRef.current) return parentRef.current.capture();
     const cur = stateRef.current;
     if (!cur.slug || !cur.present) return null;
-    return { boardSlug: cur.slug, gen: cur.gen };
+    return { boardSlug: cur.slug, gen: cur.gen, epoch: getBoardEpoch(cur.slug) };
   }, []);
 
   const isValid = useCallback((snapshot: BoardOwnershipSnapshot): boolean => {
     if (!stateRef.current.mounted) return false;
     if (parentRef.current) return parentRef.current.isValid(snapshot);
     const cur = stateRef.current;
-    return cur.present && cur.slug === snapshot.boardSlug && cur.gen === snapshot.gen;
+    return (
+      cur.present &&
+      cur.slug === snapshot.boardSlug &&
+      cur.gen === snapshot.gen &&
+      getBoardEpoch(snapshot.boardSlug) === snapshot.epoch
+    );
   }, []);
 
   const isMounted = useCallback((): boolean => {

@@ -8,6 +8,7 @@ import {
   bulkTasks,
   deleteTask,
   fetchProfiles,
+  getBoardEpoch,
   patchTask,
   profilesKey,
   useKanbanScope,
@@ -61,6 +62,8 @@ export function SelectionBar({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const confirmingDeleteRef = useRef(false);
   const mountedRef = useRef(true);
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -73,6 +76,9 @@ export function SelectionBar({
     totalCount = selected.size,
     snapshot?: BoardOwnershipSnapshot,
   ) => {
+    if (snapshot && (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot))) {
+      return;
+    }
     void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
     void qc.invalidateQueries({ queryKey: boardsKey(scope) });
     if (failed.length > 0) {
@@ -157,6 +163,9 @@ export function SelectionBar({
       return { failed, deletedIds, total: ids.length, snapshot };
     },
     onSuccess: ({ failed, deletedIds, total, snapshot }) => {
+      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
+        return;
+      }
       if (deletedIds.length > 0) onDeletedIds?.(deletedIds, snapshot);
       finish(failed, total, snapshot);
     },
@@ -216,14 +225,29 @@ export function SelectionBar({
       return;
     }
     if (ids.some((id) => isTaskDeleteLocked(snapshot.boardSlug, id))) return;
+    const confirmedMeta = new Map(
+      ids.map((id) => {
+        const task = tasks.get(id);
+        return [id, { createdAt: task?.created_at, title: task?.title ?? "" }] as const;
+      }),
+    );
     const runningCount = ids.filter((id) => tasks.get(id)?.status === "running").length;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
       const ok = await confirm(bulkTaskDeleteConfirmSpec(ids.length, runningCount));
       if (!ok || !mountedRef.current || !ownership.isMounted()) return;
-      if (!ownership.isValid(snapshot)) {
+      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
         kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        return;
+      }
+      const changed = ids.some((id) => {
+        const latest = tasksRef.current.get(id);
+        const expected = confirmedMeta.get(id);
+        return !latest || !expected || (latest.title ?? "") !== expected.title || latest.created_at !== expected.createdAt;
+      });
+      if (changed) {
+        kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
         return;
       }
       const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, ids);

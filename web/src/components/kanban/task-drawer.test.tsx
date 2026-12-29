@@ -464,3 +464,102 @@ it("R4 P1-1: aborts delayed requeue reclaim if board changes while comment reque
   });
   expect(writes).toEqual([{ path: "/tasks/one/comments?board=default", body: { body: "切板前备注" } }]);
 });
+
+it("R5 P0: delayed failed Move in TaskDrawer never rolls Copy B back over Replacement C, and delete confirm aborts if task title changes while open", async () => {
+  let generation: "B" | "C" = "B";
+  let holdFollowupDetail = false;
+  let rejectOldMove!: (err: Error) => void;
+  const deletedPaths: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method === "PATCH" && path.startsWith("/tasks/one")) {
+      return new Promise<T>((_resolve, reject) => {
+        rejectOldMove = reject;
+      });
+    }
+    if (opts?.method === "DELETE" && path.startsWith("/tasks/one")) {
+      deletedPaths.push(path);
+      return {} as T;
+    }
+    if (opts?.method && opts.method !== "GET") return {} as T;
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: generation === "B" ? "副本 B" : "重导入 C" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    if (holdFollowupDetail) return new Promise<T>(() => undefined);
+    return {
+      ...detail("one", false),
+      task: {
+        ...detail("one", false).task,
+        title: generation === "B" ? "Copy B" : "Replacement C",
+        status: "ready",
+      },
+    } as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // 1. 发起状态 Move（挂起 404 失败）。
+  fireEvent.click(screen.getByRole("button", { name: /状态：/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "分诊" }));
+  await waitFor(() => expect(rejectOldMove).toBeTypeOf("function"));
+
+  // 2. 移除 copy -> 同 slug 重导入为 Replacement C -> 等待抽屉加载出 Replacement C。
+  generation = "C";
+  await act(async () => {
+    client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板" }], current: "default" });
+  });
+  await act(async () => {
+    client.setQueryData(boardsKey("local"), {
+      boards: [
+        { slug: "default", name: "默认看板" },
+        { slug: "copy", name: "重导入 C" },
+      ],
+      current: "default",
+    });
+  });
+  expect(await screen.findByRole("heading", { name: "Replacement C" })).toBeTruthy();
+  holdFollowupDetail = true;
+
+  // 3. 放行旧 Move 的 404 失败：抽屉仍必须显示 Replacement C，绝不回滚写回 Copy B！
+  await act(async () => {
+    rejectOldMove(new Error("HTTP 404: board 'copy' does not exist"));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.getByRole("heading", { name: "Replacement C" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Copy B" })).toBeNull();
+  holdFollowupDetail = false;
+
+  // 4. 二次身份核对：打开删除确认框显示 Replacement C，期间缓存任务标题变化为 Replacement C2，点确认必须中止 DELETE。
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const delDlg = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  expect(delDlg.textContent).toContain("Replacement C");
+  await act(async () => {
+    client.setQueryData(taskKey("local", "copy", "one"), {
+      ...detail("one", false),
+      task: { ...detail("one", false).task, title: "Replacement C2", status: "ready" },
+    });
+  });
+  fireEvent.click(within(delDlg).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(deletedPaths).toEqual([]);
+});
