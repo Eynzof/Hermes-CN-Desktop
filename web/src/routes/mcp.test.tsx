@@ -1,23 +1,42 @@
 // @vitest-environment jsdom
 import { useLayoutEffect } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { McpServer } from "@hermes/protocol";
+import type {
+  DiscoverLocalMcpResult,
+  ResolveDiscoveredMcpResult,
+} from "@/lib/tauri-bridge-parts/mcp-discovery";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { activeProfileAtom } from "@/stores/ui";
 import { McpRoute } from "./mcp";
 
+const routeMocks = vi.hoisted(() => ({
+  reloadMcp: vi.fn().mockResolvedValue({ status: "reloaded" }),
+  createMcpServer: vi.fn(),
+  invalidateMcpServers: vi.fn().mockResolvedValue(undefined),
+  serversByProfile: {} as Record<string, McpServer[]>,
+  discover: vi.fn<(forceRefresh?: boolean) => Promise<DiscoverLocalMcpResult>>(),
+  resolve: vi.fn<(ids: string[]) => Promise<ResolveDiscoveredMcpResult>>(),
+}));
+
 vi.mock("@/hooks/use-mcp", async () => {
+  const actual = await vi.importActual<typeof import("@/hooks/use-mcp")>("@/hooks/use-mcp");
   const { useAtomValue: readAtom } = await import("jotai");
   const { activeProfileAtom: profileAtom } = await import("@/stores/ui");
   return {
-    reloadMcp: vi.fn().mockResolvedValue({ status: "reloaded" }),
+    ...actual,
+    reloadMcp: (...args: unknown[]) => routeMocks.reloadMcp(...args),
+    createMcpServer: (...args: unknown[]) => routeMocks.createMcpServer(...args),
+    useInvalidateMcpServers: () => routeMocks.invalidateMcpServers,
     useMcpServersFull: () => {
       const profile = readAtom(profileAtom);
+      const custom = routeMocks.serversByProfile[profile];
       return {
-        data: [
+        data: custom ?? [
           {
             name: profile === "profile-a" ? "srv-a" : "srv-b",
             transport: "http",
@@ -33,7 +52,7 @@ vi.mock("@/hooks/use-mcp", async () => {
       };
     },
     useAddMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
-    useDeleteMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
+    useRemoveMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
     useSetMcpEnabled: () => ({ mutate: vi.fn(), isPending: false }),
     useTestMcpServer: () => ({ mutate: vi.fn(), isPending: false }),
   };
@@ -50,10 +69,49 @@ vi.mock("@/hooks/use-mcp-oauth", () => ({
   }),
 }));
 
+beforeEach(() => {
+  routeMocks.reloadMcp.mockReset().mockResolvedValue({ status: "reloaded" });
+  routeMocks.createMcpServer.mockReset().mockResolvedValue({
+    name: "imported",
+    transport: "stdio",
+    args: [],
+    env: {},
+    enabled: true,
+  });
+  routeMocks.invalidateMcpServers.mockReset().mockResolvedValue(undefined);
+  routeMocks.discover.mockReset();
+  routeMocks.resolve.mockReset();
+  for (const key of Object.keys(routeMocks.serversByProfile)) {
+    delete routeMocks.serversByProfile[key];
+  }
+  delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+  delete (window as { __HERMES_RUNTIME__?: unknown }).__HERMES_RUNTIME__;
+});
+
 afterEach(() => {
   cleanup();
+  delete (window as { hermesDesktop?: unknown }).hermesDesktop;
+  delete (window as { __HERMES_RUNTIME__?: unknown }).__HERMES_RUNTIME__;
   vi.clearAllMocks();
 });
+
+function renderMcpRoute(profile = "default") {
+  const store = createStore();
+  store.set(activeProfileAtom, profile);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const utils = render(
+    <JotaiProvider store={store}>
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <McpRoute />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </JotaiProvider>,
+  );
+  return { ...utils, store, qc };
+}
 
 describe("McpRoute first-commit profile isolation (P0-2)", () => {
   it("unmounts open add-server dialog and draft inputs on first commit (before passive useEffect) when activeProfile switches", async () => {
@@ -62,7 +120,6 @@ describe("McpRoute first-commit profile isolation (P0-2)", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     const layoutSnapshotsOnB: string[] = [];
-    let rootEl!: HTMLElement;
     function LayoutCommitObserver() {
       const active = useAtomValue(activeProfileAtom);
       useLayoutEffect(() => {
@@ -77,7 +134,7 @@ describe("McpRoute first-commit profile isolation (P0-2)", () => {
       return null;
     }
 
-    const { container } = render(
+    render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter>
@@ -89,8 +146,6 @@ describe("McpRoute first-commit profile isolation (P0-2)", () => {
         </QueryClientProvider>
       </JotaiProvider>,
     );
-    rootEl = container;
-    void rootEl;
 
     // Open Add Server modal on Profile A and type draft values.
     fireEvent.click(screen.getByRole("button", { name: "添加服务" }));
@@ -107,5 +162,282 @@ describe("McpRoute first-commit profile isolation (P0-2)", () => {
     expect(layoutSnapshotsOnB[0]).not.toContain("profile-a-secret-mcp");
     expect(layoutSnapshotsOnB[0]).toContain("srv-b");
     expect(screen.queryByPlaceholderText("例如 filesystem")).toBeNull();
+  });
+});
+
+describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
+  it("auto-scans on mount in Tauri mode, renders banner on empty list, and imports only selected items", async () => {
+    routeMocks.serversByProfile.default = [];
+    routeMocks.discover.mockResolvedValue({
+      enabled: true,
+      isolated: false,
+      generatedAtMs: 1234,
+      warnings: [],
+      servers: [
+        {
+          id: "claude-code:github",
+          name: "github",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-github"],
+          envKeys: [{ key: "GITHUB_TOKEN", sensitive: true, preview: "已脱敏" }],
+          headerKeys: [],
+        },
+        {
+          id: "cursor:filesystem",
+          name: "filesystem",
+          sourceTool: "Cursor",
+          sourceTools: ["Cursor"],
+          sourcePath: "~/.cursor/mcp.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+          envKeys: [],
+          headerKeys: [],
+        },
+      ],
+    });
+    routeMocks.resolve.mockResolvedValue({
+      servers: [
+        {
+          id: "claude-code:github",
+          name: "github",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-github"],
+          env: { GITHUB_TOKEN: "ghp_resolved_secret" },
+        },
+      ],
+      missingIds: [],
+    });
+
+    Object.defineProperty(window, "hermesDesktop", {
+      configurable: true,
+      value: {
+        windowType: "tauri",
+        mcpDiscovery: {
+          discover: routeMocks.discover,
+          resolve: routeMocks.resolve,
+        },
+      },
+    });
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "managed" };
+
+    renderMcpRoute("default");
+
+    // Auto-scan fires automatically on mount with forceRefresh = false.
+    await waitFor(() => {
+      expect(routeMocks.discover).toHaveBeenCalledWith(false);
+    });
+
+    // Discovery banner appears even when configured server list is empty.
+    expect(await screen.findByText("在本机发现 2 个可导入的 MCP 服务")).toBeTruthy();
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText("Cursor")).toBeTruthy();
+
+    // Open confirmation dialog via 「选择导入…」.
+    fireEvent.click(screen.getByRole("button", { name: "选择导入…" }));
+    expect(screen.getByText("GITHUB_TOKEN · 已脱敏")).toBeTruthy();
+
+    // Uncheck filesystem, keep github checked, and confirm.
+    const fsCheckbox = screen.getByRole("checkbox", { name: /filesystem/ }) as HTMLInputElement;
+    fireEvent.click(fsCheckbox);
+    expect(fsCheckbox.checked).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "导入所选（1 个）" }));
+
+    await waitFor(() => {
+      expect(routeMocks.resolve).toHaveBeenCalledWith(["claude-code:github"]);
+    });
+    await waitFor(() => {
+      expect(routeMocks.createMcpServer).toHaveBeenCalledTimes(1);
+    });
+    expect(routeMocks.createMcpServer).toHaveBeenCalledWith(
+      {
+        name: "github",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        env: { GITHUB_TOKEN: "ghp_resolved_secret" },
+      },
+      "default",
+    );
+    await waitFor(() => {
+      expect(routeMocks.reloadMcp).toHaveBeenCalledTimes(1);
+      expect(routeMocks.reloadMcp).toHaveBeenCalledWith("default");
+    });
+    expect(await screen.findByText(/已导入 1 个 MCP 服务（github）/)).toBeTruthy();
+  });
+
+  it("supports dismissing banner and manual force-refresh rescan", async () => {
+    routeMocks.serversByProfile.default = [];
+    routeMocks.discover.mockResolvedValue({
+      enabled: true,
+      isolated: false,
+      generatedAtMs: 1234,
+      warnings: [],
+      servers: [
+        {
+          id: "codex:docs",
+          name: "docs",
+          sourceTool: "Codex",
+          sourceTools: ["Codex"],
+          sourcePath: "~/.codex/config.toml",
+          transport: "http",
+          args: [],
+          url: "https://docs.example/mcp",
+          envKeys: [],
+          headerKeys: [],
+        },
+      ],
+    });
+
+    Object.defineProperty(window, "hermesDesktop", {
+      configurable: true,
+      value: {
+        windowType: "tauri",
+        mcpDiscovery: {
+          discover: routeMocks.discover,
+          resolve: routeMocks.resolve,
+        },
+      },
+    });
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "managed" };
+
+    renderMcpRoute("default");
+    expect(await screen.findByText("在本机发现 1 个可导入的 MCP 服务")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "暂不导入" }));
+    expect(screen.queryByText("在本机发现 1 个可导入的 MCP 服务")).toBeNull();
+
+    // Clicking 「重新扫描」 forces a fresh scan and opens the modal.
+    fireEvent.click(screen.getByRole("button", { name: "重新扫描" }));
+    await waitFor(() => {
+      expect(routeMocks.discover).toHaveBeenCalledWith(true);
+    });
+    expect(await screen.findByText("从本机其他工具导入 MCP 服务")).toBeTruthy();
+  });
+
+  it("gracefully omits desktop-only scan and controls in Web mode", () => {
+    routeMocks.serversByProfile.default = [];
+    renderMcpRoute("default");
+
+    expect(routeMocks.discover).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
+    expect(screen.queryByText(/在本机发现/)).toBeNull();
+  });
+
+  it("preserves partial import failures when reloadMcp degrades and never flashes scan button in isolated mode", async () => {
+    routeMocks.serversByProfile.default = [];
+    // Verify no button flicker while isolated discovery is still loading or resolved as disabled.
+    let resolveIsolated!: (val: DiscoverLocalMcpResult) => void;
+    routeMocks.discover.mockReturnValue(
+      new Promise<DiscoverLocalMcpResult>((resolve) => {
+        resolveIsolated = resolve;
+      }),
+    );
+    Object.defineProperty(window, "hermesDesktop", {
+      configurable: true,
+      value: {
+        windowType: "tauri",
+        mcpDiscovery: {
+          discover: routeMocks.discover,
+          resolve: routeMocks.resolve,
+        },
+      },
+    });
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "managed" };
+
+    renderMcpRoute("default");
+    expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
+
+    await act(async () => {
+      resolveIsolated({
+        enabled: false,
+        isolated: true,
+        generatedAtMs: 1,
+        servers: [],
+        warnings: [],
+      });
+    });
+    expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
+    cleanup();
+
+    // Now verify partial failure details survive reloadMcp failure/confirm_required.
+    routeMocks.discover.mockResolvedValue({
+      enabled: true,
+      isolated: false,
+      generatedAtMs: 1234,
+      warnings: [],
+      servers: [
+        {
+          id: "claude-code:ok-srv",
+          name: "ok-srv",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "ok"],
+          envKeys: [],
+          headerKeys: [],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "bad"],
+          envKeys: [],
+          headerKeys: [],
+        },
+      ],
+    });
+    routeMocks.resolve.mockResolvedValue({
+      servers: [
+        {
+          id: "claude-code:ok-srv",
+          name: "ok-srv",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "ok"],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "bad"],
+        },
+      ],
+      missingIds: [],
+    });
+    routeMocks.createMcpServer.mockImplementation(async (body: { name: string }) => {
+      if (body.name === "bad-srv") throw new Error("配置被安全规则拦截");
+      return {
+        name: body.name,
+        transport: "stdio",
+        args: [],
+        env: {},
+        enabled: true,
+      };
+    });
+    routeMocks.reloadMcp.mockRejectedValue(new Error("ws closed"));
+
+    renderMcpRoute("default");
+    fireEvent.click(await screen.findByRole("button", { name: "选择导入…" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入所选（2 个）" }));
+
+    const noticeText = await screen.findByText(/bad-srv（配置被安全规则拦截）/);
+    expect(noticeText.textContent).toContain("已导入 1 个服务（ok-srv）");
+    expect(noticeText.textContent).toContain("没能立即生效");
   });
 });

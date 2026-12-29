@@ -604,6 +604,8 @@ pub fn run_with_extensions(
             commands::local_gateways::local_gateways_discover,
             commands::local_gateways::import_allowlisted_env_key,
             commands::local_subscriptions::local_subscriptions_discover,
+            commands::mcp_discovery::discover_local_mcp_servers,
+            commands::mcp_discovery::resolve_discovered_mcp_servers,
             commands::api_proxy::api_request,
             commands::api_proxy::external_request,
             commands::api_proxy::upload_file,

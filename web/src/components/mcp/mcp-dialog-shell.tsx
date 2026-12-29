@@ -8,6 +8,7 @@ export interface McpDialogShellProps {
   title: ReactNode;
   /** 进行中：禁止 Esc / 点遮罩关闭，避免请求途中丢状态。 */
   busy?: boolean;
+  dialogClassName?: string;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -21,6 +22,7 @@ export function McpDialogShell({
   open,
   title,
   busy = false,
+  dialogClassName,
   onClose,
   footer,
   children,
@@ -35,7 +37,7 @@ export function McpDialogShell({
       <Dialog.Portal>
         <Dialog.Overlay />
         <Dialog.Content
-          className={s.dialog}
+          className={dialogClassName ? `${s.dialog} ${dialogClassName}` : s.dialog}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
           }}
