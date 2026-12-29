@@ -2,9 +2,10 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { devRuntimeRoot } from "./dev-runtime-root.mjs";
 
 function usage() {
   console.log(`Usage: node scripts/install-local-runtime.mjs [--source ../Hermes-CN-Core] [--force]
@@ -82,25 +83,6 @@ function findPython() {
   throw new Error("Python 3.14+ was not found. Set PYTHON=/path/to/python3.14 and retry.");
 }
 
-function dataDir() {
-  if (process.env.HERMES_DESKTOP_RUNTIME_ROOT) {
-    return dirname(process.env.HERMES_DESKTOP_RUNTIME_ROOT);
-  }
-  if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Application Support");
-  }
-  if (process.platform === "win32") {
-    return process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
-  }
-  return process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share");
-}
-
-function runtimeRoot() {
-  return process.env.HERMES_DESKTOP_RUNTIME_ROOT
-    ? resolve(process.env.HERMES_DESKTOP_RUNTIME_ROOT)
-    : join(dataDir(), "cn.org.hermesagent.desktop", "dev-runtime");
-}
-
 function platformName() {
   if (process.platform === "win32") return "win32";
   if (process.platform === "darwin") return "darwin";
@@ -144,7 +126,7 @@ if (!existsSync(join(sourceRoot, "pyproject.toml"))) {
   throw new Error(`Hermes-CN-Core source checkout not found: ${sourceRoot}`);
 }
 
-const root = runtimeRoot();
+const root = devRuntimeRoot();
 const versionsRoot = join(root, "versions");
 const currentPath = join(root, "current.json");
 const kernelVersion = readProjectVersion();

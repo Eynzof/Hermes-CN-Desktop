@@ -424,7 +424,8 @@ def dev_runtime_root() -> Path:
 
     Mirrors devRuntimeRoot() from scripts/tauri-dev-managed.mjs.
     """
-    env_root = os.environ.get("HERMES_DESKTOP_RUNTIME_ROOT")
+    root_key = os.environ.get("HERMES_DESKTOP_RUNTIME_ROOT_ENV") or "HERMES_DESKTOP_RUNTIME_ROOT"
+    env_root = os.environ.get(root_key)
     if env_root:
         return Path(env_root).resolve()
 

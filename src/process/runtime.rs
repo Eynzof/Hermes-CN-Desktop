@@ -305,12 +305,29 @@ fn runtime_binary_names() -> Vec<String> {
     ]
 }
 
+/// Build with `HERMES_DESKTOP_RUNTIME_ROOT_ENV` to select a different variable
+/// for the runtime root. At launch only that variable is consulted.
+pub const RUNTIME_ROOT_ENV: &str = runtime_root_env(option_env!("HERMES_DESKTOP_RUNTIME_ROOT_ENV"));
+
+const fn runtime_root_env(configured: Option<&'static str>) -> &'static str {
+    match configured {
+        Some(name) if !name.is_empty() => name,
+        _ => "HERMES_DESKTOP_RUNTIME_ROOT",
+    }
+}
+
+fn runtime_root_override(name: &str) -> Option<PathBuf> {
+    let value = std::env::var(name).ok()?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
 /// Get the runtime root directory.
 ///
 /// This is the single containment root for the desktop-managed Hermes
 /// environment: installed agent runtime versions, downloads, gateway runtime
 /// files, and the isolated HERMES_HOME all live under this directory.
-/// `HERMES_DESKTOP_RUNTIME_ROOT` may move the whole tree, but individual
+/// [`RUNTIME_ROOT_ENV`] may move the whole tree, but individual
 /// subdirectories are intentionally not independently overridable.
 ///
 /// On a fresh Windows release install the root is anchored under the
@@ -322,13 +339,7 @@ fn runtime_binary_names() -> Vec<String> {
 pub fn runtime_root() -> PathBuf {
     // Explicit override always wins (dev / tests / power users / escape hatch).
     // Read fresh on every call so tooling can redirect the whole tree at will.
-    if let Ok(override_path) = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT") {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    NON_OVERRIDE_RUNTIME_ROOT.clone()
+    runtime_root_override(RUNTIME_ROOT_ENV).unwrap_or_else(|| NON_OVERRIDE_RUNTIME_ROOT.clone())
 }
 
 /// Resolved (non-override) runtime root, computed once. The probing it does
@@ -375,10 +386,13 @@ fn portable_anchor_dir_from_exe(exe: &Path) -> Option<PathBuf> {
 /// The historical anchor: `<OS data dir>/cn.org.hermesagent.desktop/<runtime>`.
 /// Used for existing Windows installs, all non-Windows platforms, and dev.
 fn legacy_appdata_runtime_root() -> PathBuf {
-    let base = resolve_runtime_data_base(dirs::data_dir(), dirs::home_dir()).expect(
-        "无法确定可写的数据目录：系统数据目录与用户主目录都不可用。\
-         请设置环境变量 HERMES_DESKTOP_RUNTIME_ROOT 指向一个可写目录后重试。",
-    );
+    let base =
+        resolve_runtime_data_base(dirs::data_dir(), dirs::home_dir()).unwrap_or_else(|err| {
+            panic!(
+                "无法确定可写的数据目录：系统数据目录与用户主目录都不可用。\
+                请设置环境变量 {RUNTIME_ROOT_ENV} 指向一个可写目录后重试。: {err:?}"
+            )
+        });
     base.join("cn.org.hermesagent.desktop")
         .join(runtime_subdir_name())
 }
@@ -2077,6 +2091,7 @@ async fn smoke_check_runtime(executable_path: &Path) -> Result<(), String> {
             .current_dir(workdir)
             .args(["gateway", "--help"])
             .env("HERMES_HOME", smoke_home.path())
+            .envs(super::managed_env::policy_env())
             .env("HERMES_DISABLE_LAZY_INSTALLS", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3318,9 +3333,47 @@ mod tests {
 
     #[test]
     #[serial]
+    fn runtime_root_override_reads_only_the_selected_key() {
+        let default = runtime_root_env(None);
+        let custom = runtime_root_env(Some("TEST_DESKTOP_RUNTIME_ROOT"));
+        assert_eq!(default, "HERMES_DESKTOP_RUNTIME_ROOT");
+        assert_eq!(runtime_root_env(Some("")), default);
+        assert_eq!(custom, "TEST_DESKTOP_RUNTIME_ROOT");
+
+        let previous = [default, custom].map(|key| (key, std::env::var_os(key)));
+        let first = TempDir::new().unwrap();
+        let second = TempDir::new().unwrap();
+        std::env::set_var(default, first.path());
+        std::env::remove_var(custom);
+        let missing = runtime_root_override(custom);
+        std::env::set_var(custom, "   ");
+        let blank = runtime_root_override(custom);
+        std::env::set_var(custom, format!("  {}  ", second.path().display()));
+        let roots = [default, custom].map(runtime_root_override);
+        for (key, value) in previous {
+            if let Some(value) = value {
+                std::env::set_var(key, value);
+            } else {
+                std::env::remove_var(key);
+            }
+        }
+
+        assert_eq!(missing, None);
+        assert_eq!(blank, None);
+        assert_eq!(
+            roots,
+            [
+                Some(first.path().to_owned()),
+                Some(second.path().to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    #[serial]
     fn desktop_cli_dir_is_where_the_shim_is_written() {
         let tmp = TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(RUNTIME_ROOT_ENV, tmp.path());
         assert_eq!(desktop_cli_dir(), tmp.path().join("desktop-bin"));
         let exe = tmp.path().join("runtime-exe");
         fs::write(&exe, b"").unwrap();
@@ -3333,7 +3386,7 @@ mod tests {
             std::env::split_paths(&out).next().unwrap(),
             tmp.path().join("desktop-bin")
         );
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
     }
 
     use super::*;
@@ -3624,17 +3677,17 @@ mod tests {
     #[serial]
     fn shim_failure_does_not_report_failed_activation_after_record_is_published() {
         let root = TempDir::new().unwrap();
-        let previous = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        let previous = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
         // A file occupies the directory name, reproducing a blocked shim write.
         fs::write(root.path().join("desktop-bin"), b"locked").unwrap();
         let record = fixture_install_record("0.21.0", 19);
         let result = publish_current_record(&record);
         let published = fs::read_to_string(current_record_path()).unwrap();
         if let Some(value) = previous {
-            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+            std::env::set_var(RUNTIME_ROOT_ENV, value);
         } else {
-            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+            std::env::remove_var(RUNTIME_ROOT_ENV);
         }
         assert!(result.is_ok());
         let published: RuntimeInstallRecord = serde_json::from_str(&published).unwrap();
@@ -3712,7 +3765,7 @@ mod tests {
     #[serial]
     fn runtime_root_override_moves_the_entire_desktop_runtime_tree() {
         let tmp = TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(RUNTIME_ROOT_ENV, tmp.path());
 
         assert_eq!(runtime_root(), tmp.path());
         assert_eq!(hermes_home_dir(), tmp.path().join("hermes-home"));
@@ -3723,7 +3776,7 @@ mod tests {
         );
         assert_ne!(managed_host_state_dir(), gateway_lock_dir());
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
     }
 
     // -------- non-override runtime-root policy (decide_non_override_root) --------
@@ -4019,7 +4072,7 @@ mod tests {
         // With the old `versions.join("..")` behavior, this file made the
         // escaped runtime root look like a valid rollback target.
         std::fs::write(runtime_root.join(primary_runtime_name()), b"outside").unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
         let current = RuntimeInstallRecord {
             schema_version: MANIFEST_SCHEMA_VERSION,
@@ -4044,7 +4097,7 @@ mod tests {
         let result = rollback_candidate();
         let after = read_current_record();
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         assert!(!result.ok);
         assert!(result
             .error
@@ -4063,11 +4116,11 @@ mod tests {
         let runtime_root = temp.path().join("runtime-root");
         let versions = runtime_root.join("versions");
         std::fs::create_dir_all(&versions).unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
         let error = validate_runtime_target(&versions).unwrap_err();
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         assert!(error.contains("outside versions root"));
         assert!(versions.exists());
     }
@@ -4084,11 +4137,11 @@ mod tests {
         std::fs::create_dir_all(&runtime_root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         symlink(&outside, runtime_root.join("versions")).unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
         let error = ensure_managed_subdir(&versions_root(), "versions").unwrap_err();
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         assert!(error.contains("escapes runtime root"));
         assert!(outside.exists());
     }
@@ -4107,11 +4160,11 @@ mod tests {
         std::fs::write(&outside, b"preserve").unwrap();
         let cache_target = downloads.join("1.2.3.zip");
         symlink(&outside, &cache_target).unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
         let error = prepare_runtime_cache_target(&cache_target).unwrap_err();
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         assert!(error.contains("symlinked runtime cache"));
         assert_eq!(std::fs::read(outside).unwrap(), b"preserve");
     }
@@ -4120,7 +4173,7 @@ mod tests {
     #[serial]
     fn read_current_record_migrates_legacy_local_source_schema() {
         let tmp = TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(RUNTIME_ROOT_ENV, tmp.path());
 
         let runtime_version = "dev-local-0.14.0-abcdef123456-dirty-deadbeef0000";
         let runtime_dir = tmp.path().join("versions").join(runtime_version);
@@ -4167,7 +4220,7 @@ mod tests {
         assert!(rewritten.contains(r#""runtimeVersion": "dev-local-0.14.0"#));
         assert!(!rewritten.contains(r#""upstreamRepo""#));
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
     }
 
     fn long_running_command() -> Command {
@@ -4229,7 +4282,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("runtime-root");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &root);
         let executable = dir.path().join(primary_runtime_name());
         std::fs::write(
             &executable,
@@ -4242,7 +4295,7 @@ mod tests {
         std::fs::set_permissions(&executable, perms).unwrap();
 
         let result = smoke_check_runtime(&executable).await;
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         result.expect("smoke check should use executable parent as cwd");
 
         let used = PathBuf::from(fs::read_to_string(dir.path().join("used-home.txt")).unwrap());
@@ -4325,12 +4378,12 @@ mod tests {
     fn runtime_staging_dir_lives_under_versions_root() {
         let dir = TempDir::new().unwrap();
         let runtime_root = dir.path().join("runtime-root");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
 
         let staging = create_runtime_staging_dir().expect("staging dir should be created");
         let staging_path = staging.path().to_path_buf();
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
 
         assert!(
             staging_path.starts_with(runtime_root.join("versions")),
@@ -5226,13 +5279,13 @@ esac
         let resource = dir.path().join("resources");
         let (manifest, pem) = write_test_bundle(&resource, COMPATIBLE_RUNTIME);
 
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
 
         let result = install_bundled_runtime_if_needed(Some(&resource)).await;
 
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
 
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
@@ -5331,7 +5384,7 @@ esac
             fs::create_dir_all(&bundled_skill).unwrap();
             fs::write(bundled_skill.join("SKILL.md"), b"---\nname: demo\n---\n").unwrap();
 
-            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+            std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
             std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
             write_json_file(&current_record_path(), &current).unwrap();
             let original_record = fs::read(current_record_path()).unwrap();
@@ -5340,7 +5393,7 @@ esac
             let after = read_current_record();
             let after_record = fs::read(current_record_path()).unwrap();
             std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
-            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+            std::env::remove_var(RUNTIME_ROOT_ENV);
 
             assert!(
                 result.ok,
@@ -5404,7 +5457,7 @@ esac
             "37f4d6d615188f1e84bd361a0292e2a26376d72225b2420e5e91a62e7b2ebd0c".to_string();
         sign_manifest(&key, &mut manifest);
 
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
         std::env::set_var("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "1");
 
@@ -5442,7 +5495,7 @@ esac
         let after = read_current_record();
 
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         std::env::remove_var("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME");
 
         assert!(result.ok, "unexpected error: {:?}", result.error);
@@ -5498,7 +5551,7 @@ esac
             "37f4d6d615188f1e84bd361a0292e2a26376d72225b2420e5e91a62e7b2ebd0c".to_string();
         sign_manifest(&key, &mut manifest);
 
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
         std::env::set_var("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "0");
 
@@ -5535,7 +5588,7 @@ esac
             read_json_file(&runtime_root.join(LOCAL_SOURCE_ARCHIVE_FILE));
 
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
         std::env::remove_var("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME");
 
         assert!(result.ok, "unexpected error: {:?}", result.error);
@@ -5610,13 +5663,13 @@ esac
         sign_manifest(&key, &mut manifest);
         write_json_file(&bundled_manifest_path(&bundled), &manifest).unwrap();
 
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &runtime_root);
+        std::env::set_var(RUNTIME_ROOT_ENV, &runtime_root);
         std::env::set_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", pem);
 
         let result = install_bundled_runtime_if_needed(Some(&resource)).await;
 
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(RUNTIME_ROOT_ENV);
 
         assert!(result.ok, "unexpected install error: {:?}", result.error);
         let installed = result.installed.expect("runtime should be installed");
@@ -5753,7 +5806,7 @@ esac
     fn manifest_urls_share_the_channel_before_config_is_saved() {
         let root = TempDir::new().unwrap();
         let names = [
-            "HERMES_DESKTOP_RUNTIME_ROOT",
+            RUNTIME_ROOT_ENV,
             "HERMES_UPDATE_CHANNEL",
             "HERMES_UPDATE_RUNTIME_BASE_URL",
             "HERMES_UPDATE_RUNTIME_MANIFEST_URL",
@@ -5771,7 +5824,7 @@ esac
         for name in names {
             std::env::remove_var(name);
         }
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
         std::env::set_var("HERMES_UPDATE_CHANNEL", "canary");
         let runtime_url = configured_manifest_url();
         let ui_url = crate::process::ui_update::ui_manifest_url();

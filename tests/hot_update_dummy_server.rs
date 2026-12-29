@@ -33,6 +33,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
 
+use hermes_agent_cn::process::runtime::RUNTIME_ROOT_ENV;
 use hermes_agent_cn::process::ui_update::{
     check_ui_update, install_ui_update, rollback_ui_update, ui_serving_version_dir,
     UiInstallUpdateResult, UiUpdateManifest,
@@ -327,11 +328,11 @@ fn ui_hot_update_against_dummy_server() {
     // -- env isolation -------------------------------------------------------
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().to_path_buf();
-    let prev_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").ok();
+    let prev_root = std::env::var(RUNTIME_ROOT_ENV).ok();
     let prev_key = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM").ok();
     let prev_manifest = std::env::var("HERMES_UI_UPDATE_MANIFEST_URL").ok();
     let prev_http = std::env::var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT").ok();
-    set_env("HERMES_DESKTOP_RUNTIME_ROOT", &root.to_string_lossy());
+    set_env(RUNTIME_ROOT_ENV, &root.to_string_lossy());
     set_env("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", "1");
 
     // -- throwaway keypair (deterministic seed, like the unit tests) ---------
@@ -448,7 +449,7 @@ fn ui_hot_update_against_dummy_server() {
     assert!(first_dir.join("index.html").is_file());
 
     // -- restore env ----------------------------------------------------------
-    restore_env("HERMES_DESKTOP_RUNTIME_ROOT", prev_root);
+    restore_env(RUNTIME_ROOT_ENV, prev_root);
     restore_env("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", prev_key);
     restore_env("HERMES_UI_UPDATE_MANIFEST_URL", prev_manifest);
     restore_env("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", prev_http);

@@ -20,6 +20,9 @@
 use std::path::Path;
 use std::process::Command;
 
+const MANAGED_DIR: &str = "HERMES_MANAGED_DIR";
+const CONFIG_BACKEND: &str = "HERMES_CONFIG_BACKEND";
+
 /// Keys the desktop wires explicitly on child spawns. `.env` contents must
 /// never rewire them, no matter where the injection call sits relative to
 /// the explicit `.env(...)` calls. `HERMES_YOLO_MODE` in particular is a
@@ -27,6 +30,9 @@ use std::process::Command;
 /// `PATH` decides which executables the child resolves.
 const RESERVED_KEYS: &[&str] = &[
     "HERMES_HOME",
+    MANAGED_DIR,
+    CONFIG_BACKEND,
+    crate::process::runtime::RUNTIME_ROOT_ENV,
     "HERMES_YOLO_MODE",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     "HERMES_DASHBOARD_TUI",
@@ -50,7 +56,18 @@ const RESERVED_KEYS: &[&str] = &[
 const RESERVED_PREFIX: &str = "HERMES_DESKTOP_";
 
 fn is_reserved(key: &str) -> bool {
-    RESERVED_KEYS.contains(&key) || key.starts_with(RESERVED_PREFIX)
+    // Windows folds environment names. Reserve the policy keys in every
+    // casing on all platforms, keeping other Unix variables case-sensitive.
+    let matches = |name: &str| {
+        if cfg!(windows) || matches!(name, MANAGED_DIR | CONFIG_BACKEND) {
+            key.eq_ignore_ascii_case(name)
+        } else {
+            key == name
+        }
+    };
+    RESERVED_KEYS.iter().copied().any(matches)
+        || key.starts_with(RESERVED_PREFIX)
+        || (cfg!(windows) && key.to_ascii_uppercase().starts_with(RESERVED_PREFIX))
 }
 
 /// What was read from a `.env`, and what was not. Only `vars` holds values:
@@ -362,6 +379,42 @@ mod tests {
             "HERMES_YOLO_MODE=1\nHERMES_HOME=/elsewhere\nHERMES_DESKTOP_API_PORT=9119\nPATH=/evil\nTAVILY_API_KEY=ok\n",
         );
         assert_eq!(read(&dir), vec![("TAVILY_API_KEY".into(), "ok".into())]);
+    }
+
+    #[test]
+    fn policy_keys_cannot_be_supplied_or_overridden_by_dotenv() {
+        let dir = home_with_env(
+            "HERMES_MANAGED_DIR=untrusted\nexport Hermes_Managed_Dir=other\n\
+             HERMES_CONFIG_BACKEND=file\nhermes_Config_Backend=other\nKEEP=value\n",
+        );
+        assert_eq!(read(&dir), vec![pair("KEEP", "value")]);
+
+        let mut cmd = Command::new("test");
+        cmd.env("HERMES_MANAGED_DIR", "configured")
+            .env("HERMES_CONFIG_BACKEND", "configured");
+        inject_env_file(&mut cmd, dir.path().to_str().unwrap(), "test");
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(
+            env,
+            vec![
+                (
+                    OsStr::new("HERMES_CONFIG_BACKEND"),
+                    Some(OsStr::new("configured"))
+                ),
+                (
+                    OsStr::new("HERMES_MANAGED_DIR"),
+                    Some(OsStr::new("configured"))
+                ),
+                (OsStr::new("KEEP"), Some(OsStr::new("value"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn desktop_keys_follow_platform_case_rules() {
+        assert!(is_reserved(crate::process::runtime::RUNTIME_ROOT_ENV));
+        assert_eq!(is_reserved("Path"), cfg!(windows));
+        assert_eq!(is_reserved("Hermes_Desktop_Test"), cfg!(windows));
     }
 
     #[test]

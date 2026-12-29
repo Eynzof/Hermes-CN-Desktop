@@ -1,0 +1,756 @@
+//! Shared desktop startup and Tauri command registration.
+
+mod startup;
+use startup::*;
+
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::background::{self, CloseWindowBehavior};
+use crate::bootstrap::{
+    acquire_managed_backend, connect_local_backend, connect_remote_backend, finalize_bootstrap,
+    finalize_bootstrap_with_native_gateway, finalize_offline_bootstrap, record_bootstrap_error,
+};
+use crate::commands;
+use crate::commands::profiles::read_active_profile_sticky;
+use crate::connection::{self, ConnectionBackend, ConnectionMode};
+use crate::desktop_control;
+use crate::process::{instance, runtime};
+use crate::state::AppState;
+use crate::system_resume;
+use crate::tray;
+
+fn desktop_builder<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    app_state: AppState,
+    extend: impl FnOnce(tauri::Builder<R>) -> tauri::Builder<R>,
+) -> tauri::Builder<R> {
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(app_state);
+    extend(builder)
+}
+
+/// Run the desktop with additional Tauri plugins. The binary supplies its
+/// own context (including capabilities), evaluated only after startup checks.
+/// Register custom commands on a plugin. The desktop installs its application
+/// setup and invoke handler after this hook.
+///
+/// ```no_run
+/// #[tauri::command]
+/// fn ping() -> &'static str { "pong" }
+///
+/// hermes_agent_cn::run_with_extensions(|| tauri::generate_context!(), |builder| {
+///     builder.plugin(tauri::plugin::Builder::<_>::new("example")
+///         .invoke_handler(tauri::generate_handler![ping])
+///         .build())
+/// });
+/// ```
+pub fn run_with_extensions(
+    context: impl FnOnce() -> tauri::Context<tauri::Wry>,
+    extend: impl FnOnce(tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>,
+) {
+    if let Some(code) = runtime::verify_runtime_zip_cli_if_requested() {
+        std::process::exit(code);
+    }
+
+    #[cfg(windows)]
+    if commands::app_update::run_windows_updater_helper_if_requested() {
+        return;
+    }
+
+    env_logger::init();
+    install_panic_log();
+
+    // Windows: keep the WebView2 user-data folder (network cache, IndexedDB,
+    // service workers, GPU cache — all of which grow over time) under the same
+    // converged runtime root as everything else, instead of letting it default
+    // to %LOCALAPPDATA%\cn.org.hermesagent.desktop\EBWebView on C:. WebView2
+    // honors WEBVIEW2_USER_DATA_FOLDER; it must be set before the webview
+    // environment is created, so do it first thing in main().
+    #[cfg(windows)]
+    {
+        let webview_dir = runtime::runtime_root().join("webview2");
+        let _ = fs::create_dir_all(&webview_dir);
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
+    }
+
+    // Single-instance guard per runtime root (issue #366): a second launch
+    // against the SAME data root focuses the incumbent window and exits;
+    // distinct roots (portable copies side by side) keep coexisting. The
+    // Release it in RunEvent::Exit, before Tauri spawns a replacement process.
+    // Holding it until process exit makes a restart look like a second launch.
+    let launched_at_login = crate::autostart::launched_at_login();
+    // 只对这次启动有效，不传给内核等子进程。
+    std::env::remove_var(crate::autostart::RELAUNCH_ENV);
+    let mut instance_guard = match instance::try_acquire() {
+        instance::SingleInstance::Acquired(guard) => Some(guard),
+        instance::SingleInstance::AlreadyRunning => {
+            log::info!(
+                "another desktop instance owns {}; requesting focus and exiting",
+                runtime::runtime_root().display()
+            );
+            // 登录项启动时应用已经开着（系统恢复了上次的窗口），不用抢到前台。
+            if !launched_at_login {
+                instance::notify_running_instance();
+            }
+            return;
+        }
+        instance::SingleInstance::Unavailable(reason) => {
+            // Fail open: the guard must never lock users out of their app.
+            log::warn!("single-instance lock unavailable ({reason}); continuing");
+            None
+        }
+    };
+
+    let app_state = AppState::new();
+    let quit_requested = Arc::new(AtomicBool::new(false));
+    let close_quit_requested = Arc::clone(&quit_requested);
+    let tray_available = Arc::new(AtomicBool::new(false));
+    let setup_tray_available = Arc::clone(&tray_available);
+    let close_tray_available = Arc::clone(&tray_available);
+
+    let builder = desktop_builder(tauri::Builder::default(), app_state, extend);
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        if webview.label() == tray::MAIN_WINDOW_LABEL {
+            log::warn!("Main WebView WebContent process terminated; arming reload self-heal");
+            if tray::main_window_hidden_to_tray() {
+                tray::mark_web_content_terminated();
+            } else if let Err(err) = webview.reload() {
+                log::warn!("Immediate reload after WebContent termination failed: {err}");
+                tray::mark_web_content_terminated();
+            }
+        }
+    });
+    let app = builder
+        // Track B UI hot update: serve the webview from the writable
+        // `ui/versions/<v>/` tree (signed `appVersionFloor` gate + path-traversal
+        // guard, embedded frontendDist fallback, dev bypass) so the React UI can
+        // update without touching the kernel or the shell binary.
+        .register_asynchronous_uri_scheme_protocol("hermesui", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            tauri::async_runtime::spawn(async move {
+                let response = build_hermesui_response(&app, &path);
+                responder.respond(response);
+            });
+        })
+        .setup(move |app| {
+            let _ = app.state::<AppState>().desktop.set(app.handle().clone());
+            use tauri::Manager;
+            let state = app.state::<AppState>();
+            commands::software_update::initialize(app.handle().clone());
+
+            // Create the main window: production loads the hot-updatable UI
+            // through the `hermesui:` custom scheme; dev builds keep the Vite
+            // dev server (http://localhost:9545) so HMR is unaffected.
+            let window_url = match resolve_dev_url() {
+                Some(dev_url) => tauri::WebviewUrl::External(
+                    dev_url.parse().expect("valid dev URL"),
+                ),
+                None => tauri::WebviewUrl::CustomProtocol(
+                    "hermesui://localhost/index.html"
+                        .parse()
+                        .expect("valid hermesui URL"),
+                ),
+            };
+            let window_builder = tauri::WebviewWindowBuilder::new(app, tray::MAIN_WINDOW_LABEL, window_url)
+                .title("Hermes Agent 中文社区桌面版")
+                .inner_size(1240.0, 820.0)
+                .min_inner_size(960.0, 680.0)
+                // 收到托盘后页面还要发通知、刷新状态；系统默认几分钟后会把隐藏的页面整个暂停。
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
+            #[cfg(target_os = "macos")]
+            let window_builder = window_builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(14.0, 28.0));
+            // 开机自启时不弹主窗口，从托盘或 Dock 打开。Linux 的托盘不一定可见，照常显示。
+            let start_hidden = launched_at_login && !cfg!(target_os = "linux");
+            let main_window = window_builder.visible(!start_hidden).build()?;
+            #[cfg(target_os = "macos")]
+            {
+                configure_macos_titlebar(&main_window);
+                configure_macos_high_refresh_rate(&main_window);
+                crate::macos_wheel::install(&main_window);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = &main_window;
+            if start_hidden {
+                tray::mark_hidden_to_tray();
+            }
+            let bundled_resource_dir = app.path().resource_dir().ok();
+
+            #[cfg(target_os = "macos")]
+            if let Err(err) = install_macos_app_menu(app) {
+                log::warn!("Failed to install custom macOS application menu: {err}");
+            }
+
+            #[cfg(target_os = "windows")]
+            win_end_session::install(app);
+
+            // Focus & quit channels for the single-instance guard & NSIS installer:
+            // consume any stale requests from a previous run, then watch for new ones.
+            instance::clear_stale_focus_request();
+            instance::clear_stale_quit_request();
+            instance::spawn_focus_watcher(app.handle().clone());
+            system_resume::spawn(app.handle().clone());
+
+            match tray::install(app) {
+                Ok(()) => {
+                    setup_tray_available.store(true, Ordering::Relaxed);
+                }
+                Err(err) => {
+                    log::warn!("Failed to install system tray: {}", err);
+                    if start_hidden {
+                        tray::show_main_window(app.handle());
+                    }
+                }
+            }
+
+            crate::autostart::refresh_moved_entry();
+
+            // Data-root diagnostics: one line so support logs show where the
+            // tree is anchored and whether the portable marker was honored.
+            log::info!(
+                "runtime root: {} (portable: {})",
+                runtime::runtime_root().display(),
+                runtime::portable_mode_active()
+            );
+
+            // macOS Gatekeeper App Translocation runs a quarantined app from a
+            // randomized read-only path, which hides the portable marker next
+            // to the real .app — a portable unzip would silently fall back to
+            // ~/Library. One non-blocking heads-up tells the user how to fix
+            // it (harmless generic advice for DMG installs too).
+            #[cfg(target_os = "macos")]
+            if std::env::current_exe()
+                .map(|p| p.components().any(|c| c.as_os_str() == "AppTranslocation"))
+                .unwrap_or(false)
+            {
+                use tauri_plugin_dialog::DialogExt;
+                log::warn!(
+                    "running from an App Translocation path; a portable marker (if any) is invisible"
+                );
+                app.dialog()
+                    .message(
+                        "应用正被 macOS 隔离机制（App Translocation）从临时路径运行。\n\n\
+                         如果你使用的是免安装版（portable）：数据将无法保存到解压目录。\n\
+                         请把解压出来的整个文件夹移动到其他位置后重新启动，\n\
+                         或在终端执行：xattr -dr com.apple.quarantine <解压目录>\n\n\
+                         普通安装版用户请将应用拖入「应用程序」文件夹后重新打开。",
+                    )
+                    .title("检测到 macOS 应用隔离")
+                    .show(|_| {});
+            }
+
+            // 1. Resolve HERMES_HOME
+            let hermes_home_base = resolve_hermes_home();
+            let base_str = hermes_home_base.to_string_lossy().to_string();
+
+            // 2. Read sticky active profile
+            let mut current_profile = read_active_profile_sticky(&base_str);
+            let mut boot_home = profile_hermes_home(&hermes_home_base, &current_profile);
+
+            if current_profile != "default" && !boot_home.exists() {
+                log::warn!(
+                    "active_profile points to missing {}; falling back to default",
+                    current_profile
+                );
+                current_profile = "default".to_string();
+                boot_home = hermes_home_base.clone();
+                let _ = fs::remove_file(hermes_home_base.join("active_profile"));
+            }
+
+            let boot_home_str = boot_home.to_string_lossy().to_string();
+
+            let async_bootstrap = std::env::var("HERMES_DESKTOP_SYNC_BOOTSTRAP").is_err();
+            // Seed AppState with the static fields the UI needs while it waits
+            // (HERMES_HOME, profile name). finalize_bootstrap fills in the rest
+            // once the native gateway is available. The
+            // bridge waits on the `runtime-status` "ready" event before mounting
+            // the React app. See web/src/lib/tauri-bridge.ts.
+            {
+                let mut inner = state.inner.lock().unwrap();
+                inner.hermes_home = boot_home_str.clone();
+                inner.hermes_home_base = base_str.clone();
+                inner.current_profile = current_profile.clone();
+            }
+
+            // Activate macOS App Nap guard (default ON) and persisted power policy
+            // immediately at startup so background timers are never throttled.
+            let initial_bg_settings = background::read_settings(&boot_home_str);
+            crate::prevent_sleep::apply_policy(initial_bg_settings.sleep_policy());
+
+            // Start the loopback-only Artifact preview sandbox immediately with
+            // the persisted `artifact_sandbox_offline` preference (default false).
+            let initial_sandbox_offline =
+                crate::ui_store::artifact_sandbox_offline(&boot_home_str);
+            match crate::preview_sandbox::start_for_app(
+                app.handle().clone(),
+                initial_sandbox_offline,
+            ) {
+                Ok(sandbox) => {
+                    if let Ok(mut inner) = state.inner.lock() {
+                        inner.preview_sandbox = Some(sandbox);
+                    }
+                }
+                Err(err) => {
+                    log::warn!("Failed to start artifact preview sandbox at startup: {}", err);
+                }
+            }
+
+            // Persist the first-install/migration decision before resolving or
+            // installing any backend. Clean installs open the 3-step /guide
+            // while prewarming the managed runtime in the background; existing
+            // installs keep guide_state=completed without interruption.
+            let control = match desktop_control::initialize() {
+                Ok(control) => control,
+                Err(error) => {
+                    record_bootstrap_error(
+                        app.handle(),
+                        format!("无法初始化桌面控制状态: {}", error),
+                    );
+                    return Ok(());
+                }
+            };
+
+            // Resolve the backend for this boot: env override → connection.json
+            // local/remote attachment → managed runtime. An env URL without a token
+            // is the one fatal misconfiguration (matching the official desktop).
+            let backend = match connection::resolve_connection_backend() {
+                Ok(backend) => backend,
+                Err(msg) => {
+                    record_bootstrap_error(app.handle(), msg);
+                    return Ok(());
+                }
+            };
+
+            if matches!(backend, ConnectionBackend::Managed)
+                && !desktop_control::should_start_managed_runtime(&control)
+            {
+                finalize_offline_bootstrap(app.handle());
+                return Ok(());
+            }
+
+            // --- Default path: connect to the managed gateway in the background. ---
+            if async_bootstrap {
+                let app_handle = app.handle().clone();
+                let resource_dir = bundled_resource_dir.clone();
+                let boot_home_for_task = boot_home_str.clone();
+                let base_for_task = base_str.clone();
+                let profile_for_task = current_profile.clone();
+
+                tauri::async_runtime::spawn(async move {
+                    let (handle, native_gateway, mode) = match backend {
+                        ConnectionBackend::Remote(remote) => (
+                            connect_remote_backend(&app_handle, &remote).await,
+                            None,
+                            ConnectionMode::Remote,
+                        ),
+                        ConnectionBackend::Local(local) => {
+                            let (handle, native) = connect_local_backend(&app_handle, &local).await;
+                            (handle, native, ConnectionMode::Local)
+                        }
+                        ConnectionBackend::Managed => {
+                            match acquire_managed_backend(
+                                &app_handle,
+                                &boot_home_for_task,
+                                resource_dir,
+                                true,
+                            )
+                            .await
+                            {
+                                Ok(b) => (b.handle, Some(b.native_gateway), ConnectionMode::Managed),
+                                // Error already surfaced to the UI via runtime-status.
+                                Err(_) => return,
+                            }
+                        }
+                    };
+
+                    crate::bootstrap::finalize_bootstrap_with_native_gateway(
+                        &app_handle,
+                        handle,
+                        native_gateway,
+                        boot_home_for_task,
+                        base_for_task,
+                        profile_for_task,
+                        mode,
+                    )
+                    .await;
+                    tray::sync_menu_from_runtime(&app_handle);
+                    if mode == ConnectionMode::Managed {
+                        crate::supervisor::ensure_managed_background_tasks_started(
+                            &app_handle,
+                        );
+                    }
+                });
+
+                log::info!("Hermes Agent 中文社区桌面版 bootstrapping in background");
+                return Ok(());
+            }
+
+            // --- Synchronous fallback (HERMES_DESKTOP_SYNC_BOOTSTRAP). ---
+            match backend {
+                ConnectionBackend::Remote(remote) => {
+                    let handle = tauri::async_runtime::block_on(connect_remote_backend(
+                        app.handle(),
+                        &remote,
+                    ));
+                    tauri::async_runtime::block_on(finalize_bootstrap(
+                        app.handle(),
+                        handle,
+                        boot_home_str,
+                        base_str,
+                        current_profile,
+                        ConnectionMode::Remote,
+                    ));
+                    return Ok(());
+                }
+                ConnectionBackend::Local(local) => {
+                    let (handle, native_gateway) = tauri::async_runtime::block_on(
+                        connect_local_backend(app.handle(), &local),
+                    );
+                    tauri::async_runtime::block_on(
+                        crate::bootstrap::finalize_bootstrap_with_native_gateway(
+                            app.handle(),
+                            handle,
+                            native_gateway,
+                            boot_home_str,
+                            base_str,
+                            current_profile,
+                            ConnectionMode::Local,
+                        ),
+                    );
+                    return Ok(());
+                }
+                ConnectionBackend::Managed => {}
+            }
+
+            let info = runtime::get_runtime_info(None);
+            if info.current.is_none() && info.updates_configured {
+                // First run with the update channel configured but no managed
+                // runtime on disk yet. Open the window now and finish boot in
+                // the background rather than freezing for 10-30s.
+                let app_handle = app.handle().clone();
+                let resource_dir = bundled_resource_dir.clone();
+                let boot_home_for_task = boot_home_str.clone();
+                let base_for_task = base_str.clone();
+                let profile_for_task = current_profile.clone();
+
+                tauri::async_runtime::spawn(async move {
+                    let backend =
+                        match acquire_managed_backend(&app_handle, &boot_home_for_task, resource_dir, true)
+                            .await
+                        {
+                            Ok(b) => b,
+                            Err(_) => return,
+                        };
+                    finalize_bootstrap_with_native_gateway(
+                        &app_handle,
+                        backend.handle,
+                        Some(backend.native_gateway),
+                        boot_home_for_task,
+                        base_for_task,
+                        profile_for_task,
+                        ConnectionMode::Managed,
+                    )
+                    .await;
+                    tray::sync_menu_from_runtime(&app_handle);
+                    crate::supervisor::ensure_managed_background_tasks_started(
+                        &app_handle,
+                    );
+                });
+
+                log::info!("Hermes Agent 中文社区桌面版 bootstrapping in background");
+                return Ok(());
+            }
+
+            // Managed runtime already present (or update channel not configured):
+            // block on the happy path — fast on a normal launch.
+            let backend = match tauri::async_runtime::block_on(acquire_managed_backend(
+                app.handle(),
+                &boot_home_str,
+                bundled_resource_dir.clone(),
+                true,
+            )) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Err(Box::new(std::io::Error::other(e)) as Box<dyn std::error::Error>)
+                }
+            };
+
+            tauri::async_runtime::block_on(finalize_bootstrap_with_native_gateway(
+                app.handle(),
+                backend.handle,
+                Some(backend.native_gateway),
+                boot_home_str,
+                base_str,
+                current_profile,
+                ConnectionMode::Managed,
+            ));
+
+            crate::supervisor::ensure_managed_background_tasks_started(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::gateway::get_runtime_config,
+            commands::gateway::managed_gateway_status,
+            commands::gateway::start_managed_gateway,
+            commands::gateway::refresh_gateway_url,
+            commands::fatal_error::fatal_error_and_exit,
+            #[cfg(windows)]
+            commands::microphone::windows_microphone_permission,
+            commands::connection::get_connection_config,
+            commands::connection::save_connection_config,
+            commands::connection::probe_connection_config,
+            commands::connection::test_connection_config,
+            commands::connection::apply_connection_config,
+            commands::connection_auth::connection_oauth_login,
+            commands::connection_auth::connection_password_login,
+            commands::connection_auth::connection_auth_me,
+            commands::connection_auth::connection_oauth_logout,
+            commands::backup::backup_export_profile,
+            commands::backup::backup_import_profile,
+            commands::browser_companion::open_browser_companion,
+            commands::config_migration::config_migration_scan,
+            commands::config_migration::config_migration_import,
+            commands::im_onboarding::im_onboarding_state,
+            commands::im_onboarding::im_onboarding_begin,
+            commands::im_onboarding::im_onboarding_poll,
+            commands::im_onboarding::im_onboarding_apply,
+            commands::file_dialogs::pick_files,
+            commands::file_dialogs::pick_directory,
+            commands::file_dialogs::create_workspace_project,
+            commands::file_dialogs::open_workspace_path,
+            commands::file_dialogs::open_external_url,
+            commands::artifacts::artifact_sandbox_info,
+            commands::artifacts::set_artifact_sandbox_offline,
+            commands::artifacts::reveal_in_file_manager,
+            commands::artifacts::open_artifact_in_browser,
+            commands::artifacts::save_artifact_export,
+            commands::log_export::export_log_snapshot,
+            commands::file_save::save_download_file,
+            commands::session_export::export_session_json,
+            commands::debug_bundle::export_debug_bundle,
+            commands::desktop_update::desktop_check_update,
+            commands::software_update::software_update_snapshot,
+            commands::software_update::software_update_check,
+            commands::software_update::software_update_download,
+            commands::software_update::software_update_cancel,
+            commands::software_update::software_update_apply,
+            commands::software_update::software_update_acknowledge,
+            commands::software_update::software_update_rollback,
+            commands::app_update::app_update_check,
+            commands::app_update::app_update_pending,
+            commands::app_update::app_update_download,
+            commands::app_update::app_update_install,
+            crate::update_config::get_update_config,
+            crate::update_config::set_update_config,
+            crate::update_config::import_update_invitation,
+            crate::update_config::get_update_credential_status,
+            commands::devtools::toggle_devtools,
+            commands::environment::environment_check,
+            commands::coding_agents::coding_agents_check,
+            commands::local_gateways::local_gateways_discover,
+            commands::local_gateways::import_allowlisted_env_key,
+            commands::local_subscriptions::local_subscriptions_discover,
+            commands::api_proxy::api_request,
+            commands::api_proxy::external_request,
+            commands::api_proxy::upload_file,
+            commands::api_proxy::download_external_image,
+            crate::clipboard_media::read_clipboard_media,
+            commands::runtime_manager::runtime_info,
+            commands::runtime_manager::runtime_check_update,
+            commands::runtime_manager::runtime_install_update,
+            commands::runtime_manager::runtime_rollback,
+            commands::runtime_manager::get_desktop_control_state,
+            commands::runtime_manager::set_guide_state,
+            commands::runtime_manager::managed_runtime_install,
+            commands::runtime_manager::managed_runtime_start,
+            commands::runtime_manager::managed_runtime_stop,
+            commands::runtime_manager::managed_runtime_restart,
+            commands::runtime_manager::managed_runtime_uninstall,
+            commands::runtime_manager::managed_runtime_reinstall,
+            commands::profiles::switch_profile,
+            commands::autostart::autostart_status,
+            commands::autostart::set_autostart,
+            commands::background::background_status,
+            commands::background::get_background_settings,
+            commands::background::save_background_settings,
+            commands::background::background_wake_reconnect,
+            commands::background::background_notify_network_online,
+            commands::background::background_request_quit,
+            commands::background::background_confirm_quit,
+            commands::background::background_cancel_quit,
+            commands::background::take_pending_tray_route,
+            commands::yolo::get_yolo_mode,
+            commands::yolo::set_yolo_mode,
+            commands::memory::read_memory,
+            commands::memory::add_memory_entry,
+            commands::memory::update_memory_entry,
+            commands::memory::remove_memory_entry,
+            commands::memory::write_user_profile,
+            commands::notify::desktop_notify,
+            crate::gateway_link::gateway_link_open,
+            crate::gateway_link::gateway_link_send,
+            crate::gateway_link::gateway_link_poll,
+            crate::gateway_link::gateway_link_status,
+            crate::gateway_link::gateway_link_close,
+            commands::kanban_events::kanban_events_open,
+            commands::kanban_events::kanban_events_close,
+            commands::kanban_attachments::kanban_reveal_attachment,
+            commands::soul_store::soul_store_read,
+            commands::soul_store::soul_store_write,
+            commands::soul_store::soul_store_remove,
+            commands::ui_store::desktop_outbox,
+            commands::ui_store::ui_store_snapshot,
+            commands::ui_store::ui_store_set_kv,
+            commands::ui_store::ui_store_remove_kv,
+            commands::ui_store::ui_store_record_turn_stats,
+            commands::ui_store::ui_store_get_turn_stats,
+            commands::ui_store::ui_store_get_turn_stats_window,
+            commands::ui_store::ui_store_record_event,
+            commands::terminal::terminal_start,
+            commands::terminal::terminal_open_external,
+            commands::terminal::terminal_write,
+            commands::terminal::terminal_resize,
+            commands::terminal::terminal_close,
+            commands::preview::read_file_data_url,
+            commands::preview::read_workspace_file,
+            commands::preview::write_workspace_file,
+            commands::preview::watch_preview_file,
+            commands::preview::stop_preview_file_watch,
+            commands::git::git_review_list,
+            commands::git::git_review_diff,
+            commands::git::git_review_stage,
+            commands::git::git_review_unstage,
+            commands::git::git_review_revert,
+            commands::git::git_review_rev_parse,
+            commands::git::git_review_commit,
+            commands::git::git_review_commit_context,
+            commands::git::git_review_push,
+            commands::git::git_review_ship_info,
+            commands::git::git_review_create_pr,
+            commands::git::git_worktree_list,
+            commands::git::git_worktree_add,
+            commands::git::git_worktree_remove,
+            commands::git::git_branch_list,
+            commands::git::git_branch_switch,
+            commands::git::git_repo_status,
+            commands::hot_update::hot_update_backend,
+            commands::ui_update::ui_check_update,
+            commands::ui_update::ui_install_update,
+            commands::ui_update::ui_rollback,
+        ])
+        .on_window_event(move |window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.label() == tray::MAIN_WINDOW_LABEL
+                    && !background::is_explicit_quit_requested()
+                    && !close_quit_requested.load(Ordering::Relaxed) =>
+            {
+                let app_handle = tauri::Manager::app_handle(window);
+                let hermes_home = app_handle
+                    .state::<AppState>()
+                    .inner
+                    .lock()
+                    .map(|inner| inner.hermes_home.clone())
+                    .unwrap_or_default();
+                let settings = background::read_settings(&hermes_home);
+                let tray_ok = close_tray_available.load(Ordering::Relaxed);
+                match (settings.close_behavior, tray_ok) {
+                    (CloseWindowBehavior::KeepBackground | CloseWindowBehavior::HideOnly, true) => {
+                        api.prevent_close();
+                        tray::hide_main_window_to_tray(window);
+                        if background::claim_one_shot_hint(
+                            &hermes_home,
+                            background::KV_CLOSE_TO_TRAY_HINT_SHOWN,
+                        ) {
+                            commands::notify::notify_background_system(
+                                app_handle,
+                                "Hermes 仍在后台运行",
+                                close_to_tray_hint_body(),
+                                false,
+                            );
+                        }
+                    }
+                    _ => {
+                        api.prevent_close();
+                        background::request_explicit_quit(app_handle);
+                    }
+                }
+            }
+            // 托盘以外的途径让收起的主窗口重新出现（拿到焦点）也算重新显示：
+            // 通知页面核对收起期间的回合（F-19）。没收起过时什么都不做。
+            tauri::WindowEvent::Focused(true) if window.label() == tray::MAIN_WINDOW_LABEL => {
+                tray::note_main_window_shown(tauri::Manager::app_handle(window));
+            }
+            tauri::WindowEvent::Destroyed if window.label() == tray::MAIN_WINDOW_LABEL => {
+                #[cfg(target_os = "macos")]
+                crate::macos_wheel::uninstall();
+                log::info!("Main window destroyed");
+            }
+            _ => {}
+        })
+        .build(context())
+        .expect("error while building Hermes Agent 中文社区桌面版");
+
+    let code = app.run_return(move |app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
+            quit_requested.store(true, Ordering::Relaxed);
+            background::mark_explicit_quit_requested();
+        }
+        tauri::RunEvent::Exit => {
+            shutdown_owned_runtime(app_handle, "app exit");
+            drop(instance_guard.take());
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => {
+            tray::show_main_window(app_handle);
+        }
+        _ => {}
+    });
+    std::process::exit(commands::fatal_error::process_exit_code(code));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    #[test]
+    fn extra_plugin_keeps_desktop_state_and_built_in_plugins() {
+        use tauri_plugin_dialog::DialogExt;
+
+        struct Extra;
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), serde_json::json!({"pubkey":"test"}));
+        let app = desktop_builder(mock_builder(), AppState::new(), |builder| {
+            builder.plugin(
+                tauri::plugin::Builder::<_>::new("example")
+                    .setup(|app, _| {
+                        app.manage(Extra);
+                        Ok(())
+                    })
+                    .build(),
+            )
+        })
+        .build(context)
+        .unwrap();
+
+        assert!(app.try_state::<AppState>().is_some());
+        assert!(app.try_state::<Extra>().is_some());
+        let _ = app.dialog();
+    }
+}

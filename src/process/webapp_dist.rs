@@ -453,7 +453,7 @@ mod tests {
     #[serial]
     fn stages_n_and_retains_n_minus_1_hashed_assets_without_symlinks() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
 
         let v1_src = tmp.path().join("src-v1");
@@ -520,14 +520,14 @@ mod tests {
             .is_symlink());
         assert_eq!(current_webapp_dist_dir(), Some(active));
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
     #[serial]
     fn rollback_restores_previous_index_while_keeping_recent_assets() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
 
         let v1_src = tmp.path().join("src-v1");
@@ -547,7 +547,7 @@ mod tests {
         assert!(active.join("assets/app-111.js").is_file());
         assert!(active.join("assets/app-222.js").is_file());
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[cfg(unix)]
@@ -555,7 +555,7 @@ mod tests {
     #[serial]
     fn rejects_nested_symlinks_fail_closed_without_corrupting_active() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
 
         let good = tmp.path().join("src-good");
@@ -576,7 +576,7 @@ mod tests {
         );
         assert!(!active.join("assets/escape.js").exists());
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[cfg(unix)]
@@ -584,7 +584,7 @@ mod tests {
     #[serial]
     fn current_webapp_dist_dir_never_falls_back_to_symlinked_ui_version_or_env_override() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
 
         // Create a symlinked ui_update version without any staged `active/` dir.
@@ -619,6 +619,6 @@ mod tests {
         assert_eq!(current_webapp_dist_dir(), None);
 
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 }

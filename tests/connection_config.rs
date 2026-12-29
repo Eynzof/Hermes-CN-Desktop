@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use hermes_agent_cn::commands::connection::{
     probe_connection_config, test_connection_config, ConnectionConfigInput,
 };
+use hermes_agent_cn::process::runtime::RUNTIME_ROOT_ENV;
 use serial_test::serial;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -52,7 +53,7 @@ impl Respond for AuthHeaderRecorder {
 
 fn isolate_runtime_root() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+    std::env::set_var(RUNTIME_ROOT_ENV, dir.path());
     std::env::remove_var("HERMES_DESKTOP_REMOTE_URL");
     std::env::remove_var("HERMES_DESKTOP_REMOTE_TOKEN");
     dir

@@ -201,7 +201,7 @@ struct Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
         std::env::remove_var("HERMES_YOLO_MODE");
     }
 }
@@ -209,7 +209,7 @@ impl Fixture {
     fn new(origin: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", &root);
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, &root);
         std::env::set_var("HERMES_YOLO_MODE", "1");
         process_util::reset_app_exiting_for_tests();
         let home = runtime::hermes_home_dir();

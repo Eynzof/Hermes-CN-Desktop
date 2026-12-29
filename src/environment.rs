@@ -227,15 +227,16 @@ pub fn ensure_fresh_home_defaults(hermes_home: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Fast startup preflight used by `main.rs` before downloading/spawning the
+/// Fast startup preflight used by `app.rs` before downloading/spawning the
 /// managed runtime. This checks only directories that the boot path must write
 /// to and intentionally skips optional tools.
 pub fn check_bootstrap_environment(hermes_home: &str) -> Result<(), String> {
     let runtime_root = runtime::runtime_root();
     check_writable_dir(&runtime_root).map_err(|e| {
         format!(
-            "runtime 目录不可写: {}。请检查磁盘权限，或设置 HERMES_DESKTOP_RUNTIME_ROOT 指向可写目录。错误: {}",
+            "runtime 目录不可写: {}。请检查磁盘权限，或设置 {} 指向可写目录。错误: {}",
             runtime_root.display(),
+            runtime::RUNTIME_ROOT_ENV,
             e
         )
     })?;
@@ -457,9 +458,10 @@ fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvir
                 path: runtime_root_ref,
                 ok_summary: "runtime 根目录可写",
                 fail_summary: "runtime 根目录不可写，桌面端无法安装或更新 managed runtime",
-                recommendation: Some(
-                    "检查目录权限，或设置 HERMES_DESKTOP_RUNTIME_ROOT 指向可写目录",
-                ),
+                recommendation: Some(&format!(
+                    "检查目录权限，或设置 {} 指向可写目录",
+                    runtime::RUNTIME_ROOT_ENV
+                )),
             }));
             items.push(check_writable_item(WritableCheck {
                 id: "hermes-home",

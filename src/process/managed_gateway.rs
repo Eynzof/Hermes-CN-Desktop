@@ -2,6 +2,7 @@
 //! authority for readiness, identity and restarts.
 
 use super::lifecycle::{self, Identified, LifecycleLock};
+use super::managed_env::{bundled_env, managed_gateway_cli_env};
 use super::process_util::Peer;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -137,33 +138,6 @@ pub fn unfreeze_kanban_after_aborted_stop_until(
             .map_err(|err| err.to_string())
     };
     crate::kanban_exit::unfreeze_kanban_dispatch_with_ticket(api_base_url, &mint, budget)
-}
-
-/// Build the minimal environment vector passed to read-only CLI probes and
-/// `GatewayTicketsBridge` for the isolated Desktop managed Gateway.
-fn managed_gateway_cli_env(
-    gateway_home: &Path,
-    gateway_runtime_dir: &Path,
-    gateway_lock_dir: &Path,
-) -> Vec<(String, String)> {
-    vec![
-        (
-            "HERMES_HOME".to_string(),
-            gateway_home.to_string_lossy().to_string(),
-        ),
-        (
-            "HERMES_GATEWAY_RUNTIME_DIR".to_string(),
-            gateway_runtime_dir.to_string_lossy().to_string(),
-        ),
-        (
-            "HERMES_GATEWAY_LOCK_DIR".to_string(),
-            gateway_lock_dir.to_string_lossy().to_string(),
-        ),
-        ("HERMES_DESKTOP_MANAGED".to_string(), "1".to_string()),
-        ("HERMES_DISABLE_LAZY_INSTALLS".to_string(), "1".to_string()),
-        ("HERMES_NONINTERACTIVE".to_string(), "1".to_string()),
-        ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
-    ]
 }
 
 /// Canonicalize a path as far as existing ancestors allow so symlinked,
@@ -337,26 +311,6 @@ impl Provenance {
             peer,
         }
     }
-}
-
-fn bundled_env() -> [(&'static str, Option<PathBuf>); 6] {
-    [
-        (
-            "HERMES_WEBAPP_DIST",
-            crate::process::webapp_dist::current_webapp_dist_dir(),
-        ),
-        ("HERMES_WEB_DIST", runtime::current_dashboard_web_dist_dir()),
-        (
-            "HERMES_BUNDLED_SKILLS",
-            runtime::current_bundled_skills_dir(),
-        ),
-        (
-            "HERMES_BUNDLED_PLUGINS",
-            runtime::current_bundled_plugins_dir(),
-        ),
-        ("HERMES_NODE", runtime::current_node_binary()),
-        ("HERMES_TUI_DIR", runtime::current_tui_dir()),
-    ]
 }
 
 const FLOOR: &str = "1.0.3-cn.15";

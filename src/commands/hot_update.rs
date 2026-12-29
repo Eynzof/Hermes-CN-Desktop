@@ -216,8 +216,14 @@ async fn run_hot_update(
     let mut cmd = Command::new("node");
     cmd.arg(&script)
         .env("HERMES_DESKTOP_STAGE_RECORD", record)
-        .env("HERMES_DESKTOP_RUNTIME_ROOT", runtime::runtime_root())
+        .env(runtime::RUNTIME_ROOT_ENV, runtime::runtime_root())
         .kill_on_drop(true);
+    // The installer runs outside Cargo. Pin it to this binary's build setting.
+    if option_env!("HERMES_DESKTOP_RUNTIME_ROOT_ENV").is_some() {
+        cmd.env("HERMES_DESKTOP_RUNTIME_ROOT_ENV", runtime::RUNTIME_ROOT_ENV);
+    } else {
+        cmd.env_remove("HERMES_DESKTOP_RUNTIME_ROOT_ENV");
+    }
     cmd.arg("--source").arg(&source_root);
     if input.skip_git.unwrap_or(false) {
         cmd.arg("--skip-git");
@@ -339,7 +345,7 @@ mod tests {
     /// returns `None` and env-based resolution is deterministic.
     fn isolate_runtime_root() -> TempDir {
         let dir = TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, dir.path());
         dir
     }
 
@@ -357,7 +363,7 @@ mod tests {
         std::env::set_var("HERMES_AGENT_CN_SOURCE", "D:/env-core");
         let resolved = resolve_source_root(None);
         std::env::remove_var("HERMES_AGENT_CN_SOURCE");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
         assert_eq!(resolved.as_deref(), Some("D:/env-core"));
     }
 
@@ -368,7 +374,7 @@ mod tests {
         std::env::set_var("HERMES_AGENT_CN_SOURCE", "D:/env-core");
         let resolved = resolve_source_root(Some("   ".to_string()));
         std::env::remove_var("HERMES_AGENT_CN_SOURCE");
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
         assert_eq!(resolved.as_deref(), Some("D:/env-core"));
     }
 
@@ -383,7 +389,7 @@ mod tests {
         };
         let error = guard_error(&inner).unwrap();
         assert!(error.contains("外部 Hermes"), "{}", error);
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
@@ -396,7 +402,7 @@ mod tests {
         };
         let error = guard_error(&inner).unwrap();
         assert!(error.contains("外部 Hermes"), "{}", error);
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     fn test_inner() -> AppStateInner {
