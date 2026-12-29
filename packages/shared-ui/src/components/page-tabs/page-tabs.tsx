@@ -2,6 +2,8 @@ import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "../../utils/cn";
 import s from "./page-tabs.module.css";
 
+export type PageTabsVariant = "segmented" | "underline";
+
 export interface PageTabItem<Value extends string> {
   value: Value;
   label: ReactNode;
@@ -15,6 +17,7 @@ export interface PageTabsProps<Value extends string> {
   items: readonly PageTabItem<Value>[];
   value: Value;
   onValueChange: (value: Value) => void;
+  variant?: PageTabsVariant;
   end?: ReactNode;
   className?: string;
 }
@@ -24,6 +27,7 @@ export function PageTabs<Value extends string>({
   items,
   value,
   onValueChange,
+  variant = "segmented",
   end,
   className,
 }: PageTabsProps<Value>) {
@@ -53,9 +57,15 @@ export function PageTabs<Value extends string>({
   }
 
   return (
-    <div className={cn(s.root, className)}>
+    <div className={cn(s.root, className)} data-variant={variant}>
       <div className={s.inner}>
-        <div className={s.list} role="tablist" aria-label={ariaLabel} data-no-floating-scrollbar="">
+        <div
+          className={s.list}
+          role="tablist"
+          aria-label={ariaLabel}
+          data-variant={variant}
+          data-no-floating-scrollbar=""
+        >
           {items.map((item, index) => {
             const active = item.value === value;
             return (
@@ -69,6 +79,7 @@ export function PageTabs<Value extends string>({
                 role="tab"
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}
+                data-variant={variant}
                 data-active={active ? "true" : undefined}
                 disabled={item.disabled}
                 onClick={() => onValueChange(item.value)}

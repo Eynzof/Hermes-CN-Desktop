@@ -1,59 +1,229 @@
 export const RAIL_NAV_ORDER_STORAGE_KEY = "hermes.shell.rail-nav-order.v1";
+export const RAIL_NAV_CONFIG_STORAGE_KEY = "hermes.shell.rail-nav-config.v2";
 
-export type RailNavItemId =
-  | "chats"
-  | "agents"
-  | "groups"
-  | "kanban"
-  | "artifacts"
-  | "config"
-  | "advanced";
+export type RailWorkbenchItemId = "chats" | "agents" | "groups" | "artifacts" | "kanban";
+export type RailSystemItemId = "config" | "advanced";
+export type RailCoreItemId = RailWorkbenchItemId | RailSystemItemId;
 
-export const RAIL_NAV_WORKBENCH_IDS: readonly RailNavItemId[] = [
+export const PINNABLE_RAIL_SHORTCUT_IDS = [
+  // 配置 (Config)
+  "capabilities",
+  "models",
+  "memory",
+  "web",
+  "browser",
+  "vision",
+  "image-gen",
+  "voice",
+  "skills",
+  "mcp",
+  "coding-agents",
+  "im",
+  "cron",
+  "profiles",
+  "soul",
+  "backup",
+  "config-migration",
+  // 高级 (Advanced)
+  "common",
+  "theme",
+  "notifications",
+  "security",
+  "connection",
+  "background",
+  "kernel",
+  "config-params",
+  "env-vars",
+  "analytics",
+  "health",
+  "env",
+  "logs",
+  "debug",
+  "console",
+  "updates",
+  "about",
+] as const;
+
+export type RailShortcutId = (typeof PINNABLE_RAIL_SHORTCUT_IDS)[number];
+export type RailShortcutItemId = `shortcut:${RailShortcutId}`;
+export type RailNavItemId = RailCoreItemId | RailShortcutItemId;
+
+export const RAIL_NAV_WORKBENCH_IDS: readonly RailWorkbenchItemId[] = [
   "chats",
   "agents",
   "groups",
-  "kanban",
   "artifacts",
+  "kanban",
 ];
 
-export const RAIL_NAV_SYSTEM_IDS: readonly RailNavItemId[] = [
+export const RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS: readonly RailShortcutId[] = [
+  "models",
+  "skills",
+];
+
+export const RAIL_NAV_SYSTEM_IDS: readonly RailSystemItemId[] = [
   "config",
   "advanced",
 ];
 
-export const RAIL_NAV_DEFAULT_ORDER: readonly RailNavItemId[] = [
+export const RAIL_NAV_CORE_DEFAULT_ORDER: readonly RailCoreItemId[] = [
   ...RAIL_NAV_WORKBENCH_IDS,
   ...RAIL_NAV_SYSTEM_IDS,
 ];
 
-const VALID_IDS = new Set<string>(RAIL_NAV_DEFAULT_ORDER);
+export function toRailShortcutItemId(id: RailShortcutId): RailShortcutItemId {
+  return `shortcut:${id}`;
+}
+
+export const RAIL_NAV_DEFAULT_ORDER: readonly RailNavItemId[] = [
+  ...RAIL_NAV_WORKBENCH_IDS,
+  ...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS.map(toRailShortcutItemId),
+  ...RAIL_NAV_SYSTEM_IDS,
+];
+
+export interface RailNavConfigV2 {
+  version: 2;
+  order: RailNavItemId[];
+  pinned: RailShortcutId[];
+}
+
+const VALID_CORE_IDS = new Set<string>(RAIL_NAV_CORE_DEFAULT_ORDER);
+const VALID_SHORTCUT_IDS = new Set<string>(PINNABLE_RAIL_SHORTCUT_IDS);
+const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+export function subscribeRailNavConfigChanges(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function isRailShortcutId(value: unknown): value is RailShortcutId {
+  return typeof value === "string" && VALID_SHORTCUT_IDS.has(value);
+}
+
+export function parseRailShortcutItemId(value: unknown): RailShortcutId | null {
+  if (typeof value !== "string" || !value.startsWith("shortcut:")) return null;
+  const raw = value.slice("shortcut:".length);
+  return isRailShortcutId(raw) ? raw : null;
+}
+
+export function isRailShortcutItemId(value: unknown): value is RailShortcutItemId {
+  return parseRailShortcutItemId(value) !== null;
+}
+
+function isRailCoreItemId(value: unknown): value is RailCoreItemId {
+  return typeof value === "string" && VALID_CORE_IDS.has(value);
+}
 
 function isRailNavItemId(value: unknown): value is RailNavItemId {
-  return typeof value === "string" && VALID_IDS.has(value);
+  return isRailCoreItemId(value) || isRailShortcutItemId(value);
+}
+
+function extractPinnedFromOrder(order: readonly RailNavItemId[]): RailShortcutId[] {
+  const seen = new Set<RailShortcutId>();
+  const pinned: RailShortcutId[] = [];
+  for (const item of order) {
+    const shortcutId = parseRailShortcutItemId(item);
+    if (shortcutId && !seen.has(shortcutId)) {
+      seen.add(shortcutId);
+      pinned.push(shortcutId);
+    }
+  }
+  return pinned;
+}
+
+function insertBeforeFirstSystem(
+  order: RailNavItemId[],
+  items: readonly RailNavItemId[],
+): RailNavItemId[] {
+  if (items.length === 0) return order;
+  const next = [...order];
+  const systemIndex = next.findIndex((id) => id === "config" || id === "advanced");
+  if (systemIndex >= 0) {
+    next.splice(systemIndex, 0, ...items);
+  } else {
+    next.push(...items);
+  }
+  return next;
 }
 
 /**
- * Normalize a persisted rail order so unknown/stale IDs are dropped and any
- * newly introduced items are appended in default order without duplicates.
+ * Normalize a persisted rail order so unknown/stale IDs (such as retired `projects`)
+ * are dropped, duplicates are removed, and all core items (plus any explicitly allowed
+ * pinned shortcuts) are present in deterministic order.
  */
-export function normalizeRailNavOrder(raw: unknown): RailNavItemId[] {
+export function normalizeRailNavOrder(
+  raw: unknown,
+  allowedShortcuts?: readonly RailShortcutId[],
+): RailNavItemId[] {
   if (!Array.isArray(raw)) return [...RAIL_NAV_DEFAULT_ORDER];
+  const allowedShortcutSet = allowedShortcuts ? new Set<RailShortcutId>(allowedShortcuts) : null;
   const seen = new Set<RailNavItemId>();
   const out: RailNavItemId[] = [];
+
   for (const item of raw) {
-    if (isRailNavItemId(item) && !seen.has(item)) {
-      seen.add(item);
-      out.push(item);
+    if (!isRailNavItemId(item) || seen.has(item)) continue;
+    const shortcutId = parseRailShortcutItemId(item);
+    if (shortcutId && allowedShortcutSet && !allowedShortcutSet.has(shortcutId)) {
+      continue;
     }
+    seen.add(item);
+    out.push(item);
   }
-  for (const fallback of RAIL_NAV_DEFAULT_ORDER) {
+
+  for (const fallback of RAIL_NAV_CORE_DEFAULT_ORDER) {
     if (!seen.has(fallback)) {
       seen.add(fallback);
       out.push(fallback);
     }
   }
+
+  if (allowedShortcuts) {
+    const missingShortcuts: RailShortcutItemId[] = [];
+    for (const shortcutId of allowedShortcuts) {
+      const itemId = toRailShortcutItemId(shortcutId);
+      if (!seen.has(itemId)) {
+        seen.add(itemId);
+        missingShortcuts.push(itemId);
+      }
+    }
+    if (missingShortcuts.length > 0) {
+      const lastShortcutIdx = out.reduce(
+        (last, item, index) => (isRailShortcutItemId(item) ? index : last),
+        -1,
+      );
+      if (lastShortcutIdx >= 0) {
+        out.splice(lastShortcutIdx + 1, 0, ...missingShortcuts);
+      } else {
+        return insertBeforeFirstSystem(out, missingShortcuts);
+      }
+    }
+  }
+
   return out;
+}
+
+/**
+ * Migrate a legacy v1 core-only order array to v2 by preserving the user's custom
+ * drag order and inserting default pinned shortcuts (`models`, `skills`) right before
+ * the first system entry (`config` / `advanced`).
+ */
+export function migrateV1RailNavOrder(rawV1: unknown): RailNavConfigV2 {
+  const coreOnly = normalizeRailNavOrder(rawV1, []);
+  const defaultPinned = [...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS];
+  const order = insertBeforeFirstSystem(coreOnly, defaultPinned.map(toRailShortcutItemId));
+  return {
+    version: 2,
+    order,
+    pinned: defaultPinned,
+  };
 }
 
 export function isDefaultRailNavOrder(order: readonly RailNavItemId[]): boolean {
@@ -61,30 +231,144 @@ export function isDefaultRailNavOrder(order: readonly RailNavItemId[]): boolean 
   return RAIL_NAV_DEFAULT_ORDER.every((id, index) => order[index] === id);
 }
 
-export function readRailNavOrder(): RailNavItemId[] {
-  if (typeof window === "undefined") return [...RAIL_NAV_DEFAULT_ORDER];
+function normalizeRailNavConfig(raw: unknown): RailNavConfigV2 | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (record.version !== 2) return null;
+  const rawPinned = Array.isArray(record.pinned)
+    ? Array.from(new Set(record.pinned.filter(isRailShortcutId)))
+    : Array.isArray(record.order)
+      ? extractPinnedFromOrder(record.order.filter(isRailNavItemId))
+      : [...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS];
+  const order = normalizeRailNavOrder(record.order, rawPinned);
+  return {
+    version: 2,
+    order,
+    pinned: extractPinnedFromOrder(order),
+  };
+}
+
+export function readRailNavConfig(): RailNavConfigV2 {
+  const fallback: RailNavConfigV2 = {
+    version: 2,
+    order: [...RAIL_NAV_DEFAULT_ORDER],
+    pinned: [...RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS],
+  };
+  if (typeof window === "undefined") return fallback;
+
   try {
-    const raw = window.localStorage.getItem(RAIL_NAV_ORDER_STORAGE_KEY);
-    if (!raw) return [...RAIL_NAV_DEFAULT_ORDER];
-    return normalizeRailNavOrder(JSON.parse(raw));
+    const rawV2 = window.localStorage.getItem(RAIL_NAV_CONFIG_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = normalizeRailNavConfig(JSON.parse(rawV2));
+      if (parsed) return parsed;
+    }
   } catch {
-    return [...RAIL_NAV_DEFAULT_ORDER];
+    // Fall through to legacy v1 migration or defaults.
   }
+
+  try {
+    const rawV1 = window.localStorage.getItem(RAIL_NAV_ORDER_STORAGE_KEY);
+    if (rawV1) {
+      const parsedV1 = JSON.parse(rawV1);
+      if (Array.isArray(parsedV1)) {
+        const migrated = migrateV1RailNavOrder(parsedV1);
+        try {
+          if (!isDefaultRailNavOrder(migrated.order)) {
+            window.localStorage.setItem(RAIL_NAV_CONFIG_STORAGE_KEY, JSON.stringify(migrated));
+          }
+          window.localStorage.removeItem(RAIL_NAV_ORDER_STORAGE_KEY);
+        } catch {
+          // Ignore quota / private mode errors.
+        }
+        return migrated;
+      }
+    }
+  } catch {
+    // Ignore corrupted v1 data.
+  }
+
+  return fallback;
+}
+
+export function readRailNavOrder(): RailNavItemId[] {
+  return readRailNavConfig().order;
+}
+
+export function readPinnedRailShortcuts(): RailShortcutId[] {
+  return readRailNavConfig().pinned;
+}
+
+export function writeRailNavConfig(config: {
+  order: readonly RailNavItemId[];
+  pinned?: readonly RailShortcutId[];
+}): RailNavConfigV2 {
+  const normalizedOrder = config.pinned
+    ? normalizeRailNavOrder(config.order, Array.from(new Set(config.pinned.filter(isRailShortcutId))))
+    : normalizeRailNavOrder(config.order);
+  const normalized: RailNavConfigV2 = {
+    version: 2,
+    order: normalizedOrder,
+    pinned: extractPinnedFromOrder(normalizedOrder),
+  };
+
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(RAIL_NAV_ORDER_STORAGE_KEY);
+      if (isDefaultRailNavOrder(normalized.order)) {
+        window.localStorage.removeItem(RAIL_NAV_CONFIG_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(RAIL_NAV_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
+      }
+    } catch {
+      // Ignore quota / private mode storage errors.
+    }
+  }
+  notifyListeners();
+  return normalized;
 }
 
 export function writeRailNavOrder(order: readonly RailNavItemId[]): RailNavItemId[] {
-  const normalized = normalizeRailNavOrder(order);
-  if (typeof window === "undefined") return normalized;
-  try {
-    if (isDefaultRailNavOrder(normalized)) {
-      window.localStorage.removeItem(RAIL_NAV_ORDER_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(RAIL_NAV_ORDER_STORAGE_KEY, JSON.stringify(normalized));
-    }
-  } catch {
-    // Ignore quota / private mode storage errors.
+  return writeRailNavConfig({ order }).order;
+}
+
+export function pinRailShortcut(shortcutId: RailShortcutId): RailNavConfigV2 {
+  const current = readRailNavConfig();
+  if (current.pinned.includes(shortcutId)) return current;
+  const itemId = toRailShortcutItemId(shortcutId);
+  const nextOrder = [...current.order];
+  const lastShortcutIdx = nextOrder.reduce(
+    (last, item, index) => (isRailShortcutItemId(item) ? index : last),
+    -1,
+  );
+  if (lastShortcutIdx >= 0) {
+    nextOrder.splice(lastShortcutIdx + 1, 0, itemId);
+  } else {
+    return writeRailNavConfig({
+      order: insertBeforeFirstSystem(nextOrder, [itemId]),
+      pinned: [...current.pinned, shortcutId],
+    });
   }
-  return normalized;
+  return writeRailNavConfig({
+    order: nextOrder,
+    pinned: [...current.pinned, shortcutId],
+  });
+}
+
+export function unpinRailShortcut(shortcutId: RailShortcutId): RailNavConfigV2 {
+  const current = readRailNavConfig();
+  if (!current.pinned.includes(shortcutId)) return current;
+  const itemId = toRailShortcutItemId(shortcutId);
+  return writeRailNavConfig({
+    order: current.order.filter((id) => id !== itemId),
+    pinned: current.pinned.filter((id) => id !== shortcutId),
+  });
+}
+
+export function toggleRailShortcut(shortcutId: RailShortcutId): RailNavConfigV2 {
+  const current = readRailNavConfig();
+  return current.pinned.includes(shortcutId)
+    ? unpinRailShortcut(shortcutId)
+    : pinRailShortcut(shortcutId);
 }
 
 export function reorderRailNavIds(
@@ -105,34 +389,36 @@ export function reorderRailNavIds(
 export function resetRailNavOrder(): RailNavItemId[] {
   if (typeof window !== "undefined") {
     try {
+      window.localStorage.removeItem(RAIL_NAV_CONFIG_STORAGE_KEY);
       window.localStorage.removeItem(RAIL_NAV_ORDER_STORAGE_KEY);
     } catch {}
   }
+  notifyListeners();
   return [...RAIL_NAV_DEFAULT_ORDER];
+}
+
+function railItemZone(id: RailNavItemId): 0 | 1 | 2 {
+  if (id === "config" || id === "advanced") return 2;
+  if (isRailShortcutItemId(id)) return 1;
+  return 0;
 }
 
 /**
  * Determine whether a visual section divider should be drawn immediately before
- * `itemId` at `index`: only when all workbench items sit above all system items
- * (the default split boundary) so custom mixed orders stay visually clean.
+ * `order[index]`: only when workbench (0), shortcuts (1), and system (2) zones
+ * remain monotonically partitioned without cross-zone mixing.
  */
 export function shouldShowRailGroupDividerBefore(
   order: readonly RailNavItemId[],
   index: number,
 ): boolean {
   if (index <= 0 || index >= order.length) return false;
-  const prev = order[index - 1];
-  const curr = order[index];
-  const isSystem = (id: RailNavItemId) => id === "config" || id === "advanced";
-  if (isSystem(prev) || !isSystem(curr)) return false;
-  // Ensure every item before `index` is workbench and every item from `index` onward is system.
-  for (let i = 0; i < index; i += 1) {
-    if (isSystem(order[i])) return false;
+  for (let i = 1; i < order.length; i += 1) {
+    if (railItemZone(order[i - 1]) > railItemZone(order[i])) {
+      return false;
+    }
   }
-  for (let i = index; i < order.length; i += 1) {
-    if (!isSystem(order[i])) return false;
-  }
-  return true;
+  return railItemZone(order[index - 1]) < railItemZone(order[index]);
 }
 
 export function __resetRailNavOrderForTests(): void {

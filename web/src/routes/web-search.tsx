@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
-import { WebBrowserHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
 import { AgentKeyPartnerCard, InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -210,9 +209,8 @@ export function WebSearchRoute() {
 
   return (
     <SectionShell
-      title="联网与浏览器"
-      sub="统一管理网页搜索、正文提取与浏览器自动化配置"
-      tabs={<WebBrowserHubTabs active="web" />}
+      title="联网检索"
+      sub="配置网页搜索与正文提取通道"
     >
       {isLoading ? (
         <LoadingState variant="page" label="正在加载联网检索配置…" />

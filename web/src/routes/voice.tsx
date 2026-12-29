@@ -29,7 +29,6 @@ import {
   voiceSettingsDraftFromConfig,
   type VoiceSettingsDraft,
 } from "@/lib/voice-config";
-import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SHARED_KEY_DEPENDENTS } from "@/components/settings/toolset-shared";
 import { SectionShell } from "./section-shell";
 import { VoiceSettingsView, type VoiceFeedback } from "./voice-view";
@@ -416,7 +415,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
       (schemaError instanceof Error ? schemaError.message : null) ??
       "语音配置加载失败";
     return (
-      <SectionShell title="图像与语音" sub="图片理解、图片生成与语音识别 / 朗读配置" tabs={<MediaHubTabs active="voice" />}>
+      <SectionShell title="语音" sub="配置语音识别与回复朗读">
         <Alert
           tone="danger"
           title="语音配置加载失败"
@@ -440,7 +439,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
 
   if (configLoading || schemaLoading || !config || !schema || !activeDraft) {
     return (
-      <SectionShell title="图像与语音" sub="图片理解、图片生成与语音识别 / 朗读配置" tabs={<MediaHubTabs active="voice" />}>
+      <SectionShell title="语音" sub="配置语音识别与回复朗读">
         <LoadingState variant="page" label="正在加载语音配置…" />
       </SectionShell>
     );
@@ -451,7 +450,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   const sub = `语音识别：${typeof existingStt === "string" ? existingStt : "local"} · 回复朗读：${typeof existingTts === "string" ? existingTts : "edge"}`;
 
   return (
-    <SectionShell title="图像与语音" sub={sub} tabs={<MediaHubTabs active="voice" />}>
+    <SectionShell title="语音" sub={sub}>
       <VoiceSettingsView
         draft={activeDraft}
         schema={schema}

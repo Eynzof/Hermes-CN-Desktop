@@ -355,10 +355,10 @@
   animation: railIconGearSpin 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
-/* 8. 重启 — counter-clockwise reset arrow completes a crisp turn */
-.railBtnIcon[data-icon-anim="restart-gateway"][data-icon-animating="true"]:not(.spinIcon) {
+/* 8. Pinned shortcuts — subtle buoyant lift on hover */
+.railBtnIcon[data-icon-anim^="shortcut:"][data-icon-animating="true"] {
   transform-origin: center;
-  animation: railIconResetTurn 480ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+  animation: railIconSubtleLift 440ms cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
 .railLiveDot,
@@ -449,6 +449,12 @@
 .contextMenuItem:disabled {
   color: var(--h-text-4);
   cursor: not-allowed;
+}
+
+.contextMenuSep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--h-line-soft);
 }
 
 .spinIcon {

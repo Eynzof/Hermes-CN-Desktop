@@ -1,0 +1,18 @@
+.root {
+  width: 100%;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: transparent;
+}
+
+.inner {
+  width: calc(100% - 2 * var(--h-page-content-gutter-x));
+  max-width: var(--h-page-content-max-width);
+  margin-inline: auto;
+  padding-block: 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import ReactDOMServer from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -158,5 +159,47 @@ describe("ManagedRuntimePanel — signed shell update buttons", () => {
     expect(defaultUpdateConfig().shellUpdaterEndpoint).toBe("");
     const html = ReactDOMServer.renderToStaticMarkup(<MemoryRouter><ManagedRuntimePanel advancedUpdates /></MemoryRouter>);
     expect(html).not.toContain("releaseManifestUrl（统一更新清单）");
+  });
+
+  it("exposes 重启网关 when rendered standalone in offline mode with a running managed runtime, without duplicating KernelSection's button online", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    // Online (/kernel inside KernelSection): KernelSection already renders its own 重启网关 button.
+    stubWindow({
+      __HERMES_RUNTIME__: {
+        connectionMode: "managed",
+        apiBaseUrl: "http://127.0.0.1:9120",
+        managedRuntimeLifecycleState: "running",
+        managedRuntimeDesiredState: "running",
+        backendReady: true,
+      },
+    });
+    const onlineHtml = ReactDOMServer.renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ManagedRuntimePanel />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(onlineHtml).not.toContain("重启网关");
+
+    // Offline standalone (/kernel in OfflineShell): surface 重启网关 directly inside ManagedRuntimePanel.
+    stubWindow({
+      __HERMES_RUNTIME__: {
+        connectionMode: "managed",
+        apiBaseUrl: "http://127.0.0.1:9120",
+        managedRuntimeLifecycleState: "running",
+        managedRuntimeDesiredState: "running",
+        backendReady: false,
+      },
+    });
+    const offlineHtml = ReactDOMServer.renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ManagedRuntimePanel />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(offlineHtml).toContain("重启网关");
   });
 });

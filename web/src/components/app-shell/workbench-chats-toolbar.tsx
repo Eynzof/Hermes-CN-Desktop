@@ -26,7 +26,7 @@ const ORIGIN_OPTIONS: ReadonlyArray<{
 }> = [
   { id: "all", label: "全部" },
   { id: "local", label: "本地" },
-  { id: "im", label: "IM" },
+  { id: "im", label: "消息平台" },
 ];
 
 export interface WorkbenchChatsToolbarProps {

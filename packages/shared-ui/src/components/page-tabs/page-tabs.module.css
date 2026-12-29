@@ -4,26 +4,50 @@
   border-bottom: 1px solid var(--h-line-soft);
   background: transparent;
   font-family: var(--h-font-ui);
+  container-type: inline-size;
+  container-name: page-tabs;
 }
 
 .inner {
   width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
   max-width: var(--h-page-content-max-width);
-  min-height: var(--h-tab-height);
+  min-height: 48px;
   margin-inline: auto;
+  padding-block: 8px;
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  gap: 8px 16px;
+}
+
+.root[data-variant="underline"] .inner {
+  min-height: var(--h-tab-height);
+  padding-block: 0;
 }
 
 .list {
   min-width: 0;
-  height: var(--h-tab-height);
-  display: flex;
+  max-width: 100%;
+  flex: 0 1 auto;
+  display: inline-flex;
   align-items: center;
   overflow-x: auto;
   scrollbar-width: none;
   --h-floating-scrollbar: none;
+}
+
+.list[data-variant="segmented"] {
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+}
+
+.list[data-variant="underline"] {
+  height: var(--h-tab-height);
+  gap: 16px;
 }
 
 .list::-webkit-scrollbar {
@@ -34,19 +58,15 @@
   appearance: none;
   position: relative;
   flex: 0 0 auto;
-  height: var(--h-tab-height);
-  margin-right: 20px;
-  padding: 0 4px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 0;
-  border-bottom: 1px solid transparent;
-  border-radius: var(--h-radius-sm) var(--h-radius-sm) 0 0;
   background: transparent;
-  color: var(--h-text-3);
+  color: var(--h-text-2);
   font: inherit;
   font-size: 13px;
+  /* Constant font-weight across inactive/hover/active eliminates horizontal text jitter. */
+  font-weight: 500;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
@@ -54,24 +74,49 @@
   transition:
     color var(--h-duration-fast) var(--h-ease-standard),
     border-color var(--h-duration-fast) var(--h-ease-standard),
-    background-color var(--h-duration-fast) var(--h-ease-standard);
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
 }
 
-.tab:last-child {
-  margin-right: 0;
+.tab[data-variant="segmented"] {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--h-radius-sm);
 }
 
-.tab:hover:not(:disabled),
-.tab:focus-visible {
-  color: var(--h-text-2);
+.tab[data-variant="segmented"]:hover:not(:disabled),
+.tab[data-variant="segmented"]:focus-visible {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.tab[data-variant="segmented"][data-active="true"] {
+  background: var(--h-bg-thumb);
+  border-color: var(--h-line-strong);
+  box-shadow: var(--h-shadow-thumb);
+  color: var(--h-text);
+  font-weight: 500;
+}
+
+.tab[data-variant="underline"] {
+  height: var(--h-tab-height);
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--h-radius-sm) var(--h-radius-sm) 0 0;
+}
+
+.tab[data-variant="underline"]:hover:not(:disabled),
+.tab[data-variant="underline"]:focus-visible {
+  color: var(--h-text);
   background: var(--h-bg-soft);
 }
 
-.tab[data-active="true"] {
+.tab[data-variant="underline"][data-active="true"] {
   border-bottom-color: var(--h-accent);
   color: var(--h-text);
-  /* 不改字重：加粗会让文字变宽、挤动相邻 Tab。用描边做视觉加粗，宽度不变。 */
-  -webkit-text-stroke: var(--h-active-text-stroke);
+  font-weight: 500;
 }
 
 .tab:disabled {
@@ -86,6 +131,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: currentColor;
+  opacity: 0.8;
+}
+
+.tab[data-active="true"] .icon {
+  opacity: 1;
 }
 
 .icon > :where(svg) {
@@ -94,37 +145,59 @@
 }
 
 .count {
-  min-width: 24px;
-  padding: 4px 8px;
-  border-radius: var(--h-radius-xs);
+  min-width: 20px;
+  height: 20px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--h-radius-pill);
   background: var(--h-bg-chip);
-  color: var(--h-text-3);
+  color: var(--h-text-2);
   font-family: var(--h-font-mono);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   text-align: center;
 }
 
 .tab[data-active="true"] .count {
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  background: var(--h-fill-selected);
+  color: var(--h-text);
 }
 
 .end {
   min-width: 0;
   margin-left: auto;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
   color: var(--h-text-3);
 }
 
-@media (max-width: 840px) {
+@container page-tabs (max-width: 820px) {
   .inner {
-    gap: 0;
+    gap: 8px 12px;
   }
 
-  .end {
-    display: none;
+  .tab[data-variant="segmented"] {
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12.5px;
+  }
+}
+
+@container page-tabs (max-width: 640px) {
+  .inner {
+    padding-block: 8px;
+    gap: 8px 8px;
+  }
+
+  .tab[data-variant="segmented"] {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12px;
   }
 }
 

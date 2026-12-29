@@ -2,17 +2,18 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
-import { MemoryRouter, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@hermes/protocol";
-import { parseRoster, type RosterProfile } from "@/lib/bots/roster";
+import { parseRoster, toAgents, type RosterProfile } from "@/lib/bots/roster";
 import { chatAgentOf } from "@/lib/bots/bot-chat";
-import { toAgents } from "@/lib/bots/roster";
 import { agentRosterKey } from "@/hooks/use-agents";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { __resetRailNavOrderForTests } from "@/lib/rail-nav-order";
+import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
+import { rememberSessionTitleOverride } from "@/lib/session-ui-state";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { __resetWorkbenchSessionOrderForTests } from "@/lib/workbench-session-order";
 import { __resetWorkbenchViewPrefsForTests } from "@/lib/workbench-view-prefs";
@@ -61,7 +62,20 @@ vi.mock("@/hooks/use-agents", async () => {
         refetch: vi.fn(),
       };
     },
-    useOpenAgentChat: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+    useOpenAgentChat: () => {
+      const navigate = useNavigate();
+      return {
+        mutate: (name: string) => {
+          const agents = roster.toAgents(h.rosterProfiles);
+          const target = agents.find((a) => a.name === name);
+          const sid = target?.canonical?.resolvedId ?? `bot-${name}-new`;
+          roster.rememberAgentCanonicalSession(name, sid);
+          navigate(`/tasks/${sid}?profile=${encodeURIComponent(name)}`);
+        },
+        isPending: false,
+        error: null,
+      };
+    },
     useUpdateAgent: () => ({ mutate: h.updateAgentMutate, isPending: false }),
     useEditAgent: () => ({ mutate: vi.fn(), isPending: false }),
     useAgentAvatar: () => ({ data: undefined }),
@@ -72,18 +86,8 @@ vi.mock("@/hooks/use-gateway", () => ({
   useGateway: () => ({ setSessionTitle: vi.fn(), resumeSession: vi.fn() }),
 }));
 
-vi.mock("@/hooks/use-gateway-restart", () => ({
-  useGatewayRestartAction: () => ({
-    restart: vi.fn(),
-    phase: "idle",
-    busy: false,
-    locked: false,
-    message: null,
-  }),
-}));
-
 vi.mock("@/hooks/use-status", () => ({
-  useStatus: () => ({ data: { version: "1.0.7" }, isError: false }),
+  useStatus: () => ({ data: { version: "1.0.9", gateway_state: "running" }, isError: false }),
 }));
 
 vi.mock("@/hooks/use-memory-pending", () => ({
@@ -184,10 +188,12 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
-function renderWorkbench(initialPath = "/") {
+function renderWorkbench(initialPath = "/", seedRoster = true) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  qc.setQueryData(agentRosterKey, h.rosterProfiles);
-  return render(
+  if (seedRoster) {
+    qc.setQueryData(agentRosterKey, h.rosterProfiles);
+  }
+  const view = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
         <ShellToolbarSlotProvider>
@@ -197,11 +203,13 @@ function renderWorkbench(initialPath = "/") {
             <Route path="/" element={<div data-testid="home-view">首页</div>} />
             <Route path="/tasks/:taskId" element={<TaskDetailHarness />} />
             <Route path="/agents" element={<div data-testid="agents-page">智能体目录页</div>} />
+            <Route path="/models" element={<div data-testid="models-page">模型页</div>} />
           </Routes>
         </ShellToolbarSlotProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, qc };
 }
 
 function resetStores() {
@@ -210,13 +218,14 @@ function resetStores() {
   store.set(subagentsBySessionAtom, {});
   store.set(cliDelegationsBySessionAtom, {});
   __resetRailNavOrderForTests();
+  __resetSessionProfilesForTests();
   __resetUiStoreForTests();
   __resetWorkbenchSessionOrderForTests();
   __resetWorkbenchViewPrefsForTests();
   resetTopTabMemoryForTests();
 }
 
-describe("H116 Option A — In-place Bot chats inside「对话」", () => {
+describe("H241 Complete UI-Level Decoupling between「对话」and「智能体」", () => {
   beforeEach(() => {
     resetStores();
     h.updateAgentMutate.mockReset();
@@ -272,6 +281,12 @@ describe("H116 Option A — In-place Bot chats inside「对话」", () => {
       makeSession("s-reg-1", "重构侧边栏路由状态管理", "default", {
         preview: "已定位 routeRailView 强切逻辑",
       }),
+      // Even if backend returns a Bot Chat row,「对话」must strictly exclude it.
+      makeSession("bot-memo-2", "Bot Chat", "memo", {
+        preview: "明天的评审议程已整理好",
+      }),
+      // A regular non-canonical session under an agent's profile still belongs in「对话」.
+      makeSession("s-memo-regular", "备忘档案里的临时普通对话", "memo"),
     ];
   });
 
@@ -280,64 +295,7 @@ describe("H116 Option A — In-place Bot chats inside「对话」", () => {
     resetStores();
   });
 
-  it("opens a Bot session in-place at /tasks/:id, keeps「对话」active & highlighted, shows BotChatIdentityBar, and hides it on regular sessions", () => {
-    const { container } = renderWorkbench("/");
-
-    // Unchatted bot & hidden idle bot do NOT flood the「对话」sidebar
-    expect(container.querySelector('[data-agent-name="freshbot"]')).toBeNull();
-    expect(container.querySelector('[data-agent-name="secretbot"]')).toBeNull();
-
-    // Active/recent bots appear cleanly with Bot display name and「常驻」badge
-    const memoRow = container.querySelector(
-      '[data-session-id="bot-memo-2"][data-bot-session="true"]',
-    ) as HTMLElement;
-    expect(memoRow).not.toBeNull();
-    expect(memoRow.textContent).toContain("备忘官");
-    expect(memoRow.textContent).toContain("常驻");
-
-    // Clicking the Bot row navigates to /tasks/:id?profile=memo (NOT /agents/...)
-    fireEvent.click(memoRow);
-    expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
-
-    // Left rail MUST stay on「对话」, NEVER force-jumping to「智能体」
-    const chatsNavBtn = screen.getByRole("button", { name: "对话" });
-    const agentsNavBtn = screen.getByRole("button", { name: "智能体" });
-    expect(chatsNavBtn.getAttribute("data-active")).toBe("true");
-    expect(chatsNavBtn.getAttribute("aria-current")).toBe("page");
-    expect(agentsNavBtn.getAttribute("data-active")).toBeNull();
-
-    // Rail 2「对话」pane remains visible and highlights the active Bot row
-    expect(screen.getByTestId("workbench-chats-pane")).toBeTruthy();
-    expect(screen.queryByTestId("workbench-agents-pane")).toBeNull();
-    expect(memoRow.getAttribute("data-active")).toBe("true");
-
-    // Lightweight Bot identity header is visible in the chat header
-    const identityBar = screen.getByTestId("bot-chat-identity-bar");
-    expect(identityBar.textContent).toContain("备忘官");
-    expect(identityBar.textContent).toContain("@memo");
-    expect(screen.getByTestId("bot-chat-profile-pill").textContent).toBe("档案 memo");
-
-    // Clicking a regular session opens /tasks/s-reg-1 and does NOT render BotChatIdentityBar
-    const regRow = container.querySelector('[data-session-id="s-reg-1"]') as HTMLElement;
-    fireEvent.click(regRow);
-    expect(screen.getByTestId("location").textContent).toBe("/tasks/s-reg-1");
-    expect(screen.queryByTestId("bot-chat-identity-bar")).toBeNull();
-    expect(screen.getByRole("heading", { name: "重构侧边栏路由状态管理" })).toBeTruthy();
-  });
-
-  it("links the Bot header config shortcut cleanly to /agents", () => {
-    renderWorkbench("/tasks/bot-memo-2?profile=memo");
-
-    expect(screen.getByTestId("bot-chat-identity-bar")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
-
-    fireEvent.click(screen.getByTestId("bot-chat-manage-agents-link"));
-    expect(screen.getByTestId("location").textContent).toBe("/agents");
-    expect(screen.getByTestId("agents-page")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
-  });
-
-  it("eliminates ghost rows: streaming Bot shows once in 进行中 with Bot label and stays smoothly in 最近对话 after finishing", () => {
+  it("strictly excludes Agent persistent sessions (including streaming ones) from「对话」sidebar and hides dead 会话类型 filter", () => {
     const store = getDefaultStore();
     store.set(chatRuntimeBySessionAtom, {
       "bot-memo-2": {
@@ -358,91 +316,147 @@ describe("H116 Option A — In-place Bot chats inside「对话」", () => {
 
     const { container } = renderWorkbench("/");
 
-    // Exactly ONE row for bot-memo-2, placed in 进行中 with Bot display name (not "备忘，你在吗")
-    const memoRows = container.querySelectorAll('[data-session-id="bot-memo-2"]');
-    expect(memoRows).toHaveLength(1);
-    const activeGroup = container.querySelector('[data-group-key="active"]') as HTMLElement;
-    expect(activeGroup).not.toBeNull();
-    const runningMemo = activeGroup.querySelector('[data-session-id="bot-memo-2"]') as HTMLElement;
-    expect(runningMemo).not.toBeNull();
-    expect(runningMemo.getAttribute("data-visual-status")).toBe("running");
-    expect(runningMemo.getAttribute("aria-label")).toBe("备忘官");
+    // Zero agent persistent sessions in「对话」— neither canonical, synthetic, hidden, nor streaming
+    expect(container.querySelector('[data-session-id="bot-memo-2"]')).toBeNull();
+    expect(container.querySelector('[data-session-id="bot-rev-1"]')).toBeNull();
+    expect(container.querySelector('[data-session-id="bot-hid-1"]')).toBeNull();
+    expect(container.querySelector('[data-bot-session="true"]')).toBeNull();
 
-    // Once streaming completes, the Bot row does NOT vanish — it settles into 最近对话
-    act(() => {
-      store.set(chatRuntimeBySessionAtom, {
-        "bot-memo-2": {
-          ...createEmptyChatRuntime(Math.floor(Date.now() / 1000)),
-          streamStatus: "complete",
-          messages: [
-            {
-              id: "u1",
-              sessionId: "bot-memo-2",
-              role: "user",
-              status: "complete",
-              createdAt: 1,
-              parts: [{ type: "text", text: "备忘，你在吗" }],
-            },
-            {
-              id: "a1",
-              sessionId: "bot-memo-2",
-              role: "assistant",
-              status: "complete",
-              createdAt: 2,
-              parts: [{ type: "text", text: "在的，两件事都已处理好。" }],
-            },
-          ],
-        },
-      });
-    });
+    // Regular conversations (both default profile and non-canonical under memo profile) remain cleanly visible
+    expect(container.querySelector('[data-session-id="s-reg-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s-memo-regular"]')).not.toBeNull();
 
-    expect(container.querySelector('[data-group-key="active"]')).toBeNull();
-    const recentGroup = container.querySelector('[data-group-key="recent"]') as HTMLElement;
-    const settledMemo = recentGroup.querySelector('[data-session-id="bot-memo-2"]') as HTMLElement;
-    expect(settledMemo).not.toBeNull();
-    expect(settledMemo.getAttribute("aria-label")).toBe("备忘官");
-    expect(settledMemo.textContent).toContain("在的，两件事都已处理好。");
+    // Streaming agent lights up「智能体」activity dot rather than「对话」dot
+    expect(screen.queryByTestId("rail-chats-live-dot")).toBeNull();
+    expect(screen.getByTestId("rail-agents-live-dot")).toBeTruthy();
+
+    // Filter popover no longer shows the obsolete 会话类型 (全部 / 普通 / 智能体) row
+    fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
+    expect(screen.queryByRole("radiogroup", { name: "会话类型" })).toBeNull();
   });
 
-  it("supports session type filter (全部 / 普通 / 智能体), @handle search, and Bot-safe right-click context menu", () => {
+  it("opens Agent persistent chat in-place inside「智能体」rail with zero jump back to「对话」, and preserves independent route memory", () => {
     const { container } = renderWorkbench("/");
 
-    // Filter popover: 智能体 only
-    fireEvent.click(screen.getByTestId("workbench-filter-trigger"));
-    fireEvent.click(screen.getByRole("radio", { name: "智能体" }));
-    expect(container.querySelector('[data-session-id="bot-memo-2"]')).not.toBeNull();
-    expect(container.querySelector('[data-session-id="s-reg-1"]')).toBeNull();
+    // Open a regular chat first in「对话」
+    fireEvent.click(container.querySelector('[data-session-id="s-reg-1"]') as HTMLElement);
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/s-reg-1");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
+    expect(screen.queryByTestId("bot-chat-identity-bar")).toBeNull();
 
-    // Filter popover: 普通 only
-    fireEvent.click(screen.getByRole("radio", { name: "普通" }));
+    // Switch to「智能体」rail
+    fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+    expect(screen.getByTestId("location").textContent).toBe("/agents");
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+
+    // Click 备忘官 in workbench-agents-pane -> opens /tasks/bot-memo-2?profile=memo IN PLACE under「智能体」
+    fireEvent.click(screen.getByTitle("和 备忘官 的常驻对话"));
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
+
+    // Rail 1 MUST stay on「智能体」(ZERO bounce back to「对话」!)
+    const agentsNavBtn = screen.getByRole("button", { name: "智能体" });
+    const chatsNavBtn = screen.getByRole("button", { name: "对话" });
+    expect(agentsNavBtn.getAttribute("data-active")).toBe("true");
+    expect(agentsNavBtn.getAttribute("aria-current")).toBe("page");
+    expect(chatsNavBtn.getAttribute("data-active")).toBeNull();
+
+    // Rail 2 stays on workbench-agents-pane with 备忘官 highlighted, and BotChatIdentityBar shows
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+    expect(screen.queryByTestId("workbench-chats-pane")).toBeNull();
+    expect(screen.getByTitle("和 备忘官 的常驻对话").getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("bot-chat-identity-bar")).toBeTruthy();
+    expect(screen.getByTestId("bot-chat-profile-pill").textContent).toBe("档案 memo");
+
+    // Clicking「对话」returns cleanly to the last regular chat (/tasks/s-reg-1), NOT stuck on bot-memo-2
+    fireEvent.click(chatsNavBtn);
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/s-reg-1");
+    expect(chatsNavBtn.getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("workbench-chats-pane")).toBeTruthy();
+
+    // Switching back to「智能体」restores 备忘官's persistent chat cleanly
+    fireEvent.click(agentsNavBtn);
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
+    expect(agentsNavBtn.getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+
+    // Clicking「管理」in workbench-agents-pane header returns to /agents directory while staying on「智能体」
+    fireEvent.click(screen.getByTestId("workbench-agents-manage-btn"));
+    expect(screen.getByTestId("location").textContent).toBe("/agents");
+    expect(screen.getByTestId("agents-page")).toBeTruthy();
+    expect(agentsNavBtn.getAttribute("data-active")).toBe("true");
+  });
+
+  it("keeps direct URL /tasks/bot-memo-2?profile=memo anchored in「智能体」and links Bot header shortcut cleanly to /agents", () => {
+    renderWorkbench("/tasks/bot-memo-2?profile=memo");
+
+    expect(screen.getByTestId("bot-chat-identity-bar")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("bot-chat-manage-agents-link"));
+    expect(screen.getByTestId("location").textContent).toBe("/agents");
+    expect(screen.getByTestId("agents-page")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+
+    // Verify switching away to 模型 and back doesn't break anything
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "模型" }));
+    });
+    expect(screen.getByTestId("location").textContent).toBe("/models");
+    expect(screen.getByRole("button", { name: "模型" }).getAttribute("data-active")).toBe("true");
+  });
+
+  it("recovers cleanly when cold-refreshing directly on an agent /tasks/:id before roster loads and then clicking 对话", () => {
+    const savedRoster = h.rosterProfiles;
+    h.rosterProfiles = [];
+
+    const { qc } = renderWorkbench("/tasks/bot-memo-2?profile=memo", false);
+
+    // Before roster hydrates, route is temporarily treated as a regular chat.
+    expect(screen.getByTestId("location").textContent).toBe("/tasks/bot-memo-2?profile=memo");
+
+    // Roster arrives asynchronously.
+    act(() => {
+      h.rosterProfiles = savedRoster;
+      qc.setQueryData(agentRosterKey, savedRoster);
+    });
+
+    // Rail immediately switches to 智能体 and purges the wrongly remembered agent session from 对话 memory.
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+
+    // Clicking 对话 MUST navigate cleanly to "/" with ONLY 对话 highlighted (never locked on bot-memo-2).
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-chats-pane")).toBeTruthy();
+  });
+
+  it("resolves queryless /tasks/:id agent ownership via sessionProfileOf fallback", () => {
+    rememberSessionProfile("bot-memo-2", "memo");
+    renderWorkbench("/tasks/bot-memo-2");
+
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByTestId("workbench-agents-pane")).toBeTruthy();
+  });
+
+  it("keeps regular chats visible in 对话 even when renamed to 'Bot Chat' or titled 'Bot Chat' under a non-agent profile", () => {
+    rememberSessionTitleOverride("s-reg-1", "Bot Chat", "default");
+    h.sessions = [
+      ...h.sessions,
+      makeSession("s-default-bot-title", "Bot Chat", "default"),
+    ];
+
+    const { container } = renderWorkbench("/");
+
     expect(container.querySelector('[data-session-id="s-reg-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s-default-bot-title"]')).not.toBeNull();
+    // Genuine agent canonical session under memo remains strictly excluded.
     expect(container.querySelector('[data-session-id="bot-memo-2"]')).toBeNull();
-
-    // Reset back to 全部
-    fireEvent.click(screen.getByRole("radio", { name: "全部" }));
-    expect(container.querySelector('[data-session-id="bot-memo-2"]')).not.toBeNull();
-
-    // Search by @handle matches Bot canonical session
-    fireEvent.click(screen.getByTestId("workbench-search-toggle"));
-    fireEvent.change(screen.getByTestId("workbench-session-search"), {
-      target: { value: "@reviewer" },
-    });
-    expect(container.querySelector('[data-session-id="bot-rev-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-session-id="bot-memo-2"]')).toBeNull();
-    expect(container.querySelector('[data-session-id="s-reg-1"]')).toBeNull();
-
-    // Right-click menu on Bot canonical chat hides 分叉/重命名/删除 and offers 管理智能体 + 从列表收起
-    const revRow = container.querySelector('[data-session-id="bot-rev-1"]') as HTMLElement;
-    fireEvent.contextMenu(revRow, { clientX: 160, clientY: 220 });
-    expect(screen.queryByRole("menuitem", { name: /分叉/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /重命名/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /删除/ })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: /管理智能体/ })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("menuitem", { name: /从列表收起/ }));
-    expect(h.updateAgentMutate).toHaveBeenCalledWith({
-      name: "reviewer",
-      patch: { hidden: true },
-    });
   });
 });

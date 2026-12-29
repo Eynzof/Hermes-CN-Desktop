@@ -159,7 +159,7 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
     expect(screen.getByTestId("workbench-origin-filter")).toBeTruthy();
   });
 
-  it("存在 IM 会话或配置时展示「全部 | 本地 | IM」筛选条，筛选浮层支持按渠道（飞书/微信/手机端等）过滤", () => {
+  it("存在 IM 会话或配置时展示「全部 | 本地 | 消息平台」筛选条，筛选浮层支持按渠道（飞书/微信/手机端等）过滤", () => {
     mocks.sessions = [
       makeSession("local-1", "本地代码评审", { source: "gui" }),
       makeSession("feishu-1", "飞书群聊汇报", { source: "feishu", unread: true }),
@@ -173,7 +173,7 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
 
     const { container } = renderSidebar();
 
-    // Origin filter bar appears with 全部 / 本地 / IM
+    // Origin filter bar appears with 全部 / 本地 / 消息平台
     const originBar = screen.getByTestId("workbench-origin-filter");
     expect(originBar).toBeTruthy();
 
@@ -181,8 +181,8 @@ describe("侧栏 H200/H220 信息架构升级（来源筛选、渠道浮层、�
     const mobileRow = container.querySelector('[data-session-id="mobile-1"]') as HTMLElement;
     expect(mobileRow.querySelector('[data-mobile-badge="true"]')?.textContent).toContain("手机端");
 
-    // IM filter shows only IM sessions
-    fireEvent.click(screen.getByRole("radio", { name: "IM" }));
+    // 消息平台 filter shows only IM sessions
+    fireEvent.click(screen.getByRole("radio", { name: "消息平台" }));
     expect(container.querySelector('[data-session-id="feishu-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="wechat-1"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="local-1"]')).toBeNull();

@@ -1,5 +1,5 @@
-import { useMemo, type ReactNode } from "react";
-import { useInRouterContext, useNavigate } from "react-router-dom";
+import type { ReactNode } from "react";
+import s from "./hub-end-strip.module.css";
 import {
   AiTerminalIcon,
   DocFileConfigIcon,
@@ -19,7 +19,6 @@ import {
   UiUpdateIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
-import { PageTabs, type PageTabItem } from "@hermes/shared-ui";
 
 const isRoute = (path: string, route: string) => path === route || path.startsWith(`${route}/`);
 
@@ -33,6 +32,7 @@ export const PREFERENCES_ROUTES = [
 export const ENGINE_ROUTES = [
   "/connection",
   "/webapp-access",
+  "/mobile-access",
   "/background",
   "/kernel",
   "/config",
@@ -108,73 +108,29 @@ export const UPDATES_ABOUT_TABS: readonly AdvancedHubTabMeta<UpdatesAboutTabId>[
   { value: "about", label: "关于", path: "/about", icon: SysInfoIcon },
 ];
 
-interface HubTabsInnerProps<Value extends string> {
-  ariaLabel: string;
-  tabs: readonly AdvancedHubTabMeta<Value>[];
-  active: Value;
-  end?: ReactNode;
-}
-
-function HubTabsInner<Value extends string>({
-  ariaLabel,
-  tabs,
-  active,
-  end,
-}: HubTabsInnerProps<Value>) {
-  const navigate = useNavigate();
-
-  const items = useMemo<readonly PageTabItem<Value>[]>(
-    () =>
-      tabs.map((tab) => {
-        const Icon = tab.icon;
-        return {
-          value: tab.value,
-          label: tab.label,
-          icon: <Icon size={16} />,
-        };
-      }),
-    [tabs],
-  );
-
-  const pathByValue = useMemo(() => {
-    const map = new Map<Value, string>();
-    for (const tab of tabs) map.set(tab.value, tab.path);
-    return map;
-  }, [tabs]);
-
+function HubEndActionStrip({ end }: { end?: ReactNode }) {
+  if (!end) return null;
   return (
-    <PageTabs
-      aria-label={ariaLabel}
-      items={items}
-      value={active}
-      onValueChange={(next) => {
-        if (next === active) return;
-        const target = pathByValue.get(next);
-        if (target) navigate(target);
-      }}
-      end={end}
-    />
+    <div className={s.root} data-testid="hub-end-action-strip">
+      <div className={s.inner}>{end}</div>
+    </div>
   );
 }
 
-function HubTabs<Value extends string>(props: HubTabsInnerProps<Value>) {
-  const inRouter = useInRouterContext();
-  if (!inRouter) return props.end ? <>{props.end}</> : null;
-  return <HubTabsInner {...props} />;
+// H241: All 17 Advanced pages are now directly visible in AdvancedSidebar;
+// retain these compatibility exports with right-aligned `end` strip support.
+export function PreferencesTabs({ end }: { active: PreferencesTabId; end?: ReactNode }) {
+  return <HubEndActionStrip end={end} />;
 }
 
-export function PreferencesTabs({ active, end }: { active: PreferencesTabId; end?: ReactNode }) {
-  return <HubTabs ariaLabel="偏好设置" tabs={PREFERENCES_TABS} active={active} end={end} />;
+export function EngineTabs({ end }: { active: EngineTabId; end?: ReactNode }) {
+  return <HubEndActionStrip end={end} />;
 }
 
-export function EngineTabs({ active, end }: { active: EngineTabId; end?: ReactNode }) {
-  return <HubTabs ariaLabel="引擎与连接" tabs={ENGINE_TABS} active={active} end={end} />;
+export function DiagnosticsTabs({ end }: { active: DiagnosticsTabId; end?: ReactNode }) {
+  return <HubEndActionStrip end={end} />;
 }
 
-export function DiagnosticsTabs({ active, end }: { active: DiagnosticsTabId; end?: ReactNode }) {
-  return <HubTabs ariaLabel="诊断与日志" tabs={DIAGNOSTICS_TABS} active={active} end={end} />;
-}
-
-export function UpdatesAboutTabs({ active, end }: { active: UpdatesAboutTabId; end?: ReactNode }) {
-  return <HubTabs ariaLabel="更新与关于" tabs={UPDATES_ABOUT_TABS} active={active} end={end} />;
+export function UpdatesAboutTabs({ end }: { active: UpdatesAboutTabId; end?: ReactNode }) {
+  return <HubEndActionStrip end={end} />;
 }

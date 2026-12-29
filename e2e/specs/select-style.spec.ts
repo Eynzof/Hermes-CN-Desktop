@@ -61,7 +61,7 @@ test.use({ viewport: { width: 1280, height: 900 } });
 
 test("模型 → 辅助模型：服务商下拉框和超时输入框一样高、一样的方框", async ({ page }) => {
   await page.goto("/models");
-  await page.getByRole("tab", { name: /辅助模型/ }).click();
+  await page.getByRole("link", { name: "辅助模型", exact: true }).click();
 
   const provider = page.getByRole("combobox", { name: /服务商$/ }).first();
   const timeout = page.getByRole("textbox", { name: /超时$/ }).first();

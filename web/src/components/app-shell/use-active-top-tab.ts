@@ -27,18 +27,39 @@ import {
   resetRememberedGroupPaths,
 } from "@/lib/group-route-memory";
 import { sessionStorageKey } from "@/lib/connection-scope";
+import {
+  agentRailDestination,
+  isAgentRailLocation,
+  isAgentTaskLocation,
+  rememberAgentPath,
+  resetAllAgentNavMemoryForTests,
+  resetRememberedAgentPaths,
+  resolveAgentTaskOwner,
+  usePassiveAgents,
+} from "./agent-route-memory";
+import {
+  firstUnpinnedSectionPath,
+  isPinnedShortcutPath,
+  rememberShortcutPath,
+  resetAllShortcutMemoryForTests,
+} from "./rail-shortcuts";
 
 export {
+  agentRailDestination,
   chatRailDestination,
   forgetRememberedChatSessions,
   forgetRememberedGroupRooms,
   getRememberedChatPath,
   groupRailDestination,
+  isAgentRailLocation,
+  isAgentTaskLocation,
   isChatRoutePath,
   isGroupRoutePath,
   nextActiveGroupDestination,
+  rememberAgentPath,
   rememberChatPath,
   rememberGroupPath,
+  resetRememberedAgentPaths,
   resetRememberedChatPaths,
   resetRememberedGroupPaths,
 };
@@ -78,6 +99,7 @@ const ADVANCED_ROUTES = [
   "/config",
   "/connection",
   "/webapp-access",
+  "/mobile-access",
   "/background",
   "/kernel",
   "/env",
@@ -111,7 +133,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
     id: "skills",
     num: "02",
     label: "配置",
-    href: "/models",
+    href: "/capabilities",
     icon: UiSlidersIcon,
     matches: (path) =>
       isRoute(path, "/capabilities") ||
@@ -160,10 +182,28 @@ export function useActiveTopTab(): TopTab | null {
 // Remember the last path seen under each tab AND the last `对话` route (`/` or
 // `/tasks/:id?...`), scoped per profile and backend connection.
 
-export function rememberTopTabPath(profile: string | null | undefined, path: string): void {
-  const tab = TOP_TABS.find((def) => def.matches(path.split(/[?#]/, 1)[0]));
-  if (tab) rememberTabPath(profile, tab.id, path);
-  rememberChatPath(profile, path);
+export function rememberTopTabPath(
+  profile: string | null | undefined,
+  path: string,
+  options?: { isAgentChat?: boolean },
+): void {
+  const pathname = path.split(/[?#]/, 1)[0];
+  const tab = TOP_TABS.find((def) => def.matches(pathname));
+  if (tab) {
+    // Skip pinned Level-1 shortcut routes for `skills`/`advanced` memory so clicking
+    // `配置` or `高级` never lands on a route owned by a pinned shortcut button.
+    const skipForPinnedShortcut =
+      (tab.id === "skills" || tab.id === "advanced") && isPinnedShortcutPath(pathname);
+    if (!skipForPinnedShortcut) {
+      rememberTabPath(profile, tab.id, path);
+    }
+  }
+  rememberShortcutPath(profile, path);
+  if (options?.isAgentChat || pathname === "/agents" || pathname.startsWith("/agents/")) {
+    rememberAgentPath(profile, path);
+  } else {
+    rememberChatPath(profile, path);
+  }
   rememberGroupPath(profile, path);
 }
 
@@ -173,13 +213,25 @@ export function topTabDestination(
   tab: TopTabDef,
   currentPath: string,
 ): string {
-  if (tab.matches(currentPath)) return tab.href;
-  return getRememberedTabPath(profile, tab.id) ?? tab.href;
+  const currentPathname = currentPath.split(/[?#]/, 1)[0] || "/";
+  const section = tab.id === "skills" ? "config" : tab.id === "advanced" ? "advanced" : null;
+  const fallbackHref = section ? firstUnpinnedSectionPath(section, tab.href) : tab.href;
+
+  if (tab.matches(currentPathname) && (!section || !isPinnedShortcutPath(currentPathname))) {
+    return fallbackHref;
+  }
+  const remembered = getRememberedTabPath(profile, tab.id);
+  if (remembered && (!section || !isPinnedShortcutPath(remembered))) {
+    return remembered;
+  }
+  return fallbackHref;
 }
 
 export function resetTopTabMemoryForTests(): void {
   resetAllNavMemoryForTests();
   resetAllGroupNavMemoryForTests();
+  resetAllAgentNavMemoryForTests();
+  resetAllShortcutMemoryForTests();
 }
 
 function subscribeRuntimeChanged(listener: () => void): () => void {
@@ -203,13 +255,30 @@ function useNavScopeGuard(activeProfile: string | null | undefined) {
   return { connectionScope, normalizedProfile, prevScopeRef };
 }
 
+function purgeAgentTaskFromChatMemory(
+  location: { pathname: string; search: string },
+  normalizedProfile: string,
+): void {
+  const target = resolveAgentTaskOwner(location, normalizedProfile);
+  if (!target) return;
+  const forgetTargets = target.explicitProfile
+    ? [{ id: target.taskId, profile: target.owner }]
+    : [
+        { id: target.taskId, profile: target.owner },
+        { id: target.taskId, profile: normalizedProfile },
+      ];
+  forgetRememberedChatSessions(forgetTargets);
+}
+
 /**
  * Syncs top-tab and `对话` rail route memory for the current location, resetting
  * remembered chat routes whenever the active profile or backend connection changes.
  */
 export function useRememberTopTabPath(activeProfile: string | null | undefined): void {
   const location = useLocation();
+  const agents = usePassiveAgents();
   const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+  const isAgentChat = isAgentTaskLocation(location, agents, normalizedProfile);
 
   useEffect(() => {
     const scopeChanged =
@@ -219,22 +288,41 @@ export function useRememberTopTabPath(activeProfile: string | null | undefined):
       prevScopeRef.current = { profile: normalizedProfile, connectionScope };
       resetRememberedChatPaths();
       resetRememberedGroupPaths();
-      // Do not re-record a chat/group route that belonged to the previous profile/backend.
-      if (isChatRoutePath(location.pathname) || isGroupRoutePath(location.pathname)) {
+      resetRememberedAgentPaths();
+      // Do not re-record a chat/group/agent route that belonged to the previous profile/backend.
+      if (
+        isChatRoutePath(location.pathname) ||
+        isGroupRoutePath(location.pathname) ||
+        isAgentRailLocation(location, agents, normalizedProfile)
+      ) {
         return;
       }
     }
-    rememberTopTabPath(normalizedProfile, `${location.pathname}${location.search}`);
-  }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
+    if (isAgentChat) {
+      purgeAgentTaskFromChatMemory(location, normalizedProfile);
+    }
+    rememberTopTabPath(normalizedProfile, `${location.pathname}${location.search}`, {
+      isAgentChat,
+    });
+  }, [
+    agents,
+    connectionScope,
+    isAgentChat,
+    location,
+    normalizedProfile,
+    prevScopeRef,
+  ]);
 }
 
 /**
- * Syncs only the `对话` rail route memory (`/` or `/tasks/:id?...`) so `WorkbenchRailNav`
- * tracks the last visited chat cleanly even when mounted outside `AppShell`.
+ * Syncs only the `对话` rail route memory (`/` or `/tasks/:id?...`) while skipping
+ * Agent persistent chats so `智能体` sessions never overwrite normal `对话` history.
  */
 export function useRememberChatRoute(activeProfile: string | null | undefined): void {
   const location = useLocation();
+  const agents = usePassiveAgents();
   const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+  const isAgentChat = isAgentTaskLocation(location, agents, normalizedProfile);
 
   useEffect(() => {
     const scopeChanged =
@@ -247,8 +335,38 @@ export function useRememberChatRoute(activeProfile: string | null | undefined): 
         return;
       }
     }
+    if (isAgentChat) {
+      purgeAgentTaskFromChatMemory(location, normalizedProfile);
+      return;
+    }
     rememberChatPath(normalizedProfile, `${location.pathname}${location.search}`);
-  }, [connectionScope, location.pathname, location.search, normalizedProfile, prevScopeRef]);
+  }, [connectionScope, isAgentChat, location, normalizedProfile, prevScopeRef]);
+}
+
+/**
+ * Syncs only the `智能体` rail route memory (`/agents` or agent persistent `/tasks/:id?...`)
+ * so switching away and returning to `智能体` restores the active agent chat cleanly.
+ */
+export function useRememberAgentRoute(activeProfile: string | null | undefined): void {
+  const location = useLocation();
+  const agents = usePassiveAgents();
+  const { connectionScope, normalizedProfile, prevScopeRef } = useNavScopeGuard(activeProfile);
+  const isAgentRoute = isAgentRailLocation(location, agents, normalizedProfile);
+
+  useEffect(() => {
+    const scopeChanged =
+      prevScopeRef.current.profile !== normalizedProfile ||
+      prevScopeRef.current.connectionScope !== connectionScope;
+    if (scopeChanged) {
+      prevScopeRef.current = { profile: normalizedProfile, connectionScope };
+      resetRememberedAgentPaths();
+      if (isAgentRoute) {
+        return;
+      }
+    }
+    if (!isAgentRoute) return;
+    rememberAgentPath(normalizedProfile, `${location.pathname}${location.search}`);
+  }, [connectionScope, isAgentRoute, location.pathname, location.search, normalizedProfile, prevScopeRef]);
 }
 
 /**

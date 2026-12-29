@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { usePlatform } from "@hermes/shared-ui";
 import { detectHostOS, runtime, type HostOS, type RuntimePlatform } from "@/lib/runtime";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
+import { isAgentTaskLocation, usePassiveAgents } from "./agent-route-memory";
 import { useActiveTopTab } from "./use-active-top-tab";
 import {
   WorkbenchExtensionSidebarPane,
@@ -32,6 +34,8 @@ export function AppSidebar() {
   const location = useLocation();
   const activeTab = useActiveTopTab();
   const extensions = useWorkbenchExtensions();
+  const activeProfile = useActiveProfileName();
+  const passiveAgents = usePassiveAgents();
   const domPlatform = usePlatform();
   const effectivePlatform: RuntimePlatform =
     runtime.platform !== "web" ? runtime.platform : domPlatform;
@@ -46,8 +50,9 @@ export function AppSidebar() {
   const routeRailView = useMemo<WorkbenchRailView>(() => {
     if (location.pathname.startsWith("/agents")) return "agents";
     if (location.pathname.startsWith("/groups")) return "groups";
+    if (isAgentTaskLocation(location, passiveAgents, activeProfile)) return "agents";
     return "chats";
-  }, [location.pathname]);
+  }, [activeProfile, location, passiveAgents]);
 
   const activeRailView = manualRailView ?? routeRailView;
 

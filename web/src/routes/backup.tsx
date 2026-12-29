@@ -39,7 +39,6 @@ import { PROFILE_AWARE_QUERY_KEYS } from "@/hooks/use-profiles";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
 import { assertCompatible, verifyBackendVersion } from "@/lib/version-check";
 import { activeProfileAtom, managementProfileAtom, profileSwitchingAtom } from "@/stores/ui";
-import { BackupMigrationHubTabs } from "@/components/app-shell/config-hub-tabs";
 import { SectionShell } from "./section-shell";
 import { SettingsHero } from "./settings-hero";
 import settings from "./settings.module.css";
@@ -516,9 +515,8 @@ export function BackupRoute() {
   if (webapp || runtime.isAttached()) {
     return (
       <SectionShell
-        title="备份与迁移"
+        title="备份恢复"
         sub="备份与恢复只适用于内置内核"
-        tabs={<BackupMigrationHubTabs active="backup" />}
       >
         <Alert tone="info" size="sm">
           {webapp
@@ -531,9 +529,8 @@ export function BackupRoute() {
 
   return (
     <SectionShell
-      title="备份与迁移"
+      title="备份恢复"
       sub="把当前档案完整导出为压缩包，或从压缩包恢复"
-      tabs={<BackupMigrationHubTabs active="backup" />}
     >
       <SettingsHero
         ok={!busy}

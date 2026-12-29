@@ -40,7 +40,8 @@ test("a relay chosen in 图片生成 serves the agent's image_generate", async (
   // Legacy /models#image-gen deep-link redirects to the dedicated /image-gen route.
   await page.goto("/models#image-gen");
   await expect(page).toHaveURL(/\/image-gen$/);
-  await expect(page.getByRole("tab", { name: "图片生成" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { level: 1, name: "图片生成" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "图片生成", exact: true })).toHaveAttribute("data-active", "true");
 
   // Default image_gen.provider === "" starts in "off"; open the custom/OpenAI channel card.
   const customChannel = page.getByRole("button", { name: /中转站 \/ OpenAI/ });
@@ -58,7 +59,8 @@ test("a relay chosen in 图片生成 serves the agent's image_generate", async (
   // The saved choice survives a reload (read back from the real config.yaml).
   await page.reload();
   await expect(page).toHaveURL(/\/image-gen$/);
-  await expect(page.getByRole("tab", { name: "图片生成" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { level: 1, name: "图片生成" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "图片生成", exact: true })).toHaveAttribute("data-active", "true");
   await expect(page.getByRole("button", { name: /中转站 \/ OpenAI/ })).toHaveAttribute("data-active", "true");
   await expect(page.getByLabel("生图服务")).toHaveValue("custom:e2e-relay");
   await expect(page.getByRole("combobox", { name: "生图模型" })).toHaveValue("e2e-relay-image-v1");

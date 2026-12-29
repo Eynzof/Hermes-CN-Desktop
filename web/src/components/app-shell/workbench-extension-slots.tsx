@@ -303,6 +303,11 @@ export function WorkbenchExtensionSidebarPane({
   );
 }
 
+export function useHasWorkbenchAccountSlots(): boolean {
+  const extensions = useWorkbenchExtensions();
+  return extensions.some((ext) => (ext.accountSlots?.length ?? 0) > 0);
+}
+
 export function WorkbenchAccountSlots() {
   const extensions = useWorkbenchExtensions();
   const items = extensions.flatMap((ext) =>

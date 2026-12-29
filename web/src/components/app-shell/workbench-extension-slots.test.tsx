@@ -434,8 +434,9 @@ describe("workbench-extension-slots", () => {
     );
     expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
     expect(screen.queryByTestId("hijack-pane")).toBeNull();
-    // Throwing knowledge rail slot degrades back to Community placeholder instead of crashing rail.
-    expect(rootView.container.querySelector('[data-rail-placeholder="knowledge"]')).toBeTruthy();
+    // Throwing knowledge rail slot degrades cleanly to null instead of crashing rail.
+    expect(rootView.container.querySelector('[data-rail-extension="knowledge"]')).toBeNull();
+    expect(rootView.container.querySelector('[data-rail-placeholder="knowledge"]')).toBeNull();
     rootView.unmount();
 
     const agentsView = render(
@@ -452,7 +453,7 @@ describe("workbench-extension-slots", () => {
         <AppSidebar />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("mock-workbench-sidebar")).toBeTruthy();
+    expect(screen.getByTestId("mock-advanced-sidebar")).toBeTruthy();
     expect(screen.queryByTestId("hijack-pane")).toBeNull();
     mobileAccessView.unmount();
 

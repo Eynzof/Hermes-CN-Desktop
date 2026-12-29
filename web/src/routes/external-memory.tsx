@@ -2,7 +2,6 @@ import { Navigate } from "react-router-dom";
 import { AiDatabaseIcon, AiMemoryExtIcon, UiSlidersIcon } from "@hermes/icons";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 import { MemoryBackendsPanel } from "@/components/memory/memory-backends-panel";
-import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { MEMORY_BACKEND_META } from "@/components/memory/memory-backend-utils";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
 import { SectionShell } from "./section-shell";
@@ -47,7 +46,7 @@ export function ExternalMemoryRoute({ page }: ExternalMemoryRouteProps) {
   const copy = PAGE_COPY[page];
   const Icon = copy.icon;
   return (
-    <SectionShell title="记忆系统" sub={copy.sub} tabs={<MemorySystemTabs active={page} />}>
+    <SectionShell title={copy.title} sub={copy.sub}>
       <SettingsHero
         icon={<Icon size={24} />}
         eyebrow={copy.eyebrow}

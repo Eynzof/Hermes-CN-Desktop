@@ -166,10 +166,10 @@ test("G10 default → chief, drift recovery, five legacy Bot Chats and structure
     }
     const restart = await request.post(control.url + "/restart", { timeout: 45_000 });
     expect(restart.ok(), await restart.text()).toBe(true);
-    await page.goto("/");
+    await page.goto("/agents");
     for (const name of bots) {
-      await page.getByTestId("workbench-chats-pane")
-        .locator('[data-bot-session="true"][data-agent-name="' + name + '"]').click({ timeout: 15_000 });
+      await page.getByTestId("workbench-agents-pane")
+        .locator('[title="和 ' + name + ' 的常驻对话"]').click({ timeout: 15_000 });
       await expect(page.getByTestId("bot-chat-identity-bar")).toContainText("@" + name);
       await expect(page).toHaveURL(new RegExp("/tasks/" + ids.get(name) + "[?]profile=" + name));
       await roundTrip(name, name + "-picked", "g10-legacy-" + name);

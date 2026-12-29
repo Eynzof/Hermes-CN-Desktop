@@ -79,7 +79,8 @@ import {
   type SessionFolderMoveTarget,
 } from "@/components/session-actions";
 import { AgentRosterSection } from "@/components/bots/agent-roster-section";
-import { useAgents, useUpdateAgent } from "@/hooks/use-agents";
+import { useAgents } from "@/hooks/use-agents";
+import { isAgentTaskLocation } from "./agent-route-memory";
 import type { FolderModalResult } from "./folder-modal";
 import type { FolderRowMenuAnchor } from "./folder-row-menu";
 import {
@@ -162,7 +163,6 @@ export function WorkbenchSidebar({
     hidden: hiddenAgents,
     isLoading: agentsLoading,
   } = useAgents();
-  const updateAgent = useUpdateAgent();
 
   useEffect(
     () =>
@@ -321,14 +321,14 @@ export function WorkbenchSidebar({
   const routeRailView = useMemo<WorkbenchRailView>(() => {
     if (location.pathname.startsWith("/agents")) return "agents";
     if (location.pathname.startsWith("/groups")) return "groups";
+    if (isAgentTaskLocation(location, agents, profile)) return "agents";
     return "chats";
-  }, [location.pathname]);
+  }, [agents, location, profile]);
 
   const activeRailView = controlledRailView ?? routeRailView;
 
   const resolveProfileLabel = useCallback((owner: string) => profileDisplay.resolve(owner).label, [profileDisplay]);
   const {
-    sessionTypeFilter, setSessionTypeFilter,
     originFilter, handleOriginFilterChange,
     channelFilter, handleChannelFilterChange,
     searchQuery, setSearchQuery,
@@ -649,16 +649,6 @@ export function WorkbenchSidebar({
   const ctxSessionBusy = ctxSession
     ? isSessionActiveStatus(visualStateOf(ctxSession).status)
     : false;
-  const ctxBotAgent = ctxSession ? botAgentBySessionId.get(ctxSession.id) : undefined;
-  const ctxBotChat = ctxBotAgent
-    ? {
-        onHide: () => {
-          updateAgent.mutate({ name: ctxBotAgent.name, patch: { hidden: true } });
-          showFeedbackToast(`已收起「${ctxBotAgent.label}」，可在智能体页找回`, "ok");
-        },
-        onManage: () => navigate(`/agents?edit=${encodeURIComponent(ctxBotAgent.name)}`),
-      }
-    : undefined;
 
   return (
     <aside className={s.sidebar} data-rail-view={activeRailView}>
@@ -668,6 +658,17 @@ export function WorkbenchSidebar({
             <div className={s.paneHeader}>
               <h2 className={s.paneTitle}>智能体</h2>
               <div className={s.paneHeaderActions}>
+                <button
+                  type="button"
+                  className={s.headerTextBtn}
+                  data-testid="workbench-agents-manage-btn"
+                  data-active={location.pathname === "/agents" ? "true" : undefined}
+                  aria-label="管理智能体"
+                  title="打开智能体管理目录"
+                  onClick={() => navigate("/agents")}
+                >
+                  管理
+                </button>
                 <button
                   type="button"
                   className={s.headerPrimaryBtn}
@@ -705,8 +706,6 @@ export function WorkbenchSidebar({
             onSearchQueryChange={setSearchQuery}
             statusFilter={statusFilter}
             onStatusFilterChange={setStatusFilter}
-            sessionTypeFilter={sessionTypeFilter}
-            onSessionTypeFilterChange={setSessionTypeFilter}
             showOriginFilter={showOriginFilter}
             originFilter={originFilter}
             onOriginFilterChange={handleOriginFilterChange}
@@ -759,7 +758,6 @@ export function WorkbenchSidebar({
       <WorkbenchSidebarOverlays
         sessionContextMenu={sessionContextMenu}
         ctxSessionBusy={ctxSessionBusy}
-        ctxBotChat={ctxBotChat}
         pinnedSessionIds={pinnedSessionIds}
         folderTargets={folderTargets}
         folderIdOf={folderIdOf}

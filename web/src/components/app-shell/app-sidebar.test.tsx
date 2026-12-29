@@ -306,4 +306,31 @@ describe("AppSidebar platform top-left layout (macOS Overlay vs Windows Proposal
     const css = fs.readFileSync(APP_SHELL_CSS_PATH, "utf8");
     expect(css).toContain('.dockedPane[data-top-aligned="true"]');
   });
+
+  it("mounts AdvancedSidebar and highlights 高级 when visiting /mobile-access (UI-15)", () => {
+    renderSidebar("idle", {}, "/mobile-access");
+    expect(screen.getByTestId("mock-advanced-sidebar")).toBeTruthy();
+    expect(screen.queryByTestId("mock-workbench-sidebar")).toBeNull();
+    expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+  });
+
+  it("keeps 智能体 active when navigating to /tasks/:id with railView=agents state", () => {
+    mocks.updateState = {
+      ...INITIAL_UPDATE_STATE,
+      currentVersion: "1.0.9",
+      phase: "idle",
+    };
+    render(
+      <MemoryRouter
+        initialEntries={[
+          { pathname: "/tasks/bot-memo-2", search: "?profile=memo", state: { railView: "agents" } },
+        ]}
+      >
+        <AppSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+  });
 });
