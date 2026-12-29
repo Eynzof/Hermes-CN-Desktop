@@ -1,5 +1,4 @@
-import { memo, useContext, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
 import {
   ChatEditIcon,
@@ -29,6 +28,7 @@ import { parseTeammateIncoming, parseTeammateReply } from "@/lib/bots/teammate-m
 import { CopyButton } from "@/components/ui/copy-button";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
+import { formatUserClampToggleLabel, shouldClampUserText } from "@/lib/user-bubble-clamp";
 import type { ChatMessage } from "../chat-types";
 import { AssistantProfileCard } from "../assistant-profile-card";
 import profileCard from "../assistant-profile-card.module.css";
@@ -46,8 +46,10 @@ import checkpointStyles from "../checkpoint-drawer.module.css";
 import b from "./message-bubble.module.css";
 import type { RetryWaitState } from "@/stores/chat-runtime/types";
 import {
+  InlineUserEditBox,
   MessageBlocks,
   ProgressBlock,
+  RichCopyButton,
   SystemNoticeText,
   getCopyableText,
   getReadableText,
@@ -104,92 +106,6 @@ export interface MessageBubbleProps {
   onCancelEdit?: (messageId: string) => void;
 }
 
-function InlineUserEditBox({
-  initialText,
-  disabled,
-  onSave,
-  onCancel,
-}: {
-  initialText: string;
-  disabled: boolean;
-  onSave: (nextText: string, keepOriginal: boolean) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState(initialText);
-  const [keepOriginal, setKeepOriginal] = useState(false);
-  const imeComposingRef = useRef(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
-
-  const canSubmit = draft.trim().length > 0 && !disabled;
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (imeComposingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onCancel();
-      return;
-    }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
-      event.preventDefault();
-      void onSave(draft.trim(), keepOriginal);
-    }
-  };
-
-  return (
-    <div className={s.inlineEditBox} data-find-ignore="true">
-      <textarea
-        ref={textareaRef}
-        className={s.inlineEditTextarea}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={handleKeyDown}
-        onCompositionStart={() => { imeComposingRef.current = true; }}
-        onCompositionEnd={() => { imeComposingRef.current = false; }}
-        disabled={disabled}
-        aria-label="编辑消息内容"
-      />
-      <div className={s.inlineEditFooter}>
-        <label className={s.inlineEditOption}>
-          <input
-            type="checkbox"
-            checked={keepOriginal}
-            onChange={(event) => setKeepOriginal(event.target.checked)}
-            disabled={disabled}
-          />
-          <span>保留原对话为新分叉</span>
-        </label>
-        <div className={s.inlineEditButtons}>
-          <button
-            type="button"
-            className={s.inlineEditCancel}
-            onClick={onCancel}
-            disabled={disabled}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className={s.inlineEditSubmit}
-            onClick={() => void onSave(draft.trim(), keepOriginal)}
-            disabled={!canSubmit}
-          >
-            {disabled ? "发送中…" : "保存并重发"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export const MessageBubble = memo(function MessageBubble({
   sessionId, profile,
   message,
@@ -217,6 +133,8 @@ export const MessageBubble = memo(function MessageBubble({
   const assistantDisplayName = identity?.name ?? globalDisplayName;
   const assistantAvatarDataUrl = identity?.avatarUrl ?? globalAvatarDataUrl;
   const avatarBtnRef = useRef<HTMLButtonElement | null>(null);
+  const bubbleElRef = useRef<HTMLDivElement | null>(null);
+  const [userExpanded, setUserExpanded] = useState(false);
   const isUser = message.role === "user";
   const isToolOnly = message.role === "tool";
   const isSystem = message.role === "system";
@@ -278,6 +196,12 @@ export const MessageBubble = memo(function MessageBubble({
     publishedArtifacts.published.length > 0 || publishedArtifacts.pending.length > 0;
   const hasSkillInvocation = isSkillInvocationText(message.text);
   const sendEnter = useUserBubbleSendEnter(message.id, isUser && !editing && !teammate && !hasSkillInvocation);
+  const setBubbleRef = useCallback((node: HTMLDivElement | null) => {
+    bubbleElRef.current = node;
+    if (isUser) sendEnter.bubbleRef.current = node;
+  }, [isUser, sendEnter.bubbleRef]);
+  const shouldClampUser = isUser && !editing && shouldClampUserText(message.text);
+  const userCollapsed = shouldClampUser && !userExpanded;
   const assistantSendEnter = useCompanionAssistantSendEnter(
     message.id,
     !isUser && !isSystem && !isToolOnly && !teammate && !hasSkillInvocation,
@@ -536,7 +460,7 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         ) : null}
         <div
-          ref={isUser ? sendEnter.bubbleRef : undefined}
+          ref={setBubbleRef}
           className={bubbleClassName}
           data-part="message-bubble"
           data-role={isUser ? "user" : "assistant"}
@@ -579,7 +503,40 @@ export const MessageBubble = memo(function MessageBubble({
             </>
           ) : (
             <>
-              {message.text ? <MessageText text={message.text} streaming={streaming} /> : null}
+              {message.text ? (
+                shouldClampUser ? (
+                  <>
+                    <div
+                      className={userCollapsed ? b.userBubbleClamped : undefined}
+                      data-clamped={userCollapsed ? "true" : undefined}
+                    >
+                      <MessageText text={message.text} streaming={streaming} />
+                    </div>
+                    <button
+                      type="button"
+                      className={b.userClampToggle}
+                      data-testid="user-bubble-clamp-toggle"
+                      aria-expanded={userExpanded}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setUserExpanded((open) => {
+                          if (open) {
+                            try { bubbleElRef.current?.scrollIntoView?.({ block: "nearest" }); } catch {}
+                          }
+                          return !open;
+                        });
+                      }}
+                    >
+                      {formatUserClampToggleLabel(message.text, userExpanded)}
+                    </button>
+                  </>
+                ) : (
+                  <MessageText text={message.text} streaming={streaming} />
+                )
+              ) : null}
               {message.images?.length ? (
                 <div className={s.messageImages}>
                   {message.images.map((image, index) => (
@@ -668,6 +625,9 @@ export const MessageBubble = memo(function MessageBubble({
               <CopyButton text={copyable} showStatusIcon={false}>
                 复制
               </CopyButton>
+            ) : null}
+            {!isUser && !isSystem && !isToolOnly && !streaming && copyable ? (
+              <RichCopyButton containerRef={bubbleElRef} markdown={copyable} />
             ) : null}
             {readable && speech ? (
               <button

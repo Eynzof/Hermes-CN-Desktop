@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { atom, useAtomValue } from "jotai";
 import type { SessionUsageResult } from "@hermes/protocol";
 import { showReasoningAtom } from "@/stores/ui";
@@ -11,6 +11,8 @@ import {
 } from "@/stores/chat-runtime/retry-wait";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
 import { isProviderWaitNotice } from "@/lib/reasoning-filter";
+import { copyRichContentToClipboard } from "@/lib/rich-copy";
+import { isImeComposingKeyEvent, useEscDiscard } from "@/lib/use-esc-discard";
 import type { ChatMessage } from "../chat-types";
 import { CliDelegationCard, entryFromChatTool } from "../cli-delegation-card";
 import { MessageImage } from "../message-image";
@@ -557,16 +559,22 @@ export function MessageBlocks({
   return <>{items}</>;
 }
 
+function trimAsciiOuterWhitespace(value: string): string {
+  // 仅裁剪首尾 ASCII 空白，保留中文全角空格 `　　`（U+3000）与不换行空格（U+00A0）。
+  return value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "");
+}
+
 export function getCopyableText(message: ChatMessage): string | undefined {
   if (message.blocks?.length) {
-    const text = message.blocks
-      .filter((block) => block.type === "text" || block.type === "reasoning")
-      .map((block) => block.text)
-      .join("\n\n")
-      .trim();
-    return text || undefined;
+    const parts = message.blocks
+      .filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text")
+      .map((block) => trimAsciiOuterWhitespace(block.text))
+      .filter((part) => part.length > 0);
+    return parts.length > 0 ? parts.join("\n\n") : undefined;
   }
-  return message.text || message.reasoning;
+  if (!message.text) return undefined;
+  const cleaned = trimAsciiOuterWhitespace(message.text);
+  return cleaned || undefined;
 }
 
 export function getReadableText(message: ChatMessage): string | undefined {
@@ -579,4 +587,178 @@ export function getReadableText(message: ChatMessage): string | undefined {
     return text || undefined;
   }
   return message.text?.trim() || undefined;
+}
+
+export function RichCopyButton({
+  containerRef,
+  markdown,
+}: {
+  containerRef: RefObject<HTMLDivElement | null>;
+  markdown: string;
+}) {
+  const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const scheduleReset = (ms: number) => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setState("idle");
+      setErrorText(null);
+    }, ms);
+  };
+
+  const handleClick = async () => {
+    if (state === "copying") return;
+    setState("copying");
+    setErrorText(null);
+    const result = await copyRichContentToClipboard({
+      container: containerRef.current,
+      markdown,
+      plainText: markdown,
+    });
+    if (result.ok) {
+      setState("copied");
+      scheduleReset(1800);
+    } else {
+      setState("error");
+      setErrorText(result.error ?? "当前环境不支持富文本剪贴板");
+      scheduleReset(3200);
+    }
+  };
+
+  const label =
+    state === "copying"
+      ? "复制中…"
+      : state === "copied"
+        ? "已复制富文本"
+        : state === "error"
+          ? "富文本不可用"
+          : "复制富文本";
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="message-rich-copy-btn"
+        data-copy-state={state}
+        aria-label="复制富文本（公众号/小红书）"
+        title={errorText ?? "复制富文本（适配公众号 / 小红书）"}
+        disabled={state === "copying"}
+        onClick={() => void handleClick()}
+      >
+        {label}
+      </button>
+      {state === "error" && errorText ? (
+        <span className={b.richCopyError} role="status" aria-live="polite">
+          {errorText}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+export function InlineUserEditBox({
+  initialText,
+  disabled,
+  onSave,
+  onCancel,
+}: {
+  initialText: string;
+  disabled: boolean;
+  onSave: (nextText: string, keepOriginal: boolean) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(initialText);
+  const [keepOriginal, setKeepOriginal] = useState(false);
+  const imeComposingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  const canSubmit = draft.trim().length > 0 && !disabled;
+  const escDiscard = useEscDiscard({ isDirty: draft !== initialText, onDiscard: onCancel });
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposingKeyEvent(event, imeComposingRef.current)) return;
+    if (event.key === "Escape") {
+      escDiscard.handleEscapeKeyDown(event, imeComposingRef.current);
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
+      event.preventDefault();
+      void onSave(draft.trim(), keepOriginal);
+    }
+  };
+
+  return (
+    <div className={s.inlineEditBox} data-find-ignore="true">
+      <textarea
+        ref={textareaRef}
+        className={s.inlineEditTextarea}
+        value={draft}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          escDiscard.reset();
+        }}
+        onKeyDown={handleKeyDown}
+        onCompositionStart={() => { imeComposingRef.current = true; }}
+        onCompositionEnd={() => { imeComposingRef.current = false; }}
+        disabled={disabled}
+        aria-label="编辑消息内容"
+      />
+      <div className={s.inlineEditFooter}>
+        <label className={s.inlineEditOption}>
+          <input
+            type="checkbox"
+            checked={keepOriginal}
+            onChange={(event) => setKeepOriginal(event.target.checked)}
+            disabled={disabled}
+          />
+          <span>保留原对话为新分叉</span>
+        </label>
+        <div className={s.inlineEditButtons}>
+          {escDiscard.hintText ? (
+            <span
+              className={b.inlineEditEscHint}
+              role="status"
+              aria-live="polite"
+              data-testid="inline-edit-esc-hint"
+            >
+              {escDiscard.hintText}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={s.inlineEditCancel}
+            onClick={onCancel}
+            disabled={disabled}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className={s.inlineEditSubmit}
+            onClick={() => void onSave(draft.trim(), keepOriginal)}
+            disabled={!canSubmit}
+          >
+            {disabled ? "发送中…" : "保存并重发"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -1,9 +1,11 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { DocImageBrokenIcon } from "@hermes/icons";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ChatCopyIcon, DocImageBrokenIcon } from "@hermes/icons";
 import { isLikelyLocalFilePath, mediaImagePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
+import { copyOriginalImageToClipboard } from "@/lib/rich-copy.image";
 import { fetchMediaDataUrl } from "@/lib/transport";
 import type { ChatImageItem } from "./chat-types";
 import s from "./message-timeline.module.css";
+import m from "./message-image.module.css";
 
 export const MediaProfileContext = createContext<string | null | undefined>(undefined);
 
@@ -60,6 +62,10 @@ function ImagePlaceholder({
 export function MessageImage({ image }: MessageImageProps) {
   const profile = useContext(MediaProfileContext);
   const [failedSrc, setFailedSrc] = useState<string>();
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [localImage, setLocalImage] = useState<{
     key: string;
     src?: string;
@@ -96,6 +102,13 @@ export function MessageImage({ image }: MessageImageProps) {
   const resolvedLocal = localImage?.key === key ? localImage : undefined;
   const src = directSrc || resolvedLocal?.src;
 
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
   if (localPath && !resolvedLocal?.failed && !src) {
     return <ImagePlaceholder image={image} reason="loading" />;
   }
@@ -104,21 +117,78 @@ export function MessageImage({ image }: MessageImageProps) {
   }
   if (failedSrc === src) return <ImagePlaceholder image={image} reason="failed" />;
 
+  const handleCopyOriginal = async () => {
+    if (copyState === "copying") return;
+    setCopyState("copying");
+    setCopyError(null);
+    const result = await copyOriginalImageToClipboard({
+      src,
+      localPath,
+      imgElement: imgRef.current,
+    });
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    if (result.ok) {
+      setCopyState("copied");
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyState("idle");
+      }, 1800);
+    } else {
+      setCopyState("error");
+      setCopyError(result.error ?? "复制原图失败");
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopyState("idle");
+        setCopyError(null);
+      }, 2800);
+    }
+  };
+
+  const copyLabel =
+    copyState === "copying"
+      ? "复制中…"
+      : copyState === "copied"
+        ? "已复制原图"
+        : copyState === "error"
+          ? "复制失败"
+          : "复制原图";
+
   return (
-    <a
-      className={s.imageFrame}
-      href={src}
-      target="_blank"
-      rel="noreferrer"
-      title={image.title || label}
-    >
-      <img
-        src={src}
-        alt={label}
-        loading="lazy"
-        decoding="async"
-        onError={() => setFailedSrc(src)}
-      />
-    </a>
+    <div className={m.imageWrap}>
+      <a
+        className={s.imageFrame}
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        title={image.title || label}
+      >
+        <img
+          ref={imgRef}
+          src={src}
+          alt={label}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSrc(src)}
+        />
+      </a>
+      <button
+        type="button"
+        className={m.copyImageBtn}
+        data-image-copy-control="true"
+        data-testid="message-image-copy-btn"
+        data-copy-state={copyState}
+        disabled={copyState === "copying"}
+        title={copyError ?? "复制完整原图"}
+        aria-label="复制原图"
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void handleCopyOriginal();
+        }}
+      >
+        <ChatCopyIcon size={12} aria-hidden="true" />
+        <span>{copyLabel}</span>
+      </button>
+    </div>
   );
 }

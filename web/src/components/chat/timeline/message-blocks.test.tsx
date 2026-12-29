@@ -7,6 +7,7 @@ import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import type { ChatMessage } from "../chat-types";
 import {
   LONG_THINKING_THRESHOLD_S,
+  getCopyableText,
   localizeProgressLabel,
   MessageBlocks,
   ProgressBlock,
@@ -396,5 +397,74 @@ describe("CLI delegation scope", () => {
     emit("s1", "work", "started", { agent: "codex", command_redacted: "codex exec test" });
     const { container } = render(pane("s1", "work", "read_file"));
     expect(container.querySelector("[data-agent]")).toBeNull();
+  });
+});
+
+
+describe("getCopyableText pure prose extraction", () => {
+  it("copies only prose and fenced code blocks, never mixing folded reasoning or tool/progress shells", () => {
+    const msg: ChatMessage = {
+      id: "pure-1",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      reasoning: "顶层内部思考不该被复制",
+      blocks: [
+        { type: "reasoning", text: "折叠思考内容：先查一下日志" },
+        {
+          type: "tool",
+          tool: {
+            tool_id: "t1",
+            name: "terminal",
+            status: "done",
+            startedAt: 1,
+            summary: "运行 terminal exit 0",
+          },
+        },
+        { type: "progress", text: "正在分析中…" },
+        {
+          type: "moa_reference",
+          label: "ref-1",
+          text: "并行参考意见不进正文复制",
+          index: 1,
+          count: 1,
+        },
+        { type: "text", text: "　　这是正式结论。\n\n```ts\nconst ok = true;\n```" },
+        { type: "steer", text: "用户中途补充不进助手复制" },
+        { type: "text", text: "第二段说明。" },
+      ],
+    };
+
+    const copied = getCopyableText(msg);
+    expect(copied).toBe("　　这是正式结论。\n\n```ts\nconst ok = true;\n```\n\n第二段说明。");
+    expect(copied).not.toContain("折叠思考内容");
+    expect(copied).not.toContain("顶层内部思考");
+    expect(copied).not.toContain("terminal");
+    expect(copied).not.toContain("正在分析中");
+    expect(copied).not.toContain("并行参考意见");
+    expect(copied).not.toContain("用户中途补充");
+  });
+
+  it("returns undefined when an assistant message only has reasoning/tool blocks and no prose", () => {
+    expect(
+      getCopyableText({
+        id: "only-reason-blocks",
+        role: "assistant",
+        createdAt: 1,
+        blocks: [
+          { type: "reasoning", text: "还在想……" },
+          { type: "progress", text: "思考中" },
+        ],
+      }),
+    ).toBeUndefined();
+
+    expect(
+      getCopyableText({
+        id: "only-reason-field",
+        role: "assistant",
+        createdAt: 1,
+        reasoning: "仅思考字段",
+      }),
+    ).toBeUndefined();
   });
 });

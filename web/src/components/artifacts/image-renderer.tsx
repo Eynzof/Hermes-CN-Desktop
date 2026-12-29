@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ChatCopyIcon,
   ChatExpandIcon,
   CtrlChevronLeftIcon,
   CtrlChevronRightIcon,
@@ -10,9 +11,83 @@ import {
   ImResetIcon,
 } from "@hermes/icons";
 import { Dialog } from "@hermes/shared-ui";
+import { copyOriginalImageToClipboard } from "@/lib/rich-copy";
 import s from "./artifacts.module.css";
+import ir from "./image-renderer.module.css";
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
+const SHORTCUT_COPY_DEDUPE_MS = 400;
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    (target as HTMLElement).isContentEditable
+  );
+}
+
+function useOriginalImageCopy(src: string | undefined) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const [state, setState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setState("idle");
+    setErrorText(null);
+  }, [src]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const copy = useCallback(async () => {
+    if (!src) return;
+    setState("copying");
+    setErrorText(null);
+    const result = await copyOriginalImageToClipboard({
+      src,
+      imgElement: imgRef.current,
+    });
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    if (result.ok) {
+      setState("copied");
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setState("idle");
+      }, 1800);
+    } else {
+      setState("error");
+      setErrorText(result.error ?? "复制原图失败");
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setState("idle");
+        setErrorText(null);
+      }, 2800);
+    }
+  }, [src]);
+
+  const label =
+    state === "copying"
+      ? "复制中…"
+      : state === "copied"
+        ? "已复制原图"
+        : state === "error"
+          ? "复制失败"
+          : "复制原图";
+
+  return { imgRef, state, errorText, label, copy };
+}
 
 export interface ImageLightboxItem {
   title: string;
@@ -29,10 +104,26 @@ export interface ImageLightboxProps {
 
 export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLightboxProps) {
   const [zoomIdx, setZoomIdx] = useState(2);
+  const lastShortcutCopyAtRef = useRef(0);
   const clamped = Math.max(0, Math.min(index, items.length - 1));
   const current = items[clamped];
   const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
   const hasMultiple = items.length > 1 && Boolean(onIndexChange);
+  const imageCopy = useOriginalImageCopy(current?.src);
+
+  const triggerShortcutCopy = useCallback(
+    (event: Event) => {
+      if (!current?.src) return;
+      if (isEditableTarget(event.target)) return;
+      if (String(window.getSelection?.()?.toString?.() ?? "").trim()) return;
+      event.preventDefault();
+      const now = Date.now();
+      if (now - lastShortcutCopyAtRef.current < SHORTCUT_COPY_DEDUPE_MS) return;
+      lastShortcutCopyAtRef.current = now;
+      void imageCopy.copy();
+    },
+    [current?.src, imageCopy],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -47,11 +138,25 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
       } else if (hasMultiple && event.key === "ArrowRight") {
         event.preventDefault();
         onIndexChange?.((clamped + 1) % items.length);
+      } else if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "c"
+      ) {
+        triggerShortcutCopy(event);
       }
     };
+    const onCopy = (event: ClipboardEvent) => {
+      triggerShortcutCopy(event);
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clamped, hasMultiple, items.length, onClose, onIndexChange]);
+    window.addEventListener("copy", onCopy);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("copy", onCopy);
+    };
+  }, [clamped, hasMultiple, items.length, onClose, onIndexChange, triggerShortcutCopy]);
 
   if (!current) return null;
 
@@ -96,6 +201,18 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
             <ImResetIcon size={12} aria-hidden="true" />
             重置
           </button>
+          <button
+            type="button"
+            className={`${s.actionBtn} ${ir.copyActionBtn}`}
+            data-testid="lightbox-image-copy-btn"
+            data-copy-state={imageCopy.state}
+            disabled={imageCopy.state === "copying"}
+            title={imageCopy.errorText ?? "复制原图（⌘/Ctrl+C）"}
+            onClick={() => void imageCopy.copy()}
+          >
+            <ChatCopyIcon size={12} aria-hidden="true" />
+            {imageCopy.label}
+          </button>
           <button type="button" className={s.actionBtn} onClick={onClose} aria-label="关闭全屏预览">
             <CtrlCloseIcon size={16} aria-hidden="true" />
             关闭
@@ -116,6 +233,7 @@ export function ImageLightbox({ items, index, onIndexChange, onClose }: ImageLig
         ) : null}
 
         <img
+          ref={imageCopy.imgRef}
           src={current.src}
           alt={current.title}
           style={{ transform: `scale(${zoom})`, maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
@@ -148,6 +266,7 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
   const [zoomIdx, setZoomIdx] = useState(2);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
+  const imageCopy = useOriginalImageCopy(src);
 
   return (
     <>
@@ -181,6 +300,18 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
         <div className={s.actionGroup}>
           <button
             type="button"
+            className={`${s.actionBtn} ${ir.copyActionBtn}`}
+            data-testid="artifact-image-copy-btn"
+            data-copy-state={imageCopy.state}
+            disabled={imageCopy.state === "copying"}
+            title={imageCopy.errorText ?? "复制完整原图"}
+            onClick={() => void imageCopy.copy()}
+          >
+            <ChatCopyIcon size={12} aria-hidden="true" />
+            {imageCopy.label}
+          </button>
+          <button
+            type="button"
             className={s.actionBtn}
             onClick={() => setLightboxOpen(true)}
           >
@@ -198,6 +329,7 @@ export function ImageRenderer({ title, src, onSaveAs }: ImageRendererProps) {
 
       <div className={s.canvasStage}>
         <img
+          ref={imageCopy.imgRef}
           src={src}
           alt={title}
           className={s.imageEl}

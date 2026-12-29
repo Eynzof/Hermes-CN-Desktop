@@ -157,3 +157,63 @@
   line-height: 1;
   white-space: nowrap;
 }
+
+
+/* 长用户气泡默认折叠预览 + 底部淡出与展开/收起按钮 */
+.userBubbleClamped {
+  position: relative;
+  max-height: 288px;
+  overflow: hidden;
+}
+
+.userBubbleClamped::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 48px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--h-user-bubble-bg) 0%, transparent),
+    var(--h-user-bubble-bg)
+  );
+}
+
+.userClampToggle {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--h-user-bubble-code-border);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-user-bubble-code-bg);
+  color: var(--h-user-bubble-fg);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.userClampToggle:hover {
+  background: var(--h-user-bubble-selection-bg);
+}
+
+.inlineEditEscHint {
+  color: var(--h-warn);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.richCopyError {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-err);
+  font-size: 10px;
+}
