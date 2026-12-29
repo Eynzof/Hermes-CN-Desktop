@@ -154,16 +154,18 @@ export function extractWeixinHomeIdentity(input: {
 
 export interface WeixinReplacementPlan {
   hadSavedAccount: boolean;
+  provenSameBot: boolean;
   switchedBot: boolean;
+  /** True when switching away from a prior account or when prior state/catalog is uncertain. */
+  isAccountReplacement: boolean;
   confirmedNoPriorHome: boolean;
   needsHomeClear: boolean;
   /** True ONLY when fresh catalog read positively confirmed `enabled === true` before save. */
   wasExplicitlyEnabled: boolean;
   /**
-   * Unconditionally true whenever `needsHomeClear` is true: YAML blocks with only `home_channel`
-   * and no explicit `enabled` key report `enabled=false` yet implicitly activate upon credential
-   * publication (`gateway/config_env.py`). An explicit `PUT { enabled: false }` must always land
-   * before Rust writes new credentials.
+   * Unconditionally true whenever `needsHomeClear` OR `isAccountReplacement` is true:
+   *  - YAML blocks with only `home_channel` and no explicit `enabled` key implicitly activate on credential write;
+   *  - Any account replacement must stay explicitly paused from publication until post-apply fresh verification confirms Home absence or cleanup.
    */
   shouldPauseBeforeApply: boolean;
 }
@@ -215,6 +217,10 @@ export function resolveWeixinReplacementPlan(input: {
     !input.channelsHardFailed &&
     effectiveHomeIdentity === null;
 
+  const isAccountReplacement =
+    switchedBot ||
+    (input.isNewCredentialSave && !hadSavedAccount && !confirmedNoPriorHome);
+
   // Require Home cleanup on any new credential save unless we positively proved either:
   //  - no prior Home exists (`confirmedNoPriorHome`), OR
   //  - same bot is being re-saved with no unresolved prior cleanup pending.
@@ -224,11 +230,13 @@ export function resolveWeixinReplacementPlan(input: {
     !confirmedNoPriorHome;
 
   const wasExplicitlyEnabled = input.platformInfoAvailable && input.platformInfo?.enabled === true;
-  const shouldPauseBeforeApply = needsHomeClear;
+  const shouldPauseBeforeApply = needsHomeClear || isAccountReplacement;
 
   return {
     hadSavedAccount,
+    provenSameBot,
     switchedBot,
+    isAccountReplacement,
     confirmedNoPriorHome,
     needsHomeClear,
     wasExplicitlyEnabled,
@@ -292,15 +300,16 @@ export function loadWeixinPendingCleanup(
   }
 }
 
-export function saveWeixinPendingCleanup(record: PersistedWeixinPendingCleanup): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+export function saveWeixinPendingCleanup(record: PersistedWeixinPendingCleanup): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
   try {
     window.localStorage.setItem(
       weixinPendingCleanupStorageKey(record.connectionScope, record.profile),
       JSON.stringify(record),
     );
+    return true;
   } catch {
-    // Ignore quota or storage restriction errors; in-memory state still protects active session.
+    return false;
   }
 }
 
@@ -473,15 +482,16 @@ export function loadWeixinPendingRestore(
   }
 }
 
-export function saveWeixinPendingRestore(record: PersistedWeixinPendingRestore): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
+export function saveWeixinPendingRestore(record: PersistedWeixinPendingRestore): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
   try {
     window.localStorage.setItem(
       weixinPendingRestoreStorageKey(record.connectionScope, record.profile),
       JSON.stringify(record),
     );
+    return true;
   } catch {
-    // Ignore storage quota/restriction errors.
+    return false;
   }
 }
 
@@ -539,6 +549,71 @@ export type WeixinClearHomeRetryDecision =
   | { action: "skip_delete_and_enable" }
   | { action: "delete_then_enable" };
 
+export const UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE =
+  "换号时未能读取到旧机器人的原始 Home 频道，无法确认当前绑定的 Home 频道是旧机器人残留还是新机器人配置。为避免误删，未自动清空也未启用；请在下方 Home 频道卡片核对并手动清空后，再点击重试启用。";
+
+export type ExistingCleanupResubmissionVerdict =
+  | { kind: "none"; clearObsolete: boolean }
+  | { kind: "block_unknown_home"; message: string }
+  | { kind: "resume_cleanup"; staleHomeIdentity: string | null };
+
+/**
+ * Evaluates an unresolved recovery record when the user re-submits the SAME bot through Save.
+ * Never short-circuits on in-memory warnings and never overwrites `staleHomeIdentity` with a new Home.
+ */
+export function evaluateExistingCleanupForResubmission(input: {
+  record: {
+    connectionScope: string;
+    connectionMode: string;
+    profile: string;
+    hermesHome?: string;
+    targetAccountFingerprint: string | null;
+    previousAccountFingerprint: string | null;
+    staleHomeIdentity: string | null;
+  };
+  connectionScope: string;
+  connectionMode: string;
+  profile: string;
+  observedHome: string | undefined;
+  currentAccountFingerprint: string | null;
+  platformInfo?: MessagingPlatformInfo | null;
+  platformInfoAvailable: boolean;
+  channelsHardFailed: boolean;
+  currentHomeIdentity: string | null;
+}): ExistingCleanupResubmissionVerdict {
+  const resolution = evaluatePersistedWeixinCleanup({
+    record: {
+      version: 1,
+      ...input.record,
+      message: "",
+      unsupported: false,
+      updatedAt: 0,
+    },
+    connectionScope: input.connectionScope,
+    connectionMode: input.connectionMode,
+    profile: input.profile,
+    observedHome: input.observedHome,
+    currentAccountFingerprint: input.currentAccountFingerprint,
+    platformInfo: input.platformInfo,
+    platformInfoAvailable: input.platformInfoAvailable,
+    currentHomeIdentity: input.currentHomeIdentity,
+  });
+  if (resolution.status === "ignore") {
+    return { kind: "none", clearObsolete: false };
+  }
+  if (resolution.status === "stale") {
+    return { kind: "none", clearObsolete: true };
+  }
+  // Active unresolved cleanup for the same bot:
+  if (input.platformInfoAvailable && !input.channelsHardFailed && input.currentHomeIdentity === null) {
+    return { kind: "none", clearObsolete: true };
+  }
+  if (!input.record.staleHomeIdentity && input.currentHomeIdentity !== null) {
+    return { kind: "block_unknown_home", message: UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE };
+  }
+  return { kind: "resume_cleanup", staleHomeIdentity: input.record.staleHomeIdentity };
+}
+
 export function decideWeixinClearHomeRetry(
   recovery: WeixinHomeClearRecovery,
   fresh: WeixinFreshVerificationView,
@@ -581,16 +656,23 @@ export function decideWeixinClearHomeRetry(
   if (fresh.confirmedNoPriorHome) {
     return { action: "skip_delete_and_enable" };
   }
-  if (recovery.staleHomeIdentity && fresh.homeIdentity && fresh.homeIdentity !== recovery.staleHomeIdentity) {
-    return {
-      action: "abort_stale",
-      reason: "当前微信的 Home 频道已变更为新的目标，已自动取消本次旧 Home 清理重试，避免误删新配置。",
-    };
-  }
   if (!fresh.platformOk || fresh.channelsHardFailed) {
     return {
       action: "abort_unverified",
       message: "刷新当前平台与 Home 状态失败，暂未执行清理，请稍后重试。",
+    };
+  }
+  // Never blindly DELETE when the original predecessor Home identity was unknown (initial 503).
+  if (!recovery.staleHomeIdentity) {
+    return {
+      action: "abort_unverified",
+      message: UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE,
+    };
+  }
+  if (fresh.homeIdentity !== recovery.staleHomeIdentity) {
+    return {
+      action: "abort_stale",
+      reason: "当前微信的 Home 频道已变更为新的目标，已自动取消本次旧 Home 清理重试，避免误删新配置。",
     };
   }
   return { action: "delete_then_enable" };

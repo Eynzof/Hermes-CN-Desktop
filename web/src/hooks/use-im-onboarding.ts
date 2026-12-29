@@ -60,7 +60,57 @@ export function usePollImOnboarding() {
   });
 }
 
-export function useApplyImOnboarding(platform: ImPlatform) {
+/**
+ * Queries desktop background turns and (when needed) prompts the user whether to restart
+ * the managed gateway. Exposed so multi-step onboarding flows (like Weixin replacement) can
+ * resolve the prompt BEFORE final fresh boundary reads and before any pause/write side effects.
+ */
+export async function resolveManagedRestartDecision(
+  originatingGen: number,
+  restartRequested: boolean,
+): Promise<boolean> {
+  if (!restartRequested) return false;
+  const api = typeof window !== "undefined" ? window.hermesDesktop : undefined;
+  if (
+    !api ||
+    !runtime.isNativeGateway() ||
+    runtime.getConnectionMode() !== "managed" ||
+    typeof api.backgroundStatus !== "function"
+  ) {
+    return true;
+  }
+  let activeTurns: number | null = 0;
+  try {
+    const snapshot = await api.backgroundStatus();
+    activeTurns =
+      snapshot?.activeTurnsUnknown === true || typeof snapshot?.activeTurns !== "number"
+        ? null
+        : snapshot.activeTurns;
+  } catch {
+    activeTurns = null;
+  }
+  if (!isCurrentProfileGeneration(originatingGen)) {
+    throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
+  }
+  let shouldRestart = true;
+  if ((activeTurns === null || activeTurns > 0) && typeof window.confirm === "function") {
+    const prompt = activeTurns === null
+      ? "无法确认是否有进行中的桌面、浏览器或 IM 任务。点击「确定」立即保存并重启托管网关，点击「取消」仅保存配置（稍后手动重启）。"
+      : `当前有 ${activeTurns} 个活跃对话或 IM 任务正在执行，立即重启托管网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
+    if (!window.confirm(prompt)) {
+      shouldRestart = false;
+    }
+  }
+  if (!isCurrentProfileGeneration(originatingGen)) {
+    throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
+  }
+  return shouldRestart;
+}
+
+export function useApplyImOnboarding(
+  platform: ImPlatform,
+  options?: { skipRestartPrompt?: boolean },
+) {
   const qc = useQueryClient();
   const activeProfile = useActiveProfileName();
   return useMutation<ImOnboardingApplyResult, Error, ImOnboardingApplyInput>({
@@ -84,36 +134,14 @@ export function useApplyImOnboarding(platform: ImPlatform) {
       let effectiveInput: ImOnboardingApplyInput = originatingHome && !input.expectedHermesHome
         ? { ...input, expectedHermesHome: originatingHome }
         : input;
-      if (
-        input.restartGateway &&
-        runtime.isNativeGateway() &&
-        runtime.getConnectionMode() === "managed" &&
-        typeof api.backgroundStatus === "function"
-      ) {
-        let activeTurns: number | null = 0;
-        try {
-          const snapshot = await api.backgroundStatus();
-          activeTurns =
-            snapshot?.activeTurnsUnknown === true || typeof snapshot?.activeTurns !== "number"
-              ? null
-              : snapshot.activeTurns;
-        } catch {
-          activeTurns = null;
+      if (!options?.skipRestartPrompt && input.restartGateway) {
+        const shouldRestart = await resolveManagedRestartDecision(originatingGen, true);
+        if (!shouldRestart) {
+          effectiveInput = { ...effectiveInput, restartGateway: false };
         }
-        if (!isCurrentProfileGeneration(originatingGen)) {
-          throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
-        }
-        if ((activeTurns === null || activeTurns > 0) && typeof window.confirm === "function") {
-          const prompt = activeTurns === null
-            ? "无法确认是否有进行中的桌面、浏览器或 IM 任务。点击「确定」立即保存并重启托管网关，点击「取消」仅保存配置（稍后手动重启）。"
-            : `当前有 ${activeTurns} 个活跃对话或 IM 任务正在执行，立即重启托管网关会中断当前回复。点击「确定」保存并重启，点击「取消」仅保存配置（稍后手动重启）。`;
-          if (!window.confirm(prompt)) {
-            effectiveInput = { ...effectiveInput, restartGateway: false };
-          }
-        }
-        if (!isCurrentProfileGeneration(originatingGen)) {
-          throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
-        }
+      }
+      if (!isCurrentProfileGeneration(originatingGen)) {
+        throw new Error("还没有保存：当前档案已经换了。请切回开始接入时的档案，再点一次保存。");
       }
       return api.imOnboardingApply!(effectiveInput);
     },

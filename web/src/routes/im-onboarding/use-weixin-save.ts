@@ -1,4 +1,4 @@
-import { useEffect, useState, type MutableRefObject } from "react";
+import { useState, type MutableRefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   ImOnboardingApplyInput,
@@ -14,6 +14,7 @@ import {
   isWriteFenceValid,
   type HomeChannelWriteFence,
 } from "@/hooks/use-home-channel";
+import { resolveManagedRestartDecision } from "@/hooks/use-im-onboarding";
 import { isHomeChannelUnsupportedError, parseHomeChannelError } from "@/lib/home-channel";
 import { runtime } from "@/lib/runtime";
 import { fetchFreshWeixinBoundaryState } from "@/lib/weixin-boundary-fetch";
@@ -21,23 +22,24 @@ import {
   canonicalShortFingerprint,
   clearWeixinPendingCleanup,
   clearWeixinPendingRestore,
-  decideWeixinClearHomeRetry,
-  decideWeixinEnableRetry,
   DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
   DEFAULT_INTERRUPTED_RESTORE_MESSAGE,
-  evaluatePersistedWeixinCleanup,
-  evaluatePersistedWeixinRestore,
+  evaluateExistingCleanupForResubmission,
   extractWeixinHomeIdentity,
-  isWeixinRetryStillOwned,
   loadWeixinPendingCleanup,
-  loadWeixinPendingRestore,
   resolveWeixinReplacementPlan,
   saveWeixinPendingCleanup,
   saveWeixinPendingRestore,
+  UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE,
   type WeixinEnableRetryState,
   type WeixinHomeClearRecovery,
 } from "@/lib/weixin-onboarding-replacement";
+import { useWeixinPendingHydration } from "./use-weixin-hydration";
+import { runWeixinClearHomeRetry, runWeixinEnableRetry } from "./use-weixin-retries";
 import { textFromError } from "./shared";
+
+const STORAGE_WRITE_FAILED_MSG =
+  "无法在本地保存换号清理恢复记录（浏览器本地存储不可用或已满），为避免中断后误沿用旧 Home 频道，已取消本次保存。请清理本地存储空间后重试。";
 
 interface UseWeixinSaveControllerInput {
   activeProfile: string;
@@ -45,10 +47,14 @@ interface UseWeixinSaveControllerInput {
   mountedRef: MutableRefObject<boolean>;
   observedHome: string | undefined;
   stateData: ImOnboardingStateResult | undefined;
+  stateQueryIsFetching: boolean;
+  stateDataUpdatedAt: number;
   configured: Record<string, ImRedactedValue>;
   platformInfo: MessagingPlatformInfo | null | undefined;
   platformQueryIsError: boolean;
   platformQueryIsPending: boolean;
+  platformQueryIsFetching: boolean;
+  platformDataUpdatedAt: number;
   initialReadsReady: boolean;
   hasPartialManualCredentials: boolean;
   manualValidationError: string | null;
@@ -91,139 +97,30 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
   const currentProfileName = input.stateData?.currentProfile ?? input.activeProfile;
   const isRemote = runtime.isRemote();
 
-  // Hydrate unfinished replacement cleanup or interrupted restore from localStorage after remount/restart.
-  useEffect(() => {
-    if (
-      transitioning ||
-      isRemote ||
-      !input.stateData ||
-      input.platformQueryIsPending
-    ) {
-      return;
-    }
-    const platformInfoAvailable = !input.platformQueryIsError && Boolean(input.platformInfo);
-    const currentHomeIdentity = extractWeixinHomeIdentity({
-      platformInfo: input.platformInfo,
-      configuredEnvHome: input.configured.WEIXIN_HOME_CHANNEL,
-    });
-
-    if (!homeClearRecovery) {
-      const persisted = loadWeixinPendingCleanup(input.connectionScope, currentProfileName);
-      if (persisted) {
-        const resolution = evaluatePersistedWeixinCleanup({
-          record: persisted,
-          connectionScope: input.connectionScope,
-          connectionMode: runtime.getConnectionMode(),
-          profile: currentProfileName,
-          observedHome: input.observedHome,
-          currentAccountFingerprint: currentAccountFp,
-          platformInfo: input.platformInfo,
-          platformInfoAvailable,
-          currentHomeIdentity,
-        });
-        if (resolution.status === "stale") {
-          clearWeixinPendingCleanup(input.connectionScope, currentProfileName);
-        } else if (resolution.status === "active") {
-          if (!persisted.targetAccountFingerprint && resolution.resolvedAccountFingerprint) {
-            saveWeixinPendingCleanup({
-              ...persisted,
-              targetAccountFingerprint: resolution.resolvedAccountFingerprint,
-              updatedAt: Date.now(),
-            });
-          }
-          setHomeClearRecovery({
-            profile: currentProfileName,
-            hermesHome: input.observedHome ?? persisted.hermesHome,
-            accountFingerprint: resolution.resolvedAccountFingerprint,
-            previousAccountFingerprint: persisted.previousAccountFingerprint,
-            accountSynced: Boolean(resolution.resolvedAccountFingerprint),
-            staleHomeIdentity: persisted.staleHomeIdentity,
-            unsupported: persisted.unsupported,
-            message: persisted.message,
-            fence: captureHomeChannelWriteFence(() => input.mountedRef.current),
-          });
-        }
-      }
-    }
-
-    if (!enableError) {
-      const persistedRestore = loadWeixinPendingRestore(input.connectionScope, currentProfileName);
-      if (persistedRestore) {
-        const status = evaluatePersistedWeixinRestore({
-          record: persistedRestore,
-          connectionScope: input.connectionScope,
-          connectionMode: runtime.getConnectionMode(),
-          profile: currentProfileName,
-          observedHome: input.observedHome,
-          currentAccountFingerprint: currentAccountFp,
-          platformInfo: input.platformInfo,
-          platformInfoAvailable,
-        });
-        if (status === "stale") {
-          clearWeixinPendingRestore(input.connectionScope, currentProfileName);
-        } else if (status === "active") {
-          setEnableError({
-            kind: "restore",
-            profile: currentProfileName,
-            hermesHome: input.observedHome ?? persistedRestore.hermesHome,
-            accountFingerprint: persistedRestore.accountFingerprint,
-            previousAccountFingerprint: persistedRestore.accountFingerprint,
-            accountSynced: true,
-            fence: captureHomeChannelWriteFence(() => input.mountedRef.current),
-            message: persistedRestore.message,
-          });
-        }
-      }
-    }
-  }, [
-    currentAccountFp,
+  useWeixinPendingHydration({
+    qc,
+    activeProfile: input.activeProfile,
     currentProfileName,
-    enableError,
-    homeClearRecovery,
-    input.configured.WEIXIN_HOME_CHANNEL,
-    input.connectionScope,
-    input.mountedRef,
-    input.observedHome,
-    input.platformInfo,
-    input.platformQueryIsError,
-    input.platformQueryIsPending,
-    input.stateData,
+    connectionScope: input.connectionScope,
     isRemote,
     transitioning,
-  ]);
-
-  // Discard stale in-memory retry states whenever connection/profile/home/account ownership shifts.
-  useEffect(() => {
-    if (homeClearRecovery) {
-      if (!isWeixinRetryStillOwned(homeClearRecovery, input.observedHome, currentAccountFp)) {
-        setHomeClearRecovery(null);
-      } else if (
-        !homeClearRecovery.accountSynced &&
-        homeClearRecovery.accountFingerprint &&
-        currentAccountFp === homeClearRecovery.accountFingerprint
-      ) {
-        setHomeClearRecovery((prev) => (prev ? { ...prev, accountSynced: true } : prev));
-      }
-    }
-    if (enableError) {
-      if (!isWeixinRetryStillOwned(enableError, input.observedHome, currentAccountFp)) {
-        setEnableError(null);
-      } else if (
-        !enableError.accountSynced &&
-        enableError.accountFingerprint &&
-        currentAccountFp === enableError.accountFingerprint
-      ) {
-        setEnableError((prev) => (prev ? { ...prev, accountSynced: true } : prev));
-      }
-    }
-  }, [
+    mountedRef: input.mountedRef,
+    observedHome: input.observedHome,
+    stateData: input.stateData,
+    stateQueryIsFetching: input.stateQueryIsFetching,
+    stateDataUpdatedAt: input.stateDataUpdatedAt,
+    configured: input.configured,
     currentAccountFp,
-    enableError,
+    platformInfo: input.platformInfo,
+    platformQueryIsError: input.platformQueryIsError,
+    platformQueryIsPending: input.platformQueryIsPending,
+    platformQueryIsFetching: input.platformQueryIsFetching,
+    platformDataUpdatedAt: input.platformDataUpdatedAt,
     homeClearRecovery,
-    input.activeProfile,
-    input.connectionScope,
-    input.observedHome,
-  ]);
+    enableError,
+    setHomeClearRecovery,
+    setEnableError,
+  });
 
   const save = async () => {
     if (
@@ -264,6 +161,20 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
     let pausedForReplacement = false;
     let persistedCleanupForWrite = false;
     try {
+      // Phase 0: Resolve background-turn check / restart confirmation BEFORE final fresh reads & writes
+      // so a Home added while waiting for gateway status or user confirmation can never slip past.
+      let restartGateway = true;
+      try {
+        restartGateway = await resolveManagedRestartDecision(originFence.generation, true);
+      } catch (promptError) {
+        if (isWriteFenceValid(originFence)) {
+          setPauseError(textFromError(promptError) ?? "检查网关状态失败，已取消保存。");
+        }
+        return;
+      }
+      if (!isWriteFenceValid(originFence)) return;
+
+      // Phase 1: Final fresh boundary reads after any user prompt has settled.
       let boundaryConfigured = input.configured;
       let boundaryHome = expectedHome;
       let boundaryPlatform = input.platformInfo;
@@ -299,24 +210,23 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       }
 
       const previousAccountFp = boundaryConfigured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
+      const hadInitialHomeReadFailure = !boundaryPlatformOk || boundaryChannelsHardFailed;
       const persistedPending = loadWeixinPendingCleanup(originFence.connectionScope, originProfile);
-      const hasPendingCleanup = Boolean(
-        homeClearRecovery ||
-          (persistedPending &&
-            evaluatePersistedWeixinCleanup({
-              record: persistedPending,
+      const existingRecoveryRecord =
+        persistedPending ??
+        (homeClearRecovery
+          ? {
               connectionScope: originFence.connectionScope,
               connectionMode: originFence.connectionMode,
-              profile: originProfile,
-              observedHome: boundaryHome,
-              currentAccountFingerprint: previousAccountFp,
-              platformInfo: boundaryPlatform,
-              platformInfoAvailable: boundaryPlatformOk,
-              currentHomeIdentity: boundaryHomeIdentity,
-            }).status === "active"),
-      );
+              profile: homeClearRecovery.profile,
+              hermesHome: homeClearRecovery.hermesHome,
+              targetAccountFingerprint: homeClearRecovery.accountFingerprint,
+              previousAccountFingerprint: homeClearRecovery.previousAccountFingerprint,
+              staleHomeIdentity: homeClearRecovery.staleHomeIdentity,
+            }
+          : null);
 
-      const plan = resolveWeixinReplacementPlan({
+      const preliminaryPlan = resolveWeixinReplacementPlan({
         isNewCredentialSave,
         useManualCredentials: input.useManualCredentials,
         configured: boundaryConfigured,
@@ -326,11 +236,90 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
         currentHomeIdentity: boundaryHomeIdentity,
         incomingFingerprint,
         qrAccountRedacted,
-        hasPendingHomeClearRecovery: hasPendingCleanup,
+        hasPendingHomeClearRecovery: false,
       });
 
+      let hasPendingCleanup = false;
+      let isResubmissionWithExistingPending = false;
+      let effectiveStaleHomeIdentity: string | null = boundaryHomeIdentity;
+
+      if (isNewCredentialSave && preliminaryPlan.provenSameBot && existingRecoveryRecord) {
+        const verdict = evaluateExistingCleanupForResubmission({
+          record: existingRecoveryRecord,
+          connectionScope: originFence.connectionScope,
+          connectionMode: originFence.connectionMode,
+          profile: originProfile,
+          observedHome: boundaryHome,
+          currentAccountFingerprint: previousAccountFp,
+          platformInfo: boundaryPlatform,
+          platformInfoAvailable: boundaryPlatformOk,
+          channelsHardFailed: boundaryChannelsHardFailed,
+          currentHomeIdentity: boundaryHomeIdentity,
+        });
+        if (verdict.kind === "none") {
+          if (verdict.clearObsolete) {
+            clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+            setHomeClearRecovery(null);
+          }
+        } else if (verdict.kind === "block_unknown_home") {
+          setHomeClearRecovery({
+            profile: originProfile,
+            hermesHome: boundaryHome,
+            accountFingerprint: previousAccountFp,
+            previousAccountFingerprint: existingRecoveryRecord.previousAccountFingerprint,
+            accountSynced: true,
+            staleHomeIdentity: null,
+            unsupported: false,
+            fence: originFence,
+            message: verdict.message,
+          });
+          return;
+        } else {
+          hasPendingCleanup = true;
+          isResubmissionWithExistingPending = true;
+          effectiveStaleHomeIdentity = verdict.staleHomeIdentity;
+        }
+      }
+
+      const plan = hasPendingCleanup
+        ? resolveWeixinReplacementPlan({
+            isNewCredentialSave,
+            useManualCredentials: input.useManualCredentials,
+            configured: boundaryConfigured,
+            platformInfo: boundaryPlatform,
+            platformInfoAvailable: boundaryPlatformOk,
+            channelsHardFailed: boundaryChannelsHardFailed,
+            currentHomeIdentity: boundaryHomeIdentity,
+            incomingFingerprint,
+            qrAccountRedacted,
+            hasPendingHomeClearRecovery: true,
+          })
+        : preliminaryPlan;
+
+      // Require durable recovery persistence BEFORE any write when Home cleanup is required.
+      if (plan.needsHomeClear) {
+        const savedOk = saveWeixinPendingCleanup({
+          version: 1,
+          connectionScope: originFence.connectionScope,
+          connectionMode: originFence.connectionMode,
+          profile: originProfile,
+          hermesHome: boundaryHome,
+          targetAccountFingerprint: incomingFingerprint,
+          previousAccountFingerprint: previousAccountFp,
+          staleHomeIdentity: effectiveStaleHomeIdentity,
+          message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
+          unsupported: false,
+          updatedAt: Date.now(),
+        });
+        if (!savedOk) {
+          setPauseError(STORAGE_WRITE_FAILED_MSG);
+          return;
+        }
+        persistedCleanupForWrite = true;
+      }
+
       // Step 1: Unconditionally persist explicit `enabled: false` before writing new credentials
-      // whenever Home cleanup is required (prevents Core implicit activation of YAML-only-Home).
+      // whenever replacing an account or cleaning Home (eliminates Core implicit-activation window).
       if (plan.shouldPauseBeforeApply) {
         try {
           await input.enableMutateAsync({
@@ -340,6 +329,13 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           });
           pausedForReplacement = true;
         } catch (error) {
+          if (persistedCleanupForWrite) {
+            if (hasPendingCleanup && persistedPending) {
+              saveWeixinPendingCleanup(persistedPending);
+            } else {
+              clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+            }
+          }
           if (!isFenceAbortError(error) && isWriteFenceValid(originFence)) {
             setPauseError(
               `换号前暂停微信平台失败（原机器人与 Home 频道未改动）：${textFromError(error) ?? "请稍后重试"}`,
@@ -349,24 +345,6 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
         }
       }
       if (!isWriteFenceValid(originFence)) return;
-
-      // Persist pending cleanup BEFORE Rust write so interruption/crash mid-apply still resumes cleanup.
-      if (plan.needsHomeClear) {
-        saveWeixinPendingCleanup({
-          version: 1,
-          connectionScope: originFence.connectionScope,
-          connectionMode: originFence.connectionMode,
-          profile: originProfile,
-          hermesHome: boundaryHome,
-          targetAccountFingerprint: incomingFingerprint,
-          previousAccountFingerprint: previousAccountFp,
-          staleHomeIdentity: boundaryHomeIdentity,
-          message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
-          unsupported: false,
-          updatedAt: Date.now(),
-        });
-        persistedCleanupForWrite = true;
-      }
 
       // Step 2: Persist credentials & settings via Rust `im_onboarding_apply`.
       let next: ImOnboardingApplyResult;
@@ -382,18 +360,22 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
               }
             : undefined,
           settings: input.buildSettings({ useSaved }),
-          restartGateway: true,
+          restartGateway,
           expectedHermesHome: boundaryHome,
         });
       } catch {
         if (persistedCleanupForWrite) {
-          if (hasPendingCleanup && persistedPending) {
-            saveWeixinPendingCleanup(persistedPending);
-          } else {
-            clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+          const currentStored = loadWeixinPendingCleanup(originFence.connectionScope, originProfile);
+          if (!currentStored || currentStored.targetAccountFingerprint === incomingFingerprint) {
+            if (hasPendingCleanup && persistedPending) {
+              saveWeixinPendingCleanup(persistedPending);
+            } else {
+              clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+            }
           }
         }
-        // Only restore `enabled: true` when fresh read positively confirmed the original bot was enabled.
+        // Only restore `enabled: true` when fresh read confirmed original bot was enabled AND
+        // post-failure fresh state verifies the original bot is STILL the current account on disk.
         if (pausedForReplacement && plan.wasExplicitlyEnabled) {
           if (!isWriteFenceValid(originFence)) {
             if (previousAccountFp) {
@@ -410,6 +392,22 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             }
             return;
           }
+          const postFailState = await window.hermesDesktop
+            ?.imOnboardingState?.({ platform: "weixin" })
+            .catch(() => null);
+          if (!isWriteFenceValid(originFence)) return;
+          const postFailFp = postFailState?.configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
+          if (
+            !postFailState ||
+            (boundaryHome && postFailState.hermesHome && postFailState.hermesHome !== boundaryHome) ||
+            !previousAccountFp ||
+            postFailFp !== previousAccountFp
+          ) {
+            setPauseError(
+              "保存失败期间当前档案的微信账号已被其他操作替换，已自动取消恢复原机器人启用状态。",
+            );
+            return;
+          }
           try {
             await input.enableMutateAsync({
               profile: originProfile,
@@ -419,18 +417,16 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             clearWeixinPendingRestore(originFence.connectionScope, originProfile);
           } catch (restoreError) {
             const msg = textFromError(restoreError) ?? "恢复原微信机器人启用状态失败";
-            if (previousAccountFp) {
-              saveWeixinPendingRestore({
-                version: 1,
-                connectionScope: originFence.connectionScope,
-                connectionMode: originFence.connectionMode,
-                profile: originProfile,
-                hermesHome: boundaryHome,
-                accountFingerprint: previousAccountFp,
-                message: msg,
-                updatedAt: Date.now(),
-              });
-            }
+            saveWeixinPendingRestore({
+              version: 1,
+              connectionScope: originFence.connectionScope,
+              connectionMode: originFence.connectionMode,
+              profile: originProfile,
+              hermesHome: boundaryHome,
+              accountFingerprint: previousAccountFp,
+              message: msg,
+              updatedAt: Date.now(),
+            });
             if (!isFenceAbortError(restoreError) && isWriteFenceValid(originFence)) {
               setEnableError({
                 kind: "restore",
@@ -451,24 +447,31 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       const writtenAccountFingerprint =
         next.written?.WEIXIN_ACCOUNT_ID?.fingerprint ?? incomingFingerprint;
 
-      // Immediately update persisted fingerprint even if unmounted before reply arrived.
-      if (plan.needsHomeClear && writtenAccountFingerprint) {
-        saveWeixinPendingCleanup({
-          version: 1,
-          connectionScope: originFence.connectionScope,
-          connectionMode: originFence.connectionMode,
-          profile: originProfile,
-          hermesHome: boundaryHome,
-          targetAccountFingerprint: writtenAccountFingerprint,
-          previousAccountFingerprint: previousAccountFp,
-          staleHomeIdentity: boundaryHomeIdentity,
-          message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
-          unsupported: false,
-          updatedAt: Date.now(),
-        });
+      // If unmounted while apply was in flight, update missing fingerprint ONLY if still current on disk.
+      if (!input.mountedRef.current || !isWriteFenceValid(originFence)) {
+        if (plan.needsHomeClear && !incomingFingerprint && writtenAccountFingerprint) {
+          const liveState = await window.hermesDesktop
+            ?.imOnboardingState?.({ platform: "weixin" })
+            .catch(() => null);
+          if (liveState?.configured.WEIXIN_ACCOUNT_ID?.fingerprint === writtenAccountFingerprint) {
+            saveWeixinPendingCleanup({
+              version: 1,
+              connectionScope: originFence.connectionScope,
+              connectionMode: originFence.connectionMode,
+              profile: originProfile,
+              hermesHome: boundaryHome,
+              targetAccountFingerprint: writtenAccountFingerprint,
+              previousAccountFingerprint: previousAccountFp,
+              staleHomeIdentity: effectiveStaleHomeIdentity,
+              message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
+              unsupported: false,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+        return;
       }
 
-      if (!input.mountedRef.current) return;
       input.onApplied(next, {
         submittedFlowId,
         supersededQrFlowId,
@@ -478,8 +481,106 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       // Policy-only save: keep any pending Home-clear recovery warning intact and emit 0 enable PUTs.
       if (!isNewCredentialSave) return;
 
-      // Step 3: Clear old YAML Home AFTER credentials persisted, BEFORE enabling the new bot.
+      // Phase 2.5 (Fix 4): Re-verify current account & Home ownership right after Rust apply
+      // so a delayed native reply can never delete another bot's Home or enable a different bot.
+      const postApplyFresh = await fetchFreshWeixinBoundaryState(qc, {
+        activeProfile: input.activeProfile,
+        targetProfile: originProfile,
+      });
+      if (!isWriteFenceValid(originFence)) return;
+      const postApplyFp = postApplyFresh.state?.configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
+      if (
+        !postApplyFresh.state ||
+        (boundaryHome &&
+          postApplyFresh.state.hermesHome &&
+          postApplyFresh.state.hermesHome !== boundaryHome) ||
+        !postApplyFp ||
+        (writtenAccountFingerprint && postApplyFp !== writtenAccountFingerprint)
+      ) {
+        const currentStored = loadWeixinPendingCleanup(originFence.connectionScope, originProfile);
+        if (
+          currentStored &&
+          (currentStored.targetAccountFingerprint === writtenAccountFingerprint ||
+            currentStored.targetAccountFingerprint === incomingFingerprint)
+        ) {
+          clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+        }
+        setPauseError(
+          "保存期间当前档案的微信账号已被其他操作替换，已自动中止后续清理与启用，避免影响新账号。",
+        );
+        return;
+      }
+
+      const verifiedAccountFp = writtenAccountFingerprint ?? postApplyFp;
       if (plan.needsHomeClear) {
+        saveWeixinPendingCleanup({
+          version: 1,
+          connectionScope: originFence.connectionScope,
+          connectionMode: originFence.connectionMode,
+          profile: originProfile,
+          hermesHome: boundaryHome,
+          targetAccountFingerprint: verifiedAccountFp,
+          previousAccountFingerprint: previousAccountFp,
+          staleHomeIdentity: effectiveStaleHomeIdentity,
+          message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
+          unsupported: false,
+          updatedAt: Date.now(),
+        });
+      }
+
+      // Step 3: Decide whether to clear old YAML Home based on post-apply verified Home state.
+      let ranDelete = false;
+      if (postApplyFresh.confirmedNoPriorHome) {
+        // Confirmed Home is absent (including cn.16 replacement with no prior Home) -> skip DELETE.
+        clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+        setHomeClearRecovery(null);
+      } else if (plan.needsHomeClear || plan.isAccountReplacement) {
+        // Refuse blind DELETE if Home changed to a different target or if original Home was unknown on resubmission.
+        if (
+          effectiveStaleHomeIdentity !== null &&
+          postApplyFresh.homeIdentity &&
+          postApplyFresh.homeIdentity !== effectiveStaleHomeIdentity
+        ) {
+          clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
+          setHomeClearRecovery(null);
+          setPauseError(
+            "保存期间当前微信的 Home 频道已变更为新目标，已自动中止清理与启用，请在下方 Home 频道卡片核对。",
+          );
+          return;
+        }
+        if (
+          effectiveStaleHomeIdentity === null &&
+          postApplyFresh.homeIdentity &&
+          (!hadInitialHomeReadFailure || isResubmissionWithExistingPending)
+        ) {
+          const message = UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE;
+          saveWeixinPendingCleanup({
+            version: 1,
+            connectionScope: originFence.connectionScope,
+            connectionMode: originFence.connectionMode,
+            profile: originProfile,
+            hermesHome: boundaryHome,
+            targetAccountFingerprint: verifiedAccountFp,
+            previousAccountFingerprint: previousAccountFp,
+            staleHomeIdentity: null,
+            message,
+            unsupported: false,
+            updatedAt: Date.now(),
+          });
+          setHomeClearRecovery({
+            profile: originProfile,
+            hermesHome: boundaryHome,
+            accountFingerprint: verifiedAccountFp,
+            previousAccountFingerprint: previousAccountFp,
+            accountSynced: true,
+            staleHomeIdentity: null,
+            unsupported: false,
+            fence: originFence,
+            message,
+          });
+          return;
+        }
+
         if (!isWriteFenceValid(originFence)) return;
         try {
           await input.clearHomeMutateAsync({
@@ -487,6 +588,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             profile: originProfile,
             fence: originFence,
           });
+          ranDelete = true;
           clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
           if (isWriteFenceValid(originFence)) setHomeClearRecovery(null);
         } catch (error) {
@@ -501,9 +603,9 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             connectionMode: originFence.connectionMode,
             profile: originProfile,
             hermesHome: boundaryHome,
-            targetAccountFingerprint: writtenAccountFingerprint,
+            targetAccountFingerprint: verifiedAccountFp,
             previousAccountFingerprint: previousAccountFp,
-            staleHomeIdentity: boundaryHomeIdentity,
+            staleHomeIdentity: effectiveStaleHomeIdentity,
             message,
             unsupported,
             updatedAt: Date.now(),
@@ -511,23 +613,36 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           setHomeClearRecovery({
             profile: originProfile,
             hermesHome: boundaryHome,
-            accountFingerprint: writtenAccountFingerprint,
+            accountFingerprint: verifiedAccountFp,
             previousAccountFingerprint: previousAccountFp,
-            accountSynced: false,
-            staleHomeIdentity: boundaryHomeIdentity,
+            accountSynced: true,
+            staleHomeIdentity: effectiveStaleHomeIdentity,
             unsupported,
             fence: originFence,
             message,
           });
           return;
         }
-      } else if (hasPendingCleanup) {
-        clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
-        if (isWriteFenceValid(originFence)) setHomeClearRecovery(null);
       }
 
-      // Step 4: Only after old Home is confirmed clear (or absent), enable the new bot.
+      // Step 4: Re-verify account ownership after DELETE before enabling the new bot.
       if (!isWriteFenceValid(originFence)) return;
+      if (ranDelete) {
+        const preEnableState = await window.hermesDesktop
+          ?.imOnboardingState?.({ platform: "weixin" })
+          .catch(() => null);
+        if (!isWriteFenceValid(originFence)) return;
+        const preEnableFp = preEnableState?.configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
+        if (
+          !preEnableState ||
+          (boundaryHome && preEnableState.hermesHome && preEnableState.hermesHome !== boundaryHome) ||
+          preEnableFp !== verifiedAccountFp
+        ) {
+          setPauseError("清理期间当前档案的微信账号已变化，已自动中止重新启用。");
+          return;
+        }
+      }
+
       try {
         await input.enableMutateAsync({
           profile: originProfile,
@@ -542,87 +657,8 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           kind: "enable",
           profile: originProfile,
           hermesHome: boundaryHome,
-          accountFingerprint: writtenAccountFingerprint,
+          accountFingerprint: verifiedAccountFp,
           previousAccountFingerprint: previousAccountFp,
-          accountSynced: false,
-          fence: originFence,
-          message: textFromError(error) ?? "重新启用微信失败",
-        });
-      }
-    } finally {
-      if (input.mountedRef.current) setTransitioning(false);
-    }
-  };
-
-  const retryClearHomeAndEnable = async () => {
-    if (!homeClearRecovery || isRemote || transitioning) return;
-    if (!isWeixinRetryStillOwned(homeClearRecovery, input.observedHome, currentAccountFp)) {
-      setHomeClearRecovery(null);
-      return;
-    }
-    const recovery = homeClearRecovery;
-    const { fence: originFence, profile: targetProfile } = recovery;
-    setPauseError(null);
-    setTransitioning(true);
-    try {
-      const fresh = await fetchFreshWeixinBoundaryState(qc, {
-        activeProfile: input.activeProfile,
-        targetProfile,
-      });
-      if (!isWriteFenceValid(originFence)) {
-        if (input.mountedRef.current) setHomeClearRecovery(null);
-        return;
-      }
-      const decision = decideWeixinClearHomeRetry(recovery, fresh);
-      if (decision.action === "abort_stale") {
-        clearWeixinPendingCleanup(originFence.connectionScope, targetProfile);
-        setHomeClearRecovery(null);
-        setPauseError(decision.reason);
-        return;
-      }
-      if (decision.action === "abort_unverified") {
-        setHomeClearRecovery({ ...recovery, message: decision.message });
-        return;
-      }
-      if (decision.action === "delete_then_enable") {
-        try {
-          await input.clearHomeMutateAsync({
-            platform: "weixin",
-            profile: targetProfile,
-            fence: originFence,
-          });
-        } catch (error) {
-          if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) {
-            if (input.mountedRef.current) setHomeClearRecovery(null);
-            return;
-          }
-          const unsupported = isHomeChannelUnsupportedError(error);
-          const message = unsupported
-            ? "当前内核仍暂不支持通过接口清空旧机器人的 YAML Home 频道绑定，新账号继续保持未启用状态；升级内核或手动移除旧 Home 后再点重试。"
-            : `清空旧机器人 Home 频道仍未成功（${parseHomeChannelError(error).message}），新账号继续保持未启用状态。`;
-          setHomeClearRecovery({ ...recovery, unsupported, message });
-          return;
-        }
-        if (!isWriteFenceValid(originFence)) return;
-      }
-
-      clearWeixinPendingCleanup(originFence.connectionScope, targetProfile);
-      setHomeClearRecovery(null);
-      try {
-        await input.enableMutateAsync({
-          profile: targetProfile,
-          fence: originFence,
-          enabled: true,
-        });
-        if (isWriteFenceValid(originFence)) setEnableError(null);
-      } catch (error) {
-        if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
-        setEnableError({
-          kind: "enable",
-          profile: recovery.profile,
-          hermesHome: recovery.hermesHome,
-          accountFingerprint: recovery.accountFingerprint,
-          previousAccountFingerprint: recovery.previousAccountFingerprint,
           accountSynced: true,
           fence: originFence,
           message: textFromError(error) ?? "重新启用微信失败",
@@ -633,74 +669,22 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
     }
   };
 
-  const retryEnable = async () => {
-    if (!enableError || isRemote || transitioning) return;
-    if (!isWeixinRetryStillOwned(enableError, input.observedHome, currentAccountFp)) {
-      setEnableError(null);
-      return;
-    }
-    const targetError = enableError;
-    const { fence: originFence, profile: targetProfile } = targetError;
-    setPauseError(null);
-    setTransitioning(true);
-    try {
-      const fresh = await fetchFreshWeixinBoundaryState(qc, {
-        activeProfile: input.activeProfile,
-        targetProfile,
-      });
-      if (!isWriteFenceValid(originFence)) {
-        if (input.mountedRef.current) setEnableError(null);
-        return;
-      }
-      const decision = decideWeixinEnableRetry(targetError, fresh);
-      if (decision.action === "abort_stale") {
-        if (targetError.kind === "restore") {
-          clearWeixinPendingRestore(originFence.connectionScope, targetProfile);
-        }
-        setEnableError(null);
-        setPauseError(decision.reason);
-        return;
-      }
-      if (decision.action === "abort_unverified") {
-        setEnableError({ ...targetError, message: decision.message });
-        return;
-      }
-      try {
-        await input.enableMutateAsync({
-          profile: targetProfile,
-          fence: originFence,
-          enabled: true,
-        });
-        if (targetError.kind === "restore") {
-          clearWeixinPendingRestore(originFence.connectionScope, targetProfile);
-        }
-        if (isWriteFenceValid(originFence)) setEnableError(null);
-      } catch (error) {
-        if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) {
-          if (input.mountedRef.current) setEnableError(null);
-          return;
-        }
-        setEnableError({
-          ...targetError,
-          message: textFromError(error) ?? "重新启用微信失败",
-        });
-      }
-    } finally {
-      if (input.mountedRef.current) setTransitioning(false);
-    }
-  };
-
-  const clearTransientErrors = () => {
-    setPauseError(null);
-    setEnableError(null);
-  };
-
-  const clearAllOnDisconnect = () => {
-    clearWeixinPendingCleanup(input.connectionScope, currentProfileName);
-    clearWeixinPendingRestore(input.connectionScope, currentProfileName);
-    setPauseError(null);
-    setHomeClearRecovery(null);
-    setEnableError(null);
+  const retryDeps = {
+    qc,
+    activeProfile: input.activeProfile,
+    isRemote,
+    transitioning,
+    mountedRef: input.mountedRef,
+    observedHome: input.observedHome,
+    currentAccountFp,
+    homeClearRecovery,
+    enableError,
+    setTransitioning,
+    setPauseError,
+    setHomeClearRecovery,
+    setEnableError,
+    clearHomeMutateAsync: input.clearHomeMutateAsync,
+    enableMutateAsync: input.enableMutateAsync,
   };
 
   return {
@@ -709,9 +693,18 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
     homeClearRecovery,
     enableError,
     save,
-    retryClearHomeAndEnable,
-    retryEnable,
-    clearTransientErrors,
-    clearAllOnDisconnect,
+    retryClearHomeAndEnable: () => runWeixinClearHomeRetry(retryDeps),
+    retryEnable: () => runWeixinEnableRetry(retryDeps),
+    clearTransientErrors: () => {
+      setPauseError(null);
+      setEnableError(null);
+    },
+    clearAllOnDisconnect: () => {
+      clearWeixinPendingCleanup(input.connectionScope, currentProfileName);
+      clearWeixinPendingRestore(input.connectionScope, currentProfileName);
+      setPauseError(null);
+      setHomeClearRecovery(null);
+      setEnableError(null);
+    },
   };
 }

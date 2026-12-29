@@ -99,7 +99,7 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const statusQuery = useStatus();
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
-  const apply = useApplyImOnboarding("weixin");
+  const apply = useApplyImOnboarding("weixin", { skipRestartPrompt: true });
   const enablePlatform = useEnableMessagingPlatform("weixin");
   const clearHome = useClearHomeChannel();
   const messagingPlatformQuery = useMessagingPlatform("weixin");
@@ -216,10 +216,14 @@ function WeixinRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     mountedRef,
     observedHome,
     stateData: stateQuery.data,
+    stateQueryIsFetching: stateQuery.isFetching,
+    stateDataUpdatedAt: stateQuery.dataUpdatedAt,
     configured,
     platformInfo: messagingPlatformQuery.data,
     platformQueryIsError: messagingPlatformQuery.isError,
     platformQueryIsPending: messagingPlatformQuery.isPending,
+    platformQueryIsFetching: messagingPlatformQuery.isFetching,
+    platformDataUpdatedAt: messagingPlatformQuery.dataUpdatedAt,
     initialReadsReady,
     hasPartialManualCredentials,
     manualValidationError,
