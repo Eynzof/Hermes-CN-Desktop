@@ -294,8 +294,15 @@ it("disables drawer close button during pending delete, isolates cache/draft by 
   fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
   const dlgTeam = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
   await act(async () => {
-    client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板" }], current: "default" });
+    client.setQueryData(boardsKey("local"), {
+      boards: [
+        { slug: "default", name: "默认看板" },
+        { slug: "copy", name: "副本看板" },
+      ],
+      current: "default",
+    });
   });
+  expect(client.getQueryData(taskKey("local", "team", "one"))).toBeUndefined();
   await act(async () => {
     client.setQueryData(boardsKey("local"), {
       boards: [
@@ -382,4 +389,78 @@ it("P1: pairs GET and PATCH/write requests under the same explicit ?board=defaul
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith("/tasks/one?board=default", { body: "更新后的默认板描述" }),
   );
+});
+
+it("R4 P1-1: aborts delayed requeue reclaim if board changes while comment request is in flight", async () => {
+  let resolveComment!: () => void;
+  const writes: Array<{ path: string; body?: unknown }> = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method && opts.method !== "GET") {
+      if (path.startsWith("/dispatch")) return {} as T;
+      writes.push({ path, body: opts.body });
+      if (path.includes("/comments")) {
+        return new Promise<T>((resolve) => {
+          resolveComment = () => resolve({} as T);
+        });
+      }
+      return {} as T;
+    }
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    return {
+      ...detail("one", true),
+      task: {
+        ...detail("one", true).task,
+        title: path.includes("board=copy") ? "Copy B" : "Original A",
+        status: "running",
+      },
+    } as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Original A" })).toBeTruthy();
+  const field = screen.getByRole("textbox", { name: "给运行中的执行进程发消息…" });
+  fireEvent.change(field, { target: { value: "切板前备注" } });
+  fireEvent.click(screen.getByRole("button", { name: "附带备注重新入队" }));
+  await waitFor(() => expect(resolveComment).toBeTypeOf("function"));
+  expect(writes).toEqual([{ path: "/tasks/one/comments?board=default", body: { body: "切板前备注" } }]);
+
+  // 评论响应挂起期间，内核把默认活跃板切到了 copy。
+  await act(async () => {
+    client.setQueryData(boardsKey("local"), {
+      boards: [
+        { slug: "default", name: "默认看板" },
+        { slug: "copy", name: "副本看板" },
+      ],
+      current: "copy",
+    });
+  });
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // 放行旧评论响应：必须中止 /reclaim，绝不能向 copy（或任何板）发 reclaim！
+  await act(async () => {
+    resolveComment();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(writes).toEqual([{ path: "/tasks/one/comments?board=default", body: { body: "切板前备注" } }]);
 });

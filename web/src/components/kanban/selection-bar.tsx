@@ -85,19 +85,37 @@ export function SelectionBar({
   };
 
   const bulk = useMutation({
-    mutationFn: (patch: Record<string, unknown>) => bulkTasks([...selected], patch),
+    mutationFn: ({
+      ids,
+      patch,
+      snapshot,
+    }: {
+      ids: string[];
+      patch: Record<string, unknown>;
+      snapshot: BoardOwnershipSnapshot;
+    }) => bulkTasks(ids, patch, snapshot.boardSlug).then((data) => ({ data, total: ids.length, snapshot })),
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: (data) => finish(data.results.filter((r) => !r.ok)),
+    onSuccess: ({ data, total, snapshot }) => finish(data.results.filter((r) => !r.ok), total, snapshot),
   });
 
   // 批量完成：已有结果的逐张带回原结果，缺结果的才用这次填的说明（见 planBulkCompletion）。
   const bulkComplete = useMutation({
-    mutationFn: async ({ note, plan }: { note: string | undefined; plan: ReturnType<typeof planBulkCompletion> }) => {
+    mutationFn: async ({
+      note,
+      plan,
+      snapshot,
+      total,
+    }: {
+      note: string | undefined;
+      plan: ReturnType<typeof planBulkCompletion>;
+      snapshot: BoardOwnershipSnapshot;
+      total: number;
+    }) => {
       const failed: Array<{ error?: string; id: string }> = [];
       const collect = async (ids: string[], patch: Record<string, unknown>) => {
         if (ids.length === 0) return;
         try {
-          const data = await bulkTasks(ids, patch);
+          const data = await bulkTasks(ids, patch, snapshot.boardSlug);
           failed.push(...data.results.filter((r) => !r.ok));
         } catch (err) {
           failed.push(...ids.map((id) => ({ error: errText(err), id })));
@@ -106,7 +124,7 @@ export function SelectionBar({
       await Promise.all([
         ...plan.keep.map(async ({ id, result }) => {
           try {
-            await patchTask(id, { result, status: "done" });
+            await patchTask(id, { result, status: "done" }, snapshot.boardSlug);
           } catch (err) {
             failed.push({ error: errText(err), id });
           }
@@ -114,9 +132,9 @@ export function SelectionBar({
         collect(plan.plain, { status: "done" }),
         note === undefined ? Promise.resolve() : collect(plan.missing, { result: note, status: "done" }),
       ]);
-      return failed;
+      return { failed, total, snapshot };
     },
-    onSuccess: (failed) => finish(failed),
+    onSuccess: ({ failed, total, snapshot }) => finish(failed, total, snapshot),
   });
 
   // 内核没有批量删除，逐个按显式 boardSlug 删，部分失败同样处理。
@@ -154,29 +172,49 @@ export function SelectionBar({
   const busy = bulk.isPending || bulkDelete.isPending || bulkComplete.isPending || confirmingDelete;
   const deleteBusy = busy || hasLockedSelection;
 
+  const runBulkPatch = (patch: Record<string, unknown>) => {
+    if (busy || selected.size === 0) return;
+    const ids = [...selected];
+    if (!ids.every((id) => tasks.has(id))) return;
+    const snapshot = ownership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
+      return;
+    }
+    bulk.mutate({ ids, patch, snapshot });
+  };
+
   const moveSelected = async (status: string) => {
     if (status !== "done") {
-      bulk.mutate({ status });
+      runBulkPatch({ status });
+      return;
+    }
+    const ids = [...selected];
+    if (ids.length === 0 || !ids.every((id) => tasks.has(id))) return;
+    const snapshot = ownership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
       return;
     }
     const plan = planBulkCompletion(selected, tasks);
     let note: string | undefined;
     if (plan.missing.length > 0) {
       const answer = await askCompletionNote(plan.missing.length);
-      if (answer === null) return;
+      if (answer === null || !mountedRef.current || !ownership.isValid(snapshot)) return;
       note = answer;
     }
-    bulkComplete.mutate({ note, plan });
+    bulkComplete.mutate({ note, plan, snapshot, total: ids.length });
   };
 
   const requestBulkDelete = async () => {
     if (deleteBusy || confirmingDeleteRef.current || selected.size === 0) return;
+    const ids = [...selected];
+    if (!ids.every((id) => tasks.has(id))) return;
     const snapshot = ownership.capture();
     if (!snapshot) {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
-    const ids = [...selected];
     if (ids.some((id) => isTaskDeleteLocked(snapshot.boardSlug, id))) return;
     const runningCount = ids.filter((id) => tasks.get(id)?.status === "running").length;
     confirmingDeleteRef.current = true;
@@ -229,15 +267,15 @@ export function SelectionBar({
           }
         >
           {(roster?.profiles ?? []).map((profile) => (
-            <MenuItem key={profile.name} onSelect={() => bulk.mutate({ assignee: profile.name, reclaim_first: true })}>
+            <MenuItem key={profile.name} onSelect={() => runBulkPatch({ assignee: profile.name, reclaim_first: true })}>
               <Avatar name={profile.name} size={16} />
               {profile.name}
             </MenuItem>
           ))}
           <MenuSeparator />
-          <MenuItem onSelect={() => bulk.mutate({ assignee: "", reclaim_first: true })}>{K.unassignAction}</MenuItem>
+          <MenuItem onSelect={() => runBulkPatch({ assignee: "", reclaim_first: true })}>{K.unassignAction}</MenuItem>
         </Menu>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={() => bulk.mutate({ archive: true })}>
+        <Button size="xs" variant="ghost" disabled={busy} onClick={() => runBulkPatch({ archive: true })}>
           {K.archive}
         </Button>
         <Button

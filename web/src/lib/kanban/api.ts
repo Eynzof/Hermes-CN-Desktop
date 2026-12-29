@@ -366,26 +366,89 @@ export const fetchModelOptions = () => kanbanRest<{ providers: ModelOptionProvid
 
 // ── 写 ──────────────────────────────────────────────────────────────────
 
-// 每次改动看板都顺手推一下调度器（按看板分桶防抖，失败不管），改动立刻生效，
-// 不用等 60 秒一轮的调度：建一张就绪卡片，执行进程马上就起来。
-const nudgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// 每个看板 slug 的生命周期代次：检测到看板从 /boards 消失、归档或同 slug 重导入时递增，
+// 既取消旧看板挂起的 /dispatch 定时器，也防止旧看板在途写操作晚到后误推重导入的新看板。
+const boardEpochs = new Map<string, number>();
+const boardLifetimeListeners = new Set<(slug: string, epoch: number) => void>();
 
-function autoNudge(board?: string): void {
-  const key = board ?? "";
-  const existing = nudgeTimers.get(key);
-  if (existing != null) clearTimeout(existing);
-  nudgeTimers.set(
-    key,
-    setTimeout(() => {
+export function getBoardEpoch(board?: string): number {
+  const slug = (board ?? "").trim();
+  return slug ? (boardEpochs.get(slug) ?? 0) : 0;
+}
+
+export function subscribeBoardLifetime(listener: (slug: string, epoch: number) => void): () => void {
+  boardLifetimeListeners.add(listener);
+  return () => boardLifetimeListeners.delete(listener);
+}
+
+// 每次改动看板都顺手推一下调度器（按 (board, epoch) 分桶防抖，失败不管），改动立刻生效，
+// 不用等 60 秒一轮的调度：建一张就绪卡片，执行进程马上就起来。
+const nudgeTimers = new Map<string, { board: string; epoch: number; timer: ReturnType<typeof setTimeout> }>();
+
+function cancelBoardAutoNudge(slug: string): void {
+  for (const [key, entry] of nudgeTimers) {
+    if (entry.board === slug) {
+      clearTimeout(entry.timer);
       nudgeTimers.delete(key);
-      nudgeDispatcher(board).catch(() => undefined);
-    }, 400),
-  );
+    }
+  }
+}
+
+export function invalidateBoardLifetime(board: string): number {
+  const slug = board.trim();
+  if (!slug) return 0;
+  const next = (boardEpochs.get(slug) ?? 0) + 1;
+  boardEpochs.set(slug, next);
+  cancelBoardAutoNudge(slug);
+  for (const key of [...eventCursorByBoard.keys()]) {
+    if (key.endsWith(`\0${slug}`)) eventCursorByBoard.delete(key);
+  }
+  for (const listener of boardLifetimeListeners) listener(slug, next);
+  return next;
+}
+
+/**
+ * 彻底取消并驱逐指定看板 slug 的 board / task / log 查询缓存，
+ * 避免看板消失后又以同 slug 重导入时，新发起的确认或操作读到前代残留数据。
+ */
+export function evictBoardCaches(
+  qc: Pick<typeof queryClient, "cancelQueries" | "removeQueries">,
+  scope: string,
+  slug: string,
+): void {
+  const target = slug.trim();
+  if (!target) return;
+  const keys = [
+    [...boardKeyPrefix(scope), target] as const,
+    ["kanban", "task", scope, target] as const,
+    ["kanban", "log", scope, target] as const,
+  ];
+  for (const queryKey of keys) {
+    void qc.cancelQueries({ queryKey });
+    qc.removeQueries({ queryKey });
+  }
+}
+
+function autoNudge(board: string | undefined, expectedEpoch: number): void {
+  const slug = (board ?? "").trim();
+  if (slug && getBoardEpoch(slug) !== expectedEpoch) return;
+  const key = `${slug}\0${expectedEpoch}`;
+  const existing = nudgeTimers.get(key);
+  if (existing != null) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    nudgeTimers.delete(key);
+    if (slug && getBoardEpoch(slug) !== expectedEpoch) return;
+    nudgeDispatcher(board).catch(() => undefined);
+  }, 400);
+  nudgeTimers.set(key, { board: slug, epoch: expectedEpoch, timer });
 }
 
 function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
+  const effectiveSlug = (board !== undefined ? board : $boardSlug.get()).trim();
+  const capturedEpoch = effectiveSlug ? getBoardEpoch(effectiveSlug) : 0;
   return write.then((value) => {
-    autoNudge(board);
+    if (effectiveSlug && getBoardEpoch(effectiveSlug) !== capturedEpoch) return value;
+    autoNudge(board, capturedEpoch);
     return value;
   });
 }
@@ -393,20 +456,21 @@ function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
 export const patchTask = (id: string, patch: Record<string, unknown>, board?: string) =>
   nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "PATCH", body: patch }), board);
 
-export const createTask = (body: Record<string, unknown>) =>
-  nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks"), { method: "POST", body }));
+export const createTask = (body: Record<string, unknown>, board?: string) =>
+  nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks", {}, board), { method: "POST", body }), board);
 
 // 删除会解除下游的阻塞，所以也推一下；显式传入 board 时固定作用在该看板并推该看板调度器。
 export const deleteTask = (id: string, board?: string) =>
   nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "DELETE" }), board);
 
 /** 一个补丁应用到多张卡片，逐个返回结果，界面据此提示部分失败。 */
-export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
+export const bulkTasks = (ids: string[], patch: Record<string, unknown>, board?: string) =>
   nudged(
-    kanbanRest<{ results: Array<{ id: string; ok: boolean; error?: string }> }>(withBoard("/tasks/bulk"), {
+    kanbanRest<{ results: Array<{ id: string; ok: boolean; error?: string }> }>(withBoard("/tasks/bulk", {}, board), {
       method: "POST",
       body: { ids, ...patch },
     }),
+    board,
   );
 
 // 不带 author：内核自己署名（登录身份，否则内核所在机器的账户）。

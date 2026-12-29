@@ -27,6 +27,7 @@ import {
   fetchLog,
   fetchProfiles,
   fetchTask,
+  getBoardEpoch,
   logKey,
   patchTask,
   profilesKey,
@@ -195,6 +196,11 @@ function AssigneeMenu({ current, onReassign }: { current: null | string | undefi
   );
 }
 
+interface RequeueContext {
+  snapshot: BoardOwnershipSnapshot;
+  taskId: string;
+}
+
 /**
  * 评论框。任务在运行时执行进程会轮询评论，几秒内把新备注并进当前回合；
  * “附带备注重新入队”则是发备注并收回，让任务带着备注从头再跑。
@@ -205,26 +211,36 @@ function CommentComposer({
   pending,
   running,
 }: {
-  onRequeue?: () => Promise<unknown>;
-  onSubmit: (body: string) => Promise<unknown>;
+  onRequeue?: (context: RequeueContext) => Promise<boolean>;
+  onSubmit: (body: string) => Promise<RequeueContext>;
   pending: boolean;
   running?: boolean;
 }) {
   const [body, setBody] = useState("");
-  const [postedNote, setPostedNote] = useState("");
+  const [posted, setPosted] = useState<{ context: RequeueContext; note: string } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const trimmed = body.trim();
-  const alreadyPosted = !!postedNote && postedNote === trimmed;
+  const alreadyPosted = Boolean(posted && posted.note === trimmed);
   const submit = async (requeue = false) => {
     if (!trimmed || pending || (alreadyPosted && !requeue)) return;
     try {
-      // Posting a note and reclaiming its task are separate writes. Retry only the missing one.
-      if (!alreadyPosted) await onSubmit(trimmed);
+      // Posting a note and reclaiming its task are separate writes. Carry the exact
+      // (taskId, boardSnapshot) captured before commenting through both steps and retries.
+      const context = alreadyPosted ? posted!.context : await onSubmit(trimmed);
+      if (!mountedRef.current) return;
       if (requeue && onRequeue) {
-        setPostedNote(trimmed);
-        await onRequeue();
+        setPosted({ context, note: trimmed });
+        const reclaimed = await onRequeue(context);
+        if (!mountedRef.current || !reclaimed) return;
       }
-      setPostedNote("");
-      setBody((current) => current === body ? "" : current);
+      setPosted(null);
+      setBody((current) => (current === body ? "" : current));
     } catch {
       // The mutation reports the error. Keep the draft available for retry.
     }
@@ -345,8 +361,8 @@ function FeedTabs({
   commentPending: boolean;
   detail: KanbanTaskDetail;
   log: null | WorkerLog;
-  onComment: (body: string) => Promise<unknown>;
-  onRequeue: () => Promise<unknown>;
+  onComment: (body: string) => Promise<RequeueContext>;
+  onRequeue: (context: RequeueContext) => Promise<boolean>;
   running: boolean;
 }) {
   const [selectedTab, setTab] = useState<FeedTab>("comments");
@@ -488,18 +504,38 @@ export function TaskDrawer({
     };
   }, []);
 
-  // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底；归属看板未解析前不发请求。
-  const { data: detail, error } = useQuery({
-    enabled: Boolean(id) && Boolean(effectiveBoardSlug),
-    queryFn: () => fetchTask(id!, effectiveBoardSlug),
+  // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底；归属看板未解析或已移除前不发请求。
+  const detailQuery = useQuery({
+    enabled: Boolean(id) && Boolean(effectiveBoardSlug) && boardOwnership.boardPresent,
+    queryFn: async () => {
+      const targetId = id!;
+      const targetBoard = effectiveBoardSlug;
+      const startEpoch = getBoardEpoch(targetBoard);
+      const data = await fetchTask(targetId, targetBoard);
+      if (getBoardEpoch(targetBoard) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      return data;
+    },
     queryKey: taskKey(scope, effectiveBoardSlug, id ?? ""),
     refetchInterval: 30_000,
   });
+  const detail = detailQuery.isPlaceholderData ? undefined : detailQuery.data;
+  const error = detailQuery.error;
   const task = detail?.task;
   const running = task?.status === "running";
   const { data: log } = useQuery({
-    enabled: Boolean(id) && Boolean(effectiveBoardSlug),
-    queryFn: () => fetchLog(id!, effectiveBoardSlug),
+    enabled: Boolean(id) && Boolean(effectiveBoardSlug) && boardOwnership.boardPresent,
+    queryFn: async () => {
+      const targetId = id!;
+      const targetBoard = effectiveBoardSlug;
+      const startEpoch = getBoardEpoch(targetBoard);
+      const data = await fetchLog(targetId, targetBoard);
+      if (getBoardEpoch(targetBoard) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      return data;
+    },
     queryKey: logKey(scope, effectiveBoardSlug, id ?? ""),
     refetchInterval: running ? 3_000 : 15_000,
   });
@@ -561,23 +597,31 @@ export function TaskDrawer({
   };
 
   const commentMut = useMutation({
-    mutationFn: async (body: string) => {
+    mutationFn: async (body: string): Promise<RequeueContext> => {
       const snapshot = requireOwnership();
       const targetId = currentIdRef.current;
       if (!targetId) throw new Error("任务不存在。");
       await addComment(targetId, body, snapshot.boardSlug);
-      return { snapshot, targetId };
+      return { snapshot, taskId: targetId };
     },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: ({ snapshot, targetId }) => invalidate(snapshot.boardSlug, targetId),
+    onSuccess: ({ snapshot, taskId }) => invalidate(snapshot.boardSlug, taskId),
   });
 
-  // 运行中任务的“附带备注重新入队”：发备注，再收回，调度器带着备注重跑。
+  // 运行中任务的“附带备注重新入队”：复用发备注前捕获的同一 (taskId, snapshot)，
+  // 若发备注期间切板/失主/抽屉关闭则直接中止，绝不向新看板发 /reclaim。
   const requeueMut = useMutation({
-    mutationFn: async (taskId: string) => {
-      const snapshot = requireOwnership();
-      await reclaimTask(taskId, snapshot.boardSlug);
-      return { snapshot, taskId };
+    mutationFn: async (context: RequeueContext) => {
+      if (
+        !mountedRef.current ||
+        !boardOwnership.isMounted() ||
+        currentIdRef.current !== context.taskId ||
+        !boardOwnership.isValid(context.snapshot)
+      ) {
+        throw new Error("当前看板状态已变化，已取消重新入队。");
+      }
+      await reclaimTask(context.taskId, context.snapshot.boardSlug);
+      return context;
     },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
     onSuccess: ({ snapshot, taskId }) => {
@@ -627,7 +671,7 @@ export function TaskDrawer({
   const deletePending = deleteMut.isPending || deleteLocked;
 
   const requestDelete = async () => {
-    if (!task || deletePending || confirmingDeleteRef.current) return;
+    if (!task || detailQuery.isPlaceholderData || deletePending || confirmingDeleteRef.current) return;
     const targetId = task.id;
     const snapshot = boardOwnership.capture();
     if (!snapshot) {
@@ -809,7 +853,19 @@ export function TaskDrawer({
                 detail={detail}
                 log={log ?? null}
                 onComment={commentMut.mutateAsync}
-                onRequeue={() => requeueMut.mutateAsync(task.id)}
+                onRequeue={async (context) => {
+                  if (
+                    !mountedRef.current ||
+                    !boardOwnership.isMounted() ||
+                    currentIdRef.current !== context.taskId ||
+                    !boardOwnership.isValid(context.snapshot)
+                  ) {
+                    kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消重新入队。" });
+                    return false;
+                  }
+                  await requeueMut.mutateAsync(context);
+                  return true;
+                }}
                 running={running}
               />
             </div>

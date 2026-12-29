@@ -6,9 +6,9 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import { NavKanbanIcon } from "@hermes/icons";
-import { $boardSlug, bindKanban, boardKey, boardsKey, fetchBoard, fetchBoards, useKanbanScope } from "@/lib/kanban/api";
-import { useAtomValue } from "@/lib/kanban/store";
+import { bindKanban, boardKey, boardsKey, fetchBoard, fetchBoards, getBoardEpoch, useKanbanScope } from "@/lib/kanban/api";
 import { K } from "@/lib/kanban/text";
+import { useKanbanBoardOwnership } from "./board-ownership";
 import { KanbanToasts } from "./primitives";
 import statusStyles from "@/components/app-shell/app-status-bar.module.css";
 
@@ -44,13 +44,21 @@ export function KanbanRuntime() {
  */
 export function KanbanStatusCount() {
   const scope = useKanbanScope();
-  const slug = useAtomValue($boardSlug);
   const inUse = useKanbanInUse();
+  const ownership = useKanbanBoardOwnership();
+  const resolvedSlug = ownership.boardSlug;
   const { data: board } = useQuery({
-    queryKey: boardKey(scope, slug, false),
-    queryFn: () => fetchBoard(false),
+    queryKey: boardKey(scope, resolvedSlug, false),
+    queryFn: async () => {
+      const startEpoch = getBoardEpoch(resolvedSlug);
+      const data = await fetchBoard(false, resolvedSlug || undefined);
+      if (resolvedSlug && getBoardEpoch(resolvedSlug) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      return data;
+    },
     refetchInterval: 60_000,
-    enabled: inUse,
+    enabled: inUse && Boolean(resolvedSlug) && ownership.boardPresent,
     retry: false,
   });
   if (!board) return null;

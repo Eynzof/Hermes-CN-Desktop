@@ -49,6 +49,7 @@ import {
   fetchBoard,
   fetchBoards,
   fetchProfiles,
+  getBoardEpoch,
   patchTask,
   profilesKey,
   taskKey,
@@ -63,7 +64,7 @@ import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { useConfirm } from "@/lib/use-confirm";
 import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
 import { BoardSwitcher } from "./board-switcher";
-import { useKanbanBoardOwnership } from "./board-ownership";
+import { useKanbanBoardOwnership, type KanbanBoardOwnership } from "./board-ownership";
 import {
   $pendingTaskDeletes,
   isTaskDeleteLocked,
@@ -536,10 +537,12 @@ const WORKSPACE_KINDS = ["scratch", "worktree", "dir"] as const;
 
 function NewTaskDialog({
   onClose,
+  ownership,
   parents,
   target,
 }: {
   onClose: () => void;
+  ownership?: KanbanBoardOwnership;
   parents: Array<{ id: string; title: string }>;
   target: null | string;
 }) {
@@ -599,6 +602,12 @@ function NewTaskDialog({
   const submit = async () => {
     const trimmed = title.trim();
     if (!trimmed || !target || busy) return;
+    const snapshot = ownership ? ownership.capture() : null;
+    if (ownership && !snapshot) {
+      setError("无法确认当前看板归属，操作已取消。");
+      return;
+    }
+    const targetBoard = snapshot?.boardSlug;
     setBusy(true);
     setError(null);
     try {
@@ -608,20 +617,25 @@ function NewTaskDialog({
         .filter(Boolean);
       // 内核按 triage 标记决定状态（triage 或 ready）；和要建的列不同就再改一次，
       // 这样在哪一列点“+”就落在哪一列。
-      const { task, warning } = await createTask({
-        assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
-        body: bodyText.trim() || undefined,
-        goal_mode: goalMode,
-        parents: parent ? [parent] : undefined,
-        priority: Number(priority) || 0,
-        skills: skillList.length ? skillList : undefined,
-        title: trimmed,
-        triage: isTriage,
-        workspace_kind: workspaceKind,
-        ...overrideCreateFields(modelOverride),
-        workspace_path: workspaceKind !== "scratch" && workspacePath.trim() ? workspacePath.trim() : undefined,
-      });
-      if (task && task.status !== target) await patchTask(task.id, { status: target });
+      const { task, warning } = await createTask(
+        {
+          assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
+          body: bodyText.trim() || undefined,
+          goal_mode: goalMode,
+          parents: parent ? [parent] : undefined,
+          priority: Number(priority) || 0,
+          skills: skillList.length ? skillList : undefined,
+          title: trimmed,
+          triage: isTriage,
+          workspace_kind: workspaceKind,
+          ...overrideCreateFields(modelOverride),
+          workspace_path: workspaceKind !== "scratch" && workspacePath.trim() ? workspacePath.trim() : undefined,
+        },
+        targetBoard,
+      );
+      if (task && task.status !== target && (!snapshot || ownership?.isValid(snapshot))) {
+        await patchTask(task.id, { status: target }, targetBoard);
+      }
       // 调度器不在线之类的提醒：不是错误，但要让人知道。
       if (warning) kanbanNotify({ kind: "warning", message: warning });
       await qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
@@ -938,12 +952,23 @@ export function KanbanBoardPage() {
   const cacheSlug = resolvedBoardSlug || slug;
 
   // 事件流负责即时失效；这个间隔只是没有事件流时（连接断了等）的兜底。
-  const { data: board, error } = useQuery({
-    enabled: Boolean(resolvedBoardSlug) || ownership.boardsIsError,
-    queryFn: () => fetchBoard(archived, resolvedBoardSlug || undefined),
+  // 看板消失或同 slug 重导入后缓存会被同步驱逐，必须等新快照落库才允许继续操作。
+  const boardQuery = useQuery({
+    enabled: (Boolean(resolvedBoardSlug) && ownership.boardPresent) || ownership.boardsIsError,
+    queryFn: async () => {
+      const startSlug = resolvedBoardSlug;
+      const startEpoch = getBoardEpoch(startSlug);
+      const data = await fetchBoard(archived, startSlug || undefined);
+      if (startSlug && getBoardEpoch(startSlug) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      return data;
+    },
     queryKey: boardKey(scope, cacheSlug, archived),
     refetchInterval: 60_000,
   });
+  const board = boardQuery.isPlaceholderData ? undefined : boardQuery.data;
+  const error = boardQuery.error;
 
   const [openId, setOpenId] = useState<null | string>(null);
   const [addStatus, setAddStatus] = useState<null | string>(null);
@@ -1024,23 +1049,33 @@ export function KanbanBoardPage() {
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0;
 
   const moveMut = useMutation({
-    mutationFn: ({ id, result, status }: { id: string; result?: string; status: string }) =>
-      patchTask(id, result ? { result, status } : { status }),
-    onMutate: async ({ id, status }) => {
-      await qc.cancelQueries({ queryKey: boardKey(scope, cacheSlug, archived) });
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, cacheSlug, archived));
-      if (previous) qc.setQueryData(boardKey(scope, cacheSlug, archived), moveCard(previous, id, status));
-      return { previous };
+    mutationFn: ({
+      boardSlug: targetBoardSlug,
+      id,
+      result,
+      status,
+    }: {
+      boardSlug: string;
+      id: string;
+      result?: string;
+      status: string;
+    }) => patchTask(id, result ? { result, status } : { status }, targetBoardSlug),
+    onMutate: async ({ boardSlug: targetBoardSlug, id, status }) => {
+      const key = boardKey(scope, targetBoardSlug, archived);
+      await qc.cancelQueries({ queryKey: key });
+      const previous = qc.getQueryData<KanbanBoard>(key);
+      if (previous) qc.setQueryData(key, moveCard(previous, id, status));
+      return { key, previous };
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) qc.setQueryData(boardKey(scope, cacheSlug, archived), context.previous);
+      if (context?.previous) qc.setQueryData(context.key, context.previous);
       kanbanNotify({ kind: "error", message: errText(err) });
     },
     onSettled: (_data, _err, vars) => {
       void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-      void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.id) });
-      if (cacheSlug !== slug) {
-        void qc.invalidateQueries({ queryKey: taskKey(scope, cacheSlug, vars.id) });
+      void qc.invalidateQueries({ queryKey: taskKey(scope, vars.boardSlug, vars.id) });
+      if (slug && slug !== vars.boardSlug) {
+        void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.id) });
       }
     },
   });
@@ -1091,6 +1126,9 @@ export function KanbanBoardPage() {
   });
 
   const onDelete = async (id: string) => {
+    if (!board || boardQuery.isPlaceholderData) return;
+    const task = tasksById.get(id);
+    if (!task) return;
     const snapshot = ownership.capture();
     if (!snapshot) {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
@@ -1098,10 +1136,9 @@ export function KanbanBoardPage() {
     }
     const lockKey = taskDeleteLockKey(snapshot.boardSlug, id);
     if (isTaskDeleteLocked(snapshot.boardSlug, id) || confirmingDeleteRef.current.has(lockKey)) return;
-    const task = tasksById.get(id);
     confirmingDeleteRef.current.add(lockKey);
     try {
-      const ok = await confirm(singleTaskDeleteConfirmSpec(task?.title || id, task?.status));
+      const ok = await confirm(singleTaskDeleteConfirmSpec(task.title || id, task.status));
       if (!ok || !ownership.isMounted()) return;
       if (!ownership.isValid(snapshot)) {
         kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
@@ -1116,8 +1153,14 @@ export function KanbanBoardPage() {
   };
 
   const onMove = async (id: string, status: string) => {
-    const task = board?.columns.flatMap((col) => col.tasks).find((candidate) => candidate.id === id);
+    if (!board || boardQuery.isPlaceholderData) return;
+    const task = tasksById.get(id);
     if (!task || task.status === status) return;
+    const snapshot = ownership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
+      return;
+    }
     if (isLockedTarget(status)) {
       kanbanNotify({ kind: "info", message: lockedReason(status) });
       return;
@@ -1126,10 +1169,10 @@ export function KanbanBoardPage() {
     let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
-      if (note === null) return;
+      if (note === null || !ownership.isValid(snapshot)) return;
       result = note;
     }
-    moveMut.mutate({ id, result, status });
+    moveMut.mutate({ boardSlug: snapshot.boardSlug, id, result, status });
   };
 
   const lanesRef = useRef<HTMLDivElement>(null);
@@ -1273,7 +1316,7 @@ export function KanbanBoardPage() {
         />
       ) : null}
 
-      <NewTaskDialog onClose={() => setAddStatus(null)} parents={parentOptions} target={addStatus} />
+      <NewTaskDialog onClose={() => setAddStatus(null)} ownership={ownership} parents={parentOptions} target={addStatus} />
       <CompletionNoteDialog />
       <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} ownership={ownership} />
     </main>

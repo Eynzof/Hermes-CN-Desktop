@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
-import { $boardSlug, $introDismissed, __setKanbanRestForTests, boardsKey } from "@/lib/kanban/api";
+import { $boardSlug, $introDismissed, __setKanbanRestForTests, boardKey, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
 import { $kanbanToasts } from "@/lib/kanban/toast";
 import type { KanbanBoard } from "@/lib/kanban/types";
 import { KanbanBoardPage, lanePhaseSignature, moveCard, prunedLaneOverrides, removeCard } from "./board";
@@ -200,7 +200,7 @@ describe("看板页", () => {
     expect($completionRequest.get()).toBeNull();
     expect(writes[0]).toEqual({
       method: "PATCH",
-      path: "/tasks/t_ready1",
+      path: "/tasks/t_ready1?board=default",
       body: { result: "周报初稿已交付", status: "done" },
     });
   });
@@ -216,7 +216,7 @@ describe("看板页", () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toEqual({
       method: "PATCH",
-      path: "/tasks/t_run1",
+      path: "/tasks/t_run1?board=default",
       body: { result: "译稿已提交", status: "done" },
     });
   });
@@ -240,8 +240,8 @@ describe("看板页", () => {
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes).toEqual(
       expect.arrayContaining([
-        { method: "PATCH", path: "/tasks/t_ready1", body: { result: "周报初稿已交付", status: "done" } },
-        { method: "POST", path: "/tasks/bulk", body: { ids: ["t_run1"], result: "一起收尾", status: "done" } },
+        { method: "PATCH", path: "/tasks/t_ready1?board=default", body: { result: "周报初稿已交付", status: "done" } },
+        { method: "POST", path: "/tasks/bulk?board=default", body: { ids: ["t_run1"], result: "一起收尾", status: "done" } },
       ]),
     );
   });
@@ -292,7 +292,7 @@ describe("看板页", () => {
       document.elementFromPoint = original;
     }
     await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0]).toEqual({ method: "PATCH", path: "/tasks/t_ready1", body: { status: "triage" } });
+    expect(writes[0]).toEqual({ method: "PATCH", path: "/tasks/t_ready1?board=default", body: { status: "triage" } });
     expect(screen.queryByTestId("kanban-task-drawer")).toBeNull();
   });
 
@@ -662,6 +662,189 @@ describe("看板页", () => {
     fireEvent.click(within(dlg3).getByRole("button", { name: /确认删除/ }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(deletedPaths).toHaveLength(0);
+  });
+
+  it("R4 P0 / P1-2：看板移除后同 slug 重导入会驱逐旧 board/task/log 缓存、等待新快照才允许新确认，并抑制旧看板挂起写操作触发的延迟 /dispatch", async () => {
+    restore();
+    let generation: "B" | "C" = "B";
+    let holdReplacementBoard = false;
+    let resolveReplacementBoard: (() => void) | null = null;
+    let resolveDelayedPatch!: () => void;
+    const deletedPaths: string[] = [];
+    const dispatchPaths: string[] = [];
+    const taskReads: string[] = [];
+
+    const makeBoard = (title: string): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: [] },
+        { name: "ready", tasks: [{ id: "t_same", title, status: "ready", assignee: "writer" }] },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: generation === "B" ? 10 : 1,
+      now: 0,
+    });
+
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (opts?.method === "POST" && path.startsWith("/dispatch")) {
+        dispatchPaths.push(path);
+        return {} as T;
+      }
+      if (opts?.method === "PATCH" && path.startsWith("/tasks/")) {
+        return new Promise<T>((resolve) => {
+          resolveDelayedPatch = () => resolve({} as T);
+        });
+      }
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 1 },
+            { slug: "copy", name: generation === "B" ? "副本 B" : "重导入 C", total: 1 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        if (generation === "C" && holdReplacementBoard) {
+          await new Promise<void>((resolve) => {
+            resolveReplacementBoard = resolve;
+          });
+        }
+        return makeBoard(generation === "B" ? "Copy B" : "Replacement C") as T;
+      }
+      if (path.startsWith("/tasks/t_same/log")) return { exists: false, size_bytes: 0, content: "", truncated: false } as T;
+      if (path.startsWith("/tasks/t_same")) {
+        taskReads.push(`${generation}:${path}`);
+        return {
+          task: {
+            id: "t_same",
+            title: generation === "B" ? "Copy B" : "Replacement C",
+            body: generation === "B" ? "旧正文 B" : "新正文 C",
+            status: "ready",
+            assignee: "writer",
+          },
+          comments: [],
+          events: [],
+          runs: [],
+          links: { parents: [], children: [] },
+          link_tasks: [],
+        } as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+
+    // 模拟真实 30s 缓存窗口，验证不会命中前代残留缓存。
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 1. 先加载 Copy B，打开再关掉抽屉以预热 board/task/log 缓存，并发起一笔挂起的描述 PATCH。
+    const cardB = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "Copy B" });
+    fireEvent.click(cardB);
+    expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "编辑描述" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "描述" }), { target: { value: "挂起修改 B" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(resolveDelayedPatch).toBeTypeOf("function"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByTestId("kanban-task-drawer")).toBeNull());
+
+    expect(client.getQueryData(boardKey("local", "copy", false))).toBeTruthy();
+    expect(client.getQueryData(taskKey("local", "copy", "t_same"))).toBeTruthy();
+    expect(client.getQueryData(logKey("local", "copy", "t_same"))).toBeTruthy();
+
+    // 2. 第二客户端硬删 copy -> /boards 观察到仅剩 default -> 同 slug 重导入为 Replacement C（先挂起新板读取）。
+    generation = "C";
+    holdReplacementBoard = true;
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板", total: 1 }], current: "default" });
+    });
+
+    // 看板消失时，旧 board/task/log 缓存必须立即被驱逐。
+    expect(client.getQueryData(boardKey("local", "copy", false))).toBeUndefined();
+    expect(client.getQueryData(taskKey("local", "copy", "t_same"))).toBeUndefined();
+    expect(client.getQueryData(logKey("local", "copy", "t_same"))).toBeUndefined();
+
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 1 },
+          { slug: "copy", name: "重导入 C", total: 1 },
+        ],
+        current: "default",
+      });
+    });
+
+    // 新快照仍在加载中：绝不能展示残留 Copy B 卡片让用户发起新的删除确认！
+    expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+
+    // P1-2：释放旧看板 B 的挂起 PATCH 响应并等待超过 400ms，绝不能向重导入的 copy（或无 ?board= 兜底）发送延迟 /dispatch！
+    await act(async () => {
+      resolveDelayedPatch();
+      await new Promise((r) => setTimeout(r, 480));
+    });
+    expect(dispatchPaths.filter((p) => p === "/dispatch" || p.includes("board=copy"))).toEqual([]);
+
+    // 3. 放行 Replacement C 的新板快照：界面必须展示 Replacement C，打开抽屉也必须重拉 C 而非旧缓存 B。
+    await waitFor(() => expect(resolveReplacementBoard).toBeTypeOf("function"));
+    await act(async () => {
+      resolveReplacementBoard!();
+    });
+    const cardC = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "Replacement C" });
+    expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+
+    fireEvent.click(cardC);
+    expect(await screen.findByRole("heading", { name: "Replacement C" })).toBeTruthy();
+    expect(taskReads).toContain("C:/tasks/t_same?board=copy");
+
+    // 新的删除确认框必须明确标明 Replacement C（而非 Copy B）。
+    fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const freshDlg = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+    expect(freshDlg.textContent).toContain("Replacement C");
+    expect(freshDlg.textContent).not.toContain("Copy B");
+    fireEvent.click(within(freshDlg).getByRole("button", { name: "取消" }));
+    expect(deletedPaths).toEqual([]);
+  });
+
+  it("R4 显式 ?board=：隐式默认板上卡片 Move 与批量 Archive 均显式携带 ?board=default", async () => {
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(ready).getByRole("button", { name: "整理周报" });
+
+    // 卡片右键移到分诊：显式携带 ?board=default
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({ method: "PATCH", path: "/tasks/t_ready1?board=default", body: { status: "triage" } });
+
+    // 选中卡片后批量归档：显式携带 ?board=default
+    const movedCard = await screen.findByRole("button", { name: "整理周报" });
+    fireEvent.contextMenu(movedCard);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "归档" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1]).toEqual({ method: "POST", path: "/tasks/bulk?board=default", body: { ids: ["t_ready1"], archive: true } });
   });
 });
 
