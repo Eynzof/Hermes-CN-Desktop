@@ -17,6 +17,7 @@
 // 基线未知时一律不提醒（宁可漏，不乱报）；空 slug 不处理。
 
 import { readNotificationSettings } from "@/stores/ui";
+import { isNotificationDndActive, redactNotificationCopy } from "@/lib/notification-dnd";
 import { playChime, shouldPlayFallbackSound } from "@/lib/notifications";
 import { K } from "./text";
 import { kanbanNotify, type KanbanToastKind } from "./toast";
@@ -116,11 +117,23 @@ function notifyOne(
   // 正文已经是任务 id（没有摘要 / 原因）时，detail 不再重复一遍。
   const detail = [message === taskId ? "" : taskId, artifactText, rawErrorFor(kind, ev)].filter(Boolean).join(" · ");
 
+  const notifyKind =
+    kind === "completed"
+      ? "complete"
+      : kind === "blocked" || kind === "block_loop_detected"
+        ? "urgent"
+        : "error";
+  const redactedToast = redactNotificationCopy({
+    kind: notifyKind,
+    title: spec.title,
+    body: message,
+  });
+
   kanbanNotify({
     kind: spec.toast,
-    title: spec.title,
-    message,
-    ...(detail ? { detail } : {}),
+    title: redactedToast.title,
+    message: redactedToast.body,
+    ...(!redactedToast.redacted && detail ? { detail } : {}),
     action: { label: K.notify.openKanban, to: "/kanban" },
   });
 
@@ -128,11 +141,22 @@ function notifyOne(
   try {
     const notify = window.hermesDesktop?.desktopNotify;
     const settings = readNotificationSettings();
-    if (typeof notify !== "function" || (!settings.system && !settings.sound)) return;
-    void notify({
-      kind: "kanban",
+    if (
+      typeof notify !== "function" ||
+      isNotificationDndActive() ||
+      (!settings.system && !settings.sound)
+    ) {
+      return;
+    }
+    const desktopCopy = redactNotificationCopy({
+      kind: notifyKind,
       title: spec.title,
       body: [message, detail].filter(Boolean).join("\n"),
+    });
+    void notify({
+      kind: "kanban",
+      title: desktopCopy.title,
+      body: desktopCopy.body,
       showSystemNotification: settings.system,
       withSound: settings.sound,
       respectFocus: true,

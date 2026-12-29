@@ -827,11 +827,16 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
       }),
     );
 
-    // 协作面板开关按钮可展开右侧三 Tab 面板
+    // 协作面板开关按钮可展开右侧三 Tab 面板（P2-8: 对齐主对话 36×36 纯图标规范）
     const toggleBtn = screen.getByTestId("group-collab-toggle");
     expect(toggleBtn.closest('[aria-label="群成员"]')).toBeNull();
+    expect(toggleBtn.textContent?.trim()).toBe("");
     fireEvent.click(toggleBtn);
     expect(screen.getByTestId("mock-collab-rail")).toBeTruthy();
+
+    // P0-2: 成员胶囊触发器不再挂原生 title 避免与资料卡 Popover 叠压
+    const memberTrigger = screen.getByRole("button", { name: /研究员/ });
+    expect(memberTrigger.getAttribute("title")).toBeNull();
 
     // 根容器挂载动态顶栏高度变量，确保滚动留白与毛玻璃顶栏同步
     const main = container.querySelector("main") as HTMLElement;

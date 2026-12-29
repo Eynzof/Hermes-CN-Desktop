@@ -137,24 +137,24 @@ export const BUNDLED_ABOUT_CONFIG: AboutConfig = {
       },
       {
         label: "桌面端仓库",
-        text: "github.com/Eynzof/hermes-agent-cn-desktop",
-        href: "https://github.com/Eynzof/hermes-agent-cn-desktop",
+        text: "github.com/Eynzof/Hermes-CN-Desktop",
+        href: "https://github.com/Eynzof/Hermes-CN-Desktop",
       },
       {
         label: "内核仓库",
-        text: "github.com/Eynzof/hermes-agent-cn",
-        href: "https://github.com/Eynzof/hermes-agent-cn",
+        text: "github.com/Eynzof/Hermes-CN-Core",
+        href: "https://github.com/Eynzof/Hermes-CN-Core",
       },
     ],
     feedbackLabel: "反馈",
     feedbackLinks: [
       {
         text: "界面问题或建议，请到桌面端仓库提交 issue",
-        href: "https://github.com/Eynzof/hermes-agent-cn-desktop/issues",
+        href: "https://github.com/Eynzof/Hermes-CN-Desktop/issues",
       },
       {
         text: "内核问题或建议，请到内核仓库提交 issue",
-        href: "https://github.com/Eynzof/hermes-agent-cn/issues",
+        href: "https://github.com/Eynzof/Hermes-CN-Core/issues",
       },
     ],
     // Drop a Feishu form https:// URL here (or in cloud about.json) to route 「问题反馈」 directly to it.

@@ -8,7 +8,8 @@ import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
-import { sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { PING_INTERVAL_MS, sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
 import { ProfileSwitchOverlay } from "@/components/profile-switch-overlay";
@@ -61,6 +62,7 @@ const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ defaul
 const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
 const CapabilitiesRoute = lazy(() => routeLoaders.capabilities().then((m) => ({ default: m.CapabilitiesRoute })));
 const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
+const PluginsRoute = lazy(() => import("@/routes/plugins").then((m) => ({ default: m.PluginsRoute })));
 const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
 const ModelsAuxiliaryRoute = lazy(() => routeLoaders.modelsAuxiliary().then((m) => ({ default: m.ModelsAuxiliaryRoute })));
 const ModelsContextRoute = lazy(() => routeLoaders.modelsContext().then((m) => ({ default: m.ModelsContextRoute })));
@@ -142,6 +144,7 @@ function BackendApp() {
               <Route path="/agents" element={bound(<AgentsRoute />)} />
               <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
               <Route path="/skills" element={bound(<SkillsRoute />)} />
+              <Route path="/plugins" element={bound(<PluginsRoute />)} />
               <Route path="/models" element={bound(<ModelsRoute />)} />
               <Route path="/models/auxiliary" element={bound(<ModelsAuxiliaryRoute />)} />
               <Route path="/models/context" element={bound(<ModelsContextRoute />)} />
@@ -284,8 +287,17 @@ export function App() {
   }, [hydrateTheme]);
   useEffect(() => {
     if (isFirstRunGuide) return;
-    void sendTelemetryPingIfDue();
-    if (backendReady) void sendTokenUsageTelemetryIfDue();
+    const check = () => {
+      void sendTelemetryPingIfDue();
+      if (backendReady) void sendTokenUsageTelemetryIfDue();
+    };
+    check();
+    const timer = window.setInterval(() => { if (isAppVisible()) check(); }, PING_INTERVAL_MS);
+    const unsubscribe = subscribeAppVisibility((visible) => { if (visible) check(); });
+    return () => {
+      window.clearInterval(timer);
+      unsubscribe();
+    };
   }, [isFirstRunGuide, backendReady]);
 
   useEffect(() => {

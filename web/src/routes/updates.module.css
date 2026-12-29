@@ -180,9 +180,20 @@
   margin-top: 8px;
 }
 
-.componentDetails summary,
-.advanced summary {
+.componentDetailsTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font: inherit;
   cursor: pointer;
+}
+
+.componentDetailsTrigger:hover {
+  color: var(--h-text);
 }
 
 .componentDetails p {
@@ -341,7 +352,7 @@
   background: var(--h-bg-thumb);
   border-color: var(--h-line-soft);
   color: var(--h-text);
-  font-weight: 600;
+  font-weight: 500;
   box-shadow: var(--h-shadow-thumb);
 }
 
@@ -562,34 +573,32 @@
   overflow: hidden;
 }
 
-.advanced > summary {
+.advancedTrigger {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 16px 20px;
+  border: 0;
+  background: transparent;
+  color: var(--h-text);
+  font-family: inherit;
   font-size: 13.5px;
   font-weight: 500;
-  list-style: none;
+  text-align: left;
+  cursor: pointer;
 }
 
-.advanced > summary::-webkit-details-marker {
-  display: none;
-}
-
-.advanced > summary::after {
-  content: "+";
-  margin-left: auto;
-  color: var(--h-text-3);
-}
-
-.advanced[open] > summary::after {
-  content: "−";
-}
-
-.advanced > summary small {
+.advancedTrigger small {
   color: var(--h-text-3);
   font-size: 12px;
   font-weight: 400;
+}
+
+.advancedChevron {
+  margin-left: auto;
+  color: var(--h-text-3);
+  flex-shrink: 0;
 }
 
 .advancedBody {
@@ -643,7 +652,7 @@
     justify-self: start;
   }
 
-  .advanced > summary small {
+  .advancedTrigger small {
     display: none;
   }
 }

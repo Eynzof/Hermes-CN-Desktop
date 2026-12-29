@@ -1,14 +1,20 @@
 // 埋点维度的取值收口：只上报封闭集合里的值，用户自己起的名字、自建服务的
 // 地址和奇怪的模型名一律折叠成固定值，不原样上报。
-import { BUILTIN_PROVIDER_CATALOG } from "./provider-catalog";
+import { BUILTIN_PROVIDER_CATALOG } from "./provider-catalog-parts/builtin";
+import { isPublicProviderId } from "./provider-catalog-parts/types";
 
-// 惰性读取：provider-catalog 和本模块之间有循环引用，模块初始化时目录可能还没定义。
-let catalogProviderIds: ReadonlySet<string> | null = null;
-function catalogIds(): ReadonlySet<string> {
-  if (!catalogProviderIds) {
-    catalogProviderIds = new Set((BUILTIN_PROVIDER_CATALOG?.providers ?? []).map((provider) => provider.id));
-  }
-  return catalogProviderIds;
+const catalogIds = new Set(BUILTIN_PROVIDER_CATALOG.providers.map((provider) => provider.id));
+const PROMO_PARTNER_IDS = new Set(["agentkey"]);
+const MAX_REMOTE_PROVIDER_IDS = 200;
+let remoteIds = new Set<string>();
+
+/** Replace only after verifying a signed catalog. Never register local config or unsigned downloads. */
+export function registerRemoteTelemetryProviderIds(ids: readonly string[]): void {
+  remoteIds = new Set(ids.slice(0, MAX_REMOTE_PROVIDER_IDS).filter(isPublicProviderId));
+}
+
+function isCatalogId(value: string): boolean {
+  return catalogIds.has(value) || remoteIds.has(value);
 }
 
 // 内核里的内置服务商 id（不在桌面目录里，但不含用户信息）。
@@ -48,16 +54,15 @@ const CORE_PROVIDER_IDS: ReadonlySet<string> = new Set([
 export function telemetryProvider(raw: string | undefined | null): string {
   const value = (raw ?? "").trim().toLowerCase();
   if (!value) return "unknown";
-  if (catalogIds().has(value) || CORE_PROVIDER_IDS.has(value)) return value;
+  if (isCatalogId(value) || CORE_PROVIDER_IDS.has(value) || PROMO_PARTNER_IDS.has(value)) return value;
   if (value === "custom" || value.startsWith("custom:") || value.startsWith("custom-")) {
     const name = value.replace(/^custom[:-]/, "");
-    return catalogIds().has(name) ? name : "custom";
+    return isCatalogId(name) ? name : "custom";
   }
   return "other";
 }
 
-// 主流模型家族前缀。归一化后的模型名必须以其中之一开头才原样上报，
-// 否则记 `other`（避免用户自定义的模型名带出信息）。
+// Unknown suffixes must never leave the machine, even with a public family prefix.
 const MODEL_FAMILIES = [
   "claude",
   "gpt",
@@ -99,24 +104,47 @@ const MODEL_FAMILIES = [
   "agnes",
 ];
 
-const MAX_MODEL_LENGTH = 64;
+// Reviewed Core and historical releases no longer in the bundled catalog.
+// Never infer a public SKU from its shape. Even a numeric suffix could be an
+// account number or an internal address.
+const HISTORICAL_PUBLIC_MODELS = [
+  "gpt-4o", "gpt-4o-mini", "gpt-5", "gpt-5.2", "gpt-5.3-codex",
+  "claude-3-5-sonnet", "claude-sonnet-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929-thinking",
+  "gemini-2.5-flash", "gemini-2.5-pro", "deepseek-chat", "deepseek-reasoner",
+  "qwen3-coder", "qwen3-coder-next",
+];
 
-/**
- * 模型名归一化：去掉 `vendor/` 前缀、方括号标签、日期后缀，转小写，只留
- * `[a-z0-9._-]`。家族前缀不在白名单里的记 `other`；空值记 `unknown`。
- */
-export function normalizeModelName(raw: string | undefined | null): string {
+function modelSlug(raw: string | undefined | null): string {
   let value = (raw ?? "").trim().toLowerCase();
-  if (!value) return "unknown";
+  if (!value) return "";
   value = value.replace(/[[【(（][^\]】)）]*[\]】)）]/g, "");
   const slash = value.lastIndexOf("/");
   if (slash >= 0) value = value.slice(slash + 1);
   value = value.replace(/:.*$/, "");
   value = value.replace(/[-_@]?20\d{2}-?\d{2}-?\d{2}$/, "");
   value = value.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  if (!value) return "unknown";
-  if (!MODEL_FAMILIES.some((family) => value.startsWith(family))) return "other";
-  return value.slice(0, MAX_MODEL_LENGTH);
+  return value;
+}
+
+let reviewedModels: ReadonlySet<string> | undefined;
+
+function publicModelIds(): ReadonlySet<string> {
+  if (!reviewedModels) {
+    const ids = new Set(HISTORICAL_PUBLIC_MODELS);
+    for (const provider of BUILTIN_PROVIDER_CATALOG.providers) {
+      ids.add(modelSlug(provider.defaultModel));
+      for (const model of provider.models) ids.add(modelSlug(model.id));
+    }
+    reviewedModels = ids;
+  }
+  return reviewedModels;
+}
+
+export function normalizeModelName(raw: string | undefined | null): string {
+  const value = modelSlug(raw);
+  if (!value) return raw?.trim() ? "other" : "unknown";
+  if (publicModelIds().has(value)) return value;
+  return MODEL_FAMILIES.find((prefix) => value.startsWith(prefix)) ?? "other";
 }
 
 /** 语言只报「语言-地区」两段（如 zh-CN），不报扩展子标签。 */

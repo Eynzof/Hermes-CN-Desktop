@@ -12,6 +12,7 @@
 //     模型名只报主流家族，其余记 other。
 // 不上报：对话内容、提示词、文件、密钥、会话 id、服务地址（域名、域名哈希、
 // 路径）、用户起的服务商名、错误原文、硬件信息。Worker 不保存 IP。
+import { statOutputTokens } from "./turn-usage";
 import { fetchExternalJSON } from "./transport";
 import { isDemoMode } from "@/demo/flag";
 import {
@@ -24,7 +25,7 @@ import {
 } from "./ui-store";
 import { detectHostOS, runtime } from "./runtime";
 import { DESKTOP_VERSION } from "./build-info";
-import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog";
+import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog-parts/builtin";
 import { normalizeModelName, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
 
 const DEFAULT_TELEMETRY_URL = __DESKTOP_IDENTITY__.telemetryUrl;
@@ -40,6 +41,9 @@ export const TELEMETRY_PRIVACY_URL = "https://hermesagent.org.cn/privacy";
  */
 export const TELEMETRY_SETTINGS_SUMMARY = "收集必要的使用信息，帮助改进社区版。";
 export const TOKEN_USAGE_LAST_REPORTED_KEY = "hermes.telemetry-token-usage-last-reported-at";
+const USAGE_MIN_ALLOWED_KEY = "hermes.telemetry-usage-min-allowed-at";
+const USAGE_PAGE_SIZE = 20_000;
+let toggleEpoch = 0;
 /** 旧版长期不变的 device_id：升级后删除，不再上报。 */
 const LEGACY_DEVICE_ID_KEY = "hermes.telemetry-device-id";
 const MONTHLY_ID_KEY = "hermes.telemetry-monthly-id";
@@ -95,41 +99,44 @@ function telemetryUrl(): string {
 }
 
 export function isTelemetryEnabled(): boolean {
-  if (isDemoMode()) return false;
-  if (!telemetryUrl()) return false;
+  // A stale explicit true in the cache must not override a failed or in-progress load.
+  if (isDemoMode() || !telemetryUrl() || !isUiStoreReady()) return false;
   const explicit = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined);
-  if (typeof explicit === "boolean") return explicit;
-  // 读盘失败或存储尚未就绪时 fail-closed，绝不默认上报。
-  if (!isUiStoreReady()) return false;
-  return explicit !== false;
+  return explicit === undefined || explicit === true;
 }
 
 function isTelemetryGuideBlocked(): boolean {
   return runtime.getGuideState() === "pending";
 }
 
-/**
- * 重新开启使用统计时将 token 用量游标推进到当前时刻，
- * 避免下次上报按 now - 24h 回读关闭期间产生的本地 ui_turn_stats。
- */
-export function advanceTelemetryUsageCursor(now = Date.now()): void {
-  writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
+function usageCursor(): number | null {
+  return numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
 }
 
-/**
- * 写入使用统计开关并维护本地遥测状态：
- * - 关闭时清理本地统计 ID 与待发状态；
- * - 从关闭状态重新开启时推进游标到当前时刻，禁止补报关闭期 24h 数据。
- */
+// First launch starts at consent, not a sliding "last 24h". Preserve the last
+// acknowledged window on upgrade. Failed and empty attempts never shift it.
+function ensureUsageFloor(now: number): number {
+  const existing = numericTimestamp(readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, 0));
+  if (existing !== null) return existing;
+  const floor = usageCursor() ?? now;
+  writeUiValue(USAGE_MIN_ALLOWED_KEY, floor);
+  return floor;
+}
+
+export function advanceTelemetryUsageCursor(now = Date.now()): void {
+  writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, Math.max(usageCursor() ?? 0, now));
+}
+
 export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): void {
+  toggleEpoch += 1;
   const enabled = next === true;
-  const wasExplicitlyDisabled = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined) === false;
-  writeUiValue(TELEMETRY_ENABLED_KEY, enabled);
-  if (!enabled) {
-    clearTelemetryLocalState();
-  } else if (wasExplicitlyDisabled) {
+  const wasDisabled = readUiValue<unknown>(TELEMETRY_ENABLED_KEY, undefined) === false;
+  if (enabled && wasDisabled && !isTelemetryGuideBlocked()) {
+    writeUiValue(USAGE_MIN_ALLOWED_KEY, now);
     advanceTelemetryUsageCursor(now);
   }
+  writeUiValue(TELEMETRY_ENABLED_KEY, enabled);
+  if (!enabled || (wasDisabled && isTelemetryGuideBlocked())) clearTelemetryLocalState();
 }
 
 function randomId(): string {
@@ -170,6 +177,7 @@ export function clearTelemetryLocalState(): void {
   removeUiValue(LEGACY_DEVICE_ID_KEY);
   removeUiValue(MONTHLY_ID_KEY);
   removeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY);
+  removeUiValue(USAGE_MIN_ALLOWED_KEY);
 }
 
 /** 纯函数：距上次 ping 是否已超过间隔（时间戳非法视为“该发”）。 */
@@ -236,7 +244,7 @@ function emptyTokenUsageMetrics(): TokenUsageTelemetryMetrics {
  */
 export function hasTurnScopedUsage(stat: UiTurnStats): boolean {
   const turnUsage = (stat.metadata as Record<string, unknown> | undefined)?.turnUsage;
-  return !!turnUsage && typeof turnUsage === "object";
+  return !!turnUsage && typeof turnUsage === "object" && !Array.isArray(turnUsage) && Object.keys(turnUsage).length > 0;
 }
 
 function isFailedTurn(stat: UiTurnStats): boolean {
@@ -247,8 +255,8 @@ function isFailedTurn(stat: UiTurnStats): boolean {
 
 function tokensForStat(stat: UiTurnStats): TokenUsageTelemetryMetrics {
   const input = tokenMetric(stat.tokensInput);
-  const total = tokenMetric(stat.tokensTotal) || input + tokenMetric(stat.tokensOutput);
-  const output = tokenMetric(stat.tokensOutput) || Math.max(0, total - input);
+  const output = statOutputTokens(stat);
+  const total = tokenMetric(stat.tokensTotal) || input + output + tokenMetric(stat.cacheRead) + tokenMetric(stat.cacheWrite);
   return {
     input_tokens: input,
     output_tokens: output,
@@ -282,42 +290,60 @@ function providerForStat(stat: UiTurnStats): string {
   return telemetryProvider(raw);
 }
 
-export function buildTokenUsageTelemetryPayload(
-  rows: UiTurnStats[],
-  input: { deviceId: string; periodStartMs: number; periodEndMs: number },
-): TokenUsageDailyTelemetryPayload | null {
+interface UsagePeriod {
+  deviceId: string;
+  periodStartMs: number;
+  periodEndMs: number;
+}
+
+function usageAggregation() {
   const totals = emptyTokenUsageMetrics();
   const byModel = new Map<string, TokenUsageTelemetryModel>();
   const seen = new Set<string>();
 
-  for (const stat of rows) {
-    if (!hasTurnScopedUsage(stat)) continue;
-    if (stat.id) {
-      if (seen.has(stat.id)) continue;
-      seen.add(stat.id);
+  function add(rows: UiTurnStats[]) {
+    for (const stat of rows) {
+      if (!hasTurnScopedUsage(stat)) continue;
+      if (stat.id) {
+        if (seen.has(stat.id)) continue;
+        seen.add(stat.id);
+      }
+      const metrics = tokensForStat(stat);
+      const model = normalizeModelName(stat.model);
+      const provider = providerForStat(stat);
+      const key = `${provider}:${model}`;
+      const existing = byModel.get(key) ?? { ...emptyTokenUsageMetrics(), provider, model };
+      addMetrics(existing, metrics);
+      byModel.set(key, existing);
+      addMetrics(totals, metrics);
     }
-    const metrics = tokensForStat(stat);
-    const model = normalizeModelName(stat.model);
-    const provider = providerForStat(stat);
-    const key = `${provider}:${model}`;
-    const existing = byModel.get(key) ?? { ...emptyTokenUsageMetrics(), provider, model };
-    addMetrics(existing, metrics);
-    byModel.set(key, existing);
-    addMetrics(totals, metrics);
   }
 
-  if (totals.turns <= 0) return null;
+  function payload(input: UsagePeriod): TokenUsageDailyTelemetryPayload | null {
+    if (totals.turns <= 0) return null;
 
-  return {
-    event: "token_usage_daily",
-    ...basePayload(input.deviceId),
-    period_start_ms: input.periodStartMs,
-    period_end_ms: input.periodEndMs,
-    totals,
-    models: [...byModel.values()]
-      .sort((a, b) => b.total_tokens - a.total_tokens || b.turns - a.turns)
-      .slice(0, MAX_TOKEN_USAGE_MODELS),
-  };
+    return {
+      event: "token_usage_daily",
+      ...basePayload(input.deviceId),
+      period_start_ms: input.periodStartMs,
+      period_end_ms: input.periodEndMs,
+      totals,
+      models: [...byModel.values()]
+        .sort((a, b) => b.total_tokens - a.total_tokens || b.turns - a.turns)
+        .slice(0, MAX_TOKEN_USAGE_MODELS),
+    };
+  }
+
+  return { add, payload };
+}
+
+export function buildTokenUsageTelemetryPayload(
+  rows: UiTurnStats[],
+  input: UsagePeriod,
+): TokenUsageDailyTelemetryPayload | null {
+  const aggregate = usageAggregation();
+  aggregate.add(rows);
+  return aggregate.payload(input);
 }
 
 async function post(payload: TelemetryPayload): Promise<void> {
@@ -332,6 +358,7 @@ async function post(payload: TelemetryPayload): Promise<void> {
 export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean> {
   if (isDemoMode()) return false;
   if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
+  ensureUsageFloor(now);
   if (!isPingDue(readUiValue<unknown>(LAST_PING_KEY, 0), now)) return false;
   // 先落时间戳再发送：失败也等下个周期重试，避免异常时高频打点。
   writeUiValue(LAST_PING_KEY, now);
@@ -345,31 +372,39 @@ export async function sendTelemetryPingIfDue(now = Date.now()): Promise<boolean>
 
 let tokenUsageTelemetryInFlight: Promise<boolean> | null = null;
 
-async function sendTokenUsageTelemetry(now: number): Promise<boolean> {
-  if (isDemoMode()) return false;
-  if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
-  const lastReportedAt = numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
-  if (!isPingDue(lastReportedAt, now)) return false;
+async function sendTokenUsageTelemetry(untilMs: number): Promise<boolean> {
+  if (isDemoMode() || isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
+  const startEpoch = toggleEpoch;
+  const minAllowedMs = ensureUsageFloor(untilMs);
+  const sinceMs = Math.max(minAllowedMs, usageCursor() ?? 0);
+  if (!isPingDue(sinceMs, untilMs)) return false;
 
-  const periodStartMs = lastReportedAt ?? Math.max(0, now - PING_INTERVAL_MS);
+  const stillEnabled = () => startEpoch === toggleEpoch && isTelemetryEnabled() && !isTelemetryGuideBlocked()
+    && readUiValue<unknown>(USAGE_MIN_ALLOWED_KEY, null) === minAllowedMs;
   try {
-    const rows = await getUiTurnStatsWindow({ sinceMs: periodStartMs, limit: 20_000 });
-    // 异步读取期间用户可能关闭了开关或重开推进了游标，发送前必须二次复核。
-    if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
-    const currentCursor = numericTimestamp(readUiValue<unknown>(TOKEN_USAGE_LAST_REPORTED_KEY, 0));
-    if (currentCursor !== null && currentCursor > periodStartMs) return false;
-
-    const payload = buildTokenUsageTelemetryPayload(rows, {
-      deviceId: telemetryMonthlyId(now),
-      periodStartMs,
-      periodEndMs: now,
-    });
-    if (!payload) return false;
-    if (isTelemetryGuideBlocked() || !isTelemetryEnabled()) return false;
-    await post(payload);
-    if (isTelemetryEnabled()) {
-      writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, now);
+    const aggregate = usageAggregation();
+    let afterId: string | undefined;
+    for (;;) {
+      const page = await getUiTurnStatsWindow({
+        sinceMs, untilMs, minAllowedMs, allProfiles: true, limit: USAGE_PAGE_SIZE, afterId,
+      });
+      if (!stillEnabled() || (usageCursor() ?? 0) > sinceMs) return false;
+      aggregate.add(page);
+      if (page.length < USAGE_PAGE_SIZE) break;
+      const lastId = page.at(-1)?.id;
+      if (!lastId || lastId === afterId) return false;
+      afterId = lastId;
     }
+
+    const payload = aggregate.payload({
+      deviceId: telemetryMonthlyId(untilMs),
+      periodStartMs: sinceMs,
+      periodEndMs: untilMs,
+    });
+    if (!payload || !stillEnabled()) return false;
+    await post(payload);
+    // An earlier POST may finish after opt-out and even after opting back in.
+    if (stillEnabled()) advanceTelemetryUsageCursor(untilMs);
     return true;
   } catch {
     return false;

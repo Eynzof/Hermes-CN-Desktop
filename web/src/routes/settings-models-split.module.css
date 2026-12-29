@@ -21,9 +21,11 @@
 }
 
 .catalogScroll {
+  --catalog-sticky-bg: var(--h-bg-canvas);
   max-height: 540px;
   overflow-y: auto;
-  padding-right: var(--h-space-1);
+  overflow-x: hidden;
+  padding: 4px var(--h-space-2) 4px 4px;
   display: flex;
   flex-direction: column;
   gap: var(--h-space-4);
@@ -43,6 +45,7 @@
 
 @container section-body (max-width: 820px) {
   .catalogScroll {
+    --catalog-sticky-bg: var(--h-bg-soft);
     max-height: 328px;
     padding: var(--h-space-3);
     border: 1px solid var(--h-line);

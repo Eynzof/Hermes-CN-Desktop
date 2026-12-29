@@ -102,7 +102,7 @@ export function ProfileSelector({ variant = "sidebar" }: ProfileSelectorProps) {
             disabled={isError}
             data-state={open ? "open" : undefined}
             data-no-drag={variant === "topbar" || variant === "compact" ? true : undefined}
-            title={
+            aria-label={
               isError
                 ? "无法读取档案：内核没有运行，或当前 Hermes 不支持档案"
                 : `当前档案：${profileDisplay.format(active)} · 点击切换`

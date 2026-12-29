@@ -22,9 +22,13 @@ describe("TOP_TABS", () => {
     resetTopTabMemoryForTests();
   });
 
-  it("keeps config migration under the 02 config tab", () => {
+  it("keeps config migration and plugins under the 02 config tab", () => {
     expect(tabFor("/config-migration")).toBe("skills");
     expect(tabFor("/config-migration/details")).toBe("skills");
+    expect(tabFor("/plugins")).toBe("skills");
+    expect(tabFor("/plugins/details")).toBe("skills");
+    expect(tabFor("/pluginsx")).toBeUndefined();
+    expect(EXTENSION_ITEMS.some((item) => item.label === "插件" && item.path === "/plugins")).toBe(true);
   });
 
   it("keeps IM routes under the 02 config tab", () => {

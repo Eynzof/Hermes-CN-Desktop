@@ -170,10 +170,9 @@
 
 .tileHead {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .tileLabel {
@@ -242,7 +241,7 @@
 
 .channelStrip {
   border-top: 1px solid var(--h-line-soft);
-  padding-top: 16px;
+  padding-top: 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -581,7 +580,7 @@
   background: var(--h-bg-pane);
   border-color: var(--h-line);
   color: var(--h-text);
-  font-weight: 600;
+  font-weight: 500;
   box-shadow: var(--h-shadow-rest);
 }
 
@@ -596,7 +595,7 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding-top: 12px;
+  padding-top: 20px;
   border-top: 1px solid var(--h-line-soft);
 }
 

@@ -394,7 +394,7 @@ function reduceGatewayEventInner(
       if (waitNotice) {
         const waitKind = providerWaitStatusKind(waitNotice);
         const displayWait = localizeProviderWaitNotice(waitNotice) || waitNotice;
-        const parsedRetry = parseRetryWaitPayload(payload, waitKind, waitNotice, now);
+        const parsedRetry = parseRetryWaitPayload(payload, waitKind, waitNotice, now, runtime.retryWait);
         return updateActiveAssistant(
           {
             ...runtime,

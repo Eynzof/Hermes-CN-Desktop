@@ -1,11 +1,11 @@
-import type { UiEventInput, UiStoreSnapshot, UiTurnStats } from "./runtime";
+import type { UiEventInput, UiStoreSnapshot, UiTurnStats, UiTurnStatsWindowQuery } from "./runtime";
 import {
   isProfileGenerationSupersededByLock,
   setReconciliationMinProfileGeneration,
   subscribeRuntimeAuthorityChanges,
 } from "./runtime-transition";
 
-export type { UiEventInput, UiStoreSnapshot, UiTurnStats };
+export type { UiEventInput, UiStoreSnapshot, UiTurnStats, UiTurnStatsWindowQuery };
 
 type Listener = () => void;
 
@@ -189,6 +189,19 @@ function canMutateUiStore(): boolean {
   return typeof bridge()?.uiStoreSnapshot !== "function";
 }
 
+// Native KV commands run on separate blocking tasks. Keep consent, floor and
+// progress writes ordered across rapid toggles and profile snapshot reloads.
+let telemetryWrite: Promise<unknown> | undefined;
+
+function persistKey(key: string, send: () => Promise<boolean>): void {
+  if (!key.startsWith("hermes.telemetry-")) return trackWrite(send());
+  const write = telemetryWrite ? telemetryWrite.then(send, send) : send();
+  telemetryWrite = write;
+  trackWrite(write);
+  const clear = () => { if (telemetryWrite === write) telemetryWrite = undefined; };
+  void write.then(clear, clear);
+}
+
 function commitPersistedKey(
   key: string,
   op: "set" | "remove",
@@ -205,12 +218,12 @@ function commitPersistedKey(
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
-    trackWrite(native.uiStoreSetKv(payload));
+    persistKey(key, () => native.uiStoreSetKv!(payload));
     return;
   }
   if (op === "remove" && typeof native?.uiStoreRemoveKv === "function") {
     const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
-    trackWrite(native.uiStoreRemoveKv(payload));
+    persistKey(key, () => native.uiStoreRemoveKv!(payload));
     return;
   }
   if (isCurrentGeneration) {
@@ -306,6 +319,9 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     try {
       const native = bridge();
       if (typeof native?.uiStoreSnapshot === "function") {
+        // Wait for ordering only. A rejected telemetry write must not hide the
+        // authoritative snapshot (flushUiStore still surfaces persistence errors).
+        if (telemetryWrite) await telemetryWrite.catch(() => {});
         const snapshot = await native.uiStoreSnapshot();
         if (snapshot && typeof snapshot === "object") {
           snapshotProfile =
@@ -530,10 +546,7 @@ export function enterDemoUiStore(seedKv: Record<string, unknown>, turnStats: UiT
   if (!demoOverlay) flushDebouncedUiWrites();
   else { debouncedWrites.forEach((e) => clearTimeout(e.timer)); debouncedWrites.clear(); }
   const theme = kvCache["hermes-theme"];
-  demoOverlay = {
-    kv: { ...(theme !== undefined ? { "hermes-theme": clone(theme) } : {}), ...clone(seedKv), "hermes.active-profile": profile },
-    turnStats: clone(turnStats),
-  };
+  demoOverlay = { kv: { ...(theme !== undefined ? { "hermes-theme": clone(theme) } : {}), ...clone(seedKv), "hermes.active-profile": profile }, turnStats: clone(turnStats) };
   generation += 1;
   notify();
 }
@@ -545,12 +558,7 @@ export function exitDemoUiStore(onRestored?: () => void): void {
   demoOverlay = null;
   generation += 1;
   persistSuppressed = true;
-  try {
-    notify();
-    onRestored?.();
-  } finally {
-    persistSuppressed = false;
-  }
+  try { notify(); onRestored?.(); } finally { persistSuppressed = false; }
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -686,6 +694,7 @@ export function __resetUiStoreForTests(
   debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
   debouncedWrites.clear();
   pendingWrites.clear();
+  telemetryWrite = undefined;
   lastWriteError = undefined;
   kvCache = clone(seed);
   initialized = options.initialized ?? true;
@@ -721,14 +730,21 @@ export async function getUiTurnStats(sessionId: string | undefined): Promise<UiT
   }
 }
 
-export async function getUiTurnStatsWindow(input: { sinceMs?: number; limit?: number } = {}): Promise<UiTurnStats[]> {
+export async function getUiTurnStatsWindow(input: UiTurnStatsWindowQuery = {}): Promise<UiTurnStats[]> {
   if (demoOverlay) {
-    const filtered = demoOverlay.turnStats.filter((item) => (item.createdAt ?? item.completedAt ?? item.startedAt ?? 0) >= (input.sinceMs ?? 0));
-    return clone(typeof input.limit === "number" && input.limit > 0 ? filtered.slice(-input.limit) : filtered);
+    const rows = demoOverlay.turnStats.filter((item) => {
+      const ts = item.createdAt ?? item.completedAt ?? item.startedAt ?? 0;
+      return (typeof input.sinceMs !== "number" || ts >= input.sinceMs) && (typeof input.untilMs !== "number" || ts <= input.untilMs);
+    });
+    return clone(typeof input.limit === "number" && input.limit > 0 ? rows.slice(-input.limit) : rows);
   }
   try {
-    return await bridge()?.uiStoreGetTurnStatsWindow?.(input) ?? [];
-  } catch {
+    const rows = await bridge()?.uiStoreGetTurnStatsWindow?.(input);
+    if (!Array.isArray(rows)) throw new Error("Turn statistics unavailable");
+    return rows;
+  } catch (error) {
+    // A missing page must abort the entire upload, never look like end-of-data.
+    if (input.allProfiles) throw error;
     return [];
   }
 }

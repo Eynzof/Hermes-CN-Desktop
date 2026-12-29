@@ -54,7 +54,10 @@ export function createDemoTransportHooks(
     if (pathname === "/api/status") {
       return clone(store.status);
     }
-    if (pathname.startsWith("/api/dashboard/plugins/")) {
+    if (
+      pathname.startsWith("/api/dashboard/plugins/") ||
+      pathname.startsWith("/api/dashboard/agent-plugins/")
+    ) {
       return handleDashboardPluginsRoute(pathname, method, body);
     }
 

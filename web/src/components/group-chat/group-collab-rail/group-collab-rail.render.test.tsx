@@ -529,4 +529,83 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     expect(memberModelBtnRule).toContain("white-space: nowrap");
     expect(memberActionsRule).toContain("flex-wrap: wrap");
   });
+
+  it("P0-1: closes GroupCollabRail on Escape while skipping IME composition, editable inputs, and open dialogs", () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <MemberDirectoryProvider>
+          <input aria-label="群聊输入框" />
+          <GroupCollabRail
+            room={room}
+            context={{ purpose: "", notes: "", routing: "everyone", lead_member_id: "" }}
+            driver={null}
+            live={new Map()}
+            busy={false}
+            open
+            onClose={onClose}
+            activeTab="members"
+            onSelectTab={vi.fn()}
+            attachments={[]}
+            deliverables={[]}
+            onMention={vi.fn()}
+            onJumpToMessage={vi.fn()}
+            onArchived={vi.fn()}
+            onDisbanded={vi.fn()}
+          />
+        </MemberDirectoryProvider>
+      </MemoryRouter>,
+    );
+
+    // 1. IME composition Escape ignored
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }),
+    );
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 2. Editable input focus ignored
+    const input = screen.getByLabelText("群聊输入框");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    input.blur();
+
+    // 3. Open modal dialog, [role="menu"], [aria-modal="true"], or dialog[open] ignored
+    for (const makeOverlay of [
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "dialog");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "menu");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("aria-modal", "true");
+        return el;
+      },
+      () => {
+        const el = document.createElement("dialog");
+        el.setAttribute("open", "");
+        return el;
+      },
+    ]) {
+      const overlay = makeOverlay();
+      document.body.appendChild(overlay);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+      overlay.remove();
+    }
+
+    // 4. Plain Escape closes GroupCollabRail
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

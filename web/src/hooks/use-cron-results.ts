@@ -14,6 +14,7 @@ import {
   unseenCronJobs,
 } from "@/lib/cron-results";
 import { getGatewayClient } from "@/lib/gateway-client";
+import { isNotificationDndActive, redactNotificationCopy } from "@/lib/notification-dnd";
 import { playChime, shouldPlayFallbackSound } from "@/lib/notifications";
 import { cronSeenAtom, readNotificationSettings } from "@/stores/ui";
 
@@ -35,13 +36,29 @@ export function useUnseenCronJobs() {
 async function notifyCronResult(job: CronJob): Promise<void> {
   const notify = window.hermesDesktop?.desktopNotify;
   const settings = readNotificationSettings();
-  if (typeof notify !== "function" || !settings.onCron || (!settings.system && !settings.sound)) return;
+  if (
+    typeof notify !== "function" ||
+    isNotificationDndActive() ||
+    !settings.onCron ||
+    (!settings.system && !settings.sound)
+  ) {
+    return;
+  }
   const profile = cronJobProfile(job);
   // 摘要取不到（例如连的是别处的内核）也要提醒，只是正文简单些。
   const run = await fetchCronRuns(profile, job.id, 1).then(runs => runs[0], () => undefined);
+  if (isNotificationDndActive()) return;
+  const rawCopy = cronNotificationText(job, run);
+  const failed = job.last_status === "error" || job.last_status === "delivery_failed";
+  const copy = redactNotificationCopy({
+    kind: failed ? "error" : "cron",
+    title: rawCopy.title,
+    body: rawCopy.body,
+  });
   const result = await notify({
     kind: "cron",
-    ...cronNotificationText(job, run),
+    title: copy.title,
+    body: copy.body,
     showSystemNotification: settings.system,
     withSound: settings.sound,
     respectFocus: settings.onlyBackground,

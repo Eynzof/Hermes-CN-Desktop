@@ -5,6 +5,7 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--h-bg-canvas);
 }
 
@@ -15,7 +16,7 @@
   padding: 24px 32px 48px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   box-sizing: border-box;
 }
 
@@ -33,7 +34,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-bottom: 20px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--h-line-soft);
 }
 
@@ -119,7 +120,13 @@
 .gatewayPill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  width: fit-content;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-soft);
   font-size: 11.5px;
   color: var(--h-text-3);
 }

@@ -1,0 +1,335 @@
+.retryButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--h-err) 35%, var(--h-line));
+  border-radius: var(--h-radius-xs);
+  background: color-mix(in srgb, var(--h-err) 10%, transparent);
+  color: var(--h-err);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.retryButton:hover {
+  background: color-mix(in srgb, var(--h-err) 18%, transparent);
+}
+
+.uploadStatusRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.indeterminateBar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+}
+
+.indeterminateBar > span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-accent);
+  animation: indeterminateSlide 1.2s var(--h-ease-standard) infinite;
+}
+
+@keyframes indeterminateSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.previewButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.previewButton:focus-visible {
+  box-shadow: 0 0 0 2px var(--h-accent);
+  border-radius: var(--h-radius-xs);
+}
+
+.pastedCard {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(380px, 100%);
+  min-height: 40px;
+  padding: 4px 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-size: 12px;
+}
+
+.pastedIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--h-radius-xs);
+  background: color-mix(in srgb, var(--h-accent) 12%, transparent);
+  color: var(--h-accent);
+  font-size: 12px;
+}
+
+.pastedMeta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 0;
+}
+
+.pastedPreview {
+  color: var(--h-text);
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pastedStats {
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pastedActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.expandButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-elevated);
+  color: var(--h-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.expandButton:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.removeButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.removeButton:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.lightboxBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--h-z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--h-bg-canvas) 76%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.lightboxDialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: min(92vw, 960px);
+  max-height: 88vh;
+  padding: 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-elevated);
+  box-shadow: var(--h-shadow-modal);
+}
+
+.lightboxHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lightboxTitle {
+  color: var(--h-text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightboxImage {
+  max-width: 100%;
+  max-height: calc(88vh - 80px);
+  object-fit: contain;
+  border-radius: var(--h-radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indeterminateBar > span {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
+}
+
+.voiceCapsule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0 4px 12px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--h-accent) 24%, var(--h-line));
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--h-accent-soft) 54%, var(--h-bg-soft));
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.voiceCapsule[data-cancel-armed="true"] {
+  border-color: color-mix(in srgb, var(--h-err) 45%, var(--h-line));
+  background: color-mix(in srgb, var(--h-err) 12%, var(--h-bg-soft));
+}
+
+.voiceCancelBtn,
+.voiceDoneBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--h-radius-pill);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.voiceCancelBtn {
+  background: var(--h-fill-subtle);
+  color: var(--h-text-2);
+}
+
+.voiceCancelBtn:hover {
+  color: var(--h-err);
+}
+
+.voiceDoneBtn {
+  background: var(--h-accent);
+  color: var(--h-on-accent, var(--h-bg-elevated));
+  font-weight: 600;
+}
+
+.voiceBars {
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  gap: 4px;
+  min-width: 48px;
+  height: 16px;
+  color: var(--h-accent);
+}
+
+.voiceBars span {
+  width: 4px;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: currentColor;
+  opacity: 0.72;
+  transform-origin: center bottom;
+  transition: transform 0.1s ease-out;
+}
+
+.pendingPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 8px 0 12px;
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pendingPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pendingPillClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-pill);
+  background: transparent;
+  color: var(--h-text-3);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pendingPillClose:hover {
+  background: var(--h-fill-subtle);
+  color: var(--h-text);
+}
+
+.recallHint {
+  margin: 4px 4px 0;
+  color: var(--h-text-3);
+  font-size: 11px;
+  line-height: 1.4;
+}

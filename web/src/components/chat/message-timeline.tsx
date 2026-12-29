@@ -26,6 +26,7 @@ import {
 import s from "./message-timeline.module.css";
 import { useTimelineScroll } from "./use-timeline-scroll";
 import type { SessionPromptNotice } from "@/stores/prompt-recovery";
+import { classifyPromptNotice } from "@/lib/prompt-recovery";
 import { useSpeechPlayback } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
 import { getReadableText, type RetryNowResult } from "./timeline/message-blocks";
@@ -48,14 +49,19 @@ import {
 
 export type { TimelineMessageActionsProps } from "./timeline/message-bubble";
 
-function PromptActions({ notice }: { notice: SessionPromptNotice }) {
-  const busy = notice.status === "checking" || notice.status === "retrying";
-  const label = { unsent: "未发送", uncertain: "可能已发送", checking: "正在确认是否已发送…", retrying: "正在重新发送…" }[notice.status];
+function PromptActions({ notice, onEdit, onDismiss }: {
+  notice: SessionPromptNotice;
+  onEdit?: (notice: SessionPromptNotice) => void;
+  onDismiss?: (notice: SessionPromptNotice) => void;
+}) {
+  const plan = classifyPromptNotice(notice);
   return (
-    <div className={s.promptActions}>
-      <span role="status">{label}{notice.reason && !busy ? ` · ${notice.reason}` : ""}</span>
-      {notice.status === "uncertain" && <button type="button" onClick={notice.check}>检查</button>}
-      <button type="button" disabled={busy} onClick={notice.resend}>重新发送</button>
+    <div className={s.promptActions} data-semantics={plan.semantics}>
+      <span role="status">{plan.label}{notice.reason && !plan.busy ? ` · ${notice.reason}` : ""}</span>
+      {plan.showCheck && <button type="button" onClick={notice.check}>检查状态</button>}
+      {plan.showResend && <button type="button" disabled={plan.busy} onClick={notice.resend}>{plan.resendLabel}</button>}
+      {plan.showEdit && onEdit && <button type="button" disabled={plan.busy} onClick={() => onEdit(notice)}>编辑修改</button>}
+      {plan.showDismiss && onDismiss && <button type="button" disabled={plan.busy} onClick={() => onDismiss(notice)}>移除</button>}
     </div>
   );
 }
@@ -73,6 +79,8 @@ export interface MessageTimelineProps {
   /** Imperative handle to re-pin scroll bottom when following (e.g. composer resize). */
   pinRef?: Ref<() => void>;
   deliveryNotices?: SessionPromptNotice[];
+  onEditDeliveryNotice?: (notice: SessionPromptNotice) => void;
+  onDismissDeliveryNotice?: (notice: SessionPromptNotice) => void;
   messages: ChatMessage[];
   loading?: boolean;
   statusMessage?: string;
@@ -136,29 +144,14 @@ function formatDay(timestamp: number): string {
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function MessageTimeline({
-  jumpRef,
-  pinRef,
-  messages,
-  deliveryNotices,
-  loading = false,
-  statusMessage,
-  retryWait,
-  onRetryNow,
-  pendingApproval,
+  jumpRef, pinRef,
+  messages, deliveryNotices, onEditDeliveryNotice, onDismissDeliveryNotice,
+  loading = false, statusMessage, retryWait, onRetryNow, pendingApproval,
   turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError,
-  findOpen = false,
-  findFocusNonce = 0,
-  onCloseFind,
-  findExternal,
-  messageActions,
-  emptyState,
-  windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE,
-  windowStep = TIMELINE_WINDOW_EXPAND_STEP,
-  active = true,
-  sessionKey, sessionId, profile,
-  hasMoreOlderFromServer = false,
-  isLoadingOlderFromServer = false,
-  onLoadOlderFromServer,
+  findOpen = false, findFocusNonce = 0, onCloseFind, findExternal, messageActions, emptyState,
+  windowInitialSize = TIMELINE_WINDOW_INITIAL_SIZE, windowStep = TIMELINE_WINDOW_EXPAND_STEP,
+  active = true, sessionKey, sessionId, profile,
+  hasMoreOlderFromServer = false, isLoadingOlderFromServer = false, onLoadOlderFromServer,
 }: MessageTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -765,14 +758,14 @@ export function MessageTimeline({
                         onCancelEdit={handleCancelEdit}
                       />
                       {deliveryNotices?.filter((notice) => notice.messageId === message.id).map((notice) => (
-                        <PromptActions key={notice.messageId} notice={notice} />
+                        <PromptActions key={notice.messageId} notice={notice} onEdit={onEditDeliveryNotice} onDismiss={onDismissDeliveryNotice} />
                       ))}
                     </div>
                   );
                 })}
 
                 {deliveryNotices?.filter((notice) => !visibleMessages.some((message) => message.id === notice.messageId)).map((notice) => (
-                  <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} /></div>
+                  <div key={notice.messageId}><span>{notice.text}</span><PromptActions notice={notice} onEdit={onEditDeliveryNotice} onDismiss={onDismissDeliveryNotice} /></div>
                 ))}
                 {!hasStreamingAssistant && statusMessage ? (
                   <div className={s.statusMessage}>{statusMessage}</div>
@@ -789,6 +782,8 @@ export function MessageTimeline({
         onSelectTurn={scrollToTurn}
         onJumpToLatest={handleJumpToLatest}
         scrollMode={mode}
+        active={active}
+        findOpen={effectiveFindOpen}
       />
     </div>
     </MediaProfileContext.Provider>

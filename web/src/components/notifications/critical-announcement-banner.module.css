@@ -1,0 +1,98 @@
+/* Top safety banner for active `critical` official announcements.
+   Matches ConnectionTargetNotice flow placement and right inset for ShellFloatingToolbar. */
+
+.banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px calc(var(--h-floating-toolbar-w, 220px) + 24px) 8px 16px;
+  border-bottom: 1px solid var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+  font-family: var(--h-font-ui);
+}
+
+.icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--h-err);
+}
+
+.copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: 1.4;
+}
+
+.summary {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--h-text-2);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.ctaBtn {
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--h-err-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-err);
+  font-family: var(--h-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s;
+}
+
+.ctaBtn:hover {
+  background: color-mix(in srgb, var(--h-err) 10%, var(--h-bg-pane));
+}
+
+.dismissBtn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.dismissBtn:hover {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}

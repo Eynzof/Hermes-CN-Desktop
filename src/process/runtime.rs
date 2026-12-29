@@ -32,6 +32,10 @@ const LOCAL_SOURCE_ARCHIVE_FILE: &str = "current.json.local-source.bak";
 /// into portable mode: the whole runtime tree anchors to `<anchor>/data`.
 const PORTABLE_MARKER_FILE: &str = "portable.marker";
 const CURRENT_FILE: &str = "current.json";
+const BAD_VERSIONS_FILE: &str = "runtime-bad-versions.json";
+const LAST_GOOD_FILE: &str = "runtime-last-good.json";
+const LKG_STATE_SCHEMA_VERSION: u32 = 1;
+const MAX_BAD_VERSIONS: usize = 32;
 const MANIFEST_FILE: &str = "manifest.json";
 const DEFAULT_CHANNEL: &str = "stable";
 const MANIFEST_SCHEMA_VERSION: u32 = 2;
@@ -251,6 +255,37 @@ pub struct RuntimeUpdateCheckResult {
     pub manifest: Option<RuntimeUpdateManifest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadRuntimeVersionEntry {
+    pub runtime_version: String,
+    pub quarantined_at: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadRuntimeVersions {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub versions: Vec<BadRuntimeVersionEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastGoodRuntimeRecord {
+    pub schema_version: u32,
+    pub runtime_version: String,
+    pub kernel_version: String,
+    pub runtime_flavor: String,
+    pub runtime_revision: u32,
+    pub platform: String,
+    pub arch: String,
+    pub promoted_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -729,6 +764,188 @@ fn resolve_gateway_lock_dir(
 
 fn current_record_path() -> PathBuf {
     runtime_root().join(CURRENT_FILE)
+}
+
+/// Path to the quarantined (crash-looping) runtime versions file, strictly
+/// anchored inside the scoped managed runtime root.
+pub fn bad_versions_path() -> PathBuf {
+    runtime_root().join(BAD_VERSIONS_FILE)
+}
+
+/// Path to the verified last-known-good (LKG) runtime marker file, strictly
+/// anchored inside the scoped managed runtime root.
+pub fn last_good_record_path() -> PathBuf {
+    runtime_root().join(LAST_GOOD_FILE)
+}
+
+fn write_scoped_runtime_json<T: Serialize>(file_name: &str, data: &T) -> Result<PathBuf, String> {
+    let root = runtime_root();
+    if fs::symlink_metadata(&root).is_ok_and(|metadata| is_link(&metadata)) {
+        return Err(format!("Unsafe runtime root: {}", root.display()));
+    }
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let target = root.join(file_name);
+    if fs::symlink_metadata(&target).is_ok_and(|metadata| is_link(&metadata) || !metadata.is_file())
+    {
+        return Err(format!("Unsafe runtime state file: {}", target.display()));
+    }
+    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(&root).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut temp, format!("{json}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(&target).map_err(|e| e.error.to_string())?;
+    Ok(target)
+}
+
+pub fn read_bad_versions() -> BadRuntimeVersions {
+    match read_json_file::<BadRuntimeVersions>(&bad_versions_path()) {
+        Some(record) if record.schema_version == LKG_STATE_SCHEMA_VERSION => record,
+        _ => BadRuntimeVersions {
+            schema_version: LKG_STATE_SCHEMA_VERSION,
+            versions: Vec::new(),
+        },
+    }
+}
+
+pub fn is_version_quarantined(runtime_version: &str) -> bool {
+    let trimmed = runtime_version.trim();
+    !trimmed.is_empty()
+        && read_bad_versions()
+            .versions
+            .iter()
+            .any(|entry| entry.runtime_version == trimmed)
+}
+
+pub fn quarantine_runtime_version(
+    runtime_version: &str,
+    reason: &str,
+) -> Result<BadRuntimeVersions, String> {
+    let version = runtime_version.trim();
+    if version.is_empty() {
+        return Err("Cannot quarantine empty runtime version".to_string());
+    }
+    let mut bad = read_bad_versions();
+    bad.schema_version = LKG_STATE_SCHEMA_VERSION;
+    bad.versions
+        .retain(|entry| entry.runtime_version != version);
+    bad.versions.push(BadRuntimeVersionEntry {
+        runtime_version: version.to_string(),
+        quarantined_at: chrono_now(),
+        reason: reason.to_string(),
+    });
+    if bad.versions.len() > MAX_BAD_VERSIONS {
+        let drop_count = bad.versions.len() - MAX_BAD_VERSIONS;
+        bad.versions.drain(0..drop_count);
+    }
+    write_scoped_runtime_json(BAD_VERSIONS_FILE, &bad)?;
+    Ok(bad)
+}
+
+pub fn clear_quarantined_version(runtime_version: &str) -> Result<(), String> {
+    let version = runtime_version.trim();
+    if version.is_empty() || !bad_versions_path().exists() {
+        return Ok(());
+    }
+    let mut bad = read_bad_versions();
+    let before = bad.versions.len();
+    bad.versions
+        .retain(|entry| entry.runtime_version != version);
+    if bad.versions.len() != before {
+        write_scoped_runtime_json(BAD_VERSIONS_FILE, &bad)?;
+    }
+    Ok(())
+}
+
+pub fn read_last_good_record() -> Option<LastGoodRuntimeRecord> {
+    let record: LastGoodRuntimeRecord = read_json_file(&last_good_record_path())?;
+    if record.schema_version != LKG_STATE_SCHEMA_VERSION {
+        return None;
+    }
+    if record.platform != current_platform() || record.arch != current_arch() {
+        return None;
+    }
+    if record.runtime_version.trim().is_empty() {
+        return None;
+    }
+    Some(record)
+}
+
+/// Promote the currently installed runtime to verified LKG (`runtime-last-good.json`)
+/// after it has survived the supervisor's stability window (`HEALTHY_WINDOW = 60s`).
+/// Also removes the version from `runtime-bad-versions.json` if it was previously
+/// quarantined.
+///
+/// Refuses to promote dev `local-source` runtimes, records whose paths escape
+/// `versions_root()`, or records that disagree with a live `managed-gateway-owner.json`
+/// provenance file.
+pub fn promote_current_runtime_to_lkg() -> Result<Option<LastGoodRuntimeRecord>, String> {
+    let Some(current) = read_current_record() else {
+        return Ok(None);
+    };
+    if current.source == "local-source" {
+        log::debug!(
+            "Skipping LKG promotion for local-source dev runtime {}",
+            current.runtime_version
+        );
+        return Ok(None);
+    }
+    let managed_versions = ensure_managed_subdir(&versions_root(), "versions")?;
+    let canonical_path = Path::new(&current.path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize runtime path for LKG promotion: {e}"))?;
+    let canonical_exe = Path::new(&current.executable_path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize executable path for LKG promotion: {e}"))?;
+    if !canonical_path.starts_with(&managed_versions) || !canonical_exe.starts_with(&canonical_path)
+    {
+        log::warn!(
+            "Skipping LKG promotion: runtime {} path {} is outside managed versions dir {}",
+            current.runtime_version,
+            canonical_path.display(),
+            managed_versions.display()
+        );
+        return Ok(None);
+    }
+    let owner_path = managed_host_state_dir().join("managed-gateway-owner.json");
+    if let Some(owner) = read_json_file::<serde_json::Value>(&owner_path) {
+        if let Some(owner_version) = owner
+            .get("runtime_version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if owner_version != current.runtime_version {
+                log::warn!(
+                    "Skipping LKG promotion: active gateway owner version {} differs from current.json {}",
+                    owner_version,
+                    current.runtime_version
+                );
+                return Ok(None);
+            }
+        }
+    }
+    let _ = clear_quarantined_version(&current.runtime_version);
+    if let Some(existing) = read_last_good_record() {
+        if existing.runtime_version == current.runtime_version
+            && existing.artifact_sha256 == current.artifact_sha256
+        {
+            return Ok(Some(existing));
+        }
+    }
+    let record = LastGoodRuntimeRecord {
+        schema_version: LKG_STATE_SCHEMA_VERSION,
+        runtime_version: current.runtime_version,
+        kernel_version: current.kernel_version,
+        runtime_flavor: current.runtime_flavor,
+        runtime_revision: current.runtime_revision,
+        platform: current.platform,
+        arch: current.arch,
+        promoted_at: chrono_now(),
+        artifact_sha256: current.artifact_sha256,
+    };
+    write_scoped_runtime_json(LAST_GOOD_FILE, &record)?;
+    Ok(Some(record))
 }
 
 /// Point the current runtime record at the test gateway executable.
@@ -2453,6 +2670,17 @@ pub(crate) fn bundled_replacement_needed(resources: Option<&Path>) -> bool {
     if current.source == "local-source" && preserve_local_source_runtime() {
         return false;
     }
+    if Path::new(&current.executable_path).is_file()
+        && !is_version_quarantined(&current.runtime_version)
+        && is_version_quarantined(&bundle.runtime_version)
+    {
+        log::warn!(
+            "Skipping bundled runtime {} because it is quarantined in runtime-bad-versions.json while current {} is healthy",
+            bundle.runtime_version,
+            current.runtime_version
+        );
+        return false;
+    }
     !bundled_runtime_would_downgrade(&current, &bundle)
         && (current.runtime_version != bundle.runtime_version
             || current
@@ -2637,6 +2865,22 @@ pub async fn install_bundled_runtime_if_needed(
                 };
             }
             if Path::new(&current.executable_path).is_file()
+                && !is_version_quarantined(&current.runtime_version)
+                && is_version_quarantined(&manifest.runtime_version)
+            {
+                log::warn!(
+                    "Preserving active runtime {} and skipping quarantined bundled runtime {}",
+                    current.runtime_version,
+                    manifest.runtime_version,
+                );
+                return RuntimeInstallUpdateResult {
+                    ok: true,
+                    installed: None,
+                    previous: Some(current),
+                    error: None,
+                };
+            }
+            if Path::new(&current.executable_path).is_file()
                 && bundled_runtime_would_downgrade(&current, &manifest)
             {
                 log::info!(
@@ -2721,6 +2965,13 @@ async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Re
 }
 
 pub fn runtime_candidate_is_newer(manifest: &RuntimeUpdateManifest) -> bool {
+    if is_version_quarantined(&manifest.runtime_version) {
+        log::warn!(
+            "Skipping quarantined runtime update candidate {}",
+            manifest.runtime_version
+        );
+        return false;
+    }
     let Some(current) = read_current_record() else {
         return true;
     };
@@ -2802,6 +3053,48 @@ pub async fn install_runtime_update(
     apply_prepared_runtime(resolved).await
 }
 
+fn rollback_candidate_for_version(
+    current: &RuntimeInstallRecord,
+    target_runtime_version: &str,
+) -> Result<RuntimeInstallRecord, String> {
+    let target_version_segment = safe_version_segment(target_runtime_version)
+        .map_err(|error| format!("Invalid previous runtime version: {error}"))?;
+    ensure_managed_subdir(&versions_root(), "versions")?;
+    let target_path = versions_root().join(target_version_segment);
+    let executable = find_executable_in(&target_path, 2)
+        .ok_or_else(|| format!("Previous executable not found: {}", target_path.display()))?;
+    let target_manifest: Option<RuntimeUpdateManifest> =
+        read_json_file(&target_path.join(MANIFEST_FILE));
+
+    Ok(RuntimeInstallRecord {
+        schema_version: MANIFEST_SCHEMA_VERSION,
+        runtime_version: target_runtime_version.to_string(),
+        kernel_version: target_manifest
+            .as_ref()
+            .map(|m| m.kernel_version.clone())
+            .unwrap_or_else(|| current.kernel_version.clone()),
+        runtime_flavor: target_manifest
+            .as_ref()
+            .map(|m| m.runtime_flavor.clone())
+            .unwrap_or_else(|| current.runtime_flavor.clone()),
+        runtime_revision: target_manifest
+            .as_ref()
+            .map(|m| m.runtime_revision)
+            .unwrap_or(current.runtime_revision),
+        platform: current_platform().to_string(),
+        arch: current_arch().to_string(),
+        path: target_path.to_string_lossy().to_string(),
+        executable_path: executable.to_string_lossy().to_string(),
+        source: "update".to_string(),
+        installed_at: chrono_now(),
+        source_repo: target_manifest.as_ref().map(|m| m.source_repo.clone()),
+        source_commit: target_manifest.as_ref().map(|m| m.source_commit.clone()),
+        local_dirty_hash: None,
+        artifact_sha256: target_manifest.as_ref().map(|m| m.sha256.clone()),
+        previous_runtime_version: Some(current.runtime_version.clone()),
+    })
+}
+
 /// Rollback to the previous runtime version.
 fn rollback_candidate() -> RuntimeInstallUpdateResult {
     let current = match read_current_record() {
@@ -2828,84 +3121,63 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
         }
     };
 
-    let prev_version_segment = match safe_version_segment(&prev_runtime_version) {
-        Ok(version_segment) => version_segment,
-        Err(error) => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: Some(current),
-                error: Some(format!("Invalid previous runtime version: {error}")),
-            };
-        }
-    };
-    if let Err(error) = ensure_managed_subdir(&versions_root(), "versions") {
+    if is_version_quarantined(&prev_runtime_version) {
         return RuntimeInstallUpdateResult {
             ok: false,
             installed: None,
             previous: Some(current),
-            error: Some(error),
+            error: Some(format!(
+                "Previous runtime version {} is quarantined due to repeated crashes",
+                prev_runtime_version
+            )),
         };
     }
-    let prev_path = versions_root().join(prev_version_segment);
-    let executable = match find_executable_in(&prev_path, 2) {
-        Some(e) => e,
-        None => {
-            return RuntimeInstallUpdateResult {
-                ok: false,
-                installed: None,
-                previous: None,
-                error: Some(format!(
-                    "Previous executable not found: {}",
-                    prev_path.display()
-                )),
-            };
-        }
-    };
-    let prev_manifest: Option<RuntimeUpdateManifest> =
-        read_json_file(&prev_path.join(MANIFEST_FILE));
 
-    let installed = RuntimeInstallRecord {
-        schema_version: MANIFEST_SCHEMA_VERSION,
-        runtime_version: prev_runtime_version.clone(),
-        kernel_version: prev_manifest
-            .as_ref()
-            .map(|m| m.kernel_version.clone())
-            .unwrap_or_else(|| current.kernel_version.clone()),
-        runtime_flavor: prev_manifest
-            .as_ref()
-            .map(|m| m.runtime_flavor.clone())
-            .unwrap_or_else(|| current.runtime_flavor.clone()),
-        runtime_revision: prev_manifest
-            .as_ref()
-            .map(|m| m.runtime_revision)
-            .unwrap_or(current.runtime_revision),
-        platform: current_platform().to_string(),
-        arch: current_arch().to_string(),
-        path: prev_path.to_string_lossy().to_string(),
-        executable_path: executable.to_string_lossy().to_string(),
-        source: "update".to_string(),
-        installed_at: chrono_now(),
-        source_repo: prev_manifest.as_ref().map(|m| m.source_repo.clone()),
-        source_commit: prev_manifest.as_ref().map(|m| m.source_commit.clone()),
-        local_dirty_hash: None,
-        artifact_sha256: prev_manifest.as_ref().map(|m| m.sha256.clone()),
-        previous_runtime_version: Some(current.runtime_version.clone()),
-    };
-
-    RuntimeInstallUpdateResult {
-        ok: true,
-        installed: Some(installed),
-        previous: Some(current),
-        error: None,
+    match rollback_candidate_for_version(&current, &prev_runtime_version) {
+        Ok(installed) => RuntimeInstallUpdateResult {
+            ok: true,
+            installed: Some(installed),
+            previous: Some(current),
+            error: None,
+        },
+        Err(error) => RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: Some(current),
+            error: Some(error),
+        },
     }
 }
 
-pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
-    let result = rollback_candidate();
-    let record = result
-        .installed
-        .ok_or_else(|| result.error.unwrap_or_default())?;
+/// Locate a verified LKG rollback target that differs from the currently
+/// crashing runtime and has not been quarantined in `runtime-bad-versions.json`.
+pub(crate) fn verified_lkg_rollback_candidate(
+) -> Result<(RuntimeInstallRecord, RuntimeInstallRecord), String> {
+    let current = read_current_record().ok_or_else(|| "No current runtime record".to_string())?;
+    let lkg = read_last_good_record()
+        .ok_or_else(|| "No verified last-good runtime recorded".to_string())?;
+    if lkg.runtime_version == current.runtime_version {
+        return Err(format!(
+            "Verified last-good runtime {} matches crashing version",
+            lkg.runtime_version
+        ));
+    }
+    if is_version_quarantined(&lkg.runtime_version) {
+        return Err(format!(
+            "Verified last-good runtime {} is quarantined",
+            lkg.runtime_version
+        ));
+    }
+    let mut target = rollback_candidate_for_version(&current, &lkg.runtime_version)?;
+    // Clear previous_runtime_version on auto-rollback so manual rollback never
+    // points back to the crash-looping version we just evacuated from.
+    target.previous_runtime_version = None;
+    Ok((current, target))
+}
+
+async fn validate_rollback_record(
+    record: RuntimeInstallRecord,
+) -> Result<RuntimeInstallRecord, String> {
     let executable = Path::new(&record.executable_path);
     if !executable
         .canonicalize()
@@ -2924,6 +3196,21 @@ pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
     super::managed_gateway::check_release(&record.runtime_version).map_err(|e| e.to_string())?;
     smoke_check_runtime(executable).await?;
     Ok(record)
+}
+
+pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
+    let result = rollback_candidate();
+    let record = result
+        .installed
+        .ok_or_else(|| result.error.unwrap_or_default())?;
+    validate_rollback_record(record).await
+}
+
+pub(crate) async fn stage_lkg_rollback(
+) -> Result<(RuntimeInstallRecord, RuntimeInstallRecord), String> {
+    let (current, target) = verified_lkg_rollback_candidate()?;
+    let validated = validate_rollback_record(target).await?;
+    Ok((current, validated))
 }
 
 pub(crate) fn publish_record(record: RuntimeInstallRecord) -> RuntimeInstallUpdateResult {
@@ -6126,5 +6413,218 @@ esac
         let pem = configured_public_key().unwrap();
         assert!(pem.contains("BEGIN PUBLIC KEY"));
         assert!(pem.contains("END PUBLIC KEY"));
+    }
+
+    fn seed_test_version_on_disk(
+        root: &Path,
+        version: &str,
+        previous: Option<&str>,
+    ) -> RuntimeInstallRecord {
+        let dir = root.join("versions").join(version);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(format!(
+            "{}-{}-{}{}",
+            RUNTIME_BASENAME,
+            current_platform(),
+            current_arch(),
+            executable_extension()
+        ));
+        fs::write(&exe, b"stub-runtime").unwrap();
+        let record = RuntimeInstallRecord {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            runtime_version: version.to_string(),
+            kernel_version: "1.0.3".to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision: 16,
+            platform: current_platform().to_string(),
+            arch: current_arch().to_string(),
+            path: dir.to_string_lossy().to_string(),
+            executable_path: exe.to_string_lossy().to_string(),
+            source: "update".to_string(),
+            installed_at: "2026-12-30T00:00:00Z".to_string(),
+            source_repo: None,
+            source_commit: None,
+            local_dirty_hash: None,
+            artifact_sha256: None,
+            previous_runtime_version: previous.map(str::to_owned),
+        };
+        write_json_file(&root.join(CURRENT_FILE), &record).unwrap();
+        record
+    }
+
+    #[test]
+    #[serial]
+    fn lkg_promotion_quarantine_and_rollback_selection_stay_scoped_to_runtime_root() {
+        let root = TempDir::new().unwrap();
+        let prev_env = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+
+        // 1. Install v16 and verify unpromoted previous does NOT count as verified LKG.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.16"));
+        assert!(verified_lkg_rollback_candidate().is_err());
+
+        // 2. Promote v16 as verified LKG (stored strictly inside runtime_root()).
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        quarantine_runtime_version("1.0.3-cn.16", "old-crash").unwrap();
+        assert!(is_version_quarantined("1.0.3-cn.16"));
+        let promoted = promote_current_runtime_to_lkg().unwrap().unwrap();
+        assert_eq!(promoted.runtime_version, "1.0.3-cn.16");
+        assert!(last_good_record_path().starts_with(root.path()));
+        assert!(bad_versions_path().starts_with(root.path()));
+        // Promotion clears any prior quarantine for that newly-verified version.
+        assert!(!is_version_quarantined("1.0.3-cn.16"));
+
+        // 3. Upgrade to v17 (crashing version). Verified LKG candidate is v16 and clears previous.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.16"));
+        let (crashing, target) = verified_lkg_rollback_candidate().unwrap();
+        assert_eq!(crashing.runtime_version, "1.0.3-cn.17");
+        assert_eq!(target.runtime_version, "1.0.3-cn.16");
+        assert_eq!(target.previous_runtime_version, None);
+
+        // 4. Quarantine v17 and switch current back to v16 -> no rollback ping-pong!
+        quarantine_runtime_version("1.0.3-cn.17", "crash-loop auto-rollback").unwrap();
+        assert!(is_version_quarantined("1.0.3-cn.17"));
+        let published = publish_record(target);
+        assert!(published.ok);
+        assert_eq!(
+            read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+        // LKG matches current -> refuses to roll back again.
+        assert!(verified_lkg_rollback_candidate().is_err());
+
+        // Manual rollback_candidate also refuses a quarantined previous version.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", Some("1.0.3-cn.17"));
+        let manual = rollback_candidate();
+        assert!(!manual.ok);
+        assert!(
+            manual
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("quarantined"),
+            "{:?}",
+            manual.error
+        );
+
+        // 5. Quarantining the LKG version itself also blocks auto-rollback.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.18", Some("1.0.3-cn.16"));
+        quarantine_runtime_version("1.0.3-cn.16", "lkg-also-failed").unwrap();
+        let err = verified_lkg_rollback_candidate().unwrap_err();
+        assert!(err.contains("quarantined"), "{err}");
+
+        match prev_env {
+            Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn quarantined_versions_are_skipped_by_bundled_and_update_checks() {
+        let root = TempDir::new().unwrap();
+        let resources = TempDir::new().unwrap();
+        let prev_env = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+
+        // Active healthy LKG v16; v17 is quarantined after crash-loop auto-rollback.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        quarantine_runtime_version("1.0.3-cn.17", "crash-loop auto-rollback").unwrap();
+
+        let bundled_manifest = RuntimeUpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            channel: DEFAULT_CHANNEL.to_string(),
+            runtime_version: "1.0.3-cn.17".to_string(),
+            kernel_version: "1.0.3".to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision: 17,
+            platform: current_platform().to_string(),
+            arch: current_arch().to_string(),
+            artifact_url: "https://example.invalid/runtime.zip".to_string(),
+            sha256: "a".repeat(64),
+            signature: "sig".to_string(),
+            source_repo: "Eynzof/Hermes-CN-Core".to_string(),
+            source_commit: "deadbeef".to_string(),
+            min_app_version: None,
+            created_at: None,
+        };
+        let bundled_dir = resources.path().join("bundled-runtime");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        write_json_file(&bundled_dir.join(MANIFEST_FILE), &bundled_manifest).unwrap();
+        fs::write(bundled_dir.join("runtime.zip"), b"not-even-used").unwrap();
+
+        // Restart bundled probe must NOT overwrite healthy v16 with quarantined v17.
+        assert!(!bundled_replacement_needed(Some(resources.path())));
+        let install_res = install_bundled_runtime_if_needed(Some(resources.path())).await;
+        assert!(install_res.ok, "{:?}", install_res.error);
+        assert!(install_res.installed.is_none());
+        assert_eq!(
+            read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+
+        // Online update check must also skip quarantined v17 while accepting newer v18.
+        assert!(!runtime_candidate_is_newer(&bundled_manifest));
+        let mut newer_clean = bundled_manifest.clone();
+        newer_clean.runtime_version = "1.0.3-cn.18".to_string();
+        newer_clean.runtime_revision = 18;
+        assert!(runtime_candidate_is_newer(&newer_clean));
+
+        match prev_env {
+            Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn promote_lkg_rejects_local_source_outside_versions_and_owner_mismatch() {
+        let root = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let prev_env = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+
+        // 1. local-source dev runtime must never be promoted to LKG.
+        let mut local = seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        local.source = "local-source".to_string();
+        write_json_file(&root.path().join(CURRENT_FILE), &local).unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // 2. Runtime outside versions_root() must never be promoted to LKG.
+        let outside_exe = outside.path().join("hermes-agent-cn-runtime");
+        fs::write(&outside_exe, b"stub").unwrap();
+        let mut escaped = seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        escaped.path = outside.path().to_string_lossy().to_string();
+        escaped.executable_path = outside_exe.to_string_lossy().to_string();
+        write_json_file(&root.path().join(CURRENT_FILE), &escaped).unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // 3. Mismatched live managed-gateway-owner.json blocks LKG promotion.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", None);
+        let owner_path = managed_host_state_dir().join("managed-gateway-owner.json");
+        write_json_file(
+            &owner_path,
+            &serde_json::json!({"runtime_version": "1.0.3-cn.16"}),
+        )
+        .unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // Matching owner version permits promotion.
+        write_json_file(
+            &owner_path,
+            &serde_json::json!({"runtime_version": "1.0.3-cn.17"}),
+        )
+        .unwrap();
+        let promoted = promote_current_runtime_to_lkg().unwrap().unwrap();
+        assert_eq!(promoted.runtime_version, "1.0.3-cn.17");
+
+        match prev_env {
+            Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
     }
 }

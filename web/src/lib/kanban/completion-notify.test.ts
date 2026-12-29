@@ -96,4 +96,35 @@ describe("看板完成通知", () => {
     expect(await onKanbanEventsFrame("", [{ id: 99, kind: "completed", task_id: "t_1" }])).toBe(false);
     expect($kanbanToasts.get()).toHaveLength(0);
   });
+
+  it("免打扰拦截看板系统弹窗，投屏脱敏模式隐藏任务摘要与原因 (P0-2)", async () => {
+    const dnd = await import("@/lib/notification-dnd");
+    dnd.__resetNotificationControlsForTests();
+    dnd.setNotificationDndPreset("30m");
+
+    await onKanbanEventsFrame("default", [
+      { id: 11, kind: "blocked", task_id: "secret-task", payload: { reason: "生产密钥失效" } },
+    ]);
+    expect(desktopNotify).not.toHaveBeenCalled();
+
+    dnd.clearNotificationDnd();
+    dnd.setNotificationPrivacyMode(true);
+    await onKanbanEventsFrame("default", [
+      { id: 12, kind: "blocked", task_id: "secret-task", payload: { reason: "生产密钥失效" } },
+    ]);
+    expect(desktopNotify).toHaveBeenCalledTimes(1);
+    const payload = (desktopNotify.mock.calls[0] as unknown[] | undefined)?.[0] as {
+      title: string;
+      body: string;
+    };
+    expect(payload.title).toBe("有待处理操作");
+    expect(payload.body).not.toContain("生产密钥失效");
+    expect(payload.body).not.toContain("secret-task");
+
+    const lastToast = $kanbanToasts.get().at(-1);
+    expect(lastToast?.title).toBe("有待处理操作");
+    expect(lastToast?.message).not.toContain("生产密钥失效");
+
+    dnd.setNotificationPrivacyMode(false);
+  });
 });

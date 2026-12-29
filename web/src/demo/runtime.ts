@@ -8,6 +8,7 @@ import { setDemoQueryClient } from "@/lib/query-client";
 import { resetSoulStoresForTests } from "@/lib/soul-store";
 import { enterDemoUiStore, exitDemoUiStore } from "@/lib/ui-store";
 import { registerWorkbenchExtension } from "@/lib/workbench-extensions";
+import { btwBySessionKeyAtom } from "@/stores/btw";
 import {
   chatRuntimeBySessionAtom,
   gwSessionIdAtom,
@@ -85,6 +86,7 @@ function resetTransientJotaiAtoms(): void {
   jotai.set(stoppingTurnsAtom, {});
   jotai.set(subagentsBySessionAtom, {});
   jotai.set(cliDelegationsBySessionAtom, {});
+  jotai.set(btwBySessionKeyAtom, {});
 }
 
 function dispatchRuntimeChanged(): void {

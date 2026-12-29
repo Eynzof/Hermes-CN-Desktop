@@ -349,34 +349,34 @@
 }
 
 .sourceChip[data-tone="tui"] {
-  color: color-mix(in srgb, #22c55e 45%, var(--h-text));
-  background: color-mix(in srgb, #22c55e 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-green-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-green-500) 16%, transparent);
   font-family: var(--h-font-mono);
 }
 
 .sourceChip[data-tone="web"] {
-  color: color-mix(in srgb, #5a89ff 45%, var(--h-text));
-  background: color-mix(in srgb, #5a89ff 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-600) 14%, transparent);
 }
 
 .sourceChip[data-tone="dashboard"] {
-  color: color-mix(in srgb, #f0a040 45%, var(--h-text));
-  background: color-mix(in srgb, #f0a040 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-amber-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-amber-500) 16%, transparent);
 }
 
 .sourceChip[data-tone="wechat"] {
-  color: color-mix(in srgb, #07c160 45%, var(--h-text));
-  background: color-mix(in srgb, #07c160 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-green-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-green-600) 16%, transparent);
 }
 
 .sourceChip[data-tone="feishu"] {
-  color: color-mix(in srgb, #3370ff 45%, var(--h-text));
-  background: color-mix(in srgb, #3370ff 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-600) 14%, transparent);
 }
 
 .sourceChip[data-tone="tg"] {
-  color: color-mix(in srgb, #229ed9 45%, var(--h-text));
-  background: color-mix(in srgb, #229ed9 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-sky-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-sky-500) 16%, transparent);
 }
 
 .sourceChip[data-tone="custom"] {

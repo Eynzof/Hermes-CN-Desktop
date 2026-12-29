@@ -25,6 +25,7 @@ import {
   acquireGatewayRuntime,
 } from "@/lib/gateway-runtime";
 import { openKanbanEvents } from "@/lib/kanban/socket";
+import { installMemoryWatchdogHost } from "@/lib/memory-watchdog-host";
 import { getActiveQueryClient, liveQueryClient, queryClient } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
 import {
@@ -472,5 +473,34 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     }
     expect(window.localStorage.getItem("live-user-key")).toBe("live-value-intact");
     expect(window.localStorage.getItem("ephemeral-proto-test")).toBeNull();
+  });
+
+  it("P1-3: memory-watchdog-host skips native bridge probes while Demo Mode is active", async () => {
+    const webMemoryStatus = vi.fn().mockResolvedValue({ ram: 16 * 1024 ** 3, footprint: 4 * 1024 ** 3 });
+    const swapWebProcess = vi.fn().mockResolvedValue(true);
+    const setLowMemoryTarget = vi.fn().mockResolvedValue(true);
+    const existing = (window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop;
+    (window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop = {
+      ...existing,
+      webMemoryStatus,
+      swapWebProcess,
+      setLowMemoryTarget,
+    };
+
+    const stopWatchdog = installMemoryWatchdogHost();
+    webMemoryStatus.mockClear();
+    swapWebProcess.mockClear();
+    setLowMemoryTarget.mockClear();
+
+    await enterDemoMode({ returnPath: "/", hadConfiguredModel: true });
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("blur"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(webMemoryStatus).not.toHaveBeenCalled();
+    expect(swapWebProcess).not.toHaveBeenCalled();
+    expect(setLowMemoryTarget).not.toHaveBeenCalled();
+
+    stopWatchdog();
   });
 });

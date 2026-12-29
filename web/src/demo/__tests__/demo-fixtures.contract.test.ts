@@ -28,6 +28,10 @@ import {
   MoaConfigResponse,
   ModelInfo,
   ModelOptionsResult,
+  PluginAutoUpdateState,
+  PluginsCatalogResponse,
+  PluginsHubResponse,
+  PluginsRescanResponse,
   ProfileSoulResponse,
   ProfilesListResponse,
   SessionCreateResult,
@@ -254,15 +258,11 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
     );
     expect(posterUrl.startsWith("data:image/png;base64,")).toBe(true);
 
-    // P1-4: Dashboard plugins hub, catalog & auto-update match Core cn.17 / H256 contract
-    const hub = await transport.fetchJSON<{
-      plugins: Array<Record<string, unknown>>;
-      orphan_dashboard_plugins: unknown[];
-      providers: unknown[];
-    }>("/api/dashboard/plugins/hub");
+    // P1-4: Dashboard plugins hub, catalog, auto-update & rescan match exact @hermes/protocol plugins-api Zod schemas
+    const hub = PluginsHubResponse.parse(await transport.fetchJSON("/api/dashboard/plugins/hub"));
     expect(hub.plugins.length).toBeGreaterThanOrEqual(4);
     expect(hub.orphan_dashboard_plugins).toEqual([]);
-    expect(hub.providers.length).toBeGreaterThanOrEqual(2);
+    expect(hub.providers?.memory_provider).toBe("openviking");
     const kanbanPlugin = hub.plugins.find((p) => p.name === "kanban");
     expect(kanbanPlugin).toMatchObject({
       name: "kanban",
@@ -274,25 +274,26 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
       auth_required: false,
       user_hidden: false,
     });
-    expect(kanbanPlugin?.dashboard_manifest).toBeTruthy();
+    expect(kanbanPlugin?.dashboard_manifest?.name).toBe("kanban");
     expect(typeof kanbanPlugin?.path).toBe("string");
 
-    const catalog = await transport.fetchJSON<{
-      entries: unknown[];
-      removed: unknown[];
-      generated_at: string;
-    }>("/api/dashboard/plugins/catalog");
+    const catalog = PluginsCatalogResponse.parse(
+      await transport.fetchJSON("/api/dashboard/plugins/catalog"),
+    );
     expect(catalog.entries.length).toBeGreaterThanOrEqual(4);
     expect(catalog.removed).toEqual([]);
     expect(catalog.generated_at).toBeTruthy();
 
-    const autoUpdate = await transport.fetchJSON<{
-      enabled: boolean;
-      status: string;
-      pending_updates: unknown[];
-    }>("/api/dashboard/plugins/auto-update");
-    expect(autoUpdate.enabled).toBe(true);
-    expect(autoUpdate.pending_updates).toEqual([]);
+    const autoUpdate = PluginAutoUpdateState.parse(
+      await transport.fetchJSON("/api/dashboard/plugins/auto-update"),
+    );
+    expect(autoUpdate.auto_apply).toBe(true);
+    expect(autoUpdate.check_hours).toBe(24);
+
+    const rescan = PluginsRescanResponse.parse(
+      await transport.fetchJSON("/api/dashboard/plugins/rescan"),
+    );
+    expect(rescan).toMatchObject({ ok: true, count: 4 });
 
     // Scenario 3: Vision + Image Gen use safe PNG data URLs & honestly disclose no video generation
     expect(safeImageSrc(DEMO_REF_POSTER_DATA_URL)).toBe(DEMO_REF_POSTER_DATA_URL);

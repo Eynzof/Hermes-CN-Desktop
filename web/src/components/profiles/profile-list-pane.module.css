@@ -101,6 +101,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -178,7 +179,7 @@
 .listItemHead {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -206,8 +207,9 @@
 .listItemBadges {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   margin-left: auto;
+  padding-right: 4px;
   flex-shrink: 0;
 }
 

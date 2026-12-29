@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   CtrlCheckIcon,
-  CtrlChevronDownIcon,
   CtrlChevronRightIcon,
   DocTreeIcon,
   ModelBrandIcon,
@@ -9,6 +8,7 @@ import {
   resolveModelBrand,
 } from "@hermes/icons";
 import type { MoaTurnMetadata } from "@hermes/protocol";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { CopyButton } from "@/components/ui/copy-button";
 import { formatElapsedTimer, formatTokens } from "@/lib/format";
 import { formatMoaReferencePosition, parseMoaSlotLabel } from "@/lib/moa-display";
@@ -532,52 +532,50 @@ export function MoaTurnPanel({
                     data-testid="moa-expand-toggle"
                   >
                     <span>{expanded ? "收起" : seats.length === 2 ? "展开对比" : "展开查看"}</span>
-                    {expanded ? (
-                      <CtrlChevronDownIcon size={12} aria-hidden="true" />
-                    ) : (
-                      <CtrlChevronRightIcon size={12} aria-hidden="true" />
-                    )}
+                    <CollapsibleChevron open={expanded} size={12} />
                   </button>
                 </div>
               ) : null}
             </div>
 
             {/* Expanded Comparison or Tabbed Body */}
-            {expanded && hasCompletedSeatDetails ? (
-              viewMode === "compare" && seats.length === 2 ? (
-                <div className={s.compareGrid} data-testid="moa-compare-grid">
-                  {seats.map((seat) => (
-                    <SeatContentPane key={seat.key} seat={seat} />
-                  ))}
-                </div>
-              ) : (
-                <div data-testid="moa-tabs-view">
-                  {seats.length > 1 ? (
-                    <div className={s.tabStrip} role="tablist" aria-label="参考席位切换">
-                      {seats.map((seat, idx) => {
-                        const posText = formatMoaReferencePosition(seat.index, seat.count).replace(/[（）]/g, "");
-                        const isActive = idx === safeTabIndex;
-                        return (
-                          <button
-                            key={seat.key}
-                            type="button"
-                            role="tab"
-                            aria-selected={isActive}
-                            className={s.seatTab}
-                            data-active={isActive ? "true" : undefined}
-                            onClick={() => setActiveTabIndex(idx)}
-                            data-testid={`moa-seat-tab-${idx}`}
-                          >
-                            <SeatBrandIcon model={seat.model} provider={seat.provider} />
-                            <span>{`${posText ? `${posText} ` : ""}${seat.displayModel}`}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                  {seats[safeTabIndex] ? <SeatContentPane seat={seats[safeTabIndex]!} /> : null}
-                </div>
-              )
+            {hasCompletedSeatDetails ? (
+              <Collapsible open={expanded}>
+                {viewMode === "compare" && seats.length === 2 ? (
+                  <div className={s.compareGrid} data-testid="moa-compare-grid">
+                    {seats.map((seat) => (
+                      <SeatContentPane key={seat.key} seat={seat} />
+                    ))}
+                  </div>
+                ) : (
+                  <div data-testid="moa-tabs-view">
+                    {seats.length > 1 ? (
+                      <div className={s.tabStrip} role="tablist" aria-label="参考席位切换">
+                        {seats.map((seat, idx) => {
+                          const posText = formatMoaReferencePosition(seat.index, seat.count).replace(/[（）]/g, "");
+                          const isActive = idx === safeTabIndex;
+                          return (
+                            <button
+                              key={seat.key}
+                              type="button"
+                              role="tab"
+                              aria-selected={isActive}
+                              className={s.seatTab}
+                              data-active={isActive ? "true" : undefined}
+                              onClick={() => setActiveTabIndex(idx)}
+                              data-testid={`moa-seat-tab-${idx}`}
+                            >
+                              <SeatBrandIcon model={seat.model} provider={seat.provider} />
+                              <span>{`${posText ? `${posText} ` : ""}${seat.displayModel}`}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                    {seats[safeTabIndex] ? <SeatContentPane seat={seats[safeTabIndex]!} /> : null}
+                  </div>
+                )}
+              </Collapsible>
             ) : null}
           </>
         )}

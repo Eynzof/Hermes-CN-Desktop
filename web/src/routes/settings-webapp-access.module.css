@@ -4,6 +4,12 @@
   gap: 16px;
 }
 
+:global(#webapp-access) > .stack {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--h-line-soft);
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -47,8 +53,8 @@
 }
 
 .statusOn {
-  background: color-mix(in srgb, var(--h-ok, #16a34a) 14%, transparent);
-  color: var(--h-ok, #16a34a);
+  background: color-mix(in srgb, var(--h-ok) 14%, transparent);
+  color: var(--h-ok);
 }
 
 .statusOff {
@@ -160,7 +166,7 @@
   padding: 12px;
   border-radius: 8px;
   border: 1px solid var(--h-line);
-  background: #ffffff;
+  background: var(--h-color-bg-qr);
 }
 
 .qrImage {
@@ -174,7 +180,7 @@
   text-align: center;
   font-size: var(--h-font-size-xs);
   line-height: var(--h-line-height-normal);
-  color: var(--h-color-ink-600);
+  color: var(--h-color-fg-on-qr);
 }
 
 .mobileGuideBanner {
