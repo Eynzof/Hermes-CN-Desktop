@@ -1982,10 +1982,16 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
         seed: 77,
       },
       {
-        name: "bare spaced POSIX path with escaped-quote and parenthesized titles",
-        md: String.raw`![a](/Users/demo/my photo.png "say \"yes\"") ![b](/Users/demo/my photo.png (title))`,
-        expectedPath: "/Users/demo/my photo.png",
+        name: "POSIX-normalized Windows ref definition /C:/...",
+        md: "![a][pic]\n\n[pic]: /C:/Users/me/_draft.png",
+        expectedPath: "C:/Users/me/_draft.png",
         seed: 88,
+      },
+      {
+        name: "POSIX-normalized Windows inline image /C:/... with escaped-quote title",
+        md: String.raw`![a](/C:/Users/me/_draft.png "say \"yes\"")`,
+        expectedPath: "C:/Users/me/_draft.png",
+        seed: 89,
       },
     ];
 
@@ -2028,7 +2034,7 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
     }
   });
 
-  it("R9 P1: normalizes mixed-slash C:/...\\... Windows paths across bare, angle-bracket, linked, spaced, and reference definitions", async () => {
+  it("R9/R10 inline parity: normalizes all inline mixed-slash C:/...\\... Windows paths identically to normalizeMarkdownImageDestinations", async () => {
     const cases: Array<{ name: string; md: string; expectedPath: string; seed: number }> = [
       {
         name: "bare mixed-slash with \\_ underscore",
@@ -2079,21 +2085,16 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
         seed: 108,
       },
       {
-        name: "reference definition mixed-slash with \\_ underscore",
-        md: String.raw`![a][pic]` + "\n\n" + String.raw`[pic]: C:/Users/me\_draft.png`,
-        expectedPath: "C:/Users/me/_draft.png",
+        name: "two normalized Windows images on one line preserve surrounding text",
+        md: String.raw`前文 ![a](<C:\Users\me\(new)\demo file.png>) 中间 ![b](C:\图片\生成.png) 后文`,
+        expectedPath: "MULTI",
         seed: 109,
-      },
-      {
-        name: "mixed-slash with escaped-quote title keeps title out of path",
-        md: String.raw`![a](C:/Users/me\_draft.png "say \"yes\"")`,
-        expectedPath: "C:/Users/me/_draft.png",
-        seed: 110,
       },
     ];
 
     for (const c of cases) {
       const uniqueUrl = makeUniquePngDataUrl(c.seed);
+      const uniqueUrlB = makeUniquePngDataUrl(c.seed + 1);
       const fetched: string[] = [];
       const out: Array<{ html: string; plain: string }> = [];
       const built = buildAssistantRichCopySource({
@@ -2111,6 +2112,11 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
         isTauri: false,
         fetchLocalDataUrl: async (path) => {
           fetched.push(path);
+          if (c.expectedPath === "MULTI") {
+            if (path === "C:/Users/me/(new)/demo file.png") return uniqueUrl;
+            if (path === "C:/图片/生成.png") return uniqueUrlB;
+            throw new Error(`Unexpected multi path: ${path}`);
+          }
           if (path !== c.expectedPath) {
             throw new Error(`Unexpected path for [${c.name}]: got ${path}, expected ${c.expectedPath}`);
           }
@@ -2123,10 +2129,89 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
 
       expect(res.ok, c.name).toBe(true);
       expect(res.missingImages, c.name).toBe(0);
-      expect(fetched, c.name).toEqual([c.expectedPath]);
-      expect(out[0]!.html, c.name).toContain(uniqueUrl);
+      if (c.expectedPath === "MULTI") {
+        expect(fetched, c.name).toEqual(["C:/Users/me/(new)/demo file.png", "C:/图片/生成.png"]);
+        expect(out[0]!.html, c.name).toContain(uniqueUrl);
+        expect(out[0]!.html, c.name).toContain(uniqueUrlB);
+        expect(out[0]!.plain, c.name).toBe("前文 a 中间 b 后文");
+      } else {
+        expect(fetched, c.name).toEqual([c.expectedPath]);
+        expect(out[0]!.html, c.name).toContain(uniqueUrl);
+      }
       expect(out[0]!.plain, c.name).not.toContain("C:/Users/");
       expect(out[0]!.plain, c.name).not.toContain("C:\\");
+    }
+  });
+
+  it("R10 rehype-harden parity: blocks raw C: scheme images/defs with 0 local reads, 0 <img>, 0 path leaks, and safe alt fallback", async () => {
+    const blockedCases: Array<{ name: string; md: string }> = [
+      {
+        name: "raw C: reference definition with mixed slash",
+        md: String.raw`![alt-def][pic]` + "\n\n" + String.raw`[pic]: C:/Users/me\_draft.png`,
+      },
+      {
+        name: "blockquote multiline ref def indented 1 space",
+        md: "> [pic]:\n> <C:/Users/me\\_draft.png>\n\n![alt-bq1][pic]",
+      },
+      {
+        name: "blockquote multiline ref def indented 2 spaces",
+        md: "> [pic]:\n>  <C:/Users/me\\_draft.png>\n\n![alt-bq2][pic]",
+      },
+      {
+        name: "blockquote multiline ref def indented 3 spaces",
+        md: "> [pic]:\n>   <C:/Users/me\\_draft.png>\n\n![alt-bq3][pic]",
+      },
+      {
+        name: "blockquote multiline ref def indented 4 spaces",
+        md: "> [pic]:\n>    <C:/Users/me\\_draft.png>\n\n![alt-bq4][pic]",
+      },
+      {
+        name: "blockquote multiline ref def with full Windows backslash",
+        md: "> [pic]:\n>   <C:\\Users\\me\\_draft.png>\n\n![alt-bq-bs][pic]",
+      },
+      {
+        name: "inline raw C: image with escaped-quote title (not rewritten by normalizeMarkdownImageDestinations)",
+        md: String.raw`![alt-title](C:/Users/me/_draft.png "say \"yes\"")`,
+      },
+      {
+        name: "inline raw C: mixed-slash image with escaped-quote title",
+        md: String.raw`![alt-title-bs](C:/Users/me\_draft.png "say \"yes\"")`,
+      },
+    ];
+
+    for (const c of blockedCases) {
+      const fetchLocal = vi.fn(async () => makeUniquePngDataUrl(200));
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r10-blocked-${c.name}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: c.md }],
+      });
+
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: fetchLocal,
+        writeWebRich: async (html, plain) => {
+          out.push({ html, plain });
+        },
+      });
+
+      expect(res.ok, c.name).toBe(true);
+      expect(fetchLocal, c.name).not.toHaveBeenCalled();
+      expect(res.missingImages, c.name).toBe(0);
+      expect(out[0]!.html, c.name).not.toContain("<img");
+      expect(out[0]!.html, c.name).not.toContain("Users");
+      expect(out[0]!.html, c.name).not.toContain("draft.png");
+      expect(out[0]!.html, c.name).toContain("alt-");
+      expect(out[0]!.plain, c.name).not.toContain("Users");
+      expect(out[0]!.plain, c.name).not.toContain("draft.png");
+      expect(out[0]!.plain, c.name).not.toContain("[pic]:");
+      expect(out[0]!.plain, c.name).toContain("alt-");
     }
   });
 });
