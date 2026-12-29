@@ -1,7 +1,17 @@
 import type { ProviderProbeResult } from "@hermes/protocol";
+import type { ProviderApiMode } from "./provider-catalog";
 import { fetchExternalJSON } from "./transport";
 
 export type ProbeErrorKind = NonNullable<ProviderProbeResult["error_kind"]>;
+export type ProbeProtocol = ProviderApiMode | "gemini";
+
+export function probeAuthHeaders(protocol: ProbeProtocol, key: string): Record<string, string> {
+  if (protocol === "anthropic_messages") {
+    return { "anthropic-version": "2023-06-01", ...(key && { "x-api-key": key }) };
+  }
+  if (!key) return {};
+  return protocol === "gemini" ? { "x-goog-api-key": key } : { Authorization: `Bearer ${key}` };
+}
 
 export function buildChatCompletionsUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
@@ -12,9 +22,13 @@ export function buildChatCompletionsUrl(baseUrl: string): string {
  * /v1/messages，所以 Claude Code 中转的 baseUrl 通常不带 /v1）；已带 /v1
  * 的 base 只补 /messages，避免拼出 /v1/v1。
  */
-export function buildAnthropicMessagesUrl(baseUrl: string): string {
+export function anthropicApiBase(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, "");
-  return base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`;
+  return base.endsWith("/v1") ? base : `${base}/v1`;
+}
+
+export function buildAnthropicMessagesUrl(baseUrl: string): string {
+  return `${anthropicApiBase(baseUrl)}/messages`;
 }
 
 export function buildGeminiGenerateContentUrl(baseUrl: string, model: string): string {
@@ -67,7 +81,7 @@ interface DirectProbeInput {
 async function probeWithMinimalRequest(
   input: DirectProbeInput,
   buildUrl: (baseUrl: string) => string,
-  buildHeaders: (apiKey: string) => Record<string, string>,
+  protocol: ProbeProtocol,
   buildBody: (model: string) => Record<string, unknown>,
 ): Promise<ProviderProbeResult> {
   const apiKey = input.apiKey.trim();
@@ -92,7 +106,7 @@ async function probeWithMinimalRequest(
       headers: {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        ...buildHeaders(apiKey),
+        ...probeAuthHeaders(protocol, apiKey),
       },
       body: JSON.stringify(buildBody(model)),
       redactSecrets: apiKey ? [apiKey] : undefined,
@@ -130,7 +144,7 @@ export function probeChatCompletionsProvider(input: DirectProbeInput): Promise<P
   return probeWithMinimalRequest(
     input,
     buildChatCompletionsUrl,
-    (apiKey): Record<string, string> => (apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
+    "chat_completions",
     (model) => ({
       model,
       messages: [{ role: "user", content: "ping" }],
@@ -145,7 +159,7 @@ export function probeGeminiProvider(input: DirectProbeInput): Promise<ProviderPr
   return probeWithMinimalRequest(
     input,
     (baseUrl) => buildGeminiGenerateContentUrl(baseUrl, input.model.trim()),
-    (apiKey): Record<string, string> => (apiKey ? { "x-goog-api-key": apiKey } : {}),
+    "gemini",
     () => ({
       contents: [{ role: "user", parts: [{ text: "ping" }] }],
       generationConfig: { maxOutputTokens: 1 },
@@ -162,7 +176,7 @@ export function probeAnthropicMessagesProvider(input: DirectProbeInput): Promise
   return probeWithMinimalRequest(
     input,
     buildAnthropicMessagesUrl,
-    (apiKey): Record<string, string> => (apiKey ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } : {}),
+    "anthropic_messages",
     (model) => ({
       model,
       max_tokens: 1,

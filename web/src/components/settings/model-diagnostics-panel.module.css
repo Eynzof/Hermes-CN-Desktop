@@ -1,0 +1,70 @@
+.panel {
+  min-width: 0;
+  margin-top: var(--h-space-3);
+  padding: var(--h-space-3);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-sm);
+  line-height: 1.55;
+}
+
+.heading,
+.request,
+.stages li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--h-space-1) var(--h-space-2);
+}
+
+.heading strong,
+.stages strong {
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.hint {
+  margin: var(--h-space-1) 0 0;
+}
+
+.stages {
+  margin: var(--h-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stages li {
+  border-top: 1px solid var(--h-line-soft);
+  padding-block: var(--h-space-2);
+  align-items: baseline;
+}
+
+.stages li:last-child {
+  padding-bottom: 0;
+}
+
+.result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.result[data-outcome="ok"] > span {
+  color: var(--h-color-success-fg);
+}
+
+.result[data-outcome="failed"] {
+  color: var(--h-color-danger-fg);
+}
+
+.request {
+  margin-top: var(--h-space-1);
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-xs);
+}
+
+.request code {
+  min-width: 0;
+  font-family: var(--h-font-mono);
+}
