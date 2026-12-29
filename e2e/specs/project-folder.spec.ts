@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
-import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN } from "../harness/config.mjs";
+import { DASHBOARD_ORIGIN, DASHBOARD_TOKEN, MODEL_ID } from "../harness/config.mjs";
 import { gatewayRpc } from "../harness/gateway-rpc.mjs";
 
 // 项目文件夹可改（对应真机 QA 用例 PRJ-01…PRJ-08、PRJ-11）：
@@ -69,12 +69,18 @@ async function storedCwdOf(request: APIRequestContext, marker: string): Promise<
   return row!.cwd ?? "";
 }
 
-/** 在 `folder` 里开一个新对话，发一句话，等假模型回完。 */
-async function startChat(page: Page, folder: string, text: string) {
+async function sendFromHome(page: Page, folder: string, text: string) {
   await page.goto(`/?workspace=${encodeURIComponent(folder)}`);
+  // 首页输入框可能先于模型配置就绪，此时发送会被无模型检查拦下。
+  await expect(page.locator('button[data-role="model-picker"]')).toContainText(MODEL_ID);
   await composer(page).fill(text);
   await page.getByRole("button", { name: "发送消息" }).click();
   await expect(page).toHaveURL(/\/tasks\//);
+}
+
+/** 在 `folder` 里开一个新对话，发一句话，等假模型回完。 */
+async function startChat(page: Page, folder: string, text: string) {
+  await sendFromHome(page, folder, text);
   await expect(assistantReplies(page).last()).toContainText(`PONG: 收到「`, { timeout: 30_000 });
   await expect(page.getByRole("button", { name: "停止回复" })).toHaveCount(0, { timeout: 30_000 });
 }
@@ -375,10 +381,7 @@ test("PRJ-08：对话里看到“文件夹不存在”，直接重新选择（�
 test("PRJ-11：迁移时有对话正在回复：它不动，旧文件夹先留着；回复完再换一次就齐了", async ({ page, request }) => {
   await startChat(page, dir("busy-old"), `${mark("e2e-busy-idle")} 空闲的对话`);
   // 第二个对话慢慢回复，回复进行中去项目页换文件夹（不整页刷新）。
-  await page.goto(`/?workspace=${encodeURIComponent(dir("busy-old"))}`);
-  await composer(page).fill(`${mark("e2e-busy-run")} slow-reply-e2e 正在回复的对话`);
-  await page.getByRole("button", { name: "发送消息" }).click();
-  await expect(page).toHaveURL(/\/tasks\//);
+  await sendFromHome(page, dir("busy-old"), `${mark("e2e-busy-run")} slow-reply-e2e 正在回复的对话`);
   await expect(page.getByRole("button", { name: "停止回复" })).toBeVisible();
   await expect.poll(async () => Boolean(await replyingSession(mark("e2e-busy-run")))).toBe(true);
 

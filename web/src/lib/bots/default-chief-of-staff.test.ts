@@ -220,6 +220,7 @@ describe("syncDefaultModelToFollowingAgents & detachFollowDefaultModel", () => {
             { name: "independent", ui_meta: { "hermes-bots": { title: "独立专家", followDefaultModel: false } } },
             { name: "legacy", ui_meta: { "hermes-bots": { title: "旧智能体" } } },
           ]),
+        fetchProfileEnv: async () => ({}),
         fetchProfileConfig: async () => ({
           providers: {
             other: { name: "Keep Me", base_url: "https://keep.example/v1" },
@@ -289,5 +290,70 @@ describe("syncDefaultModelToFollowingAgents & detachFollowDefaultModel", () => {
     expect(CHIEF_OF_STAFF_SOUL_MD).toContain("`memory`");
     expect(CHIEF_OF_STAFF_SOUL_MD).toContain("`publish_artifact`");
     expect(CHIEF_OF_STAFF_SOUL_MD).toContain("不得擅自创建、修改或开启后台定时任务");
+  });
+});
+
+describe("profile-local credential migration when following the default model", () => {
+  const key = "HERMES_CUSTOM_RELAY_API_KEY";
+  const roster = async () => rosterWith(["alice", "bob"].map(name => ({
+    name, ui_meta: { "hermes-bots": { followDefaultModel: true } },
+  })));
+  const selected = {
+    providerId: "custom:relay", modelChanged: true,
+    config: {
+      model: { provider: "custom:relay", default: "m", key_env: key, api_key: null },
+      custom_providers: [
+        { name: "relay", base_url: "https://relay.test", key_env: key },
+        { name: "unselected", api_key: "source-only" },
+      ],
+    },
+    envUpdates: [{ key, value: "selected-key" }],
+  };
+  const fetchProfileEnv = async () => ({ [key]: { is_set: true, custom: true } });
+
+  it("retains each target's own legacy list and never overwrites an unrelated variable", async () => {
+    const putProfileConfig = vi.fn();
+    const putProfileEnv = vi.fn();
+    const result = await syncDefaultModelToFollowingAgents(selected, {
+      fetchRoster: roster, fetchProfileEnv, putProfileConfig, putProfileEnv,
+      fetchProfileConfig: async name => ({
+        custom_providers: [{ name: "local", api_key: name + "-own" }, { name: "shared", key_env: key }],
+        providers: { untouched: { api_key: "not-submitted" } },
+      }),
+    });
+    expect(result.syncedProfiles).toEqual(["alice", "bob"]);
+    for (const [name, config] of putProfileConfig.mock.calls) {
+      expect(config.providers).toBeUndefined();
+      expect(config.custom_providers.map((p: { name: string }) => p.name)).toEqual(["local", "shared", "relay"]);
+      const [local, shared, relay] = config.custom_providers;
+      expect(shared.key_env).toBe(key);
+      expect(relay.key_env).not.toBe(key);
+      expect(config.model.key_env).toBe(relay.key_env);
+      expect(putProfileEnv).toHaveBeenCalledWith(name, { key: relay.key_env, value: "selected-key" });
+      expect(putProfileEnv).toHaveBeenCalledWith(name, { key: local.key_env, value: name + "-own" });
+      expect(JSON.stringify(config)).not.toMatch(/-own|selected-key|source-only|not-submitted/);
+    }
+    expect(putProfileEnv).toHaveBeenCalledTimes(4);
+  });
+
+  it("skips failed reads and rejects the config commit on a target's .env failure", async () => {
+    const putProfileConfig = vi.fn();
+    const putProfileEnv = vi.fn(async (_name: string, update: { key: string; value: string }) => {
+      if (update.value === "old-local") throw new Error("write failed");
+    });
+    const result = await syncDefaultModelToFollowingAgents({
+      providerId: "deepseek", config: { providers: { deepseek: { key_env: "DEEPSEEK_API_KEY" } } },
+      envUpdates: [{ key: "DEEPSEEK_API_KEY", value: "selected" }],
+    }, {
+      fetchRoster: roster, fetchProfileEnv, putProfileConfig, putProfileEnv, warn: vi.fn(),
+      fetchProfileConfig: async name => {
+        if (name === "alice") throw new Error("read failed");
+        return { providers: { relay: { api_key: "old-local" } } };
+      },
+    });
+    expect(putProfileConfig).not.toHaveBeenCalled();
+    expect(putProfileEnv.mock.calls.every(([name]) => name === "bob")).toBe(true);
+    expect(putProfileEnv).toHaveBeenCalledWith("bob", expect.objectContaining({ value: "old-local" }));
+    expect(result.syncedProfiles).toEqual([]);
   });
 });

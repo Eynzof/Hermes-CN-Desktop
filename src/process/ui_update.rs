@@ -39,7 +39,7 @@ const UI_MANIFEST_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const UI_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Extra staging marker so concurrent installs (guarded by the command layer)
 /// still never collide on the same tempdir prefix.
-const UI_STAGING_PREFIX: &str = ".installing-ui-";
+pub(super) const UI_STAGING_PREFIX: &str = ".installing-ui-";
 
 static UI_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -126,7 +126,7 @@ pub(crate) fn ui_root() -> PathBuf {
     runtime::runtime_root().join("ui")
 }
 
-fn ui_versions_root() -> PathBuf {
+pub(super) fn ui_versions_root() -> PathBuf {
     ui_root().join("versions")
 }
 
@@ -676,22 +676,13 @@ pub fn apply_prepared_ui(manifest: UiUpdateManifest) -> UiInstallUpdateResult {
     }
     // Extract into a staging dir inside ui/versions (not system temp — keep
     // the same tree discipline as the runtime installer).
-    let versions = match ensure_ui_subdir(&ui_versions_root(), "versions") {
-        Ok(v) => v,
-        Err(e) => return err_install(e),
-    };
-    let staging = match tempfile::Builder::new()
-        .prefix(UI_STAGING_PREFIX)
-        .tempdir_in(&versions)
-    {
+    let versions = ui_versions_root();
+    if let Err(e) = ensure_ui_subdir(&versions, "versions") {
+        return err_install(e);
+    }
+    let staging = match runtime::StagingDir::create(&versions, UI_STAGING_PREFIX) {
         Ok(dir) => dir,
-        Err(e) => {
-            return err_install(format!(
-                "Failed to create UI staging dir in {}: {}",
-                versions.display(),
-                e
-            ));
-        }
+        Err(e) => return err_install(e),
     };
     if let Err(e) = runtime::extract_zip(&zip_path, staging.path()) {
         return err_install(format!("Failed to extract UI zip: {e}"));
@@ -1410,6 +1401,10 @@ mod tests {
 
         let _env = UiManifestUrlEnv::set(&format!("{}/ui/stable.json", server.uri()));
 
+        let stale = ui_versions_root().join(".installing-ui-abc123");
+        let other = ui_versions_root().join(".installing-abc123");
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&other).unwrap();
         let result = install_ui_update().await;
         assert!(result.ok, "install failed: {:?}", result.error);
         let installed = result.installed.expect("installed record");
@@ -1434,6 +1429,8 @@ mod tests {
         restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
         restore_env("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", &old_key);
         restore_env("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", &old_http);
+        assert!(!stale.exists());
+        assert!(other.is_dir());
     }
 
     #[tokio::test]

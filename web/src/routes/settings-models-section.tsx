@@ -22,6 +22,8 @@ import { useActiveProfileName } from "@/hooks/use-profiles";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuery } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
 import { fetchJSON } from "@/lib/transport";
+import { planProviderWrite, writeProviderEnv } from "@/lib/provider-settings-write";
+import { inlineProviderApiKey, modelProviderId, providerKeyEnv } from "@/lib/provider-catalog-parts/config-updates";
 import { backendScopeKey } from "@/lib/model-options-cache";
 import { isMissingFromListing, providerListingRoute, recordProviderListing, useProviderListings } from "@/lib/provider-listings";
 import { useConfig, useModelInfo, useSaveConfig } from "@/hooks/use-config";
@@ -35,14 +37,11 @@ import {
   apiModeBadgeLabel,
   apiModeDisplayName,
   BUILTIN_PROVIDER_CATALOG,
-  buildCustomProviderDeleteUpdate,
-  buildProviderConfigUpdate,
   buildProviderOrderUpdate,
   desktopRuntimeProvider,
   needsStepfunPaygRepair,
   stepfunPaygRepairUpdate,
   type CurrentEndpoint,
-  buildProviderSettingsUpdate,
   chatEndpointPreviewUrl,
   customProviderPresetsFromConfig,
   detectCustomApiModeFromUrl,
@@ -449,7 +448,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   );
 
   const {
-    data: envVars,
+    data: envData,
     isLoading: envLoading,
     isError: envIsError,
     error: envError,
@@ -477,6 +476,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const location = useLocation();
   const appliedProviderLink = useRef<typeof location | null>(null);
   const { catalog, message: catalogMessage, refresh: refreshCatalog } = useProviderCatalog();
+  const envVars = envIsError ? undefined : envData;
   const resolvedEnvVars = envVars ?? EMPTY_ENV_VARS;
   const [activeModelTab, setActiveModelTab] = useState<ModelSettingsTab>("main");
   const [probeState, setProbeState] = useState<{
@@ -518,6 +518,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const [providerSetCurrentPending, setProviderSetCurrentPending] = useState(false);
   const [providerDeletePending, setProviderDeletePending] = useState(false);
   const [providerSaveError, setProviderSaveError] = useState("");
+  const [customSaving, setCustomSaving] = useState(false);
   const [customSaveError, setCustomSaveError] = useState("");
   const [providerOrderOverride, setProviderOrderOverride] = useState<string[] | null>(null);
   const providerOrderSaveTimerRef = useRef<number | null>(null);
@@ -575,15 +576,6 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       contextWindow: String(RECOMMENDED_LOCAL_CONTEXT_LENGTH),
     }));
   }, []);
-  useEffect(() => {
-    if (!showCustomForm) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeCustomForm();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [showCustomForm, closeCustomForm]);
-
   const runtimeProviderId = modelInfo?.provider || String(asRecord(config?.model).provider ?? "");
   // /api/config flattens model to its name. This endpoint preserves the actual
   // selected URL, so a CLI Step Plan with a saved PAYG card is not misidentified.
@@ -599,7 +591,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const repairPayg = runtimeProviderId === "stepfun" && needsStepfunPaygRepair(config, legacyEndpoint.data?.current);
   const currentProviderId = runtimeProviderId === "custom:stepfun" || repairPayg
     ? "stepfun"
-    : runtimeProviderId === "stepfun" ? "" : runtimeProviderId;
+    : runtimeProviderId === "stepfun" ? "" : modelProviderId(config, runtimeProviderId);
   const customProviders = useMemo(
     () => customProviderPresetsFromConfig(config, catalog.providers, {
       provider: currentProviderId,
@@ -697,9 +689,10 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   const selectedProviderEntry = selectedProvider
     ? getProviderEntry(config, selectedProvider.id)
     : {};
-  const selectedHasCredentials = selectedProvider
-    ? providerHasSavedCredentials(config, selectedProvider.id, resolvedEnvVars, selectedProvider)
-    : false;
+  const selectedKeyEnv = providerKeyEnv(selectedProviderEntry);
+  const selectedHasCredentials = selectedProvider?.isCustom
+    ? Boolean(selectedKeyEnv || getStoredProviderApiKey(config ?? {}, selectedProvider.id))
+    : Boolean(selectedProvider && providerHasSavedCredentials(config, selectedProvider.id, resolvedEnvVars, selectedProvider));
   const selectedProviderCredentialPreview = selectedProvider
     ? getProviderCredentialPreview(config, resolvedEnvVars, selectedProvider)
     : undefined;
@@ -761,7 +754,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     return (await revealSavedKey("STEP_API_KEY")).value;
   }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
-    (usingSavedEndpoint && !codingPlan && typeof selectedProviderEntry.api_key === "string" ? selectedProviderEntry.api_key : "");
+    (usingSavedEndpoint && !codingPlan ? inlineProviderApiKey(selectedProviderEntry) : "");
   const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
     Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
@@ -777,15 +770,17 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     providerForm.baseUrl,
     liveApiKey || undefined,
     async params => {
-      const savedKeyEnv = selectedProviderEntry.key_env || selectedProviderEntry.api_key_env;
+      const savedKeyEnv = selectedKeyEnv;
       if (!codingPlan && usingSavedEndpoint && !params.api_key && typeof savedKeyEnv === "string" && savedKeyEnv) {
+        const startGen = getProfileSwitchGeneration();
         const { value } = await revealEnv.mutateAsync(savedKeyEnv);
+        if (!isScopeActive(startGen)) throw new Error("档案已切换");
         if (!value) throw new Error("这个服务商还没有保存 API Key");
         return listProviderModels({ ...params, api_key: value });
       }
       return listProviderModels(usingSavedEndpoint
         ? { ...params, api_key: await keyForProviderRequest(params.provider, params.api_key) }
-        : params);
+        : { ...params, provider: "custom-draft" });
     },
     selectedProvider?.apiMode,
     codingPlan || providerForm.apiKey.trim() ? `${profile}-${discoveryFormId}-${keyRevision}` : profile,
@@ -913,11 +908,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     const entry = getProviderEntry(config, provider.id);
     const canReveal = typeof revealSavedKey === "function";
 
-    const savedKeyEnv = typeof entry.key_env === "string" && entry.key_env.trim()
-      ? entry.key_env.trim()
-      : typeof entry.api_key_env === "string" && entry.api_key_env.trim()
-        ? entry.api_key_env.trim()
-        : "";
+    const savedKeyEnv = providerKeyEnv(entry);
     if (savedKeyEnv && canReveal) {
       const revealed = await revealSavedKey(savedKeyEnv);
       if (revealed?.value?.trim()) return revealed.value.trim();
@@ -979,7 +970,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           : shouldProbeChatCompletions
             ? await probeChatCompletionsProvider({ apiKey, baseUrl, model: probeModel })
             : await probeProvider({
-              provider: desktopRuntimeProvider(selectedProvider.id),
+              // Core fills an empty key from the provider registry, even for loopback.
+              provider: usingSavedEndpoint ? desktopRuntimeProvider(selectedProvider.id) : "custom-draft",
               api_key: apiKey || undefined,
               base_url: baseUrl || undefined,
               api_mode: selectedProvider.apiMode,
@@ -1189,7 +1181,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     providerOrderSaveTimerRef.current = window.setTimeout(() => {
       providerOrderSaveTimerRef.current = null;
       if (!isScopeActive(startGen)) return;
-      void saveConfig.mutateAsync(buildProviderOrderUpdate(config, providerIds))
+      void saveConfig.mutateAsync({ desktop: { models: buildProviderOrderUpdate(config, providerIds).desktop.models } })
         .catch((error) => {
           if (!isScopeActive(startGen) || providerOrderSaveSeqRef.current !== saveSeq) return;
           setProviderOrderOverride(null);
@@ -1226,48 +1218,35 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     selectProvider(providerId);
   };
 
-  const syncProviderApiKeyToCanonicalEnv = async (
-    provider: ProviderPreset,
-    explicitApiKey: string,
-    startGen: number,
-  ): Promise<{ key: string; value: string } | null> => {
-    if (!isScopeActive(startGen) || provider.id.startsWith("custom:")) return null;
-
-    const canonicalKey = provider.apiKeyLabel.trim();
-    if (!isWritableProviderEnvKey(canonicalKey)) return null;
-
-    const newApiKey = explicitApiKey.trim();
-    if (newApiKey) {
-      await setEnv.mutateAsync({ key: canonicalKey, value: newApiKey });
-      return isScopeActive(startGen) ? { key: canonicalKey, value: newApiKey } : null;
+  const saveSelected = async (provider: ProviderPreset, current: boolean, startGen: number) => {
+    if (!config || !isScopeActive(startGen)) return;
+    let apiKey = providerForm.apiKey.trim();
+    // Older Gemini and Anthropic profiles may have only an alias in .env.
+    if (!apiKey && !provider.isCustom && usingSavedEndpoint && !selectedKeyEnv &&
+        !resolvedEnvVars[provider.apiKeyLabel]?.is_set && !getStoredProviderApiKey(config, provider.id)) {
+      const alias = providerApiKeyLabels(provider).slice(1)
+        .find(key => isWritableProviderEnvKey(key) && resolvedEnvVars[key]?.is_set);
+      if (alias) apiKey = (await revealEnv.mutateAsync(alias)).value.trim();
     }
-
-    if (resolvedEnvVars?.[canonicalKey]?.is_set) return null;
-
-    const storedApiKey = config ? getStoredProviderApiKey(config, provider.id) : "";
-    if (storedApiKey) {
-      await setEnv.mutateAsync({ key: canonicalKey, value: storedApiKey });
-      return isScopeActive(startGen) ? { key: canonicalKey, value: storedApiKey } : null;
+    const plan = planProviderWrite(config, catalog.providers, envVars, {
+      changes: [{ preset: provider, current, input: { ...providerForm, apiKey } }],
+    });
+    if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+    await saveConfig.mutateAsync(plan.patch);
+    if (!isScopeActive(startGen)) return;
+    if (profile === "default") {
+      void syncDefaultModelToFollowingAgents({
+        envUpdates: plan.selectedEnv ? [plan.selectedEnv] : undefined,
+        config: plan.patch, providerId: provider.id, modelChanged: current,
+      });
     }
-
-    for (const aliasKey of providerApiKeyLabels(provider).slice(1)) {
-      if (!isScopeActive(startGen)) return null;
-      if (!isWritableProviderEnvKey(aliasKey) || !resolvedEnvVars?.[aliasKey]?.is_set) continue;
-      const revealed = await revealEnv.mutateAsync(aliasKey);
-      if (!isScopeActive(startGen)) return null;
-      const aliasValue = revealed.value.trim();
-      if (!aliasValue) continue;
-      await setEnv.mutateAsync({ key: canonicalKey, value: aliasValue });
-      return isScopeActive(startGen) ? { key: canonicalKey, value: aliasValue } : null;
-    }
-    return null;
+    return true;
   };
 
   const handleProviderSave = async () => {
     if (!config || !selectedProvider) return;
     const startGen = getProfileSwitchGeneration();
     const pendingStartedAt = performance.now();
-    const newApiKey = providerForm.apiKey.trim();
     const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
@@ -1280,21 +1259,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     setProviderSavePending(true);
     setProviderSaveError("");
     try {
-      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey, startGen);
-      if (!isScopeActive(startGen)) return;
-      const settingsUpdate = shouldUpdateDefaultModel
-        ? buildProviderConfigUpdate(config, selectedProvider, providerForm)
-        : buildProviderSettingsUpdate(config, selectedProvider, providerForm);
-      await saveConfig.mutateAsync(settingsUpdate);
-      if (!isScopeActive(startGen)) return;
-      if (profile === "default") {
-        void syncDefaultModelToFollowingAgents({
-          envUpdates: syncedEnv ? [syncedEnv] : undefined,
-          config: settingsUpdate,
-          providerId,
-          modelChanged: shouldUpdateDefaultModel,
-        });
-      }
+      if (!await saveSelected(selectedProvider, shouldUpdateDefaultModel, startGen)) return;
       if (shouldUpdateDefaultModel) {
         rememberLastUsedModel({
           model: savedModel,
@@ -1334,7 +1299,6 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     if (!config || !selectedProvider) return;
     const startGen = getProfileSwitchGeneration();
     const pendingStartedAt = performance.now();
-    const newApiKey = providerForm.apiKey.trim();
     const savedBaseUrl = providerForm.baseUrl.trim() || selectedProvider.baseUrl;
     const savedModel = providerForm.model.trim() || selectedProvider.defaultModel;
     const providerId = selectedProvider.id;
@@ -1342,19 +1306,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     setProviderSetCurrentPending(true);
     setProviderSaveError("");
     try {
-      const syncedEnv = await syncProviderApiKeyToCanonicalEnv(selectedProvider, newApiKey, startGen);
-      if (!isScopeActive(startGen)) return;
-      const nextConfig = buildProviderConfigUpdate(config, selectedProvider, providerForm);
-      await saveConfig.mutateAsync(nextConfig);
-      if (!isScopeActive(startGen)) return;
-      if (profile === "default") {
-        void syncDefaultModelToFollowingAgents({
-          envUpdates: syncedEnv ? [syncedEnv] : undefined,
-          config: nextConfig,
-          providerId,
-          modelChanged: true,
-        });
-      }
+      if (!await saveSelected(selectedProvider, true, startGen)) return;
       setProviderForm((prev) => ({ ...prev, apiKey: "" }));
       setSavedSnapshot({
         baseUrl: savedBaseUrl,
@@ -1393,6 +1345,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     setProviderSetCurrentPending(true);
     setProviderSaveError("");
     try {
+      if (!envVars) throw new Error("环境变量尚未读取成功，请刷新后重试。");
       const [endpoint, latest] = await Promise.all([legacyEndpoint.refetch(), refetchConfig()]);
       if (!isScopeActive(startGen)) return;
       const current = endpoint.data?.current;
@@ -1400,7 +1353,11 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           !needsStepfunPaygRepair(latest.data, current)) {
         throw new Error("服务商配置刚刚有变化，请重新测试一次。");
       }
-      await saveConfig.mutateAsync(stepfunPaygRepairUpdate(latest.data));
+      const plan = planProviderWrite(latest.data, catalog.providers, envVars, {
+        update: stepfunPaygRepairUpdate(latest.data),
+      });
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+      await saveConfig.mutateAsync(plan.patch);
       if (!isScopeActive(startGen)) return;
       rememberLastUsedModel({ model: current.model, provider: desktopRuntimeProvider("stepfun"), providerName: selectedProvider.name });
       setSavedFlashFor("stepfun");
@@ -1413,7 +1370,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     }
   };
 
-  const handleAddCustom = () => {
+  const handleAddCustom = async () => {
     if (!config) return;
     setCustomSaveError("");
     const name = customForm.name.trim();
@@ -1434,7 +1391,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     const existingIds = new Set(allProviders.map((p) => p.id));
     let candidate = `custom:${slug || "endpoint"}`;
     let suffix = 2;
-    while (existingIds.has(candidate)) {
+    while (existingIds.has(candidate) || existingIds.has(candidate.slice(7))) {
       candidate = `custom:${slug || "endpoint"}-${suffix++}`;
     }
     // 本地部署（LM Studio / Ollama / vLLM …）只有 OpenAI 兼容接口；
@@ -1454,38 +1411,87 @@ function ModelsSectionInner({ profile }: { profile: string }) {
       models: [{ id: model, supportsTools: true }],
       isCustom: true,
     };
-    const nextConfig = buildProviderOrderUpdate(
-      buildProviderConfigUpdate(config, preset, { apiKey, baseUrl, model, contextWindow }),
-      [candidate, ...orderedProviders.map((provider) => provider.id)],
-    );
     const startGen = getProfileSwitchGeneration();
-    saveConfig.mutate(
-      nextConfig,
-      {
-        onSuccess: async () => {
-          if (!isScopeActive(startGen)) return;
-          if (profile === "default") {
-            void syncDefaultModelToFollowingAgents({
-              config: nextConfig,
-              providerId: candidate,
-              modelChanged: true,
-            });
-          }
-          rememberLastUsedModel({ model, provider: candidate, providerName: name });
-          try { await setRuntimeModel(model, candidate); } catch (error) {
-            console.warn("保存自定义主模型后热切换失败", error);
-          }
-          if (!isScopeActive(startGen)) return;
-          selectProvider(candidate);
-          closeCustomForm();
-          setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+    setCustomSaving(true);
+    try {
+      const plan = planProviderWrite(config, catalog.providers, envVars, {
+        changes: [{ preset, input: { apiKey, baseUrl, model, contextWindow }, current: true }],
+        order: [candidate, ...orderedProviders.map((p) => p.id)],
+      });
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+      const nextConfig = plan.patch;
+      saveConfig.mutate(
+        nextConfig,
+        {
+          onSuccess: async () => {
+            if (!isScopeActive(startGen)) return;
+            if (profile === "default") {
+              void syncDefaultModelToFollowingAgents({
+                config: nextConfig,
+                envUpdates: plan.selectedEnv ? [plan.selectedEnv] : undefined,
+                providerId: candidate,
+                modelChanged: true,
+              });
+            }
+            rememberLastUsedModel({ model, provider: candidate, providerName: name });
+            try { await setRuntimeModel(model, candidate); } catch (error) {
+              console.warn("保存自定义主模型后热切换失败", error);
+            }
+            if (!isScopeActive(startGen)) return;
+            selectProvider(candidate);
+            closeCustomForm();
+            setProviderForm({ apiKey: "", baseUrl, model, contextWindow });
+          },
+          onError: (error) => {
+            if (!isScopeActive(startGen)) return;
+            setCustomSaveError(error instanceof Error ? error.message : String(error || "添加服务商失败，请重试"));
+          },
         },
-        onError: (error) => {
-          if (!isScopeActive(startGen)) return;
-          setCustomSaveError(error instanceof Error ? error.message : String(error || "添加服务商失败，请重试"));
-        },
-      },
-    );
+      );
+    } catch (error) {
+      if (isScopeActive(startGen)) setCustomSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (isScopeActive(startGen)) setCustomSaving(false);
+    }
+  };
+
+  const removeCustom = async (provider: ProviderPreset, remove: "provider" | "key", gen: number) => {
+    if (!config) return;
+    const plan = planProviderWrite(config, catalog.providers, envVars, {
+      remove, preset: provider, current: currentProviderId === provider.id,
+    });
+    const active = () => isScopeActive(gen);
+    if (!await writeProviderEnv(plan, setEnv.mutateAsync, active)) return;
+    const result = await saveConfig.mutateAsync(plan.patch);
+    if (result?.ok === false) throw new Error("配置未保存，已保留原密钥。");
+    if (plan.deleteEnv && active()) {
+      try {
+        const deleted = await deleteEnv.mutateAsync(plan.deleteEnv);
+        if (deleted?.ok === false) throw new Error("删除失败");
+      } catch {
+        throw new Error(`配置已更新，但环境变量 ${plan.deleteEnv} 未能清除，请在环境变量页面检查。`);
+      }
+    }
+  };
+
+  const handleClearKey = async () => {
+    if (!selectedProvider?.isCustom) return;
+    const gen = getProfileSwitchGeneration();
+    const confirmed = await confirm({
+      title: "清除已保存密钥", body: `清除「${selectedProvider.name}」的密钥？需要鉴权的请求将暂时无法使用。`,
+      confirmLabel: "确认清除", danger: true,
+    });
+    if (!confirmed || !isScopeActive(gen)) return;
+    setProviderSavePending(true);
+    setProviderSaveError("");
+    try {
+      await removeCustom(selectedProvider, "key", gen);
+      if (isScopeActive(gen)) setProviderForm(prev => ({ ...prev, apiKey: "" }));
+    } catch (error) {
+      if (isScopeActive(gen)) setProviderSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (isScopeActive(gen)) setProviderSavePending(false);
+    }
   };
 
   const handleDeleteSelectedProvider = async () => {
@@ -1514,7 +1520,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
     setProviderDeletePending(true);
     setProviderSaveError("");
     try {
-      await saveConfig.mutateAsync(buildCustomProviderDeleteUpdate(config, providerId));
+      await removeCustom(selectedProvider, "provider", startGen);
       if (!isScopeActive(startGen)) return;
       if (nextSelectedProviderId) selectProvider(nextSelectedProviderId);
     } catch (error) {
@@ -1895,6 +1901,12 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                             前往官网 ↗
                           </Button>
                         )}
+                        {selectedProvider.isCustom && selectedHasCredentials && (
+                          <Button type="button" variant="outline" tone="danger" onClick={handleClearKey}
+                            disabled={providerSavePending || providerSetCurrentPending || providerDeletePending || !envVars}>
+                            清除已保存密钥
+                          </Button>
+                        )}
                         {selectedProvider.isCustom && (
                           <Button
                             type="button"
@@ -2149,6 +2161,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           <Dialog.Content
             className={s.customProviderModal}
             aria-describedby={undefined}
+            onPointerDownOutside={(event) => event.preventDefault()}
+            onInteractOutside={(event) => event.preventDefault()}
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) event.preventDefault();
             }}
@@ -2353,8 +2367,9 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 type="button"
                 variant="solid"
                 tone="accent"
-                loading={saveConfig.isPending}
+                loading={saveConfig.isPending || customSaving}
                 disabled={
+                  customSaving || saveConfig.isPending ||
                   !customForm.name.trim() ||
                   !customForm.baseUrl.trim() ||
                   !customBaseUrlValid ||

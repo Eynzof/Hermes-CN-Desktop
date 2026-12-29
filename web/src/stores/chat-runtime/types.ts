@@ -122,6 +122,7 @@ export interface RetryWaitState {
 export interface ChatSessionRuntime {
   /** Captured at attachment/send, independent of the most recently visited profile. */
   ownerProfile?: string;
+  sessionTitle?: { id: string; title: string; ownerKey: string };
   executionGeneration?: number;
   authorityEpoch?: number;
   /** Counts distinct locally submitted turns even after their optimistic rows have drained. */

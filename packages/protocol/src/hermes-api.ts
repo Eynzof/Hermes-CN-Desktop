@@ -1981,6 +1981,11 @@ export const GatewayKnownEvent = z.discriminatedUnion("type", [
     payload: z.object({ skin: z.unknown().optional() }).passthrough().optional(),
   }).passthrough(),
   z.object({
+    type: z.literal("session.title"),
+    session_id: z.string(),
+    payload: z.object({ session_id: z.string(), title: z.string() }),
+  }).passthrough(),
+  z.object({
     type: z.literal("session.info"),
     session_id: z.string(),
     payload: z.object({

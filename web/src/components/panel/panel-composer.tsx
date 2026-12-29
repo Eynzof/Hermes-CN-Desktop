@@ -27,6 +27,7 @@ import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
 import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { buildPickerDefaultUpdate } from "@/lib/provider-catalog";
+import { planProviderWrite, putProviderEnv, readProviderEnv, writeProviderEnv } from "@/lib/provider-settings-write";
 import { resolveModelContextWindow } from "@/lib/model-context";
 import { useLastUsedModel, rememberLastUsedModel } from "@/lib/last-used-model";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
@@ -344,9 +345,14 @@ export function PanelComposer() {
 
   const onSelectAndSetDefault = useCallback(async (selection: ComposerModelSelection) => {
     if (!config) throw new Error("配置还没加载完，请稍后再试");
-    await saveConfig.mutateAsync(buildPickerDefaultUpdate(config, selection));
-    onModelSelect(selection);
-  }, [config, onModelSelect, saveConfig]);
+    const update = buildPickerDefaultUpdate(config, selection);
+    const env = update.providers ? await readProviderEnv(activeProfile) : undefined;
+    const plan = planProviderWrite(config, [], env, { update });
+    const active = () => isCurrentProfileGeneration(profileSwitchGen);
+    if (!await writeProviderEnv(plan, item => putProviderEnv(activeProfile, item), active)) return;
+    await saveConfig.mutateAsync(plan.patch);
+    if (active()) onModelSelect(selection);
+  }, [activeProfile, config, onModelSelect, profileSwitchGen, saveConfig]);
 
   const hasUsableModel = hasConfiguredModel(modelInfo) || Boolean(selectedModel);
 

@@ -70,10 +70,12 @@ export function configYaml() {
       "  mode: manual",
       "dashboard:",
       "  sessions: gateway",
-      "auxiliary:",
-      "  title_generation:",
-      "    enabled: false",
     ] : []),
+    // The fake model echoes workspace context into generated titles.
+    // Keep the first-message preview visible for session lookups.
+    "auxiliary:",
+    "  title_generation:",
+    "    enabled: false",
     "compression:",
     "  enabled: false",
     "",

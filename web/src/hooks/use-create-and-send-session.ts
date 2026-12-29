@@ -8,7 +8,7 @@ import type {
 } from "@/components/chat/composer-types";
 import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 import { rememberSessionModelOverride } from "@/lib/session-model-override";
-import { titleFromPrompt, titleWithSessionSuffix } from "@/lib/session-title";
+import { titleFromPrompt } from "@/lib/session-title";
 import { useSubmitRecoverablePrompt } from "@/hooks/use-submit-recoverable-prompt";
 import { confirmSessionModel, ModelSelectionCancelled } from "@/lib/confirm-session-model";
 import { useOptionalConfirm } from "@/lib/use-confirm";
@@ -56,7 +56,7 @@ export function useCreateAndSendSession() {
   const gateway = useGateway();
   const submitPrompt = useSubmitRecoverablePrompt(gateway);
   const confirm = useOptionalConfirm()?.confirm ?? declineGuardedModel;
-  const { createSession, adoptCreatedSession, closeSession, setSessionModel, setSessionTitle, clearModelConfirmToken } = gateway;
+  const { createSession, adoptCreatedSession, closeSession, setSessionModel, clearModelConfirmToken } = gateway;
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
 
   return useCallback(async (
@@ -224,19 +224,6 @@ export function useCreateAndSendSession() {
       throw error;
     }
 
-    if (title) {
-      void setSessionTitle(sessionId, title, ownerProfile).catch((titleError) => {
-        const fallbackTitle = titleWithSessionSuffix(title, sessionId);
-        if (!fallbackTitle || fallbackTitle === title) {
-          console.warn("Failed to set session title:", titleError);
-          return;
-        }
-        void setSessionTitle(sessionId, fallbackTitle, ownerProfile).catch(() => {
-          console.warn("Failed to set fallback session title:", titleError);
-        });
-      });
-    }
-
     return sessionId;
   }, [
     adoptCreatedSession,
@@ -247,7 +234,6 @@ export function useCreateAndSendSession() {
     navigate,
     setActiveSessionId,
     setSessionModel,
-    setSessionTitle,
     store,
     submitPrompt,
   ]);

@@ -349,3 +349,14 @@ it("closes an unopened session under its owner on non-cancellation errors", asyn
   expect(gateway.closeSession).toHaveBeenCalledExactlyOnceWith("new-session", "reviewer");
   expect(gateway.sendPrompt).not.toHaveBeenCalled();
 });
+
+it("uses the first prompt as an optimistic title without claiming a user rename", async () => {
+  const { result } = renderHook(() => useCreateAndSendSession(), { wrapper });
+  const onBeforeOpen = vi.fn();
+  await act(async () => {
+    await result.current({ text: "请写一个例子", attachments: [] }, { updateAttachment: vi.fn() }, { onBeforeOpen });
+  });
+  expect(onBeforeOpen).toHaveBeenCalledWith("new-session", { title: "请写一个例子" });
+  expect(gateway.sendPrompt).toHaveBeenCalledOnce();
+  expect(gateway.setSessionTitle).not.toHaveBeenCalled();
+});

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { DocImageBrokenIcon } from "@hermes/icons";
-import { isLikelyLocalFilePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
+import { isLikelyLocalFilePath, mediaImagePath, normalizeLocalFilePath, safeImageSrc } from "@/lib/message-images";
 import { fetchMediaDataUrl } from "@/lib/transport";
 import type { ChatImageItem } from "./chat-types";
 import s from "./message-timeline.module.css";
+
+export const MediaProfileContext = createContext<string | null | undefined>(undefined);
 
 interface MessageImageProps {
   image: ChatImageItem;
@@ -56,40 +58,42 @@ function ImagePlaceholder({
 }
 
 export function MessageImage({ image }: MessageImageProps) {
+  const profile = useContext(MediaProfileContext);
   const [failedSrc, setFailedSrc] = useState<string>();
   const [localImage, setLocalImage] = useState<{
-    path: string;
+    key: string;
     src?: string;
     failed?: boolean;
   }>();
   const directSrc = useMemo(() => safeImageSrc(image.url), [image.url]);
-  const localPath = useMemo(() => {
-    const source = image.url?.trim();
-    return !directSrc && source && isLikelyLocalFilePath(source) ? normalizeLocalFilePath(source) : undefined;
-  }, [directSrc, image.url]);
+  const source = image.url?.trim() ?? "";
+  const gatewayPath = mediaImagePath(source);
+  const localPath = gatewayPath ?? (!directSrc && isLikelyLocalFilePath(source)
+    ? normalizeLocalFilePath(source) : undefined);
+  const key = localPath ? JSON.stringify([profile, source]) : undefined;
   const label = imageLabel(image);
 
   useEffect(() => {
-    if (!localPath) {
+    if (!localPath || !key) {
       setLocalImage(undefined);
       return;
     }
 
     let active = true;
-    setLocalImage({ path: localPath });
-    void fetchMediaDataUrl(localPath).then((dataUrl) => {
+    setLocalImage({ key });
+    void fetchMediaDataUrl(localPath, profile, Boolean(gatewayPath)).then((dataUrl) => {
       if (!active) return;
       const src = safeImageSrc(dataUrl);
-      setLocalImage(src ? { path: localPath, src } : { path: localPath, failed: true });
+      setLocalImage(src ? { key, src } : { key, failed: true });
     }).catch(() => {
-      if (active) setLocalImage({ path: localPath, failed: true });
+      if (active) setLocalImage({ key, failed: true });
     });
     return () => {
       active = false;
     };
-  }, [localPath]);
+  }, [gatewayPath, key, localPath, profile]);
 
-  const resolvedLocal = localImage?.path === localPath ? localImage : undefined;
+  const resolvedLocal = localImage?.key === key ? localImage : undefined;
   const src = directSrc || resolvedLocal?.src;
 
   if (localPath && !resolvedLocal?.failed && !src) {

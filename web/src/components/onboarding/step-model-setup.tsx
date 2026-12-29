@@ -15,11 +15,12 @@ import { rememberLastUsedModel } from "@/lib/last-used-model";
 import { RECOMMENDED_LOCAL_CONTEXT_LENGTH } from "@/lib/local-provider-context";
 import { hasConfiguredModel, translateOnboardingProbeError } from "@/lib/onboarding-state";
 import {
-  buildProviderConfigUpdate, buildProviderOrderUpdate, customProviderPresetsFromConfig,
+  customProviderPresetsFromConfig,
   desktopRuntimeProvider, detectCustomApiModeFromUrl, getProviderCredentialPreview,
   getProviderEntry, getStoredProviderApiKey, providerApiKeyLabels,
   providerHasSavedCredentials, sortProvidersForModelsPage, type ProviderPreset,
 } from "@/lib/provider-catalog";
+import { planProviderWrite, writeProviderEnv } from "@/lib/provider-settings-write";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import {
   probeAnthropicMessagesProvider,
@@ -380,8 +381,7 @@ function StepModelSetupInner({
         const prevModel = config.model && typeof config.model === "object" && !Array.isArray(config.model)
           ? (config.model as Record<string, unknown>) : {};
         const nextConfig = {
-          ...config,
-          model: { ...prevModel, provider: targetProvider, default: targetModel, base_url: null, api_key: null },
+          model: { ...prevModel, provider: targetProvider, default: targetModel, base_url: null, api_key: null, key_env: null, api_key_env: null },
         };
         await saveConfig.mutateAsync(nextConfig);
         if (!isScopeActive(startGen)) return;
@@ -414,17 +414,14 @@ function StepModelSetupInner({
 
       setSaving(true);
       try {
-        const envUpdates: Array<{ key: string; value: string }> = [];
-        if (trimmedKey && isWritableEnvKey(activeCatalogPreset.apiKeyLabel)) {
-          await setEnv.mutateAsync({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
-          if (!isScopeActive(startGen)) return;
-          envUpdates.push({ key: activeCatalogPreset.apiKeyLabel, value: trimmedKey });
-        }
-        const nextConfig = buildProviderConfigUpdate(config, activeCatalogPreset, {
-          apiKey: trimmedKey,
-          baseUrl: activeCatalogPreset.baseUrl,
-          model: targetModel,
+        const plan = planProviderWrite(config, catalog.providers, envVars, {
+          changes: [{ preset: activeCatalogPreset, current: true, input: {
+            apiKey: trimmedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel,
+          } }],
         });
+        if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+        const envUpdates = plan.selectedEnv ? [plan.selectedEnv] : undefined;
+        const nextConfig = plan.patch;
         await saveConfig.mutateAsync(nextConfig);
         if (!isScopeActive(startGen)) return;
         void syncDefaultModelToFollowingAgents({ envUpdates, config: nextConfig, providerId: activeCatalogPreset.id, modelChanged: true });
@@ -473,7 +470,7 @@ function StepModelSetupInner({
       const existingIds = new Set(allProviders.map((item) => item.id));
       let candidate = `custom:${slug || "endpoint"}`;
       let suffix = 2;
-      while (existingIds.has(candidate)) candidate = `custom:${slug || "endpoint"}-${suffix++}`;
+      while (existingIds.has(candidate) || existingIds.has(candidate.slice(7))) candidate = `custom:${slug || "endpoint"}-${suffix++}`;
 
       const apiMode = isLocal ? "chat_completions" : detectedCustomApiMode;
       const presetName = isLocal ? `${activeLocalPreset.name} 本机模型` : `自定义接口 (${host})`;
@@ -482,13 +479,18 @@ function StepModelSetupInner({
         baseUrl, apiMode, transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
         apiKeyLabel: "API Key", defaultModel: model, models: [{ id: model, supportsTools: true }], isCustom: true,
       };
-      const nextConfig = buildProviderOrderUpdate(
-        buildProviderConfigUpdate(config, customPreset, { apiKey: key, baseUrl, model, contextWindow }),
-        [candidate, ...allProviders.map((item) => item.id)],
-      );
+      const plan = planProviderWrite(config, catalog.providers, envVars, {
+        changes: [{ preset: customPreset, input: { apiKey: key, baseUrl, model, contextWindow }, current: true }],
+        order: [candidate, ...allProviders.map((item) => item.id)],
+      });
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+      const nextConfig = plan.patch;
       await saveConfig.mutateAsync(nextConfig);
       if (!isScopeActive(startGen)) return;
-      void syncDefaultModelToFollowingAgents({ config: nextConfig, providerId: candidate, modelChanged: true });
+      void syncDefaultModelToFollowingAgents({
+        config: nextConfig, providerId: candidate, modelChanged: true,
+        envUpdates: plan.selectedEnv ? [plan.selectedEnv] : undefined,
+      });
       rememberLastUsedModel({ model, provider: candidate, providerName: presetName });
       try { await setRuntimeModel(model, candidate); } catch { /* best-effort live switch */ }
       if (isScopeActive(startGen)) onSaved();

@@ -1,3 +1,5 @@
+import { BUILTIN_CN_PROVIDERS } from "./builtin-cn";
+import { BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS } from "./builtin-global";
 import type {
   CurrentEndpoint,
   CurrentProviderSelection,
@@ -172,12 +174,18 @@ function cleanModels(models: ProviderCatalogModel[]): Record<string, Record<stri
   );
 }
 
+const builtinIds = new Set([...BUILTIN_CN_PROVIDERS, ...BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS].map(p => p.id));
+
 function providerConfigKey(config: Record<string, any> | undefined, providerId: string): string | undefined {
   const providers = asRecord(config?.providers);
   if (Object.hasOwn(providers, providerId)) return providerId;
   const bareId = providerId.replace(/^custom:/i, "");
-  if (bareId !== providerId && Object.hasOwn(providers, bareId)) return bareId;
-  return undefined;
+  if (bareId === providerId) return undefined;
+  // The custom card builder skips registered bare ids. A legacy custom
+  // card of the same name must never read, overwrite or delete that row.
+  if (builtinIds.has(bareId)) return undefined;
+  if (Object.hasOwn(providers, bareId)) return bareId;
+  return Object.keys(providers).find(key => normalizeCustomProviderId(key) === providerId);
 }
 
 function legacyCustomProviderIndex(config: Record<string, any> | undefined, providerId: string): number {
@@ -204,14 +212,30 @@ export function desktopRuntimeProvider(catalogId: string): string {
   return catalogId === "stepfun" ? "custom:stepfun" : catalogId;
 }
 
+/** A bare custom route can be active under its stored id. A real built-in
+ * must still be distinct from a custom card that happens to share its name. */
+export function modelProviderId(config: Record<string, any> | undefined, value: unknown): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  if (!id || builtinIds.has(id)) return id;
+  const custom = normalizeCustomProviderId(id);
+  if (providerConfigKey(config, custom) || legacyCustomProviderIndex(config, custom) >= 0) return custom;
+  return id;
+}
+
+export function inlineProviderApiKey(entry: Record<string, unknown> | undefined): string {
+  return [entry?.api_key, entry?.apiKey]
+    .find((value): value is string => typeof value === "string" && Boolean(value.trim()))?.trim() ?? "";
+}
+
 /** Only reuse a top-level credential when the current model belongs to this provider. */
 export function getStoredProviderApiKey(config: Record<string, any>, providerId: string): string {
-  const entryKey = getProviderEntry(config, providerId).api_key;
-  if (typeof entryKey === "string" && entryKey.trim()) return entryKey.trim();
+  const entryKey = inlineProviderApiKey(getProviderEntry(config, providerId));
+  if (entryKey) return entryKey;
   const model = asRecord(config.model);
-  if ((model.provider !== providerId && model.provider !== desktopRuntimeProvider(providerId)) || typeof model.api_key !== "string") return "";
+  const current = modelProviderId(config, model.provider);
+  if (current !== providerId && current !== desktopRuntimeProvider(providerId)) return "";
   if (providerId === "stepfun" && !isStepfunPaygUrl(model.base_url)) return "";
-  return model.api_key.trim();
+  return inlineProviderApiKey(model);
 }
 
 function bindStepfunPaygKey(entry: Record<string, any>): void {
@@ -225,18 +249,20 @@ export function needsStepfunPaygRepair(config: Record<string, any> | undefined, 
     isStepfunPaygUrl(current.base_url) && isStepfunPaygUrl(getProviderEntry(config, "stepfun").base_url);
 }
 
+// A sparse row for planProviderWrite. Core replaces the entire providers
+// block, so only the profile-aware writer can safely assemble the final map.
 function stepfunPaygProviderUpdate(config: Record<string, any>): Record<string, any> {
   const entry = getProviderEntry(config, "stepfun");
-  if (!entry.base_url) return {};
-  const expectedEnv = entry.api_key ? undefined : "STEP_API_KEY";
-  if (entry.key_env === expectedEnv && !entry.api_key_env) return {};
-  const updated = { ...entry };
-  bindStepfunPaygKey(updated);
-  return { providers: { ...config.providers, stepfun: updated } };
+  if (!entry.base_url || (entry.key_env === "STEP_API_KEY" && !entry.api_key_env &&
+      !Object.hasOwn(entry, "api_key") && !Object.hasOwn(entry, "apiKey"))) return {};
+  return { providers: { stepfun: withProviderKeyEnv(entry, "STEP_API_KEY") } };
 }
 
 export function stepfunPaygRepairUpdate(config: Record<string, any>): Record<string, any> {
-  return { ...stepfunPaygProviderUpdate(config), model: { provider: desktopRuntimeProvider("stepfun") } };
+  return {
+    ...stepfunPaygProviderUpdate(config),
+    model: { provider: desktopRuntimeProvider("stepfun"), api_key: null, api_key_env: null, key_env: "STEP_API_KEY" },
+  };
 }
 
 export function buildPickerDefaultUpdate(
@@ -247,21 +273,34 @@ export function buildPickerDefaultUpdate(
   const model = { ...asRecord(config.model), provider, default: selection.model };
   if (provider === "stepfun") {
     // The bare CLI identity resolves its URL and subscription key from Core.
-    return { model: { ...model, base_url: null, api_key: null } };
+    return { model: { ...model, base_url: null, api_key: null, key_env: null, api_key_env: null } };
   }
-  if (provider !== "custom:stepfun" && provider !== "stepfun-step-plan") return { ...config, model };
-  const entry = getProviderEntry(config, provider);
+  if (provider !== "custom:stepfun" && provider !== "stepfun-step-plan") {
+    const entry = getProviderEntry(config, provider ?? "");
+    return { model: { ...model, api_key: null, key_env: providerKeyEnv(entry) || null, api_key_env: null } };
+  }
+  const entry = getProviderEntry(config, provider === "custom:stepfun" ? "stepfun" : provider);
   // Dashboard merges model fields. Replace the previous endpoint and credential
   // together when the same model is offered by both billing plans.
   return {
     ...(provider === "custom:stepfun" ? stepfunPaygProviderUpdate(config) : {}),
-    model: { ...model, base_url: entry.base_url || null, api_key: entry.api_key || null },
+    model: {
+      ...model, base_url: entry.base_url || null, api_key: null, api_key_env: null,
+      key_env: provider === "custom:stepfun" ? "STEP_API_KEY" : providerKeyEnv(entry) || null,
+    },
   };
 }
 
-function providerKeyForSave(config: Record<string, any>, id: string, entry: Record<string, any>): string {
-  if (id === "stepfun" || id === "stepfun-step-plan") return getStoredProviderApiKey(config, id);
-  return String(entry.api_key || asRecord(config.model).api_key || "");
+export function providerKeyEnv(entry: Record<string, any>): string {
+  return [entry.key_env, entry.api_key_env, entry.keyEnv, entry.apiKeyEnv]
+    .find(v => typeof v === "string" && v.trim())?.trim() ?? "";
+}
+
+export function withProviderKeyEnv(entry: Record<string, any>, keyEnv?: string | null) {
+  const result = { ...entry };
+  for (const field of ["api_key", "apiKey", "key_env", "api_key_env", "keyEnv", "apiKeyEnv"]) delete result[field];
+  if (keyEnv) result.key_env = keyEnv;
+  return result;
 }
 
 export function maskSecretPreview(value: string): string {
@@ -298,11 +337,11 @@ export function getProviderCredentialPreview(
     if (previewFromProviderEnv) return previewFromProviderEnv;
   }
 
-  const previewFromEntryEnv = envPreview(envVars, String(entry.key_env || ""));
+  const previewFromEntryEnv = envPreview(envVars, providerKeyEnv(entry));
   if (previewFromEntryEnv) return previewFromEntryEnv;
 
-  const rawApiKey = typeof entry.api_key === "string" ? entry.api_key : "";
-  return rawApiKey.trim() ? maskSecretPreview(rawApiKey) : undefined;
+  const rawApiKey = inlineProviderApiKey(entry);
+  return rawApiKey ? maskSecretPreview(rawApiKey) : undefined;
 }
 
 export function providerHasSavedCredentials(
@@ -313,12 +352,12 @@ export function providerHasSavedCredentials(
 ): boolean {
   const entry = getProviderEntry(config, providerId);
   if (provider && providerApiKeyLabels(provider).some((key) => envVars?.[key]?.is_set)) return true;
-  const keyEnv = typeof entry.key_env === "string" ? entry.key_env : "";
+  const keyEnv = providerKeyEnv(entry);
   if (keyEnv && envVars?.[keyEnv]?.is_set) return true;
   const baseUrl = typeof entry.base_url === "string" ? entry.base_url : provider?.baseUrl ?? "";
   const model = typeof entry.model === "string" ? entry.model : provider?.defaultModel ?? "";
   if (provider?.isCustom && baseUrl && model && isLocalProviderBaseUrl(baseUrl)) return true;
-  return Boolean(entry.api_key || entry.key_env);
+  return Boolean(getStoredProviderApiKey(config ?? {}, providerId) || keyEnv);
 }
 
 export function buildProviderConfigUpdate(
@@ -335,11 +374,7 @@ export function buildProviderSettingsUpdate(
   preset: ProviderPreset,
   input: ProviderConfigInput,
 ): Record<string, any> {
-  const providers = asRecord(config.providers);
-  const configKey = providerConfigKey(config, preset.id);
-  const legacyIndex = configKey ? -1 : legacyCustomProviderIndex(config, preset.id);
   const existingProvider = getProviderEntry(config, preset.id);
-  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || preset.baseUrl;
   const model = input.model.trim() || preset.defaultModel;
   const providerEntry: Record<string, any> = {
@@ -352,10 +387,22 @@ export function buildProviderSettingsUpdate(
     models: cleanModels(preset.models),
   };
 
-  if (nextApiKey) providerEntry.api_key = nextApiKey;
-  else delete providerEntry.api_key;
-  if (preset.id === "stepfun") bindStepfunPaygKey(providerEntry);
+  const keyEnv = input.keyEnv !== undefined ? input.keyEnv
+    : input.apiKey.trim() && !preset.isCustom ? preset.apiKeyLabel : providerKeyEnv(existingProvider);
+  if (input.apiKey.trim() && !keyEnv) throw new Error("请先将 API Key 保存到环境变量。");
+  const next = input.keyEnv !== undefined || keyEnv
+    ? withProviderKeyEnv(providerEntry, keyEnv)
+    : providerEntry;
+  if (preset.id === "stepfun") bindStepfunPaygKey(next);
+  return replaceProviderEntry(config, preset.id, next);
+}
 
+export function replaceProviderEntry(
+  config: Record<string, any>, id: string, providerEntry: Record<string, any>,
+): Record<string, any> {
+  const providers = asRecord(config.providers);
+  const configKey = providerConfigKey(config, id);
+  const legacyIndex = configKey ? -1 : legacyCustomProviderIndex(config, id);
   if (legacyIndex >= 0) {
     const customProviders = [...config.custom_providers];
     customProviders[legacyIndex] = providerEntry;
@@ -369,7 +416,7 @@ export function buildProviderSettingsUpdate(
     ...config,
     providers: {
       ...providers,
-      [configKey ?? preset.id]: providerEntry,
+      [configKey ?? id]: providerEntry,
     },
   };
 }
@@ -381,14 +428,12 @@ export function buildCurrentModelConfigUpdate(
 ): Record<string, any> {
   const existingProvider = getProviderEntry(config, preset.id);
   const existingModel = asRecord(config.model);
-  const nextApiKey = input.apiKey.trim() || providerKeyForSave(config, preset.id, existingProvider);
   const baseUrl = input.baseUrl.trim() || String(existingProvider.base_url || preset.baseUrl);
   const model = input.model.trim() || String(existingProvider.model || preset.defaultModel);
 
-  // The Dashboard merges model subkeys. An env-only selection must clear the previous inline key.
-  const modelCredentials: Record<string, unknown> = {};
-  if (nextApiKey) modelCredentials.api_key = nextApiKey;
-  else if (preset.id === "stepfun" || preset.id === "stepfun-step-plan") modelCredentials.api_key = null;
+  // Core replaces the provider map but deep-merges model. Omission would
+  // leave the previous provider's inline key or alias active.
+  const keyEnv = input.keyEnv !== undefined ? input.keyEnv : providerKeyEnv(existingProvider) || null;
 
   return {
     ...config,
@@ -398,7 +443,9 @@ export function buildCurrentModelConfigUpdate(
       default: model,
       base_url: baseUrl,
       api_mode: preset.apiMode,
-      ...modelCredentials,
+      api_key: null,
+      api_key_env: null,
+      key_env: keyEnv,
     },
     // 顶层字段，由后端 _denormalize_config_from_web() 落盘为 model.context_length。
     // 覆盖值绑定「当前模型」语义：切到新模型时用户没填即写回 0，自动重置旧覆盖，

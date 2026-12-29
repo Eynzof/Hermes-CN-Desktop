@@ -6,6 +6,7 @@ import {
   CtrlPlusIcon,
   ImRefreshIcon,
   NavExternalIcon,
+  NavNewChatIcon,
   SysLockIcon,
 } from "@hermes/icons";
 import type { GitBranch, Worktree } from "@/lib/runtime";
@@ -18,6 +19,7 @@ import s from "./worktree-panel.module.css";
 interface WorktreePanelProps {
   /** The project's directory — treated as the repo root. */
   repoPath: string;
+  onNewChat: (path: string) => void;
 }
 
 function basename(path: string): string {
@@ -31,7 +33,7 @@ function openInFinder(path: string): void {
 // Backend-authoritative git worktree integration for a project (issue #327):
 // the repo's live worktrees + branch list, with create / remove / switch /
 // checkout, mirroring the upstream desktop "Start work" flow.
-export function WorktreePanel({ repoPath }: WorktreePanelProps) {
+export function WorktreePanel({ repoPath, onNewChat }: WorktreePanelProps) {
   const wt = useWorktrees(repoPath);
   const [newName, setNewName] = useState("");
   const { confirm } = useConfirm();
@@ -124,6 +126,16 @@ export function WorktreePanel({ repoPath }: WorktreePanelProps) {
                 </span>
               </span>
               <span className={s.rowActions}>
+                <button
+                  type="button"
+                  className={s.iconBtn}
+                  onClick={() => onNewChat(tree.path)}
+                  disabled={wt.busy || wt.loading || !tree.path}
+                  title="新建对话"
+                  aria-label="新建对话"
+                >
+                  <NavNewChatIcon size={12} aria-hidden />
+                </button>
                 <button
                   type="button"
                   className={s.iconBtn}

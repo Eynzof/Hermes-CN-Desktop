@@ -4,6 +4,8 @@ import { createStore } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
 import { SessionBindings } from "@hermes/gateway-client";
+import { chatSessionSummaryMapAtom, mergeLiveRuntimeSummaries } from "@/lib/session-activity";
+import { invalidateAttachedSessions, rememberSessionMapping } from "@/lib/session-map";
 import { parseGatewayFrameParams } from "@/lib/gateway-client-types";
 import { __resetGatewayRuntimeForTests, acquireGatewayRuntime } from "@/lib/gateway-runtime";
 import { __resetSessionProfilesForTests, rememberSessionProfile } from "@/lib/session-profile";
@@ -30,6 +32,7 @@ vi.mock("@/lib/gateway-client", async (importOriginal) => {
 
 afterEach(() => {
   __resetGatewayRuntimeForTests();
+  invalidateAttachedSessions();
   __resetSessionRouteStoreForTests();
   mockClient.current = null;
   __resetSessionProfilesForTests();
@@ -84,7 +87,7 @@ function setupFakeRuntime(
 
   const queryClient = new QueryClient();
   const release = acquireGatewayRuntime(store, queryClient);
-  return { emitRawFrame, emitState, release, tracker };
+  return { emitRawFrame, emitState, release, tracker, queryClient };
 }
 
 describe("gateway-runtime real Core frame correlation, replay_epoch routing & session_seq watermark (P1-1, P1-2, P1-3, P1-4, P2-2)", () => {
@@ -583,4 +586,50 @@ describe("gateway-runtime real Core frame correlation, replay_epoch routing & se
       .toContainEqual({ type: "text", text: "only in live buffer" });
     release();
   });
+});
+
+it("applies session.title to the verified stored id and profile only, ignoring stale or foreign frames", () => {
+  const store = createStore();
+  const { emitRawFrame, tracker, queryClient, release } = setupFakeRuntime(store);
+  const binding = { replay_epoch: "a", subscription_id: "a1" };
+  tracker.noteSessionResult("session.resume", "live", binding, "work");
+  tracker.noteSessionResult("session.resume", "live", { replay_epoch: "b", subscription_id: "b1" }, "other");
+  rememberSessionMapping("live", "stored", "work", binding);
+  store.set(chatRuntimeBySessionAtom, { live: { ...createEmptyChatRuntime(), streamStatus: "streaming" } });
+  store.set(mountedSessionOwnerAtom, { profile: "work", sessionIds: ["live", "stored"] });
+  for (const profile of ["work", "other"]) {
+    queryClient.setQueryData(["sessions", profile, 20, 0, "active"], {
+      sessions: [{ id: "stored", profile, title: "old" }, { id: "another", title: "keep" }],
+    });
+    queryClient.setQueryData(["session", profile, "stored"], { id: "stored", title: "old" });
+  }
+  const emit = (title: string, seq: number, session_id = "stored", replay_epoch = "a") =>
+    emitRawFrame({ type: "session.title", session_id: "live", replay_epoch, session_seq: seq,
+      payload: { session_id, title } });
+  emit("instant", 10);
+  expect(mergeLiveRuntimeSummaries([], store.get(chatSessionSummaryMapAtom))).toMatchObject([
+    { id: "stored", profile: "work", title: "instant" },
+  ]);
+  emit("自动标题", 11);
+  emit("stale", 9);
+  emit("wrong id", 12, "another");
+  emit("wrong profile", 13, "stored", "b");
+  emit("   ", 14);
+  const original = window.__HERMES_RUNTIME__;
+  try {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "remote", apiBaseUrl: "https://other.example" };
+    emit("wrong backend", 15);
+    expect(mergeLiveRuntimeSummaries([], store.get(chatSessionSummaryMapAtom))).toEqual([]);
+  } finally {
+    window.__HERMES_RUNTIME__ = original;
+  }
+  expect(store.get(chatRuntimeBySessionAtom).live).toMatchObject({ ownerProfile: "work", sessionTitle: { id: "stored", title: "自动标题" } });
+  for (const profile of ["work", "other"]) {
+    const title = profile === "work" ? "自动标题" : "old";
+    expect(queryClient.getQueryData(["session", profile, "stored"])).toMatchObject({ title });
+    expect(queryClient.getQueryData(["sessions", profile, 20, 0, "active"])).toMatchObject({
+      sessions: [{ title }, { title: "keep" }],
+    });
+  }
+  release();
 });

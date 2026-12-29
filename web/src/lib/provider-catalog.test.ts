@@ -500,7 +500,7 @@ describe("provider catalog config updates", () => {
     });
     expect(config.providers["cp.compshare.cn"]).toMatchObject({
       name: "优云智算 · Agent Plan",
-      api_key: "test-key",
+      key_env: "COMPSHARE_API_KEY",
       model: "glm-5.1",
     });
     expect(config.model.provider).not.toMatch(/^custom:/);
@@ -526,7 +526,7 @@ describe("provider catalog config updates", () => {
     );
 
     expect(config.providers["kimi-for-coding"]).toMatchObject({
-      api_key: "kimi-key",
+      key_env: "KIMI_API_KEY",
       model: "kimi-k2.6",
       base_url: "https://api.moonshot.cn/v1",
     });
@@ -553,7 +553,7 @@ describe("provider catalog config updates", () => {
 
     expect(config.providers["volcengine-ark-coding"]).toMatchObject({
       name: "火山方舟 · Coding Plan",
-      api_key: "ark-coding-key",
+      key_env: "ARK_CODING_API_KEY",
       base_url: "https://ark.cn-beijing.volces.com/api/coding/v3",
       api_mode: "chat_completions",
       transport: "openai_chat",
@@ -564,7 +564,7 @@ describe("provider catalog config updates", () => {
       default: "doubao-seed-2.0-code",
       base_url: "https://ark.cn-beijing.volces.com/api/coding/v3",
       api_mode: "chat_completions",
-      api_key: "ark-coding-key",
+      key_env: "ARK_CODING_API_KEY",
     });
   });
 
@@ -671,7 +671,7 @@ describe("provider catalog config updates", () => {
       default: "sensenova-6.7-flash-lite",
       base_url: "https://token.sensenova.cn/v1",
       api_mode: "chat_completions",
-      api_key: "sensenova-key",
+      key_env: preset!.apiKeyLabel,
     });
   });
 
@@ -1444,8 +1444,8 @@ describe("阶跃星辰按量计费", () => {
     const updated = buildProviderConfigUpdate({ providers: { stepfun: {
       key_env: "STEPFUN_API_KEY", api_key_env: "STEPFUN_API_KEY",
     } } }, pay, { ...form, apiKey: "test-pay" });
-    expect(updated.providers.stepfun.api_key).toBe("test-pay");
-    expect(updated.providers.stepfun.key_env).toBeUndefined();
+    expect(updated.providers.stepfun.api_key).toBeUndefined();
+    expect(updated.providers.stepfun.key_env).toBe("STEP_API_KEY");
     expect(updated.providers.stepfun.api_key_env).toBeUndefined();
   });
 
@@ -1457,7 +1457,9 @@ describe("阶跃星辰按量计费", () => {
     for (const base_url of ["", "https://api.stepfun.ai/step_plan/v1", "https://relay.example/v1"]) {
       expect(needsStepfunPaygRepair(config, {...current, base_url})).toBe(false);
     }
-    expect(stepfunPaygRepairUpdate(config)).toEqual({model: {provider: "custom:stepfun"}});
+    expect(stepfunPaygRepairUpdate(config)).toMatchObject({
+      model: { provider: "custom:stepfun", api_key: null, key_env: "STEP_API_KEY" },
+    });
   });
   it("从聊天框设为默认时同步套餐地址和密钥，命令行订阅恢复内核自己的配置", () => {
     const cfg = {model: "step-3.7-flash", providers: {
@@ -1465,7 +1467,7 @@ describe("阶跃星辰按量计费", () => {
       "stepfun-step-plan": {base_url: "https://api.stepfun.ai/step_plan/v1", api_key: "test-plan"},
     }};
     const change = (provider: string) => buildPickerDefaultUpdate(cfg, {provider,model: cfg.model});
-    expect(change("stepfun-step-plan").model).toMatchObject(cfg.providers["stepfun-step-plan"]);
+    expect(change("stepfun-step-plan").model).toMatchObject({ base_url: cfg.providers["stepfun-step-plan"].base_url, api_key: null });
     expect(change("custom:stepfun").providers.stepfun.key_env).toBe("STEP_API_KEY");
     expect(change("custom:stepfun").model).toMatchObject({base_url: pay.baseUrl, api_key: null});
     expect(change("stepfun").model).toMatchObject({base_url: null, api_key: null});

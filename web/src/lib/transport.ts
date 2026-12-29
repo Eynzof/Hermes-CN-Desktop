@@ -168,9 +168,14 @@ export async function fetchJSON<T>(
  * `file://` access), so route it through Core's authenticated, media-root
  * confined `/api/media` endpoint.
  */
-export async function fetchMediaDataUrl(path: string): Promise<string> {
+export async function fetchMediaDataUrl(
+  path: string,
+  ownerProfile?: string | null,
+  gatewayOnly = false,
+): Promise<string> {
+  const profile = ownerProfile?.trim() || profileHeader();
   const readFileDataUrl = window.hermesDesktop?.readFileDataUrl;
-  if (!isRemoteConnection() && readFileDataUrl) {
+  if (!gatewayOnly && (!profile || profile === "default") && !isRemoteConnection() && readFileDataUrl) {
     try {
       const dataUrl = await readFileDataUrl(path);
       if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
@@ -182,7 +187,7 @@ export async function fetchMediaDataUrl(path: string): Promise<string> {
   }
 
   const result = await fetchJSON<{ data_url?: unknown }>(
-    `/api/media?path=${encodeURIComponent(path)}`,
+    `/api/media?path=${encodeURIComponent(path)}${profile ? `&profile=${encodeURIComponent(profile)}` : ""}`,
   );
   if (typeof result.data_url !== "string" || !result.data_url.startsWith("data:image/")) {
     throw new Error("Media response did not contain an image data URL");

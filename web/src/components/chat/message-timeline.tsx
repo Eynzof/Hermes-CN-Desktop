@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import type { ReactNode, Ref } from "react";
 import type { SessionUsageResult } from "@hermes/protocol";
 import type { ChatMessage } from "./chat-types";
+import { MediaProfileContext } from "./message-image";
 import { FindBar } from "./find-bar";
 import {
   applyFindMarks,
@@ -84,7 +85,7 @@ export interface MessageTimelineProps {
   sessionUsage?: SessionUsageResult | null;
   progressModel?: string;
   autoTts?: boolean;
-  voiceProfile?: string | null;
+  ownerProfile?: string | null;
   /** 最近一条错误下方的「重试」：重新发送这一轮的提问。 */
   onRetryError?: () => void;
   /** 会话内查找栏（⌘F / Ctrl+F）状态（独立浮条模式）。 */
@@ -144,7 +145,7 @@ export function MessageTimeline({
   retryWait,
   onRetryNow,
   pendingApproval,
-  turnStartedAt, sessionUsage, progressModel, autoTts = false, voiceProfile, onRetryError,
+  turnStartedAt, sessionUsage, progressModel, autoTts = false, ownerProfile, onRetryError,
   findOpen = false,
   findFocusNonce = 0,
   onCloseFind,
@@ -187,7 +188,7 @@ export function MessageTimeline({
   const effectiveFindOpen = findExternal ? findExternal.active : findOpen;
   const effectiveFindQuery = findExternal ? findExternal.query : findQuery;
   const effectiveFindActiveIndex = findExternal ? findExternal.activeIndex : findActiveIndex;
-  const { controls: speechControls, play: playSpeech } = useSpeechPlayback(voiceProfile);
+  const { controls: speechControls, play: playSpeech } = useSpeechPlayback(ownerProfile);
   const visibleMessages = useMemo(
     () =>
       messages.filter(
@@ -631,6 +632,7 @@ export function MessageTimeline({
   }, [active, earlierError, loadEarlierMessages, onScroll, scrollMode, showLoadEarlierBar]);
 
   return (
+    <MediaProfileContext.Provider value={ownerProfile}>
     <div className={s.timelineFrame} data-part="timeline-frame">
       {!findExternal ? (
         <FindBar
@@ -789,5 +791,6 @@ export function MessageTimeline({
         scrollMode={mode}
       />
     </div>
+    </MediaProfileContext.Provider>
   );
 }

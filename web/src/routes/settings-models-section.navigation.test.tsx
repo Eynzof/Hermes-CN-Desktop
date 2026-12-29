@@ -25,7 +25,7 @@ vi.mock("@/hooks/use-config", () => ({
 }));
 vi.mock("@/hooks/use-env", () => ({
   useEnvVars: () => ({ data: envVars, isLoading: false }),
-  useSetEnv: () => ({}),
+  useSetEnv: () => ({ mutateAsync: vi.fn().mockResolvedValue({ ok: true }) }),
   useDeleteEnv: () => ({}),
   useRevealEnv: () => ({}),
 }));
@@ -232,7 +232,7 @@ it("创建自定义服务商时可选 Responses，默认仍是 OpenAI 兼容", a
   fireEvent.keyDown(model, { key: "Enter" });
   fireEvent.click(dialog.getByRole("button", { name: "添加并使用" }));
 
-  expect(saveConfig).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1));
   expect(saveConfig.mock.calls[0][0].providers["custom:relay-test"]).toMatchObject({
     api_mode: "codex_responses",
     transport: "codex_responses",

@@ -69,6 +69,8 @@ export type EnvVarPreviewMap = Record<string, {
 
 export interface ProviderConfigInput {
   apiKey: string;
+  /** A resolved .env reference. null explicitly clears the provider's credential. */
+  keyEnv?: string | null;
   baseUrl: string;
   model: string;
   // 用户手填的上下文窗口覆盖（token）。空串 / "0" / 非法值 = 自动探测。

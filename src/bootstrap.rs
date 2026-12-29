@@ -177,6 +177,7 @@ where
     let lock = crate::process::lifecycle::LifecycleLock::acquire()
         .await
         .map_err(|e| e.to_string())?;
+    let _ = tauri::async_runtime::spawn_blocking(runtime::cleanup_staging_dirs).await;
     if let Some(live) = crate::process::managed_gateway::attach_for_boot(&lock, resources, install)
         .await
         .map_err(|e| e.to_string())?

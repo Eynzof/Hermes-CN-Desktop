@@ -57,3 +57,16 @@ describe("message image extraction", () => {
     expect(normalizeLocalFilePath("/D:/data/shot.png")).toBe("D:/data/shot.png");
   });
 });
+
+it("does not send relative API routes to the packaged webview as image sources", () => {
+  expect(safeImageSrc("/api/media?path=%2Ftmp%2Fa.png")).toBeUndefined();
+  expect(safeImageSrc("/api/media/file?path=%2Ftmp%2Fa.png")).toBeUndefined();
+  expect(safeImageSrc("/api/config")).toBeUndefined();
+  expect(safeImageSrc("https://example.org/api/example.png")).toBe("https://example.org/api/example.png");
+});
+
+it("recognizes historical upload references in both a plain token and an untyped image record", () => {
+  const url = "/api/media/file?path=%2Fdata%2Fuploads%2Fa%20b.png&profile=other";
+  for (const value of [url, { url }]) expect(extractImagePartsFromUnknown(value)).toMatchObject([{ url }]);
+  expect(extractImagePartsFromUnknown("/api/media/file?path=%2Fdata%2Fuploads%2Fa.mp4")).toEqual([]);
+});

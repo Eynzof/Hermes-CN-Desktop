@@ -213,6 +213,14 @@ describe("transport · debug-bus integration", () => {
     );
   });
 
+  it("fetchMediaDataUrl binds uploaded images to the owning profile on Webapp and remote connections", async () => {
+    stubFetch(() => makeResponse(200, '{"data_url":"data:image/png;base64,QUJD"}'));
+    await fetchMediaDataUrl("/home/uploads/a b.png", "work + review");
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/media?path=%2Fhome%2Fuploads%2Fa%20b.png&profile=work%20%2B%20review", expect.anything(),
+    );
+  });
+
   it("fetchMediaDataUrl prefers the desktop file bridge for local images", async () => {
     const readFileDataUrl = vi.fn(async () => "data:image/png;base64,REVT");
     window.hermesDesktop = {
