@@ -52,6 +52,7 @@
       "static/webapp-dist/": "webapp-dist/",
       "static/dashboard/": "dashboard/",
       "static/bundled-skills/": "bundled-skills/",
+      "static/bundled-curated-skills/": "bundled-curated-skills/",
       "static/bundled-plugins/": "bundled-plugins/",
       "legal/agency-agents.MIT.txt": "agency-agents.MIT.txt",
       "legal/hermes-agent.MIT.txt": "hermes-agent.MIT.txt",

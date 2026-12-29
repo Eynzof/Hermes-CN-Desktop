@@ -118,7 +118,7 @@ jobs:
           git clone "https://github.com/$source_repo.git" hermes-agent-cn-source
           git -C hermes-agent-cn-source checkout "$source_commit"
           node scripts/stage-dashboard-web-dist.mjs --source hermes-agent-cn-source
-          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source
+          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source --curated-out static/bundled-curated-skills
           node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
           node scripts/stage-bundled-runtime.mjs --repo Eynzof/Hermes-CN-Core \
             --tag "${{ needs.prepare.outputs.runtime_tag }}" --platform win32 --arch x64

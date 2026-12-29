@@ -310,7 +310,7 @@ jobs:
       - name: Stage pinned bundled content
         shell: bash
         run: |
-          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source
+          node scripts/stage-bundled-skills.mjs --source hermes-agent-cn-source --curated-out static/bundled-curated-skills
           node scripts/stage-bundled-plugins.mjs --source hermes-agent-cn-source
           node scripts/stage-bundled-runtime.mjs \
             --repo Eynzof/Hermes-CN-Core \
@@ -333,6 +333,7 @@ jobs:
           EXPECTED_SHA256: ${{ matrix.pinned_runtime_zip_sha256 }}
           EXPECTED_SIZE: ${{ matrix.pinned_runtime_zip_size }}
         run: |
+          # shellcheck disable=SC2016 # JavaScript template literals must reach Node unchanged.
           node -e '
             const fs = require("node:fs");
             const bytes = fs.readFileSync(process.env.RUNTIME_ZIP);
@@ -464,6 +465,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2016 # JavaScript template literals must reach Node unchanged.
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
@@ -604,6 +606,7 @@ jobs:
         run: |
           set -euo pipefail
           node "$TOOLS_ROOT/scripts/package-portable-windows.mjs" --project-root "$GITHUB_WORKSPACE" --target "${{ matrix.target }}"
+          # shellcheck disable=SC2016 # JavaScript template literals must reach Node unchanged.
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
@@ -682,6 +685,7 @@ jobs:
           "${appimages[0]}" --appimage-extract > appimage-extract.log
           webapp_dist_dir="$(find squashfs-root -type d -name webapp-dist | head -n 1)"
           test -n "$webapp_dist_dir"
+          # shellcheck disable=SC2016 # JavaScript template literals must reach Node unchanged.
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");

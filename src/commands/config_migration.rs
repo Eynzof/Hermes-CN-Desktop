@@ -1039,6 +1039,8 @@ fn commit_migrated_profile_state(
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
     restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
+    drop(inner);
+    crate::bundled_skills_ledger::invalidate_seeded_root(&Path::new(target_home).join("skills"));
     Ok(())
 }
 
@@ -1195,6 +1197,7 @@ async fn do_config_migration_import(
                     ));
                 }
                 commit_migrated_profile_state(state, &target_profile, &target_home_string)?;
+                crate::app::seed_managed_profile(state, target_home, target_profile != "default");
                 Ok(ConfigMigrationImportResult {
                     ok: true,
                     target_profile_name: Some(target_profile),
@@ -1290,6 +1293,20 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn curated_migration_invalidates_previous_profile_with_same_name() {
+        crate::app::assert_curated_republished(|staging, target| {
+            fs::rename(staging, target).unwrap();
+            commit_migrated_profile_state(
+                &AppState::new(),
+                "restored-default",
+                &target.to_string_lossy(),
+            )
+            .unwrap();
+        });
     }
 
     #[test]

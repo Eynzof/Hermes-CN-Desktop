@@ -8,6 +8,16 @@ on:
       - main
     paths:
       - "src/app.rs"
+      - "src/app/startup.rs"
+      - "src/profile_name.rs"
+      - "src/commands/profiles.rs"
+      - "src/commands/gateway.rs"
+      - "src/commands/backup.rs"
+      - "src/commands/config_migration.rs"
+      - "src/process/runtime.rs"
+      - "src/bundled_skills_ledger.rs"
+      - "tests/bundled_skills_ledger.rs"
+      - "curated-skills/**"
       - "src/store_atomic.rs"
       - "src/external_memory_bridge.rs"
       - "src/external_memory_bridge/**"
@@ -47,6 +57,16 @@ on:
       - "release/**"
     paths:
       - "src/app.rs"
+      - "src/app/startup.rs"
+      - "src/profile_name.rs"
+      - "src/commands/profiles.rs"
+      - "src/commands/gateway.rs"
+      - "src/commands/backup.rs"
+      - "src/commands/config_migration.rs"
+      - "src/process/runtime.rs"
+      - "src/bundled_skills_ledger.rs"
+      - "tests/bundled_skills_ledger.rs"
+      - "curated-skills/**"
       - "src/store_atomic.rs"
       - "src/external_memory_bridge.rs"
       - "src/external_memory_bridge/**"
@@ -100,6 +120,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.101.0
+          components: clippy
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -107,13 +128,16 @@ jobs:
           workspaces: ". -> target"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: cargo test（PATH、.env、子进程启动、停网关、WebView2 和文件剪贴板）
+      - name: cargo clippy (MSVC)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test（Windows 运行时和精选技能）
         env:
           RUSTFLAGS: "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${{ github.workspace }}\\installer\\windows-test.manifest"
         run: |
-          cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_telemetry:: gateway_link:: process::gateway_control:: process::gateway_control_windows:: process::ws_dialer:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: win_console:: store_atomic:: ui_store:: web_process:: commands::clipboard_files:: external_memory_bridge:: commands::external_memory:: --show-output
+          cargo test --locked --lib -- bundled_skills_ledger:: app::startup::curated_skills_tests:: commands::backup::tests::curated_ commands::config_migration::tests::curated_ process::runtime::tests::curated_skills path_resolver:: env_file:: spawn_error:: gateway_telemetry:: gateway_link:: process::gateway_control:: process::gateway_control_windows:: process::ws_dialer:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: win_console:: store_atomic:: ui_store:: web_process:: commands::clipboard_files:: external_memory_bridge:: commands::external_memory:: --show-output
 
       # 集成测试还会构建主程序。build.rs 给集成测试加清单，Tauri 给主程序加清单。
       # 这里继承上一步的 RUSTFLAGS 会让主程序链接两份 MANIFEST（CVT1100）。
-      - name: cargo test（桌面稳定性集成测试）
-        run: cargo test --locked --test p1d_stability_modules --test external_memory
+      - name: cargo test（桌面稳定性、外部记忆和精选技能集成测试）
+        run: cargo test --locked --test p1d_stability_modules --test external_memory --test bundled_skills_ledger
