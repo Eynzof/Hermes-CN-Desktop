@@ -16,6 +16,8 @@ import { RuntimeUpdateOverlay } from "@/components/runtime-update-overlay";
 import { DesktopUpdateNotifier } from "@/components/desktop-update-notifier";
 import { ConnectionAuthBanner } from "@/components/connection-auth-banner";
 import { AppShell } from "@/components/app-shell/app-shell";
+import { WorkbenchStartupGates } from "@/components/app-shell/workbench-extension-slots";
+import { useWorkbenchExtensions, workbenchExtensionItemKey } from "@/lib/workbench-extensions";
 import { CommandPalette } from "@/components/command-palette";
 import { CronResultNotifier } from "@/hooks/use-cron-results";
 import { KanbanRuntime } from "@/components/kanban/runtime";
@@ -117,84 +119,96 @@ function withSuspense(node: ReactNode) {
 function BackendApp() {
   useBootstrapActiveProfile();
   const { pathname } = useLocation();
+  const extensions = useWorkbenchExtensions();
   const bound = (node: ReactNode) => withBoundary(node, pathname);
   return (
     <>
-      <AppShell>
-        <Suspense fallback={<RouteLoadingFallback />}>
-          <Routes>
-            <Route path="/" element={bound(<PanelRoute />)} />
-            <Route path="/new" element={<NewTaskRedirect />} />
-            <Route path="/tasks/:taskId" element={bound(<DetailRoute />)} />
-            <Route path="/history" element={bound(<HistoryRoute />)} />
-            <Route path="/projects" element={bound(<ProjectsRoute />)} />
-            <Route path="/projects/:workspacePath" element={bound(<ProjectDetailRoute />)} />
-            <Route path="/kanban" element={bound(<KanbanRoute />)} />
-            <Route path="/artifacts" element={bound(<ArtifactsRoute />)} />
-            <Route path="/groups" element={bound(<GroupsRoute />)} />
-            <Route path="/groups/:roomId" element={bound(<GroupRoomRoute />)} />
-            <Route path="/agents" element={bound(<AgentsRoute />)} />
-            <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
-            <Route path="/skills" element={bound(<SkillsRoute />)} />
-            <Route path="/models" element={bound(<ModelsRoute />)} />
-            <Route path="/models/auxiliary" element={bound(<ModelsAuxiliaryRoute />)} />
-            <Route path="/models/context" element={bound(<ModelsContextRoute />)} />
-            <Route path="/models/moa" element={bound(<ModelsMoaRoute />)} />
-            <Route path="/subscriptions" element={bound(<SubscriptionsRoute />)} />
-            <Route path="/web" element={bound(<WebSearchRoute />)} />
-            <Route path="/browser" element={bound(<BrowserSettingsRoute />)} />
-            <Route path="/vision" element={bound(<VisionSettingsRoute />)} />
-            <Route path="/image-gen" element={bound(<ImageGenRoute />)} />
-            <Route path="/voice" element={bound(<VoiceRoute />)} />
-            <Route path="/backup" element={bound(<BackupRoute />)} />
-            <Route path="/config-migration" element={bound(<ConfigMigrationRoute />)} />
-            <Route path="/mcp" element={bound(<McpRoute />)} />
-            <Route path="/profiles" element={bound(<ProfilesRoute />)} />
-            <Route path="/profiles/new" element={bound(<ProfileBuilderRoute />)} />
-            <Route path="/memory" element={bound(<MemoryRoute />)} />
-            <Route path="/memconfig" element={bound(<ExternalMemoryRoute page="config" />)} />
-            <Route path="/openviking" element={bound(<ExternalMemoryRoute page="openviking" />)} />
-            <Route path="/hindsight" element={bound(<ExternalMemoryRoute page="hindsight" />)} />
-            <Route path="/wander-memory/*" element={<Navigate to="/memory" replace />} />
-            <Route path="/soul" element={bound(<SoulRoute />)} />
-            <Route path="/cron" element={bound(<CronRoute />)} />
-            <Route path="/im/*" element={bound(<ImOnboardingRoute />)} />
-            <Route path="/console" element={bound(<ConsoleRoute />)} />
-            <Route path="/health" element={bound(<HealthRoute />)} />
-            <Route path="/analytics" element={bound(<AnalyticsRoute />)} />
-            <Route path="/logs" element={bound(<LogsRoute />)} />
-            <Route path="/debug" element={bound(<DebugRoute />)} />
-            <Route path="/theme" element={bound(<ThemeRoute />)} />
-            <Route path="/common" element={bound(<AdvancedRoute />)} />
-            <Route path="/notifications" element={bound(<AdvancedRoute />)} />
-            <Route path="/security" element={bound(<AdvancedRoute />)} />
-            <Route path="/config" element={bound(<AdvancedRoute />)} />
-            <Route path="/connection" element={bound(<AdvancedRoute />)} />
-            <Route path="/webapp-access" element={bound(<AdvancedRoute />)} />
-            <Route path="/mobile-access" element={bound(<MobileAccessRoute />)} />
-            <Route path="/kernel" element={bound(<AdvancedRoute />)} />
-            <Route path="/background" element={bound(<BackgroundRoute />)} />
-            <Route path="/env" element={bound(<AdvancedRoute />)} />
-            <Route path="/env-vars" element={bound(<AdvancedRoute />)} />
-            <Route path="/coding-agents" element={bound(<CodingAgentsRoute />)} />
-            <Route path="/updates" element={bound(<UpdatesRoute />)} />
-            <Route path="/about" element={bound(<AdvancedRoute />)} />
-            <Route path="/advanced/*" element={bound(<AdvancedRoute />)} />
-            <Route path="/settings" element={<Navigate to="/common" replace />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
-      </AppShell>
+      <WorkbenchStartupGates>
+        <AppShell>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/" element={bound(<PanelRoute />)} />
+              <Route path="/new" element={<NewTaskRedirect />} />
+              <Route path="/tasks/:taskId" element={bound(<DetailRoute />)} />
+              <Route path="/history" element={bound(<HistoryRoute />)} />
+              <Route path="/projects" element={bound(<ProjectsRoute />)} />
+              <Route path="/projects/:workspacePath" element={bound(<ProjectDetailRoute />)} />
+              <Route path="/kanban" element={bound(<KanbanRoute />)} />
+              <Route path="/artifacts" element={bound(<ArtifactsRoute />)} />
+              <Route path="/groups" element={bound(<GroupsRoute />)} />
+              <Route path="/groups/:roomId" element={bound(<GroupRoomRoute />)} />
+              <Route path="/agents" element={bound(<AgentsRoute />)} />
+              <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
+              <Route path="/skills" element={bound(<SkillsRoute />)} />
+              <Route path="/models" element={bound(<ModelsRoute />)} />
+              <Route path="/models/auxiliary" element={bound(<ModelsAuxiliaryRoute />)} />
+              <Route path="/models/context" element={bound(<ModelsContextRoute />)} />
+              <Route path="/models/moa" element={bound(<ModelsMoaRoute />)} />
+              <Route path="/subscriptions" element={bound(<SubscriptionsRoute />)} />
+              <Route path="/web" element={bound(<WebSearchRoute />)} />
+              <Route path="/browser" element={bound(<BrowserSettingsRoute />)} />
+              <Route path="/vision" element={bound(<VisionSettingsRoute />)} />
+              <Route path="/image-gen" element={bound(<ImageGenRoute />)} />
+              <Route path="/voice" element={bound(<VoiceRoute />)} />
+              <Route path="/backup" element={bound(<BackupRoute />)} />
+              <Route path="/config-migration" element={bound(<ConfigMigrationRoute />)} />
+              <Route path="/mcp" element={bound(<McpRoute />)} />
+              <Route path="/profiles" element={bound(<ProfilesRoute />)} />
+              <Route path="/profiles/new" element={bound(<ProfileBuilderRoute />)} />
+              <Route path="/memory" element={bound(<MemoryRoute />)} />
+              <Route path="/memconfig" element={bound(<ExternalMemoryRoute page="config" />)} />
+              <Route path="/openviking" element={bound(<ExternalMemoryRoute page="openviking" />)} />
+              <Route path="/hindsight" element={bound(<ExternalMemoryRoute page="hindsight" />)} />
+              <Route path="/wander-memory/*" element={<Navigate to="/memory" replace />} />
+              <Route path="/soul" element={bound(<SoulRoute />)} />
+              <Route path="/cron" element={bound(<CronRoute />)} />
+              <Route path="/im/*" element={bound(<ImOnboardingRoute />)} />
+              <Route path="/console" element={bound(<ConsoleRoute />)} />
+              <Route path="/health" element={bound(<HealthRoute />)} />
+              <Route path="/analytics" element={bound(<AnalyticsRoute />)} />
+              <Route path="/logs" element={bound(<LogsRoute />)} />
+              <Route path="/debug" element={bound(<DebugRoute />)} />
+              <Route path="/theme" element={bound(<ThemeRoute />)} />
+              <Route path="/common" element={bound(<AdvancedRoute />)} />
+              <Route path="/notifications" element={bound(<AdvancedRoute />)} />
+              <Route path="/security" element={bound(<AdvancedRoute />)} />
+              <Route path="/config" element={bound(<AdvancedRoute />)} />
+              <Route path="/connection" element={bound(<AdvancedRoute />)} />
+              <Route path="/webapp-access" element={bound(<AdvancedRoute />)} />
+              <Route path="/mobile-access" element={bound(<MobileAccessRoute />)} />
+              <Route path="/kernel" element={bound(<AdvancedRoute />)} />
+              <Route path="/background" element={bound(<BackgroundRoute />)} />
+              <Route path="/env" element={bound(<AdvancedRoute />)} />
+              <Route path="/env-vars" element={bound(<AdvancedRoute />)} />
+              <Route path="/coding-agents" element={bound(<CodingAgentsRoute />)} />
+              <Route path="/updates" element={bound(<UpdatesRoute />)} />
+              <Route path="/about" element={bound(<AdvancedRoute />)} />
+              <Route path="/advanced/*" element={bound(<AdvancedRoute />)} />
+              <Route path="/settings" element={<Navigate to="/common" replace />} />
+              {extensions.flatMap((ext) =>
+                (ext.routes ?? []).map((route) => (
+                  <Route
+                    key={workbenchExtensionItemKey(ext.id, route.path)}
+                    path={route.path}
+                    element={bound(withSuspense(route.element))}
+                  />
+                )),
+              )}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </AppShell>
+        <CommandPalette />
+        <PendingMemoryDialogHost />
+      </WorkbenchStartupGates>
       <ProfileSwitchOverlay />
       <RuntimeUpdateOverlay />
       <ConnectionAuthBanner />
-      <CommandPalette />
       <NotificationActivationListener />
       <TrayNavigationListener />
       <CronResultNotifier />
       <GatewayRuntime />
       <KanbanRuntime />
-      <PendingMemoryDialogHost />
     </>
   );
 }

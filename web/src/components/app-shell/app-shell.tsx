@@ -6,6 +6,7 @@ import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
+import { WorkbenchBannerSlots } from "./workbench-extension-slots";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
 import { useRememberTopTabPath } from "./use-active-top-tab";
@@ -85,6 +86,7 @@ function AppShellLayout({ children }: AppShellProps) {
       <div className={s.mainSlot} style={mainStyle}>
         <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
         <ConnectionTargetNotice />
+        <WorkbenchBannerSlots />
         {children}
         <ArchiveUndoToast />
       </div>

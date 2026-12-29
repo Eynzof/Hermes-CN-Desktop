@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { usePlatform } from "@hermes/shared-ui";
 import { detectHostOS, runtime, type HostOS, type RuntimePlatform } from "@/lib/runtime";
+import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
 import { useActiveTopTab } from "./use-active-top-tab";
+import {
+  WorkbenchExtensionSidebarPane,
+  resolveMatchingSidebarPane,
+} from "./workbench-extension-slots";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
 import { WorkbenchSidebar } from "./workbench-sidebar";
 import { CapabilitySidebar } from "./capability-sidebar";
@@ -26,6 +31,7 @@ export function usesCompactRailBrand(
 export function AppSidebar() {
   const location = useLocation();
   const activeTab = useActiveTopTab();
+  const extensions = useWorkbenchExtensions();
   const domPlatform = usePlatform();
   const effectivePlatform: RuntimePlatform =
     runtime.platform !== "web" ? runtime.platform : domPlatform;
@@ -48,12 +54,26 @@ export function AppSidebar() {
   const renderPaneBody = () => {
     if (activeTab === "skills") return <CapabilitySidebar />;
     if (activeTab === "advanced") return <AdvancedSidebar />;
-    return (
+    const defaultWorkbenchSidebar = (
       <WorkbenchSidebar
         activeRailView={activeRailView}
         onSelectRailView={setManualRailView}
       />
     );
+    if (activeTab === null) {
+      const matched = resolveMatchingSidebarPane(extensions, location.pathname);
+      if (matched) {
+        return (
+          <WorkbenchExtensionSidebarPane
+            paneKey={matched.key}
+            pane={matched.pane}
+            pathname={location.pathname}
+            fallback={defaultWorkbenchSidebar}
+          />
+        );
+      }
+    }
+    return defaultWorkbenchSidebar;
   };
 
   return (
