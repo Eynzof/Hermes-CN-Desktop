@@ -51,7 +51,11 @@ import { useSessionUsagePolling } from "@/hooks/use-session-usage-polling";
 import { useRouteMismatchRecovery } from "@/hooks/use-route-mismatch-recovery";
 import { PausedDeliveryBanner } from "@/components/chat/paused-delivery-banner";
 import { RouteConflictBanner, RouteMismatchBanner } from "@/components/chat/route-guard-banners";
-import { currentRouteObservationSeq } from "@/stores/session-route";
+import { currentRouteObservationSeq, useMidTurnRouteControls } from "@/stores/session-route";
+import { BtwPanel } from "@/components/chat/btw-panel";
+import { useBtwSession } from "@/components/chat/btw-session";
+import { extractRecallHistory } from "@/components/chat/use-composer-recall";
+import { dismissPromptNotice, pullPromptNoticeToComposer } from "@/lib/prompt-recovery";
 import { effectiveRouteTargetOf } from "@/lib/session-route";
 import { useDetailRouteGuard } from "./use-detail-route-guard";
 import {
@@ -210,7 +214,7 @@ export function DetailRoute() {
     closeSession, resumeSession, interruptSession, retryNowSession, redirectSession,
     getSessionUsage, compressSession, getModelOptions, setSessionModel,
     setSessionReasoningEffort, completePath, execSlashCommand,
-    undoSessionTurns, regenerateSessionMessage,
+    undoSessionTurns, regenerateSessionMessage, branchLiveSession, createBranchSession,
   } = gateway;
   const { data: modelOptionsCache } = useModelOptions();
   const activeProfile = useActiveProfileName();
@@ -610,6 +614,8 @@ export function DetailRoute() {
     const canonical = mergeHermesUIMessages(storedMessages, isLiveSession ? runtime.messages : []);
     return hermesUIMessagesToChatMessages(canonical, activeProjectionOptions);
   }, [activeProjectionOptions, isLiveSession, runtime.messages, storedMessages]);
+  const recallHistory = useMemo(() => extractRecallHistory(chatMessages), [chatMessages]);
+  const btw = useBtwSession({ ownerProfile, taskId, restSessionId, runtimeSessionId, sessionWorkspace: effectiveWorkspace, chatMessages, ensureGatewaySession, branchLiveSession, createBranchSession });
 
   const commandsCatalog = useCommandsCatalog({
     sessionId: runtimeSessionId ?? undefined,
@@ -775,13 +781,17 @@ export function DetailRoute() {
     controls: ComposerSubmitControls,
   ) => {
     if (!taskId) return;
+    const builtin = parseBuiltinComposerCommand(payload.text);
+    if (builtin?.name === "btw") {
+      await btw.ask(builtin.arg);
+      return;
+    }
     const followAcceptedSend = timelineRef.current;
     if (stop) {
       await submitPayload(payload, controls.updateAttachment, { stoppedTurn: stop.done });
       followAcceptedSend?.();
       return;
     }
-    const builtin = parseBuiltinComposerCommand(payload.text);
     // 常驻对话只有一个：/new、/reset 改成压缩上下文，不另开新对话（和官方桌面端一致）。
     if (builtin?.name === "compress" || (chatAgent && isFreshStartCommand(payload.text))) {
       const sessionId = await ensureGatewaySession();
@@ -919,6 +929,7 @@ export function DetailRoute() {
     followAcceptedSend?.();
   }, [
     appendNotice,
+    btw,
     chatAgent,
     chatMessages,
     checkpoints,
@@ -1033,24 +1044,11 @@ export function DetailRoute() {
 
   const confirmModel = useOptionalConfirm()?.confirm ?? declineGuardedModel;
   const routeMismatchRecovery = useRouteMismatchRecovery({
-    ownerProfile,
-    taskId,
-    restSessionId,
-    runtimeSessionId,
-    queueKey,
-    enabledSkillNames,
-    ensureGatewaySession,
-    setSessionModel,
-    confirmModel,
-    submitPayload,
-    editSessionMessage: gateway.editSessionMessage,
-    regenerateSessionMessage,
-    getSessionUsage,
-    setSessionUsage,
-    onRestoreDraft: restoreComposerDraft,
-    onClearDraft: clearComposerDraft,
-    readLiveDraft,
-    onSwitchingChange: setSwitchingModel,
+    ownerProfile, taskId, restSessionId, runtimeSessionId, queueKey, enabledSkillNames,
+    ensureGatewaySession, setSessionModel, confirmModel, submitPayload,
+    editSessionMessage: gateway.editSessionMessage, regenerateSessionMessage,
+    getSessionUsage, setSessionUsage, onRestoreDraft: restoreComposerDraft,
+    onClearDraft: clearComposerDraft, readLiveDraft, onSwitchingChange: setSwitchingModel,
   });
   runSlashRetryRef.current = routeMismatchRecovery.runSlashRetry;
   const onModelSelect = routeMismatchRecovery.onModelSelect;
@@ -1064,18 +1062,15 @@ export function DetailRoute() {
   const sessionReasoningEffort = useMemo(() => reasoningEffortFromSession(session), [session]);
   const reasoningEffort = pickedEfforts[runtimeSessionId ?? ""] ?? pickedEfforts[taskId ?? ""]
     ?? sessionReasoningEffort ?? configReasoningEffort;
-
-  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
-    setPickedEffort([runtimeSessionId, taskId], effort);
-    try {
-      const gatewaySessionId = await ensureGatewaySession();
-      await setSessionReasoningEffort(gatewaySessionId, effort, ownerProfile);
-    } catch (error) {
-      // 没设成功：退回显示这个对话实际用的档位。
-      setPickedEffort([runtimeSessionId, taskId], null);
-      console.error("设置思考强度失败：", error);
-    }
-  }, [ensureGatewaySession, ownerProfile, runtimeSessionId, setPickedEffort, setSessionReasoningEffort, taskId]);
+  const { pendingReasoningEffort, canCancelPendingRoute, onReasoningEffortSelect, onCancelPendingReasoning, onCancelPendingRoute } =
+    useMidTurnRouteControls({
+      ownerProfile, taskId, restSessionId, runtimeSessionId, queueKey, runtimeIsBusy,
+      authoritativeRoute, activeReasoningEffort: reasoningEffort, ensureGatewaySession,
+      setSessionModel, clearModelConfirmToken: gateway.clearModelConfirmToken,
+      setSessionReasoningEffort, setPickedEffort, appendNotice,
+    });
+  const onEditDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => pullPromptNoticeToComposer(store, n, prefillComposerText, () => readLiveDraft()?.text ?? storedComposerDraft), [prefillComposerText, readLiveDraft, store, storedComposerDraft]);
+  const onDismissDeliveryNotice = useCallback((n: (typeof deliveryNotices)[number]) => dismissPromptNotice(store, n), [store]);
 
   const onStop = useCallback(async () => {
     const sessionId = runtimeSessionId ?? taskId;
@@ -1274,6 +1269,8 @@ export function DetailRoute() {
                       sessionId: runtimeSessionId ?? taskId,
                       profile: ownerProfile,
                       deliveryNotices,
+                      onEditDeliveryNotice,
+                      onDismissDeliveryNotice,
                       loading: isLoading && chatMessages.length === 0 && runtime.messages.length === 0,
                       statusMessage: timelineStatus,
                       retryWait: runtimeIsBusy ? runtime.retryWait : undefined,
@@ -1344,9 +1341,12 @@ export function DetailRoute() {
                 onDelete={sendQueue.onQueueDelete}
               />}
               {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
+              <BtwPanel items={btw.items} open={btw.open} loadingCount={btw.loadingCount} onSetOpen={btw.setOpen} onDismiss={btw.dismiss} onClearAll={btw.clearAll} onRetry={btw.ask} onFork={btw.forkItem} />
               {h232.imSurfaceDock}
               {!h232.composerLocked && <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""} draftControllerRef={draftControllerRef}
+                recallHistory={recallHistory} onCancelPendingRoute={canCancelPendingRoute ? onCancelPendingRoute : undefined}
+                pendingReasoningEffort={pendingReasoningEffort} onCancelPendingReasoning={onCancelPendingReasoning}
                 transitionSessionId={taskId} flushBottom sessionWorkspacePath={sessionWorkspace}
                 sessionWorkspaceMissing={sessionWorkspaceMissing}
                 onChangeSessionWorkspace={restSessionId || runtimeSessionId ? onChangeSessionWorkspace : undefined}
@@ -1371,12 +1371,12 @@ export function DetailRoute() {
                 initialOptions: isOtherProfile ? null : modelOptionsCache ?? null,
                 onSelect: onModelSelect,
                 onConfigureProvider,
-                disabled: runtimeIsBusy || switchingModel,
+                disabled: switchingModel || h232.composerLocked,
               }}
               reasoningPicker={{
                 value: reasoningEffort,
                 onSelect: onReasoningEffortSelect,
-                disabled: runtimeIsBusy,
+                disabled: h232.composerLocked,
               }}
               skillPicker={{
                 skills: enabledSkills,

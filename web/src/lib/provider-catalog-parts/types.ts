@@ -90,3 +90,9 @@ export const CODING_PLAN_PROVIDER_IDS: ReadonlySet<string> = new Set(["zai-codin
 export function isCodingPlanProvider(id: string | undefined): boolean {
   return Boolean(id && CODING_PLAN_PROVIDER_IDS.has(id));
 }
+
+const RESERVED_PROVIDER_IDS = new Set(["auto", "default", "custom", "unknown", "other"]);
+
+export function isPublicProviderId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-z0-9][a-z0-9._-]{1,47}$/.test(id) && !RESERVED_PROVIDER_IDS.has(id);
+}

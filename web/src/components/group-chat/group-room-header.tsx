@@ -70,7 +70,6 @@ function MemberChip({
             className={s.memberChip}
             data-phase={status?.phase ?? "idle"}
             data-handle={member.handle}
-            title={`查看 ${name} 的资料（Shift+点击可直接 @）`}
             onClick={handleMainClick}
           >
             <span className={s.memberAvatarWrap} aria-hidden="true">
@@ -171,15 +170,19 @@ export function GroupRoomHeader({
       type="button"
       className={s.collabToggleBtn}
       data-active={collabOpen ? "true" : undefined}
+      data-has-badge={pendingCount > 0 ? "true" : undefined}
       data-testid="group-collab-toggle"
       aria-label={collabOpen ? "收起群协作面板" : "打开群协作面板"}
       aria-pressed={collabOpen}
       title={collabOpen ? "收起群协作面板" : "打开群协作面板"}
       onClick={onToggleCollab}
     >
-      <ChatPreviewRailIcon size={16} aria-hidden="true" />
-      <span>协作面板</span>
-      {pendingCount > 0 ? <span className={s.collabBadge}>{pendingCount}</span> : null}
+      <ChatPreviewRailIcon size={20} aria-hidden="true" />
+      {pendingCount > 0 ? (
+        <span className={s.collabBadge} aria-hidden="true">
+          {pendingCount}
+        </span>
+      ) : null}
     </button>
   );
 

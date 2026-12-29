@@ -7,6 +7,7 @@ import { isMissingCronEndpoint, useCronRunDetail, type CronHistoryRun, type useC
 import { cronRunResponse } from "@/lib/cron-results";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { describeRun, formatFullTime, relativeTime } from "./cron-display";
+import b from "./cron-schedule-builder.module.css";
 import s from "@/routes/cron.module.css";
 
 interface RunHistoryProps {
@@ -54,19 +55,28 @@ export function RunHistory({ job, query }: RunHistoryProps) {
       {runs.length > 0 ? (
         <div className={s.runList} data-scroll-region="true">
           {runs.map(run => {
-            const { label, tone, title } = describeRun(run, job);
+            const { label, tone, title, missed } = describeRun(run, job);
             return (
               <button
                 key={rowKey(run)}
                 type="button"
                 className={s.runRow}
                 data-selected={selected === run ? "true" : undefined}
+                data-missed={missed ? "true" : undefined}
                 aria-pressed={selected === run}
                 onClick={() => select(rowKey(run))}
               >
                 <StatusDot tone={tone} />
                 <span className={s.runMain}>
-                  <span className={s.runTitle}>{label} · {stripMarkdownPreview(title) || title}</span>
+                  {missed ? (
+                    <span className={b.missedTitleRow}>
+                      <Badge tone="warning" variant="soft" size="sm">{missed.badgeLabel}</Badge>
+                      <Badge tone="neutral" variant="soft" size="sm">{missed.actionLabel}</Badge>
+                      <span className={`${s.runTitle} ${b.missedSummary}`}>{missed.explanation}</span>
+                    </span>
+                  ) : (
+                    <span className={s.runTitle}>{label} · {stripMarkdownPreview(title) || title}</span>
+                  )}
                   <span className={s.runMeta}>
                     {formatFullTime(run.started_at)}{run.kind === "disk" ? ` · ${Math.ceil(run.size_bytes / 1024)} KB` : ""}
                   </span>
@@ -84,15 +94,27 @@ export function RunHistory({ job, query }: RunHistoryProps) {
 }
 
 function RunDetail({ run, job }: { run: CronHistoryRun; job: CronJob | null }) {
-  const { label, tone, title, preview } = describeRun(run, job);
+  const { label, tone, title, preview, missed } = describeRun(run, job);
   const badgeTone = tone === "ok" ? "success" : tone === "err" ? "danger" : tone === "warn" ? "warning" : tone === "live" ? "live" : "neutral";
   return (
     <div className={s.runDetailBox}>
       <div className={s.runDetailHeader}>
-        <span className={s.runDetailHeading}><DocMarkdownIcon size={12} /> {run.kind === "disk" ? "输出详情" : "服务端摘要"}</span>
+        <span className={s.runDetailHeading}>
+          <DocMarkdownIcon size={12} /> {missed ? "调度漏跑记录" : run.kind === "disk" ? "输出详情" : "服务端摘要"}
+        </span>
         <Badge tone={badgeTone} size="sm">{label}</Badge>
       </div>
-      {run.kind === "disk" ? <DiskOutput run={run} /> : (
+      {missed ? (
+        <div className={b.missedDetail}>
+          <p className={b.missedDetailNote}>{missed.explanation}</p>
+          <small className={s.fieldHint}>
+            {missed.action === "collapsed"
+              ? "这是调度器的合并补跑记账，不是任务崩溃或运行报错。"
+              : "这是调度器的离线漏跑记录，不是任务崩溃或运行报错。"}
+          </small>
+          <pre className={b.missedDetailRaw}>{missed.rawDetail}</pre>
+        </div>
+      ) : run.kind === "disk" ? <DiskOutput run={run} /> : (
         <div className={s.outputMarkdown}>
           <div>{title}</div>
           {preview && preview !== title && <p>{preview}</p>}

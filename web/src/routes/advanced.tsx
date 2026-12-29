@@ -1,4 +1,5 @@
 import { Navigate, useLocation } from "react-router-dom";
+import { NotificationEnhancedSettings } from "@/components/notifications/notification-enhanced-settings";
 import { SectionShell } from "./section-shell";
 import {
   AboutSection,
@@ -138,7 +139,11 @@ export function AdvancedRoute() {
   return (
     <SectionShell title={meta.title} sub={meta.sub}>
       {section === "general" && <GeneralSection showHeading={false} />}
-      {section === "notifications" && <NotificationSection showHeading={false} />}
+      {section === "notifications" && (
+        <NotificationEnhancedSettings>
+          <NotificationSection showHeading={false} />
+        </NotificationEnhancedSettings>
+      )}
       {section === "security" && <SecuritySection showHeading={false} />}
       {section === "config" && <ConfigSection showHeading={false} />}
       {section === "connection" && <ConnectionSection showHeading={false} />}

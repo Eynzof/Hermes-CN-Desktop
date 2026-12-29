@@ -597,6 +597,7 @@ function GroupRoom() {
         live={live}
         busy={working}
         open={collabOpen}
+        onClose={() => setCollabOpen(false)}
         activeTab={collabTab}
         onSelectTab={setCollabTab}
         attachments={aggregatedAttachments}

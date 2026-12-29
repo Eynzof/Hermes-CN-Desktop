@@ -77,20 +77,28 @@ describe("consumer software updates", () => {
     fireEvent.click(screen.getByRole("button", { name: "下载更新" }));
     expect(window.hermesDesktop!.softwareUpdateDownload).toHaveBeenCalledOnce();
     expect(window.hermesDesktop!.softwareUpdateApply).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("高级更新选项"));
-    await act(async () => {
-      screen.getByText("高级更新选项").closest("details")!.open = true;
-      fireEvent(screen.getByText("高级更新选项").closest("details")!, new Event("toggle"));
-    });
+
+    // P0-3: both release details and advanced panel use Monoid Collapsible + CollapsibleChevron (no native <details>)
+    expect(document.querySelectorAll("details")).toHaveLength(0);
+    const versionDetailsToggle = screen.getByRole("button", { name: "版本详情" });
+    expect(versionDetailsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(versionDetailsToggle.querySelector('[data-collapsible-chevron="true"]')).not.toBeNull();
+    fireEvent.click(versionDetailsToggle);
+    expect(versionDetailsToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/0\.9\.0 → 0\.9\.1/)).toBeTruthy();
+
+    const advancedToggle = screen.getByTestId("updates-advanced-toggle");
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(advancedToggle.querySelector('[data-collapsible-chevron="true"]')).not.toBeNull();
+    fireEvent.click(advancedToggle);
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("高级组件入口")).toBeTruthy();
     expect(screen.getByText("查看日志").getAttribute("href")).toBe("/logs");
   });
 
   it("opens the offline diagnostic route from advanced updates", async () => {
     await act(async () => { render(<MemoryRouter><UpdatesRoute showHubTabs={false} /></MemoryRouter>); });
-    const details = screen.getByText("高级更新选项").closest("details")!;
-    details.open = true;
-    fireEvent(details, new Event("toggle"));
+    fireEvent.click(screen.getByTestId("updates-advanced-toggle"));
     expect(screen.getByText("查看日志").getAttribute("href")).toBe("/debug");
   });
 

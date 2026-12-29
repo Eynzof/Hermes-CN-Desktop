@@ -165,8 +165,28 @@ pub async fn ui_store_get_turn_stats_window(
     state: State<'_, AppState>,
     input: UiTurnStatsWindowQuery,
 ) -> AppResult<Vec<UiTurnStats>> {
+    if input.all_profiles {
+        let (root, include_named) = telemetry_profile_root(&state)?;
+        return run_blocking(move || {
+            ui_store::telemetry_turn_stats_window(&root, include_named, &input)
+        })
+        .await;
+    }
     let home = hermes_home(&state)?;
-    run_blocking(move || ui_store::get_turn_stats_window(&home, input.since_ms, input.limit)).await
+    run_blocking(move || {
+        ui_store::get_turn_stats_between(&home, input.since_ms, input.until_ms, input.limit)
+    })
+    .await
+}
+
+fn telemetry_profile_root(state: &AppState) -> AppResult<(String, bool)> {
+    let inner = state.inner.lock()?;
+    super::profiles::require_profile(&inner, &inner.current_profile)?;
+    if !inner.hermes_home_base.trim().is_empty() && super::profiles::allows_named_profiles(&inner) {
+        Ok((inner.hermes_home_base.clone(), true))
+    } else {
+        Ok((inner.hermes_home.clone(), false))
+    }
 }
 
 #[tauri::command]
@@ -209,6 +229,11 @@ mod tests {
             inner.hermes_home = work.to_string_lossy().to_string();
             inner.current_profile = "work".to_string();
         }
+
+        assert_eq!(
+            telemetry_profile_root(&state).unwrap(),
+            (base.clone(), true)
+        );
 
         // Omitted or active profile -> active home (`work`).
         assert_eq!(

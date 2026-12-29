@@ -44,6 +44,7 @@ import type {
   UiEventInput,
   UiStoreSnapshot,
   UiTurnStats,
+  UiTurnStatsWindowQuery,
   WatchPreviewFileResult,
   WriteWorkspaceFileInput,
   WriteWorkspaceFileResult,
@@ -311,7 +312,7 @@ const tauriBridge = {
     return invokeCommand("ui_store_get_turn_stats", { input });
   },
 
-  async uiStoreGetTurnStatsWindow(input: { sinceMs?: number; limit?: number }): Promise<UiTurnStats[]> {
+  async uiStoreGetTurnStatsWindow(input: UiTurnStatsWindowQuery): Promise<UiTurnStats[]> {
     return invokeCommand("ui_store_get_turn_stats_window", { input });
   },
 

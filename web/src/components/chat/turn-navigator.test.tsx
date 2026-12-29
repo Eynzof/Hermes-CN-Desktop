@@ -14,7 +14,10 @@ import {
   computeTickWidthPx,
   createActiveTurnStore,
   filterTurnNavigatorItems,
+  formatTurnDayGroup,
   formatTurnTime,
+  groupTurnsByDay,
+  stepTurnId,
   type TurnNavigatorItem,
 } from "./turn-navigator";
 
@@ -350,5 +353,99 @@ describe("TurnNavigator", () => {
     });
     expect(within(nav).getByRole("button", { name: "定位到第 1 轮对话" }).getAttribute("data-active")).toBeNull();
     expect(within(nav).getByRole("button", { name: "定位到第 3 轮对话" }).getAttribute("data-active")).toBe("true");
+  });
+
+  it("supports ⌘G / Ctrl+G outline hotkey, ⌥⇧↑/↓ direct turn jump, and sticky day group headers", () => {
+    const now = new Date(2026, 11, 30, 15, 0);
+    const todayTs = new Date(2026, 11, 30, 10, 0).getTime();
+    const yesterdayTs = new Date(2026, 11, 29, 14, 0).getTime();
+    const earlierTs = new Date(2026, 11, 20, 9, 30).getTime();
+
+    expect(formatTurnDayGroup(todayTs, now)).toBe("今天");
+    expect(formatTurnDayGroup(yesterdayTs, now)).toBe("昨天");
+    expect(formatTurnDayGroup(earlierTs, now)).toBe("12月20日");
+
+    const turns = [
+      makeTurn(0, { createdAt: earlierTs, summary: "更早的问题" }),
+      makeTurn(1, { createdAt: yesterdayTs, summary: "昨天的问题" }),
+      makeTurn(2, { createdAt: todayTs, summary: "今天的问题" }),
+    ];
+    expect(groupTurnsByDay(turns, now).map((g) => g.label)).toEqual(["12月20日", "昨天", "今天"]);
+    expect(stepTurnId(turns, "turn-2", -1)).toBe("turn-1");
+    expect(stepTurnId(turns, "turn-2", 1)).toBe("turn-3");
+    expect(stepTurnId(turns, "turn-1", -1)).toBe("turn-1");
+
+    const onSelectTurn = vi.fn();
+    render(
+      <TurnNavigator turns={turns} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active />,
+    );
+
+    // ⌥⇧↑ jumps directly to previous turn without opening popover
+    fireEvent.keyDown(document, { key: "ArrowUp", altKey: true, shiftKey: true });
+    expect(onSelectTurn).toHaveBeenCalledWith("turn-1");
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // ⌥⇧↓ jumps directly to next turn without opening popover
+    fireEvent.keyDown(document, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(onSelectTurn).toHaveBeenCalledWith("turn-3");
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // ⌘G opens directory dialog and focuses search input
+    fireEvent.keyDown(document, { key: "g", metaKey: true });
+    const dialog = screen.getByRole("dialog", { name: "对话目录" });
+    expect(dialog).toBeTruthy();
+    expect(within(dialog).getByText("12月20日")).toBeTruthy();
+    expect(document.activeElement).toBe(within(dialog).getByPlaceholderText("查找消息"));
+  });
+
+  it("ignores global hotkeys when active={false} (hidden keep-alive pool slot)", () => {
+    const onSelectTurn = vi.fn();
+    render(
+      <TurnNavigator turns={[makeTurn(0), makeTurn(1)]} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active={false} />,
+    );
+
+    fireEvent.keyDown(document, { key: "ArrowUp", altKey: true, shiftKey: true });
+    fireEvent.keyDown(document, { key: "g", metaKey: true });
+    expect(onSelectTurn).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+  });
+
+  it("P1-1: yields ⌘G when findOpen or inside [role=search], and yields ⌥⇧↑/↓ inside editable inputs/textareas", () => {
+    const onSelectTurn = vi.fn();
+    const { rerender } = render(
+      <div>
+        <div role="search">
+          <input aria-label="会话内查找" />
+        </div>
+        <textarea aria-label="编辑器" />
+        <TurnNavigator turns={[makeTurn(0), makeTurn(1), makeTurn(2)]} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active findOpen />
+      </div>,
+    );
+
+    // 1. findOpen={true} -> ⌘G yields to find-in-chat
+    fireEvent.keyDown(document, { key: "g", metaKey: true });
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // 2. findOpen={false}, focus inside [role="search"] -> ⌘G still yields
+    rerender(
+      <div>
+        <div role="search">
+          <input aria-label="会话内查找" />
+        </div>
+        <textarea aria-label="编辑器" />
+        <TurnNavigator turns={[makeTurn(0), makeTurn(1), makeTurn(2)]} activeTurnId="turn-2" onSelectTurn={onSelectTurn} active findOpen={false} />
+      </div>,
+    );
+    const searchBox = screen.getByLabelText("会话内查找");
+    searchBox.focus();
+    fireEvent.keyDown(searchBox, { key: "g", metaKey: true });
+    expect(screen.queryByRole("dialog", { name: "对话目录" })).toBeNull();
+
+    // 3. Inside <textarea> -> ⌥⇧↑/↓ yields to macOS paragraph selection!
+    const editor = screen.getByLabelText("编辑器");
+    editor.focus();
+    fireEvent.keyDown(editor, { key: "ArrowUp", altKey: true, shiftKey: true });
+    fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(onSelectTurn).not.toHaveBeenCalled();
   });
 });

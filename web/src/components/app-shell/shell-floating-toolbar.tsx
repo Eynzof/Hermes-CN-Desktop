@@ -1,8 +1,22 @@
 import { useEffect, useRef } from "react";
-import { ChatSearchIcon, UiMoonIcon, UiSunIcon } from "@hermes/icons";
+import { useAtomValue, useSetAtom } from "jotai";
+import {
+  ChatMuteIcon,
+  ChatSearchIcon,
+  UiBellIcon,
+  UiBellRingIcon,
+  UiMoonIcon,
+  UiSunIcon,
+} from "@hermes/icons";
 import { useTheme } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
+import {
+  notificationInboxBadgeAtom,
+  notificationInboxOpenAtom,
+  toggleNotificationInboxAtom,
+} from "@/components/notifications/notifications-inbox-state";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
+import { useNotificationControls } from "@/lib/notification-dnd";
 import { detectHostOS } from "@/lib/runtime";
 import { HelpMenu } from "./help-menu";
 import { useShellToolbarSlot } from "./shell-toolbar-slot-context";
@@ -17,12 +31,32 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
   const slot = useShellToolbarSlot();
   const { config: themeConfig, update: updateTheme } = useTheme();
   const { openCommandPalette } = useCommandPalette();
+  const inboxOpen = useAtomValue(notificationInboxOpenAtom);
+  const inboxBadge = useAtomValue(notificationInboxBadgeAtom);
+  const toggleInbox = useSetAtom(toggleNotificationInboxAtom);
+  const dndControls = useNotificationControls();
 
   const isDarkTheme = themeConfig.theme === "dark-modern";
   const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
   const ThemeIcon = isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
-  const searchShortcut = detectHostOS() === "macos" ? "⌘K" : "Ctrl+K";
+  const isMac = detectHostOS() === "macos";
+  const searchShortcut = isMac ? "⌘K" : "Ctrl+K";
+  const inboxShortcut = isMac ? "⌘⇧I" : "Ctrl+Shift+I";
+  const urgentPulse = inboxBadge.badgeMode === "urgent" && !dndControls.dndActive;
+  const urgentCountText = inboxBadge.urgentCount > 99 ? "99+" : String(inboxBadge.urgentCount);
+  const bellLabel = dndControls.dndActive
+    ? `通知中心（${dndControls.dndCountdownLabel}，${inboxShortcut}）`
+    : inboxBadge.badgeMode === "urgent"
+      ? `通知中心（${inboxBadge.urgentCount} 项待处理，${inboxShortcut}）`
+      : inboxBadge.badgeMode === "dot"
+        ? `通知中心（有未读动态，${inboxShortcut}）`
+        : `通知中心 (${inboxShortcut})`;
+  const BellIcon = dndControls.dndActive
+    ? ChatMuteIcon
+    : inboxBadge.badgeMode === "urgent"
+      ? UiBellRingIcon
+      : UiBellIcon;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -62,6 +96,40 @@ export function ShellFloatingToolbar({ onWidthChange }: ShellFloatingToolbarProp
           data-no-drag
         >
           <ChatSearchIcon size={16} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          className={`${s.iconBtn} ${s.bellBtn}`}
+          data-testid="floating-notifications-trigger"
+          data-state={inboxOpen ? "open" : undefined}
+          data-badge-mode={inboxBadge.badgeMode}
+          data-urgent-pulse={urgentPulse ? "true" : "false"}
+          data-dnd={dndControls.dndActive ? "true" : "false"}
+          onClick={toggleInbox}
+          title={inboxOpen ? undefined : bellLabel}
+          aria-label={bellLabel}
+          aria-expanded={inboxOpen}
+          aria-haspopup="dialog"
+          data-no-drag
+        >
+          <BellIcon size={16} aria-hidden="true" />
+          {inboxBadge.badgeMode === "urgent" && (
+            <span
+              className={s.urgentBadge}
+              data-testid="floating-notifications-badge"
+              aria-hidden="true"
+            >
+              {urgentCountText}
+            </span>
+          )}
+          {inboxBadge.badgeMode === "dot" && (
+            <span
+              className={s.unreadDot}
+              data-testid="floating-notifications-dot"
+              aria-hidden="true"
+            />
+          )}
         </button>
 
         <span className={s.sep} aria-hidden="true" />

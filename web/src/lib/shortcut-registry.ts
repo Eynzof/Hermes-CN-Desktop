@@ -50,6 +50,22 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable="true"], .cm-content, .xterm-helper-textarea'));
 }
 
+const BLOCKING_OVERLAY_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[aria-modal="true"]',
+  "dialog[open]",
+  "[data-radix-popper-content-wrapper]",
+  '[data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
+].join(", ");
+
+/** True when a modal dialog, alert dialog, popover, or fullscreen overlay should claim Escape first. */
+export function hasBlockingOverlay(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector(BLOCKING_OVERLAY_SELECTOR));
+}
+
 const captureEntries: InternalEntry[] = [];
 const bubbleEntries: InternalEntry[] = [];
 let nextOrder = 1;

@@ -1,4 +1,25 @@
+import {
+  formatCumulativeWaitClock,
+  formatLocalResetTime,
+  formatRemainingDurationZh,
+  parseTimestampMs,
+} from "@/lib/local-clock";
 import type { RetryWaitState } from "./types";
+
+declare module "./types" {
+  interface RetryWaitState {
+    /** Epoch ms when the first wait in this consecutive retry chain began (never resets on attempt 2/3). */
+    firstWaitStartedAt?: number;
+    /** Epoch ms when the current retry attempt's wait started. */
+    attemptStartedAt?: number;
+    /** True only when `firstWaitStartedAt` was carried over from an earlier retry attempt in the chain. */
+    carriedFromEarlierAttempt?: boolean;
+    /** Optional provider-declared absolute reset epoch ms for long rate-limit windows. */
+    resetAtMs?: number;
+  }
+}
+
+const LONG_RESET_WINDOW_SECONDS = 120;
 
 function finitePositiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
@@ -49,10 +70,22 @@ export function parseRetryWaitPayload(
   kindOrPhase: string,
   text: string,
   now: number,
+  previous?: RetryWaitState,
 ): RetryWaitParseResult {
   if (payload.can_retry_now === false) {
     return { action: "clear" };
   }
+
+  const carriedFromEarlierAttempt =
+    typeof previous?.firstWaitStartedAt === "number" && Number.isFinite(previous.firstWaitStartedAt);
+  const firstWaitStartedAt = carriedFromEarlierAttempt ? previous!.firstWaitStartedAt! : now;
+  const attemptStartedAt = now;
+  const rawResetAt = payload.reset_at ?? payload.reset_at_ms ?? payload.resets_at;
+  const parsedResetAtMs =
+    typeof rawResetAt === "number" || typeof rawResetAt === "string" || rawResetAt instanceof Date
+      ? parseTimestampMs(rawResetAt)
+      : null;
+  const resetAtMs = parsedResetAtMs !== null && parsedResetAtMs > now ? parsedResetAtMs : undefined;
 
   const reason = typeof payload.reason === "string" ? payload.reason : "";
   const structuredAttempt = finitePositiveInt(payload.attempt);
@@ -68,6 +101,7 @@ export function parseRetryWaitPayload(
   const hasStructured =
     structuredInS !== undefined ||
     structuredAtMs !== undefined ||
+    resetAtMs !== undefined ||
     payload.can_retry_now === true;
 
   if (hasStructured) {
@@ -76,13 +110,19 @@ export function parseRetryWaitPayload(
         ? now + Math.round(structuredInS * 1000)
         : structuredAtMs !== undefined
           ? Math.round(structuredAtMs)
-          : now;
+          : resetAtMs !== undefined
+            ? resetAtMs
+            : now;
     return {
       action: "set",
       state: {
         ...(structuredAttempt !== undefined ? { attempt: structuredAttempt } : {}),
         ...(structuredMax !== undefined ? { maxAttempts: structuredMax } : {}),
         ...(structuredInS !== undefined ? { retryInS: structuredInS } : {}),
+        ...(resetAtMs !== undefined ? { resetAtMs } : {}),
+        firstWaitStartedAt,
+        attemptStartedAt,
+        carriedFromEarlierAttempt,
         retryAtMs,
         canRetryNow: payload.can_retry_now !== false,
         reasonLabel: deriveRetryReasonLabel(kindOrPhase, reason, text),
@@ -122,6 +162,9 @@ export function parseRetryWaitPayload(
       ...(attempt !== undefined ? { attempt } : {}),
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
       retryInS: parsedSeconds,
+      firstWaitStartedAt,
+      attemptStartedAt,
+      carriedFromEarlierAttempt,
       retryAtMs: now + Math.round(parsedSeconds * 1000),
       canRetryNow: true,
       reasonLabel: deriveRetryReasonLabel(kindOrPhase, reason, trimmed),
@@ -135,10 +178,22 @@ export function retryWaitRemainingSeconds(retryWait: RetryWaitState, nowMs: numb
   return Math.ceil(remainingMs / 1000);
 }
 
+/**
+ * Total elapsed wait duration across consecutive retry attempts, anchored to
+ * `firstWaitStartedAt` so attempt 2/3 never resets elapsed time back to `0:01`.
+ */
+export function retryWaitCumulativeElapsedMs(retryWait: RetryWaitState, nowMs: number): number {
+  if (typeof retryWait.firstWaitStartedAt !== "number" || !Number.isFinite(retryWait.firstWaitStartedAt)) {
+    return 0;
+  }
+  return Math.max(0, nowMs - retryWait.firstWaitStartedAt);
+}
+
 export function formatRetryWaitLabel(
   retryWait: RetryWaitState,
   remainingSeconds: number,
   retryingNow = false,
+  nowMs?: number,
 ): string {
   const attemptSeq =
     retryWait.attempt !== undefined && retryWait.maxAttempts !== undefined
@@ -158,7 +213,39 @@ export function formatRetryWaitLabel(
   }
 
   const lead = retryWait.reasonLabel || "模型响应异常";
-  return `${lead}，${attemptSeq} · ${remainingSeconds} 秒后尝试`;
+  const effectiveNowMs = nowMs ?? (retryWait.retryAtMs - remainingSeconds * 1000);
+  const longResetTargetMs =
+    retryWait.resetAtMs !== undefined && retryWait.resetAtMs - effectiveNowMs >= LONG_RESET_WINDOW_SECONDS * 1000
+      ? retryWait.resetAtMs
+      : remainingSeconds >= LONG_RESET_WINDOW_SECONDS
+        ? retryWait.retryAtMs
+        : undefined;
+
+  let baseLabel: string;
+  if (longResetTargetMs !== undefined) {
+    const localClock = formatLocalResetTime(longResetTargetMs, effectiveNowMs);
+    const remainingForTarget = Math.max(
+      remainingSeconds,
+      Math.ceil((longResetTargetMs - effectiveNowMs) / 1000),
+    );
+    const approx = formatRemainingDurationZh(remainingForTarget);
+    baseLabel = localClock
+      ? `${lead}，${attemptSeq} · 预计 ${localClock} 恢复（约 ${approx}后）`
+      : `${lead}，${attemptSeq} · 约 ${approx}后尝试`;
+  } else {
+    baseLabel = `${lead}，${attemptSeq} · ${remainingSeconds} 秒后尝试`;
+  }
+
+  // Append cumulative wait time ONLY when this wait explicitly carried an anchor from
+  // a previous retry attempt (never on attempt 1, even when retry_in_s is absent and only reset_at exists).
+  if (retryWait.carriedFromEarlierAttempt && retryWait.firstWaitStartedAt !== undefined) {
+    const cumulativeMs = retryWaitCumulativeElapsedMs(retryWait, effectiveNowMs);
+    if (cumulativeMs >= 1_000) {
+      return `${baseLabel} · 已累计等待 ${formatCumulativeWaitClock(cumulativeMs)}`;
+    }
+  }
+
+  return baseLabel;
 }
 
 import {
@@ -187,7 +274,7 @@ export function reduceStatusUpdateEvent(
   if (isReadyClear) {
     nextRetryWait = undefined;
   } else if (isProviderKind) {
-    const parsedRetry = parseRetryWaitPayload(payload, kind, text, now);
+    const parsedRetry = parseRetryWaitPayload(payload, kind, text, now, runtime.retryWait);
     nextRetryWait = parsedRetry.action === "set" ? parsedRetry.state : undefined;
   }
   const localized = localizeStatusUpdate(kind, text);
@@ -224,7 +311,7 @@ export function reduceTurnPhaseEvent(
   if (!phase) return runtime;
   const text = typeof payload.text === "string" ? payload.text : "";
   if (phase === "retrying" || phase === "rate_limited") {
-    const parsedRetry = parseRetryWaitPayload(payload, phase, text, now);
+    const parsedRetry = parseRetryWaitPayload(payload, phase, text, now, runtime.retryWait);
     if (parsedRetry.action === "clear") {
       return runtime.retryWait !== undefined
         ? { ...runtime, retryWait: undefined, updatedAt: now }
@@ -235,6 +322,8 @@ export function reduceTurnPhaseEvent(
       const displayLabel = formatRetryWaitLabel(
         retryState,
         retryWaitRemainingSeconds(retryState, now),
+        false,
+        now,
       );
       const nextRuntime: ChatSessionRuntime = {
         ...runtime,

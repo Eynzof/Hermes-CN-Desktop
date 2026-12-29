@@ -172,16 +172,20 @@ describe("HistoryRoute 5-state semantic icons", () => {
     // Critical E2E invariant: [data-status] matches ONLY the 6 session rows (never nested icons)
     expect(main.querySelectorAll("[data-status]")).toHaveLength(6);
 
-    // ID column and daily token counter removed
+    // ID column and daily token counter removed (P1-7)
     expect(main.textContent).not.toContain("tokens");
+    expect(main.querySelector('[class*="headerStat"]')).toBeNull();
+    expect(main.textContent).not.toMatch(/今天\s*[\d.,]+\s*[kKmM]?\s*Token/);
     const colHeaders = Array.from(main.querySelectorAll('[aria-hidden="true"] > span')).map((el) => el.textContent);
     expect(colHeaders).not.toContain("ID");
 
-    // Inline legend icons rendered inside 运行中 / 已完成 / 失败 filter pills
+    // Inline legend icons rendered inside 运行中 / 已完成 / 失败 filter pills (UI-11: decorative running icon must not spin)
     const runningTab = screen.getByRole("tab", { name: /^运行中/ });
     const doneTab = screen.getByRole("tab", { name: /^已完成/ });
     const failedTab = screen.getByRole("tab", { name: /^失败/ });
-    expect(runningTab.querySelector('[data-session-status="running"]')).not.toBeNull();
+    const runningTabIcon = runningTab.querySelector('[data-session-status="running"]');
+    expect(runningTabIcon).not.toBeNull();
+    expect(runningTabIcon?.getAttribute("data-animated")).toBe("false");
     expect(doneTab.querySelector('[data-session-status="completed"]')).not.toBeNull();
     expect(failedTab.querySelector('[data-session-status="error"]')).not.toBeNull();
 

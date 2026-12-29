@@ -186,6 +186,16 @@ export interface UiStoreSnapshot {
   profileGeneration?: number;
 }
 
+export interface UiTurnStatsWindowQuery {
+  sinceMs?: number;
+  untilMs?: number;
+  limit?: number;
+  /** Read-only telemetry projection, paged in ascending id order across profiles. */
+  allProfiles?: boolean;
+  minAllowedMs?: number;
+  afterId?: string;
+}
+
 export interface UiTurnStats {
   id: string;
   sessionId: string;
@@ -505,7 +515,7 @@ declare global {
       uiStoreRemoveKv?(input: { key: string; profile?: string }): Promise<boolean>;
       uiStoreRecordTurnStats?(input: UiTurnStats): Promise<boolean>;
       uiStoreGetTurnStats?(input: { sessionId: string }): Promise<UiTurnStats[]>;
-      uiStoreGetTurnStatsWindow?(input: { sinceMs?: number; limit?: number }): Promise<UiTurnStats[]>;
+      uiStoreGetTurnStatsWindow?(input: UiTurnStatsWindowQuery): Promise<UiTurnStats[]>;
       uiStoreRecordEvent?(input: UiEventInput): Promise<boolean>;
       desktopNotify?(input: DesktopNotifyInput): Promise<DesktopNotifyResult>;
       terminalStart?(input: TerminalStartInput): Promise<TerminalStartResult>;

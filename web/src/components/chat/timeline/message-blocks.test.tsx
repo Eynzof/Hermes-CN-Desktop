@@ -81,6 +81,23 @@ describe("ProgressBlock slow wait feedback", () => {
     expect(status.textContent).not.toContain("耗时较长");
   });
 
+  it("P1-6: omits duplicate thinkingTimer stopwatch and localizes context token counter to Chinese", () => {
+    const now = Date.now();
+    render(
+      <ProgressBlock
+        turnStartedAt={now - 12_000}
+        sessionUsage={{ context_used: 4200 }}
+        progressText="thinking"
+        awaitingFirstOutput
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("词元");
+    expect(status.textContent).not.toContain("tokens");
+    expect(status.textContent).not.toMatch(/\b0:12\b|\b12s\b/);
+    expect(status.querySelector('[class*="thinkingTimer"]')).toBeNull();
+  });
+
   it("marks MessageBlocks as awaitingFirstOutput only before any text or tool block arrives", () => {
     const now = Date.now();
     const awaitingMsg: ChatMessage = {

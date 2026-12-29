@@ -1,5 +1,5 @@
 import type { RuntimeInfo } from "@hermes/protocol";
-import { redactSummary } from "./debug-redact";
+import { redactCredentials, redactSummary } from "./debug-redact";
 
 export interface ConfigMigrationRuntimeConfig {
   platform?: string;
@@ -56,7 +56,8 @@ export function summarizeConfigMigrationRuntimeContext(
     clean(runtimeConfig?.apiBaseUrl) ??
     clean(process?.apiBaseUrl);
 
-  return redactSummary([
+  // Keep the actual source and destination paths usable by the migration tools.
+  return redactCredentials([
     `- 当前桌面端 profile：${currentProfile}`,
     `- 当前配置目录：${display(process?.hermesHome)}`,
     `- 桌面端配置根目录：${display(process?.hermesHomeBase)}`,

@@ -24,7 +24,7 @@
 
 .titleGroup {
   display: inline-flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   align-items: baseline;
   gap: 12px;
   min-width: 0;
@@ -38,7 +38,7 @@
 
 .title {
   /* 长标题单行省略，绝不折行撑破 44px 顶栏，且把副标题与右侧全局胶囊安全区让出来。 */
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
   margin: 0;
   font-size: 15px;
@@ -51,9 +51,9 @@
 }
 
 .sub {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   min-width: 0;
-  max-width: 320px;
+  max-width: none;
   font-size: 12px;
   color: var(--h-text-3);
   line-height: 1.4;

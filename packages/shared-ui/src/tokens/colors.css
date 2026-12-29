@@ -78,14 +78,14 @@
   --h-shadow-thumb: 0 1px 2px rgba(17, 24, 39, 0.12);
   --h-text: #18181b;
   --h-text-2: #3f3f46;
-  --h-text-3: #64646c;
-  --h-text-4: #8b8b95;
-  --h-ok: #16a34a;
+  --h-text-3: #575760;
+  --h-text-4: #696973;
+  --h-ok: #147537;
   --h-ok-soft: rgba(34, 197, 94, 0.1);
-  --h-warn: #d97706;
+  --h-warn: #a14d08;
   --h-warn-soft: rgba(245, 158, 11, 0.1);
-  --h-err: #dc2626;
-  --h-danger: #dc2626;
+  --h-err: #c52222;
+  --h-danger: #c52222;
   --h-shadow: none;
   --h-shadow-l: none;
   --h-shadow-soft: none;
@@ -96,9 +96,9 @@
   --h-accent-border: #71717a;
   --sky: #52525b;
   --plum: #8e44ad;
-  --amber: #d97706;
-  --moss: #16a34a;
-  --rust: #dc2626;
+  --amber: #a14d08;
+  --moss: #147537;
+  --rust: #c52222;
 }
 
 [data-theme="dark-modern"] {
@@ -126,15 +126,15 @@
   --h-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.6);
   --h-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.4);
   --h-text: #f1f1ef;
-  --h-text-2: #cececa;
-  --h-text-3: #a1a19d;
-  --h-text-4: #858581;
+  --h-text-2: #d4d4d0;
+  --h-text-3: #bcbcb7;
+  --h-text-4: #acaca7;
   --h-ok: #34d399;
   --h-ok-soft: rgba(52, 211, 153, 0.14);
   --h-warn: #fbbf24;
   --h-warn-soft: rgba(251, 191, 36, 0.14);
-  --h-err: #f87171;
-  --h-danger: #f87171;
+  --h-err: #fd9292;
+  --h-danger: #fd9292;
   --h-shadow: none;
   --h-shadow-l: none;
   --h-shadow-soft: none;
@@ -147,7 +147,7 @@
   --plum: #c586c0;
   --amber: #fbbf24;
   --moss: #34d399;
-  --rust: #f87171;
+  --rust: #fd9292;
 }
 
 /* ── Operational status palette (WCAG AA >= 4.5:1 across light & dark)
@@ -155,15 +155,15 @@
    distinct green (success), amber (warning), red (danger), and blue (info). */
 :root,
 [data-theme="light-modern"] {
-  --h-ok: var(--h-palette-success-light-fg);
+  --h-ok: #147537;
   --h-ok-dot: var(--h-palette-success-light-dot);
   --h-ok-soft: var(--h-palette-success-light-surface);
   --h-ok-border: var(--h-palette-success-light-border);
-  --h-warn: var(--h-palette-warning-light-fg);
+  --h-warn: #a14d08;
   --h-warn-dot: var(--h-palette-warning-light-dot);
   --h-warn-soft: var(--h-palette-warning-light-surface);
   --h-warn-border: var(--h-palette-warning-light-border);
-  --h-err: var(--h-palette-danger-light-fg);
+  --h-err: #c52222;
   --h-err-dot: var(--h-palette-danger-light-dot);
   --h-err-soft: var(--h-palette-danger-light-surface);
   --h-err-border: var(--h-palette-danger-light-border);
@@ -186,11 +186,11 @@
   --h-warn-dot: var(--h-palette-warning-dark-dot);
   --h-warn-soft: var(--h-palette-warning-dark-surface);
   --h-warn-border: var(--h-palette-warning-dark-border);
-  --h-err: var(--h-palette-danger-dark-fg);
+  --h-err: #fd9292;
   --h-err-dot: var(--h-palette-danger-dark-dot);
   --h-err-soft: var(--h-palette-danger-dark-surface);
   --h-err-border: var(--h-palette-danger-dark-border);
-  --h-info: var(--h-palette-info-dark-fg);
+  --h-info: #72b3fb;
   --h-info-soft: var(--h-palette-info-dark-surface);
   --h-info-border: var(--h-palette-info-dark-border);
   --h-danger: var(--h-err);

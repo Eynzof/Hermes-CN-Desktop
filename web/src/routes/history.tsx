@@ -676,15 +676,6 @@ export function HistoryRoute() {
     [filtered],
   );
 
-  const todayTokens = useMemo(() => {
-    let tokens = 0;
-    for (const session of sessions) {
-      if (!isToday(lastActivitySec(session))) continue;
-      tokens += (session.input_tokens ?? 0) + (session.output_tokens ?? 0);
-    }
-    return tokens;
-  }, [sessions]);
-
   const hasAnySession = activeCount + archivedCount > 0;
   const showEmptyZeroState = !isLoading && !isError && !hasAnySession && !workspace;
 
@@ -798,9 +789,6 @@ export function HistoryRoute() {
             />
           </div>
           <div className={s.filtersActions}>
-            <span className={s.headerStat}>
-              今天 <span className={s.headerStatValue}>{formatTokens(todayTokens)} Token</span>
-            </span>
             <Button
               variant="outline"
               size="sm"

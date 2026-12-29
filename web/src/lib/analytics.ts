@@ -6,6 +6,7 @@ import type {
   AnalyticsTotals,
 } from "@hermes/protocol";
 import { DESKTOP_VERSION, EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
+import { statOutputTokens } from "@/lib/turn-usage";
 import type { UiTurnStats } from "@/lib/ui-store";
 import { getVersionCheckState, type VersionCheckState } from "@/lib/version-check";
 import {
@@ -247,12 +248,6 @@ function statNumber(value: number | null | undefined): number | null {
 
 function statCompletedAt(stat: UiTurnStats): number | null {
   return statNumber(stat.completedAt) ?? statNumber(stat.createdAt);
-}
-
-function statOutputTokens(stat: UiTurnStats): number {
-  const direct = finite(stat.tokensOutput);
-  if (direct > 0) return direct;
-  return Math.max(0, finite(stat.tokensTotal) - finite(stat.tokensInput));
 }
 
 function statTokPerSec(stat: UiTurnStats): number | null {

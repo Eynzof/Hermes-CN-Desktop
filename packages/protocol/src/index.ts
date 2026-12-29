@@ -7,6 +7,7 @@ export * from "./session-log";
 export * from "./group-chat";
 export * from "./context-inventory";
 export * from "./artifacts";
+export * from "./plugins-api";
 
 export type WindowType = "electron" | "tauri" | "web";
 export type BuildFlavor = "dev" | "prod";

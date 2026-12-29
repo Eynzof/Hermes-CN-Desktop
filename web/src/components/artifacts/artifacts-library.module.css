@@ -63,6 +63,7 @@
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: color 0.12s, background-color 0.12s, box-shadow 0.12s;
@@ -102,7 +103,7 @@
 .searchBox {
   flex: 1 1 180px;
   min-width: 160px;
-  max-width: 220px;
+  max-width: 260px;
   height: 32px;
   padding: 0 12px;
   display: flex;
@@ -167,6 +168,7 @@
   color: var(--h-text-2);
   font-family: var(--h-font-ui);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
@@ -209,7 +211,8 @@
   flex: 1;
   min-width: 280px;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 20px max(24px, calc((100% - var(--h-page-content-max-width)) / 2));
   container-type: inline-size;
 }

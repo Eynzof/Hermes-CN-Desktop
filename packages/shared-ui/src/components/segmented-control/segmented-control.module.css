@@ -54,7 +54,7 @@
   .option[data-active="true"] {
     background: var(--h-bg-elevated);
     color: var(--h-text);
-    font-weight: 600;
+    font-weight: 500;
     box-shadow: 0 1px 2px color-mix(in srgb, var(--h-color-ink-000) 10%, transparent);
   }
 

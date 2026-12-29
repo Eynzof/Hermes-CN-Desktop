@@ -68,6 +68,7 @@
   border: 0;
   font-family: var(--h-font-ui);
   font-size: 12px;
+  font-weight: 500;
 }
 
 .segmentButton:hover {

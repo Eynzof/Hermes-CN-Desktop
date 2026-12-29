@@ -261,7 +261,7 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="xs"
+                      size="md"
                       onClick={() => {
                         setContextWindow("");
                         setContextWindowDirty(true);

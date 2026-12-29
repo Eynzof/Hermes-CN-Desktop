@@ -47,7 +47,7 @@ function renderSidebar(route: string) {
   );
 }
 
-describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding subtrees", () => {
+describe("CapabilitySidebar H241 flattened 4-group 18-item IA + auto-expanding subtrees", () => {
   afterEach(() => {
     cleanup();
     mocks.pendingCount = 0;
@@ -86,6 +86,7 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
       "/memconfig",
       "/openviking",
       "/hindsight",
+      "/plugins",
       "/im/feishu",
       "/im/weixin",
       "/profiles",
@@ -101,7 +102,7 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
     }
   });
 
-  it("organizes 02 configuration sidebar into 4 clean groups and 17 visible top-level items", () => {
+  it("organizes 02 configuration sidebar into 4 clean groups and 18 visible top-level items", () => {
     expect(CAPABILITY_SECTIONS.map((s) => s.label)).toEqual([
       "核心与模型",
       "联网与多模态",
@@ -123,6 +124,7 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
     expect(EXTENSION_ITEMS.map((item) => [item.label, item.path])).toEqual([
       ["技能", "/skills"],
       ["MCP", "/mcp"],
+      ["插件", "/plugins"],
       ["编程 Agent", "/coding-agents"],
       ["消息接入", "/im/feishu"],
       ["定时任务", "/cron"],
@@ -145,6 +147,7 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
     ["/voice", "语音"],
     ["/skills", "技能"],
     ["/mcp", "MCP"],
+    ["/plugins", "插件"],
     ["/coding-agents", "编程 Agent"],
     ["/im/weixin", "消息接入"],
     ["/cron", "定时任务"],
@@ -190,14 +193,17 @@ describe("CapabilitySidebar H241 flattened 4-group 17-item IA + auto-expanding s
     expect(screen.getByTestId("sidebar-memory-pending-badge").textContent).toBe("5");
   });
 
-  it("supports pinning/unpinning secondary config items to Level-1 rail", () => {
-    renderSidebar("/mcp");
+  it("supports pinning/unpinning secondary config items (including 插件) to Level-1 rail", () => {
+    renderSidebar("/plugins");
     expect(readPinnedRailShortcuts()).toEqual(["models", "skills"]);
 
+    fireEvent.click(screen.getByTestId("sidebar-pin-plugins"));
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins"]);
+
     fireEvent.click(screen.getByTestId("sidebar-pin-mcp"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "plugins", "mcp"]);
 
     fireEvent.click(screen.getByTestId("sidebar-pin-skills"));
-    expect(readPinnedRailShortcuts()).toEqual(["models", "mcp"]);
+    expect(readPinnedRailShortcuts()).toEqual(["models", "plugins", "mcp"]);
   });
 });

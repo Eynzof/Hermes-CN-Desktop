@@ -27,6 +27,8 @@ export interface SessionStatusIconProps {
   disabled?: boolean;
   /** Marks non-interactive indicator as purely decorative (`aria-hidden="true"`). */
   decorative?: boolean;
+  /** Enables spin animation for `running` status (defaults to `false` when `decorative` is true). */
+  animated?: boolean;
   /** Optional custom accessible label for non-interactive mode. */
   label?: string;
   /** Optional custom tooltip for non-interactive mode. */
@@ -34,10 +36,10 @@ export interface SessionStatusIconProps {
   className?: string;
 }
 
-function RunningGlyph() {
+function RunningGlyph({ animated }: { animated: boolean }) {
   return (
     <svg
-      className={`${s.svg} ${s.runningGlyph}`}
+      className={animated ? `${s.svg} ${s.runningGlyph}` : s.svg}
       width={16}
       height={16}
       viewBox="0 0 20 20"
@@ -185,12 +187,12 @@ function PinnedCompletedGlyph() {
   );
 }
 
-function renderGlyph(kind: SessionStatusGlyphKind) {
+function renderGlyph(kind: SessionStatusGlyphKind, animated: boolean) {
   switch (kind) {
     case "needs_human":
       return <NeedsHumanGlyph />;
     case "running":
-      return <RunningGlyph />;
+      return <RunningGlyph animated={animated} />;
     case "waiting":
       return <WaitingGlyph />;
     case "error":
@@ -219,10 +221,12 @@ export function SessionStatusIcon({
   archiveTitle = "点击直接归档",
   disabled = false,
   decorative = false,
+  animated,
   label,
   title,
   className,
 }: SessionStatusIconProps) {
+  const isAnimated = animated ?? !decorative;
   const glyphKind: SessionStatusGlyphKind =
     pinnedCompleted && status === "completed" ? "pinned_completed" : status;
   const canOneClickArchive =
@@ -289,12 +293,13 @@ export function SessionStatusIcon({
     <span
       className={spanClass}
       data-session-status={glyphKind}
+      data-animated={glyphKind === "running" ? (isAnimated ? "true" : "false") : undefined}
       role={decorative ? undefined : "img"}
       aria-label={decorative ? undefined : accessibleLabel}
       aria-hidden={decorative ? "true" : undefined}
       title={title ?? (decorative ? undefined : accessibleLabel)}
     >
-      {renderGlyph(glyphKind)}
+      {renderGlyph(glyphKind, isAnimated)}
     </span>
   );
 }
