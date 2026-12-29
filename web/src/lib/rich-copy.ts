@@ -13,6 +13,7 @@ import {
   trimOuterAsciiWs,
 } from "./rich-copy.sanitize";
 import {
+  MAX_TOTAL_RICH_COPY_IMAGE_CHARS,
   RICH_COPY_PROPS,
   RICH_COPY_WIDTH,
   createBudgetedImageEmitter,
@@ -186,15 +187,18 @@ async function resolveApprovedImages(
   signal: AbortSignal,
 ): Promise<Map<string, string>> {
   const imageMap = new Map<string, string>();
+  let cachedDataChars = 0;
 
   const admitDataUrl = (rawSrc: string, dataUrl: string): boolean => {
     if (
       !safeImageSrc(dataUrl) ||
       !dataUrl.startsWith("data:image/") ||
-      dataUrl.length > MAX_SINGLE_IMAGE_DATA_URL_CHARS
+      dataUrl.length > MAX_SINGLE_IMAGE_DATA_URL_CHARS ||
+      cachedDataChars + dataUrl.length > MAX_TOTAL_RICH_COPY_IMAGE_CHARS
     ) {
       return false;
     }
+    cachedDataChars += dataUrl.length;
     imageMap.set(rawSrc, dataUrl);
     return true;
   };
@@ -213,6 +217,11 @@ async function resolveApprovedImages(
     }
     if (/^https?:\/\//i.test(rawSrc)) {
       imageMap.set(rawSrc, policy.allowExternalHttpImages ? rawSrc : "");
+      continue;
+    }
+    // 累计缓存已达 16 MiB 上限时立即停止拉取剩余未解析图片源，避免无界内存占用。
+    if (cachedDataChars >= MAX_TOTAL_RICH_COPY_IMAGE_CHARS) {
+      imageMap.set(rawSrc, "");
       continue;
     }
     if (isLikelyLocalFilePath(rawSrc) || /^file:/i.test(rawSrc)) {

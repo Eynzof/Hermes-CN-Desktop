@@ -1,5 +1,11 @@
 import type { ChatImageItem, ChatMessage } from "@/components/chat/chat-types";
-import { isLikelyLocalFilePath } from "@/lib/message-images";
+import {
+  extractMarkdownReferenceDefs,
+  renderMarkdownInlineToHtml,
+  stripLocalImagePathsFromPlainMarkdown,
+} from "./rich-copy.markdown";
+
+export { stripLocalImagePathsFromPlainMarkdown };
 
 export const SAFE_HREF_RE = /^(?:https?:|mailto:)/i;
 
@@ -336,30 +342,6 @@ export function normalizeTextColorForSurface(colorCss: string, bgLuminance: numb
 
 // ── Markdown → 语义 HTML（P2-4 保证游标严格递增，永不死循环） ──────────────────
 
-function escapeMarkdownInline(text: string): string {
-  const NBSP_TOKEN = "\uE000NBSP\uE001";
-  let escaped = escapeHtmlText(text.replace(/&nbsp;/gi, NBSP_TOKEN)).replaceAll(NBSP_TOKEN, "&nbsp;");
-  const codeTokens: string[] = [];
-  escaped = escaped.replace(
-    /`([^`\n]+)`/g,
-    (_, code: string) => `\uE000CODE${codeTokens.push(`<code>${code}</code>`) - 1}\uE001`,
-  );
-  escaped = escaped.replace(
-    /!\[([^\]\n]*)\]\(([^)\n]+)\)/g,
-    (_, alt: string, url: string) =>
-      `<img src="${escapeHtmlAttr(url.trim())}" alt="${escapeHtmlAttr(alt)}">`,
-  );
-  escaped = escaped.replace(
-    /\[([^\]\n]+)\]\(([^)\n]+)\)/g,
-    (_, label: string, url: string) =>
-      SAFE_HREF_RE.test(url.trim()) ? `<a href="${escapeHtmlAttr(url.trim())}">${label}</a>` : label,
-  );
-  escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
-  escaped = escaped.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
-  escaped = escaped.replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1<em>$2</em>");
-  return escaped.replace(/\uE000CODE(\d+)\uE001/g, (_, idx: string) => codeTokens[Number(idx)] ?? "");
-}
-
 const FENCE_RE = /^\s*(```|~~~)/;
 const HEADING_RE = /^\s*(#{1,6})\s+(\S.*)$/;
 const HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
@@ -371,7 +353,8 @@ const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 const splitTableCells = (line: string) =>
   line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 
-function startsSpecialBlock(lines: string[], idx: number): boolean {
+function startsSpecialBlock(lines: string[], idx: number, defLines: ReadonlyMap<number, string>): boolean {
+  if (defLines.has(idx)) return true;
   const line = lines[idx]!;
   return (
     FENCE_RE.test(line) ||
@@ -384,14 +367,16 @@ function startsSpecialBlock(lines: string[], idx: number): boolean {
   );
 }
 
-/** 轻量 Markdown → 语义 HTML（保留全角空格 `　　`、`&nbsp;`、表格、引用、列表与代码块，游标严格递增）。 */
+/** 轻量 Markdown → 语义 HTML（保留全角空格 `　　`、`&nbsp;`、表格对齐、引用式图片、平衡方括号/括号路径与代码块）。 */
 export function markdownToRichHtml(markdown: string): string {
   const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const { defs, defLines } = extractMarkdownReferenceDefs(lines);
+  const inline = (segment: string) => renderMarkdownInlineToHtml(segment, defs);
   const out: string[] = [];
 
   for (let i = 0; i < lines.length; ) {
     const line = lines[i]!;
-    if (!line.trim()) {
+    if (!line.trim() || defLines.has(i)) {
       i += 1;
       continue;
     }
@@ -412,7 +397,7 @@ export function markdownToRichHtml(markdown: string): string {
     const heading = HEADING_RE.exec(line);
     if (heading) {
       const level = heading[1]!.length;
-      out.push(`<h${level}>${escapeMarkdownInline(heading[2]!.trim())}</h${level}>`);
+      out.push(`<h${level}>${inline(heading[2]!.trim())}</h${level}>`);
       i += 1;
       continue;
     }
@@ -439,9 +424,9 @@ export function markdownToRichHtml(markdown: string): string {
         rows.push(splitTableCells(lines[i]!));
         i += 1;
       }
-      const thead = `<thead><tr>${headers.map((h, idx) => `<th${alignAttr(idx)}>${escapeMarkdownInline(h)}</th>`).join("")}</tr></thead>`;
+      const thead = `<thead><tr>${headers.map((h, idx) => `<th${alignAttr(idx)}>${inline(h)}</th>`).join("")}</tr></thead>`;
       const tbody = rows.length
-        ? `<tbody>${rows.map((r) => `<tr>${r.map((c, idx) => `<td${alignAttr(idx)}>${escapeMarkdownInline(c)}</td>`).join("")}</tr>`).join("")}</tbody>`
+        ? `<tbody>${rows.map((r) => `<tr>${r.map((c, idx) => `<td${alignAttr(idx)}>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody>`
         : "";
       out.push(`<table>${thead}${tbody}</table>`);
       continue;
@@ -453,7 +438,7 @@ export function markdownToRichHtml(markdown: string): string {
         q.push(lines[i]!.replace(QUOTE_RE, ""));
         i += 1;
       }
-      out.push(`<blockquote><p>${q.map(escapeMarkdownInline).join("<br>")}</p></blockquote>`);
+      out.push(`<blockquote><p>${q.map(inline).join("<br>")}</p></blockquote>`);
       continue;
     }
 
@@ -462,7 +447,7 @@ export function markdownToRichHtml(markdown: string): string {
       while (i < lines.length) {
         const m = UL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
-        items.push(`<li>${escapeMarkdownInline(m[1]!)}</li>`);
+        items.push(`<li>${inline(m[1]!)}</li>`);
         i += 1;
       }
       out.push(`<ul>${items.join("")}</ul>`);
@@ -476,7 +461,7 @@ export function markdownToRichHtml(markdown: string): string {
       while (i < lines.length) {
         const m = OL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
-        items.push(`<li>${escapeMarkdownInline(m[2]!)}</li>`);
+        items.push(`<li>${inline(m[2]!)}</li>`);
         i += 1;
       }
       out.push(`<ol${start !== 1 ? ` start="${start}"` : ""}>${items.join("")}</ol>`);
@@ -484,7 +469,7 @@ export function markdownToRichHtml(markdown: string): string {
     }
 
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !startsSpecialBlock(lines, i)) {
+    while (i < lines.length && lines[i]!.trim() && !startsSpecialBlock(lines, i, defLines)) {
       para.push(lines[i]!);
       i += 1;
     }
@@ -492,7 +477,7 @@ export function markdownToRichHtml(markdown: string): string {
       para.push(lines[i]!);
       i += 1;
     }
-    out.push(`<p>${para.map(escapeMarkdownInline).join("<br>")}</p>`);
+    out.push(`<p>${para.map(inline).join("<br>")}</p>`);
   }
 
   return out.join("\n");
@@ -505,48 +490,6 @@ function imageBlockHtml(image: ChatImageItem): string {
   if (!src) return "";
   const alt = image.alt || image.name || image.title || "";
   return `<p><img src="${escapeHtmlAttr(src)}"${alt ? ` alt="${escapeHtmlAttr(alt)}"` : ""}></p>`;
-}
-
-function stripLocalImagesInInlineText(line: string): string {
-  // 跳过行内代码 `...`，仅替换普通文本中指向本地文件系统路径的 Markdown 图片语法。
-  const codeTokens: string[] = [];
-  let work = line.replace(/`[^`\n]+`/g, (m) => `\uE002CODE${codeTokens.push(m) - 1}\uE003`);
-  work = work.replace(/!\[([^\]\n]*)\]\(([^)\n]+)\)/g, (full, alt: string, rawTarget: string) => {
-    const trimmed = rawTarget.trim();
-    const target = trimmed.startsWith("<") && trimmed.includes(">")
-      ? trimmed.slice(1, trimmed.indexOf(">")).trim()
-      : trimmed.split(/\s+/)[0] ?? "";
-    if (target && (isLikelyLocalFilePath(target) || /^file:/i.test(target))) {
-      return alt.trim();
-    }
-    return full;
-  });
-  return work.replace(/\uE002CODE(\d+)\uE003/g, (_, idx: string) => codeTokens[Number(idx)] ?? "");
-}
-
-/**
- * 仅用于富文本复制附带的 `text/plain` 分支：移除指向本地路径的 Markdown 图片引用
- * （保留 alt 文本或清空），同时完整保留围栏代码块、行内代码与段首全角缩进。
- */
-export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
-  const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
-  let activeFence: string | null = null;
-  const out: string[] = [];
-  for (const line of lines) {
-    if (activeFence) {
-      out.push(line);
-      if (line.trim().startsWith(activeFence)) activeFence = null;
-      continue;
-    }
-    const fence = FENCE_RE.exec(line);
-    if (fence) {
-      activeFence = fence[1]!;
-      out.push(line);
-      continue;
-    }
-    out.push(stripLocalImagesInInlineText(line));
-  }
-  return out.join("\n");
 }
 
 /**

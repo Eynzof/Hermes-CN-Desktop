@@ -247,7 +247,9 @@ export function steerRowText(msg: Pick<SessionMessage, "role" | "content"> & { d
   return text || undefined;
 }
 
-const NON_PROSE_LEGACY_PART_TYPES = new Set([
+const KNOWN_LEGACY_TEXT_PART_TYPES = new Set(["text", "output_text", "input_text"]);
+const KNOWN_LEGACY_IMAGE_PART_TYPES = new Set(["image", "image_url", "input_image", "output_image"]);
+const KNOWN_LEGACY_NON_PROSE_PART_TYPES = new Set([
   "reasoning",
   "thinking",
   "moa_reference",
@@ -259,40 +261,43 @@ const NON_PROSE_LEGACY_PART_TYPES = new Set([
   "steer",
 ]);
 
+function isKnownLegacyPartObject(item: unknown): item is Record<string, unknown> {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const type = (item as Record<string, unknown>).type;
+  if (typeof type !== "string") return false;
+  const lower = type.toLowerCase();
+  return (
+    KNOWN_LEGACY_TEXT_PART_TYPES.has(lower) ||
+    KNOWN_LEGACY_IMAGE_PART_TYPES.has(lower) ||
+    KNOWN_LEGACY_NON_PROSE_PART_TYPES.has(lower)
+  );
+}
+
 /**
- * 兼容旧版结构化 JSON 助手历史：按 part 类型剔除 reasoning / moa_reference / tool 等非正文块，
- * 且不对助手正文做整段 `.trim()`，完整保留段首全角空格 `U+3000` / `U+00A0` 与代码块连续空行。
+ * 兼容旧版结构化 JSON 助手历史：
+ * - 仅当解析结果严格为已知的「结构化 part 信封」（非空数组且每项均带已知 part `type` 字段）时才按类型过滤；
+ * - 普通 JSON 助手回复（如 `{"answer":42}`、`[1,2,3]` 等）一律原样保留，绝不误吞；
+ * - 过滤后不对助手正文做整段 `.trim()`，完整保留段首全角空格 `U+3000` / `U+00A0` 与代码块连续空行。
  */
 function extractAssistantLegacyStructuredText(
   content: string | null | undefined,
   fallbackText: string | undefined,
 ): string | undefined {
   const parsed = parseJsonContent(content);
-  if (parsed === undefined) {
+  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(isKnownLegacyPartObject)) {
     return typeof content === "string" ? content : fallbackText;
   }
 
   const textParts: string[] = [];
-  const visit = (value: unknown) => {
-    if (typeof value === "string") {
-      textParts.push(value);
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
-    }
-    if (!value || typeof value !== "object") return;
-    const record = value as Record<string, unknown>;
-    const partType = typeof record.type === "string" ? record.type.toLowerCase() : "";
-    if (partType && NON_PROSE_LEGACY_PART_TYPES.has(partType)) return;
+  for (const record of parsed) {
+    const partType = String(record.type).toLowerCase();
+    if (!KNOWN_LEGACY_TEXT_PART_TYPES.has(partType)) continue;
     if (typeof record.text === "string") {
       textParts.push(record.text);
-    } else if (typeof record.content === "string" && (partType === "text" || partType === "output_text")) {
+    } else if (typeof record.content === "string") {
       textParts.push(record.content);
     }
-  };
-  visit(parsed);
+  }
   if (textParts.length === 0) return undefined;
   return textParts.join("\n");
 }

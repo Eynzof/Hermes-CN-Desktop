@@ -5,6 +5,7 @@ import { createStore, Provider } from "jotai";
 import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
 import { showReasoningAtom } from "@/stores/ui";
+import { sessionBranchMessages } from "@/lib/session-branch";
 import type { ChatMessage } from "../chat-types";
 import { hermesUIMessageToChatMessage, storedMessageToChatMessage } from "../message-adapter";
 import {
@@ -557,5 +558,48 @@ describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () =
       timestamp: 201,
     } as Parameters<typeof storedMessageToChatMessage>[0])!;
     expect(userMsg.text).toBe("用户提问");
+  });
+
+  it("R4 P1-1: preserves plain JSON assistant replies ({answer:42}, [1,2,3]) in legacy history and sessionBranchMessages while excluding pure reasoning envelopes", () => {
+    const jsonObjMsg = storedMessageToChatMessage({
+      id: 50,
+      session_id: "s1",
+      role: "assistant",
+      content: '{"answer":42}',
+      timestamp: 300,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(jsonObjMsg).not.toBeNull();
+    expect(getCopyableText(jsonObjMsg)).toBe('{"answer":42}');
+
+    const jsonArrMsg = storedMessageToChatMessage({
+      id: 51,
+      session_id: "s1",
+      role: "assistant",
+      content: "[1,2,3]",
+      timestamp: 301,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(jsonArrMsg).not.toBeNull();
+    expect(getCopyableText(jsonArrMsg)).toBe("[1,2,3]");
+
+    const pureReasoningEnvelope = JSON.stringify([{ type: "reasoning", text: "纯内部推理" }]);
+    const branched = sessionBranchMessages({
+      session_id: "s1",
+      messages: [
+        { id: 1, session_id: "s1", role: "user", content: "给我对象", timestamp: 300 },
+        { id: 2, session_id: "s1", role: "assistant", content: '{"answer":42}', timestamp: 301 },
+        { id: 3, session_id: "s1", role: "user", content: "给我数组", timestamp: 302 },
+        { id: 4, session_id: "s1", role: "assistant", content: "[1,2,3]", timestamp: 303 },
+        { id: 5, session_id: "s1", role: "user", content: "纯思考", timestamp: 304 },
+        { id: 6, session_id: "s1", role: "assistant", content: pureReasoningEnvelope, timestamp: 305 },
+      ],
+    } as Parameters<typeof sessionBranchMessages>[0]);
+
+    expect(branched.map((m) => m.content)).toEqual([
+      "给我对象",
+      '{"answer":42}',
+      "给我数组",
+      "[1,2,3]",
+      "纯思考",
+    ]);
   });
 });

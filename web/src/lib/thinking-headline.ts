@@ -254,9 +254,10 @@ function collectSettledCandidates(blocks: TailBlock[]): ScoredCandidate[] {
     const heading = headingTextOf(block.line);
     if (heading) {
       const ok = acceptableHeadline(heading);
-      if (ok) {
-        candidates.push({ text: ok.fitted, score: scoreThinkingSentence(ok.clean) });
-      }
+      // 短标题/被拒标题同样占尾部 12 句槽位，与流式 live 行为一致，绝不复活窗口外旧句。
+      candidates.push(
+        ok ? { text: ok.fitted, score: scoreThinkingSentence(ok.clean) } : { text: "", score: -2 },
+      );
       continue;
     }
     const strippedLine = block.line.replace(LIST_MARK_RE, "");

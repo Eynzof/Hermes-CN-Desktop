@@ -277,8 +277,8 @@ function waitImageLoaded(img: HTMLImageElement, signal?: AbortSignal): Promise<H
   });
 }
 
-function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) => {
+function canvasToPngBlob(canvas: HTMLCanvasElement, signal?: AbortSignal): Promise<Blob> {
+  const work = new Promise<Blob>((resolve, reject) => {
     try {
       canvas.toBlob((out) => {
         if (out) resolve(out);
@@ -288,6 +288,7 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
       reject(err instanceof Error ? err : new Error("原图编码 PNG 失败"));
     }
   });
+  return raceWithAbort(work, signal);
 }
 
 async function decodeImageSourceToCanvas(
@@ -300,10 +301,18 @@ async function decodeImageSourceToCanvas(
   let objectUrl: string | null = null;
   try {
     if (source instanceof Blob) {
-      await assertImageBlobHeaderWithinBudget(source);
+      await raceWithAbort(assertImageBlobHeaderWithinBudget(source), signal);
       if (signal?.aborted) throw new CopyCancelledError();
       if (typeof createImageBitmap === "function") {
-        const bitmap = await createImageBitmap(source);
+        // 挂起的 createImageBitmap 必须受 15s signal 竞速；若超时后晚到 resolve 仍须释放 bitmap。
+        const guardedBitmap = createImageBitmap(source).then((bm) => {
+          if (signal?.aborted) {
+            bm.close();
+            throw new CopyCancelledError();
+          }
+          return bm;
+        });
+        const bitmap = await raceWithAbort(guardedBitmap, signal);
         try {
           if (signal?.aborted) throw new CopyCancelledError();
           const { width, height } = bitmap;
@@ -362,7 +371,7 @@ async function defaultEncodeBlobToPng(
   signal?: AbortSignal,
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const { canvas, width, height } = await decodeImageSourceToCanvas(blob, signal);
-  const pngBlob = await canvasToPngBlob(canvas);
+  const pngBlob = await canvasToPngBlob(canvas, signal);
   return { blob: pngBlob, width, height };
 }
 
@@ -377,6 +386,7 @@ async function writeTauriRgbaChecked(
   if (options.writeTauriRgba) {
     assertStillValid();
     await raceWithAbort(options.writeTauriRgba(rgba, width, height), signal);
+    assertStillValid();
     return;
   }
 
@@ -405,13 +415,21 @@ async function writeTauriRgbaChecked(
     return img;
   });
   const nativeImage = await raceWithAbort(guardedNative, signal);
+  let closeCalled = false;
+  const closeOnce = () => {
+    if (closeCalled) return Promise.resolve();
+    closeCalled = true;
+    return nativeImage.close().catch(() => {});
+  };
   try {
     // 紧邻 writeImage 前最后一次校验最新序号与超时/取消状态，杜绝陈旧请求抢写。
     assertStillValid();
     await raceWithAbort(writeNative(nativeImage), signal);
   } finally {
-    await nativeImage.close().catch(() => {});
+    // 挂起的 close() 同样受 15s signal 竞速约束，防止无限阻塞调用方或超时后误报成功。
+    await raceWithAbort(closeOnce(), signal).catch(() => {});
   }
+  assertStillValid();
 }
 
 async function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -525,7 +543,7 @@ async function resolveOriginalImageBlob(
   // 本地已校验 blob: URL 或内存中的 <img> 元素
   if (source.imgElement && (!rawSrc || /^blob:/i.test(rawSrc))) {
     const { canvas } = await decodeImageSourceToCanvas(source.imgElement, signal);
-    return canvasToPngBlob(canvas);
+    return canvasToPngBlob(canvas, signal);
   }
 
   throw new Error("没有可复制的原图来源");
@@ -571,9 +589,12 @@ export async function copyOriginalImageToClipboard(
     !options.signal?.aborted && (options.shouldCommit ? options.shouldCommit() : true);
   if (!isStillValid()) return { ok: false, aborted: true };
 
-  // 同步预检：空来源或已明确损坏的 <img> 立即拒绝，避免无效调用剪贴板 API。
+  // 同步预检：空来源或已明确损坏的 <img> 立即拒绝（保留仅传强类型 { artifact, profile } 的直连路径）。
   const rawSrc = source.src?.trim() ?? "";
-  if (!source.blob && !rawSrc && !source.localPath?.trim() && !source.imgElement) {
+  const hasArtifact = Boolean(
+    source.artifact?.slug?.trim() && source.artifact.version >= 1 && source.artifact.path?.trim(),
+  );
+  if (!source.blob && !rawSrc && !source.localPath?.trim() && !hasArtifact && !source.imgElement) {
     return { ok: false, error: "没有可复制的原图来源" };
   }
   if (
@@ -581,6 +602,7 @@ export async function copyOriginalImageToClipboard(
     source.imgElement.naturalWidth === 0 &&
     !source.blob &&
     !source.localPath?.trim() &&
+    !hasArtifact &&
     (!rawSrc || /^blob:/i.test(rawSrc))
   ) {
     return { ok: false, error: "图片加载失败或已损坏，无法复制原图" };
@@ -612,11 +634,14 @@ export async function copyOriginalImageToClipboard(
         assertStillValid();
         const headerDims = await raceWithAbort(assertImageBlobHeaderWithinBudget(originalBlob), signal);
         assertStillValid();
-        if (originalBlob.type === "image/png") {
+        // 仅当实测二进制头为 PNG 时才允许原字节直通；MIME 伪标为 image/png 的其他合法格式必须走转换。
+        if (headerDims.format === "png") {
           dims = { width: headerDims.width, height: headerDims.height };
-          return originalBlob;
+          return originalBlob.type === "image/png"
+            ? originalBlob
+            : new Blob([originalBlob], { type: "image/png" });
         }
-        const encoded = await encodePng(originalBlob, signal);
+        const encoded = await raceWithAbort(encodePng(originalBlob, signal), signal);
         assertStillValid();
         dims = { width: encoded.width, height: encoded.height };
         return encoded.blob;
@@ -676,9 +701,10 @@ export async function copyOriginalImageToClipboard(
 
     if (isTauri) {
       try {
-        const { rgba, width, height } = await decodeRgba(originalBlob, signal);
+        const { rgba, width, height } = await raceWithAbort(decodeRgba(originalBlob, signal), signal);
         assertStillValid();
         await writeTauriRgbaChecked(rgba, width, height, options, signal, assertStillValid);
+        assertStillValid();
         return { ok: true, width, height };
       } catch (tauriError) {
         if (tauriError instanceof CopyCancelledError || signal.aborted || !isStillValid()) {
@@ -692,9 +718,9 @@ export async function copyOriginalImageToClipboard(
         }
         try {
           const pngBlob =
-            originalBlob.type === "image/png"
-              ? originalBlob
-              : (await encodePng(originalBlob, signal)).blob;
+            headerDims.format === "png"
+              ? (originalBlob.type === "image/png" ? originalBlob : new Blob([originalBlob], { type: "image/png" }))
+              : (await raceWithAbort(encodePng(originalBlob, signal), signal)).blob;
           assertStillValid();
           if (options.writeWebImageBlob) {
             await raceWithAbort(options.writeWebImageBlob(pngBlob), signal);
@@ -719,14 +745,17 @@ export async function copyOriginalImageToClipboard(
       }
     }
 
-    // 自定义 writeWebImageBlob 路径（测试或外部注入）
-    if (originalBlob.type === "image/png") {
+    // 自定义 writeWebImageBlob 路径（测试或外部注入）：同样以实测二进制头格式为准。
+    if (headerDims.format === "png") {
+      const pngOut = originalBlob.type === "image/png"
+        ? originalBlob
+        : new Blob([originalBlob], { type: "image/png" });
       assertStillValid();
-      await raceWithAbort(options.writeWebImageBlob!(originalBlob), signal);
+      await raceWithAbort(options.writeWebImageBlob!(pngOut), signal);
       assertStillValid();
       return { ok: true, width: headerDims.width, height: headerDims.height };
     }
-    const { blob: pngBlob, width, height } = await encodePng(originalBlob, signal);
+    const { blob: pngBlob, width, height } = await raceWithAbort(encodePng(originalBlob, signal), signal);
     assertStillValid();
     await raceWithAbort(options.writeWebImageBlob!(pngBlob), signal);
     assertStillValid();

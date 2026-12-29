@@ -119,4 +119,12 @@ describe("thinking-headline R2 strict tail-12 & long single-line boundaries", ()
     expect(extracted.startsWith("brokenword")).toBe(false);
     expect(extracted.startsWith("kenword")).toBe(false);
   });
+
+  it("R4 P2-3: counts rejected short heading lines in the tail-12 window so settled mode matches live mode and does not resurrect stale findings", () => {
+    const staleFinding = "根因在于旧的连接池锁未释放。";
+    const twelveShortHeadings = Array.from({ length: 12 }, () => "## OK");
+    const trace = [staleFinding, ...twelveShortHeadings].join("\n");
+    expect(thinkingHeadline(trace, { live: true })).toBe("");
+    expect(thinkingHeadline(trace, { live: false })).toBe("");
+  });
 });

@@ -972,3 +972,197 @@ describe("R3 hardening regressions (7 P1 + 8 P2)", () => {
     }
   });
 });
+
+describe("R4 precision hardening regressions (3 P1 + 4 P2)", () => {
+  const PNG_1X1 = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const PNG_1X1_URL = `data:image/png;base64,${Buffer.from(PNG_1X1).toString("base64")}`;
+  // Valid 1x1 JPEG header bytes
+  const JPEG_1X1 = new Uint8Array([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01,
+    0x01, 0x01, 0x11, 0x00, 0xff, 0xd9,
+  ]);
+
+  it("R4 P1-2: handles reference-style, nested-bracket alt, and parenthesized-dir Markdown local images without leaking paths in HTML or text/plain", async () => {
+    const md = [
+      "　　摘要：![cap][pic]、![Forecast [Q4]](/Users/demo/forecast.png) 与 ![c](/Users/demo/(2026)/charts/chart.png)",
+      "",
+      "[pic]: /Users/demo/a.png",
+      "",
+      "```md",
+      "[code-ref]: /Users/demo/keep-in-code.png",
+      "![keep][code-ref]",
+      "```",
+    ].join("\n");
+
+    const written: Array<{ html: string; plain: string }> = [];
+    const built = buildAssistantRichCopySource({
+      id: "r4-md-img",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const blockedRes = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { written.push({ html, plain }); },
+    });
+    expect(blockedRes.ok).toBe(true);
+    expect(blockedRes.missingImages).toBe(3);
+    expect(written[0]!.html).not.toContain("/Users/demo/a.png");
+    expect(written[0]!.html).not.toContain("/Users/demo/forecast.png");
+    expect(written[0]!.html).not.toContain("/Users/demo/(2026)/charts/chart.png");
+    expect(written[0]!.html).not.toContain("[pic]:");
+    expect(written[0]!.plain).toContain("　　摘要：cap、Forecast [Q4] 与 c");
+    expect(written[0]!.plain).not.toContain("/Users/demo/a.png");
+    expect(written[0]!.plain).not.toContain("/Users/demo/forecast.png");
+    expect(written[0]!.plain).not.toContain("/Users/demo/(2026)/charts/chart.png");
+    expect(written[0]!.plain).toContain("[code-ref]: /Users/demo/keep-in-code.png");
+
+    // When local images ARE allowed, all 3 paths resolve cleanly via fetchLocalDataUrl
+    const fetchedPaths: string[] = [];
+    const allowedRes = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetchedPaths.push(p); return PNG_1X1_URL; },
+      writeWebRich: async () => {},
+    });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.missingImages).toBe(0);
+    expect(fetchedPaths).toEqual([
+      "/Users/demo/a.png",
+      "/Users/demo/forecast.png",
+      "/Users/demo/(2026)/charts/chart.png",
+    ]);
+  });
+
+  it("R4 P1-3: enforces bounded timeout on hung createImageBitmap, canvas.toBlob, and hung Tauri Image.close()", async () => {
+    // 1) Hung createImageBitmap
+    const lateClose = vi.fn();
+    let resolveBitmap!: (bm: { width: number; height: number; close: () => void }) => void;
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(() => new Promise((r) => { resolveBitmap = r; })),
+    );
+    try {
+      const bmTimeout = await copyOriginalImageToClipboard(
+        { blob: new Blob([PNG_1X1], { type: "image/png" }) },
+        { isTauri: true, timeoutMs: 30, writeTauriRgba: vi.fn(async () => {}) },
+      );
+      expect(bmTimeout.ok).toBe(false);
+      expect(bmTimeout.error).toMatch(/超时/);
+      // Late resolution after timeout must still close the leaked bitmap
+      resolveBitmap({ width: 1, height: 1, close: lateClose });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(lateClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 2) Hung canvas.toBlob during JPEG -> PNG conversion must abort cleanly at timeoutMs
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() })),
+    );
+    const getCtxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(() => {
+      // intentionally never invokes callback
+    });
+    try {
+      const toBlobTimeout = await copyOriginalImageToClipboard(
+        { blob: new Blob([JPEG_1X1], { type: "image/jpeg" }) },
+        { isTauri: false, timeoutMs: 30, writeWebImageBlob: vi.fn(async () => {}) },
+      );
+      expect(toBlobTimeout.ok).toBe(false);
+      expect(toBlobTimeout.error).toMatch(/超时/);
+    } finally {
+      toBlobSpy.mockRestore();
+      getCtxSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // 3) Hung Tauri nativeImage.close() must not block past timeoutMs or return ok=true
+    const closeSpy = vi.fn(() => new Promise<void>(() => {}));
+    const closeTimeout = await copyOriginalImageToClipboard(
+      { blob: new Blob([PNG_1X1], { type: "image/png" }) },
+      {
+        isTauri: true,
+        timeoutMs: 30,
+        decodeBlobToRgba: async () => ({ rgba: new Uint8Array(4), width: 1, height: 1 }),
+        createTauriImage: async () => ({ close: closeSpy }),
+        writeTauriNativeImage: async () => {},
+      },
+    );
+    expect(closeTimeout.ok).toBe(false);
+    expect(closeTimeout.error).toMatch(/超时/);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("R4 P2-1: accepts typed { artifact, profile } source without src/blob/localPath", async () => {
+    const fetchArtifactContent = vi.fn(async () => ({
+      slug: "report-chart",
+      version: 3,
+      path: "img/out.png",
+      mime_type: "image/png",
+      encoding: "base64" as const,
+      content: Buffer.from(PNG_1X1).toString("base64"),
+      size_bytes: PNG_1X1.length,
+      sha256: "abc",
+    }));
+    const writeWebImageBlob = vi.fn(async () => {});
+    const res = await copyOriginalImageToClipboard(
+      { artifact: { slug: "report-chart", version: 3, path: "img/out.png" }, profile: "work" },
+      { isTauri: false, fetchArtifactContent, writeWebImageBlob },
+    );
+    expect(res.ok).toBe(true);
+    expect(fetchArtifactContent).toHaveBeenCalledWith("report-chart", 3, "img/out.png", "work", expect.any(AbortSignal));
+    expect(writeWebImageBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("R4 P2-2: checks binary header format instead of MIME for Web PNG passthrough", async () => {
+    // Valid JPEG bytes falsely labeled as image/png must NOT pass through raw; must go through encodeBlobToPng
+    const encodeSpy = vi.fn(async () => ({
+      blob: new Blob([PNG_1X1], { type: "image/png" }),
+      width: 1,
+      height: 1,
+    }));
+    const writeWebImageBlob = vi.fn(async () => {});
+    const res = await copyOriginalImageToClipboard(
+      { blob: new Blob([JPEG_1X1], { type: "image/png" }) },
+      { isTauri: false, encodeBlobToPng: encodeSpy, writeWebImageBlob },
+    );
+    expect(res.ok).toBe(true);
+    expect(encodeSpy).toHaveBeenCalledTimes(1);
+    expect(writeWebImageBlob).toHaveBeenCalledTimes(1);
+  });
+
+  it("R4 P2-4: stops fetching remaining distinct local images once 16 MiB cumulative cache budget is exhausted", async () => {
+    const eightMiBUrl = `data:image/png;base64,${"A".repeat(8 * 1024 * 1024 - 22)}`;
+    const fetchLocal = vi.fn(async () => eightMiBUrl);
+    const res = await copyRichContentToClipboard({
+      html: `<p>正文</p><img src="/Users/demo/1.png"><img src="/Users/demo/2.png"><img src="/Users/demo/3.png">`,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: fetchLocal,
+      writeWebRich: async () => {},
+    });
+    expect(res.ok).toBe(true);
+    // 1.png (8 MiB) + 2.png (8 MiB) = 16 MiB budget full -> 3.png must NOT even be fetched!
+    expect(fetchLocal).toHaveBeenCalledTimes(2);
+    expect(res.missingImages).toBe(1);
+  });
+});
