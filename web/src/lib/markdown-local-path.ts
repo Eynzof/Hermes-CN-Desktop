@@ -5,41 +5,57 @@ import { isLikelyLocalFilePath } from "./message-images";
 const BLOCKED_URI_SCHEME_RE =
   /^(?:javascript|vbscript|data|tauri|http|https|mailto|tel|obsidian|ftp|ftps|ssh|sftp|blob|about|chrome|edge|ms-msdt|cmd|powershell):/i;
 
+const ALLOWED_WEB_OR_ANCHOR_RE =
+  /^(?:https?|mailto|tel|obsidian|ircs?|xmpp):|^#/i;
+
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const ENCODED_UNSAFE_PATH_RE = /%2e|%2f|%5c|%00/i;
 const SHELL_META_RE = /[|;&`$<>]/;
 const CLI_FLAG_RE = /\s--[a-z0-9]/i;
 const WINDOWS_DRIVE_RE = /^([A-Za-z]):([\\/].*)$/;
 const POSIX_WINDOWS_DRIVE_RE = /^\/([A-Za-z]):(\/.*)$/;
+const HOME_RELATIVE_RE = /^~[\\/]/;
 
-const EXECUTABLE_EXTENSIONS = new Set([
+/**
+ * Unified blocklist of executable files and OS directory bundles that MUST NOT
+ * be passed to `openWorkspacePath` / `open::that`.
+ */
+export const EXECUTABLE_OR_BUNDLE_EXTENSIONS = new Set([
+  ".app",
+  ".workflow",
+  ".action",
+  ".prefpane",
+  ".bundle",
+  ".pkg",
+  ".dmg",
+  ".command",
+  ".sh",
+  ".zsh",
+  ".bash",
   ".exe",
   ".bat",
   ".cmd",
-  ".com",
-  ".msi",
-  ".msp",
   ".ps1",
   ".psm1",
   ".vbs",
   ".vbe",
   ".js",
   ".jse",
+  ".msi",
+  ".msp",
+  ".lnk",
+  ".scr",
+  ".jar",
+  ".hta",
+  ".com",
+  ".pif",
+  ".reg",
   ".wsf",
   ".wsh",
-  ".scr",
-  ".pif",
-  ".hta",
-  ".lnk",
-  ".reg",
-  ".command",
-  ".app",
-  ".pkg",
-  ".dmg",
-  ".sh",
-  ".zsh",
-  ".bash",
-  ".workflow",
-  ".action",
+  ".msc",
+  ".cpl",
+  ".appimage",
+  ".run",
 ]);
 
 const BARE_FILE_EXTENSION_RE = /\.[A-Za-z0-9]{1,10}$/;
@@ -47,17 +63,27 @@ const BARE_FILE_EXTENSION_RE = /\.[A-Za-z0-9]{1,10}$/;
 const BARE_LOCAL_PATH_CANDIDATE_RE =
   /(?:~[\\/][^\s<>"'()[\]{}，。；：、！？）］】」》]+|[A-Za-z]:[\\/][^\s<>"'()[\]{}，。；：、！？）］】」》]+|\/(?:Applications|Library|Users|Volumes|home|mnt|opt|private|srv|tmp|var)\/[^\s<>"'()[\]{}，。；：、！？）］】」》]+)/g;
 
-const WINDOWS_LINK_DEST_RE =
-  /(!?)\[([^\]\n]+)\]\(\s*(?:<([A-Za-z]:[\\/][^<>\n]+)>|([A-Za-z]:[\\/][^<>\s)\n]+))\s*\)/g;
-
 const TRAILING_PUNCTUATION_RE = /[.,;:!?，。；：、！？）］】」》)]+$/;
+
+function generateRuntimeNonce(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+}
+
+// Per-runtime unguessable origin for MDAST-validated local links so raw HTML
+// and post-normalization links from `rehype-harden` can never spoof local open.
+const VERIFIED_LOCAL_LINK_ORIGIN = `https://hermes-local-${generateRuntimeNonce()}.invalid`;
 
 function hasTraversalSegment(path: string): boolean {
   return path.split(/[\\/]/).some((segment) => segment === "..");
 }
 
 function hasSubpathBeyondPrefix(path: string): boolean {
-  if (/^~[\\/]/.test(path)) {
+  if (HOME_RELATIVE_RE.test(path)) {
     return path.slice(2).replace(/^[\\/]+/, "").length > 0;
   }
   const winMatch = path.match(WINDOWS_DRIVE_RE);
@@ -83,8 +109,7 @@ function stripLineColumnSuffix(path: string): string {
 
 function decodeSafeFileUrl(raw: string): string | null {
   try {
-    // Reject encoded separators or dot segments BEFORE `new URL()` normalizes them away.
-    if (/%2f|%5c|%2e/i.test(raw) || hasTraversalSegment(raw)) return null;
+    if (ENCODED_UNSAFE_PATH_RE.test(raw) || hasTraversalSegment(raw)) return null;
     const parsed = new URL(raw);
     if (parsed.protocol !== "file:") return null;
     if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") return null;
@@ -99,38 +124,15 @@ function decodeSafeFileUrl(raw: string): string | null {
   }
 }
 
-/**
- * Validate and normalize a Markdown inline-code / link / bare-text local path
- * for safe local-file opening. Rejects dangerous URI schemes, UNC network
- * shares (SMB hash leak risk), path traversal (`..`), control characters, and
- * shell command fragments.
- */
-export function extractClickableLocalFilePath(raw: string): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 1024) return null;
-  if (CONTROL_CHARS_RE.test(trimmed)) return null;
-  if (SHELL_META_RE.test(trimmed) || CLI_FLAG_RE.test(trimmed)) return null;
-  if (BLOCKED_URI_SCHEME_RE.test(trimmed)) return null;
-  // Block UNC network paths (`\\host\share`) and protocol-relative URLs (`//host`).
-  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) return null;
+function validateDecodedLocalFilePath(rawCandidate: string): string | null {
+  if (!rawCandidate || rawCandidate.length > 1024) return null;
+  if (CONTROL_CHARS_RE.test(rawCandidate)) return null;
+  if (rawCandidate !== rawCandidate.trim()) return null;
+  if (SHELL_META_RE.test(rawCandidate) || CLI_FLAG_RE.test(rawCandidate)) return null;
+  if (rawCandidate.includes("://")) return null;
+  if (rawCandidate.startsWith("\\\\") || rawCandidate.startsWith("//")) return null;
 
-  let candidate = trimmed;
-  if (/^file:/i.test(candidate)) {
-    const decoded = decodeSafeFileUrl(candidate);
-    if (!decoded) return null;
-    candidate = decoded;
-  } else {
-    const posixDrive = candidate.match(POSIX_WINDOWS_DRIVE_RE);
-    if (posixDrive) {
-      candidate = `${posixDrive[1]}:${posixDrive[2]}`;
-    }
-  }
-
-  if (candidate.includes("://")) return null;
-  if (CONTROL_CHARS_RE.test(candidate)) return null;
-
-  candidate = stripLineColumnSuffix(candidate);
+  const candidate = stripLineColumnSuffix(rawCandidate);
   if (!candidate || hasTraversalSegment(candidate)) return null;
   if (candidate.startsWith("\\\\") || candidate.startsWith("//")) return null;
   if (!isLikelyLocalFilePath(candidate)) return null;
@@ -140,46 +142,149 @@ export function extractClickableLocalFilePath(raw: string): string | null {
 }
 
 /**
- * Returns true when opening the file with the OS default handler could execute
- * code directly (e.g. `.exe`, `.bat`, `.ps1`, `.sh`, `.command`, `.app`).
- * Callers reveal such targets in the OS file manager instead of invoking `open::that`.
+ * Validate and normalize a Markdown inline-code / link / bare-text local path
+ * for safe local-file handling. Validates the raw input BEFORE any `trim()`,
+ * decoding, or URL normalization, then performs a single `decodeURIComponent`
+ * pass and revalidates the decoded path.
+ */
+export function extractClickableLocalFilePath(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  if (!raw || raw.length > 1024) return null;
+  // Reject control characters (including trailing newlines) and edge whitespace BEFORE trimming.
+  if (CONTROL_CHARS_RE.test(raw)) return null;
+  if (raw !== raw.trim()) return null;
+  if (SHELL_META_RE.test(raw) || CLI_FLAG_RE.test(raw)) return null;
+  if (BLOCKED_URI_SCHEME_RE.test(raw)) return null;
+  // Block UNC network paths (`\\host\share`) and protocol-relative URLs (`//host`).
+  if (raw.startsWith("\\\\") || raw.startsWith("//")) return null;
+  // Reject raw or percent-encoded traversal, separator, and null-byte sequences BEFORE decode.
+  if (hasTraversalSegment(raw) || ENCODED_UNSAFE_PATH_RE.test(raw)) return null;
+
+  let candidate = raw;
+  if (/^file:/i.test(candidate)) {
+    const decoded = decodeSafeFileUrl(candidate);
+    if (!decoded) return null;
+    candidate = decoded;
+  } else {
+    const posixDrive = candidate.match(POSIX_WINDOWS_DRIVE_RE);
+    if (posixDrive) {
+      candidate = `${posixDrive[1]}:${posixDrive[2]}`;
+    }
+    if (candidate.includes("%")) {
+      try {
+        candidate = decodeURIComponent(candidate);
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  return validateDecodedLocalFilePath(candidate);
+}
+
+/**
+ * Returns true when `path` is a shell-relative home path (`~/...` or `~\...`).
+ * Rust `openWorkspacePath` does not expand `~`, so callers degrade to copy-only.
+ */
+export function isHomeRelativePath(path: string): boolean {
+  return HOME_RELATIVE_RE.test(path);
+}
+
+/**
+ * Returns true when opening the path with the OS default handler could execute
+ * code directly or launch a bundle (e.g. `.exe`, `.app`, `.prefPane`, `.jar`,
+ * `.sh`, `.command`, `.lnk`, `.run`). Case-insensitive.
  */
 export function isExecutableLocalPath(path: string): boolean {
-  const cleaned = path.trim().replace(/[\\/]+$/, "");
+  const cleaned = path.trim().replace(/[\\/]+$/, "").replace(/[. ]+$/, "");
   const lastSep = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
   const base = lastSep >= 0 ? cleaned.slice(lastSep + 1) : cleaned;
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return false;
-  return EXECUTABLE_EXTENSIONS.has(base.slice(dot).toLowerCase());
+  return EXECUTABLE_OR_BUNDLE_EXTENSIONS.has(base.slice(dot).toLowerCase());
 }
 
 /**
- * Convert Windows drive-letter Markdown link destinations (`[label](C:\a.pdf)`
- * or `[label](<C:/a.pdf>)`, excluding `![image]`) into POSIX-style `/C:/...`
- * paths so `rehype-sanitize` and `rehype-harden` keep them as relative links
- * instead of stripping the `c:` scheme before `MarkdownAnchor` runs.
+ * Unified fail-closed guard for calling `openWorkspacePath` (`open::that`).
+ * Blocks directories, executables/bundles, home-relative `~/`, control chars,
+ * leading/trailing whitespace, traversal segments, and UNC prefixes.
  */
-export function normalizeMarkdownLocalLinkDestinations(text: string): string {
-  if (!text.includes("](")) return text;
-  return text.replace(
-    WINDOWS_LINK_DEST_RE,
-    (
-      match,
-      bang: string,
-      label: string,
-      bracketedDrive: string | undefined,
-      bareDrive: string | undefined,
-    ) => {
-      if (bang === "!") return match;
-      const rawUrl = (bracketedDrive ?? bareDrive ?? "").trim();
-      const driveMatch = rawUrl.match(WINDOWS_DRIVE_RE);
-      if (!driveMatch || hasTraversalSegment(rawUrl)) return match;
-      const posix = `/${driveMatch[1]}:${driveMatch[2]!.replace(/\\/g, "/")}`;
-      return bracketedDrive || /\s/.test(posix)
-        ? `[${label}](<${posix}>)`
-        : `[${label}](${posix})`;
-    },
-  );
+export function isSafeLocalOpenDefaultPath(path: string, isDir = false): boolean {
+  if (isDir || typeof path !== "string" || !path) return false;
+  if (CONTROL_CHARS_RE.test(path)) return false;
+  if (path !== path.trim()) return false;
+  if (path.startsWith("\\\\") || path.startsWith("//")) return false;
+  if (hasTraversalSegment(path)) return false;
+  if (isHomeRelativePath(path)) return false;
+  if (isExecutableLocalPath(path)) return false;
+  return true;
+}
+
+/**
+ * Guard for revealing a local path in the OS file manager (`revealInFileManager`).
+ * Allows directories and executable/bundle targets while rejecting control chars,
+ * traversal segments, UNC prefixes, and unexpanded `~/...` paths.
+ */
+export function isSafeLocalRevealPath(path: string): boolean {
+  if (typeof path !== "string" || !path) return false;
+  if (CONTROL_CHARS_RE.test(path)) return false;
+  if (path.startsWith("\\\\") || path.startsWith("//")) return false;
+  if (hasTraversalSegment(path)) return false;
+  if (isHomeRelativePath(path)) return false;
+  return true;
+}
+
+/**
+ * Encode an MDAST-validated local file path using the per-runtime unguessable
+ * origin so it survives `rehype-sanitize` and `rehype-harden` intact.
+ */
+export function encodeVerifiedLocalLinkHref(localPath: string): string {
+  return `${VERIFIED_LOCAL_LINK_ORIGIN}/?p=${encodeURIComponent(localPath)}`;
+}
+
+/**
+ * Decode and revalidate an MDAST-verified local link href in `MarkdownAnchor`.
+ * Any unverified or post-normalization href returns `null`.
+ */
+export function decodeVerifiedLocalLinkHref(href: unknown): string | null {
+  if (typeof href !== "string") return null;
+  if (!href.startsWith(`${VERIFIED_LOCAL_LINK_ORIGIN}/`)) return null;
+  try {
+    const parsed = new URL(href);
+    if (parsed.origin !== VERIFIED_LOCAL_LINK_ORIGIN) return null;
+    const rawPath = parsed.searchParams.get("p");
+    if (!rawPath) return null;
+    return validateDecodedLocalFilePath(rawPath);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Identify unsafe protocol-relative, `file:`, traversal, or control-character
+ * Markdown link destinations that failed `extractClickableLocalFilePath` so
+ * MDAST neutralizes them BEFORE `rehype-harden` can rewrite them into seemingly
+ * benign root-relative paths (e.g. `//server/tmp/a.txt` -> `/tmp/a.txt`).
+ */
+export function isSuspiciousUnverifiedLinkUrl(raw: string): boolean {
+  if (typeof raw !== "string" || !raw) return false;
+  if (CONTROL_CHARS_RE.test(raw)) return true;
+  if (raw.startsWith("//") || raw.startsWith("\\\\")) return true;
+  if (/^file:/i.test(raw)) return true;
+  if (ALLOWED_WEB_OR_ANCHOR_RE.test(raw)) return false;
+  if (hasTraversalSegment(raw) || ENCODED_UNSAFE_PATH_RE.test(raw)) return true;
+  if (raw.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(raw);
+      if (CONTROL_CHARS_RE.test(decoded) || decoded !== decoded.trim()) return true;
+      if (decoded.startsWith("//") || decoded.startsWith("\\\\") || hasTraversalSegment(decoded)) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface BareLocalPathMatch {

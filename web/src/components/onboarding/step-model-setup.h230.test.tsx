@@ -226,6 +226,123 @@ describe("StepModelSetup H225 late remote catalog sync", () => {
     const patch = mocks.saveConfig.mock.calls[0][0] as { model?: { default?: string } };
     expect(patch.model?.default).toBe("deepseek-v5-pro");
   });
+
+  it("aborts pending save and setRuntimeModel if remote catalog removes the chosen model during async setEnv", async () => {
+    let resolveEnv!: (value: { ok: boolean }) => void;
+    mocks.setEnv.mockImplementation(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveEnv = resolve;
+        }),
+    );
+
+    mocks.catalog = buildCatalogWithDeepseek("deepseek-v4-flash", [
+      "deepseek-v4-flash",
+      "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+    ]);
+
+    const { pushCatalog, onSaved } = renderStep();
+    const select = screen.getByLabelText("3. 默认模型（已自动推荐）") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "deepseek-v4.1-flash" } });
+    fireEvent.change(screen.getByLabelText("2. 粘贴 API Key"), { target: { value: "sk-ds-race" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存并下一步" }));
+    await waitFor(() => expect(mocks.setEnv).toHaveBeenCalledTimes(1));
+
+    // Remote catalog arrives while .env write is in flight, removing deepseek-v4.1-flash.
+    pushCatalog(
+      buildCatalogWithDeepseek("deepseek-flash", ["deepseek-flash", "deepseek-v4-pro"]),
+    );
+    expect(await screen.findByText(/已从最新目录中移除/)).toBeTruthy();
+
+    // Now release the pending .env write.
+    await act(async () => {
+      resolveEnv({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT submit the removed model, call setRuntimeModel, or advance onboarding.
+    expect(mocks.saveConfig).not.toHaveBeenCalled();
+    expect(mocks.setRuntimeModel).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByText(/已从最新目录中移除/)).toBeTruthy();
+  });
+
+  it("aborts pending probe if remote catalog removes the chosen model during async revealEnv", async () => {
+    let resolveReveal!: (value: { value: string }) => void;
+    mocks.revealEnv.mockReset().mockImplementation(
+      () =>
+        new Promise<{ value: string }>((resolve) => {
+          resolveReveal = resolve;
+        }),
+    );
+    mocks.config = {
+      providers: {
+        "alibaba-coding-cn": {
+          key_env: "ALIBABA_CODING_API_KEY",
+        },
+      },
+    };
+    mocks.envVars = {
+      ALIBABA_CODING_API_KEY: { is_set: true, redacted_value: "sk-***1234" },
+    };
+    mocks.catalog = {
+      ...BUILTIN_PROVIDER_CATALOG,
+      version: "remote-v1",
+      providers: BUILTIN_PROVIDER_CATALOG.providers.map((provider) =>
+        provider.id === "alibaba-coding-cn"
+          ? {
+              ...provider,
+              defaultModel: "qwen3.8-max",
+              supportsModelListing: false,
+              models: [
+                { id: "qwen3.8-max", supportsTools: true },
+                { id: "qwen3.8-flash", supportsTools: true },
+              ],
+            }
+          : provider,
+      ),
+    };
+
+    const { pushCatalog } = renderStep();
+    fireEvent.click(screen.getByRole("tab", { name: /订阅账号登录/ }));
+
+    const select = screen.getByLabelText("推荐默认模型") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "qwen3.8-flash" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通" }));
+
+    await waitFor(() => expect(mocks.revealEnv).toHaveBeenCalledTimes(1));
+
+    // Remote catalog arrives while revealEnv is in flight, removing qwen3.8-flash.
+    pushCatalog({
+      ...BUILTIN_PROVIDER_CATALOG,
+      version: "remote-v2",
+      providers: BUILTIN_PROVIDER_CATALOG.providers.map((provider) =>
+        provider.id === "alibaba-coding-cn"
+          ? {
+              ...provider,
+              defaultModel: "qwen3.7-plus",
+              supportsModelListing: false,
+              models: [{ id: "qwen3.7-plus", supportsTools: true }],
+            }
+          : provider,
+      ),
+    });
+    expect(await screen.findByText(/已从最新目录中移除/)).toBeTruthy();
+
+    await act(async () => {
+      resolveReveal({ value: "sk-alibaba-saved" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT fire probe with the removed model.
+    expect(mocks.probeChatCompletions).not.toHaveBeenCalled();
+    expect(mocks.probeProvider).not.toHaveBeenCalled();
+    expect(screen.getByText(/已从最新目录中移除/)).toBeTruthy();
+  });
 });
 
 describe("StepModelSetup custom provider codex_responses (#573)", () => {

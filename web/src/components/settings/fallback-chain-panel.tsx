@@ -22,6 +22,7 @@ import {
   hasLegacyFallbackModel,
   readFallbackChain,
   resolveFallbackProviderFields,
+  UNSAFE_FALLBACK_MIGRATION_MESSAGE,
   type FallbackChainItem,
 } from "@/lib/fallback-chain";
 import s from "./fallback-chain-panel.module.css";
@@ -55,7 +56,7 @@ export function FallbackChainPanel({
   const legacyPresent = useMemo(() => hasLegacyFallbackModel(config), [config]);
   const serverSyncKey = useMemo(
     () =>
-      `${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}`,
+      `${savedFingerprint}|${legacyPresent ? 1 : 0}|${savedItems.some((item) => item.strippedInlineSecret) ? 1 : 0}|${savedItems.some((item) => item.unsafeMigration) ? 1 : 0}`,
     [legacyPresent, savedFingerprint, savedItems],
   );
 
@@ -98,6 +99,10 @@ export function FallbackChainPanel({
 
   const hasStrippedInlineSecret = useMemo(
     () => items.some((item) => item.strippedInlineSecret),
+    [items],
+  );
+  const hasUnsafeMigration = useMemo(
+    () => items.some((item) => item.unsafeMigration),
     [items],
   );
 
@@ -245,14 +250,19 @@ export function FallbackChainPanel({
         </Button>
       </div>
 
-      {legacyPresent && (
+      {legacyPresent && !hasUnsafeMigration && (
         <Alert tone="neutral" size="sm">
           检测到旧版 <code>fallback_model</code> 配置，已自动合并到下方列表；保存后将统一写入 <code>fallback_providers</code>。
         </Alert>
       )}
-      {hasStrippedInlineSecret && (
+      {hasUnsafeMigration && (
         <Alert tone="warning" size="sm">
-          检测到手写配置中含有内联明文密钥。保存时将自动移除明文密钥，改为复用对应服务商的环境变量凭据。
+          检测到回退配置{UNSAFE_FALLBACK_MIGRATION_MESSAGE}。为避免展开后的密钥写入配置或丢失原有凭据引用，已拦截直接迁移保存。
+        </Alert>
+      )}
+      {hasStrippedInlineSecret && !hasUnsafeMigration && (
+        <Alert tone="warning" size="sm">
+          检测到手写配置中含有冗余内联密钥。保存时将移除内联密钥，仅保留对应 <code>key_env</code> 环境变量引用。
         </Alert>
       )}
 
@@ -375,12 +385,18 @@ export function FallbackChainPanel({
                   </div>
                 </div>
 
-                {(item.base_url || item.key_env || !hasSavedCreds || item.fromLegacy) && (
+                {(item.base_url || item.key_env || !hasSavedCreds || item.fromLegacy || item.unsafeMigration) && (
                   <div className={s.rowMeta}>
                     {item.base_url && <span className={s.metaTag}>{item.base_url}</span>}
                     {item.key_env && <span className={s.metaTag}>密钥变量：{item.key_env}</span>}
                     {item.fromLegacy && <span className={s.metaTag}>来自 fallback_model</span>}
-                    {!hasSavedCreds && (
+                    {item.unsafeMigration && (
+                      <span className={s.metaWarn}>
+                        {UNSAFE_FALLBACK_MIGRATION_MESSAGE}
+                        {item.unsafeFields?.length ? `（${item.unsafeFields.join("、")}）` : ""}
+                      </span>
+                    )}
+                    {!item.unsafeMigration && !hasSavedCreds && (
                       <span className={s.metaWarn}>未检测到该服务商已保存密钥，触发回退时可能跳过</span>
                     )}
                   </div>
@@ -405,7 +421,7 @@ export function FallbackChainPanel({
             tone="accent"
             size="sm"
             loading={saving}
-            disabled={saving || (!isDirty && !legacyPresent && !hasStrippedInlineSecret)}
+            disabled={saving || hasUnsafeMigration || (!isDirty && !legacyPresent && !hasStrippedInlineSecret)}
             onClick={() => void handleSave()}
           >
             保存回退链

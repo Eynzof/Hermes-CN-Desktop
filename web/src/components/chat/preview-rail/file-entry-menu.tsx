@@ -8,21 +8,19 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   ChatCopyIcon,
-  ChatDeleteIcon,
   ChatMoreIcon,
   DocFileIcon,
   DocFolderIcon,
   DocFolderOpenIcon,
   NavExternalIcon,
 } from "@hermes/icons";
-import { MutationOkResponse } from "@hermes/protocol";
-import { parentDir } from "@/lib/preview-rail";
+import {
+  isSafeLocalOpenDefaultPath,
+  isSafeLocalRevealPath,
+} from "@/lib/markdown-local-path";
 import { detectHostOS, runtime } from "@/lib/runtime";
-import { deleteJSON } from "@/lib/transport";
-import { useConfirm } from "@/lib/use-confirm";
 import s from "./file-entry-menu.module.css";
 
 export interface FileBrowserEntry {
@@ -44,31 +42,6 @@ export interface FileBrowserFeedback {
 
 const VIEWPORT_MARGIN = 8;
 
-function normalizeComparePath(value: string): string {
-  const unified = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return unified || "/";
-}
-
-/**
- * Verify that `entryPath` is strictly nested inside `workspaceRoot` (never the
- * root itself and never carrying `..` traversal segments).
- */
-export function isEntryStrictlyInsideWorkspace(entryPath: string, workspaceRoot: string): boolean {
-  const root = normalizeComparePath(workspaceRoot);
-  const target = normalizeComparePath(entryPath);
-  if (!root || !target || target === root) return false;
-  if (target.split("/").some((segment) => segment === "..")) return false;
-  if (root === "/") return target.startsWith("/") && target.length > 1;
-  return target.startsWith(`${root}/`);
-}
-
-function isSameOrDescendantPath(candidate: string | null, ancestor: string): boolean {
-  if (!candidate) return false;
-  const target = normalizeComparePath(candidate);
-  const base = normalizeComparePath(ancestor);
-  return target === base || target.startsWith(`${base}/`);
-}
-
 export function fileManagerRevealLabel(): string {
   const os = detectHostOS();
   if (os === "macos") return "在访达中显示";
@@ -82,23 +55,14 @@ function localDesktopFsAvailable(): boolean {
   return Boolean(window.hermesDesktop);
 }
 
-export function useFileEntryActions({
-  workspaceRoot,
-  filePath,
-  onSelectFile,
-  onRefreshList,
-}: {
-  workspaceRoot: string;
-  filePath: string | null;
-  onSelectFile: (path: string | null) => void;
-  onRefreshList?: () => unknown;
-}) {
-  const queryClient = useQueryClient();
-  const { confirm } = useConfirm();
+export function useFileEntryActions({ workspaceRoot }: { workspaceRoot: string }) {
   const [menu, setMenu] = useState<FileEntryMenuState | null>(null);
   const [feedback, setFeedback] = useState<FileBrowserFeedback | null>(null);
-  const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setMenu(null);
+  }, [workspaceRoot]);
 
   useEffect(() => {
     return () => {
@@ -124,22 +88,24 @@ export function useFileEntryActions({
   }, []);
 
   const canLocalFs = localDesktopFsAvailable();
-  const canOpenDefault = canLocalFs && typeof window.hermesDesktop?.openWorkspacePath === "function";
-  const canReveal =
-    canLocalFs &&
-    (typeof window.hermesDesktop?.revealInFileManager === "function" ||
-      typeof window.hermesDesktop?.openWorkspacePath === "function");
+  const hasOpenBridge = canLocalFs && typeof window.hermesDesktop?.openWorkspacePath === "function";
+  const hasRevealBridge = canLocalFs && typeof window.hermesDesktop?.revealInFileManager === "function";
 
-  const canDeleteEntry = useCallback(
+  const canOpenDefaultEntry = useCallback(
     (entry: FileBrowserEntry) =>
-      canLocalFs && isEntryStrictlyInsideWorkspace(entry.path, workspaceRoot),
-    [canLocalFs, workspaceRoot],
+      hasOpenBridge && isSafeLocalOpenDefaultPath(entry.path, entry.is_dir),
+    [hasOpenBridge],
+  );
+
+  const canRevealEntry = useCallback(
+    (entry: FileBrowserEntry) => hasRevealBridge && isSafeLocalRevealPath(entry.path),
+    [hasRevealBridge],
   );
 
   const handleOpenDefault = useCallback(
     async (entry: FileBrowserEntry) => {
       closeMenu();
-      if (!canOpenDefault) return;
+      if (!canOpenDefaultEntry(entry)) return;
       try {
         const res = await window.hermesDesktop?.openWorkspacePath?.({ path: entry.path });
         if (res && res.ok === false) throw new Error(res.body || "无法打开文件");
@@ -150,21 +116,15 @@ export function useFileEntryActions({
         });
       }
     },
-    [canOpenDefault, closeMenu, showFeedback],
+    [canOpenDefaultEntry, closeMenu, showFeedback],
   );
 
   const handleReveal = useCallback(
     async (entry: FileBrowserEntry) => {
       closeMenu();
-      if (!canReveal) return;
+      if (!canRevealEntry(entry)) return;
       try {
-        if (typeof window.hermesDesktop?.revealInFileManager === "function") {
-          await window.hermesDesktop.revealInFileManager(entry.path);
-          return;
-        }
-        const folder = entry.is_dir ? entry.path : parentDir(entry.path) ?? workspaceRoot;
-        const res = await window.hermesDesktop?.openWorkspacePath?.({ path: folder });
-        if (res && res.ok === false) throw new Error(res.body || "无法打开所在目录");
+        await window.hermesDesktop?.revealInFileManager?.(entry.path);
       } catch (err) {
         showFeedback({
           tone: "error",
@@ -172,7 +132,7 @@ export function useFileEntryActions({
         });
       }
     },
-    [canReveal, closeMenu, showFeedback, workspaceRoot],
+    [canRevealEntry, closeMenu, showFeedback],
   );
 
   const handleCopyPath = useCallback(
@@ -192,73 +152,35 @@ export function useFileEntryActions({
     [closeMenu, showFeedback],
   );
 
-  const handleDelete = useCallback(
+  const handleCopyName = useCallback(
     async (entry: FileBrowserEntry) => {
       closeMenu();
-      if (!canDeleteEntry(entry) || deletingPath) return;
-
-      const confirmed = await confirm({
-        title: entry.is_dir ? "删除文件夹" : "删除文件",
-        body: entry.is_dir
-          ? `确定要永久删除文件夹「${entry.name}」及其全部内容吗？此操作无法撤销。`
-          : `确定要永久删除文件「${entry.name}」吗？此操作无法撤销。`,
-        confirmLabel: "删除",
-        cancelLabel: "取消",
-        danger: true,
-      });
-      if (!confirmed) return;
-
-      setDeletingPath(entry.path);
       try {
-        const res = await deleteJSON(
-          "/api/files",
-          { path: entry.path, recursive: entry.is_dir },
-          MutationOkResponse,
-        );
-        if (res?.ok === false) {
-          throw new Error("内核拒绝了删除请求");
-        }
-        if (isSameOrDescendantPath(filePath, entry.path)) {
-          onSelectFile(null);
-        }
-        await queryClient.invalidateQueries({ queryKey: ["fs-list"] });
-        await onRefreshList?.();
-        showFeedback({ tone: "ok", text: `已删除：${entry.name}` }, 2000);
+        if (!navigator.clipboard?.writeText) throw new Error("当前环境不支持剪贴板写入");
+        await navigator.clipboard.writeText(entry.name);
+        showFeedback({ tone: "ok", text: `已复制文件名：${entry.name}` }, 1800);
       } catch (err) {
         showFeedback({
           tone: "error",
-          text: `删除失败：${err instanceof Error ? err.message : String(err)}`,
+          text: `复制文件名失败：${err instanceof Error ? err.message : String(err)}`,
         });
-      } finally {
-        setDeletingPath(null);
       }
     },
-    [
-      canDeleteEntry,
-      closeMenu,
-      confirm,
-      deletingPath,
-      filePath,
-      onRefreshList,
-      onSelectFile,
-      queryClient,
-      showFeedback,
-    ],
+    [closeMenu, showFeedback],
   );
 
   return {
     menu,
     feedback,
-    deletingPath,
-    canOpenDefault,
-    canReveal,
-    canDeleteEntry,
+    canLocalFs,
+    canOpenDefaultEntry,
+    canRevealEntry,
     openMenuAt,
     closeMenu,
     handleOpenDefault,
     handleReveal,
     handleCopyPath,
-    handleDelete,
+    handleCopyName,
   };
 }
 
@@ -350,24 +272,24 @@ export function FileBrowserEntryRow({
 
 export function FileEntryContextMenu({
   menu,
+  localFsAvailable,
   canOpenDefault,
   canReveal,
-  canDelete,
   onClose,
   onOpenDefault,
   onReveal,
   onCopyPath,
-  onDelete,
+  onCopyName,
 }: {
   menu: FileEntryMenuState | null;
+  localFsAvailable: boolean;
   canOpenDefault: boolean;
   canReveal: boolean;
-  canDelete: boolean;
   onClose: () => void;
   onOpenDefault: (entry: FileBrowserEntry) => void;
   onReveal: (entry: FileBrowserEntry) => void;
   onCopyPath: (entry: FileBrowserEntry) => void;
-  onDelete: (entry: FileBrowserEntry) => void;
+  onCopyName: (entry: FileBrowserEntry) => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -379,7 +301,7 @@ export function FileEntryContextMenu({
     }
     const el = menuRef.current;
     const width = el?.offsetWidth || 216;
-    const height = el?.offsetHeight || 168;
+    const height = el?.offsetHeight || 160;
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
     const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
     setPos({
@@ -432,6 +354,10 @@ export function FileEntryContextMenu({
   const left = pos?.left ?? menu.x;
   const top = pos?.top ?? menu.y;
   const revealLabel = fileManagerRevealLabel();
+  const openDisabledHint = !localFsAvailable ? "仅本机" : "安全拦截";
+  const openDisabledTitle = !localFsAvailable
+    ? "仅本地桌面端可用"
+    : "出于安全考虑，目录、可执行目标或异常路径不支持直接打开，请使用文件管理器定位或复制路径";
 
   return createPortal(
     <div
@@ -450,12 +376,12 @@ export function FileEntryContextMenu({
         role="menuitem"
         className={s.menuItem}
         disabled={!canOpenDefault}
-        title={canOpenDefault ? `用系统默认程序打开 ${entry.name}` : "仅本地桌面端可用"}
+        title={canOpenDefault ? `用系统默认程序打开 ${entry.name}` : openDisabledTitle}
         onClick={() => onOpenDefault(entry)}
       >
         <NavExternalIcon size={12} aria-hidden />
         <span>用默认程序打开</span>
-        {!canOpenDefault ? <span className={s.menuHint}>仅本机</span> : null}
+        {!canOpenDefault ? <span className={s.menuHint}>{openDisabledHint}</span> : null}
       </button>
 
       <button
@@ -468,8 +394,10 @@ export function FileEntryContextMenu({
       >
         <DocFolderOpenIcon size={12} aria-hidden />
         <span>{revealLabel}</span>
-        {!canReveal ? <span className={s.menuHint}>仅本机</span> : null}
+        {!canReveal ? <span className={s.menuHint}>{!localFsAvailable ? "仅本机" : "不可用"}</span> : null}
       </button>
+
+      <div className={s.menuSep} role="separator" />
 
       <button
         type="button"
@@ -482,20 +410,15 @@ export function FileEntryContextMenu({
         <span>复制路径</span>
       </button>
 
-      <div className={s.menuSep} role="separator" />
-
       <button
         type="button"
         role="menuitem"
         className={s.menuItem}
-        data-tone="danger"
-        disabled={!canDelete}
-        title={canDelete ? `永久删除 ${entry.name}` : "仅本地桌面端工作区内支持删除"}
-        onClick={() => onDelete(entry)}
+        title={`复制文件名：${entry.name}`}
+        onClick={() => onCopyName(entry)}
       >
-        <ChatDeleteIcon size={12} aria-hidden />
-        <span>删除</span>
-        {!canDelete ? <span className={s.menuHint}>不可用</span> : null}
+        <ChatCopyIcon size={12} aria-hidden />
+        <span>复制文件名</span>
       </button>
     </div>,
     document.body,

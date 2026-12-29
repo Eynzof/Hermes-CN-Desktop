@@ -114,12 +114,7 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
   }, [workspaceRoot]);
 
   const list = useFsList(dir, { enabled: Boolean(dir) });
-  const entryActions = useFileEntryActions({
-    workspaceRoot,
-    filePath,
-    onSelectFile,
-    onRefreshList: list.refetch,
-  });
+  const entryActions = useFileEntryActions({ workspaceRoot });
   const entries = useMemo(() => {
     const items = list.data?.entries ?? [];
     return [...items].sort((a, b) => {
@@ -311,7 +306,6 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
             entry={entry}
             active={entry.path === filePath}
             menuOpen={entryActions.menu?.entry.path === entry.path}
-            disabled={entryActions.deletingPath === entry.path}
             onOpenMenu={entryActions.openMenuAt}
             onClick={() => {
               if (entry.is_dir) {
@@ -331,14 +325,14 @@ export function FilePreviewTab({ workspaceRoot, filePath, onSelectFile }: FilePr
         ))}
         <FileEntryContextMenu
           menu={entryActions.menu}
-          canOpenDefault={entryActions.canOpenDefault}
-          canReveal={entryActions.canReveal}
-          canDelete={entryActions.menu ? entryActions.canDeleteEntry(entryActions.menu.entry) : false}
+          localFsAvailable={entryActions.canLocalFs}
+          canOpenDefault={entryActions.menu ? entryActions.canOpenDefaultEntry(entryActions.menu.entry) : false}
+          canReveal={entryActions.menu ? entryActions.canRevealEntry(entryActions.menu.entry) : false}
           onClose={entryActions.closeMenu}
           onOpenDefault={(entry) => void entryActions.handleOpenDefault(entry)}
           onReveal={(entry) => void entryActions.handleReveal(entry)}
           onCopyPath={(entry) => void entryActions.handleCopyPath(entry)}
-          onDelete={(entry) => void entryActions.handleDelete(entry)}
+          onCopyName={(entry) => void entryActions.handleCopyName(entry)}
         />
         {list.isError || list.data?.error ? (
           <div className={s.crumb}>{fsListErrorText(list.data?.error)}</div>

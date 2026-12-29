@@ -92,4 +92,50 @@ describe("Model picker recent-entry removal (#418)", () => {
     expect(readModelUsageLog()).toEqual([]);
     expect(within(dialog).queryByRole("group", { name: "最近" })).toBeNull();
   });
+
+  it("restores keyboard focus and active highlight after Enter/Space removal so ArrowDown continues navigating", async () => {
+    const now = Date.now();
+    recordModelUsage({ provider: "custom:a", model: "maple", providerName: "服务 A" }, now - 1000);
+    recordModelUsage({ provider: "custom:b", model: "birch", providerName: "服务 B" }, now);
+
+    const { dialog, onSelect } = await openPicker();
+    const listbox = within(dialog).getByRole("listbox", { name: "模型列表" });
+    const recentGroup = within(dialog).getByRole("group", { name: "最近" });
+
+    // Remove first recent item via keyboard Enter (native button activation fires click).
+    const removeBirch = within(recentGroup).getByRole("button", {
+      name: "从最近用过移除 服务 B 的 birch",
+    });
+    removeBirch.focus();
+    fireEvent.keyDown(removeBirch, { key: "Enter" });
+    fireEvent.click(removeBirch);
+
+    expect(onSelect).not.toHaveBeenCalled();
+    // Focus must move onto the listbox (not stranded on dialog/body) with surviving recent row highlighted.
+    expect(document.activeElement).toBe(listbox);
+    const survivingMaple = within(recentGroup).getByRole("option", { name: "切换到 服务 A 的 maple" });
+    expect(survivingMaple.getAttribute("data-highlighted")).toBe("true");
+    expect(listbox.getAttribute("aria-activedescendant")).toBe(survivingMaple.id);
+
+    // Pressing ArrowDown right away must advance highlight to the next option.
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    const nextActiveId = listbox.getAttribute("aria-activedescendant");
+    expect(nextActiveId).toBeTruthy();
+    expect(nextActiveId).not.toBe(survivingMaple.id);
+    expect(document.getElementById(nextActiveId!)?.getAttribute("data-highlighted")).toBe("true");
+
+    // Switch to the "最近" tab and remove the last remaining item via Space -> list becomes empty,
+    // focus must recover to the search input or listbox container (never stranded on dialog/body).
+    fireEvent.click(within(dialog).getByRole("button", { name: /^最近/ }));
+    const removeMaple = within(dialog).getByRole("button", {
+      name: "从最近用过移除 服务 A 的 maple",
+    });
+    removeMaple.focus();
+    fireEvent.keyDown(removeMaple, { key: " " });
+    fireEvent.click(removeMaple);
+
+    const searchInput = within(dialog).getByRole("combobox", { name: "搜索模型或服务商" });
+    expect([searchInput, listbox]).toContain(document.activeElement);
+    expect(listbox.getAttribute("aria-activedescendant")).toBeNull();
+  });
 });

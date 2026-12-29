@@ -6,6 +6,9 @@ import {
 } from "./provider-catalog";
 import { asRecord, providerKeyEnv } from "./provider-catalog-parts/config-updates";
 
+export const UNSAFE_FALLBACK_MIGRATION_MESSAGE =
+  "含高级/旧版凭据字段，请在 config.yaml 手动调整或重新添加已配置服务商";
+
 export interface FallbackChainItem {
   id: string;
   provider: string;
@@ -13,32 +16,47 @@ export interface FallbackChainItem {
   base_url?: string;
   api_mode?: string;
   key_env?: string;
-  /** Non-secret extra fields preserved from hand-written YAML (e.g. reasoning_effort). */
-  extra?: Record<string, unknown>;
   /** True if loaded from legacy top-level `fallback_model`. */
   fromLegacy?: boolean;
-  /** True if the on-disk entry carried an inline plaintext key that will be stripped on save. */
+  /** True if an inline secret existed alongside a valid `key_env` and will be stripped on save. */
   strippedInlineSecret?: boolean;
+  /** True when migrating/saving this row would leak expanded values or drop credentials. */
+  unsafeMigration?: boolean;
+  /** Non-allowlisted / nested field names detected on disk (never serialized back out). */
+  unsafeFields?: string[];
+  /** True when an inline `api_key` was found without a matching `key_env` reference. */
+  inlineSecretWithoutKeyEnv?: boolean;
 }
 
+/**
+ * Strict non-secret allowlist for Core `fallback_providers` entries.
+ * Never carries `extra_body`, `headers`, `auth`, unknown nested objects, or `api_key`.
+ */
 export interface SerializedFallbackEntry {
   provider: string;
   model: string;
   base_url?: string;
   api_mode?: string;
   key_env?: string;
-  [key: string]: unknown;
 }
 
-const SECRET_FIELD_KEYS = new Set([
+const INLINE_API_KEY_FIELDS = new Set([
   "api_key",
   "apiKey",
   "api_key_value",
   "apiKeyValue",
-  "secret",
 ]);
 
-const MANAGED_ENTRY_KEYS = new Set([
+const SECRET_FIELD_KEYS = new Set([
+  ...INLINE_API_KEY_FIELDS,
+  "secret",
+  "token",
+  "password",
+  "authorization",
+  "auth",
+]);
+
+const ALLOWED_INPUT_KEYS = new Set([
   "provider",
   "model",
   "base_url",
@@ -47,7 +65,7 @@ const MANAGED_ENTRY_KEYS = new Set([
   "api_key_env",
   "keyEnv",
   "apiKeyEnv",
-  ...SECRET_FIELD_KEYS,
+  ...INLINE_API_KEY_FIELDS,
 ]);
 
 let nextFallbackRowSeq = 1;
@@ -85,29 +103,47 @@ function rawFallbackCandidates(raw: unknown): Record<string, unknown>[] {
   return [];
 }
 
-function extractSafeExtras(raw: Record<string, unknown>): Record<string, unknown> | undefined {
-  const extra: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (MANAGED_ENTRY_KEYS.has(key)) continue;
-    if (value === undefined || value === null) continue;
-    extra[key] = value;
-  }
-  return Object.keys(extra).length > 0 ? extra : undefined;
-}
-
 function hasInlineSecret(raw: Record<string, unknown>): boolean {
   for (const key of SECRET_FIELD_KEYS) {
     const val = raw[key];
     if (typeof val === "string" && val.trim().length > 0) return true;
+    if (val !== undefined && val !== null && typeof val !== "string") return true;
   }
   return false;
+}
+
+function findUnsupportedFields(raw: Record<string, unknown>): string[] {
+  const unsupported: string[] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined || value === null) continue;
+    if (!ALLOWED_INPUT_KEYS.has(key)) {
+      unsupported.push(key);
+      continue;
+    }
+    if (
+      (key === "base_url" ||
+        key === "api_mode" ||
+        key === "key_env" ||
+        key === "api_key_env" ||
+        key === "keyEnv" ||
+        key === "apiKeyEnv") &&
+      typeof value !== "string"
+    ) {
+      unsupported.push(key);
+    }
+  }
+  return unsupported.sort();
 }
 
 /**
  * Read the effective fallback chain from Core config, merging modern
  * `fallback_providers` (list) and legacy `fallback_model` (single dict or list)
  * in the exact priority order Core's `hermes_cli/fallback_config.py` uses.
- * Inline plaintext secrets (`api_key` / `apiKey`) are never carried forward.
+ *
+ * Strictly enforces the allowlist: unknown/nested objects (e.g. `extra_body`,
+ * `headers`) and inline secrets are NEVER copied into UI state. Entries that
+ * have an inline secret without `key_env` or contain non-allowlisted fields are
+ * marked `unsafeMigration: true` so the UI blocks lossy or leaky migration.
  */
 export function readFallbackChain(config: Record<string, unknown> | undefined): FallbackChainItem[] {
   if (!config) return [];
@@ -126,16 +162,19 @@ export function readFallbackChain(config: Record<string, unknown> | undefined): 
       if (!provider || !model) continue;
 
       const baseUrl = normalizeBaseUrl(entry.base_url);
-      const apiMode = String(entry.api_mode ?? "").trim();
-      const keyEnv = String(
-        entry.key_env ?? entry.api_key_env ?? entry.keyEnv ?? entry.apiKeyEnv ?? "",
-      ).trim();
+      const apiMode = typeof entry.api_mode === "string" ? entry.api_mode.trim() : "";
+      const rawKeyEnv = entry.key_env ?? entry.api_key_env ?? entry.keyEnv ?? entry.apiKeyEnv;
+      const keyEnv = typeof rawKeyEnv === "string" ? rawKeyEnv.trim() : "";
 
       const identity = normalizeEntryIdentity({ provider, model, base_url: baseUrl });
       if (seen.has(identity)) continue;
       seen.add(identity);
 
-      const extra = extractSafeExtras(entry);
+      const inlineSecret = hasInlineSecret(entry);
+      const unsupportedFields = findUnsupportedFields(entry);
+      const inlineSecretWithoutKeyEnv = inlineSecret && !keyEnv;
+      const unsafeMigration = inlineSecretWithoutKeyEnv || unsupportedFields.length > 0;
+
       result.push({
         id: createFallbackRowId(),
         provider,
@@ -143,9 +182,11 @@ export function readFallbackChain(config: Record<string, unknown> | undefined): 
         ...(baseUrl ? { base_url: baseUrl } : {}),
         ...(apiMode ? { api_mode: apiMode } : {}),
         ...(keyEnv ? { key_env: keyEnv } : {}),
-        ...(extra ? { extra } : {}),
         ...(source.fromLegacy ? { fromLegacy: true } : {}),
-        ...(hasInlineSecret(entry) ? { strippedInlineSecret: true } : {}),
+        ...(inlineSecret && !inlineSecretWithoutKeyEnv ? { strippedInlineSecret: true } : {}),
+        ...(unsafeMigration ? { unsafeMigration: true } : {}),
+        ...(unsupportedFields.length > 0 ? { unsafeFields: unsupportedFields } : {}),
+        ...(inlineSecretWithoutKeyEnv ? { inlineSecretWithoutKeyEnv: true } : {}),
       });
     }
   }
@@ -254,8 +295,10 @@ export function defaultModelForFallbackProvider(
 }
 
 /**
- * Serialize UI rows into Core's `fallback_providers` list and validate them.
- * Guarantees zero plaintext `api_key` / `apiKey` fields ever appear in the output.
+ * Serialize UI rows into Core's `fallback_providers` list using a strict
+ * non-secret field allowlist (`provider`, `model`, `base_url`, `api_mode`,
+ * `key_env`). Rejects any row flagged `unsafeMigration` so expanded secrets or
+ * unrecoverable legacy references are never silently leaked or dropped.
  */
 export function serializeFallbackChain(items: readonly FallbackChainItem[]): SerializedFallbackEntry[] {
   const serialized: SerializedFallbackEntry[] = [];
@@ -263,8 +306,12 @@ export function serializeFallbackChain(items: readonly FallbackChainItem[]): Ser
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
-    const provider = item.provider.trim();
-    const model = item.model.trim();
+    if (item.unsafeMigration) {
+      throw new Error(`第 ${i + 1} 项回退配置${UNSAFE_FALLBACK_MIGRATION_MESSAGE}。`);
+    }
+
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    const model = typeof item.model === "string" ? item.model.trim() : "";
     if (!provider) {
       throw new Error(`第 ${i + 1} 项回退模型缺少服务商，请选择服务商或删除该项。`);
     }
@@ -273,8 +320,8 @@ export function serializeFallbackChain(items: readonly FallbackChainItem[]): Ser
     }
 
     const baseUrl = normalizeBaseUrl(item.base_url);
-    const apiMode = item.api_mode?.trim() || "";
-    const keyEnv = item.key_env?.trim() || "";
+    const apiMode = typeof item.api_mode === "string" ? item.api_mode.trim() : "";
+    const keyEnv = typeof item.key_env === "string" ? item.key_env.trim() : "";
     const identity = normalizeEntryIdentity({ provider, model, base_url: baseUrl });
     if (seen.has(identity)) {
       throw new Error(`回退链中存在重复项：${provider} / ${model}，请删除重复项后再保存。`);
@@ -282,16 +329,12 @@ export function serializeFallbackChain(items: readonly FallbackChainItem[]): Ser
     seen.add(identity);
 
     const out: SerializedFallbackEntry = {
-      ...(item.extra ? extractSafeExtras(item.extra) : {}),
       provider,
       model,
       ...(baseUrl ? { base_url: baseUrl } : {}),
       ...(apiMode ? { api_mode: apiMode } : {}),
       ...(keyEnv ? { key_env: keyEnv } : {}),
     };
-    for (const secretKey of SECRET_FIELD_KEYS) {
-      delete out[secretKey];
-    }
     serialized.push(out);
   }
 
@@ -302,8 +345,7 @@ export function serializeFallbackChain(items: readonly FallbackChainItem[]): Ser
  * Build a sparse `PUT /api/config` patch that updates `fallback_providers`
  * without touching unrelated config keys. When legacy `fallback_model` exists on
  * disk (dict or list), writes `fallback_model: []` so Core's `_deep_merge`
- * replaces dict-shaped legacy entries cleanly (sending `null` over a dict is
- * ignored by Core's `_deep_merge`) and prevents legacy resurrection on reload.
+ * replaces dict-shaped legacy entries cleanly and prevents legacy resurrection.
  */
 export function buildFallbackChainPatch(
   config: Record<string, unknown> | undefined,
@@ -327,7 +369,7 @@ export function fallbackChainFingerprint(items: readonly FallbackChainItem[]): s
       base_url: normalizeBaseUrl(item.base_url),
       api_mode: item.api_mode?.trim() ?? "",
       key_env: item.key_env?.trim() ?? "",
-      extra: item.extra ?? null,
+      unsafeMigration: Boolean(item.unsafeMigration),
     })),
   );
 }

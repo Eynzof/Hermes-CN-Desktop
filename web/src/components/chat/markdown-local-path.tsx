@@ -1,14 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChatCopyIcon, CtrlCheckIcon, DocFolderOpenIcon, NavExternalIcon } from "@hermes/icons";
 import {
+  decodeVerifiedLocalLinkHref,
+  encodeVerifiedLocalLinkHref,
   extractClickableLocalFilePath,
   findBareLocalPathsInText,
   isExecutableLocalPath,
-  normalizeMarkdownLocalLinkDestinations,
+  isHomeRelativePath,
+  isSafeLocalOpenDefaultPath,
+  isSafeLocalRevealPath,
+  isSuspiciousUnverifiedLinkUrl,
 } from "@/lib/markdown-local-path";
-export { extractClickableLocalFilePath, normalizeMarkdownLocalLinkDestinations };
+export { decodeVerifiedLocalLinkHref, extractClickableLocalFilePath };
 import { runtime } from "@/lib/runtime";
 import s from "./markdown-local-path.module.css";
+
+interface MdastNode {
+  type: string;
+  url?: string;
+  identifier?: string;
+  children?: MdastNode[];
+}
 
 interface HastNode {
   type: string;
@@ -19,6 +31,54 @@ interface HastNode {
 }
 
 const SKIP_TAGS = new Set(["pre", "a", "svg", "math", "script", "style"]);
+
+function collectImageRefIds(node: MdastNode, ids: Set<string>): void {
+  if (node.type === "imageReference" && typeof node.identifier === "string") {
+    ids.add(node.identifier.toLowerCase());
+  }
+  if (node.children) {
+    for (const child of node.children) collectImageRefIds(child, ids);
+  }
+}
+
+function rewriteMdastLocalLinks(node: MdastNode, imageRefIds: Set<string>): void {
+  if (node.type === "code" || node.type === "inlineCode" || node.type === "image" || node.type === "html") {
+    return;
+  }
+
+  if (
+    (node.type === "link" ||
+      (node.type === "definition" &&
+        typeof node.identifier === "string" &&
+        !imageRefIds.has(node.identifier.toLowerCase()))) &&
+    typeof node.url === "string"
+  ) {
+    const resolved = extractClickableLocalFilePath(node.url);
+    if (resolved) {
+      node.url = encodeVerifiedLocalLinkHref(resolved);
+    } else if (isSuspiciousUnverifiedLinkUrl(node.url)) {
+      // Neutralize before rehype-harden can normalize `//server/...` or `..` into a local path.
+      node.url = "";
+    }
+  }
+
+  if (node.children) {
+    for (const child of node.children) rewriteMdastLocalLinks(child, imageRefIds);
+  }
+}
+
+/**
+ * Remark plugin that inspects parsed MDAST `link` (and non-image `definition`)
+ * nodes BEFORE `rehype-sanitize` / `rehype-harden` normalize URLs, while never
+ * touching fenced code blocks, inline code, or image nodes.
+ */
+export function remarkLocalFileLinks() {
+  return (tree: MdastNode) => {
+    const imageRefIds = new Set<string>();
+    collectImageRefIds(tree, imageRefIds);
+    rewriteMdastLocalLinks(tree, imageRefIds);
+  };
+}
 
 function hasKatexClass(properties?: Record<string, unknown>): boolean {
   const cls = properties?.className;
@@ -161,23 +221,25 @@ export function MarkdownLocalPath({ path, variant, children }: MarkdownLocalPath
     timerRef.current = window.setTimeout(() => setFeedback(null), 1800);
   }, []);
 
-  const localOpenAvailable = canInvokeLocalFileOpen();
+  const homeRelative = isHomeRelativePath(path);
+  const localOpenAvailable = canInvokeLocalFileOpen() && !homeRelative;
   const executable = isExecutableLocalPath(path);
+  const safeDefaultOpen = isSafeLocalOpenDefaultPath(path);
 
   const handleClick = useCallback(async () => {
-    if (!canInvokeLocalFileOpen()) {
+    if (homeRelative || !canInvokeLocalFileOpen()) {
       const copied = await tryCopyPath(path);
       flash(
         copied
           ? { tone: "ok", label: "已复制路径" }
-          : { tone: "error", label: "仅本地桌面端支持打开" },
+          : { tone: "error", label: homeRelative ? "不支持直接打开主目录相对路径" : "仅本地桌面端支持打开" },
       );
       return;
     }
 
-    if (executable) {
+    if (executable || !safeDefaultOpen) {
       const reveal = window.hermesDesktop?.revealInFileManager;
-      if (typeof reveal === "function") {
+      if (isSafeLocalRevealPath(path) && typeof reveal === "function") {
         try {
           await reveal(path);
           flash({ tone: "ok", label: "已在文件夹中显示" });
@@ -190,7 +252,7 @@ export function MarkdownLocalPath({ path, variant, children }: MarkdownLocalPath
       flash(
         copied
           ? { tone: "ok", label: "已复制路径" }
-          : { tone: "error", label: "无法定位可执行文件" },
+          : { tone: "error", label: "无法定位目标文件" },
       );
       return;
     }
@@ -209,13 +271,15 @@ export function MarkdownLocalPath({ path, variant, children }: MarkdownLocalPath
           : { tone: "error", label: "无法打开本地路径" },
       );
     }
-  }, [executable, flash, path]);
+  }, [executable, flash, homeRelative, path, safeDefaultOpen]);
 
-  const title = !localOpenAvailable
-    ? `当前模式不支持直接打开本机文件，点击复制路径：${path}`
-    : executable
-      ? `安全提示：点击在文件管理器中定位可执行文件（不直接运行）：${path}`
-      : `点击用系统默认程序打开：${path}`;
+  const title = homeRelative
+    ? `主目录相对路径不支持直接打开，点击复制路径：${path}`
+    : !localOpenAvailable
+      ? `当前模式不支持直接打开本机文件，点击复制路径：${path}`
+      : executable || !safeDefaultOpen
+        ? `安全提示：点击在文件管理器中定位该目标（不直接运行）：${path}`
+        : `点击用系统默认程序打开：${path}`;
 
   return (
     <button
@@ -234,7 +298,7 @@ export function MarkdownLocalPath({ path, variant, children }: MarkdownLocalPath
         </span>
       ) : !localOpenAvailable ? (
         <ChatCopyIcon size={12} className={s.pathIcon} aria-hidden="true" />
-      ) : executable ? (
+      ) : executable || !safeDefaultOpen ? (
         <DocFolderOpenIcon size={12} className={s.pathIcon} aria-hidden="true" />
       ) : (
         <NavExternalIcon size={12} className={s.pathIcon} aria-hidden="true" />

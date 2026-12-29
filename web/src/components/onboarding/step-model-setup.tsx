@@ -34,7 +34,7 @@ import { getProfileSwitchGeneration, isCurrentProfileGeneration, withProfileQuer
 import { fetchJSON } from "@/lib/transport";
 import { activeProfileAtom } from "@/stores/ui";
 import { OAuthProvidersSection } from "@/routes/settings-oauth-section";
-import { findCatalogProvider, formatFriendlyModelLabel, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS } from "./onboarding-presets";
+import { findCatalogProvider, formatFriendlyModelLabel, isCatalogModelAvailable, isWritableEnvKey, ONBOARDING_CODING_PLANS, ONBOARDING_DIRECT_PROVIDERS, ONBOARDING_LOCAL_PRESETS } from "./onboarding-presets";
 import { CustomEndpointForm, LocalModelForm, ModelProbeRow, type ProbeFeedback } from "./step-model-extra-paths";
 import { LocalDiscoveryCard } from "./local-discovery-card";
 import s from "./onboarding-steps.module.css";
@@ -120,6 +120,24 @@ function StepModelSetupInner({
   const [modelUserSelected, setModelUserSelected] = useState(false);
   const [staleModelNotice, setStaleModelNotice] = useState("");
   const prevPresetIdRef = useRef<string | undefined>(undefined);
+  const selectionEpochRef = useRef(0);
+  const probeOpRef = useRef(0);
+  const saveOpRef = useRef(0);
+  const catalogProvidersRef = useRef(catalog.providers);
+  catalogProvidersRef.current = catalog.providers;
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const activeProviderIdRef = useRef(path === "direct" ? directProviderId : path === "subscription" ? codingPlanId : "");
+  activeProviderIdRef.current = path === "direct" ? directProviderId : path === "subscription" ? codingPlanId : "";
+  const isCatalogSelectionValid = useCallback(
+    (startGen: number, startEpoch: number, expectedPath: ModelSetupPath, expectedProviderId: string, expectedModel: string) =>
+      isScopeActive(startGen) &&
+      selectionEpochRef.current === startEpoch &&
+      pathRef.current === expectedPath &&
+      activeProviderIdRef.current === expectedProviderId &&
+      isCatalogModelAvailable(catalogProvidersRef.current, expectedProviderId, expectedModel),
+    [isScopeActive],
+  );
 
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customApiMode, setCustomApiMode] = useState<ProviderApiMode>("chat_completions");
@@ -139,26 +157,9 @@ function StepModelSetupInner({
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const activeDirectMeta = useMemo(
-    () =>
-      ONBOARDING_DIRECT_PROVIDERS.find((item) => item.id === directProviderId) ??
-      ONBOARDING_DIRECT_PROVIDERS[0],
-    [directProviderId],
-  );
-
-  const activeCodingMeta = useMemo(
-    () =>
-      ONBOARDING_CODING_PLANS.find((item) => item.id === codingPlanId) ??
-      ONBOARDING_CODING_PLANS[0],
-    [codingPlanId],
-  );
-
-  const activeLocalPreset = useMemo(
-    () =>
-      ONBOARDING_LOCAL_PRESETS.find((item) => item.id === localPresetId) ??
-      ONBOARDING_LOCAL_PRESETS[0],
-    [localPresetId],
-  );
+  const activeDirectMeta = useMemo(() => ONBOARDING_DIRECT_PROVIDERS.find((item) => item.id === directProviderId) ?? ONBOARDING_DIRECT_PROVIDERS[0], [directProviderId]);
+  const activeCodingMeta = useMemo(() => ONBOARDING_CODING_PLANS.find((item) => item.id === codingPlanId) ?? ONBOARDING_CODING_PLANS[0], [codingPlanId]);
+  const activeLocalPreset = useMemo(() => ONBOARDING_LOCAL_PRESETS.find((item) => item.id === localPresetId) ?? ONBOARDING_LOCAL_PRESETS[0], [localPresetId]);
 
   const activeCatalogPreset = useMemo<ProviderPreset | undefined>(() => {
     if (path === "direct") return findCatalogProvider(catalog.providers, directProviderId);
@@ -173,6 +174,7 @@ function StepModelSetupInner({
     }
     if (prevPresetIdRef.current !== activeCatalogPreset.id) {
       prevPresetIdRef.current = activeCatalogPreset.id;
+      selectionEpochRef.current += 1;
       setSelectedModel(activeCatalogPreset.defaultModel); setModelUserSelected(false); setStaleModelNotice("");
       setApiKey(""); setShowKey(false); setProbe({ status: "idle" }); setSaveError("");
       return;
@@ -181,11 +183,13 @@ function StepModelSetupInner({
     // preserve valid user picks, or warn & require re-selection if removed.
     const validIds = new Set(activeCatalogPreset.models.map((item) => item.id));
     if (!modelUserSelected) {
+      if (selectedModel !== activeCatalogPreset.defaultModel) selectionEpochRef.current += 1;
       setSelectedModel(activeCatalogPreset.defaultModel);
       setStaleModelNotice("");
     } else if (selectedModel && validIds.has(selectedModel)) {
       setStaleModelNotice("");
     } else if (selectedModel) {
+      selectionEpochRef.current += 1;
       setStaleModelNotice(`你之前选择的模型「${selectedModel}」已从最新目录中移除，请重新选择一个可用模型。`);
       setSelectedModel("");
     }
@@ -241,18 +245,20 @@ function StepModelSetupInner({
     return !alreadyConfigured ? loggedInOauthProviders[0] : undefined;
   }, [alreadyConfigured, latestOauthId, loggedInOauthProviders]);
 
-  const resolveSavedPresetKey = async (preset: ProviderPreset): Promise<string> => {
+  const resolveSavedPresetKey = async (preset: ProviderPreset, isStillValid: () => boolean): Promise<string> => {
     const canReveal = typeof revealEnv?.mutateAsync === "function";
     const entry = getProviderEntry(config, preset.id);
     const savedKeyEnv = String(entry.key_env || entry.api_key_env || "").trim();
     if (savedKeyEnv && canReveal) {
       const revealed = await revealEnv.mutateAsync(savedKeyEnv);
+      if (!isStillValid()) return "";
       if (revealed?.value?.trim()) return revealed.value.trim();
     }
     if (canReveal) {
       for (const envKey of providerApiKeyLabels(preset)) {
         if (!isWritableEnvKey(envKey) || !envVars?.[envKey]?.is_set) continue;
         const revealed = await revealEnv.mutateAsync(envKey);
+        if (!isStillValid()) return "";
         if (revealed?.value?.trim()) return revealed.value.trim();
       }
     }
@@ -272,12 +278,16 @@ function StepModelSetupInner({
   const runProbe = async () => {
     setSaveError("");
     const startGen = getProfileSwitchGeneration();
+    const startEpoch = selectionEpochRef.current;
+    const opId = ++probeOpRef.current;
 
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
+      const startPath = path;
+      const targetProvider = activeCatalogPreset.id.trim();
       const trimmedKey = apiKey.trim();
       const targetModel = selectedModel.trim();
-      if (staleModelNotice || !targetModel || !activeCatalogPreset.models.some((m) => m.id === targetModel)) {
+      if (staleModelNotice || !targetModel || !isCatalogModelAvailable(catalogProvidersRef.current, targetProvider, targetModel)) {
         setProbe({ status: "error", message: staleModelNotice || "请先从最新目录中选择一个可用模型。" });
         return;
       }
@@ -286,12 +296,17 @@ function StepModelSetupInner({
         return;
       }
 
+      const isProbeValid = () =>
+        probeOpRef.current === opId && isCatalogSelectionValid(startGen, startEpoch, startPath, targetProvider, targetModel);
       setProbe({ status: "pending" });
       let submittedKey = trimmedKey;
       try {
-        const resolvedKey = trimmedKey || (activeHasSavedCredential ? await resolveSavedPresetKey(activeCatalogPreset) : "");
+        const resolvedKey = trimmedKey || (activeHasSavedCredential ? await resolveSavedPresetKey(activeCatalogPreset, isProbeValid) : "");
         submittedKey = resolvedKey;
-        if (!isScopeActive(startGen)) return;
+        if (!isProbeValid()) {
+          if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
+          return;
+        }
         let rawResult: ProviderProbeResult;
         if (activeCatalogPreset.id === "gemini") {
           rawResult = await probeGeminiProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
@@ -301,27 +316,23 @@ function StepModelSetupInner({
           rawResult = await probeChatCompletionsProvider({ apiKey: resolvedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel });
         } else {
           rawResult = await probeProvider({
-            provider: desktopRuntimeProvider(activeCatalogPreset.id),
-            api_key: resolvedKey || undefined,
-            base_url: activeCatalogPreset.baseUrl,
-            api_mode: activeCatalogPreset.apiMode,
-            timeout_ms: 8000,
+            provider: desktopRuntimeProvider(activeCatalogPreset.id), api_key: resolvedKey || undefined,
+            base_url: activeCatalogPreset.baseUrl, api_mode: activeCatalogPreset.apiMode, timeout_ms: 8000,
           });
         }
-        if (!isScopeActive(startGen)) return;
+        if (!isProbeValid()) {
+          if (isScopeActive(startGen) && probeOpRef.current === opId) setProbe({ status: "idle" });
+          return;
+        }
         const result = sanitizeProbeResult(rawResult, submittedKey);
         if (result.ok) {
           const catalogModel = activeCatalogPreset.models.find((m) => m.id === targetModel);
-          setProbe({
-            status: "ok",
-            modelLabel: formatFriendlyModelLabel(targetModel, catalogModel?.label),
-            latencyMs: result.latency_ms,
-          });
+          setProbe({ status: "ok", modelLabel: formatFriendlyModelLabel(targetModel, catalogModel?.label), latencyMs: result.latency_ms });
         } else {
           setProbe({ status: "error", message: translateOnboardingProbeError(result) });
         }
       } catch (error) {
-        if (!isScopeActive(startGen)) return;
+        if (!isProbeValid()) return;
         const rawErr = error instanceof Error ? error.message : String(error);
         setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, submittedKey))) });
       }
@@ -333,12 +344,7 @@ function StepModelSetupInner({
     const model = (isLocal ? localModel : customModel).trim();
     const key = (isLocal ? localApiKey : customApiKey).trim();
     if (!isValidHttpUrl(baseUrl)) {
-      setProbe({
-        status: "error",
-        message: isLocal
-          ? "请填入有效的本机服务地址（如 http://127.0.0.1:11434/v1）。"
-          : "请填入以 http:// 或 https:// 开头的接口地址。",
-      });
+      setProbe({ status: "error", message: isLocal ? "请填入有效的本机服务地址（如 http://127.0.0.1:11434/v1）。" : "请填入以 http:// 或 https:// 开头的接口地址。" });
       return;
     }
     if (!model) {
@@ -353,7 +359,7 @@ function StepModelSetupInner({
         : !isLocal && customApiMode === "codex_responses"
           ? await probeResponsesProvider({ apiKey: key, baseUrl, model })
           : await probeChatCompletionsProvider({ apiKey: key, baseUrl, model });
-      if (!isScopeActive(startGen)) return;
+      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) return;
       const result = sanitizeProbeResult(rawResult, key);
       if (result.ok) {
         setProbe({ status: "ok", modelLabel: model, latencyMs: result.latency_ms });
@@ -361,7 +367,7 @@ function StepModelSetupInner({
         setProbe({ status: "error", message: translateOnboardingProbeError(result) });
       }
     } catch (error) {
-      if (!isScopeActive(startGen)) return;
+      if (!isScopeActive(startGen) || selectionEpochRef.current !== startEpoch || probeOpRef.current !== opId) return;
       const rawErr = error instanceof Error ? error.message : String(error);
       setProbe({ status: "error", message: translateOnboardingProbeError(null, new Error(redactProbeSecret(rawErr, key))) });
     }
@@ -370,6 +376,10 @@ function StepModelSetupInner({
   const handleSaveAndNext = async () => {
     setSaveError("");
     const startGen = getProfileSwitchGeneration();
+    const startEpoch = selectionEpochRef.current;
+    const opId = ++saveOpRef.current;
+    const isSimpleSaveValid = () =>
+      saveOpRef.current === opId && isScopeActive(startGen) && selectionEpochRef.current === startEpoch;
     const trimmedKey = apiKey.trim();
     const shouldActivateOauth =
       path === "subscription" &&
@@ -400,7 +410,7 @@ function StepModelSetupInner({
           targetModel = rec?.model?.trim() || "";
           if (!targetModel) recReturnedEmpty = true;
         } catch { /* fallback below */ }
-        if (!isScopeActive(startGen)) return;
+        if (!isSimpleSaveValid()) return;
         if (!targetModel && !recReturnedEmpty) {
           targetModel = OAUTH_FALLBACK_MODELS[oauthToActivate.id] || "";
         }
@@ -415,26 +425,25 @@ function StepModelSetupInner({
           model: { ...prevModel, provider: targetProvider, default: targetModel, base_url: null, api_key: null, key_env: null, api_key_env: null },
         };
         await saveConfig.mutateAsync(nextConfig);
-        if (!isScopeActive(startGen)) return;
+        if (!isSimpleSaveValid()) return;
         void syncDefaultModelToFollowingAgents({ config: nextConfig, providerId: targetProvider, modelChanged: true });
         rememberLastUsedModel({ model: targetModel, provider: targetProvider, providerName: oauthToActivate.name });
         try { await setRuntimeModel(targetModel, targetProvider); } catch { /* best-effort */ }
-        if (isScopeActive(startGen)) onSaved();
+        if (isSimpleSaveValid()) onSaved();
       } catch (error) {
-        if (isScopeActive(startGen)) {
-          setSaveError(error instanceof Error ? error.message : "保存订阅模型失败，请重试。");
-        }
+        if (isSimpleSaveValid()) setSaveError(error instanceof Error ? error.message : "保存订阅模型失败，请重试。");
       } finally {
-        if (isScopeActive(startGen)) setSaving(false);
+        if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
       }
       return;
     }
 
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
+      const startPath = path;
       const targetProvider = activeCatalogPreset.id.trim();
       const targetModel = selectedModel.trim();
-      if (staleModelNotice || !targetProvider || !targetModel || !activeCatalogPreset.models.some((m) => m.id === targetModel)) {
+      if (staleModelNotice || !targetProvider || !targetModel || !isCatalogModelAvailable(catalogProvidersRef.current, targetProvider, targetModel)) {
         setSaveError(staleModelNotice || "请先从最新目录中选择有效的服务商与模型名称。");
         return;
       }
@@ -443,6 +452,8 @@ function StepModelSetupInner({
         return;
       }
 
+      const isSaveValid = () =>
+        saveOpRef.current === opId && isCatalogSelectionValid(startGen, startEpoch, startPath, targetProvider, targetModel);
       setSaving(true);
       try {
         const plan = planProviderWrite(config, catalog.providers, envVars, {
@@ -450,29 +461,26 @@ function StepModelSetupInner({
             apiKey: trimmedKey, baseUrl: activeCatalogPreset.baseUrl, model: targetModel,
           } }],
         });
-        if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+        if (!await writeProviderEnv(plan, setEnv.mutateAsync, isSaveValid) || !isSaveValid()) {
+          if (isScopeActive(startGen) && saveOpRef.current === opId && !isCatalogModelAvailable(catalogProvidersRef.current, targetProvider, targetModel)) {
+            setStaleModelNotice((prev) => prev || `模型目录已更新，原模型「${targetModel}」已从最新目录中移除，请确认新模型后重试。`);
+          }
+          return;
+        }
         const envUpdates = plan.selectedEnv ? [plan.selectedEnv] : undefined;
         const nextConfig = plan.patch;
         await saveConfig.mutateAsync(nextConfig);
-        if (!isScopeActive(startGen)) return;
+        if (!isSaveValid()) return;
         void syncDefaultModelToFollowingAgents({ envUpdates, config: nextConfig, providerId: activeCatalogPreset.id, modelChanged: true });
         rememberLastUsedModel({
-          model: targetModel,
-          provider: desktopRuntimeProvider(activeCatalogPreset.id),
-          providerName: activeCatalogPreset.name,
+          model: targetModel, provider: desktopRuntimeProvider(activeCatalogPreset.id), providerName: activeCatalogPreset.name,
         });
-        try {
-          await setRuntimeModel(targetModel, desktopRuntimeProvider(activeCatalogPreset.id));
-        } catch {
-          // Best-effort hot switch; config.yaml already persisted.
-        }
-        if (isScopeActive(startGen)) onSaved();
+        try { await setRuntimeModel(targetModel, desktopRuntimeProvider(activeCatalogPreset.id)); } catch { /* best-effort */ }
+        if (isSaveValid()) onSaved();
       } catch (error) {
-        if (isScopeActive(startGen)) {
-          setSaveError(error instanceof Error ? error.message : "保存失败，请重试。");
-        }
+        if (isSaveValid()) setSaveError(error instanceof Error ? error.message : "保存失败，请重试。");
       } finally {
-        if (isScopeActive(startGen)) setSaving(false);
+        if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
       }
       return;
     }
@@ -514,30 +522,26 @@ function StepModelSetupInner({
         changes: [{ preset: customPreset, input: { apiKey: key, baseUrl, model, contextWindow }, current: true }],
         order: [candidate, ...allProviders.map((item) => item.id)],
       });
-      if (!await writeProviderEnv(plan, setEnv.mutateAsync, () => isScopeActive(startGen))) return;
+      if (!await writeProviderEnv(plan, setEnv.mutateAsync, isSimpleSaveValid) || !isSimpleSaveValid()) return;
       const nextConfig = plan.patch;
       await saveConfig.mutateAsync(nextConfig);
-      if (!isScopeActive(startGen)) return;
+      if (!isSimpleSaveValid()) return;
       void syncDefaultModelToFollowingAgents({
         config: nextConfig, providerId: candidate, modelChanged: true,
         envUpdates: plan.selectedEnv ? [plan.selectedEnv] : undefined,
       });
       rememberLastUsedModel({ model, provider: candidate, providerName: presetName });
       try { await setRuntimeModel(model, candidate); } catch { /* best-effort live switch */ }
-      if (isScopeActive(startGen)) onSaved();
+      if (isSimpleSaveValid()) onSaved();
     } catch (error) {
-      if (isScopeActive(startGen)) {
-        setSaveError(error instanceof Error ? error.message : "保存模型配置失败，请重试。");
-      }
+      if (isSimpleSaveValid()) setSaveError(error instanceof Error ? error.message : "保存模型配置失败，请重试。");
     } finally {
-      if (isScopeActive(startGen)) setSaving(false);
+      if (isScopeActive(startGen) && saveOpRef.current === opId) setSaving(false);
     }
   };
 
   const switchPath = (next: ModelSetupPath) => {
-    setPath(next);
-    setProbe({ status: "idle" });
-    setSaveError("");
+    selectionEpochRef.current += 1; setPath(next); setProbe({ status: "idle" }); setSaveError("");
   };
 
   return (
@@ -646,7 +650,7 @@ function StepModelSetupInner({
                 <label className={s.fieldLabel} htmlFor="onboarding-direct-model">3. 默认模型（已自动推荐）</label>
                 <span className={s.modelTag}>{activeDirectMeta.recommendedModelTag}</span>
               </div>
-              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setDirectTouched(true); }}>
+              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setDirectTouched(true); }}>
                 {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
@@ -708,7 +712,7 @@ function StepModelSetupInner({
 
             <div className={s.fieldBlock}>
               <label className={s.fieldLabel} htmlFor="onboarding-coding-model">推荐默认模型</label>
-              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
+              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { selectionEpochRef.current += 1; setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
                 {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>

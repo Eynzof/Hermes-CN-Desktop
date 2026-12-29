@@ -11,7 +11,17 @@ const mocks = vi.hoisted(() => ({
   deleteJSON: vi.fn(),
   entries: [
     { name: "docs", path: "/ws/docs", is_dir: true },
+    { name: "Demo.app", path: "/ws/Demo.app", is_dir: true },
     { name: "app.ts", path: "/ws/app.ts", is_dir: false },
+    { name: "run.command", path: "/ws/run.command", is_dir: false },
+    { name: "setup.exe", path: "/ws/setup.exe", is_dir: false },
+    { name: "shortcut.lnk", path: "/ws/shortcut.lnk", is_dir: false },
+    { name: "deploy.sh", path: "/ws/deploy.sh", is_dir: false },
+    { name: "panel.prefPane", path: "/ws/panel.prefPane", is_dir: true },
+    { name: "tool.jar", path: "/ws/tool.jar", is_dir: false },
+    { name: "installer.run", path: "/ws/installer.run", is_dir: false },
+    { name: "space.txt ", path: "/ws/space.txt ", is_dir: false },
+    { name: "ctrl.txt", path: "/ws/ctrl\ntxt", is_dir: false },
   ],
 }));
 
@@ -114,12 +124,15 @@ function renderTab(filePath: string | null = "/ws/app.ts", onSelectFile = vi.fn(
 }
 
 describe("FilePreviewTab context menu (#535 + #446)", () => {
-  it("opens context menu on right-click and supports open default, reveal in file manager, and copy path", async () => {
+  it("opens context menu with safe non-destructive actions only (no delete) and supports open, reveal, copy path, copy name", async () => {
     renderTab("/ws/app.ts");
     const rowBtn = screen.getByRole("button", { name: "app.ts" });
 
     fireEvent.contextMenu(rowBtn, { clientX: 120, clientY: 160 });
     const menu = await screen.findByRole("menu");
+
+    // Permanent delete must NOT be exposed in this PR.
+    expect(within(menu).queryByRole("menuitem", { name: /删除/ })).toBeNull();
 
     fireEvent.click(within(menu).getByRole("menuitem", { name: "用默认程序打开" }));
     await waitFor(() => expect(openWorkspacePath).toHaveBeenCalledWith({ path: "/ws/app.ts" }));
@@ -134,49 +147,61 @@ describe("FilePreviewTab context menu (#535 + #446)", () => {
     const menu3 = await screen.findByRole("menu");
     fireEvent.click(within(menu3).getByRole("menuitem", { name: "复制路径" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("/ws/app.ts"));
+
+    fireEvent.contextMenu(rowBtn, { clientX: 120, clientY: 160 });
+    const menu4 = await screen.findByRole("menu");
+    fireEvent.click(within(menu4).getByRole("menuitem", { name: "复制文件名" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("app.ts"));
+
+    expect(mocks.deleteJSON).not.toHaveBeenCalled();
   });
 
-  it("requires useConfirm() before deleting a file, refreshes list, and clears active preview selection", async () => {
-    const onSelectFile = vi.fn();
-    renderTab("/ws/app.ts", onSelectFile);
+  it("blocks openWorkspacePath for directories, app bundles, executables, and whitespace/control-char paths while keeping reveal/copy", async () => {
+    renderTab(null);
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "app.ts" }), {
-      clientX: 120,
-      clientY: 160,
-    });
-    const menu = await screen.findByRole("menu");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "删除" }));
+    const blockedEntries = [
+      { label: "docs", path: "/ws/docs", canReveal: true },
+      { label: "Demo.app", path: "/ws/Demo.app", canReveal: true },
+      { label: "run.command", path: "/ws/run.command", canReveal: true },
+      { label: "setup.exe", path: "/ws/setup.exe", canReveal: true },
+      { label: "shortcut.lnk", path: "/ws/shortcut.lnk", canReveal: true },
+      { label: "deploy.sh", path: "/ws/deploy.sh", canReveal: true },
+      { label: "panel.prefPane", path: "/ws/panel.prefPane", canReveal: true },
+      { label: "tool.jar", path: "/ws/tool.jar", canReveal: true },
+      { label: "installer.run", path: "/ws/installer.run", canReveal: true },
+      { label: "space.txt", path: "/ws/space.txt ", canReveal: true },
+      { label: "ctrl.txt", path: "/ws/ctrl\ntxt", canReveal: false },
+    ];
 
-    // Confirm dialog must appear before calling DELETE /api/files.
-    expect(await screen.findByText("删除文件")).toBeTruthy();
-    expect(mocks.deleteJSON).not.toHaveBeenCalled();
+    for (const item of blockedEntries) {
+      openWorkspacePath.mockClear();
+      revealInFileManager.mockClear();
 
-    // Cancel first -> nothing deleted.
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    expect(mocks.deleteJSON).not.toHaveBeenCalled();
+      const row = screen.getByTitle(item.path, { normalizer: (text) => text });
+      fireEvent.contextMenu(row, { clientX: 100, clientY: 120 });
+      const menu = await screen.findByRole("menu");
 
-    // Open menu again and confirm deletion.
-    fireEvent.contextMenu(screen.getByRole("button", { name: "app.ts" }), {
-      clientX: 120,
-      clientY: 160,
-    });
-    const menuAgain = await screen.findByRole("menu");
-    fireEvent.click(within(menuAgain).getByRole("menuitem", { name: "删除" }));
-    expect(await screen.findByText("删除文件")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+      expect(within(menu).queryByRole("menuitem", { name: /删除/ })).toBeNull();
+      const openItem = within(menu).getByRole("menuitem", { name: /用默认程序打开/ }) as HTMLButtonElement;
+      expect(openItem.disabled, `${item.label} must disable default open`).toBe(true);
+      fireEvent.click(openItem);
+      expect(openWorkspacePath, `${item.label} must never call openWorkspacePath`).not.toHaveBeenCalled();
 
-    await waitFor(() =>
-      expect(mocks.deleteJSON).toHaveBeenCalledWith(
-        "/api/files",
-        { path: "/ws/app.ts", recursive: false },
-        expect.anything(),
-      ),
-    );
-    await waitFor(() => expect(mocks.refetch).toHaveBeenCalled());
-    expect(onSelectFile).toHaveBeenCalledWith(null);
+      const revealItem = within(menu).getByRole("menuitem", { name: /显示/ }) as HTMLButtonElement;
+      if (item.canReveal) {
+        expect(revealItem.disabled, `${item.label} should allow reveal`).toBe(false);
+        fireEvent.click(revealItem);
+        await waitFor(() => expect(revealInFileManager).toHaveBeenCalledWith(item.path));
+      } else {
+        expect(revealItem.disabled, `${item.label} with control chars must fail closed`).toBe(true);
+        fireEvent.keyDown(window, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
+      expect(openWorkspacePath).not.toHaveBeenCalled();
+    }
   });
 
-  it("disables local-only open/reveal/delete actions honestly in Remote/Webapp mode while keeping copy path", async () => {
+  it("disables local-only open/reveal actions honestly in Remote/Webapp mode while keeping copy path and copy name", async () => {
     window.__HERMES_RUNTIME__ = {
       platform: "web",
       connectionMode: "remote",
@@ -191,22 +216,31 @@ describe("FilePreviewTab context menu (#535 + #446)", () => {
     });
 
     const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /删除/ })).toBeNull();
     const openItem = within(menu).getByRole("menuitem", { name: /用默认程序打开/ }) as HTMLButtonElement;
     const revealItem = within(menu).getByRole("menuitem", { name: /显示/ }) as HTMLButtonElement;
-    const deleteItem = within(menu).getByRole("menuitem", { name: /删除/ }) as HTMLButtonElement;
-    const copyItem = within(menu).getByRole("menuitem", { name: "复制路径" }) as HTMLButtonElement;
+    const copyPathItem = within(menu).getByRole("menuitem", { name: "复制路径" }) as HTMLButtonElement;
+    const copyNameItem = within(menu).getByRole("menuitem", { name: "复制文件名" }) as HTMLButtonElement;
 
     expect(openItem.disabled).toBe(true);
     expect(revealItem.disabled).toBe(true);
-    expect(deleteItem.disabled).toBe(true);
-    expect(copyItem.disabled).toBe(false);
+    expect(copyPathItem.disabled).toBe(false);
+    expect(copyNameItem.disabled).toBe(false);
 
-    fireEvent.click(copyItem);
+    fireEvent.click(copyPathItem);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("/ws/docs"));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "docs" }), {
+      clientX: 100,
+      clientY: 100,
+    });
+    const menu2 = await screen.findByRole("menu");
+    fireEvent.click(within(menu2).getByRole("menuitem", { name: "复制文件名" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("docs"));
     expect(mocks.deleteJSON).not.toHaveBeenCalled();
   });
 
-  it("deletes directories with recursive: true after confirmation and closes menu on Escape", async () => {
+  it("closes context menu on Escape without mutating selection", async () => {
     const onSelectFile = vi.fn();
     renderTab("/ws/docs/readme.md", onSelectFile);
 
@@ -216,21 +250,7 @@ describe("FilePreviewTab context menu (#535 + #446)", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-
-    fireEvent.contextMenu(dirBtn, { clientX: 80, clientY: 90 });
-    const menu = await screen.findByRole("menu");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "删除" }));
-    expect(await screen.findByText("删除文件夹")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "删除" }));
-
-    await waitFor(() =>
-      expect(mocks.deleteJSON).toHaveBeenCalledWith(
-        "/api/files",
-        { path: "/ws/docs", recursive: true },
-        expect.anything(),
-      ),
-    );
-    // Clearing selection because the previewed file was inside the deleted directory.
-    expect(onSelectFile).toHaveBeenCalledWith(null);
+    expect(onSelectFile).not.toHaveBeenCalled();
+    expect(mocks.deleteJSON).not.toHaveBeenCalled();
   });
 });

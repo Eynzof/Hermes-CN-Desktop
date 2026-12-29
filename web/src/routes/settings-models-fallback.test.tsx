@@ -181,13 +181,14 @@ describe("ModelsSection fallback model chain (#622)", () => {
     expect(JSON.stringify(patch)).not.toContain("apiKey");
   });
 
-  it("reads legacy hand-written fallback_model, strips plaintext api_key on save, and clears both keys when emptied", async () => {
+  it("blocks unsafe migration of legacy fallback_model with extra_body.api_key or inline api_key without key_env", async () => {
     mocks.config = {
       model: { provider: "deepseek", default: "deepseek-v4-flash" },
       fallback_model: {
         provider: "openrouter",
         model: "google/gemini-2.5-pro",
         api_key: "sk-leaked-inline-secret",
+        extra_body: { api_key: "sk-leaked-nested-secret" },
       },
     };
 
@@ -195,10 +196,17 @@ describe("ModelsSection fallback model chain (#622)", () => {
     const section = screen.getByTestId("fallback-chain-section");
     const rows = within(section).getAllByTestId("fallback-chain-row");
     expect(rows).toHaveLength(1);
-    expect((within(rows[0]).getByLabelText("回退服务商 1") as HTMLSelectElement).value).toBe("openrouter");
-    expect((within(rows[0]).getByLabelText("回退模型 1") as HTMLInputElement).value).toBe("google/gemini-2.5-pro");
 
-    // Delete the sole entry and save an empty chain.
+    // Must clearly mark the unsafe legacy entry and advise editing config.yaml or re-adding.
+    expect(within(section).getAllByText(/含高级\/旧版凭据字段/).length).toBeGreaterThan(0);
+    expect(within(section).getAllByText(/config\.yaml/).length).toBeGreaterThan(0);
+
+    // Attempting to save while unsafe entry remains must NOT submit PUT /api/config.
+    const saveBtn = within(section).getByRole("button", { name: "保存回退链" }) as HTMLButtonElement;
+    fireEvent.click(saveBtn);
+    expect(mocks.saveConfigMutateAsync).not.toHaveBeenCalled();
+
+    // Once user explicitly removes the unsafe legacy row, clearing both keys succeeds without leaking secrets.
     fireEvent.click(within(rows[0]).getByRole("button", { name: "删除第 1 项" }));
     fireEvent.click(within(section).getByRole("button", { name: "保存回退链" }));
 
@@ -208,6 +216,35 @@ describe("ModelsSection fallback model chain (#622)", () => {
       fallback_providers: [],
       fallback_model: [],
     });
-    expect(JSON.stringify(patch)).not.toContain("sk-leaked-inline-secret");
+    expect(JSON.stringify(patch)).not.toContain("sk-leaked");
+    expect(JSON.stringify(patch)).not.toContain("extra_body");
+  });
+
+  it("migrates ordinary legacy fallback_model with key_env cleanly to fallback_providers", async () => {
+    mocks.config = {
+      model: { provider: "deepseek", default: "deepseek-v4-flash" },
+      fallback_model: {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        key_env: "OPENROUTER_API_KEY",
+      },
+    };
+
+    renderModels();
+    const section = screen.getByTestId("fallback-chain-section");
+    expect(within(section).queryByText(/含高级\/旧版凭据字段/)).toBeNull();
+
+    fireEvent.click(within(section).getByRole("button", { name: "保存回退链" }));
+    await waitFor(() => expect(mocks.saveConfigMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mocks.saveConfigMutateAsync.mock.calls[0][0]).toEqual({
+      fallback_providers: [
+        {
+          provider: "openrouter",
+          model: "google/gemini-2.5-pro",
+          key_env: "OPENROUTER_API_KEY",
+        },
+      ],
+      fallback_model: [],
+    });
   });
 });

@@ -3,11 +3,11 @@ import {
   extractClickableLocalFilePath,
   findBareLocalPathsInText,
   isExecutableLocalPath,
-  normalizeMarkdownLocalLinkDestinations,
+  isHomeRelativePath,
 } from "./markdown-local-path";
 
 describe("markdown-local-path helpers (#602)", () => {
-  it("recognizes macOS, Linux, and Windows local file paths and normalizes line suffixes", () => {
+  it("recognizes macOS, Linux, and Windows local file paths and decodes spaces/Chinese once", () => {
     expect(extractClickableLocalFilePath("/Users/enzo/Desktop/report.pdf")).toBe(
       "/Users/enzo/Desktop/report.pdf",
     );
@@ -18,6 +18,8 @@ describe("markdown-local-path helpers (#602)", () => {
       "/home/enzo/out/summary.csv",
     );
     expect(extractClickableLocalFilePath("~/Downloads/notes.md")).toBe("~/Downloads/notes.md");
+    expect(isHomeRelativePath("~/Downloads/notes.md")).toBe(true);
+    expect(isHomeRelativePath("/Users/enzo/Downloads/notes.md")).toBe(false);
     expect(extractClickableLocalFilePath(String.raw`C:\Users\enzo\plan.docx`)).toBe(
       String.raw`C:\Users\enzo\plan.docx`,
     );
@@ -25,10 +27,22 @@ describe("markdown-local-path helpers (#602)", () => {
     expect(extractClickableLocalFilePath("file:///Users/enzo/My%20Report.pdf")).toBe(
       "/Users/enzo/My Report.pdf",
     );
+    expect(extractClickableLocalFilePath("/tmp/a%20b.pdf")).toBe("/tmp/a b.pdf");
+    expect(extractClickableLocalFilePath("/tmp/%E6%8A%A5%E5%91%8A.pdf")).toBe("/tmp/报告.pdf");
   });
 
-  it("rejects dangerous URI schemes, UNC paths, traversal, and shell snippets", () => {
+  it("rejects control chars before trimming, dangerous schemes, UNC, traversal, and encoded attacks", () => {
     for (const unsafe of [
+      "/tmp/report.pdf\n",
+      "/tmp/report.pdf\r",
+      "\t/tmp/report.pdf",
+      "/tmp/report.pdf ",
+      " /tmp/report.pdf",
+      "/tmp/a\u0000b.pdf",
+      "/tmp/a%20%0Ab.pdf",
+      "/tmp/a%00b.pdf",
+      "/tmp/a.pdf%20",
+      "//server/tmp/test.txt",
       "javascript:alert(1)",
       "vbscript:msgbox(1)",
       "data:text/html,<script>alert(1)</script>",
@@ -39,6 +53,9 @@ describe("markdown-local-path helpers (#602)", () => {
       "file:///Users/enzo/%2e%2e/etc/passwd",
       String.raw`\\evil-host\share\payload.exe`,
       "/Users/enzo/../etc/passwd",
+      "/tmp/a/%2e%2e/b.pdf",
+      "/tmp/a/%2f/b.pdf",
+      "/tmp/a/%5c/b.pdf",
       "C:\\Users\\enzo\\..\\Windows\\System32\\cmd.exe",
       "/tmp/a.txt && rm -rf /",
       "/Users/enzo/a.txt\n/tmp/b.txt",
@@ -53,11 +70,40 @@ describe("markdown-local-path helpers (#602)", () => {
     }
   });
 
-  it("classifies executable extensions safely", () => {
-    expect(isExecutableLocalPath("/Users/enzo/Downloads/setup.exe")).toBe(true);
-    expect(isExecutableLocalPath("C:\\temp\\run.bat")).toBe(true);
-    expect(isExecutableLocalPath("/tmp/script.sh")).toBe(true);
-    expect(isExecutableLocalPath("/Applications/Demo.app")).toBe(true);
+  it("classifies executable files and OS bundle extensions safely (case-insensitive)", () => {
+    for (const dangerous of [
+      "/Users/enzo/Downloads/setup.exe",
+      "C:\\temp\\run.BAT",
+      "/tmp/script.sh",
+      "/Applications/Demo.app",
+      "/Applications/Demo.APP/",
+      "/Library/PreferencePanes/Tool.prefPane",
+      "/Library/Bundles/Plugin.bundle",
+      "/tmp/run.workflow",
+      "/tmp/run.action",
+      "/tmp/install.pkg",
+      "/tmp/image.dmg",
+      "/tmp/run.command",
+      "/tmp/app.jar",
+      "/tmp/app.hta",
+      "/tmp/app.msc",
+      "/tmp/app.cpl",
+      "/tmp/app.AppImage",
+      "/tmp/installer.run",
+      "C:\\Users\\enzo\\shortcut.lnk",
+      "C:\\Users\\enzo\\script.ps1",
+      "C:\\Users\\enzo\\script.vbs",
+      "C:\\Users\\enzo\\setup.msi",
+      "C:\\Users\\enzo\\save.scr",
+      "C:\\Users\\enzo\\old.pif",
+      "C:\\Users\\enzo\\keys.reg",
+      "C:\\Users\\enzo\\job.wsf",
+      "C:\\Users\\enzo\\job.wsh",
+      "C:\\Users\\enzo\\run.com",
+    ]) {
+      expect(isExecutableLocalPath(dangerous), dangerous).toBe(true);
+    }
+
     expect(isExecutableLocalPath("/Users/enzo/Desktop/report.pdf")).toBe(false);
     expect(isExecutableLocalPath("/Users/enzo/project/index.ts")).toBe(false);
   });
@@ -70,14 +116,5 @@ describe("markdown-local-path helpers (#602)", () => {
       "/Users/enzo/Desktop/report.pdf",
       "C:\\Users\\enzo\\out.xlsx",
     ]);
-  });
-
-  it("normalizes Windows drive markdown link destinations without touching images", () => {
-    expect(normalizeMarkdownLocalLinkDestinations("[报告](<C:\\Users\\a b\\out.pdf>)")).toBe(
-      "[报告](</C:/Users/a b/out.pdf>)",
-    );
-    expect(normalizeMarkdownLocalLinkDestinations("![图](C:/Users/a.png)")).toBe(
-      "![图](C:/Users/a.png)",
-    );
   });
 });

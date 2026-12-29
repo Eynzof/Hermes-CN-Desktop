@@ -25,7 +25,7 @@ import type { MermaidConfig } from "mermaid";
 import "katex/dist/katex.min.css";
 import { MessageImage } from "./message-image";
 import {
-  extractClickableLocalFilePath, MarkdownLocalPath, normalizeMarkdownLocalLinkDestinations, rehypeLocalFilePaths,
+  decodeVerifiedLocalLinkHref, MarkdownLocalPath, rehypeLocalFilePaths, remarkLocalFileLinks,
 } from "./markdown-local-path";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { ArtifactCard } from "@/components/artifacts/artifact-card";
@@ -252,7 +252,7 @@ function handleHashAnchorClick(event: MouseEvent<HTMLAnchorElement>, href: strin
 function MarkdownAnchor({
   href, children, node: _node, ...props
 }: ComponentProps<"a"> & { node?: unknown }) {
-  const localPath = typeof href === "string" && !BLOCKED_EXTERNAL_PROTOCOLS.test(href.trim()) ? extractClickableLocalFilePath(href) : null;
+  const localPath = decodeVerifiedLocalLinkHref(href);
   if (localPath) return <MarkdownLocalPath path={localPath} variant="link">{children}</MarkdownLocalPath>;
   const safe = safeHref(href);
   if (!safe) return <span>{children}</span>;
@@ -632,6 +632,7 @@ function MarkdownSection({
 const streamdownRemarkPlugins: ComponentProps<typeof Streamdown>["remarkPlugins"] = [
   ...Object.values(defaultRemarkPlugins),
   remarkSoftBreaks,
+  remarkLocalFileLinks,
 ];
 
 // Override Streamdown's position-only memo containers so late-arriving reference
@@ -753,7 +754,7 @@ export const MarkdownText = memo(function MarkdownText({
         part.type === "markdown"
           ? {
               type: "markdown" as const,
-              text: normalizeTexMathDelimiters(normalizeMarkdownLocalLinkDestinations(normalizeMarkdownImageDestinations(part.text))),
+              text: normalizeTexMathDelimiters(normalizeMarkdownImageDestinations(part.text)),
             }
           : part,
       ),
