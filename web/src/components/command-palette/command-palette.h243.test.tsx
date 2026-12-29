@@ -5,6 +5,7 @@ import { getDefaultStore } from "jotai";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult, SessionSummary } from "@hermes/protocol";
+import { readRecentPaletteQueries } from "@/lib/command-palette-fts";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 
 beforeAll(() => {
@@ -30,6 +31,7 @@ const state = vi.hoisted(() => ({
   isAttached: false,
   hostOs: "macos" as "macos" | "windows" | "linux",
   demoActive: false,
+  demoEntering: false,
   enterDemoMode: vi.fn(async (_options?: unknown) => undefined),
   exitDemoMode: vi.fn(async (_options?: unknown) => undefined),
 }));
@@ -41,7 +43,7 @@ vi.mock("@/demo/flag", async (importOriginal) => {
     isDemoMode: () => state.demoActive,
     useDemoModeSnapshot: () => ({
       active: state.demoActive,
-      entering: false,
+      entering: state.demoEntering,
       exitingTargetPath: null,
       resetEpoch: 0,
       entryContext: null,
@@ -146,6 +148,7 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
     state.isAttached = false;
     state.hostOs = "macos";
     state.demoActive = false;
+    state.demoEntering = false;
     state.enterDemoMode.mockClear();
     state.exitDemoMode.mockClear();
     store.set(commandPaletteOpenAtom, true);
@@ -491,7 +494,7 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
   });
 
   it("H257: searches 演示 and enters or exits Demo Mode while closing the palette", () => {
-    renderPalette("/projects?tab=recent#list");
+    renderPalette("/projects?demo=1&tab=recent#list");
     const input = screen.getByPlaceholderText(/搜索/);
     fireEvent.change(input, { target: { value: "演示" } });
 
@@ -525,5 +528,22 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
     expect(state.exitDemoMode).toHaveBeenCalledWith({
       navigate: expect.any(Function),
     });
+  });
+
+  it("H257: disables enter-demo-mode and blocks trigger, close, and recent query recording while entering is true", () => {
+    state.demoEntering = true;
+    renderPalette("/projects");
+    const input = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input, { target: { value: "演示" } });
+
+    const enterOption = screen.getByText("进入演示模式").closest('[role="option"]') as HTMLElement;
+    expect(enterOption).toBeTruthy();
+    expect(enterOption.getAttribute("aria-disabled")).toBe("true");
+    expect(enterOption.hasAttribute("data-disabled")).toBe(true);
+
+    fireEvent.click(enterOption);
+    expect(state.enterDemoMode).not.toHaveBeenCalled();
+    expect(store.get(commandPaletteOpenAtom)).toBe(true);
+    expect(readRecentPaletteQueries()).toEqual([]);
   });
 });

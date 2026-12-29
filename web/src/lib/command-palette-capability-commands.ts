@@ -7,7 +7,7 @@ export function buildDemoModeCommand(demoActive: boolean): CommandPaletteItem {
       group: "commands",
       label: "退出演示模式",
       subtitle: "退出当前内存沙箱并返回真实工作台",
-      keywords: ["demo", "exit", "演示", "退出演示", "退出沙箱"],
+      keywords: ["demo", "sandbox", "exit", "演示", "退出演示", "退出沙箱"],
       icon: "demoExit",
       action: { type: "action", actionId: "exit-demo-mode" },
       priority: 9,

@@ -12,7 +12,12 @@ import {
 } from "@hermes/icons";
 import { DropdownMenu } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
-import { enterDemoMode, exitDemoMode, useDemoModeSnapshot } from "@/demo/flag";
+import {
+  enterDemoMode,
+  exitDemoMode,
+  normalizeDemoExitPath,
+  useDemoModeSnapshot,
+} from "@/demo/flag";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { resolveBugFeedbackUrl } from "@/lib/about-config";
@@ -84,15 +89,21 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
             <DropdownMenu.Item
               className={s.menuItem}
               data-testid="help-menu-enter-demo"
-              onSelect={() =>
+              disabled={demoSnapshot.entering}
+              onSelect={() => {
+                if (demoSnapshot.entering) return;
                 void enterDemoMode({
-                  returnPath: `${location.pathname}${location.search}${location.hash}`,
+                  returnPath: normalizeDemoExitPath(
+                    `${location.pathname}${location.search}${location.hash}`,
+                  ),
                   navigate,
-                })
-              }
+                });
+              }}
             >
               <ChatPlayIcon size={16} aria-hidden="true" />
-              <span className={s.menuItemLabel}>体验演示模式</span>
+              <span className={s.menuItemLabel}>
+                {demoSnapshot.entering ? "正在进入演示模式…" : "体验演示模式"}
+              </span>
             </DropdownMenu.Item>
           )}
 

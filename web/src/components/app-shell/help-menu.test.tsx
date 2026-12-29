@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   enterDemoMode: vi.fn(async (_options?: unknown) => undefined),
   exitDemoMode: vi.fn(async (_options?: unknown) => undefined),
   demoActive: false,
+  demoEntering: false,
   aboutConfig: null as AboutConfig | null,
 }));
 
@@ -21,7 +22,7 @@ vi.mock("@/demo/flag", async (importOriginal) => {
     isDemoMode: () => mocks.demoActive,
     useDemoModeSnapshot: (): DemoModeSnapshot => ({
       active: mocks.demoActive,
-      entering: false,
+      entering: mocks.demoEntering,
       exitingTargetPath: null,
       resetEpoch: 0,
       entryContext: null,
@@ -64,6 +65,7 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
   beforeEach(() => {
     mocks.aboutConfig = null;
     mocks.demoActive = false;
+    mocks.demoEntering = false;
     mocks.openExternalUrl.mockClear();
     mocks.openCommandPalette.mockClear();
     mocks.enterDemoMode.mockClear();
@@ -123,9 +125,9 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
     );
   });
 
-  it("renders 体验演示模式 right after 重温 3 步新手指南 when inactive and passes returnPath + navigate", () => {
+  it("renders 体验演示模式 right after 重温 3 步新手指南 when inactive and passes normalized returnPath + navigate", () => {
     render(
-      <MemoryRouter initialEntries={["/projects?tab=all#top"]}>
+      <MemoryRouter initialEntries={["/projects?demo=1&tab=all#top"]}>
         <HelpMenu />
       </MemoryRouter>,
     );
@@ -146,6 +148,24 @@ describe("HelpMenu (H241 cleanups & 问题反馈 slot)", () => {
       returnPath: "/projects?tab=all#top",
       navigate: expect.any(Function),
     });
+  });
+
+  it("disables 体验演示模式 and blocks re-entry while demoSnapshot.entering is true", () => {
+    mocks.demoEntering = true;
+    render(
+      <MemoryRouter initialEntries={["/projects"]}>
+        <HelpMenu />
+      </MemoryRouter>,
+    );
+
+    openMenu();
+    const enterItem = screen.getByTestId("help-menu-enter-demo");
+    expect(enterItem.getAttribute("aria-disabled")).toBe("true");
+    expect(enterItem.hasAttribute("data-disabled")).toBe(true);
+    expect(enterItem.textContent).toContain("正在进入演示模式…");
+
+    fireEvent.click(enterItem);
+    expect(mocks.enterDemoMode).not.toHaveBeenCalled();
   });
 
   it("renders 退出演示模式 when active and calls exitDemoMode with navigate", () => {

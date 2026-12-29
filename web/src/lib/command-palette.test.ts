@@ -434,11 +434,12 @@ describe("command palette item building and filtering", () => {
       group: "commands",
       label: "退出演示模式",
       subtitle: "退出当前内存沙箱并返回真实工作台",
-      keywords: ["demo", "exit", "演示", "退出演示", "退出沙箱"],
+      keywords: ["demo", "sandbox", "exit", "演示", "退出演示", "退出沙箱"],
       action: { type: "action", actionId: "exit-demo-mode" },
     });
     expect(groupLabels("演示", activeItems)).toContain("退出演示模式");
     expect(groupLabels("演示", activeItems)).not.toContain("进入演示模式");
+    expect(groupLabels("sandbox", activeItems)).toContain("退出演示模式");
     expect(groupLabels("退出沙箱", activeItems)).toContain("退出演示模式");
   });
 });

@@ -15,7 +15,12 @@ import {
   UiPaletteIcon, UiSettingsIcon, UiUpdateIcon, type HermesIconComponent,
 } from "@hermes/icons";
 import { FsListResponse, type SearchResult } from "@hermes/protocol";
-import { enterDemoMode, exitDemoMode, useDemoModeSnapshot } from "@/demo/flag";
+import {
+  enterDemoMode,
+  exitDemoMode,
+  normalizeDemoExitPath,
+  useDemoModeSnapshot,
+} from "@/demo/flag";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
 import { useAllProfilesSessions, useSessionSearch } from "@/hooks/use-sessions";
@@ -505,17 +510,22 @@ function CommandPaletteBody({
   };
 
   const runItem = async (item: CommandPaletteItem) => {
+    const action = item.action;
+    if (action.type === "action" && action.actionId === "enter-demo-mode" && demoSnapshot.entering) {
+      return;
+    }
     if (search.trim().length >= 2) {
       setRecentQueries(recordRecentPaletteQuery(search));
     }
     close();
-    const action = item.action;
     if (action.type === "action") {
       if (action.actionId === "restart-gateway") {
         void onRestartGateway();
       } else if (action.actionId === "enter-demo-mode") {
         void enterDemoMode({
-          returnPath: `${location.pathname}${location.search}${location.hash}`,
+          returnPath: normalizeDemoExitPath(
+            `${location.pathname}${location.search}${location.hash}`,
+          ),
           navigate,
         });
       } else if (action.actionId === "exit-demo-mode") {
@@ -723,10 +733,15 @@ function CommandPaletteBody({
                   <Command.Group key={group.id} heading={group.label} className={s.group}>
                     {group.items.map((item) => {
                       const Icon = ICONS[item.icon];
+                      const itemDisabled =
+                        item.action.type === "action" &&
+                        item.action.actionId === "enter-demo-mode" &&
+                        demoSnapshot.entering;
                       return (
                         <Command.Item
                           key={item.id}
                           value={item.id}
+                          disabled={itemDisabled}
                           className={s.item}
                           data-testid={
                             item.ftsHitSessionId
