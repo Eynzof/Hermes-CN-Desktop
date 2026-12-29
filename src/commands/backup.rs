@@ -1661,6 +1661,30 @@ fn verify_managed_import_context_locked(
     Ok(())
 }
 
+/// Removes the temporary hidden staging directory on drop unless explicitly
+/// disarmed after atomic rename publication (`install_staging_profile`),
+/// preventing secret leakage when `LifecycleLock::acquire()` or any earlier
+/// step fails (R4 P2-1).
+struct StagingCleanupGuard(Option<PathBuf>);
+
+impl StagingCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn backup_import_profile(
     app: tauri::AppHandle,
@@ -1724,6 +1748,7 @@ where
     let target_profile = unique_profile_name(&base, &preferred);
     let target_home = profile_hermes_home(&base, &target_profile);
     let staging = backup_staging_dir_for_target(&target_home)?;
+    let mut staging_guard = StagingCleanupGuard::new(staging.clone());
     let zip_for_extract = zip_path.clone();
     let staging_for_extract = staging.clone();
 
@@ -1744,7 +1769,6 @@ where
     let (_manifest, mut stats, paused_cron_jobs) = match extract_result {
         Ok(result) => result,
         Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
             return Ok(BackupImportResult {
                 ok: false,
                 canceled: false,
@@ -1759,7 +1783,6 @@ where
 
     let imported_entries = stats.top_level_entries.clone();
     let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
-        let _ = fs::remove_dir_all(&staging);
         return Err(AppError::ProfileSwitchInFlight);
     };
     let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
@@ -1769,7 +1792,6 @@ where
     let switch_plan = {
         let inner = state.inner.lock()?;
         if let Err(reason) = verify_managed_import_context_locked(&inner, &ctx) {
-            let _ = fs::remove_dir_all(&staging);
             return Ok(BackupImportResult {
                 ok: false,
                 canceled: false,
@@ -1789,17 +1811,19 @@ where
     };
 
     if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
-        if let Err(err) = restart::stop_current_dashboard(state, &lock).await {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(err);
-        }
+        restart::stop_current_dashboard(state, &lock).await?;
     }
 
     match install_staging_profile(&staging, &target_home) {
-        Ok(Some(tombstone_warning)) => stats.warnings.push(tombstone_warning),
-        Ok(None) => {}
+        Ok(Some(tombstone_warning)) => {
+            staging_guard.disarm();
+            stats.warnings.push(tombstone_warning);
+        }
+        Ok(None) => {
+            staging_guard.disarm();
+        }
         Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
+            drop(staging_guard);
             if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
                 super::runtime_manager::resume_current(state, &lock).await?;
             }
@@ -2980,5 +3004,73 @@ mod tests {
             inner.hermes_home_base = local_home.to_string_lossy().to_string();
             assert!(verify_managed_import_context_locked(&inner, &ctx2).is_err());
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r4_p2_1_lifecycle_lock_failure_discards_hidden_staging_dir() {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", v),
+                    None => std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT"),
+                }
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let _env_guard = EnvGuard(std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT"));
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+
+        let source_home = tmp.path().join("source");
+        let managed_home = tmp.path().join("hermes-home");
+        let zip_path = tmp.path().join("backup.zip");
+        fs::create_dir_all(&managed_home).unwrap();
+        write(&source_home.join("config.yaml"), "model: secret-model\n");
+        write(&source_home.join(".env"), "API_KEY=dummy-secret\n");
+        export_profile_backup_to_path(&source_home, "work", &zip_path).unwrap();
+
+        // Force LifecycleLock::acquire() to fail by placing a directory at lifecycle.lock.
+        fs::create_dir_all(tmp.path().join("gateway-runtime/host-state/lifecycle.lock")).unwrap();
+
+        let state = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+
+        let zip_clone = zip_path.clone();
+        let err =
+            run_backup_import_profile(&state, None, move || async move { Ok(Some(zip_clone)) })
+                .await
+                .expect_err("LifecycleLock directory blocker must fail import");
+        assert!(matches!(err, AppError::RuntimeUnavailable(_)));
+
+        // Staging dir containing .env and config.yaml must be completely cleaned up!
+        let profiles_dir = managed_home.join("profiles");
+        let entries: Vec<_> = if profiles_dir.exists() {
+            fs::read_dir(&profiles_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .collect()
+        } else {
+            vec![]
+        };
+        assert!(
+            entries.is_empty(),
+            "hidden staging dir with secrets must be discarded when LifecycleLock::acquire fails, found: {:?}",
+            entries.iter().map(|e| e.path()).collect::<Vec<_>>()
+        );
     }
 }

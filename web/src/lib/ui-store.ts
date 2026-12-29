@@ -67,6 +67,11 @@ export interface LoadUiStoreOptions {
   expectedProfile?: string;
   /** 调用方提供的代次守卫；返回 true 时丢弃该次 snapshot。 */
   isStale?: () => boolean;
+  /**
+   * 载入目标档案快照后、触发 notify() 前强制覆写的 KV 字段（例如备份恢复后强制将
+   * `hermes.active-profile` 覆写为新恢复档案名，防止克隆自源档案的旧值回跳 UI，R4 P0）。
+   */
+  kvOverrides?: Record<string, unknown>;
 }
 
 interface DebouncedEntry {
@@ -244,6 +249,9 @@ export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
         initPromise = null;
       }
       return;
+    }
+    if (options?.kvOverrides) {
+      nextKv = { ...nextKv, ...clone(options.kvOverrides) };
     }
     kvCache = nextKv;
     storeReadable = readable;

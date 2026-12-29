@@ -14,10 +14,12 @@ import {
   AUXILIARY_TASK_BY_ID,
   buildOwnedAuxiliaryResetPatch,
   describeAuxiliarySlot,
+  fetchProfileConfigDirect,
   getAuxiliarySlot,
   hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
   isAuxiliaryProfileBusy,
+  isEffectiveAuxiliaryRouteSettled,
   runSerializedAuxiliaryMutation,
   subscribeAuxiliaryProfileBusy,
 } from "@/lib/auxiliary-config";
@@ -136,11 +138,11 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
   const handleResetOwned = async () => {
     setResetFeedback(null);
     const startGen = getProfileSwitchGeneration();
+    const boundProfile = profile;
     const ownedTaskIds = AUXILIARY_OWNED_TASKS.map((task) => task.id);
     try {
-      await runSerializedAuxiliaryMutation(profile, ownedTaskIds, async (ctx) => {
-        const latestConfig =
-          (typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined) ?? config;
+      await runSerializedAuxiliaryMutation(boundProfile, ownedTaskIds, async (ctx) => {
+        const latestConfig = await fetchProfileConfigDirect(boundProfile);
         const tasksWithExtraBody = AUXILIARY_OWNED_TASKS.filter(
           (task) =>
             task.supportsExtraBody !== false &&
@@ -184,13 +186,30 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
           if (!ctx.isLatest(task.id)) continue;
           followUpAuxiliary[task.id] = { ...(followUpAuxiliary[task.id] ?? {}), extra_body: {} };
         }
+        const concurrentNotices: string[] = [];
+        const verifyApiModes = new Map<AuxiliaryTaskId, string>();
         if (expectedApiModes.size > 0) {
-          const postStep1 =
-            typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined;
+          // Independent profile-bound GET cannot be canceled by profile switches (R4 P1-1),
+          // and detects concurrent client writes on the settled route (R4 P1-3).
+          const postStep1 = await fetchProfileConfigDirect(boundProfile);
           for (const [taskId, existingApiMode] of expectedApiModes.entries()) {
             if (!ctx.isLatest(taskId)) continue;
-            const liveSlot = postStep1 ? getAuxiliarySlot(postStep1, taskId) : undefined;
-            if (!liveSlot || !hasAuxiliaryRouteChanged(liveSlot, "auto", "")) {
+            const liveSlot = getAuxiliarySlot(postStep1, taskId);
+            const liveApiMode = typeof liveSlot.api_mode === "string" ? liveSlot.api_mode.trim() : "";
+            if (!isEffectiveAuxiliaryRouteSettled(liveSlot, "auto", "", true)) {
+              concurrentNotices.push(
+                `${taskId} 已由其他客户端修改（服务商 ${String(liveSlot.provider || "auto")}，协议 ${liveApiMode || "自动"}）`,
+              );
+              continue;
+            }
+            if (liveApiMode && liveApiMode !== existingApiMode) {
+              concurrentNotices.push(
+                `${taskId}.api_mode 已由其他客户端更新为 ${liveApiMode}（已保留最新值，未覆盖为 ${existingApiMode}）`,
+              );
+              continue;
+            }
+            verifyApiModes.set(taskId, existingApiMode);
+            if (!liveApiMode) {
               followUpAuxiliary[taskId] = {
                 ...(followUpAuxiliary[taskId] ?? {}),
                 api_mode: existingApiMode,
@@ -201,21 +220,20 @@ function ModelsAuxiliaryRouteInner({ profile }: { profile: string }) {
         if (Object.keys(followUpAuxiliary).length > 0) {
           await patchConfig.mutateAsync({ auxiliary: followUpAuxiliary });
         }
-        if (expectedApiModes.size > 0 && typeof refetchConfig === "function") {
-          const readback = await refetchConfig();
-          if (readback?.isError || readback?.error) {
-            throw new Error("批量重置已提交，但回读确认失败，请刷新核对。");
-          }
-          if (readback?.data !== undefined) {
-            for (const [taskId, expectedMode] of expectedApiModes.entries()) {
-              const persistedMode = String(getAuxiliarySlot(readback.data, taskId).api_mode ?? "").trim();
-              if (persistedMode !== expectedMode) {
-                throw new Error(
-                  `批量重置后 ${taskId}.api_mode 未保留：期望 ${expectedMode}，实际回读为 ${persistedMode || "空"}。`,
-                );
-              }
+        if (verifyApiModes.size > 0) {
+          const readback = await fetchProfileConfigDirect(boundProfile);
+          for (const [taskId, expectedMode] of verifyApiModes.entries()) {
+            const persistedMode = String(getAuxiliarySlot(readback, taskId).api_mode ?? "").trim();
+            if (persistedMode !== expectedMode) {
+              throw new Error(
+                `批量重置后 ${taskId}.api_mode 未保留：期望 ${expectedMode}，实际回读为 ${persistedMode || "空"}。`,
+              );
             }
           }
+        }
+        if (concurrentNotices.length > 0) {
+          if (isScopeActive(startGen)) void refetchConfig?.();
+          throw new Error(`批量重置已执行，但检测到并发修改并保留了服务端最新配置：${concurrentNotices.join("；")}。`);
         }
       });
 

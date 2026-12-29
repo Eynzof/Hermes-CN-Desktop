@@ -125,7 +125,8 @@ export function BackupRoute() {
       if (result.ok && result.softSwitched) {
         // Unified Managed Gateway soft-switches in place with zero blocking overlay,
         // matching useSetActiveProfile() (#985) so a superseded restore can never wedge
-        // profileSwitchingAtom in loading (R3 P1-1).
+        // profileSwitchingAtom in loading (R3 P1-1). Override cloned `hermes.active-profile`
+        // before notify() so cloned SQLite state from the source profile never bounces UI (R4 P0).
         const switchGeneration = advanceProfileSwitchGeneration();
         setMessage(`已恢复到新档案 ${target}，并已完成软切换（不中断其他档案会话）。`);
         try {
@@ -136,6 +137,7 @@ export function BackupRoute() {
           await reloadUiStore({
             expectedProfile: target,
             isStale: () => !isCurrentProfileGeneration(switchGeneration),
+            kvOverrides: { "hermes.active-profile": target },
           });
           if (!isCurrentProfileGeneration(switchGeneration)) return;
           resetRememberedChatPaths();
@@ -164,6 +166,17 @@ export function BackupRoute() {
         resetGatewaySessions();
         if (result.ok && result.targetProfileName) {
           switchGeneration = advanceProfileSwitchGeneration();
+          // Load and validate the restored profile's ui_store FIRST with `hermes.active-profile`
+          // overridden to `target`, BEFORE calling `setActiveProfile(target)` — otherwise
+          // `setActiveProfile` writes `target` into the departing profile's store and a later
+          // reload of the cloned SQLite snapshot bounces the UI back to the source profile (R4 P0).
+          await reloadUiStore({
+            expectedProfile: result.targetProfileName,
+            isStale: () => switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration),
+            kvOverrides: { "hermes.active-profile": result.targetProfileName },
+          });
+          if (!isCurrentProfileGeneration(switchGeneration)) return;
+          resetRememberedChatPaths();
           setWebappActiveProfile(result.targetProfileName);
           setActiveProfile(result.targetProfileName);
           setManagementProfile(null);
@@ -181,11 +194,6 @@ export function BackupRoute() {
         }
         forceExistingGatewayReconnect(result.ok ? "backup-import" : "backup-import-recovery");
         if (result.ok) {
-          await reloadUiStore({
-            expectedProfile: target,
-            isStale: () => switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration),
-          });
-          if (switchGeneration !== undefined && !isCurrentProfileGeneration(switchGeneration)) return;
           await queryClient.invalidateQueries();
         }
       } catch (err) {

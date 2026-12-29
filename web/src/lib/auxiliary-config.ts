@@ -1,4 +1,7 @@
+import { ConfigResponse } from "@hermes/protocol";
 import type { ProviderPreset } from "@/lib/provider-catalog";
+import { withProfileQuery } from "@/lib/session-profile";
+import { fetchJSON } from "@/lib/transport";
 import {
   AUXILIARY_TASKS,
   type AuxiliaryTaskDefinition,
@@ -72,10 +75,12 @@ function normalizeAuxRouteProvider(value: unknown): string {
 }
 
 /**
- * Exact mirror of Core `hermes_cli/route_identity.py::normalize_route_base_url`:
- * lowercases ONLY scheme and host (preserving IPv6 brackets/zone, userinfo, query,
- * and case-sensitive path segments), strips default ports (http:80 / https:443),
- * and strips one trailing `/` from path only when there is no `?` query delimiter.
+ * Exact mirror of Core `hermes_cli/route_identity.py::normalize_route_base_url`
+ * using raw `urlsplit`-equivalent parsing (NO browser `new URL()` IDNA/punycode
+ * or shorthand IPv4 rewriting, R4 P2-2): lowercases ONLY scheme and raw host
+ * address (preserving Unicode host labels, IPv6 brackets/zone, userinfo, query,
+ * and case-sensitive path), strips default ports (http:80 / https:443), and
+ * strips one trailing `/` from path only when there is no `?` query delimiter.
  */
 export function normalizeRouteBaseUrl(value: unknown): string {
   const raw = typeof value === "string" ? value : "";
@@ -83,7 +88,8 @@ export function normalizeRouteBaseUrl(value: unknown): string {
   for (let i = 0; i < raw.length; i += 1) {
     if (raw.charCodeAt(i) <= 0x20) return raw;
   }
-  const beforeFragment = raw.split("#", 1)[0] ?? raw;
+  const hashIndex = raw.indexOf("#");
+  const beforeFragment = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
   const qIndex = beforeFragment.indexOf("?");
   const hadQueryDelimiter = qIndex >= 0;
   const withoutQuery = hadQueryDelimiter ? beforeFragment.slice(0, qIndex) : beforeFragment;
@@ -91,32 +97,49 @@ export function normalizeRouteBaseUrl(value: unknown): string {
 
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(withoutQuery);
   if (!schemeMatch) return raw;
+  const scheme = schemeMatch[1].toLowerCase();
   const rest = withoutQuery.slice(schemeMatch[0].length);
   const slashIndex = rest.indexOf("/");
-  const rawAuthority = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
-  let rawPath = slashIndex >= 0 ? rest.slice(slashIndex) : "";
-  if (!rawAuthority) return raw;
+  const netloc = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
+  let path = slashIndex >= 0 ? rest.slice(slashIndex) : "";
+  if (!netloc) return raw;
 
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return raw;
-  }
-  if (!parsed.hostname) return raw;
-  const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+  const atIndex = netloc.lastIndexOf("@");
+  const userinfo = atIndex >= 0 ? netloc.slice(0, atIndex) : null;
+  const routeHost = atIndex >= 0 ? netloc.slice(atIndex + 1) : netloc;
+  if (!routeHost) return raw;
 
-  // Extract raw userinfo and host:port preserving exact userinfo & IPv6 zone case.
-  const atIndex = rawAuthority.lastIndexOf("@");
-  const userinfo = atIndex >= 0 ? rawAuthority.slice(0, atIndex + 1) : "";
-  const routeHost = atIndex >= 0 ? rawAuthority.slice(atIndex + 1) : rawAuthority;
-
-  let rawHostname = parsed.hostname;
+  let rawHostname: string;
+  let portStr = "";
   if (routeHost.startsWith("[")) {
     const closeBracket = routeHost.indexOf("]");
     if (closeBracket < 0) return raw;
     rawHostname = routeHost.slice(1, closeBracket);
+    const afterBracket = routeHost.slice(closeBracket + 1);
+    if (afterBracket) {
+      if (!afterBracket.startsWith(":")) return raw;
+      portStr = afterBracket.slice(1);
+    }
+  } else {
+    const colonIndex = routeHost.lastIndexOf(":");
+    if (colonIndex >= 0) {
+      if (routeHost.indexOf(":") !== colonIndex) return raw;
+      rawHostname = routeHost.slice(0, colonIndex);
+      portStr = routeHost.slice(colonIndex + 1);
+    } else {
+      rawHostname = routeHost;
+    }
   }
+  if (!rawHostname) return raw;
+
+  let port: number | null = null;
+  if (portStr !== "") {
+    if (!/^\d+$/.test(portStr)) return raw;
+    const parsedPort = Number(portStr);
+    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) return raw;
+    port = parsedPort;
+  }
+
   let host: string;
   const pctIndex = rawHostname.indexOf("%");
   if (pctIndex >= 0) {
@@ -127,16 +150,17 @@ export function normalizeRouteBaseUrl(value: unknown): string {
   if (routeHost.startsWith("[") || host.includes(":")) {
     host = `[${host}]`;
   }
-  const defaultPort =
-    (scheme === "http" && parsed.port === "80") ||
-    (scheme === "https" && parsed.port === "443");
-  const portSuffix = parsed.port && !defaultPort ? `:${parsed.port}` : "";
-
-  if (rawPath.endsWith("/") && !hadQueryDelimiter) {
-    rawPath = rawPath.slice(0, -1);
+  if (port !== null && !((scheme === "http" && port === 80) || (scheme === "https" && port === 443))) {
+    host = `${host}:${port}`;
+  }
+  if (userinfo !== null) {
+    host = `${userinfo}@${host}`;
+  }
+  if (path.endsWith("/") && !hadQueryDelimiter) {
+    path = path.slice(0, -1);
   }
   const querySuffix = rawQuery ? `?${rawQuery}` : hadQueryDelimiter ? "?" : "";
-  return `${scheme}://${userinfo}${host}${portSuffix}${rawPath}${querySuffix}`;
+  return `${scheme}://${host}${path}${querySuffix}`;
 }
 
 /**
@@ -156,6 +180,58 @@ export function hasAuxiliaryRouteChanged(
     normalizeAuxRouteProvider(existingSlot.provider) !== normalizeAuxRouteProvider(nextProvider) ||
     oldUrl !== newUrl
   );
+}
+
+/**
+ * Check whether the post-PUT1 slot persisted by Core is still on our intended route
+ * (allowing for Core `drop_carried_route_state` stripping an unowned carried `base_url`
+ * to `""` when provider changed — R4 P1-2).
+ */
+export function isEffectiveAuxiliaryRouteSettled(
+  liveSlot: Record<string, unknown>,
+  expectedProvider: string,
+  submittedBaseUrl: string,
+  providerChanged: boolean,
+): boolean {
+  const liveProvider = normalizeAuxRouteProvider(liveSlot.provider);
+  const targetProvider = normalizeAuxRouteProvider(expectedProvider);
+  if (liveProvider !== targetProvider) return false;
+  const liveUrl = normalizeRouteBaseUrl(
+    typeof liveSlot.base_url === "string" ? liveSlot.base_url.trim() : "",
+  );
+  const targetUrl = normalizeRouteBaseUrl(submittedBaseUrl.trim());
+  if (liveUrl === targetUrl) return true;
+  // Core drops a carried base_url the new provider does not own (`config_route_guard.py:65-69`).
+  return providerChanged && liveUrl === "";
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+  const msg = "message" in error ? String((error as { message?: unknown }).message) : "";
+  return name === "AbortError" || /abort|cancel/i.test(msg);
+}
+
+/**
+ * Independent, profile-bound `GET /api/config?profile=<boundProfile>` that is NOT attached
+ * to TanStack Query's cancelable query signal — switching profiles mid-mutation can never
+ * abort Step 2 route verification or readback (R4 P1-1). Retries once on transient abort
+ * and never falls back to stale cache data.
+ */
+export async function fetchProfileConfigDirect(profile: string): Promise<Record<string, any>> {
+  const url = withProfileQuery("/api/config", profile);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fetchJSON(url, {}, ConfigResponse);
+    } catch (error) {
+      lastError = error;
+      if (!isAbortLikeError(error) || attempt === 1) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
 }
 
 const slotLocks = new Map<string, Promise<void>>();

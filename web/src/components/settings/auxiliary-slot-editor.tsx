@@ -9,12 +9,14 @@ import {
   AUXILIARY_TASK_BY_ID,
   auxiliaryFormFromConfig,
   buildAuxiliarySlotPatch,
+  fetchProfileConfigDirect,
   getAuxiliaryModelOptions,
   getAuxiliarySlot,
   hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
   hasRemovedExtraBodyKeys,
   isAuxiliaryProfileBusy,
+  isEffectiveAuxiliaryRouteSettled,
   isLikelyVisionCapable,
   runSerializedAuxiliaryMutation,
   subscribeAuxiliaryProfileBusy,
@@ -123,14 +125,15 @@ function AuxiliarySlotEditorInner({
       return;
     }
     const startGen = getProfileSwitchGeneration();
+    const boundProfile = profile;
     const nextProvider = form.provider.trim() || "auto";
     const nextBaseUrl = nextProvider === "auto" ? "" : form.baseUrl.trim();
     const desiredApiMode = def.supportsApiMode ? (form.apiMode ?? "").trim() : "";
+    let settledBaseUrl = nextBaseUrl;
 
     try {
-      await runSerializedAuxiliaryMutation(profile, [taskId], async (ctx) => {
-        const latestConfig =
-          (typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined) ?? config;
+      await runSerializedAuxiliaryMutation(boundProfile, [taskId], async (ctx) => {
+        const latestConfig = await fetchProfileConfigDirect(boundProfile);
         const currentExistingSlot = getAuxiliarySlot(latestConfig, taskId);
         const freshBuilt = buildAuxiliarySlotPatch(latestConfig, taskId, form);
         if (freshBuilt.error || !freshBuilt.patch) {
@@ -162,6 +165,14 @@ function AuxiliarySlotEditorInner({
           );
         }
         const needsFullClear = hasRemovedKeys && !hasPreservedExtraKeys;
+        const oldProviderNorm =
+          typeof currentExistingSlot.provider === "string"
+            ? currentExistingSlot.provider.trim().toLowerCase()
+            : "";
+        const newProviderNorm = nextProvider.trim().toLowerCase();
+        const providerChanged =
+          (oldProviderNorm === "auto" ? "" : oldProviderNorm) !==
+          (newProviderNorm === "auto" ? "" : newProviderNorm);
         const needsApiModeReapply = Boolean(
           desiredApiMode && hasAuxiliaryRouteChanged(currentExistingSlot, nextProvider, nextBaseUrl),
         );
@@ -174,18 +185,31 @@ function AuxiliarySlotEditorInner({
           await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
         }
 
-        // Complete Step 2 bound to the originating profile even if the user switched UI tabs/profiles
-        // after Step 1 committed, while verifying slot revision & settled route so we never clobber a
-        // newer edit (R3 P1-2).
+        // Complete Step 2 using an independent profile-bound GET that cannot be canceled by
+        // profile switching (R4 P1-1), handles Core-stripped carried base_url (R4 P1-2), and
+        // refuses to overwrite a newer concurrent client's non-empty api_mode (R4 P1-3).
         if (needsFullClear || needsApiModeReapply) {
           if (!ctx.isLatest(taskId)) return;
           const followUp: Record<string, unknown> = {};
           if (needsFullClear) followUp.extra_body = {};
           if (needsApiModeReapply) {
-            const postStep1 =
-              typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined;
-            const liveSlot = postStep1 ? getAuxiliarySlot(postStep1, taskId) : undefined;
-            if (!liveSlot || !hasAuxiliaryRouteChanged(liveSlot, nextProvider, nextBaseUrl)) {
+            const postStep1 = await fetchProfileConfigDirect(boundProfile);
+            const liveSlot = getAuxiliarySlot(postStep1, taskId);
+            const liveApiMode = typeof liveSlot.api_mode === "string" ? liveSlot.api_mode.trim() : "";
+            settledBaseUrl = typeof liveSlot.base_url === "string" ? liveSlot.base_url : "";
+            if (!isEffectiveAuxiliaryRouteSettled(liveSlot, nextProvider, nextBaseUrl, providerChanged)) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位在保存期间已被其他客户端修改（当前服务商：${String(liveSlot.provider || "auto")}，协议：${liveApiMode || "自动"}），已保留最新配置并刷新。`,
+              );
+            }
+            if (liveApiMode && liveApiMode !== desiredApiMode) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位接口协议在保存期间已被其他客户端更新为 ${liveApiMode}，未用旧值 ${desiredApiMode} 覆盖，请确认最新配置。`,
+              );
+            }
+            if (!liveApiMode) {
               followUp.api_mode = desiredApiMode;
             }
           }
@@ -194,19 +218,16 @@ function AuxiliarySlotEditorInner({
           }
         }
 
-        // Verify persisted api_mode on readback so silent Core route-guard drops surface as errors (R3 P1-3).
-        if (desiredApiMode && typeof refetchConfig === "function") {
-          const readback = await refetchConfig();
-          if (readback?.isError || readback?.error) {
-            throw new Error("配置已提交，但回读确认失败，请刷新页面核对是否生效。");
-          }
-          if (readback?.data !== undefined) {
-            const persistedMode = String(getAuxiliarySlot(readback.data, taskId).api_mode ?? "").trim();
-            if (persistedMode !== desiredApiMode) {
-              throw new Error(
-                `接口协议（api_mode）保存未生效：期望 ${desiredApiMode}，实际回读为 ${persistedMode || "空"}。`,
-              );
-            }
+        // Independent authoritative readback check (R3 P1-3 / R4 P1-1).
+        if (desiredApiMode) {
+          const readback = await fetchProfileConfigDirect(boundProfile);
+          const readbackSlot = getAuxiliarySlot(readback, taskId);
+          settledBaseUrl = typeof readbackSlot.base_url === "string" ? readbackSlot.base_url : settledBaseUrl;
+          const persistedMode = String(readbackSlot.api_mode ?? "").trim();
+          if (persistedMode !== desiredApiMode) {
+            throw new Error(
+              `接口协议（api_mode）保存未生效：期望 ${desiredApiMode}，实际回读为 ${persistedMode || "空"}。`,
+            );
           }
         }
       });
@@ -216,7 +237,8 @@ function AuxiliarySlotEditorInner({
       setForm((prev) => ({
         ...prev,
         apiKey: "",
-        ...(nextProvider === "auto" ? { baseUrl: "", model: "", extraBody: "" } : {}),
+        baseUrl: nextProvider === "auto" ? "" : settledBaseUrl,
+        ...(nextProvider === "auto" ? { model: "", extraBody: "" } : {}),
       }));
       setSaved(true);
       onSaved?.();
@@ -230,10 +252,10 @@ function AuxiliarySlotEditorInner({
     setError("");
     setSaved(false);
     const startGen = getProfileSwitchGeneration();
+    const boundProfile = profile;
     try {
-      await runSerializedAuxiliaryMutation(profile, [taskId], async (ctx) => {
-        const latestConfig =
-          (typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined) ?? config;
+      await runSerializedAuxiliaryMutation(boundProfile, [taskId], async (ctx) => {
+        const latestConfig = await fetchProfileConfigDirect(boundProfile);
         const currentExistingSlot = getAuxiliarySlot(latestConfig, taskId);
         const currentHasExtraBody =
           supportsExtraBody && hasNonEmptyExtraBody(currentExistingSlot.extra_body);
@@ -261,10 +283,22 @@ function AuxiliarySlotEditorInner({
           const followUp: Record<string, unknown> = {};
           if (currentHasExtraBody) followUp.extra_body = {};
           if (needsApiModeReapply) {
-            const postStep1 =
-              typeof refetchConfig === "function" ? (await refetchConfig())?.data : undefined;
-            const liveSlot = postStep1 ? getAuxiliarySlot(postStep1, taskId) : undefined;
-            if (!liveSlot || !hasAuxiliaryRouteChanged(liveSlot, "auto", "")) {
+            const postStep1 = await fetchProfileConfigDirect(boundProfile);
+            const liveSlot = getAuxiliarySlot(postStep1, taskId);
+            const liveApiMode = typeof liveSlot.api_mode === "string" ? liveSlot.api_mode.trim() : "";
+            if (!isEffectiveAuxiliaryRouteSettled(liveSlot, "auto", "", true)) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位在重置期间已被其他客户端修改（当前服务商：${String(liveSlot.provider || "auto")}，协议：${liveApiMode || "自动"}），已保留最新配置并刷新。`,
+              );
+            }
+            if (liveApiMode && liveApiMode !== existingApiMode) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `重置期间接口协议已被其他客户端更新为 ${liveApiMode}，未用旧值 ${existingApiMode} 覆盖，请确认最新配置。`,
+              );
+            }
+            if (!liveApiMode) {
               followUp.api_mode = existingApiMode;
             }
           }
@@ -272,18 +306,13 @@ function AuxiliarySlotEditorInner({
             await patchConfig.mutateAsync({ auxiliary: { [taskId]: followUp } });
           }
         }
-        if (existingApiMode && typeof refetchConfig === "function") {
-          const readback = await refetchConfig();
-          if (readback?.isError || readback?.error) {
-            throw new Error("重置已提交，但回读确认失败，请刷新页面核对是否生效。");
-          }
-          if (readback?.data !== undefined) {
-            const persistedMode = String(getAuxiliarySlot(readback.data, taskId).api_mode ?? "").trim();
-            if (persistedMode !== existingApiMode) {
-              throw new Error(
-                `重置后接口协议（api_mode）未保留：期望 ${existingApiMode}，实际回读为 ${persistedMode || "空"}。`,
-              );
-            }
+        if (existingApiMode) {
+          const readback = await fetchProfileConfigDirect(boundProfile);
+          const persistedMode = String(getAuxiliarySlot(readback, taskId).api_mode ?? "").trim();
+          if (persistedMode !== existingApiMode) {
+            throw new Error(
+              `重置后接口协议（api_mode）未保留：期望 ${existingApiMode}，实际回读为 ${persistedMode || "空"}。`,
+            );
           }
         }
       });
@@ -344,6 +373,9 @@ function AuxiliarySlotEditorInner({
               update({
                 provider: nextProvider,
                 model: nextProvider === "auto" ? "" : preset?.defaultModel ?? "",
+                // Clear inherited custom base_url when switching providers so an old provider's
+                // custom endpoint is never carried onto the new provider (R4 P1-2).
+                ...(nextProvider !== form.provider ? { baseUrl: "" } : {}),
               });
             }}
           >

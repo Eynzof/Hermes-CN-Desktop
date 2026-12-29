@@ -311,3 +311,83 @@ it("clears its own reconnect overlay when superseded by a beta soft switch witho
   await waitFor(() => expect(store.get(profileSwitchingAtom).active).toBe(false));
   expect(store.get(activeProfileAtom)).toBe("beta");
 });
+
+it("restart fallback loads target ui_store with restored profile override before committing activeProfileAtom, never writing to alpha or bouncing back to cloned work (R4 P0)", async () => {
+  const { useAtomValue } = await import("jotai");
+  const writes: Array<{ key: string; value: unknown; profile?: string }> = [];
+  let snapshotProfile = "alpha";
+  const uiStoreSnapshot = vi.fn(async () => ({
+    // Cloned SQLite from source profile `work` still has hermes.active-profile = "work"!
+    kv: { "hermes.active-profile": snapshotProfile === "alpha" ? "alpha" : "work" },
+  }));
+  const uiStoreSetKv = vi.fn(async (payload: { key: string; value: unknown; profile?: string }) => {
+    writes.push(payload);
+    return true;
+  });
+  const restore = vi.fn(async () => {
+    snapshotProfile = "restored-work";
+    return {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      importedEntries: [".env", "config.yaml", "cron", "desktop-ui.sqlite"],
+      fileCount: 4,
+      totalBytes: 4096,
+      warnings: [],
+      pausedCronJobs: 1,
+      softSwitched: undefined,
+    };
+  });
+  vi.mocked(verifyBackendVersion).mockReset().mockResolvedValue({ kind: "ok", backendVersion: "1.0.8" });
+
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    connectionMode: "managed",
+    backendReady: true,
+    currentProfile: "alpha",
+  };
+  Object.defineProperty(window, "hermesDesktop", {
+    configurable: true,
+    value: { importProfileBackup: restore, uiStoreSnapshot, uiStoreSetKv },
+  });
+  await uiStore.reloadUiStore({ expectedProfile: "alpha" });
+
+  const store = createStore();
+  let observedActive = "";
+  function ActiveSubscriber() {
+    observedActive = useAtomValue(activeProfileAtom);
+    return null;
+  }
+
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <BackupRoute />
+          <ActiveSubscriber />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+  expect(observedActive).toBe("alpha");
+
+  fireEvent.click(screen.getByRole("button", { name: "导入备份" }));
+  await screen.findByText("已恢复到新档案 restored-work。");
+  await waitFor(() => expect(store.get(profileSwitchingAtom).active).toBe(false));
+
+  // Must NEVER write restored-work into alpha's ui_store!
+  expect(writes).not.toContainEqual(
+    expect.objectContaining({ key: "hermes.active-profile", value: "restored-work", profile: "alpha" }),
+  );
+  // Must persist restored-work under restored-work's own store and keep atom on restored-work (never cloned "work")!
+  expect(writes).toContainEqual(
+    expect.objectContaining({ key: "hermes.active-profile", value: "restored-work", profile: "restored-work" }),
+  );
+  expect(store.get(activeProfileAtom)).toBe("restored-work");
+  expect(observedActive).toBe("restored-work");
+  expect(uiStore.readUiValue("hermes.active-profile", "")).toBe("restored-work");
+
+  delete window.__HERMES_RUNTIME__;
+});

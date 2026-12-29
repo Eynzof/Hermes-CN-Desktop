@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as transport from "@/lib/transport";
 import { AuxiliarySlotEditor } from "@/components/settings/auxiliary-slot-editor";
 import { ModelsAuxiliaryRoute } from "./models-auxiliary";
 
@@ -54,6 +55,18 @@ vi.mock("@/hooks/use-provider-catalog", () => ({
           defaultModel: "deepseek-v4-flash",
           models: [{ id: "deepseek-v4-flash" }],
         },
+        {
+          id: "openai",
+          name: "OpenAI",
+          vendor: "OpenAI",
+          region: "global",
+          baseUrl: "https://api.openai.com/v1",
+          apiMode: "codex_responses",
+          transport: "openai_chat",
+          apiKeyLabel: "OPENAI_API_KEY",
+          defaultModel: "gpt-5.4",
+          models: [{ id: "gpt-5.4" }],
+        },
       ],
     },
   }),
@@ -78,11 +91,13 @@ beforeEach(() => {
   };
   mocks.patchConfig.mockReset().mockResolvedValue({ ok: true });
   mocks.refetchConfig = undefined;
+  vi.spyOn(transport, "fetchJSON").mockImplementation(async () => structuredClone(mocks.config));
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -91,6 +106,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     let persisted = structuredClone(mocks.config) as Record<string, any>;
     mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
       persisted = coreDeepMerge(persisted, patch);
+      mocks.config = structuredClone(persisted);
       return { ok: true };
     });
 
@@ -148,6 +164,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     let persisted = structuredClone(mocks.config) as Record<string, any>;
     mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
       persisted = coreDeepMerge(persisted, patch);
+      mocks.config = structuredClone(persisted);
       return { ok: true };
     });
 
@@ -251,6 +268,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     let persisted = structuredClone(mocks.config) as Record<string, any>;
     mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
       persisted = coreDeepMerge(persisted, patch);
+      mocks.config = structuredClone(persisted);
       return { ok: true };
     });
 
@@ -424,6 +442,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     let persisted = structuredClone(mocks.config) as Record<string, any>;
     mocks.patchConfig.mockImplementation(async (patch: Record<string, any>) => {
       persisted = corePutWithRouteGuard(persisted, patch);
+      mocks.config = structuredClone(persisted);
       return { ok: true };
     });
 
@@ -535,8 +554,9 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
       },
     };
     mocks.patchConfig.mockReset().mockResolvedValue({ ok: true });
-    mocks.refetchConfig = vi.fn().mockResolvedValue({
-      data: {
+    vi.spyOn(transport, "fetchJSON")
+      .mockResolvedValueOnce(structuredClone(mocks.config))
+      .mockResolvedValue({
         auxiliary: {
           review: {
             provider: "deepseek",
@@ -545,10 +565,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
             api_mode: "",
           },
         },
-      },
-      isError: false,
-      error: null,
-    });
+      });
     render(<AuxiliarySlotEditor taskId="review" />);
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
     const mismatchAlert = await screen.findByRole("alert");
@@ -597,6 +614,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     mocks.patchConfig.mockReset()
       .mockImplementationOnce((patch: Record<string, any>) => {
         persisted = corePut(persisted, patch);
+        mocks.config = structuredClone(persisted);
         return new Promise<{ ok: boolean }>((resolve) => { releaseStep1 = resolve; });
       })
       .mockImplementation(async (patch: Record<string, any>) => {
@@ -650,6 +668,7 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     mocks.patchConfig.mockReset()
       .mockImplementationOnce((patch: Record<string, any>) => {
         persisted = corePut(persisted, patch);
+        mocks.config = structuredClone(persisted);
         return new Promise<{ ok: boolean }>((resolve) => { releaseBatchStep1 = resolve; });
       })
       .mockImplementation(async (patch: Record<string, any>) => {
@@ -702,5 +721,160 @@ describe("AuxiliarySlotEditor & ModelsAuxiliaryRoute (T1-9 / P1-7)", () => {
     unblockFirst();
     await Promise.all([first, second]);
     expect(events).toEqual(["batch-step1", "batch-step2", "editor-save-codex"]);
+  });
+
+  it("matches Core route_identity.py raw host normalization without browser punycode/IPv4 mangling (R4 P2-2)", async () => {
+    const { normalizeRouteBaseUrl, hasAuxiliaryRouteChanged } = await import("@/lib/auxiliary-config");
+    const vectors: Array<[string, string]> = [
+      ["https://api.EXAMPLE.invalid:443/Api/V1/", "https://api.example.invalid/Api/V1"],
+      ["https://api.example.invalid/api/v1", "https://api.example.invalid/api/v1"],
+      ["https://NAME:case@host/Api/?", "https://NAME:case@host/Api/?"],
+      ["http://[::1]:80/Foo#x", "http://[::1]/Foo"],
+      ["https://host/Test?x=A", "https://host/Test?x=A"],
+      ["https://[fe80::1%25en0]:443/v1/", "https://[fe80::1%25en0]/v1"],
+      ["https://bücher.example/v1", "https://bücher.example/v1"],
+      ["https://127.1/", "https://127.1"],
+    ];
+    for (const [input, expected] of vectors) {
+      expect(normalizeRouteBaseUrl(input)).toBe(expected);
+    }
+    expect(
+      hasAuxiliaryRouteChanged(
+        { provider: "deepseek", base_url: "https://bücher.example/Api/V1" },
+        "deepseek",
+        "https://xn--bcher-kva.example/Api/V1",
+      ),
+    ).toBe(true);
+  });
+
+  it("completes review.api_mode follow-up even when TanStack Query refetchConfig is aborted on profile switch (R4 P1-1)", async () => {
+    const transport = await import("@/lib/transport");
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://example.invalid/Api/V1",
+          key_env: "OLD_KEY",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockReset().mockImplementation(async (patch: Record<string, any>) => {
+      const merged = coreDeepMerge(persisted, patch);
+      if (persisted.auxiliary?.review?.provider !== merged.auxiliary?.review?.provider) {
+        delete merged.auxiliary.review.api_mode;
+        delete merged.auxiliary.review.key_env;
+      }
+      persisted = merged;
+      return { ok: true };
+    });
+    // Simulate TanStack Query canceling refetchConfig() during profile switch!
+    const abortErr = Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    mocks.refetchConfig = vi.fn().mockRejectedValue(abortErr);
+    // Independent direct GET succeeds against alpha!
+    const fetchSpy = vi.spyOn(transport, "fetchJSON").mockImplementation(async () => structuredClone(persisted));
+
+    render(<AuxiliarySlotEditor taskId="review" />);
+    fireEvent.click(screen.getByRole("button", { name: "改回自动" }));
+
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/api/config"),
+      expect.any(Object),
+      expect.anything(),
+    );
+    fetchSpy.mockRestore();
+  });
+
+  it("clears inherited custom base_url on provider change and preserves review.api_mode when Core strips unowned URL (R4 P1-2)", async () => {
+    const transport = await import("@/lib/transport");
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://example.invalid/Api/V1",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    mocks.patchConfig.mockReset().mockImplementation(async (patch: Record<string, any>) => {
+      const merged = coreDeepMerge(persisted, patch);
+      if (persisted.auxiliary?.review?.provider !== merged.auxiliary?.review?.provider) {
+        delete merged.auxiliary.review.base_url;
+        delete merged.auxiliary.review.api_mode;
+      }
+      persisted = merged;
+      return { ok: true };
+    });
+    const fetchSpy = vi.spyOn(transport, "fetchJSON").mockImplementation(async () => structuredClone(persisted));
+
+    render(<AuxiliarySlotEditor taskId="review" />);
+    const baseUrlInput = screen.getByPlaceholderText("可选，OpenAI 兼容地址") as HTMLInputElement;
+    expect(baseUrlInput.value).toBe("https://example.invalid/Api/V1");
+
+    // Switching provider DeepSeek -> OpenAI must clear inherited custom base_url immediately.
+    fireEvent.change(screen.getByLabelText("代码与会话审查服务商"), { target: { value: "openai" } });
+    expect(baseUrlInput.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(persisted.auxiliary.review.provider).toBe("openai"));
+    await waitFor(() => expect(persisted.auxiliary.review.api_mode).toBe("anthropic_messages"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    fetchSpy.mockRestore();
+  });
+
+  it("does not overwrite a newer concurrent same-route api_mode (codex_responses) written by another client while batch PUT 1 is held (R4 P1-3)", async () => {
+    const transport = await import("@/lib/transport");
+    mocks.config = {
+      auxiliary: {
+        review: {
+          provider: "deepseek",
+          model: "deepseek-v4-flash",
+          base_url: "https://example.invalid/Api/V1",
+          api_mode: "anthropic_messages",
+        },
+      },
+    };
+    let persisted = structuredClone(mocks.config) as Record<string, any>;
+    let releaseBatchPut1!: (val: { ok: boolean }) => void;
+    mocks.patchConfig.mockReset()
+      .mockImplementationOnce((patch: Record<string, any>) => {
+        const merged = coreDeepMerge(persisted, patch);
+        delete merged.auxiliary.review.api_mode;
+        persisted = merged;
+        return new Promise<{ ok: boolean }>((resolve) => { releaseBatchPut1 = resolve; });
+      })
+      .mockImplementation(async (patch: Record<string, any>) => {
+        persisted = coreDeepMerge(persisted, patch);
+        return { ok: true };
+      });
+    const fetchSpy = vi.spyOn(transport, "fetchJSON").mockImplementation(async () => structuredClone(persisted));
+
+    render(
+      <MemoryRouter initialEntries={["/models/auxiliary?focus=review"]}>
+        <ModelsAuxiliaryRoute />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /全部改回自动/ }));
+    await waitFor(() => expect(releaseBatchPut1).toBeTypeOf("function"));
+
+    // While batch PUT 1 is held after committing auto route, a second client saves codex_responses on auto!
+    persisted.auxiliary.review.api_mode = "codex_responses";
+
+    await act(async () => {
+      releaseBatchPut1({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Wait for batch reset to settle and assert codex_responses was NEVER overwritten back to anthropic_messages!
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("codex_responses"));
+    expect(persisted.auxiliary.review.api_mode).toBe("codex_responses");
+    fetchSpy.mockRestore();
   });
 });
