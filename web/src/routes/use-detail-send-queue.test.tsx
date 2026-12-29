@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
@@ -501,5 +502,113 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
     expect(redirectSession).not.toHaveBeenCalled();
     expect(result.current.queuedPrompts).toHaveLength(1);
     expect(result.current.drainError).toContain("尚未确认");
+  });
+
+  it("1.12c: automatically unarchives archived sessions on direct idle send, queued drain, and steer while keeping active sessions untouched", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["session", "work", "sess-arch"], {
+      id: "sess-arch",
+      title: "归档旧对话",
+      archived: true,
+    });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const unarchiveSession = vi.fn().mockResolvedValue(undefined);
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    type Props = { busy: boolean; taskId: string };
+    const { result, rerender } = renderHook(
+      ({ busy, taskId }: Props) =>
+        useDetailSendQueue({
+          queueKey: `work:${taskId}`,
+          taskId,
+          ownerProfile: "work",
+          runtimeSessionId: `gw-${taskId}`,
+          runtimeIsBusy: busy,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          unarchiveSession,
+          submitPayload,
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      { initialProps: { busy: false, taskId: "sess-arch" }, wrapper },
+    );
+
+    expect(result.current.isArchived).toBe(true);
+    expect(unarchiveSession).not.toHaveBeenCalled();
+
+    // Direct idle send starts a turn (busy: false -> true) -> auto-unarchive fires once
+    await act(async () => {
+      rerender({ busy: true, taskId: "sess-arch" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(1);
+    expect(unarchiveSession).toHaveBeenCalledWith({ id: "sess-arch", profile: "work" });
+    expect(result.current.isArchived).toBe(false);
+    expect((qc.getQueryData(["session", "work", "sess-arch"]) as { archived?: boolean })?.archived).toBe(false);
+    expect(invalidateSpy).toHaveBeenCalled();
+
+    // Switching to an active (non-archived) session must never call unarchive
+    qc.setQueryData(["session", "work", "sess-live"], {
+      id: "sess-live",
+      title: "活跃对话",
+      archived: false,
+    });
+    await act(async () => {
+      rerender({ busy: false, taskId: "sess-live" });
+    });
+    await act(async () => {
+      rerender({ busy: true, taskId: "sess-live" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("1.12c: auto-unarchives on queued drain and surfaces unarchive error without blocking message submission", async () => {
+    const unarchiveSession = vi.fn().mockRejectedValue(new Error("archive api timeout"));
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "reply to archived session",
+        attachments: [],
+        ownerProfile: "test-profile",
+        routeToken: "rt1:11111111111111111111111111111111",
+      },
+      7000,
+    )!;
+    trackedIds.push(entry.id);
+
+    const { result } = renderHook(() =>
+      useDetailSendQueue({
+        queueKey: QUEUE_KEY,
+        taskId: "sess-q",
+        ownerProfile: "test-profile",
+        runtimeSessionId: "gw-q",
+        runtimeIsBusy: false,
+        normalCompletions: 0,
+        enabledSkillNames: [],
+        currentRouteToken: "rt1:11111111111111111111111111111111",
+        isArchived: true,
+        unarchiveSession,
+        submitPayload,
+        redirectSession: vi.fn().mockResolvedValue("rejected"),
+        timelineRef: { current: null },
+        onPrefillQueuedEntry: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+
+    expect(unarchiveSession).toHaveBeenCalledWith({ id: "sess-q", profile: "test-profile" });
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(result.current.queuedPrompts).toHaveLength(0);
+    expect(result.current.unarchiveError).toContain("恢复已归档对话失败");
   });
 });

@@ -1,4 +1,5 @@
-import { memo, useRef, type CSSProperties, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
@@ -90,6 +91,13 @@ function WorkbenchSessionRowInner({
   onUnarchive,
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLSpanElement | null>(null);
+  const [expandedTitleRect, setExpandedTitleRect] = useState<{
+    top: number;
+    left: number;
+    minWidth: number;
+    maxWidth: number;
+  } | null>(null);
   const title = botAgent ? botAgent.label : sessionDisplayTitle(session);
   const rawSemanticStatus = resolveWorkbenchSemanticStatus(session, visualState, pinned);
   const semanticStatus =
@@ -135,26 +143,66 @@ function WorkbenchSessionRowInner({
       : `档案 ${profileSlug}`
     : undefined;
 
+  const hideExpandedTitle = useCallback(() => {
+    setExpandedTitleRect((prev) => (prev === null ? prev : null));
+  }, []);
+
+  const revealExpandedTitleIfTruncated = useCallback(() => {
+    if (isArchiving || contextMenuOpen) return;
+    const el = titleRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) {
+      setExpandedTitleRect(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const maxWidth = Math.max(rect.width, Math.min(480, Math.max(120, viewportWidth - rect.left - 16)));
+    setExpandedTitleRect({
+      top: Math.max(4, Math.round(rect.top - 4)),
+      left: Math.max(4, Math.round(rect.left - 8)),
+      minWidth: Math.round(rect.width + 16),
+      maxWidth: Math.round(maxWidth + 16),
+    });
+  }, [contextMenuOpen, isArchiving]);
+
+  useEffect(() => {
+    if (isArchiving || contextMenuOpen) setExpandedTitleRect(null);
+  }, [contextMenuOpen, isArchiving, title]);
+
+  useEffect(() => {
+    if (!expandedTitleRect) return;
+    const dismiss = () => setExpandedTitleRect(null);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("blur", dismiss);
+    return () => {
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("blur", dismiss);
+    };
+  }, [expandedTitleRect]);
+
   const handleClick = () => {
     if (isArchiving) return;
+    hideExpandedTitle();
     onClick(session);
   };
-  const handleHover = onHover
-    ? () => {
-        if (!isArchiving) onHover(session);
-      }
-    : undefined;
-  const handlePointerDown = onPrewarm || onHover
-    ? () => {
-        // Drag-safe read-ahead: never stopPropagation or navigate on pointerDown so
-        // @dnd-kit PointerSensor (distance: 6) keeps working untouched.
-        if (isArchiving) return;
-        if (onPrewarm) onPrewarm(session);
-        else onHover?.(session);
-      }
-    : undefined;
+  const handleHover = () => {
+    if (isArchiving) return;
+    onHover?.(session);
+    revealExpandedTitleIfTruncated();
+  };
+  const handlePointerDown = () => {
+    // Drag-safe read-ahead: never stopPropagation or navigate on pointerDown so
+    // @dnd-kit PointerSensor (distance: 6) keeps working untouched.
+    hideExpandedTitle();
+    if (isArchiving) return;
+    if (onPrewarm) onPrewarm(session);
+    else onHover?.(session);
+  };
   const handleContextMenu = onContextMenu
     ? (event: MouseEvent<HTMLDivElement>) => {
+        hideExpandedTitle();
         if (isArchiving) {
           event.preventDefault();
           return;
@@ -339,7 +387,9 @@ function WorkbenchSessionRowInner({
           }
         }}
         onMouseEnter={handleHover}
+        onMouseLeave={hideExpandedTitle}
         onFocus={handleHover}
+        onBlur={hideExpandedTitle}
       >
         <div className={r.compactLine}>
           <WorkbenchSessionStatusIcon
@@ -359,7 +409,7 @@ function WorkbenchSessionRowInner({
           ) : (
             <SessionPlatformOriginIndicator session={session} showLocalIcon={false} />
           )}
-          <span className={r.title} title={title}>
+          <span ref={titleRef} className={r.title} title={expandedTitleRect ? undefined : title}>
             {title}
           </span>
           {unread && !active ? <SessionUnreadDot /> : null}
@@ -415,7 +465,9 @@ function WorkbenchSessionRowInner({
           }
         }}
         onMouseEnter={handleHover}
+        onMouseLeave={hideExpandedTitle}
         onFocus={handleHover}
+        onBlur={hideExpandedTitle}
       >
         {/* Row 1: Left-aligned title + platform/mobile badge + unread dot / 1-click archive button (hover) */}
         <div className={r.topLine}>
@@ -432,7 +484,7 @@ function WorkbenchSessionRowInner({
           ) : (
             <SessionPlatformOriginIndicator session={session} showLocalIcon />
           )}
-          <span className={r.title} title={title}>
+          <span ref={titleRef} className={r.title} title={expandedTitleRect ? undefined : title}>
             {title}
           </span>
           {unread && !active ? <SessionUnreadDot /> : null}
@@ -509,6 +561,26 @@ function WorkbenchSessionRowInner({
           {renderUndoTray()}
         </div>
       </div>
+      {expandedTitleRect && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              className={r.titleExpandChip}
+              data-testid="session-title-expand-chip"
+              data-session-id={session.id}
+              data-active={active ? "true" : undefined}
+              aria-hidden="true"
+              style={{
+                top: `${expandedTitleRect.top}px`,
+                left: `${expandedTitleRect.left}px`,
+                minWidth: `${expandedTitleRect.minWidth}px`,
+                maxWidth: `${expandedTitleRect.maxWidth}px`,
+              }}
+            >
+              {title}
+            </span>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

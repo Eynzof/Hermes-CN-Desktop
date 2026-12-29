@@ -320,4 +320,84 @@ describe("WorkbenchSessionRow", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
     }
   });
+
+  it("reveals in-place portaled rightward title expansion on hover only when truncated and hides on leave/scroll/menu", () => {
+    const longTitle = "超长会话标题用于验证侧边栏截断后悬停原位向右展开芯片功能";
+    const sess = makeSession({ title: longTitle });
+
+    const { container, rerender } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="正文摘要"
+        displayMode="standard"
+        pinned={false}
+        onClick={vi.fn()}
+      />,
+    );
+
+    const row = container.querySelector('[data-session-id="sess-row-1"]') as HTMLElement;
+    const titleEl = Array.from(row.querySelectorAll("span")).find(
+      (el) => el.textContent === longTitle,
+    ) as HTMLElement;
+    expect(titleEl).toBeTruthy();
+
+    // 1. Not truncated (scrollWidth <= clientWidth) -> no chip
+    Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 240 });
+    Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 200 });
+    fireEvent.mouseEnter(row);
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+    fireEvent.mouseLeave(row);
+
+    // 2. Truncated (scrollWidth > clientWidth) -> portaled chip appears on document.body
+    Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 140 });
+    Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 360 });
+    vi.spyOn(titleEl, "getBoundingClientRect").mockReturnValue({
+      x: 96,
+      y: 120,
+      left: 96,
+      top: 120,
+      right: 236,
+      bottom: 140,
+      width: 140,
+      height: 20,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseEnter(row);
+    const chip = document.body.querySelector('[data-testid="session-title-expand-chip"]') as HTMLElement;
+    expect(chip).not.toBeNull();
+    expect(chip.parentElement).toBe(document.body);
+    expect(chip.textContent).toBe(longTitle);
+    // Native title attribute is suppressed while the in-place expansion chip is active
+    expect(titleEl.hasAttribute("title")).toBe(false);
+
+    // Dismisses immediately on mouse leave
+    fireEvent.mouseLeave(row);
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+    // Dismisses immediately on capture-phase scroll
+    fireEvent.mouseEnter(row);
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
+    fireEvent.scroll(container);
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+    // Dismisses immediately when context menu opens
+    fireEvent.mouseEnter(row);
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
+    rerender(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="正文摘要"
+        displayMode="standard"
+        pinned={false}
+        contextMenuOpen
+        onClick={vi.fn()}
+      />,
+    );
+    expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+  });
 });
