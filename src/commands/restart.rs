@@ -64,21 +64,27 @@ pub(crate) async fn drain_detached(
     state: &AppState,
     lock: &LifecycleLock,
 ) -> Result<bool, AppError> {
-    let meta = {
-        let inner = state.inner.lock()?;
-        let handle = inner.dashboard_handle.as_ref();
-        handle.and_then(|h| h.managed_gateway.clone())
-    };
-    let meta = match meta {
-        Some(meta) => Some(meta),
-        None => managed_gateway::discover_for_drain(lock).await?,
-    };
-    if let Some(meta) = meta {
+    if let Some(meta) = owner_for_drain(state, lock).await? {
         let was_alive = !meta.peer.exited();
         lifecycle::drain(lock, &meta, state.desktop.get()).await?;
         return Ok(was_alive);
     }
     Ok(false)
+}
+
+pub(crate) async fn owner_for_drain(
+    state: &AppState,
+    lock: &LifecycleLock,
+) -> Result<Option<managed_gateway::ManagedGatewayMeta>, AppError> {
+    let meta = {
+        let inner = state.inner.lock()?;
+        let handle = inner.dashboard_handle.as_ref();
+        handle.and_then(|h| h.managed_gateway.clone())
+    };
+    match meta {
+        Some(meta) => Ok(Some(meta)),
+        None => managed_gateway::discover_for_drain(lock).await,
+    }
 }
 
 pub(crate) async fn stop_current_dashboard(
@@ -194,27 +200,37 @@ pub(crate) async fn spawn_and_adopt(
     hermes_home: &str,
 ) -> Result<(String, String), AppError> {
     let backend = managed_gateway::ensure_locked(lock).await?;
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
+    let urls = {
+        let mut inner = state.inner.lock()?;
+        adopt_backend(&mut inner, backend, hermes_home, sandbox_offline)
+    };
+    crate::supervisor::resume_after_manual_restart();
+    Ok(urls)
+}
+
+/// Publish the connection under the caller's lock so a host can commit a
+/// new profile in the same critical section as the new backend generation.
+pub(crate) fn adopt_backend(
+    inner: &mut crate::state::AppStateInner,
+    backend: managed_gateway::ManagedBackend,
+    hermes_home: &str,
+    sandbox_offline: bool,
+) -> (String, String) {
     let handle = backend.handle;
     let gateway_url = dashboard::build_gateway_url(&handle.api_base_url, None);
     let api_base_url = handle.api_base_url.clone();
-    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
-
-    {
-        let mut inner = state.inner.lock()?;
-        inner.invalidate_backend();
-        inner.api_base_url = handle.api_base_url.clone();
-        inner.gateway_url = gateway_url.clone();
-        inner.session_token = None;
-        inner.oauth_session = None;
-        inner.native_gateway = Some(backend.native_gateway);
-        inner.hermes_home = hermes_home.to_string();
-        apply_profile_runtime_flags(&mut inner, sandbox_offline);
-        inner.last_runtime_error = None;
-        inner.dashboard_handle = Some(handle);
-    }
-    crate::supervisor::resume_after_manual_restart();
-
-    Ok((api_base_url, gateway_url))
+    inner.invalidate_backend();
+    inner.api_base_url = handle.api_base_url.clone();
+    inner.gateway_url = gateway_url.clone();
+    inner.session_token = None;
+    inner.oauth_session = None;
+    inner.native_gateway = Some(backend.native_gateway);
+    inner.hermes_home = hermes_home.to_string();
+    apply_profile_runtime_flags(inner, sandbox_offline);
+    inner.last_runtime_error = None;
+    inner.dashboard_handle = Some(handle);
+    (api_base_url, gateway_url)
 }
 
 #[cfg(test)]

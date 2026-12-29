@@ -5,6 +5,7 @@ pub mod instance;
 pub(crate) mod lifecycle;
 pub mod managed_env;
 pub mod managed_gateway;
+pub mod managed_policy;
 pub mod process_util;
 pub mod runtime;
 pub mod ui_update;
