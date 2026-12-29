@@ -17,7 +17,7 @@ import {
   isCurrentProfileGeneration,
   isExplicitProfileRouting,
 } from "@/lib/session-profile";
-import { flushUiStore, reloadUiStore } from "@/lib/ui-store";
+import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
 import { isValidWebappProfileName, setWebappActiveProfile } from "@/lib/webapp-auth";
 import {
   activeProfileAtom,
@@ -142,10 +142,15 @@ export function useBootstrapActiveProfile() {
   const setActive = useSetAtom(activeProfileAtom);
   const current = useAtomValue(activeProfileAtom);
   const electronProfile = runtime.getCurrentProfile();
-  // On browser Webapp (`?profile=` / injected initial profile) and attached
-  // native runtimes, the explicit URL/runtime profile must win over any
-  // previously persisted non-default profile in localStorage (#19).
-  const forceElectronProfile = runtime.isAttached() || runtime.isGatewayWebapp();
+  // On browser Webapp (`?profile=` / injected initial profile), attached runtimes,
+  // and managed Tauri desktop, the native runtime profile is authoritative over any
+  // cloned or stale value persisted in SQLite/localStorage (#19, R6 P0-1).
+  const forceElectronProfile =
+    runtime.isAttached() ||
+    runtime.isGatewayWebapp() ||
+    (typeof window !== "undefined" &&
+      window.__HERMES_RUNTIME__?.platform === "tauri" &&
+      window.__HERMES_RUNTIME__?.connectionMode === "managed");
   const query = useActiveProfile();
   const hydratedRef = useRef(false);
   useEffect(() => {
@@ -202,18 +207,38 @@ export interface SwitchProfileMutationResult {
   mode: SwitchProfileMode;
   profileName: string;
   switchGeneration?: number;
+  nativeProfileGeneration?: number;
+  stale?: boolean;
 }
 
 export function useSetActiveProfile() {
   const qc = useQueryClient();
   const setActive = useSetAtom(activeProfileAtom);
   const setManagement = useSetAtom(managementProfileAtom);
-  const syncProfileCaches = async (name: string, expectedGeneration?: number) => {
-    if (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) {
+  const syncProfileCaches = async (
+    name: string,
+    expectedGeneration?: number,
+    expectedNativeGeneration?: number,
+  ) => {
+    if (
+      (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
+      runtime.isProfileGenerationStale(expectedNativeGeneration)
+    ) {
       return;
     }
-    await reloadUiStore();
-    if (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) {
+    const storeLoad = await reloadUiStoreForProfile({
+      expectedProfile: name,
+      expectedNativeGeneration,
+      isStale: () =>
+        (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
+        runtime.isProfileGenerationStale(expectedNativeGeneration),
+    });
+    if (
+      !storeLoad.ok ||
+      !isUiStoreReady() ||
+      (expectedGeneration !== undefined && !isCurrentProfileGeneration(expectedGeneration)) ||
+      runtime.isProfileGenerationStale(expectedNativeGeneration)
+    ) {
       return;
     }
     resetRememberedChatPaths();
@@ -235,10 +260,21 @@ export function useSetActiveProfile() {
       // departing profile before switching `hermes_home` in Rust (#2).
       await flushUiStore().catch(() => {});
       const desktop = window.hermesDesktop;
+      let nativeProfileGeneration: number | undefined;
       if (desktop?.switchProfile) {
         const result = await desktop.switchProfile({ name });
         if (!result.ok) throw new Error(result.error || "切换档案失败");
-        runtime.applySwitchProfileResult(result);
+        nativeProfileGeneration = result.profileGeneration;
+        // Abort immediately if a newer native generation already superseded this reply
+        // so we never advance local generation, reload ui_store, or overwrite SQLite (R6 P0-2).
+        if (window.__HERMES_RUNTIME__ && !runtime.applySwitchProfileResult(result)) {
+          return {
+            mode: "gateway-soft",
+            profileName: name,
+            nativeProfileGeneration,
+            stale: true,
+          };
+        }
       } else if (isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway) {
         if (runtime.isGatewayWebapp() && !isValidWebappProfileName(name)) {
           throw new Error(`浏览器网页端不支持切换到档案「${name}」`);
@@ -251,10 +287,16 @@ export function useSetActiveProfile() {
       for (const key of PROFILE_AWARE_QUERY_KEYS) {
         void qc.cancelQueries({ queryKey: [key] });
       }
-      return { mode: "gateway-soft", profileName: name, switchGeneration };
+      return {
+        mode: "gateway-soft",
+        profileName: name,
+        switchGeneration,
+        nativeProfileGeneration,
+      };
     },
     onSuccess: async (result, name) => {
-      await syncProfileCaches(name, result.switchGeneration);
+      if (result.stale) return;
+      await syncProfileCaches(name, result.switchGeneration, result.nativeProfileGeneration);
     },
   });
 

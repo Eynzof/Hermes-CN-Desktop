@@ -1585,17 +1585,54 @@ fn commit_restored_profile_state(
     Ok(committed_gen)
 }
 
+/// Normalize cloned `desktop-ui.sqlite` inside `staging` BEFORE atomic rename
+/// publication so a restored profile never retains the source profile's
+/// `hermes.active-profile` key on cold start or refresh (R6 P0-1).
+fn sanitize_staging_ui_store(staging: &Path, target_profile: &str) -> Option<String> {
+    let db_path = staging.join("desktop-ui.sqlite");
+    let meta = match fs::symlink_metadata(&db_path) {
+        Ok(meta) => meta,
+        Err(_) => return None,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o200 == 0 {
+            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(mode | 0o600));
+        }
+    }
+    let staging_str = staging.to_string_lossy().to_string();
+    let input = crate::ui_store::UiStoreSetKvInput {
+        key: "hermes.active-profile".to_string(),
+        value: serde_json::Value::String(target_profile.to_string()),
+        profile: None,
+    };
+    if let Err(err) = crate::ui_store::set_kv(&staging_str, input) {
+        return Some(format!(
+            "备份已恢复，但清洗克隆界面存储中的 active-profile 失败：{err}"
+        ));
+    }
+    crate::ui_store::checkpoint_wal(&staging_str);
+    None
+}
+
 #[derive(Debug, Clone)]
 struct ManagedImportContext {
     base: PathBuf,
     previous_profile: String,
     previous_home: PathBuf,
     backend_generation: u64,
+    profile_generation: u64,
 }
 
-/// Capture managed connection ownership, root path, and backend generation
-/// BEFORE opening the async file picker so a `Managed -> Local/Remote` switch
-/// while the picker is pending can never write secrets into the wrong home (R3 P0).
+/// Capture managed connection ownership, root path, backend generation, and
+/// profile generation BEFORE opening the async file picker so neither a
+/// `Managed -> Local/Remote` switch nor an active-profile switch during picking
+/// or extraction can publish/override the user's newer selection (R3 P0, R6 P0-2).
 fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportContext> {
     let inner = state.inner.lock()?;
     crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
@@ -1629,11 +1666,13 @@ fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportCo
         previous_profile: inner.current_profile.clone(),
         previous_home: PathBuf::from(&inner.hermes_home),
         backend_generation: inner.backend_generation,
+        profile_generation: inner.profile_generation,
     })
 }
 
 /// Re-verify under the state lock that the desktop is STILL connected to the
-/// exact same managed root and backend generation captured before the picker.
+/// exact same managed root, backend generation, and profile generation captured
+/// before the picker.
 fn verify_managed_import_context_locked(
     inner: &crate::state::AppStateInner,
     ctx: &ManagedImportContext,
@@ -1660,6 +1699,9 @@ fn verify_managed_import_context_locked(
     }
     if inner.backend_generation != ctx.backend_generation {
         return Err("恢复期间后端连接已切换或重建，已中止导入以避免写入错误目录。".to_string());
+    }
+    if inner.profile_generation != ctx.profile_generation {
+        return Err("恢复期间已切换档案，已取消恢复并清理暂存目录，保留当前所选档案。".to_string());
     }
     if let Some(meta) = inner
         .dashboard_handle
@@ -1765,15 +1807,21 @@ where
     let mut staging_guard = StagingCleanupGuard::new(staging.clone());
     let zip_for_extract = zip_path.clone();
     let staging_for_extract = staging.clone();
+    let target_profile_for_extract = target_profile.clone();
 
     let extract_result = tokio::task::spawn_blocking(move || {
         if staging_for_extract.exists() {
             fs::remove_dir_all(&staging_for_extract)?;
         }
-        let (manifest, stats) =
+        let (manifest, mut stats) =
             extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract)?;
         let paused_cron_jobs =
             prepare_staging_cron_jobs(&staging_for_extract, preserve_cron_enabled)?;
+        if let Some(warn) =
+            sanitize_staging_ui_store(&staging_for_extract, &target_profile_for_extract)
+        {
+            stats.warnings.push(warn);
+        }
         harden_secret_permissions(&staging_for_extract);
         Ok::<_, AppError>((manifest, stats, paused_cron_jobs))
     })
@@ -3123,5 +3171,135 @@ mod tests {
             inner.profile_generation, 9,
             "restart-fallback commit must monotonically advance profile_generation"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r6_p0_1_and_p0_2_sanitizes_cloned_ui_store_active_profile_and_aborts_when_profile_switched_during_import(
+    ) {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", v),
+                    None => std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT"),
+                }
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let _env_guard = EnvGuard(std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT"));
+        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+
+        let managed_home = tmp.path().join("hermes-home");
+        let work_home = managed_home.join("profiles/work");
+        let beta_home = managed_home.join("profiles/beta");
+        let alpha_home = managed_home.join("profiles/alpha");
+        let zip_path = tmp.path().join("work-backup.zip");
+        fs::create_dir_all(&work_home).unwrap();
+        fs::create_dir_all(&beta_home).unwrap();
+        fs::create_dir_all(&alpha_home).unwrap();
+        write(&work_home.join("config.yaml"), "model: work-model\n");
+        write(&work_home.join(".env"), "API_KEY=dummy\n");
+        crate::ui_store::set_kv(
+            &work_home.to_string_lossy(),
+            crate::ui_store::UiStoreSetKvInput {
+                key: "hermes.active-profile".to_string(),
+                value: serde_json::json!("work"),
+                profile: None,
+            },
+        )
+        .unwrap();
+        crate::ui_store::set_kv(
+            &work_home.to_string_lossy(),
+            crate::ui_store::UiStoreSetKvInput {
+                key: "theme".to_string(),
+                value: serde_json::json!("dark"),
+                profile: None,
+            },
+        )
+        .unwrap();
+        export_profile_backup_to_path(&work_home, "work", &zip_path).unwrap();
+
+        // Part A (R6 P0-2): switching alpha -> beta (advancing profile_generation without changing
+        // backend_generation) while import is in flight must abort import & discard staging.
+        let state_abort = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state_abort.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = alpha_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "alpha".to_string();
+            inner.backend_generation = 25;
+            inner.profile_generation = 8;
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native.clone());
+        }
+
+        let state_ref = &state_abort;
+        let zip_clone = zip_path.clone();
+        let aborted = run_backup_import_profile(state_ref, None, move || async move {
+            // Simulate user soft-switching to `beta` while import is pending (same backend_generation!).
+            crate::commands::profiles::switch_active_profile(state_ref, "beta").unwrap();
+            Ok(Some(zip_clone))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !aborted.ok,
+            "import must abort when profile_generation advanced during import"
+        );
+        assert!(
+            !managed_home.join("profiles/restored-work").exists(),
+            "aborted import must not publish restored-work"
+        );
+        {
+            let inner = state_abort.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "beta");
+            assert_eq!(inner.profile_generation, 9);
+        }
+
+        // Part B (R6 P0-1): normal restore must rewrite cloned desktop-ui.sqlite's
+        // `hermes.active-profile` from "work" to "restored-work" before publication.
+        let state_ok = AppState::new();
+        {
+            let mut inner = state_ok.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = alpha_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "alpha".to_string();
+            inner.backend_generation = 25;
+            inner.profile_generation = 8;
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+        let zip_clone2 = zip_path.clone();
+        let restored =
+            run_backup_import_profile(&state_ok, None, move || async move { Ok(Some(zip_clone2)) })
+                .await
+                .unwrap();
+        assert!(
+            restored.ok,
+            "normal import should succeed: {:?}",
+            restored.error
+        );
+        let target_home = managed_home.join("profiles/restored-work");
+        let snap = crate::ui_store::snapshot(&target_home.to_string_lossy()).unwrap();
+        assert_eq!(
+            snap.kv.get("hermes.active-profile"),
+            Some(&serde_json::json!("restored-work")),
+            "restored desktop-ui.sqlite must not retain source profile's 'work' active-profile key"
+        );
+        assert_eq!(snap.kv.get("theme"), Some(&serde_json::json!("dark")));
     }
 }

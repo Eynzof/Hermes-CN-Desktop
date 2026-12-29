@@ -60,10 +60,14 @@ const keyListeners = new Map<string, Set<Listener>>();
 let generation = 0;
 /** 每次发起 init/reload 单调递增，用于丢弃晚于新切档到达的过期 uiStoreSnapshot（P0-3）。 */
 let loadSeq = 0;
+type UiStoreState = "uninitialized" | "loading" | "ready" | "failed";
+
 let storeProfile: string | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let storeReadable = false;
+let storeState: UiStoreState = "uninitialized";
+let profileAuthorityUnresolved = false;
 let initPromise: Promise<UiStoreLoadResult> | null = null;
 
 export type UiStoreLoadResult =
@@ -150,6 +154,16 @@ function activeStoreProfile(): string | undefined {
   return storeProfile ?? currentRuntimeProfile();
 }
 
+function canMutateUiStore(): boolean {
+  if (profileAuthorityUnresolved) return false;
+  if (storeState === "ready") return true;
+  if (storeState === "loading" || storeState === "failed") return false;
+  // In native Tauri mode, wait until initial hydration finishes before accepting writes.
+  // In bare web/jsdom unit tests without a native uiStoreSnapshot bridge, preserve
+  // legacy pre-init in-memory mutations.
+  return typeof bridge()?.uiStoreSnapshot !== "function";
+}
+
 function commitPersistedKey(
   key: string,
   op: "set" | "remove",
@@ -157,9 +171,9 @@ function commitPersistedKey(
   ownerProfile?: string,
   isCurrentGeneration = true,
 ): void {
-  // Fail-closed: once hydration explicitly ran and failed (`storeReadable === false`),
-  // refuse to persist writes to disk/storage until a valid reload succeeds (R5 P2).
-  if (initialized && !storeReadable) {
+  // Fail-closed: refuse new current-generation persistence unless store is writable;
+  // pre-switch debounced flushes bound to an earlier accepted generation stay allowed (R6 P2).
+  if (isCurrentGeneration && !canMutateUiStore()) {
     return;
   }
   const native = bridge();
@@ -214,13 +228,14 @@ function ensureUnloadFlush(): void {
 function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadResult> {
   if (!options && initialized) {
     return Promise.resolve(
-      storeReadable
+      storeReadable && !profileAuthorityUnresolved
         ? { ok: true, profile: storeProfile }
         : { ok: false, reason: "invalid-snapshot" },
     );
   }
   if (!options && initPromise) return initPromise;
   const seq = ++loadSeq;
+  storeState = "loading";
   const expectedProfile = options?.expectedProfile?.trim() || currentRuntimeProfile();
   const explicitNativeGen =
     typeof options?.expectedNativeGeneration === "number"
@@ -326,17 +341,35 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
       if (initPromise === run) {
         initPromise = null;
       }
+      if (seq === loadSeq) {
+        // No newer reload replaced this one (e.g. snapshot owner/generation mismatch):
+        // keep store fail-closed until a valid recovery load succeeds (R6 P2).
+        storeReadable = false;
+        storeState = "failed";
+      }
       return { ok: false, reason: "stale" };
     }
     if (!readable) {
       kvCache = {};
       storeReadable = false;
       initialized = true;
+      storeState = "failed";
       storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
       generation += 1;
       installGlobalUiStoreBridge();
       notify();
       return { ok: false, reason: failureReason, error: failureError };
+    }
+    // Normalize cloned `hermes.active-profile` to the authoritative native profile owner
+    // on every load/reload so cloned backup SQLite never resurrects a source profile (R6 P0-1).
+    const managedDesktop =
+      typeof window !== "undefined" &&
+      window.__HERMES_RUNTIME__?.platform === "tauri" &&
+      window.__HERMES_RUNTIME__?.connectionMode === "managed";
+    const authoritativeOwner =
+      snapshotProfile ?? (managedDesktop ? currentRuntimeProfile() : undefined);
+    if (authoritativeOwner) {
+      nextKv = { ...nextKv, "hermes.active-profile": authoritativeOwner };
     }
     if (options?.kvOverrides) {
       nextKv = { ...nextKv, ...clone(options.kvOverrides) };
@@ -344,7 +377,9 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     kvCache = nextKv;
     storeReadable = true;
     initialized = true;
-    storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
+    storeState = "ready";
+    profileAuthorityUnresolved = false;
+    storeProfile = authoritativeOwner ?? expectedProfile ?? currentRuntimeProfile();
     generation += 1;
     installGlobalUiStoreBridge();
     notify();
@@ -362,11 +397,13 @@ export async function reloadUiStoreForProfile(
   options?: LoadUiStoreOptions,
 ): Promise<UiStoreLoadResult> {
   // Flush any pending debounced writes under their captured originating profile
-  // before wiping/reloading `kvCache` for the newly active profile (#2).
+  // BEFORE entering `loading` state so previously accepted edits stay bound to their
+  // original owner while new edits during loading are blocked (#2, R6 P2).
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   storeReadable = false;
+  storeState = "loading";
   return loadUiStoreInternal(options);
 }
 
@@ -374,9 +411,35 @@ export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void>
   await reloadUiStoreForProfile(options);
 }
 
+/**
+ * Fail-closed lock when an authoritative native transition committed (e.g. backup restore)
+ * but renderer reconciliation (`fetchRuntimeConfig`) failed after retries (R6 P1).
+ * Blocks preference writes and profile-dependent edits until a valid `initUiStore` or
+ * `reloadUiStoreForProfile` hydrates cleanly.
+ */
+export function invalidateUiStoreForReconciliation(): void {
+  debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
+  debouncedWrites.clear();
+  initPromise = null;
+  loadSeq += 1;
+  kvCache = {};
+  initialized = true;
+  storeReadable = false;
+  storeState = "failed";
+  profileAuthorityUnresolved = true;
+  generation += 1;
+  installGlobalUiStoreBridge();
+  notify();
+}
+
+/** True while profile ownership is loading, failed hydration, or awaiting reconciliation (R6 P1/P2). */
+export function isProfileAuthorityLocked(): boolean {
+  return profileAuthorityUnresolved || storeState === "loading" || storeState === "failed";
+}
+
 /** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
 export function isUiStoreReady(): boolean {
-  return initialized && storeReadable;
+  return storeState === "ready" && initialized && storeReadable && !profileAuthorityUnresolved;
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -411,14 +474,23 @@ export async function flushUiStore(): Promise<void> {
   }
 }
 
-export function writeUiValue(key: string, value: unknown): void {
+export function writeUiValue(key: string, value: unknown): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected write for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   kvCache[key] = clone(value);
   notify(key);
   commitPersistedKey(key, "set", value, activeStoreProfile(), true);
+  return true;
 }
 
-export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): void {
+export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected debounced write for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   kvCache[key] = clone(value);
   notify(key);
@@ -430,16 +502,26 @@ export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250
     commitPersistedKey(key, "set", value, ownerProfile, generation === ownerGeneration);
   }, delayMs);
   debouncedWrites.set(key, { op: "set", value, ownerGeneration, ownerProfile, timer });
+  return true;
 }
 
-export function removeUiValue(key: string): void {
+export function removeUiValue(key: string): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected remove for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   delete kvCache[key];
   notify(key);
   commitPersistedKey(key, "remove", undefined, activeStoreProfile(), true);
+  return true;
 }
 
-export function removeUiValueDebounced(key: string, delayMs = 250): void {
+export function removeUiValueDebounced(key: string, delayMs = 250): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected debounced remove for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   const existed = key in kvCache;
   delete kvCache[key];
@@ -452,6 +534,7 @@ export function removeUiValueDebounced(key: string, delayMs = 250): void {
     commitPersistedKey(key, "remove", undefined, ownerProfile, generation === ownerGeneration);
   }, delayMs);
   debouncedWrites.set(key, { op: "remove", ownerGeneration, ownerProfile, timer });
+  return true;
 }
 
 export function uiStoreGeneration(): number {
@@ -490,6 +573,8 @@ export function __resetUiStoreForTests(
   kvCache = clone(seed);
   initialized = options.initialized ?? true;
   storeReadable = options.readable ?? initialized;
+  storeState = !initialized ? "uninitialized" : storeReadable ? "ready" : "failed";
+  profileAuthorityUnresolved = false;
   storeProfile = currentRuntimeProfile();
   generation += 1;
   loadSeq += 1;

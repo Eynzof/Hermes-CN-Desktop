@@ -507,4 +507,87 @@ describe("debounced writes across soft profile switch (#2)", () => {
       profile: "restored-work",
     });
   });
+
+  it("normalizes cloned hermes.active-profile to authoritative native snapshot owner on plain initUiStore (R6 P0-1)", async () => {
+    installBridge({
+      kv: { "hermes.active-profile": "work", theme: "dark" },
+      profile: "restored-work",
+      profileGeneration: 9,
+    });
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+    };
+
+    const { initUiStore, readUiValue, isUiStoreReady } = await loadUiStore();
+    await initUiStore();
+
+    expect(isUiStoreReady()).toBe(true);
+    expect(readUiValue("hermes.active-profile", "")).toBe("restored-work");
+    expect(readUiValue("theme", "")).toBe("dark");
+  });
+
+  it("blocks cache updates, listener notifications, debounced timers, and IPC writes while loading or after failure (R6 P2)", async () => {
+    let resolveSnapshot!: (snap: UiStoreSnapshot) => void;
+    const bridge = installBridge({
+      kv: { "hermes.active-profile": "alpha", "hermes.app-sidebar-visible": true },
+      profile: "alpha",
+      profileGeneration: 8,
+    });
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      currentProfile: "alpha",
+      profileGeneration: 8,
+    };
+    const {
+      initUiStore,
+      reloadUiStoreForProfile,
+      writeUiValue,
+      writeUiValueDebounced,
+      readUiValue,
+      subscribeUiStore,
+      flushUiStore,
+    } = await loadUiStore();
+    await initUiStore();
+
+    // Hold reload snapshot (`loading` state) after switching runtime to restored-work.
+    (window as any).__HERMES_RUNTIME__.currentProfile = "restored-work";
+    (window as any).__HERMES_RUNTIME__.profileGeneration = 9;
+    bridge.uiStoreSnapshot.mockImplementationOnce(
+      () => new Promise<UiStoreSnapshot>((resolve) => { resolveSnapshot = resolve; }),
+    );
+    const pendingReload = reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+    });
+
+    let notifications = 0;
+    const unsub = subscribeUiStore(() => { notifications += 1; });
+
+    // During loading: immediate & debounced writes must be rejected without touching cache, listeners, or alpha SQLite.
+    expect(writeUiValue("hermes.app-sidebar-visible", false)).toBe(false);
+    expect(writeUiValueDebounced("draft", "edit", 50)).toBe(false);
+    expect(notifications).toBe(0);
+    expect(readUiValue("hermes.app-sidebar-visible", true)).toBe(true);
+    expect(readUiValue("draft", "")).toBe("");
+    expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
+
+    // Now fail the pending snapshot (`failed` state).
+    resolveSnapshot({ kv: null as any });
+    const res = await pendingReload;
+    expect(res).toMatchObject({ ok: false, reason: "invalid-snapshot" });
+
+    notifications = 0;
+    expect(writeUiValue("hermes.app-sidebar-visible", false)).toBe(false);
+    expect(writeUiValueDebounced("draft", "edit", 50)).toBe(false);
+    await flushUiStore();
+    expect(notifications).toBe(0);
+    expect(readUiValue("hermes.app-sidebar-visible", true)).toBe(true);
+    expect(readUiValue("draft", "")).toBe("");
+    expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
+    unsub();
+  });
 });

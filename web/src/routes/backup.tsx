@@ -21,7 +21,12 @@ import {
   getProfileSwitchGeneration,
   isCurrentProfileGeneration,
 } from "@/lib/session-profile";
-import { flushUiStore, isUiStoreReady, reloadUiStoreForProfile } from "@/lib/ui-store";
+import {
+  flushUiStore,
+  invalidateUiStoreForReconciliation,
+  isUiStoreReady,
+  reloadUiStoreForProfile,
+} from "@/lib/ui-store";
 import { setWebappActiveProfile } from "@/lib/webapp-auth";
 import { PROFILE_AWARE_QUERY_KEYS } from "@/hooks/use-profiles";
 import { resetGatewaySessionsAtom } from "@/stores/chat";
@@ -73,6 +78,8 @@ export function BackupRoute() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [connectionWarning, setConnectionWarning] = useState("");
+  const [needsReconcile, setNeedsReconcile] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [lastExport, setLastExport] = useState<BackupExportResult | null>(null);
   const [lastImport, setLastImport] = useState<BackupImportResult | null>(null);
 
@@ -112,6 +119,7 @@ export function BackupRoute() {
     setMessage("");
     setConnectionWarning("");
     setError("");
+    setNeedsReconcile(false);
     setLastImport(null);
     setLastExport(null);
     try {
@@ -130,16 +138,43 @@ export function BackupRoute() {
 
       // Authoritative staleness check BEFORE applying runtime state, KV overrides, or
       // activeProfileAtom so a delayed restore receipt can never supersede a newer switch (R5 P0).
+      // Retries transient IPC errors briefly; on persistent failure, fail-closes profile edits
+      // via `invalidateUiStoreForReconciliation` instead of leaving the old profile editable (R6 P1).
       const isSupersededLocally = () =>
         !isCurrentProfileGeneration(importStartSwitchGen) ||
         runtime.isProfileGenerationStale(result.profileGeneration);
 
-      const verifyAuthoritativeNative = async (expectedProfile?: string): Promise<boolean> => {
-        if (isSupersededLocally()) return false;
+      type AuthorityCheckOutcome =
+        | { kind: "ok" }
+        | { kind: "superseded" }
+        | { kind: "error"; message: string };
+
+      const verifyAuthoritativeNative = async (expectedProfile?: string): Promise<AuthorityCheckOutcome> => {
+        if (isSupersededLocally()) return { kind: "superseded" };
         const fetcher = window.hermesDesktop?.fetchRuntimeConfig;
         if (typeof fetcher === "function") {
-          const live = await fetcher();
-          if (isSupersededLocally()) return false;
+          let live: Partial<NonNullable<Window["__HERMES_RUNTIME__"]>> | undefined;
+          let lastErr: unknown;
+          const retryDelaysMs = [25, 50];
+          for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+            try {
+              live = await fetcher();
+              lastErr = undefined;
+              break;
+            } catch (err) {
+              lastErr = err;
+              if (attempt < retryDelaysMs.length) {
+                await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+              }
+            }
+          }
+          if (lastErr !== undefined) {
+            return {
+              kind: "error",
+              message: lastErr instanceof Error ? lastErr.message : String(lastErr),
+            };
+          }
+          if (isSupersededLocally()) return { kind: "superseded" };
           const nativeGenStale =
             typeof live?.profileGeneration === "number" &&
             typeof result.profileGeneration === "number" &&
@@ -151,15 +186,24 @@ export function BackupRoute() {
             if (window.__HERMES_RUNTIME__ && live) {
               applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__, live);
             }
-            return false;
+            return { kind: "superseded" };
           }
         }
-        return !isSupersededLocally();
+        return isSupersededLocally() ? { kind: "superseded" } : { kind: "ok" };
       };
 
       const expectedRestoredProfile = result.ok && result.targetProfileName ? result.targetProfileName : undefined;
-      if (!(await verifyAuthoritativeNative(expectedRestoredProfile))) {
+      const authorityOutcome = await verifyAuthoritativeNative(expectedRestoredProfile);
+      if (authorityOutcome.kind === "superseded") {
         setConnectionWarning(`备份已恢复为新档案 ${target}，但期间已切换至其他档案，已保留当前档案。`);
+        return;
+      }
+      if (authorityOutcome.kind === "error") {
+        invalidateUiStoreForReconciliation();
+        setNeedsReconcile(true);
+        setError(
+          `备份已提交为新档案 ${target}，但校验原生档案状态失败（${authorityOutcome.message}）。已锁定写入以避免误改旧档案，请点击“重新同步档案状态”或刷新页面。`,
+        );
         return;
       }
 
@@ -193,6 +237,7 @@ export function BackupRoute() {
             return;
           }
           if (!storeLoad.ok || !isUiStoreReady()) {
+            setNeedsReconcile(true);
             setError(
               `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
             );
@@ -246,6 +291,7 @@ export function BackupRoute() {
             return;
           }
           if (!storeLoad.ok || !isUiStoreReady()) {
+            setNeedsReconcile(true);
             setError(
               `备份已恢复为新档案 ${target}，但读取本地界面配置（ui_store）失败，已中止写入偏好状态，请刷新后重试。`,
             );
@@ -287,7 +333,40 @@ export function BackupRoute() {
     }
   };
 
-  const busy = exporting || importing;
+  const reconcileProfileState = async () => {
+    setReconciling(true);
+    setError("");
+    try {
+      const fetcher = window.hermesDesktop?.fetchRuntimeConfig;
+      const live = typeof fetcher === "function" ? await fetcher() : window.__HERMES_RUNTIME__;
+      if (window.__HERMES_RUNTIME__ && live) {
+        applyRuntimeConfigUpdate(window.__HERMES_RUNTIME__, live);
+      }
+      const liveProfile = live?.currentProfile?.trim() || runtime.getCurrentProfile() || "default";
+      const storeLoad = await reloadUiStoreForProfile({
+        expectedProfile: liveProfile,
+        expectedNativeGeneration: live?.profileGeneration,
+        kvOverrides: { "hermes.active-profile": liveProfile },
+      });
+      if (!storeLoad.ok || !isUiStoreReady()) {
+        setError("重新同步本地界面配置（ui_store）仍失败，请稍后重试或重启应用。");
+        return;
+      }
+      setNeedsReconcile(false);
+      resetRememberedChatPaths();
+      setWebappActiveProfile(liveProfile);
+      setActiveProfile(liveProfile);
+      setManagementProfile(null);
+      await queryClient.invalidateQueries();
+      setMessage(`已重新同步至当前档案 ${liveProfile}。`);
+    } catch (err) {
+      setError(err instanceof Error ? `重新同步档案状态失败：${err.message}` : "重新同步档案状态失败。");
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const busy = exporting || importing || reconciling;
 
   const webapp = runtime.isGatewayWebapp();
   if (webapp || runtime.isAttached()) {
@@ -362,7 +441,24 @@ export function BackupRoute() {
       )}
       {lastImport?.recoveredPreviousProfile && lastImport.error && <Alert tone="warning" size="sm">{lastImport.error}</Alert>}
       {connectionWarning && <Alert tone="warning" size="sm">{connectionWarning}</Alert>}
-      {error && <Alert tone="danger" size="sm">{error}</Alert>}
+      {error && (
+        <Alert tone="danger" size="sm">
+          <div className={b.cronNotice}>
+            <span>{error}</span>
+            {needsReconcile && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={reconciling}
+                onClick={() => void reconcileProfileState()}
+              >
+                重新同步档案状态
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
 
       <section className={s.previewPanel}>
         <h3 className={s.previewTitle}>

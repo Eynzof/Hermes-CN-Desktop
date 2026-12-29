@@ -31,10 +31,12 @@ vi.mock("@/lib/gateway-client", () => ({
 }));
 vi.mock("@/lib/ui-store", () => ({
   readUiValue: (_k: string, fallback: unknown) => fallback,
-  writeUiValue: vi.fn(),
-  removeUiValue: vi.fn(),
+  writeUiValue: vi.fn(() => true),
+  removeUiValue: vi.fn(() => true),
   flushUiStore: vi.fn(async () => {}),
   reloadUiStore: vi.fn(async () => {}),
+  reloadUiStoreForProfile: vi.fn(async () => ({ ok: true })),
+  isUiStoreReady: () => true,
   subscribeUiKey: () => () => {},
   subscribeUiStore: () => () => {},
 }));

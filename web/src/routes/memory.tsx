@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useSetAtom, useStore } from "jotai";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -28,11 +28,12 @@ import {
 } from "@/hooks/use-memory";
 import hub from "@/components/settings/capability-hub.module.css";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
-import { Button, Input, LoadingState } from "@hermes/shared-ui";
+import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
+import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
 import { openPendingMemoryDialogAtom } from "@/stores/pending-memory";
 import { activeProfileAtom } from "@/stores/ui";
 import { runtime } from "@/lib/runtime";
@@ -168,9 +169,14 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
     [store],
   );
 
+  const authorityLocked = useSyncExternalStore(
+    subscribeUiStore,
+    isProfileAuthorityLocked,
+    () => false,
+  );
   const memoryQuery = useMemory();
   const { data: config, isLoading: configLoading } = useConfig(true, profile);
-  const configReady = !configLoading && config !== undefined;
+  const configReady = !configLoading && config !== undefined && !authorityLocked;
   const patchConfig = usePatchConfig(profile);
   const saveCharLimits = useSaveMemoryCharLimits(profile);
   const memoryWriteEnabled = config?.memory?.memory_enabled !== false;
@@ -311,6 +317,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
     patchConfig.error;
 
   const handleAdd = () => {
+    if (authorityLocked) return;
     const content = newEntry.trim();
     if (!content) return;
     addEntry.mutate(content, {
@@ -322,6 +329,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   };
 
   const handleSaveEdit = () => {
+    if (authorityLocked) return;
     if (editingIndex === null || !editContent.trim()) return;
     updateEntry.mutate({ index: editingIndex, content: editContent.trim() }, {
       onSuccess: () => {
@@ -332,6 +340,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   };
 
   const handleSaveUser = () => {
+    if (authorityLocked) return;
     saveUser.mutate(userContent, {
       onSuccess: () => {
         setUserDirty(false);
@@ -374,6 +383,11 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
       tabs={<MemorySystemTabs active="memory" end={tabActions} />}
     >
       <div className={s.memoryPage}>
+        {authorityLocked && (
+          <Alert tone="danger" size="sm">
+            档案状态尚未同步完成或本地界面存储未就绪，已暂时锁定记忆配置写入以避免误改档案，请刷新后重试。
+          </Alert>
+        )}
         <section className={hub.card} aria-label="内置记忆写入开关">
           <div className={hub.cardHead}>
             <div className={hub.cardHeadMeta}>

@@ -426,4 +426,38 @@ describe("LocalMemoryRoute profile isolation & delete/edit guards (T1-1 / T1-8)"
     expect((screen.getByLabelText("用户画像字符上限") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "保存容量上限" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("locks write_approval and char limit mutations when ui_store profile authority is unresolved and unlocks after clean hydration (R6 P1)", async () => {
+    const uiStore = await import("@/lib/ui-store");
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["memory", "profile-a"], memoryFixture("A"));
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <MemoryRoute />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const approvalBtn = screen.getByRole("button", { name: "写入前需审批" }) as HTMLButtonElement;
+    expect(approvalBtn.disabled).toBe(false);
+
+    // Lock profile authority (e.g. persistent fetchRuntimeConfig failure after committed restore).
+    await act(async () => {
+      uiStore.invalidateUiStoreForReconciliation();
+    });
+    expect(approvalBtn.disabled).toBe(true);
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    // Clean recovery hydration re-enables controls.
+    await act(async () => {
+      uiStore.__resetUiStoreForTests({ "hermes.active-profile": "profile-a" }, { initialized: true, readable: true });
+    });
+    expect(approvalBtn.disabled).toBe(false);
+  });
 });
