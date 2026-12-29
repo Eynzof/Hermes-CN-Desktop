@@ -188,6 +188,7 @@ export function VisionSettingsRoute() {
                 <div className={s.rowActions}>
                   <Select
                     aria-label="图片输入模式"
+                    fullWidth={false}
                     value={imageInputMode}
                     disabled={isModePending}
                     onChange={(event) => void handleModeChange(event.target.value as ImageInputMode)}

@@ -94,6 +94,12 @@
   grid-area: 1 / 1;
 }
 
+/* 内层 <select> 始终填满 .selectWrap（覆盖 .control[data-full-width="false"] 的 width: auto），
+   防止外框设了 width/flex 后 <select> 缩成内容宽度导致右侧箭头飘离。 */
+.selectWrap > .control.select {
+  width: 100%;
+}
+
 .control.select {
   appearance: none;
   -webkit-appearance: none;

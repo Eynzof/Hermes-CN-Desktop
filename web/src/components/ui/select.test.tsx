@@ -66,4 +66,89 @@ describe("Select", () => {
     expect(select).toHaveProperty("disabled", true);
     expect(select.parentElement?.getAttribute("data-disabled")).toBe("true");
   });
+
+  it("把外框尺寸与布局 style 拆到外层 span，避免 select 与箭头分离", () => {
+    render(
+      <>
+        <Select
+          aria-label="上下文压缩引擎"
+          style={{
+            width: 240,
+            minWidth: 160,
+            maxWidth: 320,
+            marginTop: 8,
+            color: "rgb(1, 2, 3)",
+            textOverflow: "clip",
+          }}
+        >
+          <option value="compressor">内置</option>
+        </Select>
+        <Select aria-label="弹性选择" style={{ flex: "0 0 200px" }}>
+          <option value="a">A</option>
+        </Select>
+        <Select aria-label="显式非全宽带宽度" fullWidth={false} style={{ width: 320 }}>
+          <option value="auto">自动</option>
+        </Select>
+      </>,
+    );
+
+    const engine = screen.getByRole("combobox", { name: "上下文压缩引擎" }) as HTMLSelectElement;
+    const engineWrap = engine.parentElement as HTMLSpanElement;
+    expect(engineWrap.style.width).toBe("240px");
+    expect(engineWrap.style.minWidth).toBe("160px");
+    expect(engineWrap.style.maxWidth).toBe("320px");
+    expect(engineWrap.style.marginTop).toBe("8px");
+    expect(engineWrap.style.color).toBe("");
+    expect(engineWrap.style.textOverflow).toBe("");
+    expect(engineWrap.getAttribute("data-full-width")).toBe("false");
+    expect(engine.style.width).toBe("");
+    expect(engine.style.minWidth).toBe("");
+    expect(engine.style.maxWidth).toBe("");
+    expect(engine.style.marginTop).toBe("");
+    expect(engine.style.color).toBe("rgb(1, 2, 3)");
+    expect(engine.style.textOverflow).toBe("clip");
+
+    const flexSelect = screen.getByRole("combobox", { name: "弹性选择" }) as HTMLSelectElement;
+    const flexWrap = flexSelect.parentElement as HTMLSpanElement;
+    expect(flexWrap.style.flex).toBe("0 0 200px");
+    expect(flexWrap.getAttribute("data-full-width")).toBe("false");
+    expect(flexSelect.style.flex).toBe("");
+
+    const fixedSelect = screen.getByRole("combobox", { name: "显式非全宽带宽度" }) as HTMLSelectElement;
+    const fixedWrap = fixedSelect.parentElement as HTMLSpanElement;
+    expect(fixedWrap.style.width).toBe("320px");
+    expect(fixedWrap.getAttribute("data-full-width")).toBe("false");
+    expect(fixedSelect.style.width).toBe("");
+  });
+
+  it("保持普通 fullWidth={true}、fullWidth={false} 及 width: 100% 行为不回归", () => {
+    render(
+      <>
+        <Select aria-label="默认全宽">
+          <option value="a">A</option>
+        </Select>
+        <Select aria-label="非全宽" fullWidth={false}>
+          <option value="a">A</option>
+        </Select>
+        <Select aria-label="显式百分百宽度" style={{ width: "100%" }}>
+          <option value="a">A</option>
+        </Select>
+      </>,
+    );
+
+    const full = screen.getByRole("combobox", { name: "默认全宽" }) as HTMLSelectElement;
+    expect(full.parentElement?.getAttribute("data-full-width")).toBeNull();
+    expect(full.parentElement?.getAttribute("style")).toBeNull();
+    expect(full.getAttribute("data-full-width")).toBeNull();
+
+    const compact = screen.getByRole("combobox", { name: "非全宽" }) as HTMLSelectElement;
+    expect(compact.parentElement?.getAttribute("data-full-width")).toBe("false");
+    expect(compact.parentElement?.getAttribute("style")).toBeNull();
+    expect(compact.getAttribute("data-full-width")).toBe("false");
+
+    const explicitFull = screen.getByRole("combobox", { name: "显式百分百宽度" }) as HTMLSelectElement;
+    expect(explicitFull.parentElement?.style.width).toBe("100%");
+    expect(explicitFull.parentElement?.getAttribute("data-full-width")).toBeNull();
+    expect(explicitFull.style.width).toBe("");
+  });
 });
