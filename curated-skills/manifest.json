@@ -20,11 +20,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4426,
-          "sha256": "170cd4f08b4a081d9edcf12b69c24368c243fc206cb9d40f054dd89a11a3efc8"
+          "bytes": 4489,
+          "sha256": "4aea628ad4bd5dee15b8492a861c146dca20a51cfd0e6d95a0707932a0d0d73d"
         }
       ],
-      "hash": "7033fba79ebab58c7fbf66cbe8c35fa63f2d027b6cbfa81b834c5cd5968a76b1"
+      "hash": "4fed12c952863bddf50a75069f419ee670c88047f8c52d6eee6ef32d4a0ada4b"
     },
     {
       "name": "architecture",
@@ -93,11 +93,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3718,
-          "sha256": "95ecbf3696392aba637b7a9e6a08fef81484026ed54da6be888caf0e2376ef9c"
+          "bytes": 3753,
+          "sha256": "84b44f948980ce69d97096b7397902240977ebf48646d01177d4f5abfcf3d517"
         }
       ],
-      "hash": "0981b88c261dd305fa5b5db16b6e199c01ec0820e794dcc35657535e1b5144ed"
+      "hash": "8369da0acf46d33c32564c99960adca38c751751cb997ab48ad3fe085f50cdd7"
     },
     {
       "name": "codebase-design",
@@ -157,11 +157,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3408,
-          "sha256": "10a283215cccf76648bde6195bc8ddef390196e2523b193439dce72edb28e4fc"
+          "bytes": 4091,
+          "sha256": "97ad851df8b053c6d99fd4352ff9cd3f6048db57fa59c7f548ec0ee7cb178201"
         }
       ],
-      "hash": "df5cd80c50f3b75bf7305ad1b9103b37aae5ea3affd9442181df99e48070a900"
+      "hash": "93ffc883cc8dd69f115e54c06534505d28be4c2edbf126edeb19356801f5a963"
     },
     {
       "name": "domain-modeling",
@@ -221,11 +221,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3193,
-          "sha256": "cc4fbd1af41dcd57f71787fd2000beb0024d8e8962c6fa4d90510695766b3032"
+          "bytes": 3228,
+          "sha256": "6dd6d6e2b3d58409c85fc1e749b003dc8bff860ff40e31e6aaa682572c82868c"
         }
       ],
-      "hash": "bc7382ee206a12922af8359764d4ccbc6fbbc0fb90eefbb6286451804a24defa"
+      "hash": "5c3b8d274fd4306e758aa996df7425d9456cbfa8e7f52deda450384e01bfcf18"
     },
     {
       "name": "explain-usage",
@@ -246,11 +246,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3645,
-          "sha256": "87d8a3953f0f79f33e70ad9d0695c4cd31aca03843c3ebedcf239b13f2047239"
+          "bytes": 3680,
+          "sha256": "53fdf5ad535f5aa60c98f6cf2d67c0dad4641f6fc03d6bf8adceb1e649b4bdda"
         }
       ],
-      "hash": "358adddd0ca598c2d67422fa5d831cbb5583d4dcf5966d789d7596b0d896306d"
+      "hash": "1470ebe2463ee60a03f9f28b0f1eb0a434595881cfa033d3374fa0aa4f6a4763"
     },
     {
       "name": "fastapi",
@@ -325,11 +325,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3519,
-          "sha256": "88e50397a6f20f4f2ed3560cd3bc1c21377d2a44af93c6eb1404493a8161bc55"
+          "bytes": 4458,
+          "sha256": "d6e03088a04f0ecc1a0801667c70f3f8d6c2c17abfc1f22aea938a7aa9d64c7f"
         }
       ],
-      "hash": "0e13212b14bb6257135901632b122e8bcf2022f3488a424cb36718e371179952"
+      "hash": "ac524428433b8944ca892c1471c8beaeb93090cad97c9216f459fa19806915d5"
     },
     {
       "name": "gh-fix-ci",
@@ -437,11 +437,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3771,
-          "sha256": "360cd48a2d2728871319743f7344126c7f308ef9bdc1af9ea610f631ec37e60d"
+          "bytes": 4338,
+          "sha256": "e2fa32fed5acc50300f12d3772a83ca34588dc82368152f0d3dfde8d697dc38d"
         }
       ],
-      "hash": "973222f29a5168caeefaa9c870f0eb9456337bc93b2a9fa1fb7d211699c01ee5"
+      "hash": "cc8d30220549ab3845cf08780712e1ec4d87678606d8a4cd61825640f46bb0a6"
     },
     {
       "name": "mysql",

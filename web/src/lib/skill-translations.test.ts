@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   categoryTranslations,
@@ -7,51 +10,41 @@ import {
   translateSkill,
 } from "./skill-translations";
 
-const CURATED_FIRST_PARTY_SKILLS = [
-  "evidence-gate",
-  "lesson-capture",
-  "consolidate-memory",
-  "explain-usage",
-  "fewer-permission-prompts",
-  "app-scripting",
-  "code-map",
-] as const;
+interface ManifestSkillEntry {
+  name: string;
+  category: string;
+}
 
-const CURATED_EXTERNAL_SKILLS = [
-  "vercel-react-best-practices",
-  "shadcn",
-  "playwright-best-practices",
-  "webapp-testing",
-  "supabase-postgres-best-practices",
-  "mysql",
-  "redis-core",
-  "fastapi",
-  "architecture",
-  "system-design",
-  "ci-cd-and-automation",
-  "git-commit",
-  "gh-fix-ci",
-  "handoff",
-  "writing-for-agents",
-  "resolving-merge-conflicts",
-  "domain-modeling",
-  "codebase-design",
-  "wizard",
-] as const;
+const here = dirname(fileURLToPath(import.meta.url));
+const manifestPath = resolve(here, "../../../curated-skills/manifest.json");
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+  skills: ManifestSkillEntry[];
+};
 
 describe("curated skill translations", () => {
-  it("provides Chinese displayName, description, and non-other category fallback for all 26 curated skills", () => {
-    for (const name of [...CURATED_FIRST_PARTY_SKILLS, ...CURATED_EXTERNAL_SKILLS]) {
-      expect(skillTranslations[name], `missing translation for ${name}`).toBeDefined();
-      const translated = translateSkill(name, "fallback");
-      expect(translated.displayName).not.toBe(name);
+  it("provides Chinese displayName, description, and exact manifest category fallback for all curated skills", () => {
+    expect(manifest.skills.length).toBe(26);
+
+    for (const skill of manifest.skills) {
+      expect(skillTranslations[skill.name], `missing translation for ${skill.name}`).toBeDefined();
+      const translated = translateSkill(skill.name, "fallback");
+      expect(translated.displayName).not.toBe(skill.name);
       expect(/[\u4e00-\u9fff]/.test(translated.displayName)).toBe(true);
       expect(/[\u4e00-\u9fff]/.test(translated.description)).toBe(true);
 
-      const category = resolveSkillCategory(name, null);
-      expect(category, `missing fallback category for ${name}`).not.toBe("other");
-      expect(categoryTranslations[category], `missing category translation for ${category}`).toBeDefined();
-      expect(translateCategory(category)).toBe(categoryTranslations[category]);
+      // When Core omits category (null or "other"), fallback must match manifest.json category verbatim
+      expect(resolveSkillCategory(skill.name, null)).toBe(skill.category);
+      expect(resolveSkillCategory(skill.name, "other")).toBe(skill.category);
+
+      // When Core supplies an explicit category (e.g. isolated "curated" or semantic category), preserve it
+      expect(resolveSkillCategory(skill.name, "curated")).toBe("curated");
+      expect(resolveSkillCategory(skill.name, skill.category)).toBe(skill.category);
+
+      expect(
+        categoryTranslations[skill.category],
+        `missing category translation for ${skill.category}`,
+      ).toBeDefined();
+      expect(translateCategory(skill.category)).toBe(categoryTranslations[skill.category]);
     }
   });
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "Hermes Agent CN 精选内置技能源清单。外部技能只允许 MIT / Apache-2.0 / BSD-3-Clause，必须钉死完整 40 位 commit SHA 且随目录携带完整 LICENSE 原文（作者文件一字不改）。严禁引入 LicenseRef-Anthropic-Proprietary 或 LicenseRef-Remotion。修改本文件后运行 `node scripts/vendor-curated-skills.mjs`（仅改本地第一方技能运行 `--sync-local`）并以 `--check` 校验。",
+  "$comment": "Hermes Agent CN 精选内置技能源清单。外部技能只允许 MIT / Apache-2.0 / BSD-3-Clause，必须钉死完整 40 位 commit SHA 且随目录携带完整 LICENSE 原文（作者文件一字不改）。严禁引入 LicenseRef-Anthropic-Proprietary 或 LicenseRef-Remotion。特例说明：vercel-labs/agent-skills@063bee94c3f4df8453406c830b0a7df0f2860278 在上游仓库根与技能目录均未单独放置 LICENSE 文件，但在该技能 SKILL.md frontmatter（license: MIT）及仓库 README 中明确声明 MIT 许可，因此通过本清单 license.text 随目录补齐标准 MIT 许可正文（作者文件一字不改）。修改本文件后运行 `node scripts/vendor-curated-skills.mjs`（仅改本地第一方技能运行 `--sync-local`）并以 `--check` 校验。",
   "sources": [
     {
       "repo": "hermes-cn",

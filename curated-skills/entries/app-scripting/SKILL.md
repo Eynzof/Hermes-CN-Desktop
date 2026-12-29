@@ -4,6 +4,7 @@ description: Automate desktop apps via native scripts, CLI, or CDP.
 version: "1.0.0"
 author: Hermes Agent CN Contributors
 license: MIT
+platforms: [macos, linux, windows]
 metadata:
   hermes:
     category: desktop
@@ -46,7 +47,7 @@ Choose the highest deterministic door available:
    - Connect via `browser_exec` or `browser_cdp` (`/browser connect` or `BROWSER_CDP_URL`), inspect `Target.getTargets` to locate embedded `<webview>` pages when the outer frame is just chrome, and interact by semantic DOM elements rather than pixel coordinates.
    - **Restore on exit**: when finished, close the debug-enabled instance (or relaunch cleanly without `--remote-debugging-port`) so no local debug port stays exposed.
 4. **Build loopback bridges safely for embedded-interpreter apps.**
-   - Bind strictly to `127.0.0.1`, require a local per-user auth header stored under `$HERMES_HOME`, reject requests carrying a browser `Origin` header, dispatch code onto the app's main thread, and wrap mutations in undo transactions when the host API supports it.
+   - Bind strictly to `127.0.0.1`, require a local per-user auth header stored under the active profile's Hermes home directory, reject requests carrying a browser `Origin` header, dispatch code onto the app's main thread, and wrap mutations in undo transactions when the host API supports it.
 5. **Verify results directly.** Read back structured state (file diff, model summary, DOM text) and inspect exported images/renders with `vision_analyze` when geometry or layout matters.
 
 ## Pitfalls

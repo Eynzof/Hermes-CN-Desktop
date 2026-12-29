@@ -4,6 +4,7 @@ description: Turn repeated user corrections into durable memory rules.
 version: "1.0.0"
 author: Hermes Agent CN Contributors
 license: MIT
+platforms: [macos, linux, windows]
 metadata:
   hermes:
     category: productivity
@@ -22,25 +23,26 @@ Extracts repeated user corrections from the current conversation or recent Herme
 
 ## Prerequisites
 
-- Native `memory` tool enabled for the active profile (`$HERMES_HOME/memories/MEMORY.md`).
+- Native `memory` tool enabled for the active profile (`target: "memory"` or `"user"` with atomic `operations` array).
 - Optional `session_search` tool for reviewing recent sessions within the active profile.
 
 ## Quick Reference
 
-- Durable notes live in the active profile's `$HERMES_HOME/memories/MEMORY.md` (isolated per profile; never hardcode `~/.hermes` when a named profile is active).
-- `memory` writes persist to disk without mutating the current session's frozen system prompt, keeping prompt caching intact; new rules load on the next session.
+- `memory` accepts `target` (`"memory"` | `"user"`) and `operations: [{ action: "add" | "patch" | "remove", content?, old_text? }]`; it has no `read` action because the current snapshot is already loaded into context.
+- If you need to inspect on-disk memory directly with `read_file`, resolve the active profile's absolute directory first via `terminal` (for example `python -c "from hermes_constants import get_hermes_home; print(get_hermes_home() / 'memories')"`); never pass an unexpanded `$HERMES_HOME` string to `read_file` or hardcode `~/.hermes`.
 - Recurrence threshold: **3 independent incidents** of the same mistake warrant upgrading from a memory note to a hard check (test, lint rule, or `skill_manage` workflow).
 
 ## Procedure
 
 1. **Collect real correction signals.** Review the current turn history and, if requested, query recent interactive sessions with `session_search`. Look for explicit user rejections, repeated unmet constraints, or manual reverts. Ignore automated notifications, banter, or normal scope changes.
 2. **Determine scope.**
-   - Cross-project preferences or recurring behavioral guardrails belong in `MEMORY.md` (via `memory`) or `USER.md` (`target="user"` for stable user communication preferences).
+   - Cross-project preferences or recurring behavioral guardrails belong in `MEMORY.md` (`memory` with `target: "memory"`) or `USER.md` (`target: "user"` for stable user communication preferences).
    - Repo-specific architectural invariants belong in the repository's `AGENTS.md` or `docs/code-map/` (propose to the user rather than editing unasked).
-3. **Inspect existing memory before writing.** Check current entries with `memory` or `read_file` on `$HERMES_HOME/memories/MEMORY.md` so you never append duplicate rules.
-4. **Add or update concisely.**
-   - If a matching rule already exists, use `memory(action="patch")` to refine the rule, add the latest concrete trigger, and increment its recurrence count (e.g., `count: 2`).
-   - Otherwise, use `memory(action="add")` with a compact single-entry format: the concrete rule, a brief `Why:` naming the observed failure, and `Apply:` stating when to check plus `count: 1`.
+3. **Inspect existing memory before writing.** Review the memory block loaded in the current session (or resolve the active profile's absolute `memories/MEMORY.md` path via `terminal` and inspect with `read_file`) so you never append duplicate rules.
+4. **Apply concisely in one batch.** Call `memory` with `target: "memory"` and an `operations` array:
+   - If a matching rule already exists, use `{ action: "patch", old_text: "<exact span>", content: "<updated span>" }` to refine the rule, add the latest trigger, and increment its recurrence count (e.g., `count: 2`).
+   - Otherwise, use `{ action: "add", content: "<compact rule + Why + Apply + count: 1>" }`.
+   - If near the character limit, combine stale-entry `remove`/`patch` items with the new `add` in the same `operations` array so the budget checks only the final state.
 5. **Escalate on the third recurrence.** When a distinct mistake hits `count: 3` (excluding one-off typos), mark it for hard-check escalation in the note and propose an automated safeguard to the user (a regression test, lint check, `docs/code-map/` invariant, or a dedicated procedural skill via `skill_manage`).
 
 ## Pitfalls
@@ -52,4 +54,4 @@ Extracts repeated user corrections from the current conversation or recent Herme
 
 ## Verification
 
-Confirm the `memory` tool returned `success: true`, verify remaining character headroom in the usage response, and summarize the added or updated rule (and any 3-strike hard-check proposal) back to the user.
+Confirm the `memory` tool returned `success: true`, verify remaining character headroom in the response, and summarize the added or updated rule (and any 3-strike hard-check proposal) back to the user.

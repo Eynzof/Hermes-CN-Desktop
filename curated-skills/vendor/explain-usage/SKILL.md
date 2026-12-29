@@ -4,6 +4,7 @@ description: Break down session token usage and suggest context trims.
 version: "1.0.0"
 author: Hermes Agent CN Contributors
 license: MIT
+platforms: [macos, linux, windows]
 metadata:
   hermes:
     category: productivity

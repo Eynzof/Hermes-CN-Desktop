@@ -4,6 +4,7 @@ description: Maintain per-path maps of coupled edits, traps, and checks.
 version: "1.0.0"
 author: Hermes Agent CN Contributors
 license: MIT
+platforms: [macos, linux, windows]
 metadata:
   hermes:
     category: software-development

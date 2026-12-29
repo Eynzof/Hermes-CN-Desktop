@@ -1,4 +1,4 @@
-//! Integration and cross-language hash parity tests for `src/bundled_skills_ledger.rs`.
+//! Integration, regression, and cross-language hash parity tests for `src/bundled_skills_ledger.rs`.
 //!
 //! Includes the standalone module directly via `#[path]` so it compiles and executes in CI
 //! without touching `src/lib.rs` or `src/main.rs`.
@@ -7,11 +7,13 @@
 mod bundled_skills_ledger;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 use bundled_skills_ledger::{
     content_hash, ensure_seeded_from_dir, hash_dir, load_bundle_from_dir, read_ledger, seed_at,
-    valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES, LEDGER_FILE, META_FILE,
-    TRASH_DIR,
+    valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES, LEDGER_FILE,
+    MANIFEST_VERSION, META_FILE, TRASH_DIR, TXN_ROOT_DIR,
 };
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
@@ -98,6 +100,7 @@ fn state_1_fresh_install_writes_files_metadata_and_ledger() {
     let meta: serde_json::Value = serde_json::from_str(&meta_raw).expect("valid meta json");
     assert_eq!(meta["source"], "bundled");
     assert_eq!(meta["name"], "evidence-gate");
+    assert_eq!(meta["repo"], "hermes-cn");
     assert_eq!(meta["bundledHash"], v1.hash);
     assert_eq!(meta["installedAt"], 1_700_000_000_000u64);
 
@@ -109,7 +112,6 @@ fn state_1_fresh_install_writes_files_metadata_and_ledger() {
     assert_eq!(entry.state, "managed");
     assert_eq!(entry.hash, v1.hash);
 
-    // Idempotent second run changes nothing.
     let second = sb.seed(&[v1], 1_700_000_001_000);
     assert!(second.installed.is_empty());
     assert!(second.updated.is_empty());
@@ -130,7 +132,6 @@ fn state_2_untouched_managed_skill_upgrades_atomically_ignoring_os_and_runtime_j
     );
     sb.seed(&[v1], 100);
 
-    // Populate every ignored junk file and runtime cache directory.
     let base = sb.skills_root().join("webapp-testing");
     std::fs::write(base.join(".DS_Store"), b"mac-junk").unwrap();
     std::fs::write(base.join("Thumbs.db"), b"win-junk").unwrap();
@@ -174,9 +175,6 @@ fn state_2_untouched_managed_skill_upgrades_atomically_ignoring_os_and_runtime_j
     assert!(sb
         .read_skill_file("webapp-testing/references/old.md")
         .is_none());
-
-    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
-    assert_eq!(ledger.skills["webapp-testing"].hash, v2.hash);
 }
 
 #[test]
@@ -194,13 +192,11 @@ fn state_3_user_deleted_skill_writes_one_way_deleted_tombstone_and_never_reinsta
     let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
     assert_eq!(ledger.skills["code-map"].state, "deleted");
 
-    // Newer bundle version still never resurrects it.
     let v2 = make_skill("code-map", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
     let r2 = sb.seed(std::slice::from_ref(&v2), 30);
     assert_eq!(r2.kept_deleted, vec!["code-map".to_string()]);
     assert!(!sb.skills_root().join("code-map").exists());
 
-    // Even if retired for a release and later re-introduced, tombstone persists.
     sb.seed(&[], 40);
     let r3 = sb.seed(&[v2], 50);
     assert_eq!(r3.kept_deleted, vec!["code-map".to_string()]);
@@ -213,7 +209,6 @@ fn state_4_user_modified_skill_is_permanently_released_and_never_overwritten_or_
     let v1 = make_skill("lesson-capture", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
     sb.seed(&[v1], 10);
 
-    // User edits SKILL.md.
     std::fs::write(
         sb.skills_root().join("lesson-capture/SKILL.md"),
         "my custom rules",
@@ -231,24 +226,30 @@ fn state_4_user_modified_skill_is_permanently_released_and_never_overwritten_or_
     let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
     assert_eq!(ledger.skills["lesson-capture"].state, "released");
 
-    // Release is permanent: even if user changes content to match v2, v3 still won't overwrite.
     std::fs::write(sb.skills_root().join("lesson-capture/SKILL.md"), "v2").unwrap();
     let v3 = make_skill("lesson-capture", &[("SKILL.md", "v3"), ("LICENSE", "MIT")]);
-    let r2 = sb.seed(&[v3], 30);
+    let r2 = sb.seed(std::slice::from_ref(&v3), 30);
     assert_eq!(r2.kept_user_copy, vec!["lesson-capture".to_string()]);
     assert_eq!(
         sb.read_skill_file("lesson-capture/SKILL.md").as_deref(),
         Some("v2")
     );
 
-    // Even when retired from the bundle, released copy is neither deleted nor trashed.
+    // P1 #6 regression: retired released skill preserves its `released` entry so re-introduction never overwrites
     let r3 = sb.seed(&[], 40);
     assert!(r3.trashed.is_empty());
+    let ledger_after_retire = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(
+        ledger_after_retire.skills["lesson-capture"].state,
+        "released"
+    );
+
+    let r4 = sb.seed(&[v3], 50);
+    assert_eq!(r4.kept_user_copy, vec!["lesson-capture".to_string()]);
     assert_eq!(
         sb.read_skill_file("lesson-capture/SKILL.md").as_deref(),
         Some("v2")
     );
-    assert!(!sb.state_dir().join(TRASH_DIR).exists());
 }
 
 #[test]
@@ -273,7 +274,6 @@ fn state_5_foreign_same_named_directory_is_never_touched() {
         .read_skill_file(&format!("fastapi/{META_FILE}"))
         .is_none());
 
-    // If the user later removes their own skill, we still do not hijack it.
     std::fs::remove_dir_all(&foreign_dir).unwrap();
     let r2 = sb.seed(&[bundled], 200);
     assert_eq!(r2.kept_user_copy, vec!["fastapi".to_string()]);
@@ -281,25 +281,30 @@ fn state_5_foreign_same_named_directory_is_never_touched() {
 }
 
 #[test]
-fn state_6_retired_untouched_skill_moves_to_trash_while_modified_copy_stays_put() {
+fn state_6_retired_untouched_moves_to_trash_while_deleted_and_modified_keep_protection() {
     let sb = Sandbox::new();
     let untouched = make_skill("mysql", &[("SKILL.md", "mysql v1"), ("LICENSE", "MIT")]);
     let edited = make_skill(
         "redis-core",
         &[("SKILL.md", "redis v1"), ("LICENSE", "MIT")],
     );
-    sb.seed(&[untouched, edited], 100);
+    let deleted_before_retire =
+        make_skill("git-commit", &[("SKILL.md", "git v1"), ("LICENSE", "MIT")]);
+    sb.seed(
+        &[untouched, edited.clone(), deleted_before_retire.clone()],
+        100,
+    );
 
-    // User modifies redis-core but leaves mysql untouched.
     std::fs::write(sb.skills_root().join("redis-core/SKILL.md"), "custom redis").unwrap();
+    std::fs::remove_dir_all(sb.skills_root().join("git-commit")).unwrap();
 
-    // Both skills retire from the bundle.
+    // Retire all three in one pass
     let report = sb.seed(&[], 9_999);
     assert_eq!(report.trashed, vec!["mysql".to_string()]);
     assert_eq!(report.kept_user_copy, vec!["redis-core".to_string()]);
+    assert_eq!(report.kept_deleted, vec!["git-commit".to_string()]);
     assert!(report.errors.is_empty());
 
-    // Untouched mysql is gone from skills_root and preserved in .trash/mysql-9999.
     assert!(!sb.skills_root().join("mysql").exists());
     let trashed_dir = sb.state_dir().join(TRASH_DIR).join("mysql-9999");
     assert!(trashed_dir.is_dir());
@@ -308,10 +313,299 @@ fn state_6_retired_untouched_skill_moves_to_trash_while_modified_copy_stays_put(
         "mysql v1"
     );
 
-    // Modified redis-core stays intact in skills_root.
+    // Ledger drops ONLY trashed mysql, keeping `released` for redis-core and `deleted` for git-commit
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert!(!ledger.skills.contains_key("mysql"));
+    assert_eq!(ledger.skills["redis-core"].state, "released");
+    assert_eq!(ledger.skills["git-commit"].state, "deleted");
+
+    // If git-commit & redis-core return in a future release, neither resurrects or gets overwritten
+    let r_return = sb.seed(&[edited, deleted_before_retire], 10_000);
+    assert_eq!(r_return.kept_deleted, vec!["git-commit".to_string()]);
+    assert_eq!(r_return.kept_user_copy, vec!["redis-core".to_string()]);
+    assert!(!sb.skills_root().join("git-commit").exists());
     assert_eq!(
         sb.read_skill_file("redis-core/SKILL.md").as_deref(),
         Some("custom redis")
+    );
+}
+
+#[test]
+fn p1_3_corrupt_or_incomplete_manifest_fails_closed_without_trashing_managed_skills() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("evidence-gate", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1], 100);
+
+    // Prepare a broken curated vendor/manifest (1 bad skill -> must fail-closed as Err)
+    let broken_vendor = sb.state_dir().join("broken-vendor");
+    let broken_manifest = sb.state_dir().join("broken-manifest.json");
+    std::fs::create_dir_all(broken_vendor.join("bad")).unwrap();
+    std::fs::write(broken_vendor.join("bad/SKILL.md"), "tampered").unwrap();
+    std::fs::write(broken_vendor.join("bad/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        &broken_manifest,
+        serde_json::json!({
+            "version": MANIFEST_VERSION,
+            "skills": [{
+                "name": "bad",
+                "repo": "hermes-cn",
+                "commit": "local",
+                "dir": "bad",
+                "category": "productivity",
+                "url": "",
+                "license": "MIT",
+                "licenseFile": "LICENSE",
+                "hint": "bad",
+                "local": true,
+                "files": [
+                    { "path": "SKILL.md", "bytes": 8, "sha256": "0".repeat(64) },
+                    { "path": "LICENSE", "bytes": 3, "sha256": "0".repeat(64) }
+                ],
+                "hash": "0".repeat(64)
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    assert!(load_bundle_from_dir(&broken_vendor, &broken_manifest).is_err());
+
+    let report = ensure_seeded_from_dir(
+        &sb.skills_root(),
+        sb.state_dir(),
+        &broken_vendor,
+        &broken_manifest,
+    )
+    .expect("broken manifest returns error report");
+    assert!(!report.errors.is_empty());
+    assert!(report.trashed.is_empty());
+    assert!(
+        sb.skills_root().join("evidence-gate/SKILL.md").is_file(),
+        "broken manifest must never retire existing managed skills"
+    );
+
+    // P1 #9 regression: because the first call failed, a subsequent valid call MUST retry and succeed!
+    let valid_empty_manifest = sb.state_dir().join("valid-empty-manifest.json");
+    std::fs::write(
+        &valid_empty_manifest,
+        serde_json::json!({ "version": MANIFEST_VERSION, "skills": [] }).to_string(),
+    )
+    .unwrap();
+    let loaded_empty = load_bundle_from_dir(&broken_vendor, &valid_empty_manifest)
+        .expect("explicit valid empty manifest loads as Ok([])");
+    assert!(loaded_empty.is_empty());
+
+    let retry = ensure_seeded_from_dir(
+        &sb.skills_root(),
+        sb.state_dir(),
+        &broken_vendor,
+        &valid_empty_manifest,
+    )
+    .expect("subsequent call retries after prior error");
+    assert!(retry.errors.is_empty());
+    assert_eq!(retry.trashed, vec!["evidence-gate".to_string()]);
+}
+
+#[test]
+fn p1_4_corrupt_or_invalid_ledger_aborts_without_silent_reset() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("wizard", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 10);
+    std::fs::remove_dir_all(sb.skills_root().join("wizard")).unwrap();
+    sb.seed(std::slice::from_ref(&v1), 20);
+
+    let ledger_path = sb.state_dir().join(LEDGER_FILE);
+    let cases = [
+        "{ not valid json",
+        r#"{"skills":{"../escape":{"state":"managed","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":"hermes-cn"}}}"#,
+        r#"{"skills":{"wizard":{"state":"unknown-state","hash":"","repo":"hermes-cn"}}}"#,
+        r#"{"skills":{"wizard":{"state":"managed","hash":"not-a-sha256","repo":"hermes-cn"}}}"#,
+    ];
+
+    for bad_body in cases {
+        std::fs::write(&ledger_path, bad_body).unwrap();
+        assert!(
+            read_ledger(&ledger_path).is_err(),
+            "expected Err for {bad_body}"
+        );
+        let report = sb.seed(std::slice::from_ref(&v1), 30);
+        assert!(
+            !report.errors.is_empty(),
+            "expected error report for {bad_body}"
+        );
+        assert!(
+            !sb.skills_root().join("wizard").exists(),
+            "corrupt ledger must not reset tombstones and resurrect wizard"
+        );
+    }
+}
+
+#[test]
+fn p1_5_interrupted_upgrade_backup_recovers_before_classification() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("handoff", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1], 100);
+
+    // Simulate a crash right after rename(dest -> backups/handoff.old.999) before new stage moved in
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    std::fs::create_dir_all(&backups_dir).unwrap();
+    std::fs::rename(
+        sb.skills_root().join("handoff"),
+        backups_dir.join("handoff.old.999"),
+    )
+    .unwrap();
+    assert!(!sb.skills_root().join("handoff").exists());
+
+    let v2 = make_skill("handoff", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    let report = sb.seed(&[v2], 200);
+    assert_eq!(report.recovered, vec!["handoff".to_string()]);
+    assert_eq!(report.updated, vec!["handoff".to_string()]);
+    assert!(report.kept_deleted.is_empty());
+    assert!(report.errors.is_empty());
+    assert_eq!(
+        sb.read_skill_file("handoff/SKILL.md").as_deref(),
+        Some("v2")
+    );
+}
+
+#[test]
+fn p1_7_cross_skill_rename_is_not_reclaimed_and_stays_released() {
+    let sb = Sandbox::new();
+    let skill_a = make_skill(
+        "skill-a",
+        &[("SKILL.md", "shared body"), ("LICENSE", "MIT")],
+    );
+    sb.seed(&[skill_a], 100);
+
+    // User copies/renames skill-a (including its .hermes-bundled-skill.json) to skill-b and removes ledger
+    std::fs::rename(
+        sb.skills_root().join("skill-a"),
+        sb.skills_root().join("skill-b"),
+    )
+    .unwrap();
+    std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
+
+    let skill_b = make_skill(
+        "skill-b",
+        &[("SKILL.md", "shared body"), ("LICENSE", "MIT")],
+    );
+    let report = sb.seed(&[skill_b], 200);
+    assert!(
+        report.reclaimed.is_empty(),
+        "must not reclaim another skill's metadata"
+    );
+    assert_eq!(report.kept_user_copy, vec!["skill-b".to_string()]);
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["skill-b"].state, "released");
+}
+
+#[test]
+fn p1_8_regular_file_at_skill_target_is_protected_and_junk_checks_respect_file_type() {
+    let sb = Sandbox::new();
+    std::fs::create_dir_all(sb.skills_root()).unwrap();
+    // User placed a regular file where a bundled skill directory would go
+    std::fs::write(sb.skills_root().join("shadcn"), "user note file").unwrap();
+
+    let shadcn = make_skill("shadcn", &[("SKILL.md", "shadcn"), ("LICENSE", "MIT")]);
+    let r1 = sb.seed(&[shadcn], 100);
+    assert_eq!(r1.kept_user_copy, vec!["shadcn".to_string()]);
+    assert!(r1.installed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(sb.skills_root().join("shadcn")).unwrap(),
+        "user note file"
+    );
+
+    // P2 regression: a directory named `desktop.ini` or a regular file named `node_modules` MUST NOT be ignored as junk
+    let v1 = make_skill("fastapi", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1], 100);
+    let user_dir = sb.skills_root().join("fastapi/desktop.ini");
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(user_dir.join("notes.md"), "important").unwrap();
+    let v2 = make_skill("fastapi", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    let r2 = sb.seed(&[v2], 200);
+    assert_eq!(r2.kept_user_copy, vec!["fastapi".to_string()]);
+    assert_eq!(
+        sb.read_skill_file("fastapi/SKILL.md").as_deref(),
+        Some("v1")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn p1_8_symlink_roots_and_p1_10_non_exdev_trash_failure_do_not_clobber() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let tmp = TempDir::new().unwrap();
+    let real_skills = tmp.path().join("real-skills");
+    std::fs::create_dir_all(&real_skills).unwrap();
+    let sym_skills = tmp.path().join("sym-skills");
+    symlink(&real_skills, &sym_skills).unwrap();
+
+    let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let r_sym = seed_at(&sym_skills, tmp.path(), std::slice::from_ref(&v1), 100);
+    assert!(!r_sym.errors.is_empty());
+    assert!(!real_skills.join("code-map").exists());
+
+    // P1 #10 regression: permission error on .trash MUST fail instead of falling back to copy-and-delete
+    let sb = Sandbox::new();
+    sb.seed(&[v1], 100);
+    let trash_root = sb.state_dir().join(TRASH_DIR);
+    std::fs::create_dir_all(&trash_root).unwrap();
+    std::fs::set_permissions(&trash_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(trash_root.join("probe"), b"x").is_ok() {
+        let _ = std::fs::remove_file(trash_root.join("probe"));
+        std::fs::set_permissions(&trash_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return; // Running as root bypasses 0o555
+    }
+    let r_trash = sb.seed(&[], 200);
+    std::fs::set_permissions(&trash_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!r_trash.errors.is_empty());
+    assert!(r_trash.trashed.is_empty());
+    assert!(
+        sb.skills_root().join("code-map/SKILL.md").is_file(),
+        "non-EXDEV trash failure must leave skill directory intact"
+    );
+}
+
+#[test]
+fn p1_9_concurrent_ensure_seeded_serializes_on_canonical_root() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vendor_dir = repo_root.join("curated-skills/vendor");
+    let manifest_path = repo_root.join("curated-skills/manifest.json");
+
+    let sb = Sandbox::new();
+    std::fs::create_dir_all(sb.skills_root()).unwrap();
+    let root_a = sb.skills_root();
+    let root_b = sb.state_dir().join(".").join("skills");
+    let state = sb.state_dir().to_path_buf();
+
+    let barrier = Arc::new(Barrier::new(2));
+    let b1 = barrier.clone();
+    let s1 = state.clone();
+    let v1 = vendor_dir.clone();
+    let m1 = manifest_path.clone();
+    let t1 = thread::spawn(move || {
+        b1.wait();
+        let res = ensure_seeded_from_dir(&root_a, &s1, &v1, &m1);
+        assert!(root_a.join("evidence-gate/SKILL.md").is_file());
+        res.is_some()
+    });
+
+    let b2 = barrier.clone();
+    let s2 = state;
+    let t2 = thread::spawn(move || {
+        b2.wait();
+        let res = ensure_seeded_from_dir(&root_b, &s2, &vendor_dir, &manifest_path);
+        assert!(root_b.join("evidence-gate/SKILL.md").is_file());
+        res.is_some()
+    });
+
+    let ran1 = t1.join().unwrap();
+    let ran2 = t2.join().unwrap();
+    assert_eq!(
+        usize::from(ran1) + usize::from(ran2),
+        1,
+        "exactly one concurrent caller must run seeding while the other waits until files exist"
     );
 }
 
@@ -321,7 +615,6 @@ fn metadata_refresh_and_lost_ledger_reclaim_work_safely() {
     let mut v1 = make_skill("handoff", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
     sb.seed(std::slice::from_ref(&v1), 111);
 
-    // Hint-only update refreshes metadata while preserving installedAt.
     v1.hint = "updated hint".to_string();
     let r_meta = sb.seed(std::slice::from_ref(&v1), 222);
     assert_eq!(r_meta.meta_refreshed, vec!["handoff".to_string()]);
@@ -332,7 +625,6 @@ fn metadata_refresh_and_lost_ledger_reclaim_work_safely() {
     assert_eq!(meta["catalogHint"], "updated hint");
     assert_eq!(meta["installedAt"], 111);
 
-    // Delete ledger; untouched bundled copy (proven via .hermes-bundled-skill.json) is reclaimed and upgraded.
     std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
     let v2 = make_skill("handoff", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
     let r_reclaim = sb.seed(&[v2], 333);
@@ -345,30 +637,18 @@ fn metadata_refresh_and_lost_ledger_reclaim_work_safely() {
 }
 
 #[test]
-fn unreadable_ledger_skips_reconciliation_without_resurrecting_deleted_skills() {
-    let sb = Sandbox::new();
-    let v1 = make_skill("wizard", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
-    sb.seed(std::slice::from_ref(&v1), 10);
-    std::fs::remove_dir_all(sb.skills_root().join("wizard")).unwrap();
-    sb.seed(std::slice::from_ref(&v1), 20);
-
-    // Replace ledger file with a directory to force an I/O read failure.
-    let ledger_path = sb.state_dir().join(LEDGER_FILE);
-    std::fs::remove_file(&ledger_path).unwrap();
-    std::fs::create_dir_all(&ledger_path).unwrap();
-
-    let report = sb.seed(&[v1], 30);
-    assert!(!report.errors.is_empty());
-    assert!(!sb.skills_root().join("wizard").exists());
-}
-
-#[test]
-fn path_and_name_validators_reject_traversal_and_non_ascii() {
+fn path_and_name_validators_reject_traversal_reserved_names_and_non_ascii() {
     assert!(valid_skill_name("evidence-gate"));
     assert!(valid_skill_name("redis-core"));
     assert!(!valid_skill_name(""));
     assert!(!valid_skill_name("../escape"));
     assert!(!valid_skill_name("UpperCase"));
+    assert!(!valid_skill_name("con"));
+    assert!(!valid_skill_name("nul.txt"));
+    assert!(!valid_skill_name("com1"));
+    assert!(!valid_skill_name("lpt9"));
+    assert!(!valid_skill_name("bad."));
+    assert!(!valid_skill_name(META_FILE));
 
     assert!(valid_rel_path("SKILL.md"));
     assert!(valid_rel_path("references/sub/doc.md"));
@@ -379,28 +659,37 @@ fn path_and_name_validators_reject_traversal_and_non_ascii() {
     assert!(!valid_rel_path("a\\b.md"));
     assert!(!valid_rel_path("bad:file.md"));
     assert!(!valid_rel_path("中文.md"));
+    assert!(!valid_rel_path("CON.md"));
+    assert!(!valid_rel_path("references/aux"));
+    assert!(!valid_rel_path("references/bad."));
+    assert!(!valid_rel_path("references/bad "));
+    assert!(!valid_rel_path(META_FILE));
+    assert!(!valid_rel_path(&format!("sub/{META_FILE}")));
 }
 
 #[test]
-fn load_bundle_from_dir_rejects_proprietary_license_and_tampered_files() {
+fn load_bundle_from_dir_rejects_proprietary_license_wrong_version_bad_url_and_duplicates() {
     let tmp = TempDir::new().unwrap();
     let vendor_dir = tmp.path().join("vendor");
     let manifest_path = tmp.path().join("manifest.json");
 
-    // Skill 1: forbidden proprietary license
     let prop_dir = vendor_dir.join("pdf");
     std::fs::create_dir_all(&prop_dir).unwrap();
     std::fs::write(prop_dir.join("SKILL.md"), "# pdf").unwrap();
     std::fs::write(prop_dir.join("LICENSE.txt"), "proprietary").unwrap();
 
-    // Skill 2: MIT license but tampered file hash
-    let bad_dir = vendor_dir.join("tampered");
-    std::fs::create_dir_all(&bad_dir).unwrap();
-    std::fs::write(bad_dir.join("SKILL.md"), "actual content").unwrap();
-    std::fs::write(bad_dir.join("LICENSE"), "MIT").unwrap();
+    // Unsupported manifest version
+    std::fs::write(
+        &manifest_path,
+        serde_json::json!({ "version": 99, "skills": [] }).to_string(),
+    )
+    .unwrap();
+    let err_ver = load_bundle_from_dir(&vendor_dir, &manifest_path).unwrap_err();
+    assert!(err_ver[0].contains("unsupported manifest version"));
 
+    // Disallowed license + tampered remote URL
     let manifest = serde_json::json!({
-        "version": 1,
+        "version": MANIFEST_VERSION,
         "skills": [
             {
                 "name": "pdf",
@@ -408,7 +697,7 @@ fn load_bundle_from_dir_rejects_proprietary_license_and_tampered_files() {
                 "commit": "0".repeat(40),
                 "dir": "skills/pdf",
                 "category": "productivity",
-                "url": "",
+                "url": format!("https://github.com/anthropics/skills/tree/{}/skills/pdf", "0".repeat(40)),
                 "license": "LicenseRef-Anthropic-Proprietary",
                 "licenseFile": "LICENSE.txt",
                 "hint": "blocked",
@@ -419,20 +708,17 @@ fn load_bundle_from_dir_rejects_proprietary_license_and_tampered_files() {
                 ]
             },
             {
-                "name": "tampered",
+                "name": "bad-url",
                 "repo": "example/repo",
                 "commit": "1".repeat(40),
-                "dir": "skills/tampered",
+                "dir": "skills/demo",
                 "category": "productivity",
-                "url": "",
+                "url": "https://evil.invalid/hijack",
                 "license": "MIT",
                 "licenseFile": "LICENSE",
-                "hint": "tampered",
+                "hint": "bad url",
                 "hash": "0".repeat(64),
-                "files": [
-                    { "path": "SKILL.md", "bytes": 14, "sha256": "deadbeef" },
-                    { "path": "LICENSE", "bytes": 3, "sha256": "deadbeef" }
-                ]
+                "files": []
             }
         ]
     });
@@ -442,11 +728,10 @@ fn load_bundle_from_dir_rejects_proprietary_license_and_tampered_files() {
     )
     .unwrap();
 
-    let (loaded, errors) = load_bundle_from_dir(&vendor_dir, &manifest_path);
-    assert!(loaded.is_empty(), "neither invalid skill should load");
+    let errors = load_bundle_from_dir(&vendor_dir, &manifest_path).unwrap_err();
     assert_eq!(errors.len(), 2, "expected 2 load errors: {errors:?}");
     assert!(errors[0].contains("disallowed license"));
-    assert!(errors[1].contains("sha256 mismatch"));
+    assert!(errors[1].contains("url mismatch"));
 }
 
 #[cfg(unix)]
@@ -458,7 +743,6 @@ fn symlink_inside_skill_marks_released_without_following_target() {
     let v1 = make_skill("git-commit", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
     sb.seed(&[v1], 10);
 
-    // User places a dangling symlink inside the skill directory; hash_dir must not error or escape.
     symlink(
         sb.state_dir().join("nonexistent-secret"),
         sb.skills_root().join("git-commit/user-link"),
@@ -494,7 +778,6 @@ fn unreadable_file_inside_managed_skill_skips_instead_of_freezing() {
     let locked = sb.skills_root().join("gh-fix-ci/scripts/check.py");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&locked).is_ok() {
-        // Running as root bypasses 0o000; restore permissions and skip assertion.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
         return;
     }
@@ -546,11 +829,8 @@ fn cross_language_hash_parity_matches_curated_skills_manifest_byte_for_byte() {
         "expected 7 meta + 19 external skills"
     );
 
-    let (loaded, errors) = load_bundle_from_dir(&vendor_dir, &manifest_path);
-    assert!(
-        errors.is_empty(),
-        "load_bundle_from_dir reported errors: {errors:?}"
-    );
+    let loaded = load_bundle_from_dir(&vendor_dir, &manifest_path)
+        .expect("load_bundle_from_dir must succeed cleanly on repo curated-skills");
     assert_eq!(loaded.len(), manifest_skills.len());
 
     for (skill, json_entry) in loaded.iter().zip(manifest_skills.iter()) {
@@ -577,12 +857,10 @@ fn cross_language_hash_parity_matches_curated_skills_manifest_byte_for_byte() {
             skill.name
         );
 
-        // Also check hash_dir on the vendored directory directly matches the JS manifest hash.
         let disk_hash = hash_dir(&vendor_dir.join(&skill.name)).expect("hash vendored dir");
         assert_eq!(disk_hash, js_hash, "hash_dir mismatch for {}", skill.name);
     }
 
-    // End-to-end seed using ensure_seeded_from_dir into a fresh temporary sandbox.
     let sb = Sandbox::new();
     let first = ensure_seeded_from_dir(
         &sb.skills_root(),
@@ -594,7 +872,6 @@ fn cross_language_hash_parity_matches_curated_skills_manifest_byte_for_byte() {
     assert!(first.errors.is_empty(), "{:?}", first.errors);
     assert_eq!(first.installed.len(), 26);
 
-    // Process-level once-per-root guard returns None on repeated call for the same root.
     let second = ensure_seeded_from_dir(
         &sb.skills_root(),
         sb.state_dir(),

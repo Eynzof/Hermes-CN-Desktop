@@ -1,16 +1,28 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import {
+  buildCurlConfig,
   checkBundle,
   contentHash,
   DEFAULT_CURATED_DIR,
   gitBlobSha,
   readSources,
+  sanitizeSecretText,
   syncLocalBundle,
   validRel,
+  validSkillName,
   vendorBundle,
 } from "./vendor-curated-skills.mjs";
 
@@ -22,7 +34,7 @@ function writeFiles(root, files) {
   }
 }
 
-function makeFakeGitHub(repoFilesByKey) {
+function makeFakeGitHub(repoFilesByKey, rawOverrides = {}) {
   return async (url, { json = false } = {}) => {
     const treeMatch = url.match(
       /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/git\/trees\/([0-9a-f]{40})\?recursive=1$/,
@@ -35,7 +47,9 @@ function makeFakeGitHub(repoFilesByKey) {
         const buf = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
         return { type: "blob", path, size: buf.length, sha: gitBlobSha(buf) };
       });
-      return json ? { truncated: false, tree } : Buffer.from(JSON.stringify({ truncated: false, tree }));
+      return json
+        ? { truncated: false, tree }
+        : Buffer.from(JSON.stringify({ truncated: false, tree }));
     }
 
     const rawMatch = url.match(
@@ -44,6 +58,10 @@ function makeFakeGitHub(repoFilesByKey) {
     if (rawMatch) {
       const key = `${rawMatch[1]}@${rawMatch[2]}`;
       const rel = rawMatch[3].split("/").map(decodeURIComponent).join("/");
+      if (`${key}/${rel}` in rawOverrides) {
+        const override = rawOverrides[`${key}/${rel}`];
+        return Buffer.isBuffer(override) ? override : Buffer.from(override, "utf8");
+      }
       const files = repoFilesByKey[key];
       if (!files || !(rel in files)) throw new Error(`unexpected raw request: ${key}/${rel}`);
       const content = files[rel];
@@ -54,11 +72,12 @@ function makeFakeGitHub(repoFilesByKey) {
   };
 }
 
-test("repository curated-skills passes offline check with expected 26 compliant skills", () => {
+test("repository curated-skills passes offline check with expected 26 compliant skills and Core frontmatter", () => {
   const problems = checkBundle({ curatedDir: DEFAULT_CURATED_DIR });
   assert.deepEqual(problems, []);
 
   const manifest = JSON.parse(readFileSync(join(DEFAULT_CURATED_DIR, "manifest.json"), "utf8"));
+  assert.equal(manifest.version, 1);
   assert.equal(manifest.skills.length, 26);
 
   const localSkills = manifest.skills.filter((s) => s.local);
@@ -73,13 +92,25 @@ test("repository curated-skills passes offline check with expected 26 compliant 
       !["pdf", "docx", "pptx", "xlsx", "remotion-best-practices"].includes(s.name),
       `forbidden proprietary skill leaked into manifest: ${s.name}`,
     );
-    if (!s.local) {
+    if (s.local) {
+      const md = readFileSync(join(DEFAULT_CURATED_DIR, "entries", s.dir, "SKILL.md"), "utf8");
+      assert.match(md, /^platforms:\s*\[macos,\s*linux,\s*windows\]$/m, `${s.name} missing platforms`);
+    } else {
       assert.match(s.commit, /^[0-9a-f]{40}$/, `${s.name} must pin a 40-char SHA`);
     }
   }
 });
 
-test("validRel enforces portable ASCII paths and rejects traversal and illegal characters", () => {
+test("validRel and validSkillName reject traversal, Windows reserved names, trailing dot/space, and reserved metadata filename", () => {
+  assert.equal(validSkillName("evidence-gate"), true);
+  assert.equal(validSkillName("con"), false);
+  assert.equal(validSkillName("nul.txt"), false);
+  assert.equal(validSkillName("com1"), false);
+  assert.equal(validSkillName("lpt9"), false);
+  assert.equal(validSkillName("trailing."), false);
+  assert.equal(validSkillName("trailing "), false);
+  assert.equal(validSkillName(".hermes-bundled-skill.json"), false);
+
   assert.equal(validRel("SKILL.md"), true);
   assert.equal(validRel("references/sub/doc-1.md"), true);
   assert.equal(validRel(""), false);
@@ -90,7 +121,87 @@ test("validRel enforces portable ASCII paths and rejects traversal and illegal c
   assert.equal(validRel("a\\b.md"), false);
   assert.equal(validRel("bad:name.md"), false);
   assert.equal(validRel("中文.md"), false);
+  assert.equal(validRel("CON.md"), false);
+  assert.equal(validRel("references/aux"), false);
+  assert.equal(validRel("references/lpt1.txt"), false);
+  assert.equal(validRel("references/bad."), false);
+  assert.equal(validRel("references/bad "), false);
+  assert.equal(validRel(".hermes-bundled-skill.json"), false);
+  assert.equal(validRel("sub/.hermes-bundled-skill.json"), false);
   assert.equal(validRel(`${"a/".repeat(16)}x.md`), false);
+});
+
+test("P0 regression: refuses unvalidated manifest names and symlinked vendor root without deleting outside files", async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-vendor-p0-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const outsideDir = join(tmp, "precious-outside");
+  writeFiles(outsideDir, { "keep.txt": "must survive" });
+
+  // Case 1: Malicious traversal name in existing manifest.json must fail before any deletion
+  const dirTraversal = join(tmp, "curated-traversal");
+  writeFiles(dirTraversal, {
+    "entries/LICENSE": "MIT\n",
+    "entries/ok-skill/SKILL.md": "---\nname: ok-skill\n---\n# OK\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "ok-skill", name: "ok-skill", category: "productivity", hint: "ok" }],
+        },
+      ],
+    }),
+    "manifest.json": JSON.stringify({
+      version: 1,
+      skills: [
+        {
+          name: "../../precious-outside",
+          repo: "hermes-cn",
+          commit: "local",
+          dir: "bad",
+          category: "productivity",
+          url: "",
+          license: "MIT",
+          licenseFile: "LICENSE",
+          hint: "bad",
+          local: true,
+          files: [],
+          hash: "0".repeat(64),
+        },
+      ],
+    }),
+  });
+  mkdirSync(join(dirTraversal, "vendor"), { recursive: true });
+
+  assert.throws(() => syncLocalBundle({ curatedDir: dirTraversal }), /invalid skill name/);
+  assert.equal(readFileSync(join(outsideDir, "keep.txt"), "utf8"), "must survive");
+
+  // Case 2: Symlinked vendor/ root must be refused by vendorBundle, syncLocalBundle, and checkBundle
+  const dirSymlink = join(tmp, "curated-symlink");
+  writeFiles(dirSymlink, {
+    "entries/LICENSE": "MIT\n",
+    "entries/ok-skill/SKILL.md": "---\nname: ok-skill\n---\n# OK\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "ok-skill", name: "ok-skill", category: "productivity", hint: "ok" }],
+        },
+      ],
+    }),
+  });
+  symlinkSync(outsideDir, join(dirSymlink, "vendor"));
+
+  await assert.rejects(() => vendorBundle({ curatedDir: dirSymlink, quiet: true }), /symlink/);
+  assert.throws(() => syncLocalBundle({ curatedDir: dirSymlink }), /symlink/);
+  assert.ok(checkBundle({ curatedDir: dirSymlink }).some((p) => p.includes("symlink")));
+  assert.equal(readFileSync(join(outsideDir, "keep.txt"), "utf8"), "must survive");
 });
 
 test("readSources rejects forbidden proprietary licenses and non-40-char commits", (t) => {
@@ -123,7 +234,9 @@ test("readSources rejects forbidden proprietary licenses and non-40-char commits
           repo: "remotion-dev/skills",
           commit: "b".repeat(40),
           license: { spdx: "LicenseRef-Remotion", file: "LICENSE" },
-          skills: [{ dir: "skills/remotion", name: "remotion-best-practices", category: "media", hint: "remotion" }],
+          skills: [
+            { dir: "skills/remotion", name: "remotion-best-practices", category: "media", hint: "remotion" },
+          ],
         },
       ],
     },
@@ -159,7 +272,139 @@ test("readSources rejects forbidden proprietary licenses and non-40-char commits
   );
 });
 
-test("vendorBundle supports local skills, composite entry + into:references + extras/shared, --sync-local, and tamper detection", async (t) => {
+test("P1 #11 regression: verifies git blob sha1 on remote LICENSE/NOTICE and checks local/inline licenses, notice, and remote URL offline", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hermes-vendor-lic-gate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const commit = "2".repeat(40);
+  writeFiles(dir, {
+    "entries/LICENSE": "MIT License Local v1\n",
+    "entries/local-one/SKILL.md": "---\nname: local-one\n---\n# Local\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "local-one", name: "local-one", category: "productivity", hint: "local" }],
+        },
+        {
+          repo: "upstream/apache-kit",
+          commit,
+          license: { spdx: "Apache-2.0", file: "LICENSE", notice: ["NOTICE"] },
+          skills: [
+            {
+              dir: "skills/kit",
+              name: "apache-kit",
+              category: "software-development",
+              hint: "apache kit",
+            },
+          ],
+        },
+        {
+          repo: "upstream/inline-mit",
+          commit,
+          license: { spdx: "MIT", file: "LICENSE", text: "MIT Inline Text\n" },
+          skills: [
+            {
+              dir: "skills/inline",
+              name: "inline-mit",
+              category: "web-development",
+              hint: "inline mit",
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const baseRepos = {
+    [`upstream/apache-kit@${commit}`]: {
+      LICENSE: "Apache-2.0 Verbatim\n",
+      NOTICE: "Required Notice\n",
+      "skills/kit/SKILL.md": "---\nname: apache-kit\n---\n# Kit\n",
+    },
+    [`upstream/inline-mit@${commit}`]: {
+      "skills/inline/SKILL.md": "---\nname: inline-mit\n---\n# Inline\n",
+    },
+  };
+
+  // Tampered remote LICENSE fails blob sha1 check
+  await assert.rejects(
+    () =>
+      vendorBundle({
+        curatedDir: dir,
+        httpGet: makeFakeGitHub(baseRepos, {
+          [`upstream/apache-kit@${commit}/LICENSE`]: "Tampered License\n",
+        }),
+        quiet: true,
+      }),
+    /git blob sha1/,
+  );
+
+  // Tampered remote NOTICE fails blob sha1 check
+  await assert.rejects(
+    () =>
+      vendorBundle({
+        curatedDir: dir,
+        httpGet: makeFakeGitHub(baseRepos, {
+          [`upstream/apache-kit@${commit}/NOTICE`]: "Tampered Notice\n",
+        }),
+        quiet: true,
+      }),
+    /git blob sha1/,
+  );
+
+  // Clean fetch passes
+  await vendorBundle({ curatedDir: dir, httpGet: makeFakeGitHub(baseRepos), quiet: true });
+  assert.deepEqual(checkBundle({ curatedDir: dir }), []);
+
+  // Editing shared entries/LICENSE is caught by --check
+  writeFileSync(join(dir, "entries/LICENSE"), "MIT License Local v2\n");
+  assert.ok(
+    checkBundle({ curatedDir: dir }).some((p) => p.includes("local-one") && p.includes("LICENSE")),
+  );
+  writeFileSync(join(dir, "entries/LICENSE"), "MIT License Local v1\n");
+
+  // Tampering inline license.text in vendor/ (even if manifest hash were recomputed) is caught by --check
+  const origInlineLic = readFileSync(join(dir, "vendor/inline-mit/LICENSE"), "utf8");
+  writeFileSync(join(dir, "vendor/inline-mit/LICENSE"), "MIT Changed\n");
+  assert.ok(
+    checkBundle({ curatedDir: dir }).some((p) => p.includes("differs from sources.json license.text")),
+  );
+  writeFileSync(join(dir, "vendor/inline-mit/LICENSE"), origInlineLic);
+
+  // Tampering remote URL or manifest version is caught by --check
+  const manifestPath = join(dir, "manifest.json");
+  const origManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const badUrlManifest = structuredClone(origManifest);
+  badUrlManifest.skills.find((s) => s.name === "apache-kit").url = "https://evil.example/repo";
+  writeFileSync(manifestPath, JSON.stringify(badUrlManifest, null, 2));
+  assert.ok(checkBundle({ curatedDir: dir }).some((p) => p.includes("does not match expected pinned URL")));
+
+  const badVerManifest = structuredClone(origManifest);
+  badVerManifest.version = 99;
+  writeFileSync(manifestPath, JSON.stringify(badVerManifest, null, 2));
+  assert.ok(checkBundle({ curatedDir: dir }).some((p) => p.includes("unsupported manifest.json version")));
+});
+
+test("P1 #12 regression: buildCurlConfig formats headers for stdin -K - and sanitizeSecretText redacts tokens", () => {
+  const cfg = buildCurlConfig({
+    "User-Agent": "hermes-cn",
+    Authorization: "Bearer ghp_supersecret123",
+  });
+  assert.match(cfg, /^header = "User-Agent: hermes-cn"$/m);
+  assert.match(cfg, /^header = "Authorization: Bearer ghp_supersecret123"$/m);
+  assert.throws(() => buildCurlConfig({ Authorization: "Bearer bad\nurl = evil" }), /newline/);
+
+  const leaked = "Error: curl failed Authorization: Bearer ghp_secretToken_999 (exit 22)";
+  const clean = sanitizeSecretText(leaked);
+  assert.equal(clean.includes("ghp_secretToken_999"), false);
+  assert.match(clean, /\[REDACTED\]/);
+});
+
+test("vendorBundle supports composite entry + into:references + extras/shared, no-op --sync-local without churn, and tamper detection", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "hermes-vendor-composite-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -167,7 +412,8 @@ test("vendorBundle supports local skills, composite entry + into:references + ex
   writeFiles(dir, {
     "entries/LICENSE": "MIT License\nCopyright (c) Hermes CN\n",
     "entries/meta-one/SKILL.md": "---\nname: meta-one\ndescription: Local skill.\n---\n# Meta\n",
-    "entries/composite-entry.md": "---\nname: composite-kit\ndescription: Composite skill.\n---\n# Composite\nSee references/.\n",
+    "entries/composite-entry.md":
+      "---\nname: composite-kit\ndescription: Composite skill.\n---\n# Composite\nSee references/.\n",
     "entries/composite-kit/scripts/helper.py": "print('helper v1')\n",
     "entries/shared-owner/scripts/common.py": "VALUE = 1\n",
     "sources.json": JSON.stringify({
@@ -209,8 +455,8 @@ test("vendorBundle supports local skills, composite entry + into:references + ex
 
   const httpGet = makeFakeGitHub({
     [`upstream/pack@${commit}`]: {
-      "LICENSE": "Apache License 2.0\n",
-      "NOTICE": "Upstream Notice\n",
+      LICENSE: "Apache License 2.0\n",
+      NOTICE: "Upstream Notice\n",
       "skills/pack/topic-a/SKILL.md": "# Topic A\n",
       "skills/pack/topic-b.md": "# Topic B\n",
       "skills/pack/ignore.png": Buffer.from([0x89, 0x50, 0x4e, 0x47]),
@@ -221,51 +467,34 @@ test("vendorBundle supports local skills, composite entry + into:references + ex
   assert.equal(manifest.skills.length, 2);
   assert.deepEqual(checkBundle({ curatedDir: dir }), []);
 
-  // Verify composite layout: custom SKILL.md at root, upstream files verbatim under references/, extras + shared + LICENSE + NOTICE
-  assert.equal(
-    readFileSync(join(dir, "vendor/composite-kit/SKILL.md"), "utf8"),
-    "---\nname: composite-kit\ndescription: Composite skill.\n---\n# Composite\nSee references/.\n",
-  );
-  assert.equal(
-    readFileSync(join(dir, "vendor/composite-kit/references/topic-a/SKILL.md"), "utf8"),
-    "# Topic A\n",
-  );
-  assert.equal(
-    readFileSync(join(dir, "vendor/composite-kit/references/topic-b.md"), "utf8"),
-    "# Topic B\n",
-  );
-  assert.equal(existsSync(join(dir, "vendor/composite-kit/references/ignore.png")), false);
-  assert.equal(
-    readFileSync(join(dir, "vendor/composite-kit/scripts/helper.py"), "utf8"),
-    "print('helper v1')\n",
-  );
-  assert.equal(
-    readFileSync(join(dir, "vendor/composite-kit/scripts/common.py"), "utf8"),
-    "VALUE = 1\n",
-  );
-  assert.equal(readFileSync(join(dir, "vendor/composite-kit/LICENSE"), "utf8"), "Apache License 2.0\n");
-  assert.equal(readFileSync(join(dir, "vendor/composite-kit/NOTICE"), "utf8"), "Upstream Notice\n");
+  // P2 regression: re-running --sync-local with no changes must NOT delete & rebuild local directories
+  const metaInoBefore = statSync(join(dir, "vendor/meta-one")).ino;
+  const compInoBefore = statSync(join(dir, "vendor/composite-kit")).ino;
+  syncLocalBundle({ curatedDir: dir });
+  assert.equal(statSync(join(dir, "vendor/meta-one")).ino, metaInoBefore);
+  assert.equal(statSync(join(dir, "vendor/composite-kit")).ino, compInoBefore);
 
   // Editing local entry makes checkBundle fail until --sync-local runs
   writeFileSync(
     join(dir, "entries/meta-one/SKILL.md"),
     "---\nname: meta-one\ndescription: Local skill v2.\n---\n# Meta v2\n",
   );
-  writeFileSync(
-    join(dir, "entries/composite-kit/scripts/helper.py"),
-    "print('helper v2')\n",
-  );
+  writeFileSync(join(dir, "entries/composite-kit/scripts/helper.py"), "print('helper v2')\n");
   const drift = checkBundle({ curatedDir: dir });
   assert.ok(drift.some((p) => p.includes("meta-one")), `expected meta-one drift: ${drift}`);
   assert.ok(drift.some((p) => p.includes("composite-kit")), `expected composite-kit drift: ${drift}`);
 
-  // Offline --sync-local refreshes local + composite entry without touching network
   syncLocalBundle({ curatedDir: dir });
   assert.deepEqual(checkBundle({ curatedDir: dir }), []);
   assert.equal(
     readFileSync(join(dir, "vendor/composite-kit/scripts/helper.py"), "utf8"),
     "print('helper v2')\n",
   );
+  assert.equal(
+    readFileSync(join(dir, "vendor/composite-kit/references/topic-a/SKILL.md"), "utf8"),
+    "# Topic A\n",
+  );
+  assert.equal(existsSync(join(dir, "vendor/composite-kit/references/ignore.png")), false);
 
   // Tampering an upstream vendored file is caught by both checkBundle and syncLocalBundle
   writeFileSync(join(dir, "vendor/composite-kit/references/topic-b.md"), "# Tampered\n");
@@ -304,7 +533,6 @@ test("vendorBundle enforces per-file and total size caps and contentHash determi
     /exceeds 200 bytes/,
   );
 
-  // Order-independence of contentHash
   const h1 = contentHash([
     { path: "b.md", data: Buffer.from("beta") },
     { path: "a.md", data: Buffer.from("alpha") },

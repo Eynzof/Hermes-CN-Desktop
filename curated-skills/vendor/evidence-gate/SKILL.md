@@ -4,6 +4,7 @@ description: Require fresh tool output before claiming task completion.
 version: "1.0.0"
 author: Hermes Agent CN Contributors
 license: MIT
+platforms: [macos, linux, windows]
 metadata:
   hermes:
     category: software-development

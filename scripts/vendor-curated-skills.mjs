@@ -9,27 +9,34 @@
  *
  * Compliance & Integrity Invariants:
  *   - External skills must use MIT / Apache-2.0 / BSD-3-Clause only (proprietary licenses rejected hard).
- *   - External skills must pin full 40-char commit SHAs, match GitHub blob SHA-1 byte-for-byte, and ship verbatim LICENSE files.
- *   - Per-file cap: 300 KB; total bundle cap: 6 MB; strict portable ASCII path validation (no `..` or illegal characters).
+ *   - External skills must pin full 40-char commit SHAs, verify every fetched file (including fallback LICENSE and NOTICE)
+ *     against the pinned commit's git blob SHA-1, and ship verbatim LICENSE files.
+ *   - Per-file cap: 300 KB; total bundle cap: 6 MB; strict portable ASCII path validation (no `..`, no Windows reserved
+ *     device names, no trailing dots/spaces, no reserved `.hermes-bundled-skill.json`, no case-folding collisions).
+ *   - All writes/deletes validate skill names, refuse symlinks on roots and components, use exclusive temp files/dirs,
+ *     and swap atomically with rollback.
  *   - contentHash() MUST stay byte-identical to src/bundled_skills_ledger.rs::content_hash().
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_CURATED_DIR = resolve(HERE, "..", "curated-skills");
+export const MANIFEST_VERSION = 1;
+export const RESERVED_META_FILE = ".hermes-bundled-skill.json";
 
 export const ALLOWED_LICENSES = new Set(["MIT", "Apache-2.0", "BSD-3-Clause"]);
 export const BLOCKED_LICENSES = new Set([
@@ -51,6 +58,13 @@ export const JUNK_DIRS = new Set([
   ".mypy_cache",
   ".ruff_cache",
 ]);
+
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function isWindowsReservedSegment(seg) {
+  const stem = seg.split(".")[0];
+  return WINDOWS_RESERVED_RE.test(stem);
+}
 
 export function resolvePaths(curatedDir = DEFAULT_CURATED_DIR) {
   const root = resolve(curatedDir);
@@ -81,6 +95,19 @@ export function contentHash(files) {
 }
 
 /**
+ * Validates a skill directory name (`^[a-z0-9][a-z0-9._-]{0,63}$`, no trailing dot/space,
+ * no Windows reserved device name, not the reserved metadata file).
+ */
+export function validSkillName(name) {
+  if (typeof name !== "string") return false;
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) return false;
+  if (name.endsWith(".") || name.endsWith(" ")) return false;
+  if (name.toLowerCase() === RESERVED_META_FILE) return false;
+  if (isWindowsReservedSegment(name)) return false;
+  return true;
+}
+
+/**
  * Portable relative path validation matching Rust `bundled_skills_ledger::valid_rel_path`.
  * Restricts to printable ASCII so JS UTF-16 sorting and Rust UTF-8 byte sorting are identical.
  */
@@ -94,8 +121,12 @@ export function validRel(rel) {
       s !== "." &&
       s !== ".." &&
       s.length <= 64 &&
+      !s.endsWith(".") &&
+      !s.endsWith(" ") &&
       /^[\x20-\x7e]+$/.test(s) &&
-      !/[\\:*?"<>|]/.test(s),
+      !/[\\:*?"<>|]/.test(s) &&
+      s.toLowerCase() !== RESERVED_META_FILE &&
+      !isWindowsReservedSegment(s),
   );
 }
 
@@ -111,22 +142,113 @@ function decodeUtf8Strict(buf, label) {
   }
 }
 
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function assertNotSymlink(p, label = p) {
+  const st = lstatOrNull(p);
+  if (st && st.isSymbolicLink()) {
+    throw new Error(`refusing to traverse or mutate symlink: ${label}`);
+  }
+  return st;
+}
+
+function assertStrictChild(baseDir, targetPath, label) {
+  const baseResolved = resolve(baseDir);
+  const targetResolved = resolve(targetPath);
+  if (targetResolved === baseResolved || !targetResolved.startsWith(baseResolved + sep)) {
+    throw new Error(`path escaped boundary ${baseResolved}: ${label}`);
+  }
+}
+
+/**
+ * Ensures `baseDir` (if present) is a real non-symlink directory and none of the
+ * relative path components beneath it are symlinks.
+ */
+function assertNoSymlinkPath(baseDir, relSegments = []) {
+  const rootStat = assertNotSymlink(baseDir, baseDir);
+  if (rootStat && !rootStat.isDirectory()) {
+    throw new Error(`expected directory, got non-directory: ${baseDir}`);
+  }
+  let cur = resolve(baseDir);
+  for (const seg of relSegments) {
+    cur = join(cur, seg);
+    assertStrictChild(baseDir, cur, relSegments.join("/"));
+    assertNotSymlink(cur, cur);
+  }
+  return cur;
+}
+
+function writeFileAtomicExclusive(targetPath, data) {
+  const dir = dirname(targetPath);
+  assertNoSymlinkPath(dir);
+  assertNotSymlink(targetPath, targetPath);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const suffix = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const tmpPath = join(dir, `.tmp-${suffix}`);
+    try {
+      writeFileSync(tmpPath, data, { flag: "wx" });
+      try {
+        renameSync(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        rmSync(tmpPath, { force: true });
+        throw err;
+      }
+    } catch (err) {
+      if (err && err.code === "EEXIST") continue;
+      throw err;
+    }
+  }
+  throw new Error(`failed to allocate exclusive temp file for ${targetPath}`);
+}
+
 function listFiles(dir, base = dir) {
   const out = [];
-  if (!existsSync(dir)) return out;
+  const rootStat = assertNotSymlink(dir, dir);
+  if (!rootStat) return out;
+  if (!rootStat.isDirectory()) {
+    throw new Error(`expected directory while scanning: ${dir}`);
+  }
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.isSymbolicLink()) {
-      throw new Error(`symlinks are forbidden in curated skills: ${join(dir, e.name)}`);
-    }
     const p = join(dir, e.name);
+    if (e.isSymbolicLink()) {
+      throw new Error(`symlinks are forbidden in curated skills: ${p}`);
+    }
     if (e.isDirectory()) {
       if (JUNK_DIRS.has(e.name)) continue;
       out.push(...listFiles(p, base));
-    } else if (e.isFile() && !JUNK_FILES.has(e.name)) {
+    } else if (e.isFile()) {
+      if (JUNK_FILES.has(e.name)) continue;
       out.push(relative(base, p).split("\\").join("/"));
+    } else {
+      throw new Error(`unsupported special file in curated skills: ${p}`);
     }
   }
   return out;
+}
+
+function assertNoCaseFoldDuplicates(paths, context) {
+  const seen = new Map();
+  for (const p of paths) {
+    const lower = p.toLowerCase();
+    const prev = seen.get(lower);
+    if (prev !== undefined) {
+      throw new Error(`${context}: duplicate or case-colliding path "${p}" vs "${prev}"`);
+    }
+    seen.set(lower, p);
+  }
+}
+
+function expectedRemoteUrl(k) {
+  const base = k.dir.replace(/^\/+|\/+$/g, "");
+  return `https://github.com/${k.repo}/tree/${k.commit}${base ? `/${base}` : ""}`;
 }
 
 function githubToken() {
@@ -153,16 +275,44 @@ function hasProxyEnv() {
   );
 }
 
-function curlGet(url, headers) {
-  const args = ["-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "60"];
-  for (const [k, v] of Object.entries(headers)) {
-    args.push("-H", `${k}: ${v}`);
+/**
+ * Formats HTTP headers into a curl `-K -` stdin config so Authorization tokens
+ * are never exposed in process argv or `execFileSync` error summaries.
+ */
+export function buildCurlConfig(headers) {
+  const lines = [];
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (/[\r\n]/.test(k) || /[\r\n]/.test(String(v))) {
+      throw new Error(`invalid header containing newline: ${k}`);
+    }
+    const escaped = `${k}: ${String(v)}`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    lines.push(`header = "${escaped}"`);
   }
-  args.push(url);
-  return execFileSync("curl", args, {
-    maxBuffer: 32 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return `${lines.join("\n")}\n`;
+}
+
+export function sanitizeSecretText(text) {
+  return String(text || "")
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]+/gi, "Bearer [REDACTED]")
+    .replace(/(Authorization\s*[:=]\s*)[^\r\n"']+/gi, "$1[REDACTED]");
+}
+
+function curlGet(url, headers) {
+  const args = ["-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "60", "-K", "-", url];
+  const input = buildCurlConfig(headers);
+  try {
+    return execFileSync("curl", args, {
+      input,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (err) {
+    const status = err && typeof err.status === "number" ? err.status : "unknown";
+    const detail = err?.stderr ? sanitizeSecretText(err.stderr.toString("utf8").trim()) : "";
+    throw new Error(
+      `curl request failed for ${url} (exit ${status})${detail ? `: ${detail.slice(0, 300)}` : ""}`,
+    );
+  }
 }
 
 async function defaultHttpGet(url, { json = false, auth = "" } = {}) {
@@ -170,7 +320,7 @@ async function defaultHttpGet(url, { json = false, auth = "" } = {}) {
   if (auth && url.startsWith("https://api.github.com/")) {
     headers.Authorization = `Bearer ${auth}`;
   }
-  // Node 22 built-in fetch does not read https_proxy env automatically; prefer curl when proxy env is set.
+  // Node 22 built-in fetch does not honor https_proxy env automatically; use curl -K - when proxy env is set.
   if (hasProxyEnv()) {
     const buf = curlGet(url, headers);
     return json ? JSON.parse(buf.toString("utf8")) : buf;
@@ -180,12 +330,11 @@ async function defaultHttpGet(url, { json = false, auth = "" } = {}) {
     if (!r.ok) throw new Error(`${url} -> HTTP ${r.status}`);
     return json ? r.json() : Buffer.from(await r.arrayBuffer());
   } catch (err) {
-    // Retry via curl as a fallback for TLS/proxy environments where undici fails.
     try {
       const buf = curlGet(url, headers);
       return json ? JSON.parse(buf.toString("utf8")) : buf;
     } catch {
-      throw err;
+      throw new Error(sanitizeSecretText(err?.message || String(err)));
     }
   }
 }
@@ -211,20 +360,23 @@ function assertAllowedLicense(license, context) {
   }
 }
 
-function entryFiles(k, entriesDir, readEntry = readFileSync) {
-  const skillMdPath = join(entriesDir, k.entry);
+function entryFiles(k, entriesDir, readEntry = readFileSync, maxFileBytes = MAX_FILE_BYTES) {
+  assertNoSymlinkPath(entriesDir, k.entry.split("/"));
+  const skillMdPath = join(entriesDir, ...k.entry.split("/"));
   const skillMdData = readEntry(skillMdPath);
-  if (skillMdData.length > MAX_FILE_BYTES) {
-    throw new Error(`${k.name}: entry ${k.entry} exceeds ${MAX_FILE_BYTES} bytes`);
+  if (skillMdData.length > maxFileBytes) {
+    throw new Error(`${k.name}: entry ${k.entry} exceeds ${maxFileBytes} bytes`);
   }
   decodeUtf8Strict(skillMdData, `${k.name}/${k.entry}`);
   const files = [{ path: "SKILL.md", source: k.entry, data: skillMdData }];
 
   function addAttachment(owner, relPath) {
+    if (!validSkillName(owner)) throw new Error(`${k.name}: invalid attachment owner "${owner}"`);
     if (!validRel(relPath)) throw new Error(`${k.name}: invalid attachment path "${relPath}"`);
+    assertNoSymlinkPath(entriesDir, [owner, ...relPath.split("/")]);
     const data = readEntry(join(entriesDir, owner, ...relPath.split("/")));
-    if (data.length > MAX_FILE_BYTES) {
-      throw new Error(`${k.name}: attachment "${relPath}" exceeds ${MAX_FILE_BYTES} bytes`);
+    if (data.length > maxFileBytes) {
+      throw new Error(`${k.name}: attachment "${relPath}" exceeds ${maxFileBytes} bytes`);
     }
     decodeUtf8Strict(data, `${k.name}/${relPath}`);
     files.push({ path: relPath, source: `${owner}/${relPath}`, data });
@@ -234,7 +386,7 @@ function entryFiles(k, entriesDir, readEntry = readFileSync) {
     if (!/^[a-z][a-z0-9_-]*$/.test(folder) || folder === k.into) {
       throw new Error(`${k.name}: invalid extras folder "${folder}"`);
     }
-    const dir = join(entriesDir, k.name, folder);
+    const dir = assertNoSymlinkPath(entriesDir, [k.name, folder]);
     for (const rel of listFiles(dir).sort()) {
       if (SKIP_FILE_RE.test(rel)) continue;
       addAttachment(k.name, `${folder}/${rel}`);
@@ -249,13 +401,17 @@ function entryFiles(k, entriesDir, readEntry = readFileSync) {
       !rest.length ||
       !(k.extras || []).includes(folder) ||
       SKIP_FILE_RE.test(relPath) ||
-      files.some((f) => f.path === relPath)
+      files.some((f) => f.path.toLowerCase() === relPath.toLowerCase())
     ) {
       throw new Error(`${k.name}: invalid or duplicate shared attachment "${source}"`);
     }
     addAttachment(owner, relPath);
   }
 
+  assertNoCaseFoldDuplicates(
+    files.map((f) => f.path),
+    `${k.name} composite entries`,
+  );
   return files;
 }
 
@@ -264,7 +420,7 @@ function resolveLocalLicenseBuffer(k, entriesDir, existingFiles) {
   if (typeof k.license.text === "string" && k.license.text.trim()) {
     return Buffer.from(k.license.text, "utf8");
   }
-  const sharedEntryLicense = join(entriesDir, k.license.file);
+  const sharedEntryLicense = assertNoSymlinkPath(entriesDir, [k.license.file]);
   if (existsSync(sharedEntryLicense)) {
     return readFileSync(sharedEntryLicense);
   }
@@ -273,11 +429,44 @@ function resolveLocalLicenseBuffer(k, entriesDir, existingFiles) {
   );
 }
 
+function parseManifestStrict(manifestPath) {
+  assertNotSymlink(manifestPath, manifestPath);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("manifest.json must be a JSON object");
+  }
+  if (manifest.version !== MANIFEST_VERSION) {
+    throw new Error(
+      `unsupported manifest.json version "${String(manifest.version)}" (expected ${MANIFEST_VERSION})`,
+    );
+  }
+  if (!Array.isArray(manifest.skills)) {
+    throw new Error("manifest.json skills must be an array");
+  }
+  const seenLower = new Map();
+  for (const s of manifest.skills) {
+    if (!s || typeof s !== "object" || !validSkillName(s.name)) {
+      throw new Error(`manifest.json contains invalid skill name "${String(s?.name)}"`);
+    }
+    const lower = s.name.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw new Error(`manifest.json contains duplicate skill name "${s.name}"`);
+    }
+    seenLower.set(lower, s.name);
+  }
+  return manifest;
+}
+
 export function readSources(options = {}) {
-  const { sourcesPath, entriesDir } = resolvePaths(options.curatedDir);
+  const { curatedDir, sourcesPath, entriesDir } = resolvePaths(options.curatedDir);
+  assertNoSymlinkPath(curatedDir);
+  assertNotSymlink(sourcesPath, sourcesPath);
   const src = JSON.parse(readFileSync(sourcesPath, "utf8"));
+  if (!src || typeof src !== "object" || !Array.isArray(src.sources)) {
+    throw new Error("sources.json must contain a sources array");
+  }
   const skills = [];
-  for (const s of src.sources || []) {
+  for (const s of src.sources) {
     assertAllowedLicense(s.license, s.repo || "<unknown repo>");
     for (const k of s.skills || []) {
       skills.push({
@@ -290,7 +479,12 @@ export function readSources(options = {}) {
         hint: k.hint,
         ...(Array.isArray(k.include) ? { include: k.include } : {}),
         ...(k.entry
-          ? { entry: k.entry, into: k.into || "references", extras: k.extras || [], shared: k.shared || [] }
+          ? {
+              entry: k.entry,
+              into: k.into || "references",
+              extras: k.extras || [],
+              shared: k.shared || [],
+            }
           : {}),
         ...(Array.isArray(s.license?.notice) ? { notice: s.license.notice } : {}),
         ...(s.local ? { local: true } : {}),
@@ -299,13 +493,16 @@ export function readSources(options = {}) {
     }
   }
 
-  const names = new Set();
+  const seenLower = new Map();
   for (const k of skills) {
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(k.name)) {
-      throw new Error(`invalid skill name (lowercase alnum . _ -, <=64): ${k.name}`);
+    if (!validSkillName(k.name)) {
+      throw new Error(`invalid skill name (portable lowercase alnum . _ -, <=64): ${k.name}`);
     }
-    if (names.has(k.name)) throw new Error(`duplicate skill name: ${k.name}`);
-    names.add(k.name);
+    const lower = k.name.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw new Error(`duplicate or case-colliding skill name: ${k.name} vs ${seenLower.get(lower)}`);
+    }
+    seenLower.set(lower, k.name);
 
     if (!k.category || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(k.category)) {
       throw new Error(`${k.name}: invalid or missing category "${k.category}"`);
@@ -324,7 +521,8 @@ export function readSources(options = {}) {
         throw new Error(`${k.name}: local skill commit must be "local" (got "${k.commit}")`);
       }
       if (!validRel(k.dir)) throw new Error(`${k.name}: invalid local dir "${k.dir}"`);
-      if (!existsSync(join(entriesDir, ...k.dir.split("/"), "SKILL.md"))) {
+      const skillMd = assertNoSymlinkPath(entriesDir, [...k.dir.split("/"), "SKILL.md"]);
+      if (!existsSync(skillMd)) {
         throw new Error(`${k.name}: local dir entries/${k.dir}/ is missing SKILL.md`);
       }
     } else {
@@ -341,30 +539,36 @@ export function readSources(options = {}) {
 
     if (k.entry) {
       if (!validRel(k.entry)) throw new Error(`${k.name}: invalid entry path "${k.entry}"`);
-      if (!existsSync(join(entriesDir, ...k.entry.split("/")))) {
+      const entryFile = assertNoSymlinkPath(entriesDir, k.entry.split("/"));
+      if (!existsSync(entryFile)) {
         throw new Error(`${k.name}: entry "${k.entry}" not found under ${entriesDir}`);
       }
-      if (!/^[a-z0-9][a-z0-9._-]*$/.test(k.into)) {
+      if (!/^[a-z0-9][a-z0-9._-]*$/.test(k.into) || !validRel(k.into)) {
         throw new Error(`${k.name}: into must be a single lowercase directory segment, got "${k.into}"`);
       }
     }
+
+    const seenNotice = new Set();
     for (const noticePath of k.notice || []) {
       if (!validRel(noticePath)) throw new Error(`${k.name}: invalid notice path "${noticePath}"`);
+      const nl = noticePath.toLowerCase();
+      if (seenNotice.has(nl)) throw new Error(`${k.name}: duplicate notice path "${noticePath}"`);
+      seenNotice.add(nl);
     }
   }
   return skills;
 }
 
-function buildLocalSkillFiles(k, entriesDir) {
-  const base = join(entriesDir, ...k.dir.split("/"));
+function buildLocalSkillFiles(k, entriesDir, maxFileBytes = MAX_FILE_BYTES) {
+  const base = assertNoSymlinkPath(entriesDir, k.dir.split("/"));
   const files = listFiles(base)
     .filter((rel) => !SKIP_FILE_RE.test(rel) && !JUNK_FILES.has(rel.split("/").pop()))
     .sort()
     .map((rel) => {
       if (!validRel(rel)) throw new Error(`${k.name}: invalid relative path "${rel}"`);
       const data = readFileSync(join(base, ...rel.split("/")));
-      if (data.length > MAX_FILE_BYTES) {
-        throw new Error(`${k.name}/${rel} exceeds ${MAX_FILE_BYTES} bytes (${data.length})`);
+      if (data.length > maxFileBytes) {
+        throw new Error(`${k.name}/${rel} exceeds ${maxFileBytes} bytes (${data.length})`);
       }
       decodeUtf8Strict(data, `${k.name}/${rel}`);
       return { path: rel, data };
@@ -372,12 +576,17 @@ function buildLocalSkillFiles(k, entriesDir) {
 
   const licBuf = resolveLocalLicenseBuffer(k, entriesDir, files);
   if (licBuf) {
-    if (licBuf.length > MAX_FILE_BYTES) {
-      throw new Error(`${k.name}/${k.license.file} exceeds ${MAX_FILE_BYTES} bytes`);
+    if (licBuf.length > maxFileBytes) {
+      throw new Error(`${k.name}/${k.license.file} exceeds ${maxFileBytes} bytes`);
     }
     decodeUtf8Strict(licBuf, `${k.name}/${k.license.file}`);
     files.push({ path: k.license.file, data: licBuf });
   }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  assertNoCaseFoldDuplicates(
+    files.map((f) => f.path),
+    `${k.name} local files`,
+  );
   return files;
 }
 
@@ -405,6 +614,54 @@ function manifestSkillRecord(k, files, url) {
   };
 }
 
+async function fetchVerifiedTreeBlob({ tree, repo, commit, repoPath, label, httpGet, maxFileBytes }) {
+  const blob = (tree.tree || []).find((t) => t.type === "blob" && t.path === repoPath);
+  if (!blob) {
+    throw new Error(`${label}: ${repo}@${commit} is missing pinned blob "${repoPath}"`);
+  }
+  if (typeof blob.size === "number" && blob.size > maxFileBytes) {
+    throw new Error(`${label}: pinned blob "${repoPath}" (${blob.size} bytes) exceeds ${maxFileBytes}`);
+  }
+  const rawUrl = `https://raw.githubusercontent.com/${repo}/${commit}/${repoPath
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/")}`;
+  const data = await httpGet(rawUrl);
+  if (data.length > maxFileBytes) {
+    throw new Error(`${label}: fetched "${repoPath}" exceeds ${maxFileBytes} bytes (${data.length})`);
+  }
+  if (gitBlobSha(data) !== blob.sha) {
+    throw new Error(`${label}: fetched "${repoPath}" does not match pinned commit git blob sha1`);
+  }
+  decodeUtf8Strict(data, label);
+  return data;
+}
+
+function swapDirAtomic(stageDir, targetDir, backupDir) {
+  const targetStat = lstatOrNull(targetDir);
+  if (targetStat && targetStat.isSymbolicLink()) {
+    throw new Error(`refusing to replace symlink target: ${targetDir}`);
+  }
+  if (targetStat) {
+    renameSync(targetDir, backupDir);
+    try {
+      renameSync(stageDir, targetDir);
+    } catch (swapErr) {
+      try {
+        renameSync(backupDir, targetDir);
+      } catch (rollbackErr) {
+        throw new Error(
+          `swap failed (${swapErr.message}) AND rollback failed (${rollbackErr.message}); backup preserved at ${backupDir}`,
+        );
+      }
+      throw swapErr;
+    }
+    rmSync(backupDir, { recursive: true, force: true });
+  } else {
+    renameSync(stageDir, targetDir);
+  }
+}
+
 export async function vendorBundle(options = {}) {
   const { curatedDir, entriesDir, vendorDir, manifestPath } = resolvePaths(options.curatedDir);
   const httpGet = options.httpGet || defaultHttpGet;
@@ -412,31 +669,28 @@ export async function vendorBundle(options = {}) {
   const maxTotalBytes = options.maxTotalBytes ?? MAX_TOTAL_BYTES;
   const log = options.quiet ? () => {} : (msg) => console.log(msg);
 
+  assertNoSymlinkPath(curatedDir);
+  assertNoSymlinkPath(vendorDir);
   const skills = readSources({ curatedDir });
   const auth = options.auth ?? githubToken();
 
   mkdirSync(curatedDir, { recursive: true });
-  const stageDir = join(curatedDir, `.vendor-staging-${process.pid}`);
-  for (const e of readdirSync(curatedDir, { withFileTypes: true })) {
-    if (e.isDirectory() && e.name.startsWith(".vendor-staging-")) {
-      rmSync(join(curatedDir, e.name), { recursive: true, force: true });
-    }
-  }
-  mkdirSync(stageDir, { recursive: true });
+  const txnRoot = mkdtempSync(join(curatedDir, ".vendor-txn-"));
+  const stagedVendor = join(txnRoot, "vendor");
+  const backupVendor = join(txnRoot, "vendor.old");
+  mkdirSync(stagedVendor, { recursive: true });
 
   const trees = new Map();
-  const manifest = { version: 1, skills: [] };
+  const manifest = { version: MANIFEST_VERSION, skills: [] };
   let total = 0;
 
   try {
     for (const k of skills) {
       if (k.local) {
-        const files = buildLocalSkillFiles(k, entriesDir);
+        const files = buildLocalSkillFiles(k, entriesDir, maxFileBytes);
         for (const f of files) {
-          if (f.data.length > maxFileBytes) {
-            throw new Error(`${k.name}/${f.path} exceeds ${maxFileBytes} bytes`);
-          }
-          const out = join(stageDir, k.name, ...f.path.split("/"));
+          const out = join(stagedVendor, k.name, ...f.path.split("/"));
+          assertStrictChild(stagedVendor, out, `${k.name}/${f.path}`);
           mkdirSync(dirname(out), { recursive: true });
           writeFileSync(out, f.data);
           total += f.data.length;
@@ -487,18 +741,15 @@ export async function vendorBundle(options = {}) {
         if (!validRel(rel)) {
           throw new Error(`${k.name}: invalid upstream relative path "${rel}"`);
         }
-        const rawUrl = `https://raw.githubusercontent.com/${k.repo}/${k.commit}/${b.path
-          .split("/")
-          .map(encodeURIComponent)
-          .join("/")}`;
-        const data = await httpGet(rawUrl);
-        if (data.length > maxFileBytes) {
-          throw new Error(`${k.name}/${rel} exceeds ${maxFileBytes} bytes (${data.length})`);
-        }
-        if (gitBlobSha(data) !== b.sha) {
-          throw new Error(`${k.name}/${rel}: fetched bytes do not match pinned commit git blob sha1`);
-        }
-        decodeUtf8Strict(data, `${k.name}/${rel}`);
+        const data = await fetchVerifiedTreeBlob({
+          tree,
+          repo: k.repo,
+          commit: k.commit,
+          repoPath: b.path,
+          label: `${k.name}/${rel}`,
+          httpGet,
+          maxFileBytes,
+        });
         const dst = k.entry ? `${k.into}/${rel}` : rel;
         if (!validRel(dst)) {
           throw new Error(`${k.name}: invalid staged relative path "${dst}"`);
@@ -507,26 +758,22 @@ export async function vendorBundle(options = {}) {
       }
 
       if (k.entry) {
-        for (const ef of entryFiles(k, entriesDir)) {
-          if (ef.data.length > maxFileBytes) {
-            throw new Error(`${k.name}/${ef.path} exceeds ${maxFileBytes} bytes`);
-          }
+        for (const ef of entryFiles(k, entriesDir, readFileSync, maxFileBytes)) {
           files.push({ path: ef.path, data: ef.data });
         }
       }
 
       for (const noticePath of k.notice || []) {
         if (!files.some((f) => f.path === noticePath)) {
-          const data = await httpGet(
-            `https://raw.githubusercontent.com/${k.repo}/${k.commit}/${noticePath
-              .split("/")
-              .map(encodeURIComponent)
-              .join("/")}`,
-          );
-          if (data.length > maxFileBytes) {
-            throw new Error(`${k.name}/${noticePath} exceeds ${maxFileBytes} bytes`);
-          }
-          decodeUtf8Strict(data, `${k.name}/${noticePath}`);
+          const data = await fetchVerifiedTreeBlob({
+            tree,
+            repo: k.repo,
+            commit: k.commit,
+            repoPath: noticePath,
+            label: `${k.name}/${noticePath}`,
+            httpGet,
+            maxFileBytes,
+          });
           files.push({ path: noticePath, data });
         }
       }
@@ -535,11 +782,15 @@ export async function vendorBundle(options = {}) {
         const lic =
           typeof k.license.text === "string" && k.license.text.trim()
             ? Buffer.from(k.license.text, "utf8")
-            : await httpGet(
-                `https://raw.githubusercontent.com/${k.repo}/${k.commit}/${encodeURIComponent(
-                  k.license.file,
-                )}`,
-              );
+            : await fetchVerifiedTreeBlob({
+                tree,
+                repo: k.repo,
+                commit: k.commit,
+                repoPath: k.license.file,
+                label: `${k.name}/${k.license.file}`,
+                httpGet,
+                maxFileBytes,
+              });
         if (lic.length > maxFileBytes) {
           throw new Error(`${k.name}/${k.license.file} exceeds ${maxFileBytes} bytes`);
         }
@@ -547,15 +798,20 @@ export async function vendorBundle(options = {}) {
         files.push({ path: k.license.file, data: lic });
       }
 
+      assertNoCaseFoldDuplicates(
+        files.map((f) => f.path),
+        k.name,
+      );
+
       for (const f of files) {
-        const out = join(stageDir, k.name, ...f.path.split("/"));
+        const out = join(stagedVendor, k.name, ...f.path.split("/"));
+        assertStrictChild(stagedVendor, out, `${k.name}/${f.path}`);
         mkdirSync(dirname(out), { recursive: true });
         writeFileSync(out, f.data);
         total += f.data.length;
       }
 
-      const url = `https://github.com/${k.repo}/tree/${k.commit}${base ? `/${base}` : ""}`;
-      manifest.skills.push(manifestSkillRecord(k, files, url));
+      manifest.skills.push(manifestSkillRecord(k, files, expectedRemoteUrl(k)));
       const kb = (files.reduce((n, f) => n + f.data.length, 0) / 1024).toFixed(0);
       log(`✓ ${k.name}  ${files.length} files  ${kb} KB  <- ${k.repo}@${k.commit.slice(0, 7)}`);
       for (const s of skipped) log(`    skipped ${s}`);
@@ -567,15 +823,9 @@ export async function vendorBundle(options = {}) {
 
     manifest.skills.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
-    mkdirSync(vendorDir, { recursive: true });
-    for (const e of readdirSync(vendorDir, { withFileTypes: true })) {
-      rmSync(join(vendorDir, e.name), { recursive: true, force: true });
-    }
-    for (const e of readdirSync(stageDir, { withFileTypes: true })) {
-      renameSync(join(stageDir, e.name), join(vendorDir, e.name));
-    }
-    rmSync(stageDir, { recursive: true, force: true });
-    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    // Atomically replace vendorDir with the verified staged tree, then commit manifest.json.
+    swapDirAtomic(stagedVendor, vendorDir, backupVendor);
+    writeFileAtomicExclusive(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     log(
       `\nVendored ${manifest.skills.length} skills, ${(total / 1024).toFixed(0)} KB -> ${relative(
         process.cwd(),
@@ -583,9 +833,11 @@ export async function vendorBundle(options = {}) {
       )}`,
     );
     return { manifest, totalBytes: total };
-  } catch (err) {
-    rmSync(stageDir, { recursive: true, force: true });
-    throw err;
+  } finally {
+    // Only remove our own transaction workspace if it still exists (preserve if rollback failed and left backup).
+    if (!existsSync(backupVendor)) {
+      rmSync(txnRoot, { recursive: true, force: true });
+    }
   }
 }
 
@@ -596,11 +848,19 @@ export function checkBundle(options = {}) {
   const maxTotalBytes = options.maxTotalBytes ?? MAX_TOTAL_BYTES;
   const problems = [];
 
+  try {
+    assertNoSymlinkPath(curatedDir);
+    assertNoSymlinkPath(entriesDir);
+    assertNoSymlinkPath(vendorDir);
+  } catch (e) {
+    return [e.message];
+  }
+
   let manifest;
   try {
-    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest = parseManifestStrict(manifestPath);
   } catch (e) {
-    return [`manifest.json unreadable: ${e.message}`];
+    return [`manifest.json invalid: ${e.message}`];
   }
 
   let wanted = [];
@@ -610,7 +870,7 @@ export function checkBundle(options = {}) {
     problems.push(`sources.json invalid: ${e.message}`);
   }
 
-  const byName = new Map((manifest.skills || []).map((s) => [s.name, s]));
+  const byName = new Map(manifest.skills.map((s) => [s.name, s]));
 
   for (const k of wanted) {
     const m = byName.get(k.name);
@@ -626,8 +886,12 @@ export function checkBundle(options = {}) {
     if (m.license !== k.license.spdx || m.licenseFile !== k.license.file) {
       problems.push(`${k.name}.license: sources.json and manifest.json disagree`);
     }
-    if (k.local && (m.url || "") !== (k.url || "")) {
-      problems.push(`${k.name}.url: sources.json and manifest.json disagree`);
+    if (k.local) {
+      if ((m.url || "") !== (k.url || "")) {
+        problems.push(`${k.name}.url: sources.json and manifest.json disagree`);
+      }
+    } else if (m.url !== expectedRemoteUrl(k)) {
+      problems.push(`${k.name}.url: manifest URL "${m.url}" does not match expected pinned URL`);
     }
     if (JSON.stringify(m.include ?? null) !== JSON.stringify(k.include ?? null)) {
       problems.push(`${k.name}.include: sources.json and manifest.json disagree`);
@@ -635,31 +899,67 @@ export function checkBundle(options = {}) {
     if ((m.entry ?? null) !== (k.entry ?? null) || (m.into ?? null) !== (k.entry ? k.into : null)) {
       problems.push(`${k.name}.entry/into: sources.json and manifest.json disagree`);
     }
+    if (JSON.stringify(m.notice ?? null) !== JSON.stringify(k.notice ?? null)) {
+      problems.push(`${k.name}.notice: sources.json and manifest.json disagree`);
+    }
+
     if (k.local) {
-      const srcDir = join(entriesDir, ...k.dir.split("/"));
-      for (const rel of existsSync(srcDir) ? listFiles(srcDir) : []) {
-        if (SKIP_FILE_RE.test(rel)) continue;
-        const packed = join(vendorDir, k.name, ...rel.split("/"));
-        if (!existsSync(packed) || !readFileSync(join(srcDir, ...rel.split("/"))).equals(readFileSync(packed))) {
-          problems.push(`${k.name}: entries/${k.dir}/${rel} differs from vendor/${k.name}/${rel} — run --sync-local`);
+      try {
+        const expectedLocal = buildLocalSkillFiles(k, entriesDir, maxFileBytes);
+        for (const f of expectedLocal) {
+          const packed = join(vendorDir, k.name, ...f.path.split("/"));
+          if (!existsSync(packed) || !f.data.equals(readFileSync(packed))) {
+            problems.push(
+              `${k.name}: local source for ${f.path} differs from vendor/${k.name}/${f.path} — run --sync-local`,
+            );
+          }
         }
+      } catch (e) {
+        problems.push(`${k.name}: ${e.message}`);
+      }
+    } else if (typeof k.license.text === "string" && k.license.text.trim()) {
+      const packedLic = join(vendorDir, k.name, k.license.file);
+      const expectedLic = Buffer.from(k.license.text, "utf8");
+      if (!existsSync(packedLic) || !expectedLic.equals(readFileSync(packedLic))) {
+        problems.push(
+          `${k.name}: vendor/${k.name}/${k.license.file} differs from sources.json license.text`,
+        );
       }
     }
+
     if (k.entry) {
-      const expected = entryFiles(k, entriesDir, readEntry);
-      for (const f of expected) {
-        const packed = join(vendorDir, k.name, ...f.path.split("/"));
-        if (!existsSync(packed) || !f.data.equals(readFileSync(packed))) {
-          problems.push(`${k.name}: entries/${f.source} differs from vendor/${k.name}/${f.path} — run --sync-local`);
+      try {
+        const expected = entryFiles(k, entriesDir, readEntry, maxFileBytes);
+        for (const f of expected) {
+          const packed = join(vendorDir, k.name, ...f.path.split("/"));
+          if (!existsSync(packed) || !f.data.equals(readFileSync(packed))) {
+            problems.push(
+              `${k.name}: entries/${f.source} differs from vendor/${k.name}/${f.path} — run --sync-local`,
+            );
+          }
         }
+        if (
+          JSON.stringify(m.extras || []) !== JSON.stringify(k.extras || []) ||
+          JSON.stringify(m.shared || []) !== JSON.stringify(k.shared || []) ||
+          (m.files || []).some(
+            (f) => (k.extras || []).includes(f.path.split("/")[0]) && !expected.some((e) => e.path === f.path),
+          )
+        ) {
+          problems.push(`${k.name}: composite extras/shared list out of sync with manifest`);
+        }
+      } catch (e) {
+        problems.push(`${k.name}: ${e.message}`);
       }
-      if (
-        JSON.stringify(m.extras || []) !== JSON.stringify(k.extras || []) ||
-        (m.files || []).some(
-          (f) => (k.extras || []).includes(f.path.split("/")[0]) && !expected.some((e) => e.path === f.path),
-        )
-      ) {
-        problems.push(`${k.name}: composite extras list out of sync with manifest`);
+    }
+
+    for (const noticePath of k.notice || []) {
+      const listedPaths = (m.files || []).map((f) => f.path);
+      if (!listedPaths.includes(noticePath)) {
+        problems.push(`${k.name}: declared notice file ${noticePath} missing from manifest`);
+      }
+      const absNotice = join(vendorDir, k.name, ...noticePath.split("/"));
+      if (!existsSync(absNotice)) {
+        problems.push(`${k.name}: declared notice file ${noticePath} missing on disk`);
       }
     }
   }
@@ -670,30 +970,38 @@ export function checkBundle(options = {}) {
     }
   }
 
-  if (!existsSync(vendorDir) || !statSync(vendorDir).isDirectory()) {
-    problems.push(`vendor directory missing: ${vendorDir}`);
+  const vendorStat = lstatOrNull(vendorDir);
+  if (!vendorStat || !vendorStat.isDirectory() || vendorStat.isSymbolicLink()) {
+    problems.push(`vendor directory missing or invalid: ${vendorDir}`);
     return problems;
   }
 
-  const dirs = readdirSync(vendorDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name);
-  for (const d of dirs) {
-    if (!byName.has(d)) problems.push(`vendor/${d}: directory not listed in manifest.json`);
+  for (const e of readdirSync(vendorDir, { withFileTypes: true })) {
+    if (e.isSymbolicLink()) {
+      problems.push(`vendor/${e.name}: symlinks are forbidden inside vendor/`);
+    } else if (e.isDirectory()) {
+      if (!byName.has(e.name)) problems.push(`vendor/${e.name}: directory not listed in manifest.json`);
+    } else {
+      problems.push(`vendor/${e.name}: unexpected non-directory entry in vendor/`);
+    }
   }
 
   let totalBytes = 0;
-  for (const m of manifest.skills || []) {
+  for (const m of manifest.skills) {
     if (!ALLOWED_LICENSES.has(m.license) || BLOCKED_LICENSES.has(m.license)) {
       problems.push(`${m.name}: disallowed license "${m.license}" in manifest.json`);
     }
     if (!m.local && !/^[0-9a-f]{40}$/.test(m.commit || "")) {
       problems.push(`${m.name}: external skill commit is not a 40-char SHA: "${m.commit}"`);
     }
+    if (!validRel(m.licenseFile) || m.licenseFile.includes("/")) {
+      problems.push(`${m.name}: invalid licenseFile "${m.licenseFile}"`);
+    }
 
     const base = join(vendorDir, m.name);
-    if (!existsSync(base) || !statSync(base).isDirectory()) {
-      problems.push(`${m.name}: vendor directory missing`);
+    const baseStat = lstatOrNull(base);
+    if (!baseStat || !baseStat.isDirectory() || baseStat.isSymbolicLink()) {
+      problems.push(`${m.name}: vendor directory missing or invalid`);
       continue;
     }
 
@@ -705,9 +1013,16 @@ export function checkBundle(options = {}) {
       continue;
     }
 
-    const listed = (m.files || []).map((f) => f.path).sort();
+    const listed = (m.files || []).map((f) => f.path);
+    try {
+      assertNoCaseFoldDuplicates(listed, `${m.name} manifest.files`);
+    } catch (e) {
+      problems.push(e.message);
+    }
+
+    const listedSet = new Set(listed);
     for (const p of onDisk) {
-      if (!listed.includes(p)) {
+      if (!listedSet.has(p)) {
         problems.push(`${m.name}/${p}: file on disk is not listed in manifest.json`);
       }
     }
@@ -719,8 +1034,10 @@ export function checkBundle(options = {}) {
         continue;
       }
       const p = join(base, ...f.path.split("/"));
-      if (!existsSync(p)) {
-        problems.push(`${m.name}/${f.path}: listed in manifest.json but missing on disk`);
+      assertStrictChild(base, p, `${m.name}/${f.path}`);
+      const st = lstatOrNull(p);
+      if (!st || !st.isFile() || st.isSymbolicLink()) {
+        problems.push(`${m.name}/${f.path}: listed in manifest.json but missing or not a regular file`);
         continue;
       }
       const data = readFileSync(p);
@@ -742,8 +1059,8 @@ export function checkBundle(options = {}) {
       files.push({ path: f.path, data });
     }
 
-    if (!listed.includes("SKILL.md")) problems.push(`${m.name}: missing SKILL.md`);
-    if (!listed.includes(m.licenseFile)) {
+    if (!listedSet.has("SKILL.md")) problems.push(`${m.name}: missing SKILL.md`);
+    if (!listedSet.has(m.licenseFile)) {
       problems.push(`${m.name}: missing license file ${m.licenseFile}`);
     }
     if (contentHash(files) !== m.hash) {
@@ -765,117 +1082,160 @@ export function syncLocalBundle(options = {}) {
   const maxFileBytes = opts.maxFileBytes ?? MAX_FILE_BYTES;
   const maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
 
+  assertNoSymlinkPath(curatedDir);
+  assertNoSymlinkPath(entriesDir);
+  assertNoSymlinkPath(vendorDir);
+
   const manifest = existsSync(manifestPath)
-    ? JSON.parse(readFileSync(manifestPath, "utf8"))
-    : { version: 1, skills: [] };
-  const byName = new Map((manifest.skills || []).map((s) => [s.name, s]));
+    ? parseManifestStrict(manifestPath)
+    : { version: MANIFEST_VERSION, skills: [] };
+  const byName = new Map(manifest.skills.map((s) => [s.name, s]));
   const sources = readSources({ curatedDir });
 
   if (only && !sources.some((k) => k.name === only && (k.local || k.entry))) {
     throw new Error(`no local or composite entry skill named "${only}"`);
   }
 
+  // Validate every existing entry in manifest before mutating or deleting anything on disk.
+  for (const name of byName.keys()) {
+    if (!validSkillName(name)) {
+      throw new Error(`refusing to sync with invalid skill name in existing manifest: "${name}"`);
+    }
+    assertNoSymlinkPath(vendorDir, [name]);
+  }
+
   mkdirSync(vendorDir, { recursive: true });
+  const txnRoot = mkdtempSync(join(curatedDir, ".vendor-sync-"));
 
-  for (const k of sources) {
-    if (only && k.name !== only) continue;
-    if (k.local) {
-      const outDir = join(vendorDir, k.name);
-      const files = buildLocalSkillFiles(k, entriesDir);
-      for (const f of files) {
-        if (f.data.length > maxFileBytes) {
-          throw new Error(`${k.name}/${f.path} exceeds ${maxFileBytes} bytes`);
+  try {
+    for (const k of sources) {
+      if (only && k.name !== only) continue;
+      if (k.local) {
+        const outDir = assertNoSymlinkPath(vendorDir, [k.name]);
+        const files = buildLocalSkillFiles(k, entriesDir, maxFileBytes);
+        const nextHash = contentHash(files);
+        const prevEntry = byName.get(k.name);
+        const diskMatches =
+          existsSync(outDir) &&
+          (() => {
+            const onDisk = listFiles(outDir).sort();
+            if (onDisk.length !== files.length) return false;
+            return files.every(
+              (f, idx) =>
+                onDisk[idx] === f.path &&
+                readFileSync(join(outDir, ...f.path.split("/"))).equals(f.data),
+            );
+          })();
+        if (!prevEntry || prevEntry.hash !== nextHash || !diskMatches) {
+          const stageDir = join(txnRoot, `stage-${k.name}`);
+          const backupDir = join(txnRoot, `backup-${k.name}`);
+          mkdirSync(stageDir, { recursive: true });
+          for (const f of files) {
+            const dst = join(stageDir, ...f.path.split("/"));
+            assertStrictChild(stageDir, dst, `${k.name}/${f.path}`);
+            mkdirSync(dirname(dst), { recursive: true });
+            writeFileSync(dst, f.data);
+          }
+          swapDirAtomic(stageDir, outDir, backupDir);
         }
+        byName.set(k.name, manifestSkillRecord(k, files, k.url || ""));
+      } else if (k.entry && byName.has(k.name)) {
+        const outDir = assertNoSymlinkPath(vendorDir, [k.name]);
+        const m = byName.get(k.name);
+        const localEntries = entryFiles(k, entriesDir, readFileSync, maxFileBytes);
+        const managedExtras = new Set(m.extras || []);
+
+        // Verify every upstream file (into/, license, notice) is intact before touching anything.
+        const preservedUpstream = [];
+        for (const f of m.files || []) {
+          if (!validRel(f.path)) throw new Error(`invalid path in manifest: ${f.path}`);
+          const isManagedLocal =
+            f.path === "SKILL.md" || managedExtras.has(f.path.split("/")[0]);
+          if (isManagedLocal) continue;
+          const abs = assertNoSymlinkPath(outDir, f.path.split("/"));
+          const st = lstatOrNull(abs);
+          if (!st || !st.isFile()) {
+            throw new Error(`${k.name}/${f.path}: upstream file missing on disk`);
+          }
+          const data = readFileSync(abs);
+          if (sha256(data) !== f.sha256) {
+            throw new Error(`${k.name}/${f.path}: upstream file modified on disk`);
+          }
+          preservedUpstream.push({ path: f.path, data });
+        }
+
+        const combined = [...preservedUpstream, ...localEntries.map((f) => ({ path: f.path, data: f.data }))].sort(
+          (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+        );
+        assertNoCaseFoldDuplicates(
+          combined.map((f) => f.path),
+          k.name,
+        );
+        const nextHash = contentHash(combined);
+
+        const diskMatches =
+          existsSync(outDir) &&
+          (() => {
+            const onDisk = listFiles(outDir).sort();
+            if (onDisk.length !== combined.length) return false;
+            return combined.every(
+              (f, idx) =>
+                onDisk[idx] === f.path &&
+                readFileSync(join(outDir, ...f.path.split("/"))).equals(f.data),
+            );
+          })();
+
+        if (m.hash !== nextHash || !diskMatches) {
+          // Rebuild cleanly in an isolated staging dir (copying verified upstream + new local entry files) and swap atomically.
+          const stageDir = join(txnRoot, `stage-${k.name}`);
+          const backupDir = join(txnRoot, `backup-${k.name}`);
+          mkdirSync(stageDir, { recursive: true });
+          for (const f of combined) {
+            const dst = join(stageDir, ...f.path.split("/"));
+            assertStrictChild(stageDir, dst, `${k.name}/${f.path}`);
+            mkdirSync(dirname(dst), { recursive: true });
+            writeFileSync(dst, f.data);
+          }
+          swapDirAtomic(stageDir, outDir, backupDir);
+        }
+
+        byName.set(k.name, manifestSkillRecord(k, combined, expectedRemoteUrl(k)));
       }
-      const nextHash = contentHash(files);
-      const prevEntry = byName.get(k.name);
-      const diskMatches =
-        existsSync(outDir) &&
-        (() => {
-          const onDisk = listFiles(outDir).sort();
-          if (onDisk.length !== files.length) return false;
-          return files.every(
-            (f, idx) =>
-              onDisk[idx] === f.path &&
-              readFileSync(join(outDir, ...f.path.split("/"))).equals(f.data),
-          );
-        })();
-      if (!prevEntry || prevEntry.hash !== nextHash || !diskMatches) {
-        rmSync(outDir, { recursive: true, force: true });
-        for (const f of files) {
-          const dst = join(outDir, ...f.path.split("/"));
-          mkdirSync(dirname(dst), { recursive: true });
-          writeFileSync(dst, f.data);
-        }
-      }
-      byName.set(k.name, manifestSkillRecord(k, files, k.url || ""));
-    } else if (k.entry && byName.has(k.name)) {
-      const outDir = join(vendorDir, k.name);
-      const m = byName.get(k.name);
-      const files = entryFiles(k, entriesDir);
-      for (const f of m.files || []) {
-        if (!validRel(f.path)) throw new Error(`invalid path in manifest: ${f.path}`);
-        const dst = join(outDir, ...f.path.split("/"));
-        if (
-          (m.extras || []).includes(f.path.split("/")[0]) &&
-          !files.some((n) => n.path === f.path)
-        ) {
-          rmSync(dst, { force: true });
-        }
-        if (f.path.startsWith(`${k.into}/`) && sha256(readFileSync(dst)) !== f.sha256) {
-          throw new Error(`${k.name}/${f.path}: upstream file modified on disk`);
-        }
-      }
-      for (const f of files) {
-        if (f.data.length > maxFileBytes) {
-          throw new Error(`${k.name}/${f.path} exceeds ${maxFileBytes} bytes`);
-        }
-        const dst = join(outDir, ...f.path.split("/"));
-        mkdirSync(dirname(dst), { recursive: true });
-        writeFileSync(dst, f.data);
-      }
-      if (k.extras.length) m.extras = k.extras;
-      else delete m.extras;
-      if (k.shared.length) m.shared = k.shared;
-      else delete m.shared;
-      m.hint = k.hint;
-      m.category = k.category;
-      const diskFiles = listFiles(outDir)
-        .sort()
-        .map((rel) => ({ path: rel, data: readFileSync(join(outDir, ...rel.split("/"))) }));
-      m.files = diskFiles.map((f) => ({
-        path: f.path,
-        bytes: f.data.length,
-        sha256: sha256(f.data),
-      }));
-      m.hash = contentHash(diskFiles);
     }
-  }
 
-  // Drop local entries removed from sources.json if doing a full --sync-local
-  if (!only) {
-    const wantedNames = new Set(sources.map((s) => s.name));
-    for (const [name, entry] of [...byName.entries()]) {
-      if (entry.local && !wantedNames.has(name)) {
-        byName.delete(name);
-        rmSync(join(vendorDir, name), { recursive: true, force: true });
+    // Drop local entries removed from sources.json if doing a full --sync-local (strictly validated names only).
+    if (!only) {
+      const wantedNames = new Set(sources.map((s) => s.name));
+      for (const [name, entry] of [...byName.entries()]) {
+        if (entry.local && !wantedNames.has(name)) {
+          if (!validSkillName(name)) {
+            throw new Error(`refusing to remove invalid skill directory "${name}"`);
+          }
+          const victim = assertNoSymlinkPath(vendorDir, [name]);
+          assertStrictChild(vendorDir, victim, name);
+          byName.delete(name);
+          rmSync(victim, { recursive: true, force: true });
+        }
       }
     }
-  }
 
-  manifest.skills = [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const total = manifest.skills.reduce(
-    (sum, s) => sum + (s.files || []).reduce((n, f) => n + f.bytes, 0),
-    0,
-  );
-  if (total > maxTotalBytes) {
-    throw new Error(`total curated bundle size ${total} bytes exceeds ${maxTotalBytes}`);
-  }
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    manifest.version = MANIFEST_VERSION;
+    manifest.skills = [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const total = manifest.skills.reduce(
+      (sum, s) => sum + (s.files || []).reduce((n, f) => n + f.bytes, 0),
+      0,
+    );
+    if (total > maxTotalBytes) {
+      throw new Error(`total curated bundle size ${total} bytes exceeds ${maxTotalBytes}`);
+    }
+    writeFileAtomicExclusive(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-  const problems = checkBundle({ curatedDir, maxFileBytes, maxTotalBytes });
-  if (problems.length) throw new Error(problems.join("\n"));
-  return { manifest, totalBytes: total };
+    const problems = checkBundle({ curatedDir, maxFileBytes, maxTotalBytes });
+    if (problems.length) throw new Error(problems.join("\n"));
+    return { manifest, totalBytes: total };
+  } finally {
+    rmSync(txnRoot, { recursive: true, force: true });
+  }
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -892,7 +1252,7 @@ if (isMain) {
       console.error(problems.map((p) => `✗ ${p}`).join("\n"));
       process.exit(1);
     }
-    const manifest = JSON.parse(readFileSync(resolvePaths(curatedDir).manifestPath, "utf8"));
+    const manifest = parseManifestStrict(resolvePaths(curatedDir).manifestPath);
     console.log(`✓ Curated skills manifest verified (${manifest.skills.length} skills)`);
   } else if (process.argv.includes("--sync-local")) {
     const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7) || "";
@@ -900,7 +1260,7 @@ if (isMain) {
     console.log(`✓ Synced local curated skills (${manifest.skills.length} skills total)`);
   } else {
     vendorBundle({ curatedDir }).catch((e) => {
-      console.error(`✗ ${e.message}`);
+      console.error(`✗ ${sanitizeSecretText(e?.message || String(e))}`);
       process.exit(1);
     });
   }
