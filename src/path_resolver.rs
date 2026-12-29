@@ -1163,7 +1163,7 @@ mod tests {
         let written = key.set_raw_value(
             "Path",
             &RegValue {
-                bytes: bytes.into(),
+                bytes,
                 vtype: REG_EXPAND_SZ,
             },
         );
