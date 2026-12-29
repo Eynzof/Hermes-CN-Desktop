@@ -387,7 +387,7 @@ describe("Cron history and ownership", () => {
       ] });
       setup(mode);
       await screen.findByRole("heading", { name: job.name! });
-      expect(paths()).toContain(runsPath);
+      await waitFor(() => expect(paths()).toContain(runsPath));
       expect(screen.getByText("运行环境").nextElementSibling?.textContent).toContain(environment);
       expect(screen.getByText("档案").nextElementSibling?.textContent).toBe("work");
       expect(screen.getByText("发送目标").nextElementSibling?.textContent).toContain("仅保存");
@@ -465,7 +465,7 @@ describe("Cron history and ownership", () => {
     history = () => pending.promise;
     setup("managed");
     await screen.findByRole("heading", { name: job.name! });
-    expect(paths()).toContain(runsPath);
+    await waitFor(() => expect(paths()).toContain(runsPath));
     window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "remote" };
     pending.reject(new Error("HTTP 404: Not Found"));
     await screen.findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
