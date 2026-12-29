@@ -87,6 +87,7 @@ const BackgroundRoute = lazy(() => routeLoaders.background().then((m) => ({ defa
 const ThemeRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.ThemeRoute })));
 const AdvancedRoute = lazy(() => routeLoaders.advanced().then((m) => ({ default: m.AdvancedRoute })));
 const CodingAgentsRoute = lazy(() => routeLoaders.codingAgents().then((m) => ({ default: m.CodingAgentsRoute })));
+const MobileAccessRoute = lazy(() => import("@/routes/mobile-access").then((m) => ({ default: m.MobileAccessRoute })));
 const GuideRoute = lazy(() => routeLoaders.guide().then((m) => ({ default: m.GuideRoute })));
 const OfflineShell = lazy(() => routeLoaders.offlineShell().then((m) => ({ default: m.OfflineShell })));
 
@@ -170,6 +171,7 @@ function BackendApp() {
             <Route path="/config" element={bound(<AdvancedRoute />)} />
             <Route path="/connection" element={bound(<AdvancedRoute />)} />
             <Route path="/webapp-access" element={bound(<AdvancedRoute />)} />
+            <Route path="/mobile-access" element={bound(<MobileAccessRoute />)} />
             <Route path="/kernel" element={bound(<AdvancedRoute />)} />
             <Route path="/background" element={bound(<BackgroundRoute />)} />
             <Route path="/env" element={bound(<AdvancedRoute />)} />

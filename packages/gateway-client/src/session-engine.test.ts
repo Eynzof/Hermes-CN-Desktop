@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CanonicalSessionEngine, SessionBindings, makeHello, ownerKey, recoverSession, resumeResult,
+  CanonicalSessionEngine, ROUTE_GUARD_CAPABILITY, SessionBindings, executeSessionAction, makeHello, ownerKey,
+  recoverSession, resumeResult, translateCanonicalRequest,
   type Frame, type Question, type Send, type SessionOwner, type WantedSessions,
 } from "./index";
 
@@ -419,5 +420,253 @@ describe("snapshot fence", () => {
     await expect(recoverSession({ cursor: cursor(), send, held: [], forceSnapshot: true,
       overflowed: () => false })).rejects.toThrow("validate");
     expect(revision).toBe(6);
+  });
+});
+
+describe("prompt.submit empty attachments omission (H224 P0)", () => {
+  const guardedBindings = () => {
+    const tracker = new SessionBindings(undefined, owner());
+    tracker.noteDescribe({
+      instance_id: "inst-h224",
+      profile_id: "/tmp/hermes",
+      authority_epoch: 1,
+      capabilities: ["durable-admission-v1", ROUTE_GUARD_CAPABILITY],
+    });
+    return tracker;
+  };
+
+  it.each([
+    ["omitted", {}],
+    ["empty array", { attachments: [] }],
+    ["null", { attachments: null }],
+    ["empty images", { images: [] }],
+    ["whitespace images", { images: ["", "   "] }],
+  ])("omits attachments from prompt.submit wire params when %s while preserving expected_route and submission_id", (_label, extra) => {
+    const tracker = guardedBindings();
+    const token = "rt1:404131f792eba16a20fb198ca7b112dd";
+    const action = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "Desktop follow-up",
+        submission_id: "sub-h224-1",
+        profile: "default",
+        expected_route: token,
+        ...extra,
+      },
+      tracker,
+    );
+    expect(action).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "Desktop follow-up",
+        submission_id: "sub-h224-1",
+        profile: "default",
+        expected_route: token,
+      },
+    });
+    if (action.kind === "send") {
+      expect(action.params).not.toHaveProperty("attachments");
+    }
+  });
+
+  it("preserves explicit non-empty attachments and images through translateCanonicalRequest and executeSessionAction", async () => {
+    const tracker = guardedBindings();
+    const token = "rt1:404131f792eba16a20fb198ca7b112dd";
+    const explicit = [{ path: "/tmp/uploads/report.pdf", mime: "application/pdf" }];
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = {
+      send: async <T,>(method: string, params: Record<string, unknown> = {}) => {
+        sent.push({ method, params });
+        return { admission_id: "adm-1", request_id: String(params.submission_id ?? ""), status: "started" } as T;
+      },
+      replayOpenRequests: () => {},
+      isRpcError: (_e: unknown): _e is never => false,
+    };
+
+    await executeSessionAction(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "plain retry",
+        submission_id: "sub-plain",
+        attachments: [],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+      bridge,
+    );
+    await executeSessionAction(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "with pdf",
+        submission_id: "sub-pdf",
+        attachments: explicit,
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+      bridge,
+    );
+    await executeSessionAction(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "with image",
+        submission_id: "sub-img",
+        images: ["/tmp/uploads/photo.webp"],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+      bridge,
+    );
+
+    expect(sent[0]).toEqual({
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "plain retry",
+        submission_id: "sub-plain",
+        profile: "default",
+        expected_route: token,
+      },
+    });
+    expect(sent[0].params).not.toHaveProperty("attachments");
+    expect(sent[1]).toEqual({
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "with pdf",
+        submission_id: "sub-pdf",
+        profile: "default",
+        expected_route: token,
+        attachments: explicit,
+      },
+    });
+    expect(sent[2]).toEqual({
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "with image",
+        submission_id: "sub-img",
+        profile: "default",
+        expected_route: token,
+        attachments: [{ path: "/tmp/uploads/photo.webp", mime: "image/webp" }],
+      },
+    });
+  });
+
+  it("maps images when attachments is explicitly empty [] and prefers non-empty explicit attachments over images (R2 P0-1)", async () => {
+    const tracker = guardedBindings();
+    const token = "rt1:404131f792eba16a20fb198ca7b112dd";
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = {
+      send: async <T,>(method: string, params: Record<string, unknown> = {}) => {
+        sent.push({ method, params });
+        return { admission_id: "adm-mixed", request_id: String(params.submission_id ?? ""), status: "started" } as T;
+      },
+      replayOpenRequests: () => {},
+      isRpcError: (_e: unknown): _e is never => false,
+    };
+
+    const mixedAction = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "mixed empty attachments + image",
+        submission_id: "sub-mixed-1",
+        attachments: [],
+        images: ["/tmp/uploads/mixed.webp"],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+    );
+    expect(mixedAction).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "mixed empty attachments + image",
+        submission_id: "sub-mixed-1",
+        profile: "default",
+        expected_route: token,
+        attachments: [{ path: "/tmp/uploads/mixed.webp", mime: "image/webp" }],
+      },
+    });
+
+    // Same mixed shape dispatched & retried through executeSessionAction preserves media.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await executeSessionAction(
+        "prompt.submit",
+        {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          attachments: [],
+          images: ["/tmp/uploads/retry.webp"],
+          profile: "default",
+          expected_route: token,
+        },
+        tracker,
+        bridge,
+      );
+    }
+    expect(sent).toEqual([
+      {
+        method: "prompt.submit",
+        params: {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          profile: "default",
+          expected_route: token,
+          attachments: [{ path: "/tmp/uploads/retry.webp", mime: "image/webp" }],
+        },
+      },
+      {
+        method: "prompt.submit",
+        params: {
+          session_id: "s-mobile",
+          text: "mixed retry",
+          submission_id: "sub-mixed-retry",
+          profile: "default",
+          expected_route: token,
+          attachments: [{ path: "/tmp/uploads/retry.webp", mime: "image/webp" }],
+        },
+      },
+    ]);
+
+    // Non-empty explicit attachments still take precedence over images.
+    const explicitWins = translateCanonicalRequest(
+      "prompt.submit",
+      {
+        session_id: "s-mobile",
+        text: "explicit wins",
+        submission_id: "sub-explicit-wins",
+        attachments: [{ path: "/tmp/uploads/explicit.png", mime: "image/png" }],
+        images: ["/tmp/uploads/ignored.webp"],
+        profile: "default",
+        expected_route: token,
+      },
+      tracker,
+    );
+    expect(explicitWins).toEqual({
+      kind: "send",
+      method: "prompt.submit",
+      params: {
+        session_id: "s-mobile",
+        text: "explicit wins",
+        submission_id: "sub-explicit-wins",
+        profile: "default",
+        expected_route: token,
+        attachments: [{ path: "/tmp/uploads/explicit.png", mime: "image/png" }],
+      },
+    });
   });
 });

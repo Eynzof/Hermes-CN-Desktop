@@ -711,7 +711,7 @@ describe("session action adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-1", expected_route: token, profile: "cfo" },
+      params: { session_id: "s1", text: "hi", submission_id: "sub-1", expected_route: token, profile: "cfo" },
     });
     expect(
       translateCanonicalRequest(
@@ -722,7 +722,7 @@ describe("session action adapter", () => {
     ).toEqual({
       kind: "send",
       method: "prompt.submit",
-      params: { session_id: "s1", text: "hi", attachments: [], submission_id: "sub-2", profile: "cfo" },
+      params: { session_id: "s1", text: "hi", submission_id: "sub-2", profile: "cfo" },
     });
 
     expect(
@@ -911,5 +911,76 @@ describe("session action adapter", () => {
     // Legacy 4009 session busy must NOT be misclassified as route_mismatch.
     const legacyBusy = new GatewayRpcError(4009, "session busy", { reason: "session_busy" });
     expect(extractRouteMismatch(legacyBusy)).toBeNull();
+  });
+
+  it("omits empty attachments on legacy -32601 fallback prompt.submit over GatewayClient (R2 P0-1)", async () => {
+    __resetSessionProfilesForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { href: "http://127.0.0.1:9120/", protocol: "http:" },
+      __HERMES_RUNTIME__: {
+        platform: "web",
+        connectionMode: "managed",
+        apiBaseUrl: "http://127.0.0.1:49152",
+        gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+        nativeGateway: true,
+      },
+    };
+    const sent: Array<{ id: string; method: string; params: Record<string, unknown> }> = [];
+    const client = new GatewayClient(() => {
+      const socket = {
+        readyState: WebSocket.OPEN,
+        onopen: null as (() => void) | null,
+        onmessage: null as ((ev: { data: string }) => void) | null,
+        onclose: null as (() => void) | null,
+        onerror: null as (() => void) | null,
+        send: (raw: string) => {
+          const frame = JSON.parse(raw) as { id: string; method: string; params: Record<string, unknown> };
+          sent.push(frame);
+          const reply = (payload: Record<string, unknown>) =>
+            queueMicrotask(() =>
+              socket.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, ...payload }) }),
+            );
+          if (frame.method === "client.capabilities") return reply({ result: { ok: true } });
+          if (frame.method === "runtime.describe") {
+            return reply({ error: { code: -32601, message: "method not found" } });
+          }
+          if (frame.method === "prompt.submit") {
+            return reply({ result: { ok: true } });
+          }
+        },
+        close: () => {},
+      };
+      queueMicrotask(() => {
+        socket.onopen?.();
+        socket.onmessage?.({
+          data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }),
+        });
+      });
+      return socket as unknown as WebSocket;
+    });
+
+    try {
+      await client.connect();
+      await new Promise((r) => setTimeout(r, 10));
+      await client.request("prompt.submit", {
+        session_id: "s-legacy",
+        text: "demo",
+        profile: "default",
+        client_message_id: "c-1",
+        attachments: [],
+        expected_route: "rt1:11111111111111111111111111111111",
+      });
+      const frame = sent.find((item) => item.method === "prompt.submit");
+      expect(frame?.params).toEqual({
+        session_id: "s-legacy",
+        text: "demo",
+        profile: "default",
+        client_message_id: "c-1",
+      });
+      expect(frame?.params).not.toHaveProperty("attachments");
+    } finally {
+      client.close();
+      delete (globalThis as { window?: unknown }).window;
+    }
   });
 });

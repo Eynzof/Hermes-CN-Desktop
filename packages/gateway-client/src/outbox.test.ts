@@ -31,8 +31,9 @@ describe("IndexedDB crash-durable outbox", () => {
       expect(durable).toMatchObject({
         owner_key: ownerKey(owner), branch_request_id: "branch", rewind_request_id: "rewind",
         submission_id: "submit", expected_revision: 1, expected_generation: 2,
-        frozen_payload: { attachments: [], text: "new", expected_route: "frozen" },
+        frozen_payload: { text: "new", expected_route: "frozen" },
       });
+      expect(durable.frozen_payload).not.toHaveProperty("attachments");
       if (interrupted === (params.operation ?? method)) {
         sent.push(params);
         throw new Error("lost receipt");
@@ -52,7 +53,8 @@ describe("IndexedDB crash-durable outbox", () => {
       return method === "prompt.submit" ? { admission_id: "A", status: "started" } : mutation(params);
     });
     expect(sent[0]).toEqual(calls[0]);
-    expect(calls.at(-1)).toMatchObject({ submission_id: "submit", attachments: [], expected_route: "frozen", text: "new" });
+    expect(calls.at(-1)).toMatchObject({ submission_id: "submit", expected_route: "frozen", text: "new" });
+    expect(calls.at(-1)).not.toHaveProperty("attachments");
     if (interrupted !== "prompt.submit") expect(calls.at(-2)).toMatchObject({
       expected_revision: 2, expected_generation: 2, request_id: "rewind",
       payload: { target_message_id: 45, expected_route: "frozen" },
@@ -157,6 +159,83 @@ describe("IndexedDB crash-durable outbox", () => {
     await outbox.recover(paused, check);
     expect(check).toHaveBeenCalledExactlyOnceWith("prompt.receipt", { profile: "work", session_id: "s", admission_id: "A" });
     expect(await outbox.pending(owner)).toEqual([]);
+  });
+
+  it("omits empty attachments on freeze, enqueue, retry, and legacy recovery while preserving non-empty attachments", async () => {
+    for (const emptyPayload of [
+      { text: "plain", expected_route: "rt1:aaa" },
+      { text: "plain", attachments: [], expected_route: "rt1:aaa" },
+      { text: "plain", attachments: null, expected_route: "rt1:aaa" },
+    ]) {
+      const frozen = freezeOperation({ ...submit(), frozen_payload: emptyPayload });
+      expect(frozen.frozen_payload).toEqual({
+        text: "plain",
+        expected_route: "rt1:aaa",
+        session_id: "s",
+        profile: "work",
+        submission_id: "submit",
+      });
+      expect(frozen.frozen_payload).not.toHaveProperty("attachments");
+    }
+
+    // Legacy persisted outbox rows saved with `attachments: []` before the fix
+    // must also omit `attachments` when recovered after reconnect.
+    const db = new IDBFactory();
+    const store = new IndexedOutbox(db);
+    const legacyRow = {
+      ...freezeOperation({ ...submit(), submission_id: "legacy-sub" }),
+      frozen_payload: {
+        text: "from-old-client",
+        attachments: [],
+        expected_route: "rt1:legacy",
+        session_id: "s",
+        profile: "work",
+        submission_id: "legacy-sub",
+      },
+    };
+    await store.put(legacyRow);
+    const recoveredPayloads: Frame[] = [];
+    const outbox = new DurableOutbox(new IndexedOutbox(db));
+    const [pendingLegacy] = await outbox.pending(owner);
+    await outbox.recover(pendingLegacy, async (_method, params) => {
+      recoveredPayloads.push(params);
+      return { admission_id: "A-legacy", status: "terminal" };
+    });
+    expect(recoveredPayloads).toEqual([{
+      text: "from-old-client",
+      expected_route: "rt1:legacy",
+      session_id: "s",
+      profile: "work",
+      submission_id: "legacy-sub",
+    }]);
+    expect(recoveredPayloads[0]).not.toHaveProperty("attachments");
+
+    // Explicit non-empty attachments must survive freeze, interrupted send, and recovery verbatim.
+    const media = [{ path: "/tmp/uploads/diagram.png", mime: "image/png" }];
+    const mediaDb = new IDBFactory();
+    const first = new DurableOutbox(new IndexedOutbox(mediaDb));
+    const mediaOp: Operation = {
+      ...submit(),
+      submission_id: "media-sub",
+      frozen_payload: { text: "see image", attachments: media, expected_route: "rt1:media" },
+    };
+    await expect(first.enqueue(mediaOp, async () => { throw new Error("disconnect"); })).rejects.toThrow("disconnect");
+    const second = new DurableOutbox(new IndexedOutbox(mediaDb));
+    const [pendingMedia] = await second.pending(owner);
+    expect(pendingMedia.frozen_payload.attachments).toEqual(media);
+    const mediaSent: Frame[] = [];
+    await second.recover(pendingMedia, async (_method, params) => {
+      mediaSent.push(params);
+      return { admission_id: "A-media", status: "terminal" };
+    });
+    expect(mediaSent).toEqual([{
+      text: "see image",
+      attachments: media,
+      expected_route: "rt1:media",
+      session_id: "s",
+      profile: "work",
+      submission_id: "media-sub",
+    }]);
   });
 
   it("excludes a competing tab and expires old entries while preserving a newer same-ID copy", async () => {

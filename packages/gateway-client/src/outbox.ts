@@ -43,14 +43,24 @@ export interface OutboxStore {
 }
 export type Dispatch = (method: string, params: Frame) => Promise<Frame>;
 
+function sanitizeSubmitPayload(payload: Frame): Frame {
+  const { attachments, ...rest } = payload;
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    return { ...rest, attachments };
+  }
+  return rest;
+}
+
 export function freezeOperation(operation: Operation, now = Date.now()): Envelope {
   const { owner, frozen_payload } = operation;
   const copy: Envelope = {
     ...operation, version: 0, owner_key: ownerKey(owner), created_at: now,
     ...(operation.branch_request_id ? { branch_confirmed: false } : {}),
     ...(operation.rewind_request_id ? { rewind_confirmed: false } : {}),
-    frozen_payload: { ...frozen_payload, attachments: frozen_payload.attachments ?? [],
-      session_id: owner.session_id, profile: owner.profile_id, submission_id: operation.submission_id },
+    frozen_payload: sanitizeSubmitPayload({
+      ...frozen_payload,
+      session_id: owner.session_id, profile: owner.profile_id, submission_id: operation.submission_id,
+    }),
   };
   // Strip undefined keys and detach every nested value before the first await.
   return JSON.parse(JSON.stringify(copy));
@@ -165,7 +175,7 @@ export class DurableOutbox {
         // Once admitted the only permissible follow-up is a receipt read.
         const receipt = row.admission_id
           ? await send("prompt.receipt", { session_id, profile, admission_id: row.admission_id })
-          : await send("prompt.submit", row.frozen_payload);
+          : await send("prompt.submit", sanitizeSubmitPayload(row.frozen_payload));
         const ref = receipt.ref as Frame | undefined;
         // Core's ref.profile_id is a filesystem path. Validate the receipt
         // against the logical profile and session of the scoped RPC.

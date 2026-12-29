@@ -187,16 +187,19 @@ export function translateCanonicalRequest(
         session_id: params.session_id,
         text: params.text,
         submission_id: submissionId,
-        attachments: [],
       };
       if (effectiveProfile) out.profile = effectiveProfile;
       if (params.queued === true) out.queued = true;
-      if (Array.isArray(params.attachments)) {
-        out.attachments = params.attachments;
+      const explicitAttachments = Array.isArray(params.attachments) ? params.attachments : [];
+      if (explicitAttachments.length > 0) {
+        out.attachments = explicitAttachments;
       } else if (Array.isArray(params.images) && params.images.length > 0) {
-        out.attachments = params.images
+        const mapped = params.images
           .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
           .map((filePath) => ({ path: filePath, mime: mimeFromAttachmentPath(filePath) }));
+        if (mapped.length > 0) {
+          out.attachments = mapped;
+        }
       }
       for (const passthroughKey of [
         "display_kind",
