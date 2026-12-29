@@ -204,7 +204,7 @@ test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const target = String(url);
-    calls.push({ url: target, method: init?.method || "GET" });
+    calls.push({ url: target, method: init?.method || "GET", cf: init?.cf });
     if (target.startsWith("https://cnb.cool/") && init?.method === "HEAD") {
       if (target.includes("synced.zip")) {
         return new Response(null, { status: 200, headers: { "content-length": "2048" } });
@@ -225,34 +225,47 @@ test("redirects 302 to CNB when synced and falls back to GitHub on 404, oversize
     CNB_CORE_REPO: "hermesagent-cn-releases/core",
   };
   try {
+    const health = await worker.fetch(new Request("https://mirror.example/health"), env);
+    assert.equal(health.status, 200);
+    assert.equal((await health.json()).cnbMirrorEnabled, true);
+
     const hit = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/synced.zip"), env);
     assert.equal(hit.status, 302);
     assert.equal(hit.headers.get("x-mirror-upstream"), "cnb");
+    assert.equal(hit.headers.get("cache-control"), "public, max-age=300, s-maxage=300");
     assert.equal(
       hit.headers.get("location"),
       "https://cnb.cool/hermesagent-cn-releases/desktop/-/releases/download/ui-v1.0.7-qa.1/synced.zip",
     );
+    const probeCall = calls.find((c) => c.url.startsWith("https://cnb.cool/") && c.method === "HEAD");
+    assert.equal(probeCall?.cf?.cacheTtl, 300);
+    assert.equal(probeCall?.cf?.cacheTtlByStatus?.["200-299"], 300);
 
+    // CNB fallback uses short edge TTL (never 30d immutable) so PoPs pick up CNB after backfill
     const miss = await worker.fetch(new Request("https://mirror.example/runtime-v1.0.3-cn.15/missing.zip"), env);
     assert.equal(miss.status, 200);
     assert.equal(miss.headers.get("x-mirror-upstream"), "github");
+    assert.equal(miss.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
 
     const huge = await worker.fetch(new Request("https://mirror.example/v1.0.7/huge.zip"), env);
     assert.equal(huge.status, 200);
     assert.equal(huge.headers.get("x-mirror-upstream"), "github");
+    assert.equal(huge.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
 
-    // JSON manifests bypass CNB probe
+    // JSON manifests bypass CNB probe and keep 30d immutable caching
     calls.length = 0;
     const jsonRes = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/prototype-darwin-arm64.json"), env);
     assert.equal(jsonRes.status, 200);
     assert.equal(calls.some((c) => c.url.startsWith("https://cnb.cool/")), false);
+    assert.match(jsonRes.headers.get("cache-control") || "", /immutable/);
 
-    // Explicit ?upstream=github bypasses CNB probe
+    // Explicit ?upstream=github bypasses CNB probe and keeps immutable caching
     calls.length = 0;
     const forced = await worker.fetch(new Request("https://mirror.example/ui-v1.0.7-qa.1/synced.zip?upstream=github"), env);
     assert.equal(forced.status, 200);
     assert.equal(forced.headers.get("x-mirror-upstream"), "github");
     assert.equal(calls.some((c) => c.url.startsWith("https://cnb.cool/")), false);
+    assert.match(forced.headers.get("cache-control") || "", /immutable/);
 
     // Staging fault injection takes precedence over CNB redirect
     const faulted = await worker.fetch(

@@ -111,9 +111,9 @@ export async function probeCnbRedirect(route, env) {
       signal: AbortSignal.timeout(CNB_PROBE_TIMEOUT_MS),
       cf: {
         cacheEverything: true,
-        cacheTtl: VERSION_TTL,
+        cacheTtl: REDIRECT_TTL,
         cacheTtlByStatus: {
-          "200-299": VERSION_TTL,
+          "200-299": REDIRECT_TTL,
           "404": 60,
           "500-599": 0,
         },
@@ -138,16 +138,23 @@ export async function probeCnbRedirect(route, env) {
   }
 }
 
-function mirroredResponse(upstream, route) {
+function mirroredResponse(upstream, route, { cnbFallback = false } = {}) {
   const headers = new Headers(upstream.headers);
   const ttl = route.immutable ? VERSION_TTL : LATEST_TTL;
   if (upstream.ok) {
-    headers.set(
-      "cache-control",
-      route.immutable
-        ? `public, max-age=${ttl}, s-maxage=${ttl}, immutable`
-        : `public, max-age=60, s-maxage=${ttl}`,
-    );
+    if (cnbFallback && route.immutable) {
+      // When CNB is enabled for a binary asset but misses (e.g. sync pending),
+      // avoid locking Cloudflare edge cache onto GitHub for 30 days so the PoP
+      // switches to CNB 302 within REDIRECT_TTL once backfill completes.
+      headers.set("cache-control", `public, max-age=60, s-maxage=${REDIRECT_TTL}`);
+    } else {
+      headers.set(
+        "cache-control",
+        route.immutable
+          ? `public, max-age=${ttl}, s-maxage=${ttl}, immutable`
+          : `public, max-age=60, s-maxage=${ttl}`,
+      );
+    }
   } else if (upstream.status === 404) {
     headers.set("cache-control", "public, max-age=0, s-maxage=60");
   } else {
@@ -199,20 +206,20 @@ function enforceSize(upstream) {
   return null;
 }
 
-async function proxyAsset(request, route) {
+async function proxyAsset(request, route, options = {}) {
   if (request.method === "HEAD") {
     const upstream = await originFetch(route, "HEAD");
     if (upstream.ok) {
       const rejected = enforceSize(upstream);
       if (rejected) return rejected;
     }
-    return mirroredResponse(upstream, route);
+    return mirroredResponse(upstream, route, options);
   }
 
   // Gate the final GitHub object before streaming it. Workers Caching invokes
   // this path only on a miss; cached objects bypass the Worker entirely.
   const head = await originFetch(route, "HEAD");
-  if (!head.ok) return mirroredResponse(head, route);
+  if (!head.ok) return mirroredResponse(head, route, options);
   const rejected = enforceSize(head);
   if (rejected) return rejected;
 
@@ -221,7 +228,7 @@ async function proxyAsset(request, route) {
     const downloadRejected = enforceSize(upstream);
     if (downloadRejected) return downloadRejected;
   }
-  return mirroredResponse(upstream, route);
+  return mirroredResponse(upstream, route, options);
 }
 
 export default {
@@ -256,10 +263,14 @@ export default {
     }
     const fault = stagingFaultResponse(env, route);
     if (fault) return fault;
-    if (url.searchParams.get("upstream") !== "github") {
+    const cnbEligible =
+      url.searchParams.get("upstream") !== "github" &&
+      isBinaryAsset(route.asset) &&
+      cnbAssetUrl(route, env) !== null;
+    if (cnbEligible) {
       const cnbRedirect = await probeCnbRedirect(route, env);
       if (cnbRedirect) return cnbRedirect;
     }
-    return proxyAsset(request, route);
+    return proxyAsset(request, route, { cnbFallback: cnbEligible });
   },
 };
