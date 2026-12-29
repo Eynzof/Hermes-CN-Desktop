@@ -130,7 +130,7 @@ export function MessageImage({ image }: MessageImageProps) {
     }
     setCopyState("idle");
     setCopyError(null);
-  }, [localPath, src]);
+  }, [key, localPath, src]);
 
   if (localPath && !resolvedLocal?.failed && !src) {
     return <ImagePlaceholder image={image} reason="loading" />;
@@ -150,7 +150,7 @@ export function MessageImage({ image }: MessageImageProps) {
     const result = await copyOriginalImageToClipboard(
       {
         src,
-        localPath,
+        localPath: gatewayPath ? undefined : localPath,
         imgElement: imgRef.current,
       },
       {

@@ -2214,4 +2214,163 @@ describe("R8 destination preprocessing path fidelity regressions", () => {
       expect(out[0]!.plain, c.name).toContain("alt-");
     }
   });
+
+  it("R11 P1-1: preserves multiline destinations and inlineCode inside image alt via in-place masking without touching real code spans", async () => {
+    const cases: Array<{ name: string; md: string; expectedPath: string; expectedAlt: string; seed: number }> = [
+      {
+        name: "multiline spaced POSIX destination",
+        md: "![c](\n  /Users/demo/my photo.png\n)",
+        expectedPath: "/Users/demo/my photo.png",
+        expectedAlt: "c",
+        seed: 211,
+      },
+      {
+        name: "multiline mixed-slash Windows destination",
+        md: "![d](\n  C:/Users/me\\_draft.png\n)",
+        expectedPath: "C:/Users/me/_draft.png",
+        expectedAlt: "d",
+        seed: 212,
+      },
+      {
+        name: "inlineCode inside image alt with spaced path",
+        md: "![plot `v1`](/Users/demo/my photo.png)",
+        expectedPath: "/Users/demo/my photo.png",
+        expectedAlt: "plot v1",
+        seed: 213,
+      },
+      {
+        name: "linked image with inlineCode inside alt and spaced path",
+        md: "[![plot `v1`](/Users/demo/my photo.png)](https://example.com/plot)",
+        expectedPath: "/Users/demo/my photo.png",
+        expectedAlt: "plot v1",
+        seed: 214,
+      },
+    ];
+
+    for (const c of cases) {
+      const mdWithCode = [
+        c.md,
+        "",
+        "行内代码示例：`![ex](/Users/demo/my photo.png)`",
+        "",
+        "```md",
+        "![fence-ex](C:/Users/me\\_draft.png)",
+        "```",
+      ].join("\n");
+
+      const uniqueUrl = makeUniquePngDataUrl(c.seed);
+      const fetched: string[] = [];
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r11-p1-1-${c.seed}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: mdWithCode }],
+      });
+
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: async (path) => {
+          fetched.push(path);
+          if (path !== c.expectedPath) {
+            throw new Error(`Unexpected path for [${c.name}]: got ${path}, expected ${c.expectedPath}`);
+          }
+          return uniqueUrl;
+        },
+        writeWebRich: async (html, plain) => {
+          out.push({ html, plain });
+        },
+      });
+
+      expect(res.ok, c.name).toBe(true);
+      expect(res.missingImages, c.name).toBe(0);
+      expect(fetched, c.name).toEqual([c.expectedPath]);
+      expect(out[0]!.html, c.name).toContain(uniqueUrl);
+      expect(out[0]!.html, c.name).toContain(`alt="${c.expectedAlt}"`);
+      expect(out[0]!.plain, c.name).toContain(c.expectedAlt);
+      expect(out[0]!.plain, c.name).toContain("`![ex](/Users/demo/my photo.png)`");
+      expect(out[0]!.plain, c.name).toContain("![fence-ex](C:/Users/me\\_draft.png)");
+      const firstLine = out[0]!.plain.split("\n")[0] ?? "";
+      expect(firstLine, c.name).not.toContain("/Users/demo/");
+      expect(firstLine, c.name).not.toContain("C:/Users/");
+    }
+  });
+
+  it("R11 P1-2: strips blocked-scheme image reference definitions from text/plain regardless of order while keeping link-only definitions", async () => {
+    const blockedDefs: Array<{ name: string; md: string; leakToken: string }> = [
+      {
+        name: "tauri: definition after image reference",
+        md: "![alt-tauri][pic]\n\n[pic]: tauri://localhost/Users/demo/hidden.png",
+        leakToken: "tauri://",
+      },
+      {
+        name: "asset: definition before image reference",
+        md: "[pic]: asset://localhost/a.png\n\n![alt-asset][pic]",
+        leakToken: "asset://",
+      },
+      {
+        name: "javascript: definition before image reference",
+        md: "[pic]: javascript:blocked\n\n![alt-js][pic]",
+        leakToken: "javascript:",
+      },
+    ];
+
+    for (const c of blockedDefs) {
+      const fetchLocal = vi.fn(async () => makeUniquePngDataUrl(220));
+      const out: Array<{ html: string; plain: string }> = [];
+      const built = buildAssistantRichCopySource({
+        id: `r11-p1-2-${c.name}`,
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [{ type: "text", text: c.md }],
+      });
+
+      const res = await copyRichContentToClipboard({
+        html: built.html,
+        plainText: built.plainText,
+        allowLocalFilePaths: true,
+        isTauri: false,
+        fetchLocalDataUrl: fetchLocal,
+        writeWebRich: async (html, plain) => {
+          out.push({ html, plain });
+        },
+      });
+
+      expect(res.ok, c.name).toBe(true);
+      expect(fetchLocal, c.name).not.toHaveBeenCalled();
+      expect(res.missingImages, c.name).toBe(0);
+      expect(out[0]!.html, c.name).not.toContain("<img");
+      expect(out[0]!.html, c.name).not.toContain(c.leakToken);
+      expect(out[0]!.html, c.name).toContain("alt-");
+      expect(out[0]!.plain, c.name).not.toContain(c.leakToken);
+      expect(out[0]!.plain, c.name).not.toContain("[pic]:");
+      expect(out[0]!.plain, c.name).toContain("alt-");
+    }
+
+    // Pure link definition (e.g. mailto:) must stay intact in text/plain.
+    const linkMd = "[contact][m]\n\n[m]: mailto:a@b.com";
+    const linkBuilt = buildAssistantRichCopySource({
+      id: "r11-p1-2-mailto-link",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: linkMd }],
+    });
+    const linkOut: Array<{ html: string; plain: string }> = [];
+    const linkRes = await copyRichContentToClipboard({
+      html: linkBuilt.html,
+      plainText: linkBuilt.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { linkOut.push({ html, plain }); },
+    });
+    expect(linkRes.ok).toBe(true);
+    expect(linkOut[0]!.html).toContain('href="mailto:a@b.com"');
+    expect(linkOut[0]!.plain).toBe(linkMd);
+  });
 });

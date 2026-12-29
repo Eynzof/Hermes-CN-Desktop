@@ -46,6 +46,10 @@ interface OffsetRange {
   end: number;
 }
 
+interface CodeSpan extends OffsetRange {
+  kind: "code" | "inlineCode";
+}
+
 interface PendingEdit {
   origStart: number;
   origEnd: number;
@@ -143,14 +147,14 @@ function parseRawMdast(markdown: string): MdastRoot {
   }
 }
 
-function collectCodeSpans(root: MdastRoot): OffsetRange[] {
-  const spans: OffsetRange[] = [];
+function collectCodeSpans(root: MdastRoot): CodeSpan[] {
+  const spans: CodeSpan[] = [];
   const walk = (node: MdastNode) => {
     if (node.type === "code" || node.type === "inlineCode") {
       const start = node.position?.start?.offset;
       const end = node.position?.end?.offset;
       if (typeof start === "number" && typeof end === "number" && end > start) {
-        spans.push({ start, end });
+        spans.push({ start, end, kind: node.type });
       }
       return;
     }
@@ -161,6 +165,46 @@ function collectCodeSpans(root: MdastRoot): OffsetRange[] {
   walk(root);
   spans.sort((a, b) => a.start - b.start);
   return spans;
+}
+
+function pickMaskChar(src: string): string {
+  for (let cp = 0xe000; cp <= 0xf8ff; cp += 1) {
+    const ch = String.fromCharCode(cp);
+    if (!src.includes(ch)) return ch;
+  }
+  return "\uE000";
+}
+
+/**
+ * 原地等长遮罩 Phase 1 捕获的所有 `code` / `inlineCode` 区间：
+ * - `code` 块内保留 `\n`、其余字符换为未出现占位符 `pad`；
+ * - `inlineCode` 全长换为 `pad`（使 ``![plot `v1`](/Users/demo/my photo.png)`` 整体命中规整）。
+ */
+function maskCodeSpansInPlace(src: string, codeSpans: readonly CodeSpan[], pad: string): string {
+  if (codeSpans.length === 0) return src;
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of codeSpans) {
+    if (span.start < cursor) continue;
+    if (span.start > cursor) parts.push(src.slice(cursor, span.start));
+    if (span.kind === "code") {
+      const raw = src.slice(span.start, span.end);
+      parts.push(raw.replace(/[^\n]/g, pad));
+    } else {
+      parts.push(pad.repeat(span.end - span.start));
+    }
+    cursor = span.end;
+  }
+  if (cursor < src.length) parts.push(src.slice(cursor));
+  return parts.join("");
+}
+
+function overlapsRange(spans: readonly OffsetRange[], start: number, end: number): boolean {
+  for (const span of spans) {
+    if (span.start >= end) break;
+    if (span.end > start) return true;
+  }
+  return false;
 }
 
 function pushTrimmedEdit(
@@ -187,32 +231,37 @@ function pushTrimmedEdit(
 }
 
 /**
- * 直接复用聊天 UI 的 `normalizeMarkdownImageDestinations`，不复制任何正则：
- * 对发生改写的非代码行按 `left + right === normFull` 不变量拆出逐图最小 `PendingEdit`，
- * 既支持单行多图与含 `\(new)` 括号目录，又确保 `text/plain` 回写偏移字节级精确。
+ * 对整串遮罩后的 `masked` 与 `normMasked` 按 `left + right === remNorm` 不变量拆出逐图最小 `PendingEdit`：
+ * 不按换行或行内代码切段，完整覆盖跨行目的地、图片 alt 内嵌行内代码、单行多图与 `\(new)` 括号目录。
  */
-function collectNormalizedLineEdits(
-  line: string,
-  lineOffset: number,
+function collectNormalizedMaskedEdits(
+  masked: string,
+  normMasked: string,
   pending: PendingEdit[],
 ): void {
-  if (!line.includes("![")) return;
-  const normFull = normalizeMarkdownImageDestinations(line);
-  if (normFull === line) return;
-
   let segStart = 0;
-  let remNorm = normFull;
-  while (segStart < line.length) {
+  let remNorm = normMasked;
+  while (segStart < masked.length) {
+    const remOrig = masked.slice(segStart);
+    if (remOrig === remNorm) break;
+
+    let commonPrefix = 0;
+    const minLen = Math.min(remOrig.length, remNorm.length);
+    while (commonPrefix < minLen && remOrig[commonPrefix] === remNorm[commonPrefix]) {
+      commonPrefix += 1;
+    }
+
     let splitAt = -1;
     let pieceNorm = "";
     let tailNorm = "";
-    let searchFrom = segStart;
-    while (searchFrom < line.length) {
-      const closeParen = line.indexOf(")", searchFrom);
-      if (closeParen === -1 || closeParen + 1 >= line.length) break;
+    let searchFrom = segStart + commonPrefix;
+    while (searchFrom < masked.length) {
+      const closeParen = masked.indexOf(")", searchFrom);
+      if (closeParen === -1 || closeParen + 1 >= masked.length) break;
       const cut = closeParen + 1;
-      const left = normalizeMarkdownImageDestinations(line.slice(segStart, cut));
-      const right = normalizeMarkdownImageDestinations(line.slice(cut));
+      const left = normalizeMarkdownImageDestinations(masked.slice(segStart, cut));
+      const rightRaw = masked.slice(cut);
+      const right = rightRaw.includes("![") ? normalizeMarkdownImageDestinations(rightRaw) : rightRaw;
       if (left + right === remNorm) {
         splitAt = cut;
         pieceNorm = left;
@@ -221,37 +270,22 @@ function collectNormalizedLineEdits(
       }
       searchFrom = cut;
     }
+
     if (splitAt === -1) {
-      pushTrimmedEdit(line.slice(segStart), remNorm, lineOffset + segStart, pending);
+      pushTrimmedEdit(remOrig, remNorm, segStart, pending);
       break;
     }
-    pushTrimmedEdit(line.slice(segStart, splitAt), pieceNorm, lineOffset + segStart, pending);
+    pushTrimmedEdit(masked.slice(segStart, splitAt), pieceNorm, segStart, pending);
     segStart = splitAt;
     remNorm = tailNorm;
-    if (remNorm === line.slice(segStart)) break;
-  }
-}
-
-function collectNormalizedSegmentEdits(
-  src: string,
-  segStart: number,
-  segEnd: number,
-  pending: PendingEdit[],
-): void {
-  let cursor = segStart;
-  while (cursor < segEnd) {
-    const nl = src.indexOf("\n", cursor);
-    const lineEnd = nl === -1 || nl > segEnd ? segEnd : nl;
-    collectNormalizedLineEdits(src.slice(cursor, lineEnd), cursor, pending);
-    cursor = lineEnd + 1;
   }
 }
 
 /**
  * 同源两阶段 AST 解析：
  * 1) 先用 Streamdown 原样解析取得精确 CommonMark `code`/`inlineCode` 保护区间；
- * 2) 仅在非代码切片上直接调用聊天 UI 同源的 `normalizeMarkdownImageDestinations` 并记录精确 `OffsetEdit` 表；
- *    无须改写时零二次解析，确保与聊天 UI 100% 同源且代码块原文零改动。
+ * 2) 原地等长遮罩全部代码区间后，对整串直接调用聊天 UI 同源的 `normalizeMarkdownImageDestinations`，
+ *    算出最小 `OffsetEdit` 表并回写至原串（自动 100% 字节级保留所有代码块与行内代码原文）。
  */
 function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] } {
   const pass1Ast = parseRawMdast(src);
@@ -260,18 +294,15 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
   }
 
   const codeSpans = collectCodeSpans(pass1Ast);
-  const pending: PendingEdit[] = [];
-  let cursor = 0;
-  for (const span of codeSpans) {
-    if (span.start > cursor) {
-      collectNormalizedSegmentEdits(src, cursor, span.start, pending);
-    }
-    if (span.end > cursor) cursor = span.end;
-  }
-  if (cursor < src.length) {
-    collectNormalizedSegmentEdits(src, cursor, src.length, pending);
+  const pad = pickMaskChar(src);
+  const masked = maskCodeSpansInPlace(src, codeSpans, pad);
+  const normMasked = normalizeMarkdownImageDestinations(masked);
+  if (normMasked === masked) {
+    return { ast: pass1Ast, edits: [] };
   }
 
+  const pending: PendingEdit[] = [];
+  collectNormalizedMaskedEdits(masked, normMasked, pending);
   if (pending.length === 0) {
     return { ast: pass1Ast, edits: [] };
   }
@@ -281,7 +312,7 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
   let normalized = "";
   let pos = 0;
   for (const edit of pending) {
-    if (edit.origStart < pos) continue;
+    if (edit.origStart < pos || overlapsRange(codeSpans, edit.origStart, edit.origEnd)) continue;
     normalized += src.slice(pos, edit.origStart);
     const normStart = normalized.length;
     normalized += edit.replacement;
@@ -296,6 +327,9 @@ function parseMarkdownToAst(src: string): { ast: MdastRoot; edits: OffsetEdit[] 
   }
   normalized += src.slice(pos);
 
+  if (edits.length === 0) {
+    return { ast: pass1Ast, edits: [] };
+  }
   return { ast: parseRawMdast(normalized), edits };
 }
 
@@ -405,16 +439,35 @@ function expandDefinitionLineDeletion(src: string, origStart: number, origEnd: n
   return { start: origStart, end: origEnd };
 }
 
+/** 收集全树所有 `imageReference` 引用到的规范化 `identifier`（不受定义与引用先后顺序影响）。 */
+function collectImageReferencedIds(root: MdastRoot): Set<string> {
+  const ids = new Set<string>();
+  const walk = (node: MdastNode) => {
+    if (node.type === "code" || node.type === "inlineCode") return;
+    if (node.type === "imageReference") {
+      const id = normalizeIdentifier(node.identifier ?? node.label ?? "");
+      if (id) ids.add(id);
+      return;
+    }
+    if (node.children) {
+      for (const child of node.children) walk(child);
+    }
+  };
+  walk(root);
+  return ids;
+}
+
 /**
  * 仅用于富文本复制附带的 `text/plain` 分支：
- * 基于与聊天渲染器 100% 同源的 Streamdown `mdast` AST，按原串精确偏移替换本地/受拦截协议图片与删除本地路径定义，
- * 完整保留代码块、行内代码、段首全角缩进、普通排版与外链图片（外链图片 alt 若内嵌本地路径亦安全剥离）。
+ * 基于与聊天渲染器 100% 同源的 Streamdown `mdast` AST，按原串精确偏移替换本地/受拦截协议图片与删除对应定义，
+ * 完整保留代码块、行内代码、段首全角缩进、普通排版、纯链接定义与外链图片（外链图片 alt 若内嵌本地路径亦安全剥离）。
  */
 export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
   const src = String(markdown ?? "").replace(/\r\n?/g, "\n");
   if (!src) return src;
   const { ast, edits } = parseMarkdownToAst(src);
   const defs = collectRawDefinitionsMap(ast);
+  const imageRefIds = collectImageReferencedIds(ast);
   const replacements: Array<{ start: number; end: number; text: string }> = [];
 
   const maybeStripNestedAltOnExternalImage = (origStart: number, origEnd: number, alt: string) => {
@@ -439,7 +492,12 @@ export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string 
 
     if (node.type === "definition" && hasPos) {
       const rawUrl = (node.url ?? "").trim();
-      if (isLocalFilesystemTarget(rawUrl)) {
+      const id = normalizeIdentifier(node.identifier ?? node.label ?? "");
+      const normalizedUrl = normalizeAstImageUrl(rawUrl);
+      if (
+        isLocalFilesystemTarget(normalizedUrl) ||
+        (isBlockedImageScheme(rawUrl) && id !== "" && imageRefIds.has(id))
+      ) {
         const origStart = mapNormStartToOrig(normStart, edits);
         const origEnd = mapNormEndToOrig(normEnd, edits);
         const range = expandDefinitionLineDeletion(src, origStart, origEnd);
