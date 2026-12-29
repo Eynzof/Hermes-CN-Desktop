@@ -137,7 +137,7 @@ async function executeCanonicalMutation(
           error.message.includes("generation_conflict") ||
           error.data?.code === "revision_conflict" ||
           error.data?.code === "generation_conflict");
-      if (attempt === 0 && isFenceConflict) {
+      if (attempt === 0 && action.operation === "workspace" && isFenceConflict) {
         const freshRev =
           typeof error.data?.revision === "number" ? error.data.revision : undefined;
         const freshGen =
