@@ -225,6 +225,106 @@ export function resolveShareableMobileAddress(
   };
 }
 
+export function buildRecheckingAddressDiagnosticItem(): MobileDiagnosticItem {
+  return {
+    id: "address-tls",
+    title: "HTTPS 地址与网络可达性",
+    level: "info",
+    badge: "正在重新核验",
+    summary: "正在重新核验远程访问地址与可达性，已暂时隐藏旧的连接地址。",
+    detail: "等待本机实时接口返回后将更新最新核验结果；下方内置图文教程不受影响。",
+  };
+}
+
+export function buildAddressDiagnosticItem(
+  addr: ShareableWebappUrlResolution,
+): MobileDiagnosticItem {
+  if (addr.isHttps && addr.url) {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "pass",
+      badge: "HTTPS 已核验",
+      summary: `本机侧已核验推荐 HTTPS 地址：${addr.url}`,
+      detail:
+        "仅说明电脑端已核验监听与 HTTPS 配置，请以手机实测发消息为准。反向代理需正确转发 HTTPS 来源、/api/ws WebSocket 升级以及 hermes-gateway-v1 / hermes-gateway-ticket.* 子协议，并避免在日志中记录查询票据；若手机开启 VPN 或代理（tun0 接管流量），请确认未拦截目标地址。",
+    };
+  }
+  if (addr.isLanHttp && addr.url) {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "局域网 HTTP",
+      summary: `当前启用了局域网纯 HTTP 地址：${addr.url}`,
+      detail:
+        "实测中，手机开启 VPN 或代理工具（tun0 路由接管）时，局域网纯 HTTP 请求可能在收到响应前被中途断开。推荐改用 Tailscale Serve 或受信任的 HTTPS 反向代理；若仅在局域网测试，请先将局域网网段加入代理直连规则。",
+    };
+  }
+  if (addr.issue === "lan-missing") {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "局域网地址不可用",
+      summary: "已启用局域网监听，但当前未检测到可用的局域网 IP 地址，已隐藏手机复制与扫码入口。",
+      detail:
+        "本机回环地址 127.0.0.1 无法被另一台手机访问。请检查电脑 Wi-Fi / 局域网连接后重新检测，或改用 Tailscale Serve / 受信任的 HTTPS 反向代理。",
+    };
+  }
+  if (addr.issue === "public-non-https") {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "地址需为 HTTPS",
+      summary: "自定义远程访问（public）地址必须为有效的 https:// 外部地址，当前配置未通过校验，已隐藏复制与扫码入口。",
+      detail:
+        "请前往「远程网页访问」将自定义地址更正为受信任的 https:// 域名（非本机回环地址），以符合官方手机 App 默认 TLS 安全校验。",
+    };
+  }
+  if (addr.issue === "restart-required") {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "待重启生效",
+      summary: "远程网页访问配置已变更，需重启托管 Gateway 后才会生效。",
+      detail: "请前往「远程网页访问」完成重启并等待运行态核验通过，本页面不会自动开放端口。",
+    };
+  }
+  if (addr.issue === "malformed") {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "状态异常",
+      summary: "远程网页访问状态接口返回了不完整或异常的数据，已隐藏连接地址与二维码。",
+      detail: "请点击「重新检测」或前往「远程网页访问」确认托管网关运行状态。",
+    };
+  }
+  if (addr.issue === "unverified") {
+    return {
+      id: "address-tls",
+      title: "HTTPS 地址与网络可达性",
+      level: "warn",
+      badge: "未核验",
+      summary: "当前环境未能核验托管远程网页访问地址。",
+      detail:
+        "请在本机原生桌面端的「远程网页访问」检查监听与地址设置。切勿把本机回环地址 127.0.0.1 交给另一台手机填写；官方 App 默认拒绝不受信任的自签证书，推荐使用 Tailscale Serve 或受信任的 HTTPS 反向代理。",
+    };
+  }
+  return {
+    id: "address-tls",
+    title: "HTTPS 地址与网络可达性",
+    level: "warn",
+    badge: "未启用",
+    summary: "当前尚未启用远程访问地址（未自动开放公网端口）。",
+    detail:
+      "请先前往「远程网页访问」启用访问。为避免手机 VPN / 代理（tun0）阻断局域网 HTTP，并满足官方 App 默认 TLS 校验，优先推荐使用 Tailscale Serve 或受信任的 HTTPS 反向代理。",
+  };
+}
+
 function resolveBestCoreVersion(
   healthVersion: unknown,
   statusVersion: unknown,
@@ -343,86 +443,13 @@ export function buildMobileAccessReport(
     };
   }
 
-  let addressItem: MobileDiagnosticItem;
-  if (addr.isHttpsUrl && addr.liveUrl) {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "pass",
-      badge: "HTTPS 已核验",
-      summary: `本机侧已核验推荐 HTTPS 地址：${addr.liveUrl}`,
-      detail:
-        "仅说明电脑端已核验监听与 HTTPS 配置，请以手机实测发消息为准。反向代理需正确转发 HTTPS 来源、/api/ws WebSocket 升级以及 hermes-gateway-v1 / hermes-gateway-ticket.* 子协议，并避免在日志中记录查询票据；若手机开启 VPN 或代理（tun0 接管流量），请确认未拦截目标地址。",
-    };
-  } else if (addr.isLanHttpUrl && addr.liveUrl) {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "局域网 HTTP",
-      summary: `当前启用了局域网纯 HTTP 地址：${addr.liveUrl}`,
-      detail:
-        "实测中，手机开启 VPN 或代理工具（tun0 路由接管）时，局域网纯 HTTP 请求可能在收到响应前被中途断开。推荐改用 Tailscale Serve 或受信任的 HTTPS 反向代理；若仅在局域网测试，请先将局域网网段加入代理直连规则。",
-    };
-  } else if (addr.issue === "lan-missing") {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "局域网地址不可用",
-      summary: "已启用局域网监听，但当前未检测到可用的局域网 IP 地址，已隐藏手机复制与扫码入口。",
-      detail:
-        "本机回环地址 127.0.0.1 无法被另一台手机访问。请检查电脑 Wi-Fi / 局域网连接后重新检测，或改用 Tailscale Serve / 受信任的 HTTPS 反向代理。",
-    };
-  } else if (addr.issue === "public-non-https") {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "地址需为 HTTPS",
-      summary: "自定义远程访问（public）地址必须为有效的 https:// 外部地址，当前配置未通过校验，已隐藏复制与扫码入口。",
-      detail:
-        "请前往「远程网页访问」将自定义地址更正为受信任的 https:// 域名（非本机回环地址），以符合官方手机 App 默认 TLS 安全校验。",
-    };
-  } else if (addr.issue === "restart-required") {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "待重启生效",
-      summary: "远程网页访问配置已变更，需重启托管 Gateway 后才会生效。",
-      detail: "请前往「远程网页访问」完成重启并等待运行态核验通过，本页面不会自动开放端口。",
-    };
-  } else if (addr.issue === "malformed") {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "状态异常",
-      summary: "远程网页访问状态接口返回了不完整或异常的数据，已隐藏连接地址与二维码。",
-      detail: "请点击「重新检测」或前往「远程网页访问」确认托管网关运行状态。",
-    };
-  } else if (addr.issue === "unverified") {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "未核验",
-      summary: "当前环境未能核验托管远程网页访问地址。",
-      detail:
-        "请在本机原生桌面端的「远程网页访问」检查监听与地址设置。切勿把本机回环地址 127.0.0.1 交给另一台手机填写；官方 App 默认拒绝不受信任的自签证书，推荐使用 Tailscale Serve 或受信任的 HTTPS 反向代理。",
-    };
-  } else {
-    addressItem = {
-      id: "address-tls",
-      title: "HTTPS 地址与网络可达性",
-      level: "warn",
-      badge: "未启用",
-      summary: "当前尚未启用远程访问地址（未自动开放公网端口）。",
-      detail:
-        "请先前往「远程网页访问」启用访问。为避免手机 VPN / 代理（tun0）阻断局域网 HTTP，并满足官方 App 默认 TLS 校验，优先推荐使用 Tailscale Serve 或受信任的 HTTPS 反向代理。",
-    };
-  }
+  const addressItem = buildAddressDiagnosticItem({
+    url: addr.liveUrl,
+    isLiveServing: addr.isLiveServing,
+    isHttps: addr.isHttpsUrl,
+    isLanHttp: addr.isLanHttpUrl,
+    issue: addr.issue,
+  });
 
   const profiles =
     raw.profiles && raw.profiles.length > 0

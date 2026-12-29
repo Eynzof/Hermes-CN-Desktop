@@ -22,12 +22,22 @@ import { openExternalUrl } from "@/lib/external-links";
 import { runtime } from "@/lib/runtime";
 import { SectionShell } from "./section-shell";
 import {
+  buildAddressDiagnosticItem,
+  buildRecheckingAddressDiagnosticItem,
   fetchMobileAccessDiagnostics,
   type DiagnosticLevel,
   type MobileAccessDiagnosticsReport,
+  type MobileDiagnosticItem,
 } from "@/components/mobile-access/mobile-access-diagnostics";
 import { MobileGuideViewer } from "@/components/mobile-access/mobile-guide-viewer";
 import s from "@/components/mobile-access/mobile-access.module.css";
+
+function replaceAddressDiagnostic(
+  items: MobileDiagnosticItem[],
+  nextItem: MobileDiagnosticItem,
+): MobileDiagnosticItem[] {
+  return items.map((item) => (item.id === "address-tls" ? nextItem : item));
+}
 
 function badgeToneFor(level: DiagnosticLevel): "success" | "warning" | "danger" | "info" {
   if (level === "pass") return "success";
@@ -127,8 +137,9 @@ export function MobileAccessRoute({
       const controller = new AbortController();
       abortRef.current = controller;
       if (isManual) {
-        // Immediately revoke stale shareable address & QR as soon as a manual recheck
-        // starts so a slow diagnostic endpoint (e.g. plugins/hub) never leaves old QR/URL active.
+        // Immediately revoke stale shareable address, QR, and address diagnostic row as
+        // soon as a manual recheck starts so a slow diagnostic endpoint (e.g. plugins/hub)
+        // never leaves an obsolete URL or green verified badge anywhere on the page.
         setRefreshing(true);
         setShowBrowserQr(false);
         setQrDataUrl(null);
@@ -136,6 +147,17 @@ export function MobileAccessRoute({
       } else {
         setLoading(true);
       }
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              liveUrl: null,
+              isHttpsUrl: false,
+              isLanHttpUrl: false,
+              items: replaceAddressDiagnostic(prev.items, buildRecheckingAddressDiagnosticItem()),
+            }
+          : prev,
+      );
       try {
         const next = await fetchMobileAccessDiagnostics({
           signal: controller.signal,
@@ -145,6 +167,7 @@ export function MobileAccessRoute({
             if (!resolved.url) {
               setShowBrowserQr(false);
               setQrDataUrl(null);
+              const nextAddressItem = buildAddressDiagnosticItem(resolved);
               setReport((prev) =>
                 prev
                   ? {
@@ -154,6 +177,7 @@ export function MobileAccessRoute({
                       isLanHttpUrl: false,
                       isLiveServing: resolved.isLiveServing,
                       addressIssue: resolved.issue,
+                      items: replaceAddressDiagnostic(prev.items, nextAddressItem),
                     }
                   : prev,
               );
@@ -484,29 +508,39 @@ export function MobileAccessRoute({
 
               {report ? (
                 <div className={s.diagnosticList} data-testid="mobile-diagnostics-list">
-                  {report.items.map((item) => (
-                    <div
-                      key={item.id}
-                      className={s.diagnosticRow}
-                      data-testid={`mobile-diagnostic-${item.id}`}
-                    >
-                      <div className={s.diagnosticMain}>
-                        <span className={s.diagnosticIcon} data-level={item.level}>
-                          <DiagnosticStatusIcon level={item.level} />
-                        </span>
-                        <div className={s.diagnosticCopy}>
-                          <div className={s.diagnosticTitleRow}>
-                            <span className={s.diagnosticTitle}>{item.title}</span>
-                            <Badge tone={badgeToneFor(item.level)} size="sm">
-                              {item.badge}
-                            </Badge>
+                  {report.items.map((rawItem) => {
+                    const item =
+                      refreshing &&
+                      rawItem.id === "address-tls" &&
+                      (rawItem.level === "pass" ||
+                        rawItem.badge.includes("已核验") ||
+                        rawItem.badge === "局域网 HTTP")
+                        ? buildRecheckingAddressDiagnosticItem()
+                        : rawItem;
+                    return (
+                      <div
+                        key={item.id}
+                        className={s.diagnosticRow}
+                        data-testid={`mobile-diagnostic-${item.id}`}
+                      >
+                        <div className={s.diagnosticMain}>
+                          <span className={s.diagnosticIcon} data-level={item.level}>
+                            <DiagnosticStatusIcon level={item.level} />
+                          </span>
+                          <div className={s.diagnosticCopy}>
+                            <div className={s.diagnosticTitleRow}>
+                              <span className={s.diagnosticTitle}>{item.title}</span>
+                              <Badge tone={badgeToneFor(item.level)} size="sm">
+                                {item.badge}
+                              </Badge>
+                            </div>
+                            <p className={s.diagnosticSummary}>{item.summary}</p>
+                            <p className={s.diagnosticDetail}>{item.detail}</p>
                           </div>
-                          <p className={s.diagnosticSummary}>{item.summary}</p>
-                          <p className={s.diagnosticDetail}>{item.detail}</p>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
             </section>

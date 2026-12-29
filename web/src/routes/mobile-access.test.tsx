@@ -614,13 +614,21 @@ describe("MobileAccessRoute", () => {
     callRound = 1;
     fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
 
-    // BEFORE plugins/hub resolves, stale URL, copy button, verified badge, and QR MUST already be revoked!
+    // BEFORE plugins/hub resolves, stale URL, copy button, verified badge, QR, and address
+    // diagnostic text/badge MUST already be revoked across the entire page (R3-3 + R4).
     await waitFor(() => {
       expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
     });
     expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
     expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
     expect(screen.queryByText("HTTPS 已核验（电脑端）")).toBeNull();
+    const wholePageDuringPending = screen.getByTestId("mobile-access-page").textContent ?? "";
+    expect(wholePageDuringPending).not.toContain("https://hermes.example.com");
+    expect(wholePageDuringPending).not.toContain("HTTPS 已核验");
+    expect(wholePageDuringPending).not.toContain("局域网 HTTP 已核验");
+    const diagDuringPending = screen.getByTestId("mobile-diagnostic-address-tls").textContent ?? "";
+    expect(diagDuringPending).not.toContain("https://hermes.example.com");
+    expect(diagDuringPending).not.toContain("HTTPS 已核验");
     // Static 4-step guide stays mounted throughout refresh.
     expect(screen.getByTestId("mobile-guide-step-1")).toBeTruthy();
     expect(screen.getByTestId("mobile-guide-step-4")).toBeTruthy();
@@ -632,5 +640,64 @@ describe("MobileAccessRoute", () => {
     });
     expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
     expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
+    expect(screen.getByTestId("mobile-access-page").textContent ?? "").not.toContain(
+      "https://hermes.example.com",
+    );
+  });
+
+  it("clears obsolete LAN URL and badge from diagnostics list immediately when refresh starts while hub is pending (R4)", async () => {
+    let releaseSlowHub!: () => void;
+    const slowHubPromise = new Promise<{ plugins: unknown[] }>((resolve) => {
+      releaseSlowHub = () => resolve({ plugins: [] });
+    });
+
+    vi.spyOn(webappApi, "fetchWebappAccessStatus")
+      .mockResolvedValueOnce(lanHttpStatus())
+      .mockResolvedValueOnce({ ...lanHttpStatus(), lan_address: null });
+
+    let callRound = 0;
+    vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
+      if (path === "/api/health") return { ok: true, version: "1.0.3" } as never;
+      if (path === "/api/status") return { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+      if (path === "/api/auth/providers") return { providers: [{ name: "basic", supports_password: true }] } as never;
+      if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+      if (path === "/api/dashboard/plugins/hub") {
+        if (callRound === 0) return { plugins: [] } as never;
+        return (await slowHubPromise) as never;
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderMobileAccess();
+    expect((await screen.findByTestId("mobile-access-live-url")).textContent).toBe(
+      "http://192.168.50.108:9121",
+    );
+    expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain(
+      "http://192.168.50.108:9121",
+    );
+
+    callRound = 1;
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    });
+    const wholePageDuringPending = screen.getByTestId("mobile-access-page").textContent ?? "";
+    expect(wholePageDuringPending).not.toContain("http://192.168.50.108:9121");
+    expect(wholePageDuringPending).not.toContain("HTTPS 已核验");
+    expect(wholePageDuringPending).not.toContain("局域网 HTTP 已核验");
+    const diagDuringPending = screen.getByTestId("mobile-diagnostic-address-tls").textContent ?? "";
+    expect(diagDuringPending).not.toContain("http://192.168.50.108:9121");
+    expect(diagDuringPending).not.toContain("局域网 HTTP");
+
+    releaseSlowHub();
+    await waitFor(() => {
+      expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain(
+        "局域网地址不可用",
+      );
+    });
+    expect(screen.getByTestId("mobile-access-page").textContent ?? "").not.toContain(
+      "http://192.168.50.108:9121",
+    );
   });
 });
