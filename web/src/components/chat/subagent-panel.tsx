@@ -569,11 +569,32 @@ export function SubagentPanelContent({
   );
 
   const [stopAllPending, setStopAllPending] = useState(false);
-  const [stopAllNotice, setStopAllNotice] = useState("");
+  const [stopAllNotice, setStopAllNotice] = useState<{
+    text: string;
+    kind: "status" | "error";
+  } | null>(null);
+  const stopAllGenRef = useRef(0);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+
   useEffect(() => {
+    stopAllGenRef.current += 1;
     setStopAllPending(false);
-    setStopAllNotice("");
+    setStopAllNotice(null);
+    return () => {
+      stopAllGenRef.current += 1;
+    };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!stopAllNotice) return;
+    if (stopAllNotice.kind === "status" && runningControllableIds.length === 0) {
+      setStopAllNotice(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setStopAllNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [runningControllableIds.length, stopAllNotice]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingScrollIdRef = useRef<string | null>(null);
@@ -645,19 +666,27 @@ export function SubagentPanelContent({
 
   const handleStopAll = async () => {
     if (!controls?.stopAll || stopAllPending || runningControllableIds.length === 0) return;
+    const reqGen = ++stopAllGenRef.current;
+    const targetSessionId = sessionId;
     setStopAllPending(true);
-    setStopAllNotice("");
+    setStopAllNotice(null);
     try {
       const result = await controls.stopAll(runningControllableIds);
-      setStopAllNotice(
-        result.interrupted > 0
-          ? `已请求停止 ${result.interrupted} 个子任务…`
-          : "没有可停止的运行中子任务。",
-      );
+      if (stopAllGenRef.current !== reqGen || activeSessionRef.current !== targetSessionId) return;
+      setStopAllNotice({
+        kind: "status",
+        text:
+          result.interrupted > 0
+            ? `已请求停止 ${result.interrupted} 个子任务…`
+            : "没有可停止的运行中子任务。",
+      });
     } catch (error) {
-      setStopAllNotice(humanizeGatewayError(error));
+      if (stopAllGenRef.current !== reqGen || activeSessionRef.current !== targetSessionId) return;
+      setStopAllNotice({ kind: "error", text: humanizeGatewayError(error) });
     } finally {
-      setStopAllPending(false);
+      if (stopAllGenRef.current === reqGen && activeSessionRef.current === targetSessionId) {
+        setStopAllPending(false);
+      }
     }
   };
 
@@ -715,7 +744,7 @@ export function SubagentPanelContent({
               </div>
               {stopAllNotice ? (
                 <p className={subagentSwarmStyles.summaryNotice} role="status">
-                  {stopAllNotice}
+                  {stopAllNotice.text}
                 </p>
               ) : null}
             </div>

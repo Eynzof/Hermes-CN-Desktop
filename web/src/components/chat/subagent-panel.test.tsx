@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import ReactDOMServer from "react-dom/server";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createStore, Provider } from "jotai";
@@ -653,5 +653,70 @@ describe("SubagentPanelContent modern redesign", () => {
 
     expect(screen.getByText("运行中 1 · 已完成 1")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "全部停止" })).toBeNull();
+  });
+
+  it("clears stopAll status notice once controllable running subagents finish", async () => {
+    stopAllMock.mockResolvedValue({
+      interrupted: 1,
+      total: 1,
+      subagent_ids: ["sub-a"],
+    });
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "running" })]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "全部停止" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toBe("已请求停止 1 个子任务…");
+    });
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "completed" })]}
+      />,
+    );
+    expect(screen.queryByText("已请求停止 1 个子任务…")).toBeNull();
+  });
+
+  it("ignores stale stopAll rejection when sessionId changes mid-flight", async () => {
+    let rejectStopAll!: (error: unknown) => void;
+    stopAllMock.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectStopAll = reject;
+        }),
+    );
+
+    const { rerender } = render(
+      <SubagentPanelContent
+        sessionId="sess-1"
+        subagents={[subagent({ id: "sub-a", status: "running" })]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "全部停止" }));
+    expect(screen.getByRole("button", { name: "正在停止全部子任务…" })).toBeTruthy();
+
+    rerender(
+      <SubagentPanelContent
+        sessionId="sess-2"
+        subagents={[subagent({ id: "sub-b", status: "running" })]}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "全部停止" })).toBeTruthy();
+
+    await act(async () => {
+      rejectStopAll(new Error("stale stopAll error"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("stale stopAll error")).toBeNull();
+    expect(screen.getByRole("button", { name: "全部停止" })).toBeTruthy();
   });
 });

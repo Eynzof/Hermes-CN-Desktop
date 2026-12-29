@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionSwarmMode } from "@hermes/protocol";
 import type { useGateway } from "@/hooks/use-gateway";
 import { GatewayRpcError } from "@/lib/gateway-client";
@@ -43,10 +43,22 @@ export function useSessionSwarmMode({
   const [unsupported, setUnsupported] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [optimisticMode, setOptimisticMode] = useState<SessionSwarmMode | null>(null);
+  const generationRef = useRef(0);
+  const pendingCreatedSidRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (runtimeSessionId && pendingCreatedSidRef.current === runtimeSessionId) {
+      pendingCreatedSidRef.current = null;
+      return;
+    }
+    pendingCreatedSidRef.current = null;
+    generationRef.current += 1;
+    setBusy(false);
     setOptimisticMode(null);
     setNotice((current) => (current === UNSUPPORTED_NOTICE ? current : null));
+    return () => {
+      generationRef.current += 1;
+    };
   }, [runtimeSessionId]);
 
   const mode: SessionSwarmMode = optimisticMode ?? runtimeSessionSwarmMode ?? "off";
@@ -60,14 +72,25 @@ export function useSessionSwarmMode({
         setNotice(UNSUPPORTED_NOTICE);
         return;
       }
+      const reqGen = ++generationRef.current;
+      const targetSessionId = runtimeSessionId;
+      pendingCreatedSidRef.current = null;
       setBusy(true);
       setNotice(null);
       setOptimisticMode(nextMode);
       try {
-        const sid = runtimeSessionId ?? (await ensureGatewaySession());
+        const sid = targetSessionId ?? (await ensureGatewaySession());
+        if (generationRef.current !== reqGen) return;
+        if (!targetSessionId) {
+          pendingCreatedSidRef.current = sid;
+        }
         await setSessionSwarmMode(sid, nextMode, { scope: "session", profile: ownerProfile });
+        if (generationRef.current !== reqGen) return;
+        pendingCreatedSidRef.current = null;
         setOptimisticMode(null);
       } catch (error) {
+        if (generationRef.current !== reqGen) return;
+        pendingCreatedSidRef.current = null;
         setOptimisticMode(null);
         if (isSessionSwarmModeUnsupportedError(error)) {
           setUnsupported(true);
@@ -77,7 +100,9 @@ export function useSessionSwarmMode({
           setNotice(`切换蜂群模式失败：${msg || "请检查连接后重试"}`);
         }
       } finally {
-        setBusy(false);
+        if (generationRef.current === reqGen) {
+          setBusy(false);
+        }
       }
     },
     [

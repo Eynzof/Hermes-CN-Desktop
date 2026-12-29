@@ -108,6 +108,87 @@ describe("useSessionSwarmMode", () => {
     expect(result.current.notice).toBeNull();
   });
 
+  it("ignores stale responses and errors when runtimeSessionId changes mid-flight", async () => {
+    let rejectFirst!: (error: unknown) => void;
+    const setSessionSwarmMode = vi.fn(
+      () =>
+        new Promise<{ key: "swarm_mode"; value: SessionSwarmMode; scope: string }>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ sid, mode }: { sid: string; mode: SessionSwarmMode }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: mode,
+          ensureGatewaySession: async () => sid,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { sid: "gw-1", mode: "off" as SessionSwarmMode } },
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.setMode("zerg");
+    });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.mode).toBe("zerg");
+
+    // Switch session before the first RPC rejects.
+    rerender({ sid: "gw-2", mode: "swarm" });
+    expect(result.current.busy).toBe(false);
+    expect(result.current.mode).toBe("swarm");
+    expect(result.current.notice).toBeNull();
+
+    await act(async () => {
+      rejectFirst(new Error("stale failure from gw-1"));
+      await pending;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.mode).toBe("swarm");
+    expect(result.current.notice).toBeNull();
+    expect(result.current.unsupported).toBe(false);
+  });
+
+  it("ignores stale ensureGatewaySession rejection after switching sessions", async () => {
+    let rejectEnsure!: (error: unknown) => void;
+    const ensureGatewaySession = vi.fn(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          rejectEnsure = reject;
+        }),
+    );
+    const setSessionSwarmMode = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid?: string }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: "off",
+          ensureGatewaySession,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.setMode("swarm");
+    });
+    rerender({ sid: "gw-2" });
+
+    await act(async () => {
+      rejectEnsure(new Error("stale ensure failure"));
+      await pending;
+    });
+
+    expect(setSessionSwarmMode).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(false);
+    expect(result.current.notice).toBeNull();
+  });
+
   it("detects unsupported errors cleanly", () => {
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(-32601, "Method not found"))).toBe(true);
     expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4002, "bad key"))).toBe(true);
