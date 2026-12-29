@@ -17,7 +17,9 @@ import {
   explainMessagingFailure,
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
-import { fetchJSON, postJSON } from "@/lib/transport";
+import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { runtime } from "@/lib/runtime";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   ImOnboardingRoute,
   localizeWecomPlatform,
@@ -30,6 +32,7 @@ vi.mock("@/lib/transport", async (original) => ({
   ...(await original<typeof import("@/lib/transport")>()),
   fetchJSON: vi.fn(),
   postJSON: vi.fn(),
+  putJSON: vi.fn(async () => ({ ok: true, platform: "wecom", hot_served: true, live: { applied: true } })),
 }));
 
 const wecomCn13 = [
@@ -102,7 +105,10 @@ beforeEach(() => {
   pairingPayload = { pending: [], approved: [] };
   platforms = async () => ({ platforms: [dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14)] });
   vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
-    if (path === "/api/messaging/platforms") return (await platforms()) as never;
+    if (path === "/api/messaging/platforms" || path.startsWith("/api/messaging/platforms?")) {
+      return (await platforms()) as never;
+    }
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
     throw new Error(`unexpected ${path}`);
@@ -136,9 +142,11 @@ function open(path = "/im/wecom", store = createStore()) {
   const view = render(
     <Provider store={store}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
-        </MemoryRouter>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
+          </MemoryRouter>
+        </ConfirmProvider>
       </QueryClientProvider>
     </Provider>,
   );
@@ -472,5 +480,97 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
     expect(wecomRailCopy).toContain("wecom_auth_failed");
     expect(wecomRailCopy).toContain("wecom_ws_disconnected");
     expect(wecomRailCopy).toContain("wecom_kicked");
+  });
+
+  it("P1-4: 手动重新接入企业微信恢复 enabled:true，仅切换群聊策略不擅自重新启用", async () => {
+    desktop.imOnboardingState.mockResolvedValue({
+      platform: "wecom",
+      currentProfile: "default",
+      hermesHome: "/tmp/hh",
+      envPath: "/tmp/hh/.env",
+      configured: {
+        WECOM_BOT_ID: { isSet: true, redactedValue: "bot_••old" },
+        WECOM_SECRET: { isSet: true, redactedValue: "••••old" },
+      },
+      openToAll: false,
+      wecomGroupPolicy: "pairing",
+    });
+    vi.mocked(putJSON).mockClear();
+
+    open();
+    // 1. Policy-only toggle (saveSettings) must NOT send PUT { enabled: true }.
+    const groupCheckbox = await screen.findByRole("checkbox", { name: /允许在群聊中/ });
+    fireEvent.click(groupCheckbox);
+    await waitFor(() => expect(desktop.imOnboardingApply).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+
+    // 2. Deliberate manual credential save MUST restore enabled:true.
+    fireEvent.click(screen.getByRole("button", { name: /已有智能机器人？手动填写/ }));
+    fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_reconnected" } });
+    fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_reconnected" } });
+    fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+    await waitFor(() =>
+      expect(vi.mocked(putJSON)).toHaveBeenCalledWith(
+        "/api/messaging/platforms/wecom?profile=default",
+        { enabled: true },
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("P2-1: 企业微信凭据保存后若启用 PUT 失败，显示可见报错并提供重试启用按钮", async () => {
+    vi.mocked(putJSON)
+      .mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'))
+      .mockResolvedValue({ ok: true, platform: "wecom", hot_served: true, live: { applied: true } } as never);
+
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /已有智能机器人？手动填写/ }));
+    fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_retry_1" } });
+    fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_retry_1" } });
+    fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+
+    const alert = await screen.findByText(/凭据已保存，但重新启用平台失败/);
+    expect(alert).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
+  });
+
+  it("R3 P1-5: 后端经 applyConfigMigrationResult 原地切到 B 后，点企业微信重试启用向 B 发 0 次请求", async () => {
+    const prevRuntime = window.__HERMES_RUNTIME__;
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      dashboardApiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      sessionToken: "tok-a",
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "default",
+    };
+    try {
+      vi.mocked(putJSON).mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'));
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: /已有智能机器人？手动填写/ }));
+      fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_fence_1" } });
+      fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_fence_1" } });
+      fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+
+      await screen.findByText(/凭据已保存，但重新启用平台失败/);
+      vi.mocked(putJSON).mockClear();
+
+      runtime.applyConfigMigrationResult({
+        ok: true,
+        apiBaseUrl: "http://127.0.0.1:49999",
+        gatewayUrl: "ws://127.0.0.1:49999/api/ws",
+        sessionToken: "tok-b",
+        targetProfileName: "default",
+      } as never);
+
+      fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+    } finally {
+      window.__HERMES_RUNTIME__ = prevRuntime;
+    }
   });
 });

@@ -18,6 +18,7 @@ import {
   explainQqFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { fetchJSON, postJSON } from "@/lib/transport";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   ImOnboardingRoute,
   localizeQqPlatform,
@@ -113,6 +114,7 @@ beforeEach(() => {
   });
   vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
     if (path === "/api/messaging/platforms") return (await platforms()) as never;
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
     throw new Error(`unexpected ${path}`);
@@ -146,9 +148,11 @@ function open(path = "/im/qq", store = createStore()) {
   const view = render(
     <Provider store={store}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path]}>
-          <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
-        </MemoryRouter>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={[path]}>
+            <Routes><Route path="/im/*" element={<ImOnboardingRoute />} /></Routes>
+          </MemoryRouter>
+        </ConfirmProvider>
       </QueryClientProvider>
     </Provider>,
   );

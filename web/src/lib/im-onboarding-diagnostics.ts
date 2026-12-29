@@ -7,6 +7,12 @@ import type {
   MessagingPlatformTestResponse,
   StatusResponse,
 } from "@hermes/protocol";
+import {
+  feishuCredentialsConfigured,
+  reconcileFeishuPlatformInfo,
+} from "./feishu-platform-reconcile";
+
+export { feishuCredentialsConfigured, reconcileFeishuPlatformInfo };
 
 const FEISHU_RECEIVE_EVENT = "im.message.receive_v1";
 
@@ -152,15 +158,6 @@ const MISSING_CREDENTIAL_COPY: Record<ImPlatform, Pick<ImDiagnosticIssue, "detai
 function textFromUnknownError(error: unknown): string | null {
   if (!error) return null;
   return error instanceof Error ? error.message : String(error);
-}
-
-export function feishuCredentialsConfigured(
-  platform: Pick<MessagingPlatformInfo, "configured"> | null | undefined,
-  configured: Record<string, ImRedactedValue>,
-): boolean | undefined {
-  if (platform) return platform.configured;
-  if (configured.FEISHU_APP_ID?.isSet && configured.FEISHU_APP_SECRET?.isSet) return true;
-  return undefined;
 }
 
 export function platformStateLabel(state?: string | null): string {
@@ -515,9 +512,16 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
   ].filter(Boolean) as string[];
   const issues: ImDiagnosticIssue[] = [];
 
+  const effectivePlatformInfo = reconcileFeishuPlatformInfo({
+    platform: input.platform,
+    currentProfile: input.currentProfile,
+    statusData: input.statusData,
+    platformInfo: input.platformInfo,
+    testResult: input.testResult,
+  });
   const envCredentialsSet = DIAGNOSTIC_REQUIRED_KEYS[input.platform].every((key) => isConfigured(configured, key));
   const hasRequiredCredential = input.platform === "feishu"
-    ? feishuCredentialsConfigured(input.platformInfo, configured)
+    ? feishuCredentialsConfigured(effectivePlatformInfo, configured)
     : envCredentialsSet;
   if (hasRequiredCredential === false) {
     addIssue(issues, {
@@ -547,14 +551,25 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     });
   }
 
-  const officialState = input.platformInfo?.state ?? statusPlatform?.state ?? null;
+  const unknownFeishuProfileWithoutRow =
+    input.platform === "feishu" && !effectivePlatformInfo && !input.currentProfile?.trim();
+  const officialState = effectivePlatformInfo?.state ?? (unknownFeishuProfileWithoutRow ? null : statusPlatform?.state ?? null);
+  if (unknownFeishuProfileWithoutRow && statusPlatform?.state) {
+    addIssue(issues, {
+      level: "warn",
+      title: "飞书平台状态暂未确认",
+      detail: "当前无法确认所属档案，且内核未返回飞书平台详情，暂不将宿主机状态视为已连接。",
+      nextStep: "点击“检测飞书连接”或切回本机档案后刷新状态。",
+      evidence: statusPlatform.state,
+    });
+  }
   const officialProblem = officialState !== "connected"
     ? input.platform === "dingtalk"
-      ? explainDingtalkFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+      ? explainDingtalkFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
       : input.platform === "wecom"
-        ? explainWecomFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+        ? explainWecomFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
         : input.platform === "qqbot"
-          ? explainQqFailure(input.platformInfo?.error_code ?? statusPlatform?.error_code, input.platformInfo?.error_message ?? statusPlatform?.error_message)
+          ? explainQqFailure(effectivePlatformInfo?.error_code ?? statusPlatform?.error_code, effectivePlatformInfo?.error_message ?? statusPlatform?.error_message)
           : null
     : null;
   addIssue(issues, officialProblem);
@@ -575,7 +590,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
         : input.platform === "feishu" && hasRequiredCredential && officialState !== "not_configured" && officialState !== "disabled"
           ? "点击“检测飞书连接”，查看网关报告的原因。"
           : `按本页的${platformLabel}接入步骤补齐配置，再重新检测。`,
-      evidence: input.platformInfo?.error_message ?? statusPlatform?.error_message ?? officialState,
+      evidence: effectivePlatformInfo?.error_message ?? statusPlatform?.error_message ?? officialState,
     });
   }
 
@@ -634,7 +649,7 @@ export function buildImDiagnosticBundle(input: BuildImDiagnosticInput): ImDiagno
     generatedAt: new Date().toISOString(),
     platform: input.platform,
     platformLabel,
-    currentProfile: input.currentProfile || "default",
+    currentProfile: input.currentProfile?.trim() || "unknown",
     hermesHome: input.hermesHome ?? input.statusData?.hermes_home ?? null,
     envPath: input.envPath ?? input.statusData?.env_path ?? null,
     gateway: {

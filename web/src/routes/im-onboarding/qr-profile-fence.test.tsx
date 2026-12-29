@@ -7,6 +7,7 @@ import { createStore, Provider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import type { ImOnboardingBeginResult, ImOnboardingPollResult } from "@hermes/protocol";
 import { activeProfileAtom } from "@/stores/ui";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { FeishuRoute } from "./feishu";
 import { WeixinRoute } from "./weixin";
 
@@ -24,7 +25,11 @@ vi.mock("@/hooks/use-visible-interval", () => ({
 }));
 vi.mock("@/lib/transport", async (original) => ({
   ...(await original<typeof import("@/lib/transport")>()),
-  fetchJSON: vi.fn(async () => ({ platforms: [] })),
+  fetchJSON: vi.fn(async (path: string) => {
+    if (path.startsWith("/api/pairing")) return { pending: [], approved: [] };
+    if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] };
+    return { platforms: [] };
+  }),
   postJSON: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -109,9 +114,11 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     render(
       <Provider store={store}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <FeishuRoute />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );
@@ -195,9 +202,11 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     render(
       <Provider store={store}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <WeixinRoute />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );
@@ -283,10 +292,12 @@ describe("IM QR re-Begin failure clears prior profile flow (P0 cross-profile fen
     const { container } = render(
       <Provider store={store}>
         <QueryClientProvider client={qc}>
-          <MemoryRouter>
-            <WeixinRoute />
-            <LayoutCommitObserver />
-          </MemoryRouter>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+              <LayoutCommitObserver />
+            </MemoryRouter>
+          </ConfirmProvider>
         </QueryClientProvider>
       </Provider>,
     );

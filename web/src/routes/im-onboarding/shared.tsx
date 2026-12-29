@@ -320,16 +320,22 @@ export type GatewayStartControl = {
 
 export function MetaStrip({ platform, profile, statusData, configured, platformInfo, gatewayStart }: {
   platform: ImPlatform;
-  profile: string;
+  profile?: string | null;
   statusData: ReturnType<typeof useStatus>["data"];
   configured: Record<string, ImRedactedValue>;
   platformInfo?: MessagingPlatformInfo | null;
   /** Start the gateway from the saved settings, without scanning again. */
   gatewayStart?: GatewayStartControl;
 }) {
-  const preferOfficialPlatform = platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
-  // /api/status 只列内核启动时就配好的平台，刚接入的钉钉、企业微信和 QQ 不在里面，要看消息平台接口。
-  const platformRuntime = preferOfficialPlatform && platformInfo ? platformInfo : platformState(statusData, platform);
+  const preferOfficialPlatform = platform === "feishu" || platform === "dingtalk" || platform === "wecom" || platform === "qqbot";
+  const unknownFeishuWithoutRow = platform === "feishu" && !platformInfo && !profile?.trim();
+  // /api/status 只列内核启动时就配好的平台；飞书（经对账）、钉钉、企业微信和 QQ 统一看消息平台接口。
+  // 档案未知且缺少 platformInfo 行时保持保守，不把宿主机状态当成已连接。
+  const platformRuntime = preferOfficialPlatform && platformInfo
+    ? platformInfo
+    : unknownFeishuWithoutRow
+      ? undefined
+      : platformState(statusData, platform);
   const mode = (
     configured.FEISHU_CONNECTION_MODE?.value
     ?? configured.FEISHU_CONNECTION_MODE?.redactedValue
@@ -975,10 +981,12 @@ export function QrProgress({ status, message }: { status: string; message?: stri
 export function QrSaveFeedback({
   save,
   onRetry,
+  onRetryEnable,
   savingLabel = "正在验证密钥、保存并启动…",
 }: {
   save: QrImSave;
   onRetry?: () => void;
+  onRetryEnable?: () => void;
   savingLabel?: string;
 }) {
   return (
@@ -992,6 +1000,13 @@ export function QrSaveFeedback({
         </div>
       ) : null}
       <ApplyResult result={save.result} />
+      {save.enableError ? (
+        <div className={s.errorBox} role="alert">
+          <SysFailIcon size={16} />
+          <span>凭据已保存，但重新启用平台失败：{save.enableError}</span>
+          {onRetryEnable ? <button className={s.inlineBtn} type="button" onClick={onRetryEnable}>重试启用</button> : null}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -1020,6 +1035,9 @@ export function PlatformOpenNotice({
     </div>
   );
 }
+
+export { HomeChannelCard } from "@/components/messaging/home-channel-card";
+export { DisconnectPlatformSection } from "@/components/messaging/disconnect-platform-section";
 
 /** 保存成功但重启失败时，观测网关 PID 变化以判断是否已由别处启动并生效。 */
 export function resolveRecoveredSave(

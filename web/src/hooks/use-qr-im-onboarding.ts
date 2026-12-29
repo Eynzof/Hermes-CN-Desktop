@@ -12,6 +12,15 @@ import {
   useImOnboardingState,
   usePollImOnboarding,
 } from "@/hooks/use-im-onboarding";
+import {
+  captureHomeChannelWriteFence,
+  isFenceAbortError,
+  isWriteFenceValid,
+  useEnableMessagingPlatform,
+  useHomeChannelConnectionScope,
+  type HomeChannelWriteFence,
+} from "@/hooks/use-home-channel";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 
@@ -21,11 +30,25 @@ export interface QrImSave {
   state: "idle" | "saving" | "saved" | "failed";
   result: ImOnboardingApplyResult | null;
   error: string | null;
+  /** 凭据落盘成功，但重新启用平台（PUT enabled:true）失败时的提示。 */
+  enableError?: string | null;
+  /** 失败当次捕获的原始写围栏，重试启用严格沿用，严禁重新捕获新后端。 */
+  enableRetryFence?: HomeChannelWriteFence | null;
+  enableRetryProfile?: string | null;
+  enableRetryHome?: string | null;
   /** 保存前正在运行的网关进程；没在运行为 null，没查到为 undefined。 */
   gatewayBefore?: number | null;
 }
 
-const NOT_SAVED: QrImSave = { state: "idle", result: null, error: null };
+const NOT_SAVED: QrImSave = {
+  state: "idle",
+  result: null,
+  error: null,
+  enableError: null,
+  enableRetryFence: null,
+  enableRetryProfile: null,
+  enableRetryHome: null,
+};
 
 export interface QrImSession {
   /** 这次接入属于哪个档案；切到别的档案后不显示，也不会存进去。 */
@@ -101,10 +124,13 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
   platform: QrImPlatform,
   options?: UseQrImOnboardingOptions,
 ) {
+  const activeProfile = useActiveProfileName();
+  const connectionScope = useHomeChannelConnectionScope();
   const stateQuery = useImOnboardingState(platform);
   const begin = useBeginImOnboarding();
   const poll = usePollImOnboarding();
   const apply = useApplyImOnboarding(platform);
+  const enablePlatform = useEnableMessagingPlatform(platform);
   const statusQuery = useStatus();
   const sessionAtom = useMemo(() => PLATFORM_SESSION_ATOMS[platform], [platform]);
   const [stored, setStored] = useAtom(sessionAtom);
@@ -117,6 +143,26 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
   const session = stored && stored.home === home ? stored : null;
   const flow = session?.flow ?? null;
   const status = session?.poll?.status ?? flow?.status;
+
+  // Automatically clear stale enable retry states if backend/profile ownership changed.
+  useEffect(() => {
+    if (!session) return;
+    const scanStale = Boolean(session.scan.enableRetryFence && !isWriteFenceValid(session.scan.enableRetryFence));
+    const manualStale = Boolean(session.manual.enableRetryFence && !isWriteFenceValid(session.manual.enableRetryFence));
+    if (!scanStale && !manualStale) return;
+    setStored((prev) => {
+      if (!prev || prev.home !== home) return prev;
+      return {
+        ...prev,
+        scan: scanStale
+          ? { ...prev.scan, enableError: null, enableRetryFence: null, enableRetryProfile: null, enableRetryHome: null }
+          : prev.scan,
+        manual: manualStale
+          ? { ...prev.manual, enableError: null, enableRetryFence: null, enableRetryProfile: null, enableRetryHome: null }
+          : prev.manual,
+      };
+    });
+  }, [activeProfile, connectionScope, home, session, setStored]);
 
   // 页面刚打开、配置还没读完时就点了按钮：等读完再继续，不能没有反应。
   // 读不到时原因在 stateQuery.error 里，由页面显示。
@@ -179,8 +225,10 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
     if (saveInFlight.current) return;
     saveInFlight.current = true;
     try {
+      const originFence = captureHomeChannelWriteFence();
       const target = await resolveHome();
       if (!target) return;
+      const originProfile = stateQuery.data?.currentProfile ?? activeProfile;
       const update = (next: QrImSave) =>
         setStored((prev) => {
           const base =
@@ -206,6 +254,7 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
           ? (before.data.gateway_pid ?? undefined)
           : null
         : undefined;
+      let appliedResult: ImOnboardingApplyResult | null = null;
       await apply
         .mutateAsync({
           platform,
@@ -216,11 +265,87 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
           expectedHermesHome: target,
         })
         .then(
-          (result) => update({ state: "saved", result, error: null, gatewayBefore }),
-          (error) => update({ state: "failed", result: null, error: errorText(error) }),
+          (result) => {
+            appliedResult = result;
+            update({ state: "saved", result, error: null, enableError: null, gatewayBefore });
+          },
+          (error) => update({ state: "failed", result: null, error: errorText(error), enableError: null }),
         );
+      // Deliberate scan/manual reconnect restores enabled:true in config.yaml.
+      // Policy-only saves (`kind === "settings"`) must never re-enable an explicitly disabled platform.
+      if (appliedResult && (kind === "scan" || kind === "manual")) {
+        try {
+          await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+        } catch (error) {
+          if (!isFenceAbortError(error) && isWriteFenceValid(originFence)) {
+            update({
+              state: "saved",
+              result: appliedResult,
+              error: null,
+              enableError: errorText(error),
+              enableRetryFence: originFence,
+              enableRetryProfile: originProfile,
+              enableRetryHome: target,
+              gatewayBefore,
+            });
+          }
+        }
+      }
     } finally {
       saveInFlight.current = false;
+    }
+  };
+
+  /** 凭据已保存但启用 PUT 失败时，严格沿用失败当次的原始写围栏重试启用平台。 */
+  const retryEnable = async (kind?: "scan" | "manual") => {
+    const targetKind = kind ?? (session?.latest === "manual" ? "manual" : "scan");
+    const targetHome = home;
+    const failedSave = session?.[targetKind];
+    const originFence = failedSave?.enableRetryFence ?? null;
+    const originProfile = failedSave?.enableRetryProfile ?? activeProfile;
+    const expectedHome = failedSave?.enableRetryHome ?? targetHome;
+    if (!targetHome || !originFence) return;
+    const clearStale = () =>
+      setStored((prev) =>
+        prev?.home === targetHome
+          ? {
+              ...prev,
+              [targetKind]: {
+                ...prev[targetKind],
+                enableError: null,
+                enableRetryFence: null,
+                enableRetryProfile: null,
+                enableRetryHome: null,
+              },
+            }
+          : prev,
+      );
+    if (!isWriteFenceValid(originFence) || (expectedHome && targetHome !== expectedHome)) {
+      clearStale();
+      return;
+    }
+    try {
+      await enablePlatform.mutateAsync({ profile: originProfile, fence: originFence });
+      if (isWriteFenceValid(originFence)) clearStale();
+    } catch (error) {
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) {
+        clearStale();
+        return;
+      }
+      setStored((prev) =>
+        prev?.home === targetHome
+          ? {
+              ...prev,
+              [targetKind]: {
+                ...prev[targetKind],
+                enableError: errorText(error),
+                enableRetryFence: originFence,
+                enableRetryProfile: originProfile,
+                enableRetryHome: expectedHome,
+              },
+            }
+          : prev,
+      );
     }
   };
 
@@ -272,5 +397,6 @@ export function useQrImOnboarding<TCredentials extends ImManualCredentials = ImM
     pollOnce,
     save,
     saveSettings,
+    retryEnable,
   };
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSetAtom } from "jotai";
 import { ChatSaveIcon, ImQrScanIcon, ImRefreshIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
@@ -9,6 +10,7 @@ import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { useMessagingPlatform, useTestMessagingPlatform } from "@/hooks/use-im-onboarding";
 import { useDingtalkOnboarding, type DingtalkSave } from "@/hooks/use-dingtalk-onboarding";
+import { dingtalkSessionAtom } from "@/hooks/use-qr-im-onboarding";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import {
@@ -25,9 +27,11 @@ import s from "../im-onboarding.module.css";
 import {
   ActionFeedback,
   DiagnosticAssistant,
+  DisconnectPlatformSection,
   Field,
   FlowSteps,
   Hero,
+  HomeChannelCard,
   last,
   MessagingTestGuide,
   MetaStrip,
@@ -117,6 +121,7 @@ function DingtalkUsageNotes({ openToAll }: { openToAll: boolean | null }) {
 
 export function DingtalkRoute() {
   const gatewayStart = useGatewayStartControl();
+  const clearDingtalkSession = useSetAtom(dingtalkSessionAtom);
   const statusQuery = useStatus();
   const onboarding = useDingtalkOnboarding();
   const messagingPlatformQuery = useMessagingPlatform("dingtalk");
@@ -262,7 +267,7 @@ export function DingtalkRoute() {
               <button className={s.inlineBtn} type="button" onClick={() => void onboarding.save()}>改用扫码的机器人</button>
             </div>
           ) : null}
-          <QrSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} />
+          <QrSaveFeedback save={current(onboarding.scanSave)} onRetry={() => void onboarding.save()} onRetryEnable={() => void onboarding.retryEnable("scan")} />
 
           <DingtalkPermissionHelp />
 
@@ -280,7 +285,7 @@ export function DingtalkRoute() {
                 <Field label="Client Secret" desc="敏感信息，只保存在当前档案。旧版叫 AppSecret。" meta="DINGTALK_CLIENT_SECRET"><input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={last(configured.DINGTALK_CLIENT_SECRET)} autoComplete="off" /></Field>
                 <div className={s.advancedHint}><b>手动填写时，你自己也要被允许一次</b><span>保存后先私聊机器人，再回到这里，在下面点“允许”。换成另一个机器人时，配置里的用户名单会清空；以前在下面点过“允许”的人仍然有效。</span></div>
                 <div className={s.sectionActions}><button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !clientId.trim() || !clientSecret.trim()}><ChatSaveIcon size={16} />验证并保存</button></div>
-                <QrSaveFeedback save={current(onboarding.manualSave)} />
+                <QrSaveFeedback save={current(onboarding.manualSave)} onRetryEnable={() => void onboarding.retryEnable("manual")} />
               </div>
             ) : null}
           </div>
@@ -288,6 +293,7 @@ export function DingtalkRoute() {
           <SectionTitle num="[ STEP 02 ]" title="谁可以用" meta={openToAll === null ? stateQuery.data ? "以内核设置为准" : "正在读取" : openToAll ? "现在所有人都能用" : "扫码的人直接能用，其他人由你逐个允许"} />
           {stateQuery.data && openToAll !== false ? <PlatformOpenNotice platformLabel="钉钉" unsure={openToAll === null} gatewayStart={gatewayStart} /> : null}
           <PairingRequests platform="dingtalk" platformLabel="钉钉" />
+          <HomeChannelCard platform="dingtalk" platformLabel="钉钉" />
 
           <SectionTitle num="[ STEP 03 ]" title="发一条消息试试" meta="在钉钉里搜索机器人的名字" />
           <DingtalkUsageNotes openToAll={openToAll} />
@@ -306,6 +312,18 @@ export function DingtalkRoute() {
               : "先扫码，再回来看连接状态。"}
           />
           <DiagnosticAssistant bundle={diagnosticBundle} onAskHermes={askHermesToDiagnose} asking={diagnosticPending} askError={diagnosticError} />
+          <DisconnectPlatformSection
+            platform="dingtalk"
+            platformLabel="钉钉"
+            platformInfo={messagingPlatformQuery.data}
+            hasSavedCredentials={Boolean(configured.DINGTALK_CLIENT_ID?.isSet || configured.DINGTALK_CLIENT_SECRET?.isSet)}
+            onDisconnected={() => {
+              clearDingtalkSession(null);
+              setClientId("");
+              setClientSecret("");
+              testPlatform.reset();
+            }}
+          />
         </main>
       </div>
     </SectionShell>

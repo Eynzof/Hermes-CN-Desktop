@@ -392,4 +392,344 @@ describe("飞书接入状态", () => {
       }
     }
   });
+
+  it("#471 默认档案网关运行且实时飞书 connected 时，不被旧核 cn.16 的 disabled 覆盖为未启用", () => {
+    const runningStatus = StatusResponse.parse({
+      version: "1.0.3-cn.16",
+      release_date: "today",
+      gateway_running: true,
+      gateway_pid: 4242,
+      gateway_health_url: null,
+      gateway_state: "running",
+      gateway_platforms: {
+        feishu: {
+          state: "connected",
+          error_code: null,
+          error_message: null,
+          updated_at: "2026-12-29T10:00:00Z",
+        },
+      },
+      gateway_exit_reason: null,
+      gateway_updated_at: "2026-12-29T10:00:00Z",
+      active_sessions: 0,
+    });
+    const cn16StaleDisabled = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: false,
+      configured: true,
+      gateway_running: true,
+      state: "disabled",
+      updated_at: "2026-12-29T09:55:00Z",
+      error_code: null,
+      error_message: null,
+    });
+    const bundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      configured: {
+        FEISHU_APP_ID: { isSet: true, redactedValue: "cli_••1234" },
+        FEISHU_APP_SECRET: { isSet: true, redactedValue: "••••5678" },
+        FEISHU_ALLOWED_USERS: { isSet: true, redactedValue: "ou_••owner" },
+      },
+      statusData: runningStatus,
+      platformInfo: cn16StaleDisabled,
+    });
+    expect(bundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(false);
+    expect(bundle.issues).toEqual([
+      expect.objectContaining({ level: "ok", title: "暂未发现明显问题" }),
+    ]);
+
+    // 旧核 cn.16 插件未加载时 configured 也可能为 false，实时在线时同样不得误报未启用或凭据缺失。
+    const cn16Undiscovered = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: false,
+      configured: false,
+      gateway_running: true,
+      state: "disabled",
+      error_code: null,
+      error_message: null,
+    });
+    const bundleUndiscovered = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      configured: {},
+      statusData: runningStatus,
+      platformInfo: cn16Undiscovered,
+    });
+    expect(bundleUndiscovered.issues.some((issue) => issue.title.includes("未启用"))).toBe(false);
+    expect(bundleUndiscovered.issues.some((issue) => issue.title.includes("凭据还没保存完整"))).toBe(false);
+  });
+
+  it("#471 网关已停、显式停用、非默认档案或旧进程残留时严守 disabled 诚实状态，绝不冒充在线", () => {
+    const basePlatformInfo = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: false,
+      configured: true,
+      gateway_running: true,
+      state: "disabled",
+      error_code: null,
+      error_message: null,
+    });
+    const baseStatus = StatusResponse.parse({
+      version: "1.0.9",
+      release_date: "today",
+      gateway_running: true,
+      gateway_pid: 4242,
+      gateway_health_url: null,
+      gateway_state: "running",
+      gateway_platforms: {
+        feishu: {
+          state: "connected",
+          error_code: null,
+          error_message: null,
+          updated_at: "2026-12-29T10:00:00Z",
+        },
+      },
+      gateway_exit_reason: null,
+      gateway_updated_at: "2026-12-29T10:00:00Z",
+      active_sessions: 0,
+    });
+
+    // 1. 网关已停
+    const stoppedBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: { ...baseStatus, gateway_running: false, gateway_state: "stopped" },
+      platformInfo: { ...basePlatformInfo, gateway_running: false },
+    });
+    expect(stoppedBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 2. 显式停用（disabled_by_relay 或检测接口明确返回 disabled）
+    const relayDisabled = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: baseStatus,
+      platformInfo: MessagingPlatformInfo.parse({ ...basePlatformInfo, disabled_by_relay: true }),
+    });
+    expect(relayDisabled.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    const testDisabled = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: baseStatus,
+      platformInfo: basePlatformInfo,
+      testResult: { ok: false, state: "disabled", message: "Feishu is disabled." },
+    });
+    expect(testDisabled.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 3. 非默认卫星档案绝不借用默认在线态
+    const satelliteBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "research",
+      statusData: baseStatus,
+      platformInfo: basePlatformInfo,
+    });
+    expect(satelliteBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 4. 旧进程残留（writer_pid 与当前 gateway_pid 矛盾）
+    const staleProcessStatus = {
+      ...baseStatus,
+      gateway_platforms: {
+        feishu: {
+          ...baseStatus.gateway_platforms!.feishu!,
+          writer_pid: 1111,
+        },
+      },
+    } as typeof baseStatus;
+    const staleBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: staleProcessStatus,
+      platformInfo: basePlatformInfo,
+    });
+    expect(staleBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 5. P1-7 未知档案（如 Remote/Webapp 缺桌面 currentProfile）保持保守，绝不套用默认档兜底
+    const unknownProfileBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: undefined,
+      statusData: baseStatus,
+      platformInfo: basePlatformInfo,
+    });
+    expect(unknownProfileBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 6. P1-7 更新的 disabled 行（updated_at 晚于旧 status）不得被旧缓存 connected 抬成在线
+    const newerDisabledRow = MessagingPlatformInfo.parse({
+      ...basePlatformInfo,
+      updated_at: "2026-12-29T10:05:00Z",
+    });
+    const newerDisabledBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: baseStatus,
+      platformInfo: newerDisabledRow,
+    });
+    expect(newerDisabledBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 7. P1-7 已发现的飞书插件明确报告未配置且必填凭据全部未设置时，不被旧缓存 connected 抬成在线
+    const clearedDisabledRow = MessagingPlatformInfo.parse({
+      ...basePlatformInfo,
+      configured: false,
+      env_vars: [
+        { key: "FEISHU_APP_ID", required: true, is_set: false },
+        { key: "FEISHU_APP_SECRET", required: true, is_set: false },
+      ],
+    });
+    const clearedBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: baseStatus,
+      platformInfo: clearedDisabledRow,
+    });
+    expect(clearedBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+  });
+
+  it("P1-7 MetaStrip 飞书统一采用对账后的 platformInfo，不绕过它直接取原始 status", () => {
+    const statusConnected = StatusResponse.parse({
+      version: "1.0.9",
+      release_date: "today",
+      gateway_running: true,
+      gateway_pid: 500,
+      gateway_health_url: null,
+      gateway_state: "running",
+      gateway_platforms: {
+        feishu: {
+          state: "connected",
+          error_code: null,
+          error_message: null,
+          updated_at: "2026-12-29T10:00:00Z",
+        },
+      },
+      gateway_exit_reason: null,
+      gateway_updated_at: "2026-12-29T10:00:00Z",
+      active_sessions: 0,
+    });
+    // Stable Core PID 500 vs writer 501 returns pending_restart while /api/status still projects connected:
+    const pendingRestartRow = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: true,
+      configured: true,
+      gateway_running: true,
+      state: "pending_restart",
+    });
+    const pendingHtml = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu",
+      profile: "default",
+      statusData: statusConnected,
+      platformInfo: pendingRestartRow,
+      configured: { FEISHU_APP_ID: { isSet: true }, FEISHU_APP_SECRET: { isSet: true } },
+    }));
+    expect(pendingHtml).toContain("等待重启");
+    expect(pendingHtml).not.toContain("已连接");
+
+    // Cold discovery: platformInfo is connected while /api/status omits feishu:
+    const statusMissing = StatusResponse.parse({
+      ...statusConnected,
+      gateway_platforms: {},
+    });
+    const connectedRow = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: true,
+      configured: true,
+      gateway_running: true,
+      state: "connected",
+    });
+    const connectedHtml = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu",
+      profile: "default",
+      statusData: statusMissing,
+      platformInfo: connectedRow,
+      configured: { FEISHU_APP_ID: { isSet: true }, FEISHU_APP_SECRET: { isSet: true } },
+    }));
+    expect(connectedHtml).toContain("已连接");
+    expect(connectedHtml).not.toContain("待连接");
+  });
+
+  it("P1-6 飞书等时间戳或缺失时间戳的 disabled/connected 冲突及未知档案无行场景均保持保守，不误报已连接", () => {
+    const sharedTs = "2026-12-29T12:10:23.558478+00:00";
+    const statusWithTs = StatusResponse.parse({
+      version: "1.0.9",
+      release_date: "today",
+      gateway_running: true,
+      gateway_pid: 4242,
+      gateway_health_url: null,
+      gateway_state: "running",
+      gateway_platforms: {
+        feishu: {
+          state: "connected",
+          error_code: null,
+          error_message: null,
+          updated_at: sharedTs,
+        },
+      },
+      gateway_exit_reason: null,
+      gateway_updated_at: sharedTs,
+      active_sessions: 0,
+    });
+    const equalTsDisabled = MessagingPlatformInfo.parse({
+      id: "feishu",
+      name: "Feishu",
+      enabled: false,
+      configured: true,
+      gateway_running: true,
+      state: "disabled",
+      updated_at: sharedTs,
+      env_vars: [
+        { key: "FEISHU_APP_ID", required: true, is_set: true },
+        { key: "FEISHU_APP_SECRET", required: true, is_set: true },
+      ],
+    });
+    const equalBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: statusWithTs,
+      platformInfo: equalTsDisabled,
+    });
+    expect(equalBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 缺失时间戳且配置已发现（configured: true）时同样不抬成在线
+    const missingTsStatus = StatusResponse.parse({
+      ...statusWithTs,
+      gateway_platforms: {
+        feishu: { state: "connected", error_code: null, error_message: null, updated_at: null },
+      },
+    });
+    const missingTsDisabled = MessagingPlatformInfo.parse({
+      ...equalTsDisabled,
+      updated_at: null,
+    });
+    const missingTsBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: "default",
+      statusData: missingTsStatus,
+      platformInfo: missingTsDisabled,
+    });
+    expect(missingTsBundle.issues.some((issue) => issue.title.includes("未启用"))).toBe(true);
+
+    // 未知档案且无 platformInfo 行时，MetaStrip 与诊断均不得退回 default 抬成已连接
+    const unknownStripHtml = renderToStaticMarkup(createElement(MetaStrip, {
+      platform: "feishu",
+      profile: undefined,
+      statusData: statusWithTs,
+      platformInfo: null,
+      configured: {},
+    }));
+    expect(unknownStripHtml).not.toContain("已连接");
+
+    const unknownNoRowBundle = buildImDiagnosticBundle({
+      platform: "feishu",
+      currentProfile: undefined,
+      statusData: statusWithTs,
+      platformInfo: null,
+      configured: {},
+    });
+    expect(unknownNoRowBundle.currentProfile).not.toBe("default");
+    expect(unknownNoRowBundle.issues.some((issue) => issue.level === "warn")).toBe(true);
+    expect(unknownNoRowBundle.issues.some((issue) => issue.title === "暂未发现明显问题")).toBe(false);
+  });
 });

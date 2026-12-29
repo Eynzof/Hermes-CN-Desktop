@@ -1,0 +1,97 @@
+.card {
+  display: grid;
+  gap: 12px;
+  border: 1px solid color-mix(in srgb, var(--h-err) 28%, var(--h-line));
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-shadow: var(--h-shadow-rest);
+  padding: 16px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.copy {
+  min-width: 0;
+  flex: 1 1 260px;
+  display: grid;
+  gap: 4px;
+}
+
+.copy h3 {
+  margin: 0;
+  color: var(--h-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.copy p {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dangerBtn {
+  height: var(--h-button-height-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid color-mix(in srgb, var(--h-err) 45%, var(--h-line));
+  border-radius: var(--h-radius-sm);
+  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
+  color: var(--h-err);
+  padding: 0 var(--h-button-padding-x-md);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-button-font-size-md);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dangerBtn:hover:not(:disabled) {
+  border-color: var(--h-err);
+  background: color-mix(in srgb, var(--h-err) 14%, var(--h-bg-pane));
+}
+
+.dangerBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  padding: 12px;
+  color: var(--h-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.notice[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--h-ok) 35%, var(--h-line));
+  background: color-mix(in srgb, var(--h-ok) 7%, var(--h-bg-pane));
+  color: var(--h-text);
+}
+
+.notice[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--h-warn) 38%, var(--h-line));
+  background: color-mix(in srgb, var(--h-warn) 7%, var(--h-bg-pane));
+  color: var(--h-text);
+}
+
+.notice[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--h-err) 45%, var(--h-line));
+  background: color-mix(in srgb, var(--h-err) 7%, var(--h-bg-pane));
+  color: var(--h-err);
+}

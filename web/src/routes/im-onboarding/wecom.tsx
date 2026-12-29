@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSetAtom } from "jotai";
 import { ChatSaveIcon, ImQrScanIcon, ImRefreshIcon } from "@hermes/icons";
 import type {
   ImOnboardingApplyResult,
@@ -8,7 +9,7 @@ import type {
 import { useStatus } from "@/hooks/use-status";
 import { useVisibleInterval } from "@/hooks/use-visible-interval";
 import { useMessagingPlatform, useTestMessagingPlatform } from "@/hooks/use-im-onboarding";
-import { useQrImOnboarding, type QrImSave } from "@/hooks/use-qr-im-onboarding";
+import { useQrImOnboarding, wecomSessionAtom, type QrImSave } from "@/hooks/use-qr-im-onboarding";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
 import { useCreateAndSendSession } from "@/hooks/use-create-and-send-session";
 import {
@@ -25,9 +26,11 @@ import s from "../im-onboarding.module.css";
 import {
   ActionFeedback,
   DiagnosticAssistant,
+  DisconnectPlatformSection,
   Field,
   FlowSteps,
   Hero,
+  HomeChannelCard,
   last,
   MessagingTestGuide,
   MetaStrip,
@@ -86,6 +89,7 @@ function WecomUsageNotes({ groupOpen }: { groupOpen: boolean }) {
 
 export function WecomRoute() {
   const gatewayStart = useGatewayStartControl();
+  const clearWecomSession = useSetAtom(wecomSessionAtom);
   const statusQuery = useStatus();
   const messagingPlatformQuery = useMessagingPlatform("wecom");
   const testPlatform = useTestMessagingPlatform("wecom");
@@ -291,6 +295,7 @@ export function WecomRoute() {
           <QrSaveFeedback
             save={current(onboarding.scanSave)}
             onRetry={() => void onboarding.save()}
+            onRetryEnable={() => void onboarding.retryEnable("scan")}
             savingLabel="正在通过企业微信长连接校验凭据、保存并启动…"
           />
 
@@ -327,6 +332,7 @@ export function WecomRoute() {
                 </div>
                 <QrSaveFeedback
                   save={current(onboarding.manualSave)}
+                  onRetryEnable={() => void onboarding.retryEnable("manual")}
                   savingLabel="正在通过企业微信长连接校验凭据、保存并启动…"
                 />
               </div>
@@ -366,6 +372,7 @@ export function WecomRoute() {
               savingLabel="正在保存群聊设置并重启网关…"
             />
           </section>
+          <HomeChannelCard platform="wecom" platformLabel="企业微信" />
 
           <SectionTitle num="[ STEP 03 ]" title="测试连接与使用说明" meta="原生流式、单连接限制与媒体上限" />
           <WecomUsageNotes groupOpen={groupOpen} />
@@ -386,6 +393,19 @@ export function WecomRoute() {
                 : "先完成扫码或手动填写并保存，再回来看连接状态。"}
           />
           <DiagnosticAssistant bundle={diagnosticBundle} onAskHermes={askHermesToDiagnose} asking={diagnosticPending} askError={diagnosticError} />
+          <DisconnectPlatformSection
+            platform="wecom"
+            platformLabel="企业微信"
+            platformInfo={messagingPlatformQuery.data}
+            hasSavedCredentials={credentialsSaved}
+            onDisconnected={() => {
+              clearWecomSession(null);
+              setBotId("");
+              setBotSecret("");
+              setGroupDraft(null);
+              testPlatform.reset();
+            }}
+          />
         </main>
       </div>
     </SectionShell>
