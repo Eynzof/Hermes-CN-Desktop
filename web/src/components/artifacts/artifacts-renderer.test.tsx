@@ -1090,4 +1090,120 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(() => fireEvent.click(printBtn)).not.toThrow();
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("deduplicates outer and inner toolbars for pdf, page, and image artifacts inside ArtifactRenderer", async () => {
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      revealInFileManager: vi.fn().mockResolvedValue(undefined),
+      openArtifactInBrowser: vi.fn().mockResolvedValue(undefined),
+      saveArtifactExport: vi.fn().mockResolvedValue("/tmp/out.pdf"),
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("/content")) {
+        return {
+          slug: "page-1",
+          version: 1,
+          path: "index.html",
+          mime_type: "text/html",
+          size_bytes: 32,
+          encoding: "utf-8",
+          content: "<h1>Hello</h1>",
+          sha256: "p1",
+        };
+      }
+      return {};
+    });
+
+    const baseArtifact = {
+      source: "published" as const,
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 1024,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    };
+
+    // 1. PDF artifact inside ArtifactRenderer: single 另存为 / 在访达显示 / 在浏览器打开, NO duplicate 系统打开 or inner PDF toolbar.
+    const pdfArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "pdf-1",
+      title: "季度PDF报告",
+      kind: "pdf",
+      entry_file: "report.pdf",
+      file_path: "/tmp/report.pdf",
+      versions: [{ version: 1, label: null, entry_file: "report.pdf", file_count: 1, size_bytes: 1024, sha256: "pdf1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "report.pdf", mime_type: "application/pdf", size_bytes: 1024, sha256: "pdf1" }],
+    };
+
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={pdfArtifact} profile="default" />,
+    );
+    await screen.findByTestId("artifact-pdf-iframe");
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /在浏览器打开/ })).toHaveLength(1);
+    });
+    expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "在访达显示" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
+    expect(screen.queryByText(/PDF · Range 流式预览/)).toBeNull();
+
+    // 2. Page artifact inside ArtifactRenderer: single 在浏览器打开, NO duplicate 在浏览器中打开, keeps viewport switcher.
+    const pageArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "page-1",
+      title: "互动页面",
+      kind: "page",
+      entry_file: "index.html",
+      file_path: "/tmp/index.html",
+      versions: [{ version: 1, label: null, entry_file: "index.html", file_count: 1, size_bytes: 128, sha256: "p1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "index.html", mime_type: "text/html", size_bytes: 128, sha256: "p1" }],
+    };
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={pageArtifact} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await screen.findByTestId("artifact-page-iframe");
+    expect(screen.getAllByRole("button", { name: /在浏览器.*打开/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /桌面/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /移动端 390px/ })).toBeTruthy();
+
+    // 3. Image artifact inside ArtifactRenderer: single 另存为, keeps zoom & 全屏查看.
+    const imgArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "img-1",
+      title: "架构示意图",
+      kind: "image",
+      entry_file: "diagram.png",
+      file_path: "/tmp/diagram.png",
+      versions: [{ version: 1, label: null, entry_file: "diagram.png", file_count: 1, size_bytes: 2048, sha256: "i1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "diagram.png", mime_type: "image/png", size_bytes: 2048, sha256: "i1" }],
+    };
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={imgArtifact} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await screen.findByRole("button", { name: /全屏查看/ });
+    expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
+  });
 });

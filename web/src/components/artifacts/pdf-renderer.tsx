@@ -13,6 +13,7 @@ export interface PdfRendererProps {
   streamUrl: string | null;
   filePath?: string | null;
   sandboxInfo?: ArtifactSandboxInfo | null;
+  showSubToolbar?: boolean;
   unavailableMessage?: string;
   onSaveAs?: () => void;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
@@ -23,6 +24,7 @@ export function PdfRenderer({
   streamUrl,
   filePath,
   sandboxInfo,
+  showSubToolbar = true,
   unavailableMessage,
   onSaveAs,
   onNotice,
@@ -50,39 +52,41 @@ export function PdfRenderer({
 
   return (
     <>
-      <div className={s.subToolbar}>
-        <div className={s.actionGroup}>
-          <span className={s.assetBadge}>PDF · Range 流式预览</span>
+      {showSubToolbar ? (
+        <div className={s.subToolbar}>
+          <div className={s.actionGroup}>
+            <span className={s.assetBadge}>PDF · Range 流式预览</span>
+          </div>
+          <div className={s.actionGroup}>
+            {onSaveAs ? (
+              <button type="button" className={s.actionBtn} onClick={onSaveAs}>
+                <DocDownloadIcon size={12} aria-hidden="true" />
+                另存为
+              </button>
+            ) : null}
+            {canOpenSystem ? (
+              <button
+                type="button"
+                className={s.actionBtn}
+                onClick={() => void handleOpenSystem()}
+              >
+                <NavExternalIcon size={12} aria-hidden="true" />
+                系统打开
+              </button>
+            ) : null}
+            {canReveal ? (
+              <button
+                type="button"
+                className={s.actionBtn}
+                onClick={() => void handleReveal()}
+              >
+                <DocFolderOpenIcon size={12} aria-hidden="true" />
+                在访达显示
+              </button>
+            ) : null}
+          </div>
         </div>
-        <div className={s.actionGroup}>
-          {onSaveAs ? (
-            <button type="button" className={s.actionBtn} onClick={onSaveAs}>
-              <DocDownloadIcon size={12} aria-hidden="true" />
-              另存为
-            </button>
-          ) : null}
-          {canOpenSystem ? (
-            <button
-              type="button"
-              className={s.actionBtn}
-              onClick={() => void handleOpenSystem()}
-            >
-              <NavExternalIcon size={12} aria-hidden="true" />
-              系统打开
-            </button>
-          ) : null}
-          {canReveal ? (
-            <button
-              type="button"
-              className={s.actionBtn}
-              onClick={() => void handleReveal()}
-            >
-              <DocFolderOpenIcon size={12} aria-hidden="true" />
-              在访达显示
-            </button>
-          ) : null}
-        </div>
-      </div>
+      ) : null}
 
       {streamUrl ? (
         <iframe

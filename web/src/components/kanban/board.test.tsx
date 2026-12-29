@@ -360,5 +360,134 @@ describe("看板页", () => {
     expect(deletes).toBe(attempts);
     expect($boardSlug.get()).toBe("team");
   }, 10_000);
+
+  it("单条删除任务：走 useConfirm 二次确认，取消不发请求，确认中防连点，失败提示且保留选中态", async () => {
+    restore();
+    let deleteCalls = 0;
+    let rejectDelete!: (err: Error) => void;
+    let failNext = true;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path === "/tasks/t_ready1") {
+        deleteCalls += 1;
+        if (failNext) {
+          return new Promise<T>((_resolve, reject) => {
+            rejectDelete = reject;
+          });
+        }
+        return {} as T;
+      }
+      if (path === "/boards") return { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" } as T;
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+    $kanbanToasts.set([]);
+
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(ready).getByRole("button", { name: "整理周报" });
+
+    // 先选中该卡片，验证删除取消和失败都不丢选中态。
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    expect(await screen.findByRole("toolbar", { name: "批量操作" })).toBeTruthy();
+
+    // 1. 右键删除 -> 弹确认框（含任务标题与不可撤销提示）-> 点取消不发 DELETE。
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dialog1 = await screen.findByRole("dialog");
+    expect(dialog1.textContent).toContain("整理周报");
+    expect(dialog1.textContent).toContain("不可撤销");
+    fireEvent.click(within(dialog1).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteCalls).toBe(0);
+    expect(card.getAttribute("data-selected")).toBe("true");
+
+    // 2. 再次删除 -> 点确认 -> pending 期间右键菜单删除项禁用（防连点）-> 失败后报红并保留选中态。
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: /确认删除|删除/ }));
+    await waitFor(() => expect(deleteCalls).toBe(1));
+
+    fireEvent.contextMenu(card);
+    const pendingItem = await screen.findByRole("menuitem", { name: /删除/ });
+    expect((pendingItem as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(pendingItem);
+    expect(deleteCalls).toBe(1);
+
+    rejectDelete(new Error("HTTP 500: 删除任务失败"));
+    await waitFor(() => expect($kanbanToasts.get().some((t) => t.kind === "error")).toBe(true));
+    expect(card.getAttribute("data-selected")).toBe("true");
+    expect(screen.getByRole("toolbar", { name: "批量操作" })).toBeTruthy();
+  });
+
+  it("多选批量删除任务：走 useConfirm 二次确认，取消不发请求，失败保留未删选中态", async () => {
+    restore();
+    const deletedPaths: string[] = [];
+    let resolveFirst!: () => void;
+    let rejectSecond!: (err: Error) => void;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        if (path === "/tasks/t_ready1") {
+          return new Promise<T>((resolve) => {
+            resolveFirst = () => resolve({} as T);
+          });
+        }
+        return new Promise<T>((_resolve, reject) => {
+          rejectSecond = reject;
+        });
+      }
+      if (path === "/boards") return { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" } as T;
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+    $kanbanToasts.set([]);
+
+    renderPage();
+    const ready = await screen.findByRole("region", { name: "就绪（1）" });
+    const running = screen.getByRole("region", { name: "运行中（1）" });
+    for (const card of [
+      within(ready).getByRole("button", { name: "整理周报" }),
+      within(running).getByRole("button", { name: "翻译文档" }),
+    ]) {
+      fireEvent.contextMenu(card);
+      fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    }
+
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    const bulkDeleteBtn = within(bar).getByRole("button", { name: "删除" });
+
+    // 1. 点删除 -> 弹确认框（含选中数量与不可撤销提示）-> 点取消不发请求、选中不变。
+    fireEvent.click(bulkDeleteBtn);
+    const dialog1 = await screen.findByRole("dialog");
+    expect(dialog1.textContent).toContain("2");
+    expect(dialog1.textContent).toContain("不可撤销");
+    fireEvent.click(within(dialog1).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toHaveLength(0);
+    expect(within(bar).getByText("已选择 2 个")).toBeTruthy();
+
+    // 2. 点删除 -> 确认 -> pending 期间按钮禁用 -> 部分失败后提示且保留失败项选中态。
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: /确认删除|删除/ }));
+    await waitFor(() => expect(deletedPaths).toHaveLength(2));
+    const pendingBtn = within(bar).getByRole("button", { name: /删除/ }) as HTMLButtonElement;
+    expect(pendingBtn.disabled).toBe(true);
+
+    resolveFirst();
+    rejectSecond(new Error("任务运行中无法删除"));
+    await waitFor(() =>
+      expect($kanbanToasts.get().some((t) => t.message.includes("2 个中有 1 个失败"))).toBe(true),
+    );
+    await waitFor(() => expect(within(bar).getByText("已选择 1 个")).toBeTruthy());
+  });
 });
 

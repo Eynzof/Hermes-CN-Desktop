@@ -22,6 +22,7 @@ import {
   ArtifactOwnerProfileContext,
   encodeUtf8ToBase64,
   hasRevealInFileManagerBridge,
+  isSafeBrowserArtifactUrl,
   openArtifactUrlInBrowser,
   revealArtifactInFileManager,
   saveArtifactExportFile,
@@ -293,9 +294,11 @@ export function ArtifactRenderer({
   const canRevealLocal = Boolean(artifact?.file_path && hasRevealInFileManagerBridge());
   const browserUrl =
     kind === "link"
-      ? artifact?.url?.trim() || null
+      ? artifact?.url?.trim() && isSafeBrowserArtifactUrl(artifact.url)
+        ? artifact.url.trim()
+        : null
       : kind === "page" || kind === "pdf"
-        ? sandboxInfo && streamUrl
+        ? sandboxInfo && streamUrl && isSafeBrowserArtifactUrl(streamUrl)
           ? streamUrl
           : null
         : null;
@@ -603,6 +606,7 @@ export function ArtifactRenderer({
               entryFile={activePath.endsWith(".html") || activePath.endsWith(".htm") ? activePath : entryFile}
               htmlContent={textContent}
               sandboxInfo={sandboxInfo}
+              showOpenInBrowser={!browserUrl}
               onNotice={pushNotice}
             />
           ) : kind === "slides" ? (
@@ -629,7 +633,6 @@ export function ArtifactRenderer({
             <LazyImageRenderer
               title={title}
               src={imageSrc}
-              onSaveAs={() => void handleSaveAs()}
             />
           ) : kind === "pdf" ? (
             <LazyPdfRenderer
@@ -637,6 +640,7 @@ export function ArtifactRenderer({
               streamUrl={pdfStreamUrl}
               filePath={artifact?.file_path}
               sandboxInfo={sandboxInfo}
+              showSubToolbar={false}
               unavailableMessage={pdfUnavailableMessage}
               onSaveAs={() => void handleSaveAs()}
               onNotice={pushNotice}

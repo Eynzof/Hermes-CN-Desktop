@@ -43,7 +43,6 @@ import {
   boardKey,
   boardKeyPrefix,
   boardsKey,
-  bulkTasks,
   createTask,
   deleteTask,
   estimateNew,
@@ -61,15 +60,16 @@ import { atom, useAtomValue } from "@/lib/kanban/store";
 import { columnHelp, columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import { useConfirm } from "@/lib/use-confirm";
 import { columnTone, type KanbanBoard, type KanbanTask, type TaskEstimate } from "@/lib/kanban/types";
 import { BoardSwitcher } from "./board-switcher";
+import { singleTaskDeleteConfirmSpec } from "./delete-confirm";
 import {
   $completionRequest,
   $newTaskLane,
   askCompletionNote,
   keptResult,
   needsCompletionNote,
-  planBulkCompletion,
   useDefaultAssignee,
   useOrchestration,
 } from "./hooks";
@@ -98,6 +98,7 @@ import {
   type CachedTargetRect,
   type DragPoint,
 } from "./pointer-drag";
+import { SelectionBar } from "./selection-bar";
 import { TaskDrawer } from "./task-drawer";
 import s from "./kanban.module.css";
 
@@ -244,6 +245,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
 
 function Card({
   columns,
+  deleting,
   onDelete,
   onMove,
   onOpen,
@@ -252,6 +254,7 @@ function Card({
   task,
 }: {
   columns: string[];
+  deleting: boolean;
   onDelete: (id: string) => void;
   onMove: (id: string, status: string) => void;
   onOpen: (id: string) => void;
@@ -336,9 +339,9 @@ function Card({
               </MenuItem>
             ))}
           <MenuSeparator />
-          <MenuItem danger onSelect={() => onDelete(task.id)}>
+          <MenuItem danger disabled={deleting} onSelect={() => onDelete(task.id)}>
             <ChatDeleteIcon size={12} aria-hidden="true" />
-            {K.delete}
+            {deleting ? "删除中…" : K.delete}
           </MenuItem>
         </>
       }
@@ -406,6 +409,7 @@ function Column({
   collapsed,
   column,
   columns,
+  deletingIds,
   onAdd,
   onDelete,
   onMove,
@@ -417,6 +421,7 @@ function Column({
   collapsed: boolean;
   column: { name: string; tasks: KanbanTask[] };
   columns: string[];
+  deletingIds: ReadonlySet<string>;
   onAdd: (status: string) => void;
   onDelete: (id: string) => void;
   onMove: (id: string, status: string) => void;
@@ -445,6 +450,7 @@ function Column({
   const renderCard = (task: KanbanTask) => (
     <Card
       columns={columns}
+      deleting={deletingIds.has(task.id)}
       key={task.id}
       onDelete={onDelete}
       onMove={onMove}
@@ -888,150 +894,6 @@ function FilterMenu({
   );
 }
 
-/**
- * 选中卡片后浮在底部的批量操作：移动 / 分配 / 归档 / 删除。走 POST /tasks/bulk，
- * 逐个应用、报告部分失败，失败的卡片保持选中。
- */
-function SelectionBar({
-  columns,
-  onClear,
-  onDone,
-  selected,
-  tasks,
-}: {
-  columns: string[];
-  onClear: () => void;
-  onDone: (failed: string[]) => void;
-  selected: ReadonlySet<string>;
-  /** 看板上的卡片，批量完成时看哪些已有结果。 */
-  tasks: ReadonlyMap<string, KanbanTask>;
-}) {
-  const qc = useQueryClient();
-  const scope = useKanbanScope();
-  const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 });
-
-  const finish = (failed: Array<{ error?: string; id: string }>) => {
-    void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-    if (failed.length > 0) {
-      kanbanNotify({ kind: "warning", message: K.bulkFailed(failed.length, selected.size, failed[0].error ?? K.refused) });
-    }
-    onDone(failed.map((f) => f.id));
-  };
-  const bulk = useMutation({
-    mutationFn: (patch: Record<string, unknown>) => bulkTasks([...selected], patch),
-    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: (data) => finish(data.results.filter((r) => !r.ok)),
-  });
-  // 批量完成：已有结果的逐张带回原结果，缺结果的才用这次填的说明（见 planBulkCompletion）。
-  const bulkComplete = useMutation({
-    mutationFn: async ({ note, plan }: { note: string | undefined; plan: ReturnType<typeof planBulkCompletion> }) => {
-      const failed: Array<{ error?: string; id: string }> = [];
-      const collect = async (ids: string[], patch: Record<string, unknown>) => {
-        if (ids.length === 0) return;
-        try {
-          const data = await bulkTasks(ids, patch);
-          failed.push(...data.results.filter((r) => !r.ok));
-        } catch (err) {
-          failed.push(...ids.map((id) => ({ error: errText(err), id })));
-        }
-      };
-      await Promise.all([
-        ...plan.keep.map(async ({ id, result }) => {
-          try {
-            await patchTask(id, { result, status: "done" });
-          } catch (err) {
-            failed.push({ error: errText(err), id });
-          }
-        }),
-        collect(plan.plain, { status: "done" }),
-        note === undefined ? Promise.resolve() : collect(plan.missing, { result: note, status: "done" }),
-      ]);
-      return failed;
-    },
-    onSuccess: finish,
-  });
-  // 内核没有批量删除，逐个删，部分失败同样处理。
-  const bulkDelete = useMutation({
-    mutationFn: async () => {
-      const ids = [...selected];
-      const settled = await Promise.allSettled(ids.map((id) => deleteTask(id)));
-      return ids.flatMap((id, i) => {
-        const result = settled[i];
-        return result.status === "rejected" ? [{ error: errText(result.reason), id }] : [];
-      });
-    },
-    onSuccess: finish,
-  });
-  const busy = bulk.isPending || bulkDelete.isPending || bulkComplete.isPending;
-  const moveSelected = async (status: string) => {
-    if (status !== "done") {
-      bulk.mutate({ status });
-      return;
-    }
-    const plan = planBulkCompletion(selected, tasks);
-    let note: string | undefined;
-    if (plan.missing.length > 0) {
-      const answer = await askCompletionNote(plan.missing.length);
-      if (answer === null) return;
-      note = answer;
-    }
-    bulkComplete.mutate({ note, plan });
-  };
-
-  return (
-    <div className={s.selectionBarWrap}>
-      <div className={s.selectionBar} role="toolbar" aria-label="批量操作">
-        <span className={s.selectionCount}>{K.nSelected(selected.size)}</span>
-        <Menu
-          align="center"
-          label={K.moveToShort}
-          trigger={
-            <Button size="xs" variant="ghost" disabled={busy}>
-              {K.moveToShort}
-            </Button>
-          }
-        >
-          {columns
-            .filter((name) => !isLockedTarget(name))
-            .map((name) => (
-              <MenuItem key={name} onSelect={() => void moveSelected(name)}>
-                <Dot tone={columnTone(name)} size={8} />
-                {columnLabel(name)}
-              </MenuItem>
-            ))}
-        </Menu>
-        <Menu
-          align="center"
-          label={K.assign}
-          trigger={
-            <Button size="xs" variant="ghost" disabled={busy}>
-              {K.assign}
-            </Button>
-          }
-        >
-          {(roster?.profiles ?? []).map((profile) => (
-            <MenuItem key={profile.name} onSelect={() => bulk.mutate({ assignee: profile.name, reclaim_first: true })}>
-              <Avatar name={profile.name} size={16} />
-              {profile.name}
-            </MenuItem>
-          ))}
-          <MenuSeparator />
-          <MenuItem onSelect={() => bulk.mutate({ assignee: "", reclaim_first: true })}>{K.unassignAction}</MenuItem>
-        </Menu>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={() => bulk.mutate({ archive: true })}>
-          {K.archive}
-        </Button>
-        <Button size="xs" variant="ghost" tone="danger" disabled={busy} onClick={() => bulkDelete.mutate()}>
-          {K.delete}
-        </Button>
-        <button type="button" className={s.iconButton} aria-label={K.clearSelection} title={K.clearSelection} onClick={onClear}>
-          <CtrlCloseIcon size={12} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /** 按住空白处左右拖动列区（与官方 Dashboard 的平移一致）。 */
 function useGrabScroll(ref: React.RefObject<HTMLDivElement | null>) {
   const [grabbing, setGrabbing] = useState(false);
@@ -1155,20 +1017,48 @@ export function KanbanBoardPage() {
     },
   });
 
+  const { confirm } = useConfirm();
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const confirmingDeleteRef = useRef<Set<string>>(new Set());
+
   const deleteMut = useMutation({
     mutationFn: (id: string) => deleteTask(id),
-    onMutate: async (id) => {
-      await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) });
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived));
-      if (previous) qc.setQueryData(boardKey(scope, slug, archived), removeCard(previous, id));
-      return { previous };
+    onSuccess: (_data, id) => {
+      const current = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived));
+      if (current) qc.setQueryData(boardKey(scope, slug, archived), removeCard(current, id));
+      setSelected((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setOpenId((prev) => (prev === id ? null : prev));
+      void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
     },
-    onError: (err, _id, context) => {
-      if (context?.previous) qc.setQueryData(boardKey(scope, slug, archived), context.previous);
+    onError: (err) => {
       kanbanNotify({ kind: "error", message: errText(err) });
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) }),
+    onSettled: (_data, _err, id) => {
+      deletingIdsRef.current.delete(id);
+      setDeletingIds(new Set(deletingIdsRef.current));
+    },
   });
+
+  const onDelete = async (id: string) => {
+    if (deletingIdsRef.current.has(id) || confirmingDeleteRef.current.has(id)) return;
+    const task = tasksById.get(id);
+    confirmingDeleteRef.current.add(id);
+    try {
+      const ok = await confirm(singleTaskDeleteConfirmSpec(task?.title || id, task?.status));
+      if (!ok || deletingIdsRef.current.has(id)) return;
+      deletingIdsRef.current.add(id);
+      setDeletingIds(new Set(deletingIdsRef.current));
+      deleteMut.mutate(id);
+    } finally {
+      confirmingDeleteRef.current.delete(id);
+    }
+  };
 
   const onMove = async (id: string, status: string) => {
     const task = board?.columns.flatMap((col) => col.tasks).find((candidate) => candidate.id === id);
@@ -1293,9 +1183,10 @@ export function KanbanBoardPage() {
                 collapsed={laneOverrides[col.name] ?? auto}
                 column={col}
                 columns={columnNames}
+                deletingIds={deletingIds}
                 key={col.name}
                 onAdd={setAddStatus}
-                onDelete={(id) => deleteMut.mutate(id)}
+                onDelete={(id) => void onDelete(id)}
                 onMove={onMove}
                 onOpen={setOpenId}
                 onToggle={() => toggleLane(col.name, auto)}
@@ -1311,6 +1202,9 @@ export function KanbanBoardPage() {
         <SelectionBar
           columns={columnNames}
           onClear={() => setSelected(new Set())}
+          onDeletedIds={(deletedIds) =>
+            setOpenId((prev) => (prev && deletedIds.includes(prev) ? null : prev))
+          }
           onDone={(failed) => setSelected(new Set(failed))}
           selected={selected}
           tasks={tasksById}

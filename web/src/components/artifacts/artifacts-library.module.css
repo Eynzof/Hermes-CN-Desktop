@@ -1322,3 +1322,34 @@
   line-height: 1.65;
   color: var(--h-text-2);
 }
+
+.paginationBar {
+  margin-top: 16px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+}
+
+.paginationMeta {
+  font-size: 12px;
+  color: var(--h-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.paginationActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.paginationError {
+  font-size: 12px;
+  color: var(--h-err);
+}

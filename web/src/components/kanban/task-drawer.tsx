@@ -42,6 +42,7 @@ import {
 } from "@/lib/kanban/api";
 import { ago, compactNumber, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import { useConfirm } from "@/lib/use-confirm";
 import { useAtomValue } from "@/lib/kanban/store";
 import { columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
@@ -50,11 +51,13 @@ import {
   type Diagnostic,
   type DiagnosticAction,
   type KanbanAttachment,
-  type KanbanEvent,
   type KanbanTaskDetail,
   type TaskEstimate,
   type WorkerLog,
 } from "@/lib/kanban/types";
+import { singleTaskDeleteConfirmSpec } from "./delete-confirm";
+import { eventText } from "./event-text";
+export { eventText } from "./event-text";
 import { ModelOverrideField, overridePatch } from "./model-override";
 import {
   Avatar,
@@ -71,74 +74,6 @@ import {
 } from "./primitives";
 import { askCompletionNote, keptResult, needsCompletionNote, useDefaultAssignee } from "./hooks";
 import s from "./kanban.module.css";
-
-/** task_events 一行 → 给人看的一句话；不认识的种类退回“种类 + key=value”。 */
-export function eventText(event: KanbanEvent): { detail?: string; label: string } {
-  let p: Record<string, unknown> = {};
-  if (typeof event.payload === "string" && event.payload) {
-    try {
-      p = JSON.parse(event.payload) as Record<string, unknown>;
-    } catch {
-      return { label: event.kind.replace(/_/g, " "), detail: event.payload };
-    }
-  } else if (event.payload && typeof event.payload === "object") {
-    p = event.payload as Record<string, unknown>;
-  }
-  const str = (key: string): null | string => {
-    const value = p[key];
-    return typeof value === "string" && value ? value : null;
-  };
-  const col = (key: string) => {
-    const value = str(key);
-    return value ? columnLabel(value) : null;
-  };
-  switch (event.kind) {
-    case "created":
-      return { label: K.evtCreated(col("status") ?? "", str("assignee") ?? "") };
-    case "status": {
-      const reason = str("reason");
-      return {
-        label: K.evtMovedTo(col("status") ?? "?"),
-        detail: reason === "parent_reopened" ? K.evtParentReopened(str("parent") ?? "") : (reason ?? undefined),
-      };
-    }
-    case "assigned": {
-      const assignee = str("assignee");
-      return { label: assignee ? K.evtAssignedTo(assignee) : K.evtUnassigned };
-    }
-    case "commented":
-      return { label: K.evtCommentBy(str("author") ?? K.someone) };
-    case "claimed":
-      return { label: str("source_status") === "review" ? K.evtClaimedReview : K.evtClaimedWorker };
-    case "spawned":
-      return { label: K.evtWorkerStarted, detail: p.pid != null ? `pid ${String(p.pid)}` : undefined };
-    case "completed":
-      return { label: K.evtCompleted };
-    case "blocked":
-      return { label: K.evtBlocked, detail: str("reason") ?? undefined };
-    case "unblocked":
-      return { label: K.evtUnblocked(col("status") ?? "") };
-    case "reclaimed":
-      return { label: K.evtReclaimed, detail: str("reason") ?? undefined };
-    case "specified":
-      return { label: K.evtSpecified };
-    case "promoted":
-      return { label: K.evtPromoted };
-    case "scheduled":
-      return { label: K.evtScheduled, detail: str("reason") ?? undefined };
-    case "archived":
-      return { label: K.evtArchived };
-    case "reprioritized":
-      return { label: K.evtReprioritized(String(p.priority ?? "?")) };
-    default: {
-      const detail = Object.entries(p)
-        .filter(([, value]) => value != null && typeof value !== "object")
-        .map(([key, value]) => `${key}=${String(value)}`)
-        .join(" ");
-      return { label: event.kind.replace(/_/g, " "), detail: detail || undefined };
-    }
-  }
-}
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -654,6 +589,18 @@ export function TaskDrawer({
   const scope = useKanbanScope();
   const slug = useAtomValue($boardSlug);
   const defaultAssignee = useDefaultAssignee();
+  const { confirm } = useConfirm();
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const confirmingDeleteRef = useRef(false);
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底。
   const { data: detail, error } = useQuery({
@@ -724,6 +671,31 @@ export function TaskDrawer({
     onSuccess: invalidate,
   });
 
+  const deleteMut = useMutation({
+    mutationFn: (taskId: string) => deleteTask(taskId),
+    onSuccess: (_data, taskId) => {
+      void qc.invalidateQueries({ queryKey: taskKey(scope, slug, taskId) });
+      void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
+      if (currentIdRef.current === taskId) onClose();
+    },
+    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
+  });
+
+  const requestDelete = async () => {
+    if (!task || deleteMut.isPending || confirmingDeleteRef.current) return;
+    const targetId = task.id;
+    confirmingDeleteRef.current = true;
+    setConfirmingDelete(true);
+    try {
+      const ok = await confirm(singleTaskDeleteConfirmSpec(task.title || task.id, task.status));
+      if (!ok || !mountedRef.current || currentIdRef.current !== targetId) return;
+      deleteMut.mutate(targetId);
+    } finally {
+      confirmingDeleteRef.current = false;
+      if (mountedRef.current) setConfirmingDelete(false);
+    }
+  };
+
   if (!id) return null;
 
   const errorMessage = error ? errText(error) : null;
@@ -785,9 +757,13 @@ export function TaskDrawer({
               <ChatArchiveIcon size={12} aria-hidden="true" />
               {K.archive}
             </MenuItem>
-            <MenuItem danger onSelect={mutate(() => deleteTask(task.id), onClose)}>
+            <MenuItem
+              danger
+              disabled={deleteMut.isPending || confirmingDelete}
+              onSelect={() => void requestDelete()}
+            >
               <ChatDeleteIcon size={12} aria-hidden="true" />
-              {K.delete}
+              {deleteMut.isPending ? "删除中…" : K.delete}
             </MenuItem>
           </Menu>
         ) : null}
@@ -805,6 +781,7 @@ export function TaskDrawer({
       wide="xl"
       title={task ? task.title || task.id : shortId(id)}
       header={header}
+      preventClose={confirmingDelete || deleteMut.isPending}
       testId="kanban-task-drawer"
     >
       <div className={s.drawerBody}>

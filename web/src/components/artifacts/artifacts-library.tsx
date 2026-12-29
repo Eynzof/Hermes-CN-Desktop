@@ -11,11 +11,12 @@ import { LoadingState } from "@hermes/shared-ui";
 import type { ArtifactDetail, ArtifactSource, ArtifactSummary } from "@hermes/protocol";
 import { TopBar } from "@/components/top-bar/top-bar";
 import {
+  ARTIFACTS_LIBRARY_PAGE_SIZE,
   useArtifactCapabilities,
   useArtifactDetail,
   useArtifactSandboxInfo,
-  useArtifactsList,
   useDeleteArtifact,
+  useInfiniteArtifactsList,
   useReindexArtifacts,
   type ArtifactViewMode,
 } from "@/hooks/use-artifacts";
@@ -125,18 +126,26 @@ export function ArtifactsLibrary() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  const prevLibraryProfileRef = useRef(libraryProfile);
+  useEffect(() => {
+    if (prevLibraryProfileRef.current !== libraryProfile) {
+      prevLibraryProfileRef.current = libraryProfile;
+      setKnownProjects([]);
+    }
+  }, [libraryProfile]);
+
   const activeTab = useMemo(
     () => ARTIFACT_CATEGORY_TABS.find((tab) => tab.id === category) ?? ARTIFACT_CATEGORY_TABS[0],
     [category],
   );
 
-  const listQuery = useArtifactsList(
+  const listQuery = useInfiniteArtifactsList(
     {
       q: debouncedQuery || undefined,
       kind: activeTab.kindParam,
       source: sourceFilter,
       project: projectFilter || undefined,
-      limit: 100,
+      limit: ARTIFACTS_LIBRARY_PAGE_SIZE,
       profile: libraryProfile,
     },
     { enabled: capabilities.artifactsSupported },
@@ -155,15 +164,32 @@ export function ArtifactsLibrary() {
   const reindexMutation = useReindexArtifacts();
   const deleteMutation = useDeleteArtifact();
 
-  const items = listQuery.data?.items ?? [];
-  useEffect(() => {
-    if (listQuery.data?.projects && listQuery.data.projects.length > 0) {
-      setKnownProjects(listQuery.data.projects);
+  const pages = listQuery.data?.pages;
+  const items = useMemo(() => {
+    if (!pages || pages.length === 0) return [];
+    const seen = new Set<string>();
+    const out: ArtifactSummary[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (seen.has(item.slug)) continue;
+        seen.add(item.slug);
+        out.push(item);
+      }
     }
-  }, [listQuery.data?.projects]);
-  const projects = listQuery.data?.projects?.length ? listQuery.data.projects : knownProjects;
-  const countsByKind = listQuery.data?.counts_by_kind;
-  const totalCount = listQuery.data?.total ?? items.length;
+    return out;
+  }, [pages]);
+  const latestPage = pages && pages.length > 0 ? pages[pages.length - 1] : undefined;
+  const firstPage = pages?.[0];
+  const latestProjects = latestPage?.projects ?? firstPage?.projects;
+  useEffect(() => {
+    if (latestProjects && latestProjects.length > 0) {
+      setKnownProjects(latestProjects);
+    }
+  }, [latestProjects]);
+  const projects = latestProjects?.length ? latestProjects : knownProjects;
+  const countsByKind = latestPage?.counts_by_kind ?? firstPage?.counts_by_kind;
+  const totalCount = Math.max(latestPage?.total ?? firstPage?.total ?? 0, items.length);
+  const pageCount = pages?.length ?? 0;
 
   const imageItems = useMemo<Array<{ summary: ArtifactSummary; lightbox: ImageLightboxItem }>>(() => {
     return items
@@ -291,7 +317,11 @@ export function ArtifactsLibrary() {
         title="产物库"
         sub={
           capabilities.artifactsSupported
-            ? `${urlProfile && urlProfile !== activeProfile ? `档案 ${urlProfile} · ` : ""}共 ${totalCount} 项`
+            ? `${urlProfile && urlProfile !== activeProfile ? `档案 ${urlProfile} · ` : ""}${
+                totalCount > items.length
+                  ? `已加载 ${items.length} / 共 ${totalCount} 项`
+                  : `共 ${totalCount} 项`
+              }`
             : "产物库需要最新版 Hermes CN 内核支持"
         }
       />
@@ -430,7 +460,7 @@ export function ArtifactsLibrary() {
             <main className={s.listPane} data-split={isSplit ? "true" : undefined}>
               {listQuery.isLoading ? (
                 <LoadingState variant="block" label="正在加载产物库…" />
-              ) : listQuery.isError ? (
+              ) : listQuery.isError && items.length === 0 ? (
                 <div className={s.emptyPane}>
                   <div className={s.emptyTitle}>加载产物库失败</div>
                   <div className={s.emptyDesc}>
@@ -542,6 +572,49 @@ export function ArtifactsLibrary() {
                   })}
                 </div>
               )}
+
+              {items.length > 0 &&
+              (listQuery.hasNextPage ||
+                listQuery.isFetchNextPageError ||
+                pageCount > 1 ||
+                totalCount > items.length) ? (
+                <div className={s.paginationBar} data-testid="artifacts-pagination-footer">
+                  <span className={s.paginationMeta}>
+                    {listQuery.hasNextPage
+                      ? `已加载 ${items.length} / 共 ${totalCount} 项`
+                      : `已加载全部 ${items.length} / 共 ${totalCount} 项`}
+                  </span>
+                  {listQuery.isFetchNextPageError ? (
+                    <div className={s.paginationActions}>
+                      <span className={s.paginationError} role="alert">
+                        加载更多失败：
+                        {listQuery.error instanceof Error ? listQuery.error.message : "未知错误"}
+                      </span>
+                      <button
+                        type="button"
+                        className={s.toolbarBtn}
+                        data-testid="artifacts-load-more-btn"
+                        onClick={() => void listQuery.fetchNextPage()}
+                        disabled={listQuery.isFetchingNextPage}
+                      >
+                        重试加载更多
+                      </button>
+                    </div>
+                  ) : listQuery.hasNextPage ? (
+                    <button
+                      type="button"
+                      className={s.toolbarBtn}
+                      data-testid="artifacts-load-more-btn"
+                      onClick={() => void listQuery.fetchNextPage()}
+                      disabled={listQuery.isFetchingNextPage}
+                    >
+                      {listQuery.isFetchingNextPage
+                        ? "正在加载更多…"
+                        : `加载更多（剩余 ${Math.max(0, totalCount - items.length)} 项）`}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </main>
 
             {selectedSlug ? (

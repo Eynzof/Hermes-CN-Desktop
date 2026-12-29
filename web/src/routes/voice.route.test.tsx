@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Provider as JotaiProvider, createStore, getDefaultStore } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigSchemaResponse } from "@hermes/protocol";
-import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { advanceProfileSwitchGeneration, __resetSessionProfilesForTests } from "@/lib/session-profile";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { activeProfileAtom } from "@/stores/ui";
 import { VoiceRoute } from "./voice";
 
@@ -44,6 +45,7 @@ vi.mock("@/components/microphone-permission-recovery", () => ({
 const mockFetchJSON = vi.mocked(fetchJSON);
 const mockPutJSON = vi.mocked(putJSON);
 const mockPostJSON = vi.mocked(postJSON);
+const mockDeleteJSON = vi.mocked(deleteJSON);
 
 const SCHEMA: ConfigSchemaResponse = {
   category_order: ["stt", "tts", "voice"],
@@ -68,6 +70,7 @@ beforeEach(() => {
   mockFetchJSON.mockReset();
   mockPutJSON.mockReset().mockResolvedValue({ ok: true });
   mockPostJSON.mockReset();
+  mockDeleteJSON.mockReset().mockResolvedValue({ ok: true });
   micMocks.start.mockReset().mockResolvedValue(undefined);
   micMocks.stop.mockReset().mockResolvedValue(null);
   micMocks.cancel.mockReset();
@@ -118,7 +121,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       render(
         <JotaiProvider store={store}>
           <QueryClientProvider client={qc}>
-            <RenderObserver />
+            <ConfirmProvider>
+              <RenderObserver />
+            </ConfirmProvider>
           </QueryClientProvider>
         </JotaiProvider>,
       );
@@ -156,7 +161,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -193,7 +200,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const { unmount } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -230,7 +239,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const { unmount } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -279,7 +290,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -351,7 +364,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const view = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -405,7 +420,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     const { unmount } = render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -451,7 +468,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     render(
       <JotaiProvider store={store}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -491,7 +510,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     render(
       <JotaiProvider store={defaultStore}>
         <QueryClientProvider client={qc}>
-          <VoiceRoute />
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
         </QueryClientProvider>
       </JotaiProvider>,
     );
@@ -519,5 +540,255 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     });
     expect(micMocks.cancel).toHaveBeenCalledTimes(1);
     expect(micMocks.stop).not.toHaveBeenCalled();
+  });
+
+  it("clears saved STT/TTS API key inline via useConfirm scoped to activeProfile, clears local draft, and handles cancel/errors", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "work",
+    };
+
+    const store = createStore();
+    store.set(activeProfileAtom, "work");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["config", "work"], {
+      stt: { enabled: true, provider: "openai" },
+      tts: { provider: "openai" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    });
+    qc.setQueryData(["config-schema"], SCHEMA);
+    const makeEnv = (isSet: boolean) => ({
+      VOICE_TOOLS_OPENAI_KEY: {
+        is_set: isSet,
+        redacted_value: isSet ? "sk-***" : "",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    });
+    qc.setQueryData(["env", "work"], makeEnv(true));
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/env")) return makeEnv(false);
+      return {};
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    const sttClearBtn = screen.getByTestId("voice-clear-stt-key");
+    expect(sttClearBtn).toBeTruthy();
+
+    // Type unsaved draft into both STT and TTS key inputs (they share VOICE_TOOLS_OPENAI_KEY).
+    const keyInputs = screen.getAllByLabelText("API Key") as HTMLInputElement[];
+    fireEvent.change(keyInputs[0]!, { target: { value: "sk-draft-stt" } });
+    fireEvent.change(keyInputs[1]!, { target: { value: "sk-draft-tts" } });
+
+    // 1. Click clear -> confirm dialog appears -> cancel does NOT send DELETE and keeps drafts.
+    fireEvent.click(sttClearBtn);
+    const dialog1 = await screen.findByRole("dialog");
+    expect(dialog1.textContent).toContain("VOICE_TOOLS_OPENAI_KEY");
+    expect(dialog1.textContent).toContain("work");
+    fireEvent.click(within(dialog1).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mockDeleteJSON).not.toHaveBeenCalled();
+    expect(keyInputs[0]!.value).toBe("sk-draft-stt");
+
+    // 2. Click clear -> confirm -> DELETE error surfaces feedback and keeps configured state.
+    mockDeleteJSON.mockRejectedValueOnce(new Error("HTTP 500: env write failed"));
+    fireEvent.click(sttClearBtn);
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: /确认清除|清除密钥/ }));
+    expect(await screen.findByText(/env write failed|清除密钥失败/)).toBeTruthy();
+    expect(screen.getByTestId("voice-clear-stt-key")).toBeTruthy();
+
+    // 3. Click clear -> confirm -> DELETE succeeds scoped to ?profile=work, clears drafts & updates state immediately.
+    mockDeleteJSON.mockResolvedValueOnce({ ok: true });
+    fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
+    const dialog3 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog3).getByRole("button", { name: /确认清除|清除密钥/ }));
+
+    await waitFor(() => {
+      expect(mockDeleteJSON).toHaveBeenLastCalledWith(
+        "/api/env?profile=work",
+        { key: "VOICE_TOOLS_OPENAI_KEY" },
+        expect.anything(),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("voice-clear-stt-key")).toBeNull();
+      expect(screen.queryByTestId("voice-clear-tts-key")).toBeNull();
+    });
+    expect((screen.getAllByLabelText("API Key")[0] as HTMLInputElement).value).toBe("");
+    expect((screen.getAllByLabelText("API Key")[1] as HTMLInputElement).value).toBe("");
+    expect(screen.getByText(/已清除.*VOICE_TOOLS_OPENAI_KEY/)).toBeTruthy();
+  });
+
+  it("never deletes Profile B's env key or leaks feedback when soft-switching A->B while clear-key confirm dialog is open", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "profile-a",
+    };
+
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const envWithKey = {
+      VOICE_TOOLS_OPENAI_KEY: {
+        is_set: true,
+        redacted_value: "sk-***",
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    };
+    for (const prof of ["profile-a", "profile-b"]) {
+      qc.setQueryData(["config", prof], {
+        stt: { enabled: true, provider: "openai" },
+        tts: { provider: "edge" },
+        voice: { auto_tts: false, max_recording_seconds: 120 },
+      });
+      qc.setQueryData(["env", prof], envWithKey);
+    }
+    qc.setQueryData(["config-schema"], SCHEMA);
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("voice-clear-stt-key"));
+    const dialog = await screen.findByRole("dialog");
+
+    // Soft-switch to profile-b while profile-a's confirmation dialog is open.
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      store.set(activeProfileAtom, "profile-b");
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /确认清除|清除密钥/ }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockDeleteJSON).not.toHaveBeenCalled();
+    expect(screen.getByTestId("voice-clear-stt-key")).toBeTruthy();
+  });
+
+  it("isolates in-flight DELETE /api/env to Profile A without touching Profile B state when soft-switching mid-request", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "profile-a",
+    };
+
+    let resolveDelete!: (val: { ok: boolean }) => void;
+    mockDeleteJSON.mockImplementationOnce(
+      () => new Promise<{ ok: boolean }>((resolve) => { resolveDelete = resolve; }),
+    );
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/env")) {
+        return path.includes("profile=profile-b")
+          ? {
+              VOICE_TOOLS_OPENAI_KEY: {
+                is_set: true,
+                redacted_value: "sk-b***",
+                description: "",
+                url: null,
+                category: "provider",
+                is_password: true,
+                tools: [],
+                advanced: false,
+              },
+            }
+          : {};
+      }
+      return {};
+    });
+
+    const store = createStore();
+    store.set(activeProfileAtom, "profile-a");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const makeEnv = (redacted: string) => ({
+      VOICE_TOOLS_OPENAI_KEY: {
+        is_set: true,
+        redacted_value: redacted,
+        description: "",
+        url: null,
+        category: "provider",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    });
+    for (const prof of ["profile-a", "profile-b"]) {
+      qc.setQueryData(["config", prof], {
+        stt: { enabled: true, provider: "local" },
+        tts: { provider: "openai" },
+        voice: { auto_tts: false, max_recording_seconds: 120 },
+      });
+    }
+    qc.setQueryData(["env", "profile-a"], makeEnv("sk-a***"));
+    qc.setQueryData(["env", "profile-b"], makeEnv("sk-b***"));
+    qc.setQueryData(["config-schema"], SCHEMA);
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("voice-clear-tts-key"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /确认清除/ }));
+
+    await waitFor(() => expect(mockDeleteJSON).toHaveBeenCalledTimes(1));
+    expect(mockDeleteJSON.mock.calls[0]?.[0]).toBe("/api/env?profile=profile-a");
+
+    // Soft-switch to profile-b while profile-a's DELETE is still in flight.
+    await act(async () => {
+      advanceProfileSwitchGeneration();
+      store.set(activeProfileAtom, "profile-b");
+    });
+
+    await act(async () => {
+      resolveDelete({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Profile B must still show its configured key and MUST NOT receive Profile A's feedback banner!
+    expect(screen.getByTestId("voice-clear-tts-key")).toBeTruthy();
+    expect(screen.queryByText(/已清除当前档案（profile-a）/)).toBeNull();
   });
 });

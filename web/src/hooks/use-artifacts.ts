@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useRef } from "react";
 import { atom, getDefaultStore } from "jotai";
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
@@ -94,12 +96,18 @@ export interface ArtifactsListFilter {
   profile?: string;
 }
 
+export const ARTIFACTS_LIBRARY_PAGE_SIZE = 50;
+
+export type ArtifactsInfiniteListFilter = Omit<ArtifactsListFilter, "offset">;
+
 export const artifactKeys = {
   all: ["artifacts"] as const,
   probe: (profile: string) => ["artifacts", "probe", profile] as const,
   lists: () => ["artifacts", "list"] as const,
   list: (profile: string, filter: ArtifactsListFilter) =>
     ["artifacts", "list", profile, filter] as const,
+  infiniteList: (profile: string, filter: ArtifactsInfiniteListFilter) =>
+    ["artifacts", "list", "infinite", profile, filter] as const,
   details: () => ["artifacts", "detail"] as const,
   detail: (profile: string, slug: string) => ["artifacts", "detail", profile, slug] as const,
   versions: (profile: string, slug: string) => ["artifacts", "versions", profile, slug] as const,
@@ -498,6 +506,45 @@ export function useArtifactsList(
   return useQuery<ArtifactListResponse>({
     queryKey: artifactKeys.list(profile, filter),
     queryFn: ({ signal }) => listArtifacts({ ...filter, profile }, signal),
+    enabled,
+    staleTime: 15_000,
+    retry: (count, error) => !isHttpNotFoundError(error) && count < 1,
+  });
+}
+
+export function useInfiniteArtifactsList(
+  filter: ArtifactsInfiniteListFilter = {},
+  options?: { enabled?: boolean },
+) {
+  const activeProfile = useActiveProfileName();
+  const profile = filter.profile?.trim() || activeProfile;
+  const limit = filter.limit ?? ARTIFACTS_LIBRARY_PAGE_SIZE;
+  const normalizedFilter: ArtifactsInfiniteListFilter = {
+    q: filter.q?.trim() || undefined,
+    kind: filter.kind || undefined,
+    source: filter.source && filter.source !== "all" ? filter.source : undefined,
+    project: filter.project || undefined,
+    session_id: filter.session_id || undefined,
+    limit,
+  };
+  useArtifactWsSync();
+  const enabled = (options?.enabled ?? true) && runtime.isBackendReady();
+  return useInfiniteQuery<
+    ArtifactListResponse,
+    Error,
+    InfiniteData<ArtifactListResponse, number>,
+    ReturnType<typeof artifactKeys.infiniteList>,
+    number
+  >({
+    queryKey: artifactKeys.infiniteList(profile, normalizedFilter),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      listArtifacts({ ...normalizedFilter, offset: pageParam, profile }, signal),
+    getNextPageParam: (lastPage, _allPages, lastPageParam) => {
+      if (lastPage.items.length === 0) return undefined;
+      const nextOffset = lastPageParam + lastPage.items.length;
+      return nextOffset < lastPage.total ? nextOffset : undefined;
+    },
     enabled,
     staleTime: 15_000,
     retry: (count, error) => !isHttpNotFoundError(error) && count < 1,

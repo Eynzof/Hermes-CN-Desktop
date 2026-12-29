@@ -26,6 +26,7 @@ export interface PageRendererProps {
   /** Raw HTML text (used for browser/inline fallback when Rust sandbox is absent). */
   htmlContent?: string | null;
   sandboxInfo?: ArtifactSandboxInfo | null;
+  showOpenInBrowser?: boolean;
   onNotice?: (tone: "ok" | "error" | "info", message: string) => void;
 }
 
@@ -36,6 +37,7 @@ export function PageRenderer({
   entryFile,
   htmlContent,
   sandboxInfo,
+  showOpenInBrowser = true,
   onNotice,
 }: PageRendererProps) {
   const { config } = useTheme();
@@ -152,7 +154,7 @@ export function PageRenderer({
             <span className={s.assetBadge}>纯离线沙箱</span>
           ) : null}
         </div>
-        {sandboxUrl ? (
+        {showOpenInBrowser && sandboxUrl ? (
           <button
             type="button"
             className={s.actionBtn}

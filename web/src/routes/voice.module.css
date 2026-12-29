@@ -240,6 +240,45 @@
   font-size: 11px;
 }
 
+.keyInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.keyInputRow > .input {
+  flex: 1;
+}
+
+.dangerButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--h-err) 40%, var(--h-line));
+  border-radius: var(--h-radius-sm);
+  background: transparent;
+  color: var(--h-err);
+  font-family: var(--h-font-cn);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dangerButton:hover:not(:disabled) {
+  border-color: var(--h-err);
+  background: color-mix(in srgb, var(--h-err) 8%, var(--h-bg-pane));
+}
+
+.dangerButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
 .input,
 .select,
 .textarea {

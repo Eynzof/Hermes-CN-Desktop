@@ -1,27 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "jotai";
-import { useQuery } from "@tanstack/react-query";
-import {
-  AiVoiceIcon,
-  ChatPlayIcon,
-  ChatSaveIcon,
-  ChatSpeakerIcon,
-  SysKeyIcon,
-  SysSuccessIcon,
-} from "@hermes/icons";
-import { Alert, Button, LoadingIndicator, LoadingState, Select } from "@hermes/shared-ui";
-import type { ConfigSchemaResponse, ElevenLabsVoicesResponse, EnvVarInfo } from "@hermes/protocol";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, LoadingState } from "@hermes/shared-ui";
+import type { EnvVarInfo } from "@hermes/protocol";
 import { useConfig, useConfigSchema, useSaveConfig } from "@/hooks/use-config";
-import { useEnvVars, useSetEnv } from "@/hooks/use-env";
+import { useDeleteEnv, useEnvVars, useSetEnv } from "@/hooks/use-env";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useMicRecorder } from "@/hooks/use-mic-recorder";
-import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
-import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import {
   getProfileSwitchGeneration,
   isCurrentProfileGeneration,
   useProfileSwitchGeneration,
 } from "@/lib/session-profile";
+import { useConfirm } from "@/lib/use-confirm";
 import { activeProfileAtom } from "@/stores/ui";
 import {
   getElevenLabsVoices,
@@ -30,442 +21,20 @@ import {
   voiceErrorMessage,
 } from "@/lib/voice";
 import {
-  VOICE_FIELD_LABELS,
-  VOICE_FIELD_PLACEHOLDERS,
-  VOICE_SELECT_OPTIONS,
   buildVoiceEnvUpdates,
   buildVoiceSaveConfig,
-  envConfigured,
   getVoiceConfigValue,
   voiceProviderEnvKey,
   voiceProviderOptions,
   voiceSettingsDraftFromConfig,
-  type VoiceProviderMeta,
   type VoiceSettingsDraft,
 } from "@/lib/voice-config";
 import { MediaHubTabs } from "@/components/app-shell/config-hub-tabs";
-import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
+import { SHARED_KEY_DEPENDENTS } from "@/components/settings/toolset-shared";
 import { SectionShell } from "./section-shell";
-import s from "./voice.module.css";
+import { VoiceSettingsView, type VoiceFeedback } from "./voice-view";
 
-type FeedbackTone = "info" | "ok" | "error";
-
-interface Feedback {
-  tone: FeedbackTone;
-  message: string;
-}
-
-interface VoiceSettingsViewProps {
-  draft: VoiceSettingsDraft;
-  schema: ConfigSchemaResponse;
-  envVars?: Record<string, EnvVarInfo>;
-  sttProviders: VoiceProviderMeta[];
-  ttsProviders: VoiceProviderMeta[];
-  elevenLabsVoices?: ElevenLabsVoicesResponse | null;
-  saving?: boolean;
-  sttTesting?: boolean;
-  ttsTesting?: boolean;
-  feedback?: Feedback | null;
-  ttsSampleText?: string;
-  onDraftChange?: (draft: VoiceSettingsDraft) => void;
-  onSave?: () => void;
-  onTestStt?: () => void;
-  onPermissionCleared?: () => void;
-  onTestTts?: () => void;
-  onTtsSampleTextChange?: (value: string) => void;
-}
-
-function fieldValue(draft: VoiceSettingsDraft, key: string): string | boolean | number {
-  return draft.values[key] ?? "";
-}
-
-function fieldOptions(
-  key: string,
-  schema: ConfigSchemaResponse,
-  elevenLabsVoices?: ElevenLabsVoicesResponse | null,
-): string[] | undefined {
-  if (key === "tts.elevenlabs.voice_id" && elevenLabsVoices?.available && elevenLabsVoices.voices.length > 0) {
-    return elevenLabsVoices.voices.map((voice) => voice.voice_id);
-  }
-  // Schema-first: the backend CONFIG_SCHEMA is the source of truth for
-  // select options. Fall back to the hardcoded snapshot only when the
-  // schema declares no options (older backends / free-form fields).
-  const schemaOptions = schema.fields[key]?.options;
-  if (schemaOptions && schemaOptions.length > 0) return schemaOptions;
-  return VOICE_SELECT_OPTIONS[key];
-}
-
-function fieldOptionLabel(key: string, value: string, elevenLabsVoices?: ElevenLabsVoicesResponse | null): string {
-  if (key === "tts.elevenlabs.voice_id" && elevenLabsVoices?.voices.length) {
-    return elevenLabsVoices.voices.find((voice) => voice.voice_id === value)?.label ?? value;
-  }
-  return value;
-}
-
-function selectedProvider(providers: VoiceProviderMeta[], id: string): VoiceProviderMeta | undefined {
-  return providers.find((provider) => provider.id === id);
-}
-
-function EnvBadge({
-  envVars,
-  envKey,
-  compact = false,
-}: {
-  envVars?: Record<string, EnvVarInfo>;
-  envKey?: string;
-  compact?: boolean;
-}) {
-  if (!envKey) return <span className={s.badge} data-tone="ok">{compact ? "免Key" : "无需密钥"}</span>;
-  const configured = envConfigured(envVars, envKey);
-  const fullLabel = configured ? `${envKey} 已配置` : `需要 ${envKey}`;
-  const label = compact ? (configured ? "已配置" : "需Key") : fullLabel;
-  return <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={fullLabel}>{label}</span>;
-}
-
-function ProviderPicker({
-  kind,
-  value,
-  providers,
-  envVars,
-  onChange,
-}: {
-  kind: "stt" | "tts";
-  value: string;
-  providers: VoiceProviderMeta[];
-  envVars?: Record<string, EnvVarInfo>;
-  onChange?: (provider: string) => void;
-}) {
-  return (
-    <div className={s.providerGrid} data-kind={kind}>
-      {providers.map((provider) => (
-        <button
-          key={provider.id}
-          type="button"
-          className={s.providerCard}
-          data-active={provider.id === value ? "true" : undefined}
-          data-unsupported={provider.unsupported ? "true" : undefined}
-          onClick={() => onChange?.(provider.id)}
-        >
-          <span className={s.providerName}>
-            <span className={s.providerBrand}>
-              <CapabilityBrandIcon
-                brand={resolveCapabilityBrand(provider.id, false, "voice")}
-                fallback="voice"
-                size={20}
-              />
-              <span>{provider.label}</span>
-            </span>
-            <EnvBadge envVars={envVars} envKey={provider.envKey} compact />
-          </span>
-          <p>{provider.description}</p>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function ProviderFields({
-  provider,
-  draft,
-  schema,
-  elevenLabsVoices,
-  onDraftChange,
-}: {
-  provider?: VoiceProviderMeta;
-  draft: VoiceSettingsDraft;
-  schema: ConfigSchemaResponse;
-  elevenLabsVoices?: ElevenLabsVoicesResponse | null;
-  onDraftChange?: (draft: VoiceSettingsDraft) => void;
-}) {
-  if (!provider || provider.configKeys.length === 0) return null;
-
-  const updateValue = (key: string, value: string | boolean | number) => {
-    onDraftChange?.({
-      ...draft,
-      values: { ...draft.values, [key]: value },
-    });
-  };
-
-  return (
-    <div className={s.formGrid}>
-      {provider.configKeys.map((key) => {
-        const field = schema.fields[key];
-        const value = fieldValue(draft, key);
-        const options = fieldOptions(key, schema, elevenLabsVoices);
-        const label = VOICE_FIELD_LABELS[key] ?? key;
-        if (field?.type === "boolean") {
-          return (
-            <div key={key} className={s.switchRow}>
-              <span className={s.switchText}>
-                <strong>{label}</strong>
-                <span>{key}</span>
-              </span>
-              <button
-                type="button"
-                className={s.toggle}
-                data-on={Boolean(value) ? "true" : undefined}
-                aria-label={label}
-                onClick={() => updateValue(key, !Boolean(value))}
-              />
-            </div>
-          );
-        }
-        return (
-          <div key={key} className={s.field}>
-            <label htmlFor={`voice-field-${key}`}>{label}</label>
-            {options ? (
-              <Select
-                id={`voice-field-${key}`}
-                className={s.select}
-                value={String(value ?? "")}
-                onChange={(event) => updateValue(key, event.target.value)}
-              >
-                <option value="">使用默认值</option>
-                {options.map((option) => (
-                  <option key={option} value={option}>{fieldOptionLabel(key, option, elevenLabsVoices)}</option>
-                ))}
-              </Select>
-            ) : (
-              <input
-                id={`voice-field-${key}`}
-                className={s.input}
-                value={String(value ?? "")}
-                placeholder={VOICE_FIELD_PLACEHOLDERS[key] ?? "使用默认值"}
-                onChange={(event) => {
-                  const nextValue = field?.type === "number" && event.target.value.trim()
-                    ? Number(event.target.value)
-                    : event.target.value;
-                  updateValue(key, nextValue);
-                }}
-              />
-            )}
-            <span className={s.fieldHint}>{key}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-export function VoiceSettingsView({
-  draft,
-  schema,
-  envVars,
-  sttProviders,
-  ttsProviders,
-  elevenLabsVoices,
-  saving = false,
-  sttTesting = false,
-  ttsTesting = false,
-  feedback = null,
-  ttsSampleText = "你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。",
-  onDraftChange,
-  onSave,
-  onTestStt,
-  onPermissionCleared,
-  onTestTts,
-  onTtsSampleTextChange,
-}: VoiceSettingsViewProps) {
-  const sttProvider = selectedProvider(sttProviders, draft.sttProvider);
-  const ttsProvider = selectedProvider(ttsProviders, draft.ttsProvider);
-  const sttEnvKey = voiceProviderEnvKey("stt", draft.sttProvider);
-  const ttsEnvKey = voiceProviderEnvKey("tts", draft.ttsProvider);
-
-  return (
-    <div className={s.page}>
-      <section className={s.hero}>
-        <div>
-          <h2>语音设置</h2>
-          <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
-        </div>
-        <div className={s.heroActions}>
-          <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving}>
-            {saving ? <LoadingIndicator size="sm" /> : <ChatSaveIcon size={16} />}
-            保存配置
-          </button>
-        </div>
-      </section>
-
-      <div className={s.grid}>
-        <section className={s.card}>
-          <div className={s.cardHead}>
-            <div>
-              <div className={s.cardTitle}>
-                <AiVoiceIcon size={16} />
-                <h3>语音识别（STT）</h3>
-              </div>
-              <p className={s.cardDesc}>选择把语音转成文字的服务商，输入框的麦克风按钮会用这里的设置。</p>
-            </div>
-            <EnvBadge envVars={envVars} envKey={sttEnvKey} />
-          </div>
-
-          <ProviderPicker
-            kind="stt"
-            value={draft.sttProvider}
-            providers={sttProviders}
-            envVars={envVars}
-            onChange={(provider) => onDraftChange?.({ ...draft, sttProvider: provider })}
-          />
-
-          {sttEnvKey ? (
-            <div className={s.field}>
-              <label htmlFor="voice-stt-api-key">API Key</label>
-              <input
-                id="voice-stt-api-key"
-                className={s.input}
-                type="password"
-                value={draft.sttApiKey}
-                placeholder={envConfigured(envVars, sttEnvKey) ? `已配置 ${sttEnvKey}，留空则不变` : `填写 ${sttEnvKey}`}
-                onChange={(event) => onDraftChange?.({ ...draft, sttApiKey: event.target.value })}
-              />
-              <span className={s.fieldHint}><SysKeyIcon size={12} /> {sttEnvKey}</span>
-            </div>
-          ) : null}
-
-          <ProviderFields
-            provider={sttProvider}
-            draft={draft}
-            schema={schema}
-            onDraftChange={onDraftChange}
-          />
-
-          <div className={s.cardActions}>
-            <button type="button" className={s.button} onClick={onTestStt} disabled={sttTesting || !draft.sttEnabled}>
-              {sttTesting ? <LoadingIndicator size="sm" /> : <AiVoiceIcon size={16} />}
-              {sttTesting ? "正在录音…" : "测试识别"}
-            </button>
-            <MicrophonePermissionRecovery className={s.button} refreshOnDenial={feedback?.message === SAVED_MICROPHONE_BLOCK} onCleared={onPermissionCleared} />
-          </div>
-        </section>
-
-        <section className={s.card}>
-          <div className={s.cardHead}>
-            <div>
-              <div className={s.cardTitle}>
-                <ChatSpeakerIcon size={16} />
-                <h3>回复朗读（TTS）</h3>
-              </div>
-              <p className={s.cardDesc}>选择朗读回复的服务商，消息下方的“朗读”按钮会用这里的设置。</p>
-            </div>
-            <EnvBadge envVars={envVars} envKey={ttsEnvKey} />
-          </div>
-
-          <ProviderPicker
-            kind="tts"
-            value={draft.ttsProvider}
-            providers={ttsProviders}
-            envVars={envVars}
-            onChange={(provider) => onDraftChange?.({ ...draft, ttsProvider: provider })}
-          />
-
-          {ttsEnvKey ? (
-            <div className={s.field}>
-              <label htmlFor="voice-tts-api-key">API Key</label>
-              <input
-                id="voice-tts-api-key"
-                className={s.input}
-                type="password"
-                value={draft.ttsApiKey}
-                placeholder={envConfigured(envVars, ttsEnvKey) ? `已配置 ${ttsEnvKey}，留空则不变` : `填写 ${ttsEnvKey}`}
-                onChange={(event) => onDraftChange?.({ ...draft, ttsApiKey: event.target.value })}
-              />
-              <span className={s.fieldHint}><SysKeyIcon size={12} /> {ttsEnvKey}</span>
-            </div>
-          ) : null}
-
-          <ProviderFields
-            provider={ttsProvider}
-            draft={draft}
-            schema={schema}
-            elevenLabsVoices={elevenLabsVoices}
-            onDraftChange={onDraftChange}
-          />
-
-          {ttsProvider?.notice ? (
-            <p className={s.providerNotice}>{ttsProvider.notice}</p>
-          ) : null}
-
-          <div className={s.field}>
-            <label htmlFor="voice-tts-sample">试听文本</label>
-            <textarea
-              id="voice-tts-sample"
-              className={s.textarea}
-              value={ttsSampleText}
-              onChange={(event) => onTtsSampleTextChange?.(event.target.value)}
-            />
-          </div>
-          <div className={s.cardActions}>
-            <button type="button" className={s.button} onClick={onTestTts} disabled={ttsTesting}>
-              {ttsTesting ? <LoadingIndicator size="sm" /> : <ChatPlayIcon size={16} />}
-              {ttsTesting ? "正在朗读…" : "试听"}
-            </button>
-          </div>
-        </section>
-
-        <section className={s.card} data-wide="true">
-          <div className={s.cardHead}>
-            <div>
-              <div className={s.cardTitle}>
-                <SysSuccessIcon size={16} />
-                <h3>体验设置</h3>
-              </div>
-              <p className={s.cardDesc}>调整录音方式，以及是否自动朗读新回复。</p>
-            </div>
-          </div>
-
-          <div className={s.switchRow}>
-            <span className={s.switchText}>
-              <strong>启用语音识别</strong>
-              <span>关闭后，输入框的麦克风按钮将不可用。</span>
-            </span>
-            <button
-              type="button"
-              className={s.toggle}
-              data-on={draft.sttEnabled ? "true" : undefined}
-              aria-label="启用语音识别"
-              onClick={() => onDraftChange?.({ ...draft, sttEnabled: !draft.sttEnabled })}
-            />
-          </div>
-          <div className={s.switchRow}>
-            <span className={s.switchText}>
-              <strong>自动朗读回复</strong>
-              <span>只朗读新的回复，不会朗读历史消息。</span>
-            </span>
-            <button
-              type="button"
-              className={s.toggle}
-              data-on={draft.autoTts ? "true" : undefined}
-              aria-label="自动朗读回复"
-              onClick={() => onDraftChange?.({ ...draft, autoTts: !draft.autoTts })}
-            />
-          </div>
-          <div className={s.switchRow}>
-            <span className={s.switchText}>
-              <strong>最长录音时长</strong>
-              <span>录满后自动停止并开始识别。</span>
-            </span>
-            <input
-              className={s.input}
-              type="number"
-              min={1}
-              max={600}
-              value={draft.maxRecordingSeconds}
-              onChange={(event) => onDraftChange?.({ ...draft, maxRecordingSeconds: Number(event.target.value) })}
-              aria-label="最长录音时长"
-              style={{ width: 120 }}
-            />
-          </div>
-        </section>
-      </div>
-
-      {feedback ? (
-        <div className={s.feedback} data-tone={feedback.tone === "info" ? undefined : feedback.tone}>
-          {feedback.message}
-        </div>
-      ) : null}
-    </div>
-  );
-}
+export { VoiceSettingsView } from "./voice-view";
 
 function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDraft): boolean {
   if (draft.sttApiKey !== "" || draft.ttsApiKey !== "") return true;
@@ -490,7 +59,9 @@ export function VoiceRoute() {
 }
 
 function VoiceRouteInner({ profile }: { profile: string }) {
+  const qc = useQueryClient();
   const store = useStore();
+  const { confirm } = useConfirm();
   const initialStoreProfileRef = useRef(store.get(activeProfileAtom));
   const {
     data: config,
@@ -509,6 +80,7 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   const { data: envVars } = useEnvVars(profile);
   const saveConfig = useSaveConfig(profile);
   const setEnv = useSetEnv(profile);
+  const deleteEnv = useDeleteEnv(profile);
   const { handle: micRecorder } = useMicRecorder();
   const micRecorderRef = useRef(micRecorder);
   micRecorderRef.current = micRecorder;
@@ -517,7 +89,9 @@ function VoiceRouteInner({ profile }: { profile: string }) {
   const baselineRef = useRef<VoiceSettingsDraft | null>(initialDraft);
   const draftRef = useRef<VoiceSettingsDraft | null>(draft);
   draftRef.current = draft;
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [feedback, setFeedback] = useState<VoiceFeedback | null>(null);
+  const [clearingEnvKey, setClearingEnvKey] = useState<string | null>(null);
+  const clearingKeyRef = useRef<string | null>(null);
   const [sttTesting, setSttTesting] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
   const [ttsSampleText, setTtsSampleText] = useState("你好，我是 Hermes。听到这段话，说明语音朗读已经配置好了。");
@@ -641,6 +215,64 @@ function VoiceRouteInner({ profile }: { profile: string }) {
 
   const save = async () => {
     await saveDraft();
+  };
+
+  const clearEnvKey = async (_kind: "stt" | "tts", envKey: string) => {
+    if (clearingKeyRef.current !== null || deleteEnv.isPending) return;
+    const startGen = getProfileSwitchGeneration();
+    const targetProfile = profile;
+    if (!isScopeActive(startGen)) return;
+
+    clearingKeyRef.current = envKey;
+    try {
+      const dependents = SHARED_KEY_DEPENDENTS[envKey];
+      const ok = await confirm({
+        title: `清除密钥 ${envKey}`,
+        body: dependents
+          ? `将从当前档案（${targetProfile}）的 .env 中移除 ${envKey}。该密钥被 ${dependents.join("、")} 共享，清除后相关能力将停止生效，此操作不可撤销。`
+          : `将从当前档案（${targetProfile}）的 .env 中移除 ${envKey}。清除后依赖此密钥的语音服务将停止生效，此操作不可撤销。`,
+        confirmLabel: "确认清除",
+        cancelLabel: "取消",
+        danger: true,
+      });
+      if (!ok || !isScopeActive(startGen)) return;
+
+      setClearingEnvKey(envKey);
+      setFeedback(null);
+      await deleteEnv.mutateAsync(envKey);
+
+      qc.setQueryData<Record<string, EnvVarInfo>>(["env", targetProfile], (prev) => {
+        if (!prev || !(envKey in prev)) return prev;
+        return {
+          ...prev,
+          [envKey]: { ...prev[envKey], is_set: false, redacted_value: "" },
+        };
+      });
+      if (envKey === "ELEVENLABS_API_KEY") {
+        void qc.invalidateQueries({ queryKey: ["audio-elevenlabs-voices", targetProfile] });
+      }
+      if (!isScopeActive(startGen)) return;
+
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const clearStt = voiceProviderEnvKey("stt", prev.sttProvider) === envKey;
+        const clearTts = voiceProviderEnvKey("tts", prev.ttsProvider) === envKey;
+        if (!clearStt && !clearTts) return prev;
+        return {
+          ...prev,
+          sttApiKey: clearStt ? "" : prev.sttApiKey,
+          ttsApiKey: clearTts ? "" : prev.ttsApiKey,
+        };
+      });
+      setFeedback({ tone: "ok", message: `已清除当前档案（${targetProfile}）的 ${envKey}。` });
+    } catch (error) {
+      if (isScopeActive(startGen)) {
+        setFeedback({ tone: "error", message: voiceErrorMessage(error, `清除密钥 ${envKey} 失败`) });
+      }
+    } finally {
+      if (clearingKeyRef.current === envKey) clearingKeyRef.current = null;
+      if (isScopeActive(startGen)) setClearingEnvKey(null);
+    }
   };
 
   const testStt = async () => {
@@ -781,13 +413,15 @@ function VoiceRouteInner({ profile }: { profile: string }) {
         sttProviders={sttProviders}
         ttsProviders={ttsProviders}
         elevenLabsVoices={elevenLabsVoices.data ?? null}
-        saving={saveConfig.isPending || setEnv.isPending}
+        saving={saveConfig.isPending || setEnv.isPending || deleteEnv.isPending}
+        clearingEnvKey={clearingEnvKey}
         sttTesting={sttTesting}
         ttsTesting={ttsTesting}
         feedback={feedback}
         ttsSampleText={ttsSampleText}
         onDraftChange={setDraft}
         onSave={() => void save()}
+        onClearEnvKey={(kind, envKey) => void clearEnvKey(kind, envKey)}
         onPermissionCleared={() => setFeedback(null)}
         onTestStt={() => void testStt()}
         onTestTts={() => void testTts()}

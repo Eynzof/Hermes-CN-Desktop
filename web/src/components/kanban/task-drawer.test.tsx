@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
 import { __setKanbanRestForTests, logKey, taskKey } from "@/lib/kanban/api";
 import { $kanbanToasts } from "@/lib/kanban/toast";
 import { TaskDrawer } from "./task-drawer";
@@ -36,19 +37,25 @@ afterEach(() => {
   $kanbanToasts.set([]);
 });
 
-function Drawer() {
+function Drawer({ onClose = () => {} }: { onClose?: () => void }) {
   const [id, setId] = useState("one");
-  return <TaskDrawer columns={["running", "done"]} id={id} onOpen={setId} onClose={() => {}} />;
+  return <TaskDrawer columns={["running", "done"]} id={id} onOpen={setId} onClose={onClose} />;
 }
 
-function mount(running = false) {
+function mount(running = false, onClose?: () => void) {
   runningTask = running;
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   for (const id of ["one", "two"]) {
     client.setQueryData(taskKey("local", "", id), detail(id, running));
     client.setQueryData(logKey("local", "", id), { exists: id === "one", content: id === "one" ? "log-1" : "" });
   }
-  render(<QueryClientProvider client={client}><Drawer /></QueryClientProvider>);
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <Drawer onClose={onClose} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
   return client;
 }
 
@@ -129,4 +136,69 @@ it("keeps an edited description on PATCH failure and leaves edit mode after retr
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "描述" })).toBeNull());
   expect(write).toHaveBeenLastCalledWith("/tasks/one", { body: "新描述" });
+});
+
+it("requires useConfirm before deleting inside TaskDrawer, preserves draft context on cancel/error, and guards pending double clicks", async () => {
+  const onClose = vi.fn();
+  mount(false, onClose);
+
+  // Dirty description edit state to verify cancel and failure never lose drawer context.
+  fireEvent.click(screen.getByRole("button", { name: "编辑描述" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "描述" }), { target: { value: "未保存的上下文" } });
+
+  // 1. Open actions menu -> delete -> cancel -> no DELETE request, drawer & draft stay open.
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const confirmDialog1 = screen
+    .getAllByRole("dialog")
+    .find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer");
+  expect(confirmDialog1).toBeTruthy();
+  expect(confirmDialog1!.textContent).toContain("one");
+  expect(confirmDialog1!.textContent).toContain("不可撤销");
+  fireEvent.click(within(confirmDialog1!).getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(write).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue("未保存的上下文")).toBeTruthy();
+
+  // 2. Confirm -> pending prevents duplicate delete -> error shows toast and keeps drawer + draft intact.
+  let rejectDelete!: (err: Error) => void;
+  write.mockImplementationOnce(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectDelete = reject;
+      }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const confirmDialog2 = screen
+    .getAllByRole("dialog")
+    .find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  fireEvent.click(within(confirmDialog2).getByRole("button", { name: /确认删除|删除/ }));
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  const pendingMenuItem = (await screen.findByRole("menuitem", { name: /删除/ })) as HTMLButtonElement;
+  expect(pendingMenuItem.disabled).toBe(true);
+  fireEvent.click(pendingMenuItem);
+  expect(write).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    rejectDelete(new Error("权限不足"));
+  });
+  await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue("未保存的上下文")).toBeTruthy();
+
+  // 3. Menu item re-enables after failure; retry delete and succeed -> closes drawer.
+  write.mockResolvedValueOnce({});
+  const retryDeleteItem = (await screen.findByRole("menuitem", { name: "删除" })) as HTMLButtonElement;
+  await waitFor(() => expect(retryDeleteItem.disabled).toBe(false));
+  fireEvent.click(retryDeleteItem);
+  const confirmDialog3 = screen
+    .getAllByRole("dialog")
+    .find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  fireEvent.click(within(confirmDialog3).getByRole("button", { name: /确认删除|删除/ }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(write).toHaveBeenCalledTimes(2);
 });
