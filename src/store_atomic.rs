@@ -42,6 +42,15 @@ fn retry<T>(
     }
 }
 
+/// Atomic stores and mirror publication have the same Windows sharing policy.
+pub(crate) fn retry_rename(operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    retry(
+        operation,
+        |e| cfg!(windows) && windows_busy(e),
+        std::thread::sleep,
+    )
+}
+
 fn regular(meta: &fs::Metadata) -> bool {
     // Non-surrogate reparse points can be ordinary files in cloud folders.
     !meta.is_symlink() && meta.is_file()
@@ -180,14 +189,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let result = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         let result = result.and_then(|()| {
-            retry(
-                || {
-                    writable(path)?;
-                    fs::rename(&tmp, path)
-                },
-                |e| cfg!(windows) && windows_busy(e),
-                std::thread::sleep,
-            )
+            retry_rename(|| {
+                writable(path)?;
+                fs::rename(&tmp, path)
+            })
         });
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
