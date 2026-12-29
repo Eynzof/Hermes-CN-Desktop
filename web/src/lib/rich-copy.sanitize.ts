@@ -347,7 +347,7 @@ const HEADING_RE = /^\s*(#{1,6})\s+(\S.*)$/;
 const HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
 const QUOTE_RE = /^\s*>\s?/;
 const UL_ITEM_RE = /^\s*[-*+]\s+(\S.*)$/;
-const OL_ITEM_RE = /^\s*(\d+)\.\s+(\S.*)$/;
+const OL_ITEM_RE = /^\s*(\d+)[.)]\s+(\S.*)$/;
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 
 const splitTableCells = (line: string) =>
@@ -371,31 +371,57 @@ function startsSpecialBlock(
   );
 }
 
-/** 轻量 Markdown → 语义 HTML（共用统一围栏状态与引用定义解析，保留全角空格、对齐表格、多行/引用块定义与代码块）。 */
+/** 轻量 Markdown → 语义 HTML（共用容器感知代码块/缩进代码保护、引用定义消费与完整段落跨行行内渲染）。 */
 export function markdownToRichHtml(markdown: string): string {
   const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const fenceStates = computeCodeFenceLineStates(lines);
-  const { defs, defLines } = extractMarkdownReferenceDefs(lines, fenceStates);
+  const blockStates = computeCodeFenceLineStates(lines);
+  const { defs, defLines } = extractMarkdownReferenceDefs(lines, blockStates);
   const inline = (segment: string) => renderMarkdownInlineToHtml(segment, defs);
   const out: string[] = [];
 
   for (let i = 0; i < lines.length; ) {
     const line = lines[i]!;
-    const fence = fenceStates[i]!;
+    const state = blockStates[i]!;
 
-    if (fence.kind === "open" && fence.bqDepth === 0) {
+    // 围栏代码块（顶层或列表项缩进围栏）
+    if (state.kind === "fence-open" && state.bqDepth === 0) {
       i += 1;
       const codeLines: string[] = [];
-      while (i < lines.length && fenceStates[i]!.kind === "body") {
-        codeLines.push(lines[i]!);
+      while (i < lines.length && blockStates[i]!.kind === "fence-body") {
+        codeLines.push(blockStates[i]!.codeText);
         i += 1;
       }
-      if (i < lines.length && fenceStates[i]!.kind === "close") i += 1;
+      if (i < lines.length && blockStates[i]!.kind === "fence-close") i += 1;
       out.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
       continue;
     }
 
-    if (!line.trim() || defLines.has(i)) {
+    // CommonMark §4.4 缩进代码块（顶层或列表容器内相对缩进 >= 4 列）
+    if (state.kind === "indented" && state.bqDepth === 0) {
+      const codeLines: string[] = [];
+      while (i < lines.length) {
+        const cur = blockStates[i]!;
+        if (cur.kind === "indented" && cur.bqDepth === 0) {
+          codeLines.push(cur.codeText);
+          i += 1;
+          continue;
+        }
+        if (cur.isBlank) {
+          let look = i + 1;
+          while (look < lines.length && blockStates[look]!.isBlank) look += 1;
+          if (look < lines.length && blockStates[look]!.kind === "indented" && blockStates[look]!.bqDepth === 0) {
+            codeLines.push("");
+            i += 1;
+            continue;
+          }
+        }
+        break;
+      }
+      out.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    if (state.isBlank || defLines.has(i)) {
       i += 1;
       continue;
     }
@@ -426,7 +452,7 @@ export function markdownToRichHtml(markdown: string): string {
         alignments[idx] ? ` style="text-align:${alignments[idx]}"` : "";
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i) && lines[i]!.includes("|") && lines[i]!.trim()) {
+      while (i < lines.length && !blockStates[i]!.inCode && !defLines.has(i) && lines[i]!.includes("|") && lines[i]!.trim()) {
         rows.push(splitTableCells(lines[i]!));
         i += 1;
       }
@@ -438,25 +464,36 @@ export function markdownToRichHtml(markdown: string): string {
       continue;
     }
 
-    if (QUOTE_RE.test(line)) {
+    if (state.bqDepth > 0 || QUOTE_RE.test(line)) {
       const parts: string[] = [];
       const textLines: string[] = [];
       const flushQuoteText = () => {
         if (textLines.length > 0) {
-          parts.push(`<p>${textLines.map(inline).join("<br>")}</p>`);
+          parts.push(`<p>${inline(textLines.join("\n"))}</p>`);
           textLines.length = 0;
         }
       };
-      while (i < lines.length && QUOTE_RE.test(lines[i]!)) {
-        if (fenceStates[i]!.kind === "open") {
+      while (i < lines.length && (blockStates[i]!.bqDepth > 0 || QUOTE_RE.test(lines[i]!))) {
+        const cur = blockStates[i]!;
+        if (cur.kind === "fence-open") {
           flushQuoteText();
           i += 1;
           const codeLines: string[] = [];
-          while (i < lines.length && fenceStates[i]!.kind === "body") {
-            codeLines.push(lines[i]!.replace(QUOTE_RE, ""));
+          while (i < lines.length && blockStates[i]!.kind === "fence-body") {
+            codeLines.push(blockStates[i]!.codeText);
             i += 1;
           }
-          if (i < lines.length && fenceStates[i]!.kind === "close") i += 1;
+          if (i < lines.length && blockStates[i]!.kind === "fence-close") i += 1;
+          parts.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
+          continue;
+        }
+        if (cur.kind === "indented") {
+          flushQuoteText();
+          const codeLines: string[] = [];
+          while (i < lines.length && blockStates[i]!.kind === "indented") {
+            codeLines.push(blockStates[i]!.codeText);
+            i += 1;
+          }
           parts.push(`<pre><code>${escapeHtmlText(codeLines.join("\n"))}</code></pre>`);
           continue;
         }
@@ -464,8 +501,9 @@ export function markdownToRichHtml(markdown: string): string {
           i += 1;
           continue;
         }
-        const stripped = lines[i]!.replace(QUOTE_RE, "");
+        const stripped = lines[i]!.slice(cur.afterBqPos);
         if (stripped.trim()) textLines.push(stripped);
+        else flushQuoteText();
         i += 1;
       }
       flushQuoteText();
@@ -475,13 +513,22 @@ export function markdownToRichHtml(markdown: string): string {
 
     if (UL_ITEM_RE.test(line)) {
       const items: string[] = [];
-      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i)) {
+      while (i < lines.length && !blockStates[i]!.inCode && !defLines.has(i)) {
         const m = UL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
-        items.push(`<li>${inline(m[1]!)}</li>`);
+        const itemLines = [m[1]!];
         i += 1;
+        while (
+          i < lines.length &&
+          !blockStates[i]!.isBlank &&
+          !startsSpecialBlock(lines, i, defLines, blockStates[i]!.inCode)
+        ) {
+          itemLines.push(lines[i]!);
+          i += 1;
+        }
+        items.push(`<li>${inline(itemLines.join("\n"))}</li>`);
       }
-      out.push(`<ul>${items.join("")}</ul>`);
+      if (items.length > 0) out.push(`<ul>${items.join("")}</ul>`);
       continue;
     }
 
@@ -489,21 +536,30 @@ export function markdownToRichHtml(markdown: string): string {
     if (ordered) {
       const start = Number(ordered[1]);
       const items: string[] = [];
-      while (i < lines.length && !fenceStates[i]!.inCode && !defLines.has(i)) {
+      while (i < lines.length && !blockStates[i]!.inCode && !defLines.has(i)) {
         const m = OL_ITEM_RE.exec(lines[i]!);
         if (!m) break;
-        items.push(`<li>${inline(m[2]!)}</li>`);
+        const itemLines = [m[2]!];
         i += 1;
+        while (
+          i < lines.length &&
+          !blockStates[i]!.isBlank &&
+          !startsSpecialBlock(lines, i, defLines, blockStates[i]!.inCode)
+        ) {
+          itemLines.push(lines[i]!);
+          i += 1;
+        }
+        items.push(`<li>${inline(itemLines.join("\n"))}</li>`);
       }
-      out.push(`<ol${start !== 1 ? ` start="${start}"` : ""}>${items.join("")}</ol>`);
+      if (items.length > 0) out.push(`<ol${start !== 1 ? ` start="${start}"` : ""}>${items.join("")}</ol>`);
       continue;
     }
 
     const para: string[] = [];
     while (
       i < lines.length &&
-      lines[i]!.trim() &&
-      !startsSpecialBlock(lines, i, defLines, fenceStates[i]!.inCode)
+      !blockStates[i]!.isBlank &&
+      !startsSpecialBlock(lines, i, defLines, blockStates[i]!.inCode)
     ) {
       para.push(lines[i]!);
       i += 1;
@@ -512,7 +568,7 @@ export function markdownToRichHtml(markdown: string): string {
       para.push(lines[i]!);
       i += 1;
     }
-    out.push(`<p>${para.map(inline).join("<br>")}</p>`);
+    out.push(`<p>${inline(para.join("\n"))}</p>`);
   }
 
   return out.join("\n");

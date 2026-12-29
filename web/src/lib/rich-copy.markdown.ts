@@ -1,4 +1,20 @@
 import { isImageReference, isLikelyLocalFilePath } from "@/lib/message-images";
+import {
+  computeCodeFenceLineStates,
+  isHorizontalWs,
+  parseCommonMarkLinePrefix,
+  stripLeadingColumns,
+  type CodeBlockLineState,
+  type LinePrefixInfo,
+} from "./rich-copy.markdown-blocks";
+
+export {
+  computeCodeFenceLineStates,
+  parseCommonMarkLinePrefix,
+  stripLeadingColumns,
+  type CodeBlockLineState,
+  type LinePrefixInfo,
+};
 
 const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
 const WINDOWS_PATH_PREFIX_RE = /^(?:[A-Za-z]:[\\/]|\\\\)/;
@@ -26,85 +42,28 @@ function normalizeRefLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-export function stripBlockquotePrefix(line: string): { bqDepth: number; rest: string } {
-  let pos = 0;
-  let bqDepth = 0;
-  while (pos < line.length) {
-    let sp = pos;
-    while (sp < line.length && sp - pos < 3 && line[sp] === " ") sp += 1;
-    if (line[sp] === ">") {
-      bqDepth += 1;
-      pos = sp + 1;
-      if (line[pos] === " ") pos += 1;
+/** 跳过行内允许的水平空白及至多一个换行符（CommonMark §6.3：不跨空行）。 */
+function skipInlineWs(text: string, start: number): number {
+  let pos = start;
+  let sawNewline = false;
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === " " || ch === "\t") {
+      pos += 1;
+      continue;
+    }
+    if (ch === "\n" && !sawNewline) {
+      // 若下一行仍是空行则不越过段落边界
+      let probe = pos + 1;
+      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
+      if (probe < text.length && text[probe] === "\n") break;
+      sawNewline = true;
+      pos += 1;
       continue;
     }
     break;
   }
-  return { bqDepth, rest: line.slice(pos) };
-}
-
-export interface CodeFenceLineState {
-  inCode: boolean;
-  kind: "none" | "open" | "body" | "close";
-  bqDepth: number;
-}
-
-function parseFenceMarker(rest: string): { marker: "`" | "~"; length: number; trailing: string } | null {
-  let pos = 0;
-  while (pos < rest.length && pos < 3 && rest[pos] === " ") pos += 1;
-  const ch = rest[pos];
-  if (ch !== "`" && ch !== "~") return null;
-  let len = 0;
-  while (pos + len < rest.length && rest[pos + len] === ch) len += 1;
-  if (len < 3) return null;
-  return { marker: ch, length: len, trailing: rest.slice(pos + len) };
-}
-
-/**
- * 统一 CommonMark 围栏代码块状态计算（引用定义扫描、`text/plain`、`text/html` 三处共用）：
- * - 严格追踪开围栏字符（`` ` `` 或 `~`）、长度（`>= 3`）与所属 blockquote 深度；
- * - 仅当遇到同字符、长度 `>=` 开围栏长度且后面只有空白符的行时才闭合围栏（如 4 反引号内嵌套 3 反引号绝不误闭合）。
- */
-export function computeCodeFenceLineStates(lines: readonly string[]): CodeFenceLineState[] {
-  const states: CodeFenceLineState[] = [];
-  let active: { marker: "`" | "~"; length: number; bqDepth: number } | null = null;
-
-  for (const line of lines) {
-    const { bqDepth, rest } = stripBlockquotePrefix(line);
-
-    // 若围栏位于 blockquote 内且当前行退出该引用深度，先关闭围栏再按普通行解析。
-    if (active && bqDepth < active.bqDepth) {
-      active = null;
-    }
-
-    if (active) {
-      const candidate = parseFenceMarker(rest);
-      if (
-        candidate &&
-        candidate.marker === active.marker &&
-        candidate.length >= active.length &&
-        /^[ \t]*$/.test(candidate.trailing)
-      ) {
-        states.push({ inCode: true, kind: "close", bqDepth: active.bqDepth });
-        active = null;
-      } else {
-        states.push({ inCode: true, kind: "body", bqDepth: active.bqDepth });
-      }
-      continue;
-    }
-
-    const open = parseFenceMarker(rest);
-    // CommonMark §4.5: backtick 开围栏 info string 中不得包含反引号字符（排除单行 ```` ```foo``` ````）。
-    if (open && !(open.marker === "`" && open.trailing.includes("`"))) {
-      active = { marker: open.marker, length: open.length, bqDepth };
-      states.push({ inCode: true, kind: "open", bqDepth });
-      continue;
-    }
-
-    states.push({ inCode: false, kind: "none", bqDepth });
-  }
-
-  return states;
+  return pos;
 }
 
 /** 扫描 CommonMark 行内代码跨度（支持任意长度反引号序列），找不到配对则返回 -1。 */
@@ -126,13 +85,18 @@ function findCodeSpanEnd(text: string, start: number): number {
   return -1;
 }
 
-/** 从 `start`（指向 `[`）扫描平衡方括号内容，支持嵌套 `[...]` 与 CommonMark ASCII 标点转义。 */
+/** 从 `start`（指向 `[`）扫描平衡方括号内容，支持嵌套 `[...]` 与跨行（不越空行）。 */
 function parseBalancedBrackets(text: string, start: number): { content: string; end: number } | null {
   if (text[start] !== "[") return null;
   let depth = 0;
   let pos = start;
   while (pos < text.length) {
     const ch = text[pos]!;
+    if (ch === "\n") {
+      let probe = pos + 1;
+      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
+      if (probe < text.length && text[probe] === "\n") return null;
+    }
     if (ch === "\\" && pos + 1 < text.length && ASCII_PUNCT_RE.test(text[pos + 1]!)) {
       pos += 2;
       continue;
@@ -159,17 +123,20 @@ function parseBalancedBrackets(text: string, start: number): { content: string; 
 
 /**
  * 解析 CommonMark 链接/图片 destination：
- * - 完整保留 Windows 路径（`C:\图片\生成.png`、`<C:\图片\生成.png>`、`\\server\share\a.png`）中的所有反斜杠；
- * - 对非 Windows 路径仅按 CommonMark §2.4 反转义 ASCII 标点，绝不吞掉目录分隔符或 CJK 字符前的 `\`；
- * - 支持 `<...>` 包裹与平衡括号路径（如 `/Users/demo/(2026)/charts/chart.png`）。
+ * - 允许前导空格与单个换行（`(\n  /Users/demo/b.png\n)`）；
+ * - 完整保留 Windows 路径（`C:\图片\生成.png`、`<C:\图片\生成.png>`）中的反斜杠；
+ * - 对非 Windows 路径仅按 CommonMark §2.4 反转义 ASCII 标点，支持平衡括号路径。
  */
 function parseDestination(
   text: string,
   start: number,
   stopAtCloseParen: boolean,
 ): { destination: string; end: number } | null {
-  let pos = start;
-  while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) pos += 1;
+  const pos = stopAtCloseParen ? skipInlineWs(text, start) : (() => {
+    let p = start;
+    while (p < text.length && isHorizontalWs(text[p])) p += 1;
+    return p;
+  })();
   if (pos >= text.length) return null;
 
   if (text[pos] === "<") {
@@ -232,17 +199,26 @@ function parseDestination(
   return { destination: out, end: cur };
 }
 
-/** 跳过可选引号/括号包裹的 title（`"..."` / `'...'` / `(...)`）。 */
-function skipOptionalTitle(text: string, start: number): number {
-  let pos = start;
-  while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) pos += 1;
-  if (pos >= text.length) return pos;
+/** 跳过可选引号/括号包裹的 title（允许内部单换行，不跨空行）。 */
+function skipOptionalTitle(text: string, start: number, allowNewline = true): number {
+  const pos = allowNewline ? skipInlineWs(text, start) : (() => {
+    let p = start;
+    while (p < text.length && isHorizontalWs(text[p])) p += 1;
+    return p;
+  })();
+  if (pos >= text.length) return start;
   const open = text[pos];
   if (open !== "\"" && open !== "'" && open !== "(") return start;
   const close = open === "(" ? ")" : open;
   let cur = pos + 1;
   while (cur < text.length) {
     const ch = text[cur]!;
+    if (ch === "\n") {
+      if (!allowNewline) return start;
+      let probe = cur + 1;
+      while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
+      if (probe < text.length && text[probe] === "\n") return start;
+    }
     if (ch === "\\" && cur + 1 < text.length && ASCII_PUNCT_RE.test(text[cur + 1]!)) {
       cur += 2;
       continue;
@@ -256,14 +232,13 @@ function skipOptionalTitle(text: string, start: number): number {
 function isStandaloneTitleLine(rest: string): boolean {
   const trimmed = rest.trim();
   if (!trimmed) return false;
-  const end = skipOptionalTitle(trimmed, 0);
+  const end = skipOptionalTitle(trimmed, 0, false);
   return end > 0 && end === trimmed.length;
 }
 
 /**
- * 从 `(` 起解析行内 `(destination [title])`：
- * 优先走标准 CommonMark 语法；当为图片节点且括号内是含裸空格的本地路径
- * （如 `C:/图片/生成 结果.png`、`/Users/demo/my photo.png`）时，复用平衡括号扫描放行。
+ * 解析行内 `(destination [title])`（CommonMark §6.3）：
+ * 支持 `(` 后、目标与标题间、标题与 `)` 间及多行标题内换行，以及含裸空格的本地图片路径。
  */
 function parseInlineTarget(
   text: string,
@@ -274,13 +249,14 @@ function parseInlineTarget(
 
   const dest = parseDestination(text, start + 1, true);
   if (dest) {
-    let pos = dest.end;
-    while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) pos += 1;
+    let pos = skipInlineWs(text, dest.end);
     if (pos < text.length && text[pos] !== ")") {
-      const afterTitle = skipOptionalTitle(text, pos);
-      if (afterTitle > pos) {
-        pos = afterTitle;
-        while (pos < text.length && (text[pos] === " " || text[pos] === "\t")) pos += 1;
+      // CommonMark §6.3: 目标与标题之间必须有空白（含换行）
+      if (pos > dest.end) {
+        const afterTitle = skipOptionalTitle(text, pos, true);
+        if (afterTitle > pos) {
+          pos = skipInlineWs(text, afterTitle);
+        }
       }
     }
     if (text[pos] === ")") {
@@ -288,13 +264,17 @@ function parseInlineTarget(
     }
   }
 
-  // 含空格裸本地图片路径兜底（对齐 markdown-stream-blocks.ts 的本地图片路径规范化行为）
+  // 含空格裸本地图片路径兜底（如 `![a](C:/图片/生成 结果.png)`、`![b](/Users/demo/my photo.png)`）
   if (isImage) {
     let cur = start + 1;
     let depth = 0;
     while (cur < text.length) {
       const ch = text[cur]!;
-      if (ch === "\n" || ch === "\r") return null;
+      if (ch === "\n") {
+        let probe = cur + 1;
+        while (probe < text.length && isHorizontalWs(text[probe])) probe += 1;
+        if (probe < text.length && text[probe] === "\n") return null;
+      }
       if (ch === "(") {
         depth += 1;
       } else if (ch === ")") {
@@ -307,7 +287,7 @@ function parseInlineTarget(
     const rawInside = text.slice(start + 1, cur).trim();
     if (!rawInside || rawInside.startsWith("<")) return null;
     const candidate = rawInside.replace(TRAILING_QUOTED_TITLE_RE, "").trim();
-    if (candidate && (isLocalFilesystemTarget(candidate) || isImageReference(candidate))) {
+    if (candidate && !candidate.includes("\n") && (isLocalFilesystemTarget(candidate) || isImageReference(candidate))) {
       return { destination: candidate, end: cur + 1 };
     }
   }
@@ -319,17 +299,16 @@ function parseRefDefDestinationOnLine(raw: string): { destination: string; hasTi
   const dest = parseDestination(raw, 0, false);
   if (dest) {
     let rest = dest.end;
-    while (rest < raw.length && (raw[rest] === " " || raw[rest] === "\t")) rest += 1;
+    while (rest < raw.length && isHorizontalWs(raw[rest])) rest += 1;
     if (rest === raw.length) return { destination: dest.destination, hasTitle: false };
-    const afterTitle = skipOptionalTitle(raw, rest);
+    const afterTitle = skipOptionalTitle(raw, rest, false);
     if (afterTitle > rest) {
       let tail = afterTitle;
-      while (tail < raw.length && (raw[tail] === " " || raw[tail] === "\t")) tail += 1;
+      while (tail < raw.length && isHorizontalWs(raw[tail])) tail += 1;
       if (tail === raw.length) return { destination: dest.destination, hasTitle: true };
     }
   }
 
-  // 裸含空格本地路径的引用定义行（如 `[pic]: /Users/demo/my photo.png`）
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith("<")) return null;
   const withoutTitle = trimmed.replace(TRAILING_QUOTED_TITLE_RE, "").trim();
@@ -345,25 +324,24 @@ export interface MarkdownReferenceDefs {
 }
 
 /**
- * 扫描围栏代码块之外的 CommonMark 引用定义：
- * 支持单行定义、多行定义（`[pic]:\n  /Users/demo/a.png`）以及 blockquote 内定义（`> [pic]: /Users/demo/a.png`）。
+ * 扫描全部非代码行中的 CommonMark 引用定义：
+ * 支持顶层、带 Tab 引用（`>\t[pic]: ...`）、列表内（`- [pic]:\n  ...`）、嵌套引用列表（`> - [pic]: ...`）与多行定义。
  */
 export function extractMarkdownReferenceDefs(
   lines: readonly string[],
-  fenceStates: readonly CodeFenceLineState[] = computeCodeFenceLineStates(lines),
+  blockStates: readonly CodeBlockLineState[] = computeCodeFenceLineStates(lines),
 ): MarkdownReferenceDefs {
   const defs = new Map<string, string>();
   const defLines = new Map<number, string>();
 
   for (let i = 0; i < lines.length; i += 1) {
-    if (fenceStates[i]?.inCode) continue;
+    const state = blockStates[i];
+    if (!state || state.inCode || state.isBlank) continue;
 
-    const { bqDepth, rest } = stripBlockquotePrefix(lines[i]!);
-    let start = 0;
-    while (start < rest.length && start < 3 && rest[start] === " ") start += 1;
-    if (rest[start] !== "[") continue;
+    const rest = state.contentRest;
+    if (!rest.startsWith("[")) continue;
 
-    const labelBracket = parseBalancedBrackets(rest, start);
+    const labelBracket = parseBalancedBrackets(rest, 0);
     if (!labelBracket) continue;
     const normLabel = normalizeRefLabel(labelBracket.content);
     if (!normLabel || rest[labelBracket.end] !== ":") continue;
@@ -375,21 +353,34 @@ export function extractMarkdownReferenceDefs(
     if (afterColon.trim()) {
       parsed = parseRefDefDestinationOnLine(afterColon);
       if (parsed) consumed.push(i);
-    } else if (i + 1 < lines.length && !fenceStates[i + 1]?.inCode) {
-      const next = stripBlockquotePrefix(lines[i + 1]!);
-      if (next.bqDepth === bqDepth && next.rest.trim()) {
-        parsed = parseRefDefDestinationOnLine(next.rest);
+    } else if (i + 1 < lines.length) {
+      const next = blockStates[i + 1];
+      if (
+        next &&
+        !next.inCode &&
+        !next.isBlank &&
+        !next.hasListMarker &&
+        next.bqDepth === state.bqDepth &&
+        next.contentRest.trim()
+      ) {
+        parsed = parseRefDefDestinationOnLine(next.contentRest);
         if (parsed) consumed.push(i, i + 1);
       }
     }
 
     if (!parsed || consumed.length === 0) continue;
 
-    // 可选独立标题行（CommonMark §4.7）
     const lastIdx = consumed[consumed.length - 1]!;
-    if (!parsed.hasTitle && lastIdx + 1 < lines.length && !fenceStates[lastIdx + 1]?.inCode) {
-      const maybeTitle = stripBlockquotePrefix(lines[lastIdx + 1]!);
-      if (maybeTitle.bqDepth === bqDepth && isStandaloneTitleLine(maybeTitle.rest)) {
+    if (!parsed.hasTitle && lastIdx + 1 < lines.length) {
+      const maybeTitle = blockStates[lastIdx + 1];
+      if (
+        maybeTitle &&
+        !maybeTitle.inCode &&
+        !maybeTitle.isBlank &&
+        !maybeTitle.hasListMarker &&
+        maybeTitle.bqDepth === state.bqDepth &&
+        isStandaloneTitleLine(maybeTitle.contentRest)
+      ) {
         consumed.push(lastIdx + 1);
       }
     }
@@ -412,21 +403,20 @@ interface ScannedMediaNode {
 
 /** 从 `pos`（指向 `![` 或 `[`）解析 CommonMark 图片或链接节点（行内 / 完整引用 / 折叠引用 / 快捷引用）。 */
 function parseMediaAt(
-  line: string,
+  text: string,
   pos: number,
   defs: ReadonlyMap<string, string>,
 ): ScannedMediaNode | null {
-  const isImage = line[pos] === "!" && line[pos + 1] === "[";
+  const isImage = text[pos] === "!" && text[pos + 1] === "[";
   const bracketStart = isImage ? pos + 1 : pos;
-  if (line[bracketStart] !== "[") return null;
+  if (text[bracketStart] !== "[") return null;
 
-  const altBracket = parseBalancedBrackets(line, bracketStart);
+  const altBracket = parseBalancedBrackets(text, bracketStart);
   if (!altBracket) return null;
 
-  const nextChar = line[altBracket.end];
-  // 1. 行内 ![alt](dest) 或 [label](dest)
+  const nextChar = text[altBracket.end];
   if (nextChar === "(") {
-    const inline = parseInlineTarget(line, altBracket.end, isImage);
+    const inline = parseInlineTarget(text, altBracket.end, isImage);
     if (inline) {
       return {
         isImage,
@@ -438,9 +428,8 @@ function parseMediaAt(
     }
   }
 
-  // 2. 完整引用 ![alt][id] 或折叠引用 ![alt][]
   if (nextChar === "[") {
-    const refBracket = parseBalancedBrackets(line, altBracket.end);
+    const refBracket = parseBalancedBrackets(text, altBracket.end);
     if (refBracket) {
       const key = normalizeRefLabel(refBracket.content || altBracket.content);
       const dest = key ? defs.get(key) : undefined;
@@ -456,7 +445,6 @@ function parseMediaAt(
     }
   }
 
-  // 3. 快捷引用 ![id] 或 [id]
   const shortcutKey = normalizeRefLabel(altBracket.content);
   const shortcutDest = shortcutKey ? defs.get(shortcutKey) : undefined;
   if (shortcutDest !== undefined) {
@@ -472,27 +460,87 @@ function parseMediaAt(
   return null;
 }
 
-function stripLocalImagesInLine(line: string, defs: ReadonlyMap<string, string>): string {
+/**
+ * CommonMark §6.4 图片纯文本 alt 提取：
+ * 递归剥离标签内嵌套图片与链接语法，仅提取纯文本（绝不触发内层图片读取，杜绝 alt 泄露本地路径）。
+ */
+export function extractPlainAltText(
+  rawLabel: string,
+  defs: ReadonlyMap<string, string>,
+  depth = 0,
+): string {
+  if (!rawLabel) return "";
+  if (depth >= 6) return rawLabel.replace(/\s+/g, " ").trim();
+
   let out = "";
   let pos = 0;
-  while (pos < line.length) {
-    if (line[pos] === "`") {
-      const codeEnd = findCodeSpanEnd(line, pos);
+  while (pos < rawLabel.length) {
+    const ch = rawLabel[pos]!;
+    if (ch === "\\" && pos + 1 < rawLabel.length && ASCII_PUNCT_RE.test(rawLabel[pos + 1]!)) {
+      out += rawLabel[pos + 1]!;
+      pos += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const codeEnd = findCodeSpanEnd(rawLabel, pos);
       if (codeEnd > pos) {
-        out += line.slice(pos, codeEnd);
+        let ticks = 0;
+        while (pos + ticks < codeEnd && rawLabel[pos + ticks] === "`") ticks += 1;
+        out += rawLabel.slice(pos + ticks, codeEnd - ticks);
         pos = codeEnd;
         continue;
       }
     }
-    if (line[pos] === "!" && line[pos + 1] === "[") {
-      const node = parseMediaAt(line, pos, defs);
-      if (node && node.isImage && isLocalFilesystemTarget(node.destination)) {
-        out += node.label.trim();
+    if ((ch === "!" && rawLabel[pos + 1] === "[") || ch === "[") {
+      const node = parseMediaAt(rawLabel, pos, defs);
+      if (node) {
+        out += extractPlainAltText(node.label, defs, depth + 1);
         pos = node.end;
         continue;
       }
     }
-    out += line[pos]!;
+    out += ch === "\n" ? " " : ch;
+    pos += 1;
+  }
+
+  return out
+    .replace(/\*\*([^*\n]+?)\*\*/g, "$1")
+    .replace(/~~([^~\n]+?)~~/g, "$1")
+    .replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1$2")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+}
+
+function stripLocalImagesInSpan(span: string, defs: ReadonlyMap<string, string>): string {
+  let out = "";
+  let pos = 0;
+  while (pos < span.length) {
+    if (span[pos] === "`") {
+      const codeEnd = findCodeSpanEnd(span, pos);
+      if (codeEnd > pos) {
+        out += span.slice(pos, codeEnd);
+        pos = codeEnd;
+        continue;
+      }
+    }
+    if (span[pos] === "!" && span[pos + 1] === "[") {
+      const node = parseMediaAt(span, pos, defs);
+      if (node && node.isImage) {
+        if (isLocalFilesystemTarget(node.destination)) {
+          out += extractPlainAltText(node.label, defs);
+          pos = node.end;
+          continue;
+        }
+        // 外链图片若 alt 内嵌本地图片或链接，同样剥离内层本地路径
+        const safeAlt = extractPlainAltText(node.label, defs);
+        if (safeAlt !== node.label && node.label.includes("[")) {
+          out += `![${safeAlt}](${node.destination})`;
+          pos = node.end;
+          continue;
+        }
+      }
+    }
+    out += span[pos]!;
     pos += 1;
   }
   return out;
@@ -500,27 +548,71 @@ function stripLocalImagesInLine(line: string, defs: ReadonlyMap<string, string>)
 
 /**
  * 仅用于富文本复制附带的 `text/plain` 分支：
- * - 共用统一围栏代码块区间（支持 4+ 反引号嵌套 3 反引号）；
- * - 按 CommonMark + 本地路径规则移除行内/引用式/多行/引用块内本地图片路径（保留安全 alt 文本）；
- * - 完整保留围栏代码块、行内代码、段首全角缩进与外链图片。
+ * - 共用统一容器感知代码块保护（围栏 + 列表围栏 + 缩进代码块）；
+ * - 按完整段落跨度剥离跨行/单行/引用式/嵌套 alt 本地图片路径并移除本地路径定义行；
+ * - 完整保留围栏代码块、缩进代码块、行内代码、段首全角缩进与外链图片。
  */
 export function stripLocalImagePathsFromPlainMarkdown(markdown: string): string {
   const lines = String(markdown ?? "").replace(/\r\n?/g, "\n").split("\n");
-  const fenceStates = computeCodeFenceLineStates(lines);
-  const { defs, defLines } = extractMarkdownReferenceDefs(lines, fenceStates);
+  const blockStates = computeCodeFenceLineStates(lines);
+  const { defs, defLines } = extractMarkdownReferenceDefs(lines, blockStates);
   const out: string[] = [];
 
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = 0; i < lines.length; ) {
+    const state = blockStates[i]!;
     const line = lines[i]!;
-    if (fenceStates[i]?.inCode) {
+
+    if (state.inCode) {
       out.push(line);
+      i += 1;
       continue;
     }
+
     const defTarget = defLines.get(i);
     if (defTarget !== undefined && isLocalFilesystemTarget(defTarget)) {
+      i += 1;
       continue;
     }
-    out.push(stripLocalImagesInLine(line, defs));
+
+    if (state.isBlank) {
+      out.push(line);
+      i += 1;
+      continue;
+    }
+
+    // 同一 blockquote 深度下连续的非空正文行合并成完整段落跨度处理，覆盖跨行目标/标题。
+    const bqDepth = state.bqDepth;
+    const chunkLines: Array<{ prefix: string; body: string }> = [];
+    while (i < lines.length) {
+      const cur = blockStates[i]!;
+      const curDef = defLines.get(i);
+      if (
+        cur.inCode ||
+        cur.isBlank ||
+        cur.bqDepth !== bqDepth ||
+        (curDef !== undefined && isLocalFilesystemTarget(curDef))
+      ) {
+        break;
+      }
+      const raw = lines[i]!;
+      const bqPrefix = bqDepth > 0 ? raw.slice(0, cur.afterBqPos) : "";
+      const body = bqDepth > 0 ? raw.slice(cur.afterBqPos) : raw;
+      chunkLines.push({ prefix: bqPrefix, body });
+      i += 1;
+    }
+
+    if (bqDepth === 0) {
+      out.push(stripLocalImagesInSpan(chunkLines.map((c) => c.body).join("\n"), defs));
+    } else {
+      const stripped = stripLocalImagesInSpan(chunkLines.map((c) => c.body).join("\n"), defs);
+      const leadPrefix = chunkLines[0]?.prefix ?? "> ";
+      out.push(
+        stripped
+          .split("\n")
+          .map((seg, idx) => `${chunkLines[idx]?.prefix ?? leadPrefix}${seg}`)
+          .join("\n"),
+      );
+    }
   }
 
   return out.join("\n");
@@ -532,12 +624,11 @@ function formatPlainTextSegment(segment: string): string {
   escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
   escaped = escaped.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
   escaped = escaped.replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g, "$1<em>$2</em>");
-  return escaped;
+  return escaped.replace(/\n/g, "<br>");
 }
 
 /**
- * CommonMark 行内渲染（供 `markdownToRichHtml` 使用）：
- * 支持代码跨度、Windows 路径、含空格本地路径、链接包裹图片（递归渲染 label 内嵌图片）与引用式定义。
+ * CommonMark 行内渲染（支持完整段落跨度、跨行目标/标题、链接包裹图片与 CommonMark §6.4 纯文本 alt 提取）。
  */
 export function renderMarkdownInlineToHtml(
   text: string,
@@ -573,9 +664,9 @@ export function renderMarkdownInlineToHtml(
       if (node) {
         flushText();
         if (node.isImage) {
-          out += `<img src="${escapeHtmlAttrLocal(node.destination)}" alt="${escapeHtmlAttrLocal(node.label)}">`;
+          const safeAlt = extractPlainAltText(node.label, defs);
+          out += `<img src="${escapeHtmlAttrLocal(node.destination)}" alt="${escapeHtmlAttrLocal(safeAlt)}">`;
         } else {
-          // 链接 label 内可能包裹图片（如 `[![alt](/Users/demo/a.png)](https://...)`），递归走统一解析。
           const innerHtml = depth < 4
             ? renderMarkdownInlineToHtml(node.label, defs, depth + 1)
             : formatPlainTextSegment(node.label);

@@ -1367,3 +1367,290 @@ describe("R5 Markdown parser P1 regressions (Windows/spaced paths, linked images
     expect(out[0]!.plain).toBe(md);
   });
 });
+
+describe("R6 CommonMark container, indented code, multiline & nested-alt P1 regressions", () => {
+  const PNG_1X1 = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  const PNG_1X1_URL = `data:image/png;base64,${Buffer.from(PNG_1X1).toString("base64")}`;
+
+  it("R6 P1-1a: deeper blockquote lines inside backtick/tilde fences never close the outer fence", async () => {
+    const md = [
+      "````md",
+      "> ````",
+      "![ex](/Users/demo/ex.png)",
+      "````",
+      "",
+      "~~~~md",
+      "> ~~~~",
+      "![ex2](/Users/demo/ex2.png)",
+      "~~~~",
+      "",
+      "> ````md",
+      ">> ````",
+      "> ![ex3](/Users/demo/ex3.png)",
+      "> ````",
+      "",
+      "![real](/Users/demo/real.png)",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r6-deeper-bq-fence",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const fetched: string[] = [];
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(fetched).toEqual(["/Users/demo/real.png"]);
+    expect(out[0]!.plain).toContain("![ex](/Users/demo/ex.png)");
+    expect(out[0]!.plain).not.toContain("/Users/demo/real.png");
+    expect(out[0]!.plain).toContain("real");
+  });
+
+  it("R6 P1-1b: protects 4-space list-nested fences and CommonMark indented code blocks (zero reads on examples, 1 read on real image)", async () => {
+    const md = [
+      "1.  Example",
+      "",
+      "    ```",
+      "    ![list-ex](/Users/demo/list-ex.png)",
+      "    ```",
+      "",
+      "    > ```",
+      "    > ![list-bq-ex](/Users/demo/list-bq-ex.png)",
+      "    > ```",
+      "",
+      "        ![list-indent-ex](/Users/demo/list-indent-ex.png)",
+      "",
+      "-     ![list-5sp](/Users/demo/list-5sp.png)",
+      "",
+      "普通段落：",
+      "",
+      "    ![indent-ex](/Users/demo/indent-ex.png)",
+      "",
+      "    ```",
+      "    ![indent-fence-ex](/Users/demo/indent-fence-ex.png)",
+      "    [code-ref]: /Users/demo/code-ref.png",
+      "",
+      "![real](/Users/demo/real.png)",
+      "![not-a-ref][code-ref]",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r6-indented-code",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const fetched: string[] = [];
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(fetched).toEqual(["/Users/demo/real.png"]);
+    expect(res.missingImages).toBe(0);
+    expect(out[0]!.plain).toContain("![list-ex](/Users/demo/list-ex.png)");
+    expect(out[0]!.plain).toContain("![list-bq-ex](/Users/demo/list-bq-ex.png)");
+    expect(out[0]!.plain).toContain("![list-indent-ex](/Users/demo/list-indent-ex.png)");
+    expect(out[0]!.plain).toContain("![list-5sp](/Users/demo/list-5sp.png)");
+    expect(out[0]!.plain).toContain("![indent-ex](/Users/demo/indent-ex.png)");
+    expect(out[0]!.plain).not.toContain("/Users/demo/real.png");
+  });
+
+  it("R6 P1-2a: parses tab-after-blockquote and list-nested reference definitions cleanly without leaking paths", async () => {
+    const md = [
+      "正文：![r1][pic1] ![r2][pic2] ![r3][pic3] ![r4][pic4]",
+      "",
+      ">\t[pic1]: /Users/demo/tab-bq.png",
+      "",
+      "- [pic2]:",
+      "  /Users/demo/list-multi.png",
+      "",
+      "> - [pic3]: /Users/demo/bq-list.png",
+      "",
+      "- > [pic4]: /Users/demo/list-bq.png",
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r6-tab-list-ref",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.missingImages).toBe(4);
+    for (const leak of [
+      "/Users/demo/tab-bq.png",
+      "/Users/demo/list-multi.png",
+      "/Users/demo/bq-list.png",
+      "/Users/demo/list-bq.png",
+      "[pic1]:",
+      "[pic2]:",
+      "[pic3]:",
+      "[pic4]:",
+    ]) {
+      expect(blockedOut[0]!.html).not.toContain(leak);
+      expect(blockedOut[0]!.plain).not.toContain(leak);
+    }
+    expect(blockedOut[0]!.plain).toContain("正文：r1 r2 r3 r4");
+
+    const fetched: string[] = [];
+    const allowed = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async () => {},
+    });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.missingImages).toBe(0);
+    expect(fetched).toEqual([
+      "/Users/demo/tab-bq.png",
+      "/Users/demo/list-multi.png",
+      "/Users/demo/bq-list.png",
+      "/Users/demo/list-bq.png",
+    ]);
+  });
+
+  it("R6 P1-2b: parses multiline linked image destinations and multiline titles without leaking paths", async () => {
+    const md = [
+      "　　段落一：[![alt1](/Users/demo/a.png",
+      '  "多行标题")](https://example.com/1)',
+      "",
+      "段落二：[![alt2](",
+      "  /Users/demo/b.png",
+      ")](https://example.com/2)",
+      "",
+      "- [![alt3](/Users/demo/c.png",
+      '  "列表内标题")](https://example.com/3)',
+    ].join("\n");
+
+    const built = buildAssistantRichCopySource({
+      id: "r6-multiline-link-img",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.missingImages).toBe(3);
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/a.png");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/b.png");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/c.png");
+    expect(blockedOut[0]!.html).toContain("alt1");
+    expect(blockedOut[0]!.html).toContain("alt2");
+    expect(blockedOut[0]!.html).toContain("alt3");
+    expect(blockedOut[0]!.plain).toContain("　　段落一：[alt1](https://example.com/1)");
+    expect(blockedOut[0]!.plain).toContain("段落二：[alt2](https://example.com/2)");
+    expect(blockedOut[0]!.plain).toContain("- [alt3](https://example.com/3)");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/a.png");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/b.png");
+    expect(blockedOut[0]!.plain).not.toContain("/Users/demo/c.png");
+
+    const fetched: string[] = [];
+    const allowed = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async () => {},
+    });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.missingImages).toBe(0);
+    expect(fetched).toEqual(["/Users/demo/a.png", "/Users/demo/b.png", "/Users/demo/c.png"]);
+  });
+
+  it("R6 P1-2c: extracts CommonMark plain alt text for nested images in alt labels without fetching inner image or leaking paths", async () => {
+    const md = "[![outer ![ex](/Users/demo/ex.png)](/Users/demo/cover.png)](https://example.com)";
+    const built = buildAssistantRichCopySource({
+      id: "r6-nested-alt",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      blocks: [{ type: "text", text: md }],
+    });
+
+    // Approved mode: reads ONLY cover.png (never ex.png), alt="outer ex"
+    const fetched: string[] = [];
+    const approvedOut: Array<{ html: string; plain: string }> = [];
+    const approved = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async (p) => { fetched.push(p); return PNG_1X1_URL; },
+      writeWebRich: async (html, plain) => { approvedOut.push({ html, plain }); },
+    });
+    expect(approved.ok).toBe(true);
+    expect(fetched).toEqual(["/Users/demo/cover.png"]);
+    expect(approvedOut[0]!.html).toContain('alt="outer ex"');
+    expect(approvedOut[0]!.html).not.toContain("/Users/demo/ex.png");
+    expect(approvedOut[0]!.plain).toBe("[outer ex](https://example.com)");
+
+    // Blocked/failed mode: 0 reads, link fallback text is "outer ex" with zero path leakage
+    const blockedOut: Array<{ html: string; plain: string }> = [];
+    const fetchBlocked = vi.fn(async () => PNG_1X1_URL);
+    const blocked = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      allowLocalFilePaths: false,
+      isTauri: false,
+      fetchLocalDataUrl: fetchBlocked,
+      writeWebRich: async (html, plain) => { blockedOut.push({ html, plain }); },
+    });
+    expect(blocked.ok).toBe(true);
+    expect(fetchBlocked).not.toHaveBeenCalled();
+    expect(blocked.missingImages).toBe(1);
+    expect(blockedOut[0]!.html).toContain(">outer ex</a>");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/ex.png");
+    expect(blockedOut[0]!.html).not.toContain("/Users/demo/cover.png");
+    expect(blockedOut[0]!.plain).toBe("[outer ex](https://example.com)");
+  });
+});

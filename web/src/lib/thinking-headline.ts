@@ -221,7 +221,7 @@ function acceptableHeadline(raw: string): { clean: string; fitted: string } | nu
  * +3: 根因 / 判断 / 结论句
  */
 function stripInwordApostrophes(text: string): string {
-  // 不使用正向后行断言 (?<=...)，兼容 Safari 15 / 旧版 WKWebView。
+  // 不使用正则后行断言，兼容 Safari 15 / 旧版 WKWebView。
   let out = text;
   for (let i = 0; i < 2; i += 1) {
     const next = out.replace(INWORD_APOSTROPHE_RE, "$1$2");
