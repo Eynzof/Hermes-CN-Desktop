@@ -99,3 +99,14 @@ it("registers only explicit public provider slugs and can replace the registry",
   }
   expect(telemetryProvider("safe-partner")).toBe("other");
 });
+
+it("bounds signed provider registration to 200 entries", () => {
+  registerRemoteTelemetryProviderIds(Array.from({ length: 201 }, (_, i) => "partner-" + i));
+  try {
+    expect(telemetryProvider("partner-199")).toBe("partner-199");
+    expect(telemetryProvider("partner-200")).toBe("other");
+    expect(telemetryProvider("custom:partner-200")).toBe("custom");
+  } finally {
+    registerRemoteTelemetryProviderIds([]);
+  }
+});

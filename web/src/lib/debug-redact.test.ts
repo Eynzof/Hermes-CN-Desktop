@@ -159,6 +159,7 @@ describe("cloud diagnostics", () => {
     "AKIA1234567890ABCDEF",
     "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
     "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
+    "https://open.larksuite.com/open-apis/bot/v2/hook/private-code",
     "https://oapi.dingtalk.com/robot/send?access_token=private&timestamp=123&sign=private",
     "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
   ])("masks standalone secrets and webhooks in text, object keys and values (%#)", (secret) => {
@@ -178,4 +179,18 @@ describe("cloud diagnostics", () => {
       .toBe("C:\\Users\\<USER>\\log https://example.org/home/docs");
     expect(redactSummary("C:\\\\Users\\\\carol\\\\log")).not.toContain("carol");
   });
+});
+
+it.each(["hermes-task-scheduler-worker", "disk-space-monitor-warning", "ask-clarify-tool-response",
+  "mask-diagnostic-authorization"])("does not mistake %s for a bare API key", (word) => {
+  expect(redactSummary(word)).toBe(word);
+});
+
+it.each([
+  ["Error reading /Users/alice while loading config.yaml", "Error reading /Users/<USER> while loading config.yaml"],
+  ["Cannot copy /Users/alice to sub/dir", "Cannot copy /Users/<USER> to sub/dir"],
+  ["Opening /home/bob failed with error", "Opening /home/<USER> failed with error"],
+  ["Cannot copy C:\\Users\\alice to sub\\dir", "Cannot copy C:\\Users\\<USER> to sub\\dir"],
+])("keeps prose after a home directory in %s", (text, expected) => {
+  expect(redactSummary(text)).toBe(expected);
 });

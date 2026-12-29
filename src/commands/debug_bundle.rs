@@ -48,12 +48,12 @@ static BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}",
-        r"|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        r"(?-u:\b)(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}",
+        r"|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
     )).expect("valid token redaction regex")
 });
 static BOT_WEBHOOK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:https?://)?(?:open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\\\s"'<>]+"#)
+    Regex::new(r#"(?i)(?:https?://)?(?:open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\\\s"'<>]+"#)
         .expect("valid bot webhook regex")
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -79,13 +79,14 @@ static URL_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid URL query regex")
 });
 // Keep the prefix and trailing separator as separate captures. Handles both
-// escaped Windows paths in JSON and ordinary user names containing spaces.
+// escaped Windows paths in JSON and two-word usernames. Only allow the second
+// word before a path separator so trailing prose remains readable.
 static WIN_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?"#)
+    Regex::new(r#"(?i)(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?"#)
         .expect("valid Windows home regex")
 });
 static UNIX_HOME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(^|[^A-Za-z0-9_.-])(/(?:Users|home)/)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?"#)
+    Regex::new(r#"(^|[^A-Za-z0-9_.-])(/(?:Users|home)/)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?"#)
         .expect("valid Unix home regex")
 });
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1094,6 +1095,7 @@ mod tests {
             "AKIA1234567890ABCDEF",
             "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
             "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
+            "https://open.larksuite.com/open-apis/bot/v2/hook/private-code",
             "https://oapi.dingtalk.com/robot/send?access_token=private&timestamp=123&sign=private",
             "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
         ] {
@@ -1111,6 +1113,30 @@ mod tests {
             let clean: Value = serde_json::from_str(&redact_feedback_text(&escaped)).unwrap();
             let inner: Value = serde_json::from_str(clean["nested"].as_str().unwrap()).unwrap();
             assert_eq!(inner["value"], "***");
+        }
+    }
+
+    #[test]
+    fn preserves_embedded_sk_words() {
+        let text = "hermes-task-scheduler-worker disk-space-monitor-warning ask-clarify-tool-response mask-diagnostic-authorization";
+        assert_eq!(redact_text(text), text);
+        assert_eq!(redact_feedback_text(text), text);
+    }
+
+    #[test]
+    fn preserves_prose_after_user_paths() {
+        let input = "Error reading /Users/alice while loading config.yaml\nCannot copy /Users/alice to sub/dir\nOpening /home/bob failed with error\nCannot copy C:\\Users\\alice to sub\\dir";
+        for (format, mac, linux, win) in [
+            (PathFormat::LocalBundle, "<home>", "<home>", "<home>"),
+            (
+                PathFormat::Cloud,
+                "/Users/<USER>",
+                "/home/<USER>",
+                "C:\\Users\\<USER>",
+            ),
+        ] {
+            let expected = format!("Error reading {mac} while loading config.yaml\nCannot copy {mac} to sub/dir\nOpening {linux} failed with error\nCannot copy {win} to sub\\dir");
+            assert_eq!(redact_user_paths(input, &[], format), expected);
         }
     }
 

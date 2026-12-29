@@ -15,10 +15,11 @@ const USERINFO_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^/\s?#"<>]+@/gi;
 const WS_TICKET_RE = /\b(hermes-(?:gateway|plugin)-ticket\.)[^\s,"'\]]+/gi;
 const BEARER_RE = /\b(Bearer[ \t]+)[A-Za-z0-9_.~+/=-]+/gi;
 const BASIC_RE = /\b(Basic[ \t]+)([A-Za-z0-9+/]+=*)/gi;
-const LONG_TOKEN_RE = /sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
-const BOT_WEBHOOK_RE = /(?:https?:\/\/)?(?:open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/|oapi\.dingtalk\.com\/robot\/send\?|qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?)[^\\\s"'<>]+/gi;
-const WIN_HOME_RE = /(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?/gi;
-const UNIX_HOME_RE = /(^|[^A-Za-z0-9_.-])(\/(?:Users|home)\/)[^\\/\s"'<>|;,)\]}]+(?:(?: [^\\/\s"'<>|;,)\]}]+)*([\\/"]|$))?/g;
+const LONG_TOKEN_RE = /\b(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g;
+const BOT_WEBHOOK_RE = /(?:https?:\/\/)?(?:open\.(?:feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/|oapi\.dingtalk\.com\/robot\/send\?|qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?)[^\\\s"'<>]+/gi;
+// At most one extra name segment, and only before a path separator. Keep following prose.
+const WIN_HOME_RE = /(^|[^a-z0-9_])([a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?/gi;
+const UNIX_HOME_RE = /(^|[^A-Za-z0-9_.-])(\/(?:Users|home)\/)[^\\/\s"'<>|;,)\]}]+(?: [^\\/\s"'<>|;,)\]}]+([\\/]))?/g;
 
 export function redactUserPaths(text: string, home?: string): string {
   if (home && home.length > 1) {

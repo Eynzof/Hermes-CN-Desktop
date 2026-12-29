@@ -47,8 +47,16 @@ function isPublicEndpoint(value: unknown): value is string {
   if (!isHttpsUrl(value)) return false;
   const host = new URL(value).hostname.replace(/\.$/, "");
   if (host.startsWith("[")) {
-    // Global unicast only. Excludes ULA, link-local, loopback and v4-mapped addresses.
-    return /^\[[23][a-f0-9]{3}:/.test(host) && !/^\[(?:2001:db8|2002):/.test(host);
+    // Only global unicast, excluding transition, benchmark, ORCHID and
+    // documentation ranges. A compressed group is zero in these prefixes.
+    const [first, second, third] = host.slice(1, -1).split(":").map((part) => parseInt(part || "0", 16));
+    if (first < 0x2000 || first >= 0x4000 || first === 0x2002) return false;
+    if (first === 0x3fff && second < 0x1000) return false; // 3fff::/20
+    if (first === 0x2001) {
+      if (second === 0 || second === 0xdb8 || (second === 2 && third === 0)) return false;
+      if (second >= 0x10 && second <= 0x2f) return false;
+    }
+    return true;
   }
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
     const [a, b, c] = host.split(".").map(Number) as [number, number, number, number];
@@ -74,15 +82,16 @@ const CORE_ENV_KEYS = [
   "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_OPENAI_API_KEY",
   "API_SERVER_KEY", "ANTHROPIC_AUTH_TOKEN", "ACCESS_TOKEN", "CLIENT_SECRET", "JWT_SECRET", "WEBHOOK_SECRET", "NTFY_TOKEN", "UPLOADPOST_TOKEN", "AGENTICBTC_API_KEY",
 ];
-const RESERVED_ENV_PREFIX = /^(?:HERMES|FEISHU|LARK|TELEGRAM|DINGTALK|WECOM|WEIXIN|WECHAT|QQ|DISCORD|SLACK|MATRIX|MATTERMOST|WHATSAPP|SIGNAL)_/;
+// A denylist alone cannot enumerate arbitrary credentials in a user's .env.
+const REMOTE_ENV_KEY = /^HERMES_REMOTE_[A-Z0-9_]{2,48}_API_KEY$/;
+const RESERVED_ENV_PREFIX = /^(?:HERMES(?!_REMOTE_)|FEISHU|LARK|TELEGRAM|DINGTALK|WECOM|WEIXIN|WECHAT|QQ|DISCORD|SLACK|MATRIX|MATTERMOST|WHATSAPP|SIGNAL)_/;
 
 // Both raw downloads and callers merging a pre-loaded catalog pass this boundary.
 // Only local presets can name aliases or claim an existing credential.
 function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCatalog): ProviderPreset[] {
-  const builtins = new Map<string, ProviderPreset>();
+  const builtins = new Map(BUILTIN_PROVIDER_CATALOG.providers.map((p) => [p.id, p]));
   const reserved = new Set(CORE_ENV_KEYS);
   for (const p of [...BUILTIN_PROVIDER_CATALOG.providers, ...base.providers]) {
-    builtins.set(p.id, p);
     reserved.add(p.apiKeyLabel);
     for (const alias of p.apiKeyAliases ?? []) reserved.add(alias);
   }
@@ -92,7 +101,7 @@ function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCa
     const builtin = builtins.get(entry.id);
     const key = entry.apiKeyLabel;
     if (!builtin && (!isPublicEndpoint(entry.baseUrl) || typeof key !== "string"
-      || !/^[A-Z][A-Z0-9_]{2,60}$/.test(key) || reserved.has(key) || RESERVED_ENV_PREFIX.test(key))) continue;
+      || !REMOTE_ENV_KEY.test(key) || reserved.has(key) || RESERVED_ENV_PREFIX.test(key))) continue;
     const provider = normalizeRemoteProvider(entry);
     if (!provider) continue;
     if (!builtin) reserved.add(provider.apiKeyLabel);
@@ -103,7 +112,9 @@ function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCa
       transport: builtin.transport,
       apiKeyLabel: builtin.apiKeyLabel,
       apiKeyAliases: builtin.apiKeyAliases,
-      ...(isCodingPlanProvider(builtin.id) ? { supportsModelListing: builtin.supportsModelListing } : {}),
+      supportsModelListing: isCodingPlanProvider(builtin.id)
+        ? builtin.supportsModelListing
+        : provider.supportsModelListing ?? builtin.supportsModelListing,
     } : provider);
   }
   return [...providers.values()];

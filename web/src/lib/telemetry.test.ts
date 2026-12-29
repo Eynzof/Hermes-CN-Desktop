@@ -26,6 +26,8 @@ import {
   initUiStore,
   readUiValue,
   reloadUiStore,
+  reloadUiStoreForProfile,
+  isUiStoreReady,
   writeUiValue,
   __resetUiStoreForTests,
   type UiTurnStats,
@@ -505,6 +507,23 @@ describe("P0-1 telemetry privacy contracts", () => {
 
     expect(await pending).toBe(false);
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it("hydrates the next profile even if a pending telemetry preference write fails", async () => {
+    const snapshot = vi.fn().mockResolvedValue({
+      profile: "work", kv: { theme: "light", [TELEMETRY_ENABLED_KEY]: false },
+    });
+    vi.stubGlobal("window", { hermesDesktop: {
+      uiStoreSnapshot: snapshot,
+      uiStoreSetKv: vi.fn().mockRejectedValue(new Error("read-only telemetry preferences")),
+    } });
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 1234);
+    const result = await reloadUiStoreForProfile();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, profile: "work" });
+    expect(isUiStoreReady()).toBe(true);
+    expect(readUiValue("theme", "")).toBe("light");
+    expect(isTelemetryEnabled()).toBe(false);
   });
 
   it("keeps telemetryEnabledAtom false across profile switch when reloadUiStore returns global opt-out", async () => {

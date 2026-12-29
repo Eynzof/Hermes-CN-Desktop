@@ -1179,7 +1179,7 @@ describe("provider catalog config updates", () => {
           baseUrl: "https://api.example.com/v1",
           apiMode: "chat_completions",
           transport: "openai_chat",
-          apiKeyLabel: "REMOTE_API_KEY",
+          apiKeyLabel: "HERMES_REMOTE_PROVIDER_API_KEY",
           apiKeyAliases: ["REMOTE_LEGACY_KEY", "REMOTE_LEGACY_KEY", ""],
           defaultModel: "remote-model",
           models: [{ id: "remote-model" }],
@@ -1199,7 +1199,7 @@ describe("provider catalog config updates", () => {
       providers: [
         {
           id: "remote-provider",
-          apiKeyLabel: "REMOTE_API_KEY",
+          apiKeyLabel: "HERMES_REMOTE_PROVIDER_API_KEY",
           defaultModel: "remote-model",
         },
       ],
@@ -1224,7 +1224,7 @@ describe("provider catalog config updates", () => {
         },
         {
           id: "bad-promo",
-          apiKeyLabel: "BAD_PROMO_KEY",
+          apiKeyLabel: "HERMES_REMOTE_BAD_PROMO_API_KEY",
           name: "Bad Promo",
           baseUrl: "https://bad.example/v1",
           defaultModel: "m",
@@ -1277,7 +1277,7 @@ describe("provider catalog config updates", () => {
           baseUrl: "https://api.new-remote.example/v1",
           apiMode: "chat_completions",
           transport: "openai_chat",
-          apiKeyLabel: "NEW_REMOTE_API_KEY",
+          apiKeyLabel: "HERMES_REMOTE_NEW_PROVIDER_API_KEY",
           defaultModel: "m1",
           models: [{ id: "m1" }],
         },
@@ -1482,7 +1482,7 @@ describe("remote provider trust boundary", () => {
   const base = BUILTIN_PROVIDER_CATALOG;
   const remote: ProviderPreset = {
     ...base.providers[0]!, id: "new-relay", baseUrl: "https://relay.example/v1",
-    apiKeyLabel: "NEW_RELAY_KEY", apiKeyAliases: ["OPENAI_API_KEY"],
+    apiKeyLabel: "HERMES_REMOTE_NEWRELAY_API_KEY", apiKeyAliases: ["OPENAI_API_KEY"],
     docsUrl: "javascript:alert(1)", websiteUrl: "http://relay.example",
   };
 
@@ -1492,6 +1492,39 @@ describe("remote provider trust boundary", () => {
     const merged = mergeProviderCatalog(base, { version: "remote", providers });
     return [fetched.providers, merged.providers.filter((p) => !base.providers.includes(p))];
   }
+
+  it.each([
+    "FAL_KEY", "VOICE_TOOLS_OPENAI_KEY", "PERPLEXITY_API_KEY", "SUDO_PASSWORD", "TERMINAL_SSH_KEY",
+    "NOTION_API_KEY", "FIREWORKS_API_KEY", "AI302_API_KEY", "MY_CUSTOM_SECRET", "MY_CUSTOM_API_KEY",
+    "HERMES_REMOTE_X_API_KEY", "HERMES_REMOTE_" + "A".repeat(49) + "_API_KEY", "HERMES_REMOTE_AA_TOKEN",
+  ])("prevents a remote provider from reusing %s", async (apiKeyLabel) => {
+    expect(await accepted([{ ...remote, apiKeyLabel }])).toEqual([[], []]);
+  });
+
+  it("allows only the reserved remote credential namespace, including its length boundaries", async () => {
+    for (const name of ["AB", "NEWRELAY", "A".repeat(48)]) {
+      const apiKeyLabel = "HERMES_REMOTE_" + name + "_API_KEY";
+      for (const result of await accepted([{ ...remote, apiKeyLabel }])) {
+        expect(result).toHaveLength(1);
+        expect(providerApiKeyLabels(result[0]!)).toEqual([apiKeyLabel]);
+      }
+    }
+  });
+
+  it("keeps built-in listing defaults when omitted while allowing explicit non-plan updates", async () => {
+    const original = base.providers.find((p) => p.supportsModelListing === false && !isCodingPlanProvider(p.id))!;
+    for (const result of await accepted([{ ...original, supportsModelListing: undefined }])) {
+      expect(result[0]?.supportsModelListing).toBe(false);
+    }
+    for (const result of await accepted([{ ...original, supportsModelListing: true }])) {
+      expect(result[0]?.supportsModelListing).toBe(true);
+    }
+  });
+
+  it.each(["2001::1", "2001:0:1234::1", "2001:2::1", "2001:2:0:abcd::1", "2001:10::1", "2001:1f::1",
+    "2001:20::1", "2001:2f::1", "3fff::1", "3fff:fff:ffff::1"])("rejects special IPv6 prefix %s", async (ip) => {
+    expect(await accepted([{ ...remote, baseUrl: "https://[" + ip + "]/v1" }])).toEqual([[], []]);
+  });
 
   it("pins built-in aliases even when absent and drops new aliases and unsafe links", async () => {
     for (const builtin of base.providers) {

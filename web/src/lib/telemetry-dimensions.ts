@@ -5,11 +5,12 @@ import { isPublicProviderId } from "./provider-catalog-parts/types";
 
 const catalogIds = new Set(BUILTIN_PROVIDER_CATALOG.providers.map((provider) => provider.id));
 const PROMO_PARTNER_IDS = new Set(["agentkey"]);
+const MAX_REMOTE_PROVIDER_IDS = 200;
 let remoteIds = new Set<string>();
 
 /** Replace only after verifying a signed catalog. Never register local config or unsigned downloads. */
 export function registerRemoteTelemetryProviderIds(ids: readonly string[]): void {
-  remoteIds = new Set(ids.filter(isPublicProviderId));
+  remoteIds = new Set(ids.slice(0, MAX_REMOTE_PROVIDER_IDS).filter(isPublicProviderId));
 }
 
 function isCatalogId(value: string): boolean {

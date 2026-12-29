@@ -903,8 +903,8 @@ fn telemetry_stat(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiTurnStats> {
     })
 }
 
-/// Read a page by immutable id across the default and named profiles. A failed
-/// database aborts the entire page so the shared watermark cannot skip it.
+/// Read a page by immutable id. Lock and I/O failures abort the batch so the
+/// shared watermark can retry. A broken secondary database is isolated.
 pub(crate) fn telemetry_turn_stats_window(
     home: &str,
     include_named: bool,
@@ -935,6 +935,7 @@ pub(crate) fn telemetry_turn_stats_window(
                     .file_name()
                     .to_str()
                     .is_some_and(crate::profile_name::is_valid_profile_name)
+                && !crate::profile_name::profile_is_tombstoned(&entry.path())
             {
                 paths.push(entry.path().join(UI_DB_FILE));
             }
@@ -944,48 +945,35 @@ pub(crate) fn telemetry_turn_stats_window(
 
     let limit = query.limit.unwrap_or(5_000).clamp(1, 20_000);
     let mut page = BTreeMap::new();
-    for path in paths {
+    for (index, path) in paths.into_iter().enumerate() {
         if !existing_file_type(&path)?.is_some_and(|ty| ty.is_file()) {
             continue;
         }
-        let conn = Connection::open_with_flags(
+        let result = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
-        .map_err(sqlite_err)?;
-        // Admission may lag completion. The consent floor always applies to
-        // completion itself, even if a disabled-period row reaches SQLite late.
-        let mut stmt = conn.prepare(
-            "SELECT id, COALESCE(model, json_extract(metadata_json, '$.turnUsage.model')) AS model,
-                    COALESCE(provider, json_extract(metadata_json, '$.turnUsage.provider')) AS provider,
-                    json_extract(metadata_json, '$.turnUsage.scope') AS scope,
-                    tokens_input, tokens_output, tokens_total, cache_read, cache_write,
-                    reasoning_tokens, api_calls, finish_reason, status
-             FROM turn_stats
-             WHERE id > ?1
-               AND COALESCE(completed_at, created_at) >= ?2
-               AND MAX(COALESCE(completed_at, created_at), created_at) >= ?3
-               AND MAX(COALESCE(completed_at, created_at), created_at) < ?4
-               AND json_type(metadata_json, '$.turnUsage') = 'object'
-               AND json_extract(metadata_json, '$.turnUsage') <> '{}'
-             ORDER BY id LIMIT ?5",
-        ).map_err(sqlite_err)?;
-        let rows = stmt
-            .query_map(
-                params![
-                    query.after_id.as_deref().unwrap_or(""),
-                    query.min_allowed_ms.unwrap_or(i64::MIN),
-                    query.since_ms.unwrap_or(i64::MIN),
-                    query.until_ms.unwrap_or(i64::MAX),
-                    limit,
-                ],
-                telemetry_stat,
-            )
-            .map_err(sqlite_err)?;
+        .and_then(|conn| read_telemetry_page(&conn, query, limit));
+        let rows = match result {
+            Ok(Some(rows)) => rows,
+            Ok(None) if index > 0 => {
+                log::warn!("Skipping secondary telemetry database without turn_stats");
+                continue;
+            }
+            Err(error) if index > 0 && corrupt_telemetry_database(&error) => {
+                log::warn!("Skipping corrupt secondary telemetry database");
+                continue;
+            }
+            Ok(None) => {
+                return Err(AppError::Internal(
+                    "Primary database has no turn_stats".into(),
+                ))
+            }
+            Err(error) => return Err(sqlite_err(error)),
+        };
         // Prefer the default, then lexical profile order. At most one page
         // per database is needed to compute the first N unique ids globally.
         for row in rows {
-            let row = row.map_err(sqlite_err)?;
             page.entry(row.id.clone()).or_insert(row);
             if page.len() > limit as usize {
                 page.pop_last();
@@ -993,6 +981,60 @@ pub(crate) fn telemetry_turn_stats_window(
         }
     }
     Ok(page.into_values().collect())
+}
+
+fn corrupt_telemetry_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+// Collect a profile before merging it. A failure halfway through a corrupt
+// database must not leave a partial profile in the outgoing page.
+fn read_telemetry_page(
+    conn: &Connection,
+    query: &UiTurnStatsWindowQuery,
+    limit: i64,
+) -> rusqlite::Result<Option<Vec<UiTurnStats>>> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='turn_stats')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(None);
+    }
+    // Admission may lag completion. The consent floor always applies to
+    // completion itself, even if a disabled-period row reaches SQLite late.
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(model, json_extract(metadata_json, '$.turnUsage.model')) AS model,
+                COALESCE(provider, json_extract(metadata_json, '$.turnUsage.provider')) AS provider,
+                json_extract(metadata_json, '$.turnUsage.scope') AS scope,
+                tokens_input, tokens_output, tokens_total, cache_read, cache_write,
+                reasoning_tokens, api_calls, finish_reason, status
+         FROM turn_stats
+         WHERE id > ?1
+           AND COALESCE(completed_at, created_at) >= ?2
+           AND MAX(COALESCE(completed_at, created_at), created_at) >= ?3
+           AND MAX(COALESCE(completed_at, created_at), created_at) < ?4
+           AND json_valid(metadata_json)
+           AND json_type(metadata_json, '$.turnUsage') = 'object'
+           AND json_extract(metadata_json, '$.turnUsage') <> '{}'
+         ORDER BY id LIMIT ?5",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            query.after_id.as_deref().unwrap_or(""),
+            query.min_allowed_ms.unwrap_or(i64::MIN),
+            query.since_ms.unwrap_or(i64::MIN),
+            query.until_ms.unwrap_or(i64::MAX),
+            limit,
+        ],
+        telemetry_stat,
+    )?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map(Some)
 }
 
 pub fn record_event(hermes_home: &str, input: UiEventInput) -> AppResult<()> {
@@ -1755,8 +1797,85 @@ mod tests {
         }
         assert_eq!(totals, [10, 20, 25, 30, 40, 50]);
         assert!(!untouched.join(UI_DB_FILE).exists());
-        fs::write(untouched.join(UI_DB_FILE), b"invalid database").unwrap();
-        assert!(telemetry_turn_stats_window(home, true, &query).is_err());
+    }
+
+    #[test]
+    fn telemetry_ignores_tombstoned_named_profiles() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        insert_usage(root, "base", 100, 100, 1);
+        insert_usage(&root.join("profiles/removed"), "gone", 100, 100, 2);
+        fs::create_dir_all(root.join("profiles/.deleted")).unwrap();
+        fs::write(root.join("profiles/.deleted/removed"), b"true").unwrap();
+        let rows =
+            telemetry_turn_stats_window(root.to_str().unwrap(), true, &Default::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "base");
+    }
+
+    #[test]
+    fn telemetry_sets_busy_timeout_and_retries_locked_or_unreadable_profiles() {
+        use rusqlite::ffi;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(read_telemetry_page(&conn, &Default::default(), 2)
+            .unwrap()
+            .is_none());
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_CANTOPEN,
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(!corrupt_telemetry_database(&error));
+        }
+        for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_NOTADB] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(corrupt_telemetry_database(&error));
+        }
+    }
+
+    #[test]
+    fn telemetry_skips_only_broken_secondary_databases() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let home = root.to_str().unwrap();
+        insert_usage(root, "base", 100, 100, 1);
+        insert_usage(&root.join("profiles/zwork"), "healthy", 100, 100, 2);
+        for name in ["bad", "empty", "missingtable"] {
+            fs::create_dir_all(root.join("profiles").join(name)).unwrap();
+        }
+        fs::write(
+            root.join("profiles/bad").join(UI_DB_FILE),
+            b"invalid database",
+        )
+        .unwrap();
+        let empty = root.join("profiles/empty").join(UI_DB_FILE);
+        fs::write(&empty, []).unwrap();
+        Connection::open(root.join("profiles/missingtable").join(UI_DB_FILE))
+            .unwrap()
+            .execute_batch("CREATE TABLE legacy (id TEXT);")
+            .unwrap();
+        let rows = telemetry_turn_stats_window(home, true, &Default::default()).unwrap();
+        assert_eq!(
+            rows.into_iter().map(|r| r.id).collect::<Vec<_>>(),
+            ["base", "healthy"]
+        );
+        assert_eq!(fs::metadata(empty).unwrap().len(), 0);
+
+        let broken = TempDir::new().unwrap();
+        fs::write(broken.path().join(UI_DB_FILE), b"invalid database").unwrap();
+        assert!(telemetry_turn_stats_window(
+            broken.path().to_str().unwrap(),
+            true,
+            &Default::default()
+        )
+        .is_err());
     }
 
     #[test]

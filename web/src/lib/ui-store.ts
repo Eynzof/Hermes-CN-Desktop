@@ -332,7 +332,9 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     try {
       const native = bridge();
       if (typeof native?.uiStoreSnapshot === "function") {
-        if (telemetryWrite) await telemetryWrite;
+        // Wait for ordering only. A rejected telemetry write must not hide the
+        // authoritative snapshot (flushUiStore still surfaces persistence errors).
+        if (telemetryWrite) await telemetryWrite.catch(() => {});
         const snapshot = await native.uiStoreSnapshot();
         if (snapshot && typeof snapshot === "object") {
           snapshotProfile =
