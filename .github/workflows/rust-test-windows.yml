@@ -104,5 +104,8 @@ jobs:
           RUSTFLAGS: "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${{ github.workspace }}\\installer\\windows-test.manifest"
         run: |
           cargo test --locked --lib -- path_resolver:: env_file:: spawn_error:: gateway_telemetry:: gateway_link:: process::gateway_control:: process::gateway_control_windows:: process::ws_dialer:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: win_console:: store_atomic:: ui_store:: web_process:: commands::clipboard_files:: --show-output
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --test p1d_stability_modules
+
+      # 集成测试还会构建主程序。build.rs 给集成测试加清单，Tauri 给主程序加清单。
+      # 这里继承上一步的 RUSTFLAGS 会让主程序链接两份 MANIFEST（CVT1100）。
+      - name: cargo test（桌面稳定性集成测试）
+        run: cargo test --locked --test p1d_stability_modules
