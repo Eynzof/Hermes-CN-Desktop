@@ -193,7 +193,7 @@ pub(crate) async fn install_update(
     staged
         .stage_resources(resources)
         .map_err(AppError::RuntimeInstallFailed)?;
-    replace_with(state, &lock, Replacement::Install(staged), true, &preflight).await
+    replace_runtime_with(state, &lock, Replacement::Install(staged), true, &preflight).await
 }
 
 /// The payload, the previous version, and dev venv each have a different
@@ -211,10 +211,10 @@ pub(crate) async fn replace_runtime(
     start: bool,
 ) -> Result<runtime::RuntimeInstallUpdateResult, AppError> {
     let preparing = LaunchEnv::acquire()?;
-    replace_with(state, lock, candidate, start, &preparing).await
+    replace_runtime_with(state, lock, candidate, start, &preparing).await
 }
 
-async fn replace_with(
+pub(crate) async fn replace_runtime_with(
     state: &AppState,
     lock: &LifecycleLock,
     candidate: Replacement,
@@ -548,7 +548,7 @@ pub async fn managed_runtime_reinstall(
         Ok(staged) => staged,
         Err(e) => return runtime_control_snapshot(&state, Some(e)),
     };
-    let result = replace_with(
+    let result = replace_runtime_with(
         &state,
         &lock,
         Replacement::Install(staged),
@@ -653,7 +653,7 @@ pub async fn runtime_rollback(
         Ok(target) => target,
         Err(error) => return Ok(runtime::RuntimeInstallUpdateResult::failed(error)),
     };
-    let result = replace_with(
+    let result = replace_runtime_with(
         &state,
         &lock,
         Replacement::Rollback(target),

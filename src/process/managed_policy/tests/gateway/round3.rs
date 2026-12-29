@@ -15,8 +15,89 @@ fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
 #[tokio::test]
 #[serial]
 async fn rollback_rejects_machine_policy_lost_during_smoke_before_drain() {
+    check_policy_drift(UpdateRoute::DirectRollback).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn round4_software_rollback_rejects_policy_drift_before_pause() {
+    check_policy_drift(UpdateRoute::SoftwareRollback).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn round4_software_update_rejects_policy_drift_before_pause() {
+    check_policy_drift(UpdateRoute::SoftwareUpdate).await;
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UpdateRoute {
+    DirectRollback,
+    SoftwareRollback,
+    SoftwareUpdate,
+}
+
+// Exercise the real prepared-update verifier and extractor without a download.
+fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
+    use base64::Engine;
+    use ed25519_dalek::{pkcs8::EncodePublicKey, Signer, SigningKey};
+    use std::io::Write;
+
+    let version = "1.0.3-cn.17";
+    fs::create_dir_all(runtime::downloads_root()).unwrap();
+    let cache = runtime::downloads_root().join(format!("{version}.zip"));
+    let mut zip = zip::ZipWriter::new(fs::File::create(&cache).unwrap());
+    let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+    zip.start_file("hermes-agent-cn-runtime", opts).unwrap();
+    zip.write_all(program.as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let pem = key
+        .verifying_key()
+        .to_public_key_pem(Default::default())
+        .unwrap();
+    fs::write(
+        crate::update_config::update_config_path(),
+        json!({"runtimePublicKeyPem": pem}).to_string(),
+    )
+    .unwrap();
+    let platform = runtime::current_platform();
+    let arch = runtime::current_arch();
+    let url = "https://example.invalid/runtime.zip";
+    let sha256 = runtime::file_sha256(&cache).unwrap();
+    let payload = format!(
+        "2\nstable\n{version}\n1.0.3\ncn\n17\n{platform}\n{arch}\n{url}\n{sha256}\ntest\nfixture"
+    );
+    let signature =
+        base64::engine::general_purpose::STANDARD.encode(key.sign(payload.as_bytes()).to_bytes());
+    runtime::RuntimeUpdateManifest {
+        schema_version: 2,
+        channel: "stable".into(),
+        runtime_version: version.into(),
+        kernel_version: "1.0.3".into(),
+        runtime_flavor: "cn".into(),
+        runtime_revision: 17,
+        platform: platform.into(),
+        arch: arch.into(),
+        artifact_url: url.into(),
+        sha256,
+        signature,
+        source_repo: "test".into(),
+        source_commit: "fixture".into(),
+        min_app_version: None,
+        created_at: None,
+    }
+}
+
+async fn check_policy_drift(change: UpdateRoute) {
     let f = Fixture::new();
-    let current = install(&f, URL);
+    let server = MockServer::start().await;
+    Mock::given(path("/api/version"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"version":"1.0.3"})))
+        .mount(&server)
+        .await;
+    let current = install(&f, &server.uri());
     let app = mock_app();
     let state = app.state::<AppState>();
     {
@@ -24,12 +105,9 @@ async fn rollback_rejects_machine_policy_lost_during_smoke_before_drain() {
         inner.hermes_home_base = f.base.to_string_lossy().into_owned();
         inner.hermes_home = inner.hermes_home_base.clone();
     }
-    let version = "1.0.3-cn.15";
-    let target = runtime::runtime_root()
-        .join("versions")
-        .join(version)
-        .join("hermes-agent-cn-runtime");
-    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    // The update is extracted into a temporary directory. Keep observations
+    // outside it so they survive cleanup on a rejected candidate.
+    let target = f.base.join("candidate");
     let smoke = r#"if [ "$*" = "gateway --help" ]; then
 echo "$HERMES_MANAGED_DIR" > "$0.smoke"
 while [ -f "$0.pause" ]; do sleep 0.02; done
@@ -37,12 +115,24 @@ exit 0
 fi"#;
     let script = fs::read_to_string(&current)
         .unwrap()
-        .replace(r#"[ "$*" = "gateway --help" ] && exit 0"#, smoke);
-    fs::write(&target, script).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut record = runtime::read_current_record().unwrap();
-    record.previous_runtime_version = Some(version.into());
-    assert!(runtime::publish_record(record).ok);
+        .replace(r#"[ "$*" = "gateway --help" ] && exit 0"#, smoke)
+        .replace("$0.", &format!("{}.", target.display()));
+    let update = if matches!(change, UpdateRoute::SoftwareUpdate) {
+        Some(signed_update(&script))
+    } else {
+        let version = "1.0.3-cn.15";
+        let previous = runtime::runtime_root()
+            .join("versions")
+            .join(version)
+            .join("hermes-agent-cn-runtime");
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::write(&previous, script).unwrap();
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut record = runtime::read_current_record().unwrap();
+        record.previous_runtime_version = Some(version.into());
+        assert!(runtime::publish_record(record).ok);
+        None
+    };
     let machine = f.base.join("machine");
     fs::create_dir(&machine).unwrap();
     managed_env::TEST_MACHINE_DIR
@@ -57,15 +147,46 @@ fi"#;
                 .clone();
             state.inner.lock().unwrap().dashboard_handle = Some(backend.handle);
             fs::write(target.with_extension("pause"), "").unwrap();
-            let mut rollback = Box::pin(runtime_manager::runtime_rollback(app.state()));
+            let record_path = runtime::current_record_path_display();
+            let before = fs::read(&record_path).unwrap();
+            let mut operation = Box::pin(async {
+                if !matches!(change, UpdateRoute::DirectRollback) {
+                    return crate::commands::software_update::test_runtime_change(
+                        app.handle(),
+                        &state,
+                        update,
+                    )
+                    .await;
+                }
+                let result = runtime_manager::runtime_rollback(app.state())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if result.ok {
+                    Ok(())
+                } else {
+                    Err(result.error.unwrap_or_default())
+                }
+            });
             let observed = target.with_extension("smoke");
-            at_barrier(&mut rollback, &observed).await;
-            assert!(replace_managed_policy_dir(None).is_err());
+            at_barrier(&mut operation, &observed).await;
+            let reserved = managed_env::PolicyUpdate::begin().is_err();
             fs::rename(&machine, f.base.join("hidden")).unwrap();
             fs::remove_file(target.with_extension("pause")).unwrap();
-            let result = rollback.await;
+            let result = operation.await;
             fs::rename(f.base.join("hidden"), &machine).unwrap();
-            let preserved = old.verify() && state.inner.lock().unwrap().backend_generation == 0;
+            let owner_alive = old.verify();
+            let generation = state.inner.lock().unwrap().backend_generation;
+            let unchanged = fs::read(&record_path).unwrap() == before;
+            let calls = fs::read_to_string(f.base.join("calls")).unwrap();
+            let pauses = calls.matches("pause-for-update").count();
+            let probes = target.with_extension("probes").exists();
+            let policies = fs::read_to_string(f.base.join("policies")).unwrap();
+            let launches = policies.lines().count();
+            eprintln!(
+                "{change:?} result={result:?} reserved={reserved} owner_alive={owner_alive} \
+                pauses={pauses} record_unchanged={unchanged} generation={generation} \
+                candidate_probed={probes} launches={launches}"
+            );
             stop_managed_gateway_for_recovery(&state, None, true)
                 .await
                 .unwrap();
@@ -73,14 +194,92 @@ fi"#;
                 fs::read_to_string(observed).unwrap().trim(),
                 machine.to_str().unwrap()
             );
-            assert!(!result.is_ok_and(|r| r.ok) && preserved);
-            assert!(!target.with_extension("probes").exists());
+            assert!(result.unwrap_err().contains("策略目录已变化"));
+            assert!(reserved && owner_alive && unchanged && !probes);
+            assert_eq!((generation, launches, pauses), (0, 1, 0));
             assert_eq!(
                 runtime::read_current_record().unwrap().executable_path,
                 current.to_string_lossy()
             );
         })
         .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn round4_software_auto_rollback_keeps_the_update_policy_during_verification() {
+    for drift in [false, true] {
+        let f = Fixture::new();
+        let machine = f.base.join("machine");
+        fs::create_dir(&machine).unwrap();
+        let server = MockServer::start().await;
+        let policy = machine.clone();
+        Mock::given(path("/api/version"))
+            .respond_with(move |_: &wiremock::Request| {
+                if drift {
+                    fs::rename(&policy, policy.with_extension("hidden")).unwrap();
+                }
+                ResponseTemplate::new(500)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let current = install(&f, &server.uri());
+        let previous = runtime::runtime_root().join("versions/1.0.3-cn.16/hermes-agent-cn-runtime");
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::copy(&current, &previous).unwrap();
+        runtime::write_test_current_record(&previous);
+        let update = signed_update(&fs::read_to_string(current).unwrap());
+        let app = mock_app();
+        let state = app.state::<AppState>();
+        managed_env::TEST_MACHINE_DIR
+            .scope(machine.clone(), async {
+                let backend = managed_gateway::ensure_managed_backend().await.unwrap();
+                {
+                    let mut inner = state.inner.lock().unwrap();
+                    inner.hermes_home_base = f.base.to_string_lossy().into_owned();
+                    inner.hermes_home = inner.hermes_home_base.clone();
+                    inner.dashboard_handle = Some(backend.handle);
+                }
+                let error = crate::commands::software_update::test_runtime_change(
+                    app.handle(),
+                    &state,
+                    Some(update),
+                )
+                .await
+                .unwrap_err();
+                if drift {
+                    fs::rename(machine.with_extension("hidden"), &machine).unwrap();
+                }
+                let version = runtime::read_current_record().unwrap().runtime_version;
+                let generation = state.inner.lock().unwrap().backend_generation;
+                let calls = fs::read_to_string(f.base.join("calls")).unwrap();
+                let pauses = calls.matches("pause-for-update").count();
+                let launches = fs::read_to_string(f.base.join("policies")).unwrap();
+                stop_managed_gateway_for_recovery(&state, None, true)
+                    .await
+                    .unwrap();
+                eprintln!(
+                    "automatic rollback drift={drift} error={error} version={version} \
+                pauses={pauses} generation={generation}"
+                );
+                assert!(launches.lines().all(|p| Some(p) == machine.to_str()));
+                if drift {
+                    assert!(error.contains("策略目录已变化"));
+                    assert_eq!(
+                        (version.as_str(), pauses, generation),
+                        ("1.0.3-cn.17", 1, 2)
+                    );
+                } else {
+                    assert!(error.contains("已恢复原内核"));
+                    assert_eq!(
+                        (version.as_str(), pauses, generation),
+                        ("1.0.3-cn.16", 2, 4)
+                    );
+                }
+            })
+            .await;
+    }
 }
 
 #[tokio::test]
