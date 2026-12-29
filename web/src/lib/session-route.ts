@@ -441,6 +441,20 @@ const CORE_AND_RESERVED_ROUTE_PROVIDER_IDS: readonly string[] = [
   "deepinfra", "deep-infra", "deepinfra-ai",
   "upstage", "solar", "upstage-ai",
   "nebius", "nebius-token-factory", "nebius-tokenfactory", "nebius-tf", "token-factory", "tokenfactory",
+  // Core plugins/model-providers/* ids and aliases
+  "volcengine", "ark",
+  "meta-ai", "meta", "muse", "muse-spark", "model-api", "msl",
+  "router", "ramp-router", "ramp", "router.com",
+  "open-router", "or",
+  "alibaba-coding-plan-cn", "alibaba-cn", "dashscope-cn", "alibaba-cloud-cn",
+  "dashscope-coding", "dashscope-coding-cn", "qwen-dashscope",
+  "alibaba-token-plan", "dashscope-token-plan", "alibaba-token-plan-cn", "dashscope-token-plan-cn",
+  "claude-oauth", "ai_gateway", "azure-ai-foundry", "azure-ai",
+  "commandcode-chat", "commandcode-anthropic", "commandcode-claude",
+  "deepseek-chat", "mini-max", "minimax-oauth-io",
+  "nous-portal", "nousresearch",
+  "codex", "openai_codex", "opencode_zen", "opencode_go",
+  "google-vertex", "vertex-ai", "gcp-vertex", "vertexai",
 ];
 
 const RESERVED_ROUTE_PROVIDER_IDS: ReadonlySet<string> = new Set([

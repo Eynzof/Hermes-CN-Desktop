@@ -113,4 +113,55 @@ describe("sameRouteProvider and sameRouteTarget", () => {
       expect(sameRouteProvider(`custom:${preset.id}`, preset.id)).toBe(false);
     }
   });
+
+  it.each([
+    "volcengine",
+    "ark",
+    "meta-ai",
+    "meta",
+    "muse",
+    "muse-spark",
+    "model-api",
+    "msl",
+    "router",
+    "ramp-router",
+    "ramp",
+    "router.com",
+    "open-router",
+    "or",
+    "alibaba-coding-plan-cn",
+    "alibaba-cn",
+    "dashscope-cn",
+    "alibaba-cloud-cn",
+    "dashscope-coding",
+    "dashscope-coding-cn",
+    "qwen-dashscope",
+    "alibaba-token-plan",
+    "dashscope-token-plan",
+    "alibaba-token-plan-cn",
+    "dashscope-token-plan-cn",
+    "claude-oauth",
+    "ai_gateway",
+    "azure-ai-foundry",
+    "azure-ai",
+    "commandcode-chat",
+    "commandcode-anthropic",
+    "commandcode-claude",
+    "deepseek-chat",
+    "mini-max",
+    "minimax-oauth-io",
+    "nous-portal",
+    "nousresearch",
+    "codex",
+    "openai_codex",
+    "opencode_zen",
+    "opencode_go",
+    "google-vertex",
+    "vertex-ai",
+    "gcp-vertex",
+    "vertexai",
+  ] as const)("never equates Core plugin provider id/alias %s with custom:%s", (id) => {
+    expect(sameRouteProvider(id, `custom:${id}`)).toBe(false);
+    expect(sameRouteProvider(`custom:${id}`, id)).toBe(false);
+  });
 });
