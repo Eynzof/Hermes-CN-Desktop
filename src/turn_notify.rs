@@ -15,9 +15,10 @@
 //! 认出 Rust 已经发过，不再弹第二次（[`TurnWatch::page_notified`]）。
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use regex::Regex;
 use serde_json::Value;
 
 /// 页面自己发通知的宽限时间。页面正常工作时，处理完成事件到调用 `desktop_notify`
@@ -258,7 +259,7 @@ fn parse_completion(frame: &str) -> Option<Completion> {
     }
 }
 
-/// 用户问题的摘要：去掉工作区说明块和附件行，压缩空白，截到 [`SUMMARY_CHARS`]。
+/// 用户问题的摘要：去掉工作区说明块和附件行，剥除 Markdown（保护行内代码），压缩空白，按字素簇截到 [`SUMMARY_CHARS`]。
 pub fn prompt_summary(text: &str) -> Option<String> {
     let mut rest = text.trim();
     if rest.starts_with(WORKSPACE_BLOCK_START) {
@@ -272,23 +273,615 @@ pub fn prompt_summary(text: &str) -> Option<String> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with(ATTACHED_FILE_PREFIX))
         .collect();
-    let joined = kept.join(" ");
-    let collapsed = joined.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
+    let plain = strip_markdown(&kept.join("\n"));
+    if plain.is_empty() {
         None
     } else {
-        Some(truncate_chars(&collapsed, SUMMARY_CHARS))
+        Some(truncate_graphemes(&plain, SUMMARY_CHARS))
     }
 }
 
-/// 按字符截断，超出时以 `…` 结尾（与 notifications.ts 的 truncate 一致）。
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
+const PUA_START: u32 = 0xE000;
+const PUA_END: u32 = 0xF8FF;
+
+static MD_FENCE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,3}(?:```|~~~)").expect("valid fence regex"));
+static MD_TABLE_SEP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+        .expect("valid table sep regex")
+});
+static MD_HEADING_QUOTE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,3}(?:#{1,6}\s+|>\s?)+").expect("valid heading/quote regex"));
+static MD_LIST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:[-*+•]|\d+[.)])\s+(?:\[[ xX]\]\s+)?").expect("valid list regex")
+});
+static MD_HR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ {0,3}(?:[-*_]\s*){3,}$").expect("valid hr regex"));
+static MD_IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!\[[^\]\n]*\]\(\s*<?([^)\s>]*)>?[^)]*\)").expect("valid image regex")
+});
+static MD_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[([^\]\n]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)").expect("valid link regex")
+});
+static MD_IMAGE_EXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\.(?:png|jpe?g|gif|webp|svg|heic|avif)(?:\?[^)\s]*)?$")
+        .expect("valid image ext regex")
+});
+static MD_URL_SCHEME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:https?:|mailto:|www\.)").expect("valid url regex"));
+
+fn strip_paired_delim(text: &str, delim: &str, word_bounded: bool) -> String {
+    let bytes = text.as_bytes();
+    let dlen = delim.len();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if text[i..].starts_with(delim) {
+            let prev_char = text[..i].chars().next_back();
+            let prev_ok = if word_bounded {
+                !prev_char.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
+            } else {
+                true
+            };
+            let content_start = i + dlen;
+            let next_char = text[content_start..].chars().next();
+            let next_ok = next_char.is_some_and(|c| {
+                !c.is_whitespace() && c != '\n' && (!word_bounded || (c != '*' && c != '_'))
+            });
+            if prev_ok && next_ok {
+                let mut search = content_start;
+                let mut matched_end = None;
+                while let Some(rel) = text[search..].find(delim) {
+                    let close = search + rel;
+                    if text[content_start..close].contains('\n') {
+                        break;
+                    }
+                    let before_close = text[content_start..close].chars().next_back();
+                    let after_close = text[close + dlen..].chars().next();
+                    let before_ok = before_close.is_some_and(|c| {
+                        !c.is_whitespace() && (!word_bounded || (c != '*' && c != '_'))
+                    });
+                    let after_ok = if word_bounded {
+                        !after_close
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
+                    } else {
+                        true
+                    };
+                    if close > content_start && before_ok && after_ok {
+                        matched_end = Some(close);
+                        break;
+                    }
+                    search = close + dlen;
+                }
+                if let Some(close) = matched_end {
+                    out.push_str(&text[content_start..close]);
+                    i = close + dlen;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
     out
+}
+
+fn unescape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next) = chars.peek() {
+                if matches!(
+                    next,
+                    '\\' | '`'
+                        | '*'
+                        | '_'
+                        | '{'
+                        | '}'
+                        | '['
+                        | ']'
+                        | '('
+                        | ')'
+                        | '#'
+                        | '+'
+                        | '-'
+                        | '.'
+                        | '!'
+                        | '|'
+                        | '~'
+                        | '>'
+                ) {
+                    out.push(next);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 剥除常见 Markdown 标记，同时用私用区占位符保护行内反引号代码内容（对齐 Monoid `shared/plain.ts`）。
+pub fn strip_markdown(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    let lines: Vec<String> = normalized
+        .split('\n')
+        .filter(|line| !MD_FENCE_RE.is_match(line) && !MD_TABLE_SEP_RE.is_match(line))
+        .map(|line| {
+            let line = MD_HEADING_QUOTE_RE.replace(line, "");
+            let line = MD_LIST_RE.replace(&line, "");
+            let trimmed = line.trim();
+            let line = if trimmed.starts_with('|') && trimmed.len() > 1 {
+                let inner = trimmed
+                    .strip_prefix('|')
+                    .unwrap_or(trimmed)
+                    .strip_suffix('|')
+                    .unwrap_or(trimmed);
+                inner
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|cell| !cell.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                line.into_owned()
+            };
+            if MD_HR_RE.is_match(&line) {
+                String::new()
+            } else {
+                line
+            }
+        })
+        .collect();
+
+    let joined = lines.join("\n");
+    // Protect inline backtick code spans (and existing PUA characters) with PUA placeholders.
+    let mut kept: Vec<String> = Vec::new();
+    let mut held = String::with_capacity(joined.len());
+    let mut exhausted_tick_lens = std::collections::HashSet::<usize>::new();
+    let bytes = joined.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            let content_start = i + ticks;
+            let mut closing = None;
+            if !exhausted_tick_lens.contains(&ticks) {
+                let mut j = content_start;
+                while j < bytes.len() {
+                    if bytes[j] == b'`' {
+                        let mut run = 0;
+                        while j + run < bytes.len() && bytes[j + run] == b'`' {
+                            run += 1;
+                        }
+                        if run == ticks {
+                            closing = Some(j);
+                            break;
+                        }
+                        j += run;
+                    } else {
+                        j += 1;
+                    }
+                }
+                if closing.is_none() {
+                    exhausted_tick_lens.insert(ticks);
+                }
+            }
+            if let Some(close) = closing {
+                let code = &joined[content_start..close];
+                if (kept.len() as u32) <= PUA_END - PUA_START {
+                    let idx = kept.len() as u32;
+                    kept.push(code.to_string());
+                    held.push(char::from_u32(PUA_START + idx).unwrap());
+                } else {
+                    held.push_str(code);
+                }
+                i = close + ticks;
+                continue;
+            } else {
+                // Emit the full unmatched backtick run verbatim and skip past it to
+                // avoid re-pairing a suffix of the run or quadratic rescanning.
+                held.push_str(&joined[i..content_start]);
+                i = content_start;
+                continue;
+            }
+        }
+        let ch = joined[i..].chars().next().unwrap();
+        let cp = ch as u32;
+        if (PUA_START..=PUA_END).contains(&cp) && (kept.len() as u32) <= PUA_END - PUA_START {
+            let idx = kept.len() as u32;
+            kept.push(ch.to_string());
+            held.push(char::from_u32(PUA_START + idx).unwrap());
+        } else {
+            held.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+
+    let s = MD_IMAGE_RE.replace_all(&held, |caps: &regex::Captures<'_>| {
+        let url = caps.get(1).map_or("", |m| m.as_str());
+        if MD_URL_SCHEME_RE.is_match(url) || MD_IMAGE_EXT_RE.is_match(url) {
+            "[图片]"
+        } else {
+            "[文件]"
+        }
+    });
+    let s = MD_LINK_RE.replace_all(&s, |caps: &regex::Captures<'_>| {
+        let label = caps.get(1).map_or("", |m| m.as_str());
+        let url = caps.get(2).map_or("", |m| m.as_str());
+        if !label.trim().is_empty() {
+            label.to_string()
+        } else if MD_URL_SCHEME_RE.is_match(url) {
+            "[链接]".to_string()
+        } else if MD_IMAGE_EXT_RE.is_match(url) {
+            "[图片]".to_string()
+        } else {
+            "[文件]".to_string()
+        }
+    });
+    let s = strip_paired_delim(&s, "**", false);
+    let s = strip_paired_delim(&s, "__", false);
+    let s = strip_paired_delim(&s, "~~", false);
+    let s = strip_paired_delim(&s, "*", true);
+    let s = strip_paired_delim(&s, "_", true);
+    let s = unescape_markdown(&s)
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+
+    let mut restored = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if (PUA_START..=PUA_END).contains(&cp) {
+            if let Some(original) = kept.get((cp - PUA_START) as usize) {
+                restored.push_str(original);
+                continue;
+            }
+        }
+        restored.push(ch);
+    }
+    restored.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c as u32, 0x1F1E6..=0x1F1FF)
+}
+
+fn is_extend_or_modifier(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x200D // ZWJ
+            | 0xFE00..=0xFE0F // Variation Selectors
+            | 0xE0100..=0xE01EF // Variation Selectors Supplement
+            | 0x1F3FB..=0x1F3FF // Emoji Fitzpatrick skin-tone modifiers
+            | 0x20E3 // Combining Enclosing Keycap
+            | 0xE0020..=0xE007F // Tag characters (subdivision flags)
+            | 0x0300..=0x036F // Combining Diacritical Marks
+            | 0x1AB0..=0x1AFF // Combining Diacritical Marks Extended
+            | 0x1DC0..=0x1DFF // Combining Diacritical Marks Supplement
+            | 0x20D0..=0x20FF // Combining Diacritical Marks for Symbols
+            | 0xFE20..=0xFE2F // Combining Half Marks
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x302A..=0x302F
+            | 0x3099..=0x309A
+    )
+}
+
+fn is_hangul_l(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x115F | 0xA960..=0xA97C)
+}
+
+fn is_hangul_v(c: char) -> bool {
+    matches!(c as u32, 0x1160..=0x11A7 | 0xD7B0..=0xD7C6)
+}
+
+fn is_hangul_t(c: char) -> bool {
+    matches!(c as u32, 0x11A8..=0x11FF | 0xD7CB..=0xD7FB)
+}
+
+fn is_hangul_lv(c: char) -> bool {
+    let cp = c as u32;
+    (0xAC00..=0xD7A3).contains(&cp) && (cp - 0xAC00) % 28 == 0
+}
+
+fn is_hangul_lvt(c: char) -> bool {
+    let cp = c as u32;
+    (0xAC00..=0xD7A3).contains(&cp) && (cp - 0xAC00) % 28 != 0
+}
+
+/// Split `text` into extended grapheme cluster byte slices (UAX #29 boundaries
+/// for CRLF, regional-indicator flag pairs, Fitzpatrick skin tones, ZWJ
+/// sequences, variation selectors, keycaps, tag sequences, combining marks,
+/// and Hangul Jamo).
+fn grapheme_clusters(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut iter = text.char_indices();
+    let Some((mut cluster_start, mut prev)) = iter.next() else {
+        return out;
+    };
+    let mut ri_run: usize = usize::from(is_regional_indicator(prev));
+
+    for (idx, next) in iter {
+        let join = if prev == '\r' && next == '\n' {
+            true
+        } else if prev == '\r' || prev == '\n' || next == '\r' || next == '\n' {
+            false
+        } else {
+            is_extend_or_modifier(next)
+                || (prev == '\u{200D}' && !next.is_control() && !next.is_whitespace())
+                || (is_regional_indicator(next) && ri_run % 2 == 1)
+                || (is_hangul_l(prev)
+                    && (is_hangul_l(next)
+                        || is_hangul_v(next)
+                        || is_hangul_lv(next)
+                        || is_hangul_lvt(next)))
+                || ((is_hangul_lv(prev) || is_hangul_v(prev))
+                    && (is_hangul_v(next) || is_hangul_t(next)))
+                || ((is_hangul_lvt(prev) || is_hangul_t(prev)) && is_hangul_t(next))
+        };
+
+        if !join {
+            out.push(&text[cluster_start..idx]);
+            cluster_start = idx;
+            ri_run = usize::from(is_regional_indicator(next));
+        } else if is_regional_indicator(next) {
+            ri_run += 1;
+        } else {
+            // Per UAX #29 GB12/GB13, Extend or any non-RI breaks an RI pair chain.
+            ri_run = 0;
+        }
+        prev = next;
+    }
+    out.push(&text[cluster_start..]);
+    out
+}
+
+/// 按字素簇安全截断（码点总数不超过 `max`，超出时以 `…` 结尾，绝不劈碎国旗/肤色/ZWJ emoji）。
+pub fn truncate_graphemes(text: &str, max: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if max == 0 {
+        return String::new();
+    }
+    if collapsed.chars().count() <= max {
+        return collapsed;
+    }
+    let budget = max.saturating_sub(1);
+    let mut out = String::new();
+    let mut used_points = 0usize;
+    for cluster in grapheme_clusters(&collapsed) {
+        let cluster_points = cluster.chars().count();
+        if used_points + cluster_points > budget {
+            break;
+        }
+        out.push_str(cluster);
+        used_points += cluster_points;
+    }
+    let trimmed = out.trim_end();
+    let mut result = trimmed.to_string();
+    result.push('…');
+    result
+}
+
+const DEFAULT_ERROR_NOTICE: &str = "这次回复没有完成，点击查看详情";
+
+static ERROR_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    let specs: &[(&str, &str)] = &[
+        (
+            r"(?i)repetition loop|response stopped\s*[—–-]\s*repetition detected|repetition detected",
+            "模型输出陷入重复循环，已自动停止",
+        ),
+        (
+            r"(?i)thinking budget exhausted|exhausted its thinking budget",
+            "模型思考额度已耗尽",
+        ),
+        (
+            r"(?i)declared by multiple configured providers",
+            "这个模型在多个服务商下都有配置",
+        ),
+        (
+            r"(?i)no api key configured|missing api key|launch_credentials_unavailable",
+            "尚未配置模型服务的访问凭证",
+        ),
+        (
+            r"(?i)content[_ ]policy|content[_ ]filter|safety[_ ]?filter|guardrail|data_inspection_failed|output.*blocked|input.*blocked|moderation|refused by.*safety|inappropriate content|敏感内容|安全过滤|内容审查",
+            "请求或回复触发了安全内容审查",
+        ),
+        (
+            r"(?i)\b402\b|insufficient[_ ](?:balance|quota|credit)|credit balance is too low|spend limit|plan limit|free tier|exceeded your current quota|余额不足|欠费|额度不足|payment required",
+            "模型服务的余额或额度不足",
+        ),
+        (
+            r"(?i)\b401\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|incorrect api key|authentication|api key not valid|鉴权失败|密钥无效",
+            "模型服务拒绝了 API Key",
+        ),
+        (
+            r"(?i)\b403\b|unsupported_country_region_territory|country, region, or territory not supported|region.*not supported|geo[- ]?block|firewall|cdn.*block|forbidden|access denied|地区不支持|无权访问",
+            "当前账号或所在地区无权访问该模型服务",
+        ),
+        (
+            r"(?i)ssl_cert_verification|certificate_verify_failed|self[_ ]signed certificate|unable to verify the first certificate|unable to get local issuer certificate|tls handshake|cert.*expired|ssl.*error|证书校验失败",
+            "网络代理或 SSL 证书校验失败",
+        ),
+        (
+            r"(?i)does not support (?:tools|function calling|images|vision|multimodal|reasoning|system)|image input.*not supported|vision.*not supported|tool[s]? (?:use|calling).*not supported",
+            "当前模型不支持本次请求的能力",
+        ),
+        (
+            r"(?i)role alternation|roles must alternate|invalid_request_error|malformed request|\b400\b.*bad request",
+            "请求格式不被当前模型接受",
+        ),
+        (
+            r"(?i)session busy|already running a turn|gateway is running a turn in this chat",
+            "当前会话正在处理上一条消息",
+        ),
+        (
+            r"(?i)session not found",
+            "找不到该会话，可能已被删除或内核已重启",
+        ),
+        (
+            r"(?i)backend is retiring",
+            "内核正在重启或切换中，请稍后重试",
+        ),
+        (
+            r"(?i)subagent still running",
+            "仍有子任务正在运行，请等待完成或先停止后再操作",
+        ),
+        (
+            r"(?i)still starting the agent",
+            "内核正在初始化中，请稍候再试",
+        ),
+        (
+            r"(?i)session store is corrupt|database disk image is malformed",
+            "会话数据库文件受损",
+        ),
+        (
+            r"(?i)session store is busy|database is locked|sqlite.*busy",
+            "会话存储正忙",
+        ),
+        (
+            r"(?i)session storage is unavailable|no space left on device|disk full",
+            "无法写入会话存储",
+        ),
+        (
+            r"(?i)\b429\b|rate[_ ]?limit|too many requests|quota exceeded|请求过于频繁|限流",
+            "请求太频繁，被模型服务限流了",
+        ),
+        (
+            r"(?i)context[_ ]length|maximum context|context window|too many tokens|prompt is too long|上下文.*(?:超|过长|已满)",
+            "对话超出了模型的上下文长度",
+        ),
+        (
+            r#"(?i)\b404\b|model[_ ]not[_ ]found|does not exist|unknown model|no such model|模型不存在|\bmodel\b[^.\n]{0,120}\bis(?:n't| not)\s+(?:available|loaded)\b|['"`][^'"`\n]{1,160}['"`]\s+is(?:n't| not)\s+available\s+on\b|\bis not loaded\b"#,
+            "找不到这个模型",
+        ),
+        (
+            r"(?i)empty response|model returned empty|no choices|stream_max_lifetime|closed the stream|unexpected eof|prematurely closed|response was truncated|output truncated",
+            "模型返回为空或响应流提前中断",
+        ),
+        (
+            r"(?i)turn timed out after \d+s of inactivity",
+            "本轮回复长时间无进展，已自动超时停止",
+        ),
+        (
+            r"(?i)timed? ?out|timeout|deadline exceeded|超时",
+            "模型响应超时",
+        ),
+        (
+            r"(?i)econnrefused|econnreset|enotfound|ehostunreach|no route to host|errno\s*65\b|os error 65\b|connection (?:refused|reset|error|aborted)|network|failed to fetch|getaddrinfo|ssl|certificate|连接失败|无法连接",
+            "连不上模型服务",
+        ),
+        (
+            r"(?i)\b5\d\d\b|overloaded|bad gateway|service unavailable|internal server error|server error|服务不可用",
+            "模型服务暂时不可用",
+        ),
+        (
+            r"(?i)^连接已断开$|gateway.*disconnect|websocket.*clos|websocket not connected|websocket connection failed",
+            "与内核的连接断开了",
+        ),
+    ];
+    specs
+        .iter()
+        .map(|(pat, msg)| (Regex::new(pat).expect("valid error rule regex"), *msg))
+        .collect()
+});
+
+static STACK_TRACE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|panicked at\b|stack backtrace:|caused by:|[A-Z]\w*(?:Error|Exception):)"#,
+    )
+    .expect("valid stack trace regex")
+});
+
+fn extract_error_summary(text: &str) -> String {
+    let normalized_end = text
+        .find("\n\n")
+        .into_iter()
+        .chain(text.find("\r\n\r\n"))
+        .min();
+    let para = match normalized_end {
+        Some(idx) => text[..idx].trim(),
+        None => text.trim(),
+    };
+    let mut kept = Vec::new();
+    for line in para.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if STACK_TRACE_RE.is_match(trimmed) {
+            break;
+        }
+        kept.push(trimmed);
+    }
+    kept.join(" ")
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+}
+
+fn match_error_rule(raw: &str) -> Option<&'static str> {
+    ERROR_RULES
+        .iter()
+        .find(|(pattern, _)| pattern.is_match(raw))
+        .map(|(_, localized)| *localized)
+}
+
+/// 将内核原始报错中文化为简洁单句（对齐 `web/src/lib/error-presentation.ts`），
+/// 并仅保留堆栈前的首段人类可读摘要，剥除堆栈与 Markdown 标记，按字素簇安全截断。
+pub fn localize_error_detail(detail: Option<&str>) -> String {
+    let Some(raw) = detail.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_ERROR_NOTICE.to_string();
+    };
+    let summary = extract_error_summary(raw);
+    // If the error opens directly with a stack trace / exception (even one containing
+    // Chinese Windows paths like `C:\Users\张三\agent.py`), never pass it through raw.
+    if summary.is_empty() {
+        return match_error_rule(raw)
+            .map(|localized| truncate_graphemes(localized, MAX_BODY_CHARS))
+            .unwrap_or_else(|| DEFAULT_ERROR_NOTICE.to_string());
+    }
+    if summary == "连接已断开" {
+        return "与内核的连接断开了".to_string();
+    }
+    if contains_cjk(&summary) {
+        let plain = strip_markdown(&summary);
+        return if plain.is_empty() {
+            DEFAULT_ERROR_NOTICE.to_string()
+        } else {
+            truncate_graphemes(&plain, MAX_BODY_CHARS)
+        };
+    }
+    if let Some(localized) = match_error_rule(raw) {
+        return truncate_graphemes(localized, MAX_BODY_CHARS);
+    }
+    let plain = strip_markdown(&summary);
+    if plain.is_empty() {
+        DEFAULT_ERROR_NOTICE.to_string()
+    } else {
+        truncate_graphemes(&plain, MAX_BODY_CHARS)
+    }
 }
 
 impl TurnWatch {
@@ -429,10 +1022,7 @@ impl TurnWatch {
             (
                 FinishedKind::Error,
                 "回复出错",
-                completion
-                    .detail
-                    .map(|detail| truncate_chars(&detail, MAX_BODY_CHARS))
-                    .unwrap_or_else(|| "这次回复没有完成，点击查看详情".to_string()),
+                localize_error_detail(completion.detail.as_deref()),
             )
         } else {
             (
@@ -892,5 +1482,156 @@ mod tests {
         assert!(notify_flag(Some(&Value::Bool(true))));
         assert!(notify_flag(Some(&Value::String("false".into()))));
         assert!(!notify_flag(Some(&Value::Bool(false))));
+    }
+
+    #[test]
+    fn localizes_raw_english_errors_and_extracts_first_paragraph() {
+        let cases = [
+            ("401 Unauthorized: invalid_api_key", "模型服务拒绝了 API Key"),
+            (
+                "403 Forbidden: unsupported_country_region_territory",
+                "当前账号或所在地区无权访问该模型服务",
+            ),
+            (
+                "HTTP 429 Too Many Requests: rate_limit_exceeded",
+                "请求太频繁，被模型服务限流了",
+            ),
+            ("Request timed out after 30s", "模型响应超时"),
+            ("ECONNREFUSED 127.0.0.1:11434", "连不上模型服务"),
+            (
+                "This model's maximum context length is 128000 tokens",
+                "对话超出了模型的上下文长度",
+            ),
+            (
+                "Error 402: insufficient_balance credit balance is too low",
+                "模型服务的余额或额度不足",
+            ),
+            ("502 Bad Gateway", "模型服务暂时不可用"),
+            ("404 model_not_found: gpt-99 does not exist", "找不到这个模型"),
+            (
+                "Traceback (most recent call last):\n  File \"agent.py\", line 12\nRuntimeError: boom",
+                "这次回复没有完成，点击查看详情",
+            ),
+        ];
+        for (raw, expected) in cases {
+            let mut watch = watch_with_prompt("s1", "hi");
+            let finished = watch
+                .on_completion(
+                    parse_completion(&complete(
+                        "s1",
+                        serde_json::json!({ "status": "error", "error": raw }),
+                    ))
+                    .unwrap(),
+                    Instant::now(),
+                )
+                .unwrap();
+            assert_eq!(finished.kind, FinishedKind::Error);
+            assert_eq!(finished.body, expected, "raw={raw}");
+        }
+
+        // First paragraph human summary is kept while stack-trace second paragraph is dropped.
+        assert_eq!(
+            localize_error_detail(Some(
+                "自定义提示 **报错** `err_code`\n\nTraceback (most recent call last):\n  File \"a.py\""
+            )),
+            "自定义提示 报错 err_code"
+        );
+
+        // Single-newline stack frames and Chinese Windows user paths must never leak.
+        assert_eq!(
+            localize_error_detail(Some(
+                "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nValueError: bad state"
+            )),
+            "这次回复没有完成，点击查看详情"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nRateLimitError: 429 Too Many Requests"
+            )),
+            "请求太频繁，被模型服务限流了"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "自定义中文报错\nTraceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 1"
+            )),
+            "自定义中文报错"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "请求异常\n  at runTask (C:\\Users\\张三\\app.js:10:2)"
+            )),
+            "请求异常"
+        );
+        // Bare Chinese disconnect signal maps cleanly via error rule.
+        assert_eq!(
+            localize_error_detail(Some("连接已断开")),
+            "与内核的连接断开了"
+        );
+    }
+
+    #[test]
+    fn strip_markdown_protects_inline_backtick_code_spans() {
+        assert_eq!(
+            strip_markdown(
+                "### 检查 **认证模块** 里的 `foo_bar` 和 `a**b` 与 [文档](https://example.com)"
+            ),
+            "检查 认证模块 里的 foo_bar 和 a**b 与 文档"
+        );
+        assert_eq!(
+            strip_markdown("- [x] 修复 `user_id` 的 _超时_ 问题\n```rust\nlet x = 1;\n```"),
+            "修复 user_id 的 超时 问题 let x = 1;"
+        );
+        assert_eq!(
+            prompt_summary("帮我查 **登录** 里的 `foo_bar` 和 `**raw**`").as_deref(),
+            Some("帮我查 登录 里的 foo_bar 和 **raw**")
+        );
+        // CJK-adjacent italic matches JS \w boundary while ASCII snake_case stays intact.
+        assert_eq!(
+            strip_markdown("测试_斜体_文本 和 foo_bar"),
+            "测试斜体文本 和 foo_bar"
+        );
+        // Unclosed multi-backtick runs remain verbatim without re-pairing a suffix.
+        assert_eq!(
+            strip_markdown("prefix ```unclosed `ok`"),
+            "prefix ```unclosed ok"
+        );
+    }
+
+    #[test]
+    fn truncate_graphemes_never_splits_flags_skin_tones_or_zwj_sequences() {
+        // UAX #29 GB12/GB13: Extend breaks an RI pair chain.
+        assert_eq!(grapheme_clusters("🇨\u{0301}🇳"), vec!["🇨\u{0301}", "🇳"]);
+        // Flag emoji 🇨🇳 (2 code points): 118 + 2 + 1 = 121 > 120, budget = 119 -> drop whole flag.
+        let flag_input = format!("{}🇨🇳z", "a".repeat(118));
+        let flag_cut = truncate_graphemes(&flag_input, 120);
+        assert_eq!(flag_cut, format!("{}…", "a".repeat(118)));
+        assert!(!flag_cut.contains('🇨'));
+
+        // Whole flag fits within budget (117 + 2 = 119 <= 119).
+        let flag_fit_input = format!("{}🇨🇳zz", "a".repeat(117));
+        assert_eq!(
+            truncate_graphemes(&flag_fit_input, 120),
+            format!("{}🇨🇳…", "a".repeat(117))
+        );
+
+        // Two adjacent flags are separate clusters (🇨🇳 then 🇺🇸).
+        let two_flags = format!("{}🇨🇳🇺🇸z", "a".repeat(117));
+        assert_eq!(
+            truncate_graphemes(&two_flags, 120),
+            format!("{}🇨🇳…", "a".repeat(117))
+        );
+
+        // Skin-tone modifier 👋🏽 (2 code points) is never split.
+        let skin_input = format!("{}👋🏽z", "b".repeat(118));
+        let skin_cut = truncate_graphemes(&skin_input, 120);
+        assert_eq!(skin_cut, format!("{}…", "b".repeat(118)));
+        assert!(!skin_cut.contains('👋'));
+
+        // ZWJ family 👨‍👩‍👧‍👦 (7 code points) is never split.
+        let zwj_input = "👨‍👩‍👧‍👦".repeat(30);
+        let zwj_cut = truncate_graphemes(&zwj_input, 120);
+        assert!(zwj_cut.ends_with('…'));
+        assert!(zwj_cut.chars().count() <= 120);
+        assert_eq!(zwj_cut, format!("{}…", "👨‍👩‍👧‍👦".repeat(17)));
     }
 }

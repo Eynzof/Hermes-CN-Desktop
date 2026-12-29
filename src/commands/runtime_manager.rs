@@ -673,6 +673,77 @@ pub async fn runtime_rollback(
     Ok(result)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutoRollbackOutcome {
+    pub crashing_version: String,
+    pub restored_version: String,
+}
+
+/// Automatically roll back from a crash-looping runtime to the verified LKG
+/// runtime under the caller's active restart guard (`dashboard_restart_in_flight`).
+///
+/// Strictly preserves U4-c single-profile isolation, `LifecycleLock` ownership,
+/// and `LaunchEnv` policy validation before draining, publishing, or launching.
+pub(crate) async fn auto_rollback_to_verified_lkg(
+    state: &AppState,
+) -> Result<AutoRollbackOutcome, AppError> {
+    let _operation =
+        crate::update_operation::UpdateOperation::begin().map_err(AppError::RuntimeUnavailable)?;
+    {
+        let inner = state.inner.lock()?;
+        crate::connection::require_managed_mode(inner.connection_mode, "内核自动回滚")?;
+    }
+    let pre_lock_control = desktop_control::control_for_start()?;
+    if pre_lock_control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
+        return Err(AppError::RuntimeUnavailable(
+            "托管内核已停止，跳过自动回滚".to_string(),
+        ));
+    }
+    let lock = LifecycleLock::acquire().await?;
+    // Re-check desktop control state AFTER acquiring LifecycleLock to eliminate
+    // cross-process TOCTOU against explicit stop or host recovery markers.
+    let control = desktop_control::control_for_start()?;
+    if control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
+        return Err(AppError::RuntimeUnavailable(
+            "托管内核已停止，跳过自动回滚".to_string(),
+        ));
+    }
+    let preflight = LaunchEnv::acquire()?;
+    preflight.validate()?;
+    let (current, target) = preflight
+        .stage(runtime::stage_lkg_rollback())
+        .await
+        .map_err(AppError::RuntimeUnavailable)?;
+    let crashing_version = current.runtime_version.clone();
+    let restored_version = target.runtime_version.clone();
+    let result = replace_runtime_with(
+        state,
+        &lock,
+        Replacement::Rollback(target),
+        true,
+        &preflight,
+    )
+    .await?;
+    if !result.ok {
+        return Err(AppError::RuntimeUnavailable(
+            result
+                .error
+                .unwrap_or_else(|| "自动回滚至上一稳定内核失败".to_string()),
+        ));
+    }
+    // Persist quarantine only AFTER replace_runtime_with cleanly publishes the
+    // rollback, so a failed preflight or drain never dirties runtime-bad-versions.json.
+    if let Err(err) =
+        runtime::quarantine_runtime_version(&crashing_version, "crash-loop auto-rollback")
+    {
+        log::warn!("Failed to persist quarantined runtime version {crashing_version}: {err}");
+    }
+    Ok(AutoRollbackOutcome {
+        crashing_version,
+        restored_version,
+    })
+}
+
 /// Validate the installed runtime before restarting the managed gateway.
 ///
 /// Fails closed if another lifecycle operation already holds the restart guard

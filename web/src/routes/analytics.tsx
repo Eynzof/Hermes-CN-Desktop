@@ -27,6 +27,7 @@ import {
   ModelTokenChart,
   TokenTrendChart,
 } from "./analytics-charts";
+import { ModelSpeedTrendChart } from "@/components/analytics/model-speed-trend-chart";
 import s from "./analytics.module.css";
 
 const PERIODS = [
@@ -405,7 +406,17 @@ function PerformanceSessionTable({ sessions, onOpen }: { sessions: AnalyticsPerf
   );
 }
 
-function PerformancePanel({ perf, statsLoading, onOpen }: { perf: AnalyticsPerformanceViewModel; statsLoading: boolean; onOpen: (id: string) => void }) {
+function PerformancePanel({
+  perf,
+  turnStats,
+  statsLoading,
+  onOpen,
+}: {
+  perf: AnalyticsPerformanceViewModel;
+  turnStats: UiTurnStats[];
+  statsLoading: boolean;
+  onOpen: (id: string) => void;
+}) {
   return (
     <>
       <div className={s.kpiGrid}>
@@ -431,6 +442,7 @@ function PerformancePanel({ perf, statsLoading, onOpen }: { perf: AnalyticsPerfo
         />
       </div>
 
+      <ModelSpeedTrendChart turnStats={turnStats} loading={statsLoading} />
       <CachePerformanceChart daily={perf.daily} />
       <PerformanceModelTable models={perf.models} />
       <PerformanceSessionTable sessions={perf.sessions} onOpen={onOpen} />
@@ -614,7 +626,7 @@ export function AnalyticsRoute() {
                 <DailyTable daily={vm.daily} />
               </>
             ) : perf ? (
-              <PerformancePanel perf={perf} statsLoading={statsLoading} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
+              <PerformancePanel perf={perf} turnStats={turnStats} statsLoading={statsLoading} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
             ) : null
           )
         ) : null}

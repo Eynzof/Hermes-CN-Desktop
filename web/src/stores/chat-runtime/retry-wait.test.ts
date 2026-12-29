@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { GatewayEvent } from "@hermes/protocol";
 import { createEmptyChatRuntime, reduceGatewayEvent } from "@/stores/chat";
-import { formatRetryWaitLabel, parseRetryWaitPayload, retryWaitRemainingSeconds } from "./retry-wait";
+import {
+  formatRetryWaitLabel,
+  parseRetryWaitPayload,
+  retryWaitCumulativeElapsedMs,
+  retryWaitRemainingSeconds,
+} from "./retry-wait";
 
 function ev(type: string, payload: Record<string, unknown>, sessionId = "s1"): GatewayEvent {
   return { type, session_id: sessionId, payload } as GatewayEvent;
@@ -33,6 +38,9 @@ describe("retry-wait state & reducer (H175)", () => {
       attempt: 2,
       maxAttempts: 3,
       retryInS: 15,
+      firstWaitStartedAt: baseNow,
+      attemptStartedAt: baseNow,
+      carriedFromEarlierAttempt: false,
       retryAtMs,
       canRetryNow: true,
       reasonLabel: "模型响应异常",
@@ -227,5 +235,149 @@ describe("retry-wait state & reducer (H175)", () => {
       baseNow + 2_000,
     );
     expect(rt.retryWait).toBeUndefined();
+  });
+
+  it("preserves firstWaitStartedAt across consecutive retry attempts and resets only after clearing (H247 0.5)", () => {
+    let rt = createEmptyChatRuntime(baseNow);
+    rt = reduceGatewayEvent(rt, ev("message.start", {}), baseNow);
+
+    // Attempt 1 at T+0 (15s wait)
+    rt = reduceGatewayEvent(
+      rt,
+      ev("turn.phase", {
+        phase: "rate_limited",
+        attempt: 1,
+        max_attempts: 3,
+        retry_in_s: 15,
+        can_retry_now: true,
+      }),
+      baseNow,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+
+    // Attempt 2 arrives at T+15s (30s wait) — MUST preserve original anchor at baseNow
+    rt = reduceGatewayEvent(
+      rt,
+      ev("turn.phase", {
+        phase: "retrying",
+        attempt: 2,
+        max_attempts: 3,
+        retry_in_s: 30,
+        can_retry_now: true,
+        reason: "Rate limited",
+      }),
+      baseNow + 15_000,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(retryWaitCumulativeElapsedMs(rt.retryWait!, baseNow + 20_000)).toBe(20_000);
+    expect(formatRetryWaitLabel(rt.retryWait!, 25, false, baseNow + 20_000)).toBe(
+      "请求触发限流，第 2/3 次重试 · 25 秒后尝试 · 已累计等待 0:20",
+    );
+
+    // Attempt 3 arrives at T+45s via status.update — anchor STILL preserved
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "provider_retry",
+        text: "retrying in 60s (attempt 3/3)",
+        attempt: 3,
+        max_attempts: 3,
+        retry_in_s: 60,
+        can_retry_now: true,
+      }),
+      baseNow + 45_000,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(retryWaitCumulativeElapsedMs(rt.retryWait!, baseNow + 65_000)).toBe(65_000);
+    expect(formatRetryWaitLabel(rt.retryWait!, 40, false, baseNow + 65_000)).toContain("已累计等待 1:05");
+
+    // Once cleared by ready, a brand new retry cycle gets a fresh anchor
+    rt = reduceGatewayEvent(rt, ev("status.update", { kind: "ready", text: "ready" }), baseNow + 70_000);
+    expect(rt.retryWait).toBeUndefined();
+    rt = reduceGatewayEvent(
+      rt,
+      ev("turn.phase", { phase: "rate_limited", attempt: 1, max_attempts: 3, retry_in_s: 10, can_retry_now: true }),
+      baseNow + 100_000,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow + 100_000);
+  });
+
+  it("formats long reset windows using local timezone (HH:MM today, MM-DD HH:MM cross-day)", () => {
+    const todayNow = new Date(2026, 11, 29, 10, 0, 0).getTime();
+    const sameDayReset = new Date(2026, 11, 29, 10, 15, 0).getTime();
+    const parsedSameDay = parseRetryWaitPayload(
+      {
+        attempt: 1,
+        max_attempts: 3,
+        retry_in_s: 900,
+        reset_at: new Date(sameDayReset).toISOString(),
+        can_retry_now: true,
+      },
+      "rate_limited",
+      "Rate limited",
+      todayNow,
+    );
+    expect(parsedSameDay.action).toBe("set");
+    if (parsedSameDay.action === "set") {
+      expect(parsedSameDay.state.resetAtMs).toBe(sameDayReset);
+      expect(formatRetryWaitLabel(parsedSameDay.state, 900, false, todayNow)).toBe(
+        "请求触发限流，第 1/3 次重试 · 预计 10:15 恢复（约 15 分钟后）",
+      );
+    }
+
+    const lateNightNow = new Date(2026, 11, 29, 23, 30, 0).getTime();
+    const nextDayReset = new Date(2026, 11, 30, 1, 0, 0).getTime();
+    const parsedCrossDay = parseRetryWaitPayload(
+      {
+        attempt: 1,
+        max_attempts: 2,
+        reset_at_ms: nextDayReset,
+        can_retry_now: true,
+      },
+      "rate_limited",
+      "Rate limited",
+      lateNightNow,
+    );
+    expect(parsedCrossDay.action).toBe("set");
+    if (parsedCrossDay.action === "set") {
+      expect(formatRetryWaitLabel(parsedCrossDay.state, 5_400, false, lateNightNow)).toBe(
+        "请求触发限流，第 1/2 次重试 · 预计 12-30 01:00 恢复（约 1 小时 30 分钟后）",
+      );
+      // Even 2 seconds later on attempt 1 (without retry_in_s, only reset_at_ms),
+      // carriedFromEarlierAttempt is false so it MUST NOT falsely append `已累计等待 0:02` (P1-5).
+      expect(parsedCrossDay.state.carriedFromEarlierAttempt).toBe(false);
+      expect(formatRetryWaitLabel(parsedCrossDay.state, 5_398, false, lateNightNow + 2_000)).not.toContain(
+        "已累计等待",
+      );
+    }
+  });
+
+  it("preserves firstWaitStartedAt across legacy thinking_callback wait notices in reducer.ts (P1-5)", () => {
+    let rt = createEmptyChatRuntime(baseNow);
+    rt = reduceGatewayEvent(rt, ev("message.start", {}), baseNow);
+
+    // Attempt 1 via legacy thinking_callback wait notice
+    rt = reduceGatewayEvent(
+      rt,
+      ev("reasoning.delta", {
+        text: "⏳ waiting on provider — retrying in 15s (attempt 1/3)",
+      }),
+      baseNow,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(rt.retryWait?.carriedFromEarlierAttempt).toBe(false);
+
+    // Attempt 2 arrives 15s later via legacy thinking_callback wait notice — anchor preserved!
+    rt = reduceGatewayEvent(
+      rt,
+      ev("reasoning.delta", {
+        text: "⏳ waiting on provider — retrying in 30s (attempt 2/3)",
+      }),
+      baseNow + 15_000,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(rt.retryWait?.attemptStartedAt).toBe(baseNow + 15_000);
+    expect(rt.retryWait?.carriedFromEarlierAttempt).toBe(true);
+    expect(formatRetryWaitLabel(rt.retryWait!, 25, false, baseNow + 20_000)).toContain("已累计等待 0:20");
   });
 });
