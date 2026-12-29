@@ -19,6 +19,7 @@ import {
   ChatImageAddIcon,
   CtrlChevronDownIcon,
   CtrlChevronRightIcon,
+  DocBundleIcon,
   DocImageIcon,
   DocTreeIcon,
   ImChatMultiIcon,
@@ -215,6 +216,13 @@ export const WEB_MULTIMODAL_ITEMS: readonly CapabilityItem[] = [
 export const EXTENSION_ITEMS: readonly CapabilityItem[] = [
   { label: "技能", path: "/skills", icon: AiSkillsIcon, shortcutId: "skills" },
   { label: "MCP", path: "/mcp", icon: AiMcpIcon, shortcutId: "mcp" },
+  {
+    label: "插件",
+    path: "/plugins",
+    icon: DocBundleIcon,
+    shortcutId: "plugins",
+    title: "管理已安装插件与浏览官方插件目录",
+  },
   {
     label: "编程 Agent",
     path: "/coding-agents",

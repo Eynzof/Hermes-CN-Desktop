@@ -142,6 +142,7 @@ export const TOP_TABS: readonly TopTabDef[] = [
       isRoute(path, "/vision") ||
       isRoute(path, "/image-gen") ||
       path.startsWith("/skills") ||
+      isRoute(path, "/plugins") ||
       path.startsWith("/backup") ||
       path.startsWith("/mcp") ||
       path.startsWith("/profiles") ||

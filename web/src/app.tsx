@@ -61,6 +61,7 @@ const GroupRoomRoute = lazy(() => routeLoaders.groupRoom().then((m) => ({ defaul
 const AgentsRoute = lazy(() => routeLoaders.agents().then((m) => ({ default: m.AgentsRoute })));
 const CapabilitiesRoute = lazy(() => routeLoaders.capabilities().then((m) => ({ default: m.CapabilitiesRoute })));
 const SkillsRoute = lazy(() => routeLoaders.skills().then((m) => ({ default: m.SkillsRoute })));
+const PluginsRoute = lazy(() => import("@/routes/plugins").then((m) => ({ default: m.PluginsRoute })));
 const ModelsRoute = lazy(() => routeLoaders.models().then((m) => ({ default: m.ModelsRoute })));
 const ModelsAuxiliaryRoute = lazy(() => routeLoaders.modelsAuxiliary().then((m) => ({ default: m.ModelsAuxiliaryRoute })));
 const ModelsContextRoute = lazy(() => routeLoaders.modelsContext().then((m) => ({ default: m.ModelsContextRoute })));
@@ -142,6 +143,7 @@ function BackendApp() {
               <Route path="/agents" element={bound(<AgentsRoute />)} />
               <Route path="/capabilities" element={bound(<CapabilitiesRoute />)} />
               <Route path="/skills" element={bound(<SkillsRoute />)} />
+              <Route path="/plugins" element={bound(<PluginsRoute />)} />
               <Route path="/models" element={bound(<ModelsRoute />)} />
               <Route path="/models/auxiliary" element={bound(<ModelsAuxiliaryRoute />)} />
               <Route path="/models/context" element={bound(<ModelsContextRoute />)} />
