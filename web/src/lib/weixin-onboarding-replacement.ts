@@ -1,5 +1,6 @@
 import type { ImRedactedValue, MessagingPlatformInfo } from "@hermes/protocol";
 import { normalizeExplicitProfile } from "@/lib/home-channel";
+import { sha256HexPrefix4 } from "@/lib/sha256-fallback";
 import { isWriteFenceValid, type HomeChannelWriteFence } from "@/lib/write-fence";
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/;
@@ -108,19 +109,27 @@ export function buildWeixinSettingsPatch(input: {
   return patch;
 }
 
-/** Matches Rust `im_onboarding::redacted` 4-byte SHA-256 fingerprint prefix (`sha256:xxxxxxxx`). */
+/**
+ * Matches Rust `im_onboarding::redacted` 4-byte SHA-256 fingerprint prefix (`sha256:xxxxxxxx`).
+ * Uses Web Crypto when available and falls back to pure-TypeScript FIPS 180-4 SHA-256 so any
+ * non-empty canonical account ID always produces an exact fingerprint (never `null`).
+ */
 export async function canonicalShortFingerprint(raw: string): Promise<string | null> {
   const value = unquoteDotenvLike(raw);
-  if (!value || typeof globalThis.crypto?.subtle?.digest !== "function") return null;
-  try {
-    const buf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    const hex = Array.from(new Uint8Array(buf).slice(0, 4))
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-    return `sha256:${hex}`;
-  } catch {
-    return null;
+  if (!value) return null;
+  const bytes = new TextEncoder().encode(value);
+  if (typeof globalThis.crypto?.subtle?.digest === "function") {
+    try {
+      const buf = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+      const hex = Array.from(new Uint8Array(buf).slice(0, 4))
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+      return `sha256:${hex}`;
+    } catch {
+      // Fall through to deterministic pure-TypeScript SHA-256 fallback.
+    }
   }
+  return `sha256:${sha256HexPrefix4(bytes)}`;
 }
 
 /**

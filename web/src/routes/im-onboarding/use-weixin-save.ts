@@ -306,6 +306,9 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       };
 
       // Require durable recovery persistence BEFORE any write when Home cleanup is required.
+      // Never overwrite an existing non-null targetAccountFingerprint with null.
+      const preWriteTargetFp =
+        incomingFingerprint ?? existingRecoveryRecord?.targetAccountFingerprint ?? null;
       if (plan.needsHomeClear) {
         const savedOk = saveWeixinPendingCleanup({
           version: 1,
@@ -313,7 +316,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           connectionMode: originFence.connectionMode,
           profile: originProfile,
           hermesHome: boundaryHome,
-          targetAccountFingerprint: incomingFingerprint,
+          targetAccountFingerprint: preWriteTargetFp,
           previousAccountFingerprint: previousAccountFp,
           staleHomeIdentity: effectiveStaleHomeIdentity,
           message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
@@ -444,9 +447,8 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       const writtenAccountFingerprint =
         next.written?.WEIXIN_ACCOUNT_ID?.fingerprint ?? incomingFingerprint;
 
-      // When Web Crypto was unavailable before Step 2 (`incomingFingerprint === null`), reconcile
-      // against any pre-existing recovery record once Rust confirms the written account fingerprint
-      // so same-bot resubmission never adopts a newly assigned Home as `staleHomeIdentity`.
+      // Double-belt reconciliation if incomingFingerprint was somehow null: compare Rust's written
+      // fingerprint against both any prior recovery record and `previousAccountFp`.
       const matchedPriorRecoveryAfterApply = Boolean(
         incomingFingerprint === null &&
           writtenAccountFingerprint &&
@@ -456,9 +458,38 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             !boundaryHome ||
             existingRecoveryRecord.hermesHome === boundaryHome),
       );
+      const confirmedSameBotWithoutPendingAfterApply = Boolean(
+        incomingFingerprint === null &&
+          writtenAccountFingerprint &&
+          previousAccountFp &&
+          writtenAccountFingerprint === previousAccountFp &&
+          !existingRecoveryRecord,
+      );
       const resolvedStaleHomeIdentity = matchedPriorRecoveryAfterApply
         ? existingRecoveryRecord!.staleHomeIdentity
         : effectiveStaleHomeIdentity;
+
+      // Reconcile durable targetAccountFingerprint immediately on Rust reply before any further await.
+      if (
+        plan.needsHomeClear &&
+        writtenAccountFingerprint &&
+        !confirmedSameBotWithoutPendingAfterApply &&
+        isWriteFenceValid(originFence)
+      ) {
+        saveWeixinPendingCleanup({
+          version: 1,
+          connectionScope: originFence.connectionScope,
+          connectionMode: originFence.connectionMode,
+          profile: originProfile,
+          hermesHome: boundaryHome,
+          targetAccountFingerprint: writtenAccountFingerprint,
+          previousAccountFingerprint: previousAccountFp,
+          staleHomeIdentity: resolvedStaleHomeIdentity,
+          message: DEFAULT_INTERRUPTED_CLEANUP_MESSAGE,
+          unsupported: false,
+          updatedAt: Date.now(),
+        });
+      }
 
       // If unmounted while apply was in flight, update missing fingerprint ONLY if still current on disk.
       if (!input.mountedRef.current || !isWriteFenceValid(originFence)) {
@@ -497,6 +528,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       const persistPausedRecovery = (opts: {
         accountFingerprint: string | null;
         staleHomeIdentity: string | null;
+        accountSynced: boolean;
         unsupported: boolean;
         message: string;
       }) => {
@@ -518,7 +550,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           hermesHome: boundaryHome,
           accountFingerprint: opts.accountFingerprint,
           previousAccountFingerprint: previousAccountFp,
-          accountSynced: true,
+          accountSynced: opts.accountSynced,
           staleHomeIdentity: opts.staleHomeIdentity,
           unsupported: opts.unsupported,
           fence: originFence,
@@ -534,11 +566,13 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
       if (!isWriteFenceValid(originFence)) return;
 
       // Never delete persisted recovery when the post-apply state read itself failed (no supersession evidence).
+      // Keep `accountSynced: false` so the recovery banner & Retry stay visible while rendered cache holds the prior bot.
       if (!postApplyFresh.state) {
         if (plan.needsHomeClear || plan.isAccountReplacement) {
           persistPausedRecovery({
             accountFingerprint: writtenAccountFingerprint,
             staleHomeIdentity: resolvedStaleHomeIdentity,
+            accountSynced: false,
             unsupported: false,
             message:
               "新微信机器人凭据已保存，但保存后刷新当前账号状态失败，暂未执行旧 Home 清理与启用。新账号保持未启用状态，请点击重试继续验证。",
@@ -600,7 +634,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
 
       // Step 3: Strict unified 4-condition DELETE gate (same ownership rules as Retry).
       let ranDelete = false;
-      if (postApplyFresh.confirmedNoPriorHome) {
+      if (postApplyFresh.confirmedNoPriorHome || confirmedSameBotWithoutPendingAfterApply) {
         clearWeixinPendingCleanup(originFence.connectionScope, originProfile);
         setHomeClearRecovery(null);
       } else if (plan.needsHomeClear || plan.isAccountReplacement) {
@@ -608,6 +642,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           persistPausedRecovery({
             accountFingerprint: verifiedAccountFp,
             staleHomeIdentity: resolvedStaleHomeIdentity,
+            accountSynced: true,
             unsupported: false,
             message:
               "新微信机器人凭据已保存，但刷新当前平台与 Home 状态失败，暂未执行清理与启用。新账号保持未启用状态，请稍后点击重试。",
@@ -618,6 +653,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
           persistPausedRecovery({
             accountFingerprint: verifiedAccountFp,
             staleHomeIdentity: null,
+            accountSynced: true,
             unsupported: false,
             message: UNKNOWN_ORIGINAL_HOME_MANUAL_VERIFY_MESSAGE,
           });
@@ -632,7 +668,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             );
             return;
           }
-          // Confirmed same-bot resubmission (without Web Crypto) after external Home reassignment:
+          // Confirmed same-bot resubmission after external Home reassignment:
           // preserve the newly assigned Home with 0 DELETE and fall through to enable.
         } else {
           if (!isWriteFenceValid(originFence)) return;
@@ -654,6 +690,7 @@ export function useWeixinSaveController(input: UseWeixinSaveControllerInput) {
             persistPausedRecovery({
               accountFingerprint: verifiedAccountFp,
               staleHomeIdentity: resolvedStaleHomeIdentity,
+              accountSynced: true,
               unsupported,
               message,
             });

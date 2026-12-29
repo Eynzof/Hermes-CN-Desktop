@@ -50,9 +50,9 @@ interface UseWeixinPendingHydrationInput {
  */
 export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput): void {
   const verifiedCleanupKeyRef = useRef<string | null>(null);
-  const verifyingCleanupKeyRef = useRef<string | null>(null);
+  const attemptedCleanupTokenRef = useRef<string | null>(null);
   const verifiedRestoreKeyRef = useRef<string | null>(null);
-  const verifyingRestoreKeyRef = useRef<string | null>(null);
+  const attemptedRestoreTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (input.transitioning || input.isRemote || !input.stateData || input.platformQueryIsPending) {
@@ -68,6 +68,7 @@ export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput)
       const persisted = loadWeixinPendingCleanup(input.connectionScope, input.currentProfileName);
       if (persisted) {
         const cleanupKey = `${persisted.updatedAt}:${persisted.targetAccountFingerprint ?? ""}`;
+        const attemptToken = `${cleanupKey}@${input.stateDataUpdatedAt}`;
         const resolution = evaluatePersistedWeixinCleanup({
           record: persisted,
           connectionScope: input.connectionScope,
@@ -103,14 +104,36 @@ export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput)
             // Keep persisted marker intact until shared-cache refresh completes.
           } else if (verifiedCleanupKeyRef.current === cleanupKey) {
             clearWeixinPendingCleanup(input.connectionScope, input.currentProfileName);
-          } else if (verifyingCleanupKeyRef.current !== cleanupKey) {
-            verifyingCleanupKeyRef.current = cleanupKey;
+          } else if (attemptedCleanupTokenRef.current !== attemptToken) {
+            // Bound automatic verification to once per (record, stateDataUpdatedAt) so a healthy
+            // catalog updating `platformDataUpdatedAt` during an account-read outage never loops.
+            attemptedCleanupTokenRef.current = attemptToken;
             void fetchFreshWeixinBoundaryState(input.qc, {
               activeProfile: input.activeProfile,
               targetProfile: input.currentProfileName,
             }).then((fresh) => {
-              verifyingCleanupKeyRef.current = null;
-              if (!input.mountedRef.current || !fresh.state) return;
+              if (!input.mountedRef.current) return;
+              if (!fresh.state) {
+                // Keep recovery visible & retryable if rendered cache still shows the prior bot.
+                if (
+                  persisted.targetAccountFingerprint &&
+                  persisted.previousAccountFingerprint &&
+                  input.currentAccountFp === persisted.previousAccountFingerprint
+                ) {
+                  input.setHomeClearRecovery({
+                    profile: input.currentProfileName,
+                    hermesHome: input.observedHome ?? persisted.hermesHome,
+                    accountFingerprint: persisted.targetAccountFingerprint,
+                    previousAccountFingerprint: persisted.previousAccountFingerprint,
+                    accountSynced: false,
+                    staleHomeIdentity: persisted.staleHomeIdentity,
+                    unsupported: persisted.unsupported,
+                    message: persisted.message,
+                    fence: captureHomeChannelWriteFence(() => input.mountedRef.current),
+                  });
+                }
+                return;
+              }
               verifiedCleanupKeyRef.current = cleanupKey;
               const freshFp = fresh.state.configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
               const freshResolution = evaluatePersistedWeixinCleanup({
@@ -152,6 +175,7 @@ export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput)
       );
       if (persistedRestore) {
         const restoreKey = `${persistedRestore.updatedAt}:${persistedRestore.accountFingerprint}`;
+        const restoreAttemptToken = `${restoreKey}@${input.stateDataUpdatedAt}`;
         const status = evaluatePersistedWeixinRestore({
           record: persistedRestore,
           connectionScope: input.connectionScope,
@@ -178,13 +202,12 @@ export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput)
             // Keep persisted restore marker intact while shared-cache refresh is pending.
           } else if (verifiedRestoreKeyRef.current === restoreKey) {
             clearWeixinPendingRestore(input.connectionScope, input.currentProfileName);
-          } else if (verifyingRestoreKeyRef.current !== restoreKey) {
-            verifyingRestoreKeyRef.current = restoreKey;
+          } else if (attemptedRestoreTokenRef.current !== restoreAttemptToken) {
+            attemptedRestoreTokenRef.current = restoreAttemptToken;
             void fetchFreshWeixinBoundaryState(input.qc, {
               activeProfile: input.activeProfile,
               targetProfile: input.currentProfileName,
             }).then((fresh) => {
-              verifyingRestoreKeyRef.current = null;
               if (!input.mountedRef.current || !fresh.state) return;
               verifiedRestoreKeyRef.current = restoreKey;
               const freshFp = fresh.state.configured.WEIXIN_ACCOUNT_ID?.fingerprint ?? null;
@@ -228,7 +251,6 @@ export function useWeixinPendingHydration(input: UseWeixinPendingHydrationInput)
     input.isRemote,
     input.mountedRef,
     input.observedHome,
-    input.platformDataUpdatedAt,
     input.platformInfo,
     input.platformQueryIsError,
     input.platformQueryIsFetching,
