@@ -411,7 +411,7 @@ pub fn run_with_extensions(
                     }
                 });
 
-                log::info!("Hermes Agent 中文社区桌面版 bootstrapping in background");
+                log::info!("{} bootstrapping in background", APP_IDENTITY.window_title);
                 return Ok(());
             }
 
@@ -487,7 +487,7 @@ pub fn run_with_extensions(
                     );
                 });
 
-                log::info!("Hermes Agent 中文社区桌面版 bootstrapping in background");
+                log::info!("{} bootstrapping in background", APP_IDENTITY.window_title);
                 return Ok(());
             }
 
@@ -734,7 +734,7 @@ pub fn run_with_extensions(
             _ => {}
         })
         .build(context())
-        .expect("error while building Hermes Agent 中文社区桌面版");
+        .unwrap_or_else(|err| panic!("error while building {}: {err}", APP_IDENTITY.window_title));
 
     let code = app.run_return(move |app_handle, event| match event {
         tauri::RunEvent::ExitRequested { code, api, .. } => {

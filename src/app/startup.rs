@@ -235,10 +235,12 @@ pub(super) fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
         Some("Cmd+Alt+Q"),
     )?;
 
-    let app_submenu = SubmenuBuilder::new(app, "Hermes Agent CN Desktop")
+    let (menu_title, about_label, hide_label) =
+        macos_app_menu_labels(crate::identity::APP_IDENTITY.product_name);
+    let app_submenu = SubmenuBuilder::new(app, menu_title)
         .item(&PredefinedMenuItem::about(
             app,
-            Some("关于 Hermes Agent CN Desktop"),
+            Some(about_label.as_str()),
             None,
         )?)
         .separator()
@@ -247,7 +249,7 @@ pub(super) fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
         .separator()
         .item(&PredefinedMenuItem::services(app, Some("服务"))?)
         .separator()
-        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Hermes"))?)
+        .item(&PredefinedMenuItem::hide(app, Some(hide_label.as_str()))?)
         .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
         .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
         .separator()
@@ -1371,6 +1373,46 @@ pub(crate) mod curated_skills_tests {
         symlink(outside.parent().unwrap(), second.join("profiles")).unwrap();
         start(&second, tmp.path());
         assert!(!outside.join(LOCK_FILE).exists());
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_menu_labels(product_name: &str) -> (&str, String, String) {
+    let hide_target = if product_name.split_whitespace().count() >= 3 {
+        product_name
+            .split_whitespace()
+            .next()
+            .unwrap_or(product_name)
+    } else {
+        product_name
+    };
+    (
+        product_name,
+        format!("关于 {product_name}"),
+        format!("隐藏 {hide_target}"),
+    )
+}
+
+#[cfg(test)]
+mod app_identity_label_tests {
+    use super::macos_app_menu_labels;
+    use crate::identity::{APP_IDENTITY, COMMUNITY_APP_IDENTIFIER};
+
+    #[test]
+    fn macos_menu_labels_match_compiled_identity() {
+        let (title, about, hide) = macos_app_menu_labels(APP_IDENTITY.product_name);
+        assert_eq!(title, APP_IDENTITY.product_name);
+        assert_eq!(about, format!("关于 {}", APP_IDENTITY.product_name));
+        if APP_IDENTITY.app_identifier == COMMUNITY_APP_IDENTIFIER {
+            assert_eq!(hide, "隐藏 Hermes");
+        } else {
+            assert!(!hide.contains("Hermes"));
+        }
+
+        let (custom_title, custom_about, custom_hide) = macos_app_menu_labels("Example Reader");
+        assert_eq!(custom_title, "Example Reader");
+        assert_eq!(custom_about, "关于 Example Reader");
+        assert_eq!(custom_hide, "隐藏 Example Reader");
     }
 }
 

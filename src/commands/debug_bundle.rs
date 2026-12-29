@@ -302,7 +302,7 @@ fn build_debug_bundle(
 
     bundle.add_text(
         "README.txt",
-        "Hermes Agent 中文社区桌面版 debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n请直接把整个 zip 发给开发者用于排查问题。\n",
+        &debug_bundle_readme(crate::identity::APP_IDENTITY.window_title),
     )?;
 
     add_diagnostics(&mut bundle, &snapshot, input)?;
@@ -917,6 +917,12 @@ fn zip_err(err: zip::result::ZipError) -> AppError {
     AppError::FileError(format!("Zip 写入失败: {err}"))
 }
 
+fn debug_bundle_readme(window_title: &str) -> String {
+    format!(
+        "{window_title} debug 包。\n\n这个压缩包包含桌面端运行态、内核 runtime 信息、前端 Debug 面板快照、已脱敏配置摘要，以及 HERMES_HOME / gateway runtime 下的日志文件。\n请直接把整个 zip 发给开发者用于排查问题。\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1135,5 +1141,24 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
         entry.read_to_string(&mut content).unwrap();
         assert!(content.contains("token=***"));
         assert!(!content.contains("secret-value"));
+    }
+
+    #[test]
+    fn debug_bundle_readme_uses_compiled_window_title() {
+        let current = debug_bundle_readme(crate::identity::APP_IDENTITY.window_title);
+        assert!(current.starts_with(&format!(
+            "{} debug 包。\n\n",
+            crate::identity::APP_IDENTITY.window_title
+        )));
+        if crate::identity::APP_IDENTITY.app_identifier == crate::identity::COMMUNITY_APP_IDENTIFIER
+        {
+            assert!(current.starts_with("Hermes Agent 中文社区桌面版 debug 包。\n\n"));
+        } else {
+            assert!(!current.contains("Hermes Agent"));
+        }
+
+        let custom = debug_bundle_readme("Example Reader");
+        assert!(custom.starts_with("Example Reader debug 包。\n\n"));
+        assert!(!custom.contains("Hermes Agent"));
     }
 }
