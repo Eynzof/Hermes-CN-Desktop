@@ -194,43 +194,67 @@ fn decide_crash_loop_recovery(
     }
 }
 
+/// Maximum elapsed gap between two healthy supervisor ticks that counts toward
+/// [`HEALTHY_WINDOW`]. Larger gaps indicate OS sleep/suspend or host stalls
+/// (notably on Windows where `Instant` can advance across suspend), so the
+/// unpromoted stability accumulator resets rather than crediting sleep time.
+const MAX_HEALTHY_TICK_GAP: Duration = Duration::from_secs(15);
+
 /// Promotes the active managed runtime to verified LKG only after a single
-/// gateway instance stays continuously healthy across [`HEALTHY_WINDOW`] (60s)
-/// of awake time.
+/// gateway instance accumulates [`HEALTHY_WINDOW`] (60s) of awake healthy ticks
+/// AND disk persistence succeeds via [`Self::mark_promoted`].
 #[derive(Debug, Default)]
 struct LkgStabilityTracker {
-    observed: Option<(String, Instant)>,
+    instance_id: Option<String>,
+    last_healthy: Option<Instant>,
+    accumulated_awake: Duration,
     promoted: bool,
 }
 
 impl LkgStabilityTracker {
+    /// Observe a healthy probe for `instance_id` at `now`. Returns `true` when
+    /// the instance has accumulated at least [`HEALTHY_WINDOW`] of awake ticks
+    /// and has not yet been marked promoted (allowing retries after transient I/O errors).
     fn observe_healthy(&mut self, instance_id: &str, now: Instant) -> bool {
-        match &self.observed {
-            Some((id, since)) if id == instance_id => {
-                if !self.promoted && now.saturating_duration_since(*since) >= HEALTHY_WINDOW {
-                    self.promoted = true;
-                    return true;
-                }
-                false
-            }
-            _ => {
-                self.observed = Some((instance_id.to_owned(), now));
-                self.promoted = false;
-                false
-            }
+        if self.instance_id.as_deref() != Some(instance_id) {
+            self.instance_id = Some(instance_id.to_owned());
+            self.last_healthy = Some(now);
+            self.accumulated_awake = Duration::ZERO;
+            self.promoted = false;
+            return false;
         }
+        if self.promoted {
+            self.last_healthy = Some(now);
+            return false;
+        }
+        let delta = self
+            .last_healthy
+            .map(|prev| now.saturating_duration_since(prev))
+            .unwrap_or(Duration::ZERO);
+        self.last_healthy = Some(now);
+        if delta > MAX_HEALTHY_TICK_GAP {
+            self.accumulated_awake = Duration::ZERO;
+            return false;
+        }
+        self.accumulated_awake = self.accumulated_awake.saturating_add(delta);
+        self.accumulated_awake >= HEALTHY_WINDOW
+    }
+
+    fn mark_promoted(&mut self) {
+        self.promoted = true;
     }
 
     fn on_system_resume(&mut self, now: Instant) {
-        if !self.promoted {
-            if let Some((id, _)) = &self.observed {
-                self.observed = Some((id.clone(), now));
-            }
+        if !self.promoted && self.instance_id.is_some() {
+            self.accumulated_awake = Duration::ZERO;
+            self.last_healthy = Some(now);
         }
     }
 
     fn reset(&mut self) {
-        self.observed = None;
+        self.instance_id = None;
+        self.last_healthy = None;
+        self.accumulated_awake = Duration::ZERO;
         self.promoted = false;
     }
 }
@@ -348,11 +372,12 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 {
                     grace.reset();
                     if stability.observe_healthy(&meta.instance_id, Instant::now()) {
-                        tracker.clear_auto_rollback_budget();
                         match tokio::task::spawn_blocking(runtime::promote_current_runtime_to_lkg)
                             .await
                         {
                             Ok(Ok(Some(lkg))) => {
+                                stability.mark_promoted();
+                                tracker.clear_auto_rollback_budget();
                                 log::info!(
                                     "Promoted managed runtime {} to verified LKG after {}s healthy window",
                                     lkg.runtime_version,
@@ -361,10 +386,12 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                             }
                             Ok(Ok(None)) => {}
                             Ok(Err(err)) => {
-                                log::warn!("Failed to promote managed runtime to LKG: {err}");
+                                log::warn!(
+                                    "Failed to promote managed runtime to LKG (will retry): {err}"
+                                );
                             }
                             Err(err) => {
-                                log::warn!("LKG promotion task failed: {err}");
+                                log::warn!("LKG promotion task failed (will retry): {err}");
                             }
                         }
                     }
@@ -461,8 +488,12 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             tracker.next_attempt(now)
         };
         let Some(attempt) = attempt else {
-            let lkg_candidate = runtime::verified_lkg_rollback_candidate()
-                .map(|(cur, lkg)| (cur.runtime_version, lkg.runtime_version));
+            let lkg_candidate = tokio::task::spawn_blocking(|| {
+                runtime::verified_lkg_rollback_candidate()
+                    .map(|(cur, lkg)| (cur.runtime_version, lkg.runtime_version))
+            })
+            .await
+            .unwrap_or_else(|err| Err(format!("LKG 候选检查任务失败：{err}")));
             let pause_error = match decide_crash_loop_recovery(&tracker, lkg_candidate) {
                 CrashLoopRecovery::AutoRollback {
                     crashing_version,
@@ -778,22 +809,51 @@ mod tests {
     #[test]
     fn lkg_stability_tracker_promotes_once_after_healthy_window_and_defers_across_sleep() {
         let mut stability = LkgStabilityTracker::default();
-        let t0 = Instant::now();
+        let mut t = Instant::now();
 
-        assert!(!stability.observe_healthy("inst-1", t0));
-        assert!(!stability.observe_healthy("inst-1", t0 + Duration::from_secs(59)));
+        assert!(!stability.observe_healthy("inst-1", t));
+        // Accumulate 55s across regular 5s ticks (below 60s threshold).
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-1", t));
+        }
 
-        // Sleep/wake before promotion defers the 60s stability timer.
-        stability.on_system_resume(t0 + Duration::from_secs(59));
-        assert!(!stability.observe_healthy("inst-1", t0 + Duration::from_secs(60)));
-        assert!(!stability.observe_healthy("inst-1", t0 + Duration::from_secs(118)));
-        // Promotes exactly once after a full 60s awake window.
-        assert!(stability.observe_healthy("inst-1", t0 + Duration::from_secs(119)));
-        assert!(!stability.observe_healthy("inst-1", t0 + Duration::from_secs(200)));
+        // Large single-tick jump (>15s, e.g. Windows suspend advancing Instant before
+        // system-resume fires) must reset the unpromoted accumulator instead of crediting sleep.
+        t += Duration::from_secs(30);
+        assert!(!stability.observe_healthy("inst-1", t));
 
-        // A new gateway instance must earn its own 60s window.
-        assert!(!stability.observe_healthy("inst-2", t0 + Duration::from_secs(201)));
-        assert!(stability.observe_healthy("inst-2", t0 + Duration::from_secs(261)));
+        // Explicit sleep/wake mid-window also resets accumulated awake time.
+        t += Duration::from_secs(10);
+        assert!(!stability.observe_healthy("inst-1", t));
+        stability.on_system_resume(t);
+
+        // Accumulate a clean 60s across 12 x 5s awake ticks.
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-1", t));
+        }
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-1", t));
+
+        // Transient I/O failure: without mark_promoted(), the next healthy tick retries.
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-1", t));
+
+        // Once persistence succeeds and mark_promoted() is called, further ticks are no-ops.
+        stability.mark_promoted();
+        t += Duration::from_secs(5);
+        assert!(!stability.observe_healthy("inst-1", t));
+
+        // A new gateway instance must earn its own 60s awake window.
+        t += Duration::from_secs(5);
+        assert!(!stability.observe_healthy("inst-2", t));
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-2", t));
+        }
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-2", t));
     }
 
     #[test]
@@ -944,6 +1004,18 @@ mod tests {
         assert!(
             !runtime::bad_versions_path().exists(),
             "failed U4-c preflight must not mutate quarantine state: {err}"
+        );
+
+        // Also verify recovery stop marker blocks auto-rollback (even with stale Running state).
+        std::fs::create_dir_all(&isolated_dir).unwrap();
+        crate::desktop_control::begin_recovery().unwrap();
+        crate::desktop_control::confirm_recovery_stop(false).unwrap();
+        assert!(runtime_manager::auto_rollback_to_verified_lkg(&state)
+            .await
+            .is_err());
+        assert_eq!(
+            crate::desktop_control::read().managed_runtime_desired_state,
+            ManagedRuntimeDesiredState::Stopped
         );
 
         match prev_root {

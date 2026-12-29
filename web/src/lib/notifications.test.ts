@@ -610,6 +610,27 @@ describe("H248 — grapheme-safe truncation, Markdown stripping & localized erro
       localizeNotificationError("模型返回了无效格式\n\nTraceback (most recent call last):\n  File \"x.py\""),
     ).toBe("模型返回了无效格式");
 
+    // Chinese Windows paths inside Tracebacks and single-newline stack frames must never leak.
+    expect(
+      localizeNotificationError(
+        "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nValueError: bad state",
+      ),
+    ).toBe("这次回复没有完成，点击查看详情");
+    expect(
+      localizeNotificationError(
+        "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nRateLimitError: 429 Too Many Requests",
+      ),
+    ).toBe("请求太频繁，被模型服务限流了");
+    expect(
+      localizeNotificationError(
+        "模型调用失败\nTraceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 1",
+      ),
+    ).toBe("模型调用失败");
+    expect(
+      localizeNotificationError("请求异常\n  at runTask (C:\\Users\\张三\\app.js:12:4)"),
+    ).toBe("请求异常");
+    expect(localizeNotificationError("连接已断开")).toBe("与内核的连接断开了");
+
     const action = decideNotification({
       event: completeEvent({
         status: "error",

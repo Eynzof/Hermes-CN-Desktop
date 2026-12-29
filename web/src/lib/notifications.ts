@@ -32,7 +32,8 @@ const MAX_DEDUPE_KEYS = 500;
 const PUA_START = 0xe000;
 const PUA_END = 0xf8ff;
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|heic|avif)(\?[^)\s]*)?$/i;
-const STACK_TRACE_RE = /^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|[A-Z]\w*(?:Error|Exception):)/i;
+const STACK_TRACE_RE =
+  /^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|panicked at\b|stack backtrace:|caused by:|[A-Z]\w*(?:Error|Exception):)/i;
 
 let graphemeSegmenter: Intl.Segmenter | undefined;
 
@@ -84,7 +85,7 @@ export function stripMarkdown(text: string): string {
     .replace(
       /(`+)([^`]*?)\1|[\uE000-\uF8FF]/g,
       (whole, _ticks: string | undefined, code: string | undefined) => {
-        if (kept.length > PUA_END - PUA_START) return code ?? "";
+        if (kept.length > PUA_END - PUA_START) return code ?? whole;
         kept.push(code ?? whole);
         return String.fromCharCode(PUA_START + kept.length - 1);
       },
@@ -163,9 +164,16 @@ function firstNonEmptyString(values: unknown[]): string | undefined {
   return undefined;
 }
 
-function firstParagraph(text: string): string {
-  const parts = text.split(/\r?\n[ \t]*\r?\n/);
-  return (parts[0] ?? text).trim();
+function extractErrorSummary(text: string): string {
+  const para = (text.split(/\r?\n[ \t]*\r?\n/)[0] ?? text).trim();
+  const kept: string[] = [];
+  for (const line of para.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (STACK_TRACE_RE.test(trimmed)) break;
+    kept.push(trimmed);
+  }
+  return kept.join(" ");
 }
 
 export function localizeNotificationError(detail: string | undefined): string {
@@ -174,16 +182,20 @@ export function localizeNotificationError(detail: string | undefined): string {
   if (!trimmed) return "这次回复没有完成，点击查看详情";
   const humanized = humanizeGatewayError(trimmed);
   if (humanized !== trimmed) return humanized;
-  const summary = firstParagraph(trimmed);
+  const summary = extractErrorSummary(trimmed);
+  if (!summary) {
+    const presented = presentError(trimmed);
+    return presented.title !== "这次回复出错了"
+      ? presented.title
+      : "这次回复没有完成，点击查看详情";
+  }
+  if (summary === "连接已断开") return "与内核的连接断开了";
   if (/[\u4e00-\u9fff]/.test(summary)) {
     const plain = stripMarkdown(summary);
     return plain || "这次回复没有完成，点击查看详情";
   }
   const presented = presentError(trimmed);
   if (presented.title !== "这次回复出错了") return presented.title;
-  if (!summary || STACK_TRACE_RE.test(summary)) {
-    return "这次回复没有完成，点击查看详情";
-  }
   const plain = stripMarkdown(summary);
   return plain || "这次回复没有完成，点击查看详情";
 }

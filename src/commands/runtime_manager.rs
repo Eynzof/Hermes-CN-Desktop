@@ -693,13 +693,21 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
         let inner = state.inner.lock()?;
         crate::connection::require_managed_mode(inner.connection_mode, "内核自动回滚")?;
     }
-    if desktop_control::read().managed_runtime_desired_state != ManagedRuntimeDesiredState::Running
-    {
+    let pre_lock_control = desktop_control::control_for_start()?;
+    if pre_lock_control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
         return Err(AppError::RuntimeUnavailable(
             "托管内核已停止，跳过自动回滚".to_string(),
         ));
     }
     let lock = LifecycleLock::acquire().await?;
+    // Re-check desktop control state AFTER acquiring LifecycleLock to eliminate
+    // cross-process TOCTOU against explicit stop or host recovery markers.
+    let control = desktop_control::control_for_start()?;
+    if control.managed_runtime_desired_state != ManagedRuntimeDesiredState::Running {
+        return Err(AppError::RuntimeUnavailable(
+            "托管内核已停止，跳过自动回滚".to_string(),
+        ));
+    }
     let preflight = LaunchEnv::acquire()?;
     preflight.validate()?;
     let (current, target) = preflight
@@ -708,11 +716,6 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
         .map_err(AppError::RuntimeUnavailable)?;
     let crashing_version = current.runtime_version.clone();
     let restored_version = target.runtime_version.clone();
-    if let Err(err) =
-        runtime::quarantine_runtime_version(&crashing_version, "crash-loop auto-rollback")
-    {
-        log::warn!("Failed to persist quarantined runtime version {crashing_version}: {err}");
-    }
     let result = replace_runtime_with(
         state,
         &lock,
@@ -728,7 +731,13 @@ pub(crate) async fn auto_rollback_to_verified_lkg(
                 .unwrap_or_else(|| "自动回滚至上一稳定内核失败".to_string()),
         ));
     }
-    desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
+    // Persist quarantine only AFTER replace_runtime_with cleanly publishes the
+    // rollback, so a failed preflight or drain never dirties runtime-bad-versions.json.
+    if let Err(err) =
+        runtime::quarantine_runtime_version(&crashing_version, "crash-loop auto-rollback")
+    {
+        log::warn!("Failed to persist quarantined runtime version {crashing_version}: {err}");
+    }
     Ok(AutoRollbackOutcome {
         crashing_version,
         restored_version,

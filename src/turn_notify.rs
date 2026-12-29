@@ -319,7 +319,7 @@ fn strip_paired_delim(text: &str, delim: &str, word_bounded: bool) -> String {
         if text[i..].starts_with(delim) {
             let prev_char = text[..i].chars().next_back();
             let prev_ok = if word_bounded {
-                !prev_char.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '*')
+                !prev_char.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
             } else {
                 true
             };
@@ -342,7 +342,8 @@ fn strip_paired_delim(text: &str, delim: &str, word_bounded: bool) -> String {
                         !c.is_whitespace() && (!word_bounded || (c != '*' && c != '_'))
                     });
                     let after_ok = if word_bounded {
-                        !after_close.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '*')
+                        !after_close
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '*')
                     } else {
                         true
                     };
@@ -440,6 +441,7 @@ pub fn strip_markdown(text: &str) -> String {
     // Protect inline backtick code spans (and existing PUA characters) with PUA placeholders.
     let mut kept: Vec<String> = Vec::new();
     let mut held = String::with_capacity(joined.len());
+    let mut exhausted_tick_lens = std::collections::HashSet::<usize>::new();
     let bytes = joined.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -449,21 +451,26 @@ pub fn strip_markdown(text: &str) -> String {
                 ticks += 1;
             }
             let content_start = i + ticks;
-            let mut j = content_start;
             let mut closing = None;
-            while j < bytes.len() {
-                if bytes[j] == b'`' {
-                    let mut run = 0;
-                    while j + run < bytes.len() && bytes[j + run] == b'`' {
-                        run += 1;
+            if !exhausted_tick_lens.contains(&ticks) {
+                let mut j = content_start;
+                while j < bytes.len() {
+                    if bytes[j] == b'`' {
+                        let mut run = 0;
+                        while j + run < bytes.len() && bytes[j + run] == b'`' {
+                            run += 1;
+                        }
+                        if run == ticks {
+                            closing = Some(j);
+                            break;
+                        }
+                        j += run;
+                    } else {
+                        j += 1;
                     }
-                    if run == ticks {
-                        closing = Some(j);
-                        break;
-                    }
-                    j += run;
-                } else {
-                    j += 1;
+                }
+                if closing.is_none() {
+                    exhausted_tick_lens.insert(ticks);
                 }
             }
             if let Some(close) = closing {
@@ -476,6 +483,12 @@ pub fn strip_markdown(text: &str) -> String {
                     held.push_str(code);
                 }
                 i = close + ticks;
+                continue;
+            } else {
+                // Emit the full unmatched backtick run verbatim and skip past it to
+                // avoid re-pairing a suffix of the run or quadratic rescanning.
+                held.push_str(&joined[i..content_start]);
+                i = content_start;
                 continue;
             }
         }
@@ -634,7 +647,8 @@ fn grapheme_clusters(text: &str) -> Vec<&str> {
             ri_run = usize::from(is_regional_indicator(next));
         } else if is_regional_indicator(next) {
             ri_run += 1;
-        } else if !is_extend_or_modifier(next) {
+        } else {
+            // Per UAX #29 GB12/GB13, Extend or any non-RI breaks an RI pair chain.
             ri_run = 0;
         }
         prev = next;
@@ -794,51 +808,75 @@ static ERROR_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 static STACK_TRACE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|panicked at\b|[A-Z]\w*(?:Error|Exception):)"#,
+        r#"(?i)^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|panicked at\b|stack backtrace:|caused by:|[A-Z]\w*(?:Error|Exception):)"#,
     )
     .expect("valid stack trace regex")
 });
 
-fn first_paragraph(text: &str) -> &str {
+fn extract_error_summary(text: &str) -> String {
     let normalized_end = text
         .find("\n\n")
         .into_iter()
         .chain(text.find("\r\n\r\n"))
         .min();
-    match normalized_end {
+    let para = match normalized_end {
         Some(idx) => text[..idx].trim(),
         None => text.trim(),
+    };
+    let mut kept = Vec::new();
+    for line in para.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if STACK_TRACE_RE.is_match(trimmed) {
+            break;
+        }
+        kept.push(trimmed);
     }
+    kept.join(" ")
 }
 
 fn contains_cjk(text: &str) -> bool {
     text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
+fn match_error_rule(raw: &str) -> Option<&'static str> {
+    ERROR_RULES
+        .iter()
+        .find(|(pattern, _)| pattern.is_match(raw))
+        .map(|(_, localized)| *localized)
+}
+
 /// 将内核原始报错中文化为简洁单句（对齐 `web/src/lib/error-presentation.ts`），
-/// 并仅保留首段人类可读摘要，剥除堆栈与 Markdown 标记，按字素簇安全截断。
+/// 并仅保留堆栈前的首段人类可读摘要，剥除堆栈与 Markdown 标记，按字素簇安全截断。
 pub fn localize_error_detail(detail: Option<&str>) -> String {
     let Some(raw) = detail.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_ERROR_NOTICE.to_string();
     };
-    let summary = first_paragraph(raw);
-    if contains_cjk(summary) {
-        let plain = strip_markdown(summary);
+    let summary = extract_error_summary(raw);
+    // If the error opens directly with a stack trace / exception (even one containing
+    // Chinese Windows paths like `C:\Users\张三\agent.py`), never pass it through raw.
+    if summary.is_empty() {
+        return match_error_rule(raw)
+            .map(|localized| truncate_graphemes(localized, MAX_BODY_CHARS))
+            .unwrap_or_else(|| DEFAULT_ERROR_NOTICE.to_string());
+    }
+    if summary == "连接已断开" {
+        return "与内核的连接断开了".to_string();
+    }
+    if contains_cjk(&summary) {
+        let plain = strip_markdown(&summary);
         return if plain.is_empty() {
             DEFAULT_ERROR_NOTICE.to_string()
         } else {
             truncate_graphemes(&plain, MAX_BODY_CHARS)
         };
     }
-    for (pattern, localized) in ERROR_RULES.iter() {
-        if pattern.is_match(raw) {
-            return truncate_graphemes(localized, MAX_BODY_CHARS);
-        }
+    if let Some(localized) = match_error_rule(raw) {
+        return truncate_graphemes(localized, MAX_BODY_CHARS);
     }
-    if summary.is_empty() || STACK_TRACE_RE.is_match(summary) {
-        return DEFAULT_ERROR_NOTICE.to_string();
-    }
-    let plain = strip_markdown(summary);
+    let plain = strip_markdown(&summary);
     if plain.is_empty() {
         DEFAULT_ERROR_NOTICE.to_string()
     } else {
@@ -1498,6 +1536,37 @@ mod tests {
             )),
             "自定义提示 报错 err_code"
         );
+
+        // Single-newline stack frames and Chinese Windows user paths must never leak.
+        assert_eq!(
+            localize_error_detail(Some(
+                "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nValueError: bad state"
+            )),
+            "这次回复没有完成，点击查看详情"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "Traceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 42\nRateLimitError: 429 Too Many Requests"
+            )),
+            "请求太频繁，被模型服务限流了"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "自定义中文报错\nTraceback (most recent call last):\n  File \"C:\\Users\\张三\\agent.py\", line 1"
+            )),
+            "自定义中文报错"
+        );
+        assert_eq!(
+            localize_error_detail(Some(
+                "请求异常\n  at runTask (C:\\Users\\张三\\app.js:10:2)"
+            )),
+            "请求异常"
+        );
+        // Bare Chinese disconnect signal maps cleanly via error rule.
+        assert_eq!(
+            localize_error_detail(Some("连接已断开")),
+            "与内核的连接断开了"
+        );
     }
 
     #[test]
@@ -1516,10 +1585,22 @@ mod tests {
             prompt_summary("帮我查 **登录** 里的 `foo_bar` 和 `**raw**`").as_deref(),
             Some("帮我查 登录 里的 foo_bar 和 **raw**")
         );
+        // CJK-adjacent italic matches JS \w boundary while ASCII snake_case stays intact.
+        assert_eq!(
+            strip_markdown("测试_斜体_文本 和 foo_bar"),
+            "测试斜体文本 和 foo_bar"
+        );
+        // Unclosed multi-backtick runs remain verbatim without re-pairing a suffix.
+        assert_eq!(
+            strip_markdown("prefix ```unclosed `ok`"),
+            "prefix ```unclosed ok"
+        );
     }
 
     #[test]
     fn truncate_graphemes_never_splits_flags_skin_tones_or_zwj_sequences() {
+        // UAX #29 GB12/GB13: Extend breaks an RI pair chain.
+        assert_eq!(grapheme_clusters("🇨\u{0301}🇳"), vec!["🇨\u{0301}", "🇳"]);
         // Flag emoji 🇨🇳 (2 code points): 118 + 2 + 1 = 121 > 120, budget = 119 -> drop whole flag.
         let flag_input = format!("{}🇨🇳z", "a".repeat(118));
         let flag_cut = truncate_graphemes(&flag_input, 120);

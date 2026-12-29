@@ -875,10 +875,56 @@ pub fn read_last_good_record() -> Option<LastGoodRuntimeRecord> {
 /// after it has survived the supervisor's stability window (`HEALTHY_WINDOW = 60s`).
 /// Also removes the version from `runtime-bad-versions.json` if it was previously
 /// quarantined.
+///
+/// Refuses to promote dev `local-source` runtimes, records whose paths escape
+/// `versions_root()`, or records that disagree with a live `managed-gateway-owner.json`
+/// provenance file.
 pub fn promote_current_runtime_to_lkg() -> Result<Option<LastGoodRuntimeRecord>, String> {
     let Some(current) = read_current_record() else {
         return Ok(None);
     };
+    if current.source == "local-source" {
+        log::debug!(
+            "Skipping LKG promotion for local-source dev runtime {}",
+            current.runtime_version
+        );
+        return Ok(None);
+    }
+    let managed_versions = ensure_managed_subdir(&versions_root(), "versions")?;
+    let canonical_path = Path::new(&current.path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize runtime path for LKG promotion: {e}"))?;
+    let canonical_exe = Path::new(&current.executable_path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize executable path for LKG promotion: {e}"))?;
+    if !canonical_path.starts_with(&managed_versions) || !canonical_exe.starts_with(&canonical_path)
+    {
+        log::warn!(
+            "Skipping LKG promotion: runtime {} path {} is outside managed versions dir {}",
+            current.runtime_version,
+            canonical_path.display(),
+            managed_versions.display()
+        );
+        return Ok(None);
+    }
+    let owner_path = managed_host_state_dir().join("managed-gateway-owner.json");
+    if let Some(owner) = read_json_file::<serde_json::Value>(&owner_path) {
+        if let Some(owner_version) = owner
+            .get("runtime_version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if owner_version != current.runtime_version {
+                log::warn!(
+                    "Skipping LKG promotion: active gateway owner version {} differs from current.json {}",
+                    owner_version,
+                    current.runtime_version
+                );
+                return Ok(None);
+            }
+        }
+    }
     let _ = clear_quarantined_version(&current.runtime_version);
     if let Some(existing) = read_last_good_record() {
         if existing.runtime_version == current.runtime_version
@@ -2624,6 +2670,17 @@ pub(crate) fn bundled_replacement_needed(resources: Option<&Path>) -> bool {
     if current.source == "local-source" && preserve_local_source_runtime() {
         return false;
     }
+    if Path::new(&current.executable_path).is_file()
+        && !is_version_quarantined(&current.runtime_version)
+        && is_version_quarantined(&bundle.runtime_version)
+    {
+        log::warn!(
+            "Skipping bundled runtime {} because it is quarantined in runtime-bad-versions.json while current {} is healthy",
+            bundle.runtime_version,
+            current.runtime_version
+        );
+        return false;
+    }
     !bundled_runtime_would_downgrade(&current, &bundle)
         && (current.runtime_version != bundle.runtime_version
             || current
@@ -2808,6 +2865,22 @@ pub async fn install_bundled_runtime_if_needed(
                 };
             }
             if Path::new(&current.executable_path).is_file()
+                && !is_version_quarantined(&current.runtime_version)
+                && is_version_quarantined(&manifest.runtime_version)
+            {
+                log::warn!(
+                    "Preserving active runtime {} and skipping quarantined bundled runtime {}",
+                    current.runtime_version,
+                    manifest.runtime_version,
+                );
+                return RuntimeInstallUpdateResult {
+                    ok: true,
+                    installed: None,
+                    previous: Some(current),
+                    error: None,
+                };
+            }
+            if Path::new(&current.executable_path).is_file()
                 && bundled_runtime_would_downgrade(&current, &manifest)
             {
                 log::info!(
@@ -2892,6 +2965,13 @@ async fn prepare_update(resolved: &RuntimeUpdateManifest, reinstall: bool) -> Re
 }
 
 pub fn runtime_candidate_is_newer(manifest: &RuntimeUpdateManifest) -> bool {
+    if is_version_quarantined(&manifest.runtime_version) {
+        log::warn!(
+            "Skipping quarantined runtime update candidate {}",
+            manifest.runtime_version
+        );
+        return false;
+    }
     let Some(current) = read_current_record() else {
         return true;
     };
@@ -3041,6 +3121,18 @@ fn rollback_candidate() -> RuntimeInstallUpdateResult {
         }
     };
 
+    if is_version_quarantined(&prev_runtime_version) {
+        return RuntimeInstallUpdateResult {
+            ok: false,
+            installed: None,
+            previous: Some(current),
+            error: Some(format!(
+                "Previous runtime version {} is quarantined due to repeated crashes",
+                prev_runtime_version
+            )),
+        };
+    }
+
     match rollback_candidate_for_version(&current, &prev_runtime_version) {
         Ok(installed) => RuntimeInstallUpdateResult {
             ok: true,
@@ -3076,7 +3168,10 @@ pub(crate) fn verified_lkg_rollback_candidate(
             lkg.runtime_version
         ));
     }
-    let target = rollback_candidate_for_version(&current, &lkg.runtime_version)?;
+    let mut target = rollback_candidate_for_version(&current, &lkg.runtime_version)?;
+    // Clear previous_runtime_version on auto-rollback so manual rollback never
+    // points back to the crash-looping version we just evacuated from.
+    target.previous_runtime_version = None;
     Ok((current, target))
 }
 
@@ -6380,11 +6475,12 @@ esac
         // Promotion clears any prior quarantine for that newly-verified version.
         assert!(!is_version_quarantined("1.0.3-cn.16"));
 
-        // 3. Upgrade to v17 (crashing version). Verified LKG candidate is v16.
+        // 3. Upgrade to v17 (crashing version). Verified LKG candidate is v16 and clears previous.
         seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.16"));
         let (crashing, target) = verified_lkg_rollback_candidate().unwrap();
         assert_eq!(crashing.runtime_version, "1.0.3-cn.17");
         assert_eq!(target.runtime_version, "1.0.3-cn.16");
+        assert_eq!(target.previous_runtime_version, None);
 
         // 4. Quarantine v17 and switch current back to v16 -> no rollback ping-pong!
         quarantine_runtime_version("1.0.3-cn.17", "crash-loop auto-rollback").unwrap();
@@ -6398,11 +6494,133 @@ esac
         // LKG matches current -> refuses to roll back again.
         assert!(verified_lkg_rollback_candidate().is_err());
 
+        // Manual rollback_candidate also refuses a quarantined previous version.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", Some("1.0.3-cn.17"));
+        let manual = rollback_candidate();
+        assert!(!manual.ok);
+        assert!(
+            manual
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("quarantined"),
+            "{:?}",
+            manual.error
+        );
+
         // 5. Quarantining the LKG version itself also blocks auto-rollback.
         seed_test_version_on_disk(root.path(), "1.0.3-cn.18", Some("1.0.3-cn.16"));
         quarantine_runtime_version("1.0.3-cn.16", "lkg-also-failed").unwrap();
         let err = verified_lkg_rollback_candidate().unwrap_err();
         assert!(err.contains("quarantined"), "{err}");
+
+        match prev_env {
+            Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn quarantined_versions_are_skipped_by_bundled_and_update_checks() {
+        let root = TempDir::new().unwrap();
+        let resources = TempDir::new().unwrap();
+        let prev_env = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+
+        // Active healthy LKG v16; v17 is quarantined after crash-loop auto-rollback.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        quarantine_runtime_version("1.0.3-cn.17", "crash-loop auto-rollback").unwrap();
+
+        let bundled_manifest = RuntimeUpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            channel: DEFAULT_CHANNEL.to_string(),
+            runtime_version: "1.0.3-cn.17".to_string(),
+            kernel_version: "1.0.3".to_string(),
+            runtime_flavor: "cn".to_string(),
+            runtime_revision: 17,
+            platform: current_platform().to_string(),
+            arch: current_arch().to_string(),
+            artifact_url: "https://example.invalid/runtime.zip".to_string(),
+            sha256: "a".repeat(64),
+            signature: "sig".to_string(),
+            source_repo: "Eynzof/Hermes-CN-Core".to_string(),
+            source_commit: "deadbeef".to_string(),
+            min_app_version: None,
+            created_at: None,
+        };
+        let bundled_dir = resources.path().join("bundled-runtime");
+        fs::create_dir_all(&bundled_dir).unwrap();
+        write_json_file(&bundled_dir.join(MANIFEST_FILE), &bundled_manifest).unwrap();
+        fs::write(bundled_dir.join("runtime.zip"), b"not-even-used").unwrap();
+
+        // Restart bundled probe must NOT overwrite healthy v16 with quarantined v17.
+        assert!(!bundled_replacement_needed(Some(resources.path())));
+        let install_res = install_bundled_runtime_if_needed(Some(resources.path())).await;
+        assert!(install_res.ok, "{:?}", install_res.error);
+        assert!(install_res.installed.is_none());
+        assert_eq!(
+            read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+
+        // Online update check must also skip quarantined v17 while accepting newer v18.
+        assert!(!runtime_candidate_is_newer(&bundled_manifest));
+        let mut newer_clean = bundled_manifest.clone();
+        newer_clean.runtime_version = "1.0.3-cn.18".to_string();
+        newer_clean.runtime_revision = 18;
+        assert!(runtime_candidate_is_newer(&newer_clean));
+
+        match prev_env {
+            Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(RUNTIME_ROOT_ENV),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn promote_lkg_rejects_local_source_outside_versions_and_owner_mismatch() {
+        let root = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let prev_env = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+
+        // 1. local-source dev runtime must never be promoted to LKG.
+        let mut local = seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        local.source = "local-source".to_string();
+        write_json_file(&root.path().join(CURRENT_FILE), &local).unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // 2. Runtime outside versions_root() must never be promoted to LKG.
+        let outside_exe = outside.path().join("hermes-agent-cn-runtime");
+        fs::write(&outside_exe, b"stub").unwrap();
+        let mut escaped = seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        escaped.path = outside.path().to_string_lossy().to_string();
+        escaped.executable_path = outside_exe.to_string_lossy().to_string();
+        write_json_file(&root.path().join(CURRENT_FILE), &escaped).unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // 3. Mismatched live managed-gateway-owner.json blocks LKG promotion.
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", None);
+        let owner_path = managed_host_state_dir().join("managed-gateway-owner.json");
+        write_json_file(
+            &owner_path,
+            &serde_json::json!({"runtime_version": "1.0.3-cn.16"}),
+        )
+        .unwrap();
+        assert_eq!(promote_current_runtime_to_lkg().unwrap(), None);
+        assert!(!last_good_record_path().exists());
+
+        // Matching owner version permits promotion.
+        write_json_file(
+            &owner_path,
+            &serde_json::json!({"runtime_version": "1.0.3-cn.17"}),
+        )
+        .unwrap();
+        let promoted = promote_current_runtime_to_lkg().unwrap().unwrap();
+        assert_eq!(promoted.runtime_version, "1.0.3-cn.17");
 
         match prev_env {
             Some(v) => std::env::set_var(RUNTIME_ROOT_ENV, v),

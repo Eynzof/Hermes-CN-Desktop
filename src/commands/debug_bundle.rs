@@ -70,7 +70,7 @@ static QUERY_VALUE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\A[^&\s#"']+"#).expect("valid query value regex"));
 static URL_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b([a-z][a-z0-9+.-]*://(?:[^/\s?#"<>'`]+@)?(\[[0-9a-f:]+\](?::\d+)?|[^/\s?#"<>'`:]+(?::\d+)?)[^\s?#"<>'`]*)\?(<query>|[^\s#"<>'`,;\)\]}]+)"#,
+        r#"(?i)\b([a-z][a-z0-9+.-]*://(?:[^/\\\s?#"<>'`]+@)?(\[[0-9a-f:]+\](?::\d+)?|[^/\\\s?#"<>'`:]+(?::\d+)?)[^\\\s?#"<>'`]*)\?(<query>|[^\\\s#"<>'`,;\)\]}]+)"#,
     )
     .expect("valid URL query regex")
 });
@@ -96,7 +96,7 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static EMAIL_SLUG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(^|[^A-Za-z0-9_.-])[A-Za-z0-9._+]+-(?:gmail|googlemail|outlook|hotmail|live|icloud|yahoo|qq|163|126|foxmail|sina|sohu|aliyun|yeah|proton|protonmail|fastmail|zoho|yandex|gmx|hey)-(?:com|net|org|cn|me|io|co|jp|uk|de|fr|ru|tw|hk)($|[^A-Za-z0-9_-])",
+        r"(?i)(^|[^A-Za-z0-9_.-])[A-Za-z0-9._+]+-(?:(?:gmail|googlemail|outlook|hotmail|icloud|yahoo|qq|163|126|foxmail|protonmail|fastmail)-com|(?:proton|icloud)-me|(?:163|126)-net|qq-cn)($|[^A-Za-z0-9_-])",
     )
     .expect("valid email slug regex")
 });
@@ -1045,7 +1045,7 @@ fn sanitize_component(value: &str) -> String {
     let out = value
         .chars()
         .map(|c| match c {
-            '/' | '\\' | '\0' => '_',
+            '/' | '\\' | '\0' | '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
             c => c,
         })
@@ -1391,5 +1391,32 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             None => std::env::remove_var("HOME"),
         }
         assert_eq!(out, "path=<home>/hermes/logs/app.log");
+    }
+
+    #[test]
+    fn escaped_json_url_queries_stay_valid_json_and_zip_entries_are_windows_safe() {
+        let escaped = r#"{"payload":"{\"url\":\"https://example.com/cb?code=secret&state=123\",\"host\":\"mirror-aliyun-cn\",\"stream\":\"stream-live-io\"}"}"#;
+        let scrubbed = redact_text(escaped);
+        let outer: Value =
+            serde_json::from_str(&scrubbed).expect("outer JSON must stay valid after scrubbing");
+        let inner_raw = outer["payload"].as_str().unwrap();
+        let inner: Value =
+            serde_json::from_str(inner_raw).expect("inner escaped JSON must stay valid");
+        assert_eq!(inner["url"], "https://example.com/cb?<query>");
+        assert_eq!(inner["host"], "mirror-aliyun-cn");
+        assert_eq!(inner["stream"], "stream-live-io");
+
+        // Windows-illegal characters introduced by placeholders (<email>, <home>, ?<query>)
+        // must be sanitized in zip entry paths.
+        let safe = safe_entry_name(&redact_text(
+            "logs/alice@example.com/cb?code=secret/app.log",
+        ));
+        assert!(
+            !safe
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')),
+            "zip entry contains Windows-illegal chars: {safe}"
+        );
+        assert_eq!(safe, "logs/_email_/cb_code=secret/app.log");
     }
 }

@@ -67,7 +67,6 @@ pub fn spawn(app: AppHandle) {
                             d.as_millis()
                         );
                     }
-                    crate::supervisor::note_system_resume();
                     let _ = app.emit("system-resume", ());
                     trigger_backend_wake(&app, "system_resume", true);
                 }
