@@ -11,8 +11,12 @@ import { useConfig, useConfigDefaults, useConfigSchema, useSaveConfig } from "@/
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { isYoloModeSupported, useSetYoloMode, useYoloMode } from "@/hooks/use-yolo-mode";
 import {
+  CLASSIC_MODE_KEYS,
+  classicModeAtom,
+  classicModeEnabledCount,
   composerSubmitShortcutAtom,
   discreteWheelSmoothAtom,
+  isClassicModeAllOn,
   notifyOnApprovalAtom,
   notifyOnCompleteAtom,
   notifyOnCronAtom,
@@ -22,7 +26,10 @@ import {
   profileSwitchingAtom,
   showReasoningAtom,
   telemetryEnabledAtom,
+  type ClassicModeFlagKey,
+  type ClassicModePrefs,
 } from "@/stores/ui";
+import { useOptimisticPref } from "@/hooks/use-optimistic-pref";
 import { playChime, shouldPlayFallbackSound } from "@/lib/notifications";
 import { openExternalUrl } from "@/lib/external-links";
 import {
@@ -39,6 +46,7 @@ import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemet
 import { detectHostOS } from "@/lib/runtime";
 import { ArtifactSandboxOfflineSetting } from "@/components/artifacts/artifact-sandbox-setting";
 import s from "../settings.module.css";
+import localStyles from "./general-and-approval.module.css";
 import { RadioGroup, Row, getNestedValue, type SettingsSectionProps } from "./shared";
 
 function RouteLinkButton({ to, children }: { to: string; children: string }) {
@@ -65,6 +73,143 @@ function RouterNavButton({ to, children }: { to: string; children: string }) {
     <Button type="button" variant="outline" onClick={() => navigate(to)}>
       {children}
     </Button>
+  );
+}
+
+const CLASSIC_MODE_ITEMS: readonly {
+  key: ClassicModeFlagKey;
+  label: string;
+  sub: string;
+}[] = [
+  {
+    key: "escStopsGeneration",
+    label: "Esc 停止生成",
+    sub: "运行中按 Esc 立即停止当前回复；搜索框打开、页面有选中文本或中文输入法组词中绝不触发。",
+  },
+  {
+    key: "alwaysShowStopButton",
+    label: "运行中常显停止按钮",
+    sub: "模型生成或调用工具期间始终保留独立的停止按钮，方便随时打断。",
+  },
+  {
+    key: "keepMultilineOnBlur",
+    label: "输入框失焦为空保持多行高度",
+    sub: "清空输入框并移开焦点后维持当前多行高度，不再自动收起为单行。",
+  },
+  {
+    key: "disableMessageMotion",
+    label: "关闭消息出现动效",
+    sub: "关闭消息淡入与过渡动画，追求极致跟手与即时反馈。",
+  },
+  {
+    key: "instantModelPicker",
+    label: "模型选择器点选即生效",
+    sub: "在模型选择器中单击模型后立即应用并关闭面板，省去多余确认步骤。",
+  },
+];
+
+function ClassicSwitch({
+  checked,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  label: string;
+  onToggle: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={localStyles.classicSwitch}
+      onClick={() => onToggle(!checked)}
+    >
+      <span className={localStyles.classicSwitchThumb} aria-hidden="true" />
+    </button>
+  );
+}
+
+function ClassicModeSection() {
+  const [storedClassicMode, setStoredClassicMode] = useAtom(classicModeAtom);
+  const classicPref = useOptimisticPref<ClassicModePrefs>({
+    value: storedClassicMode,
+    onCommit: (next) => {
+      setStoredClassicMode(next);
+    },
+    isEqual: (a, b) => CLASSIC_MODE_KEYS.every((key) => a[key] === b[key]),
+  });
+
+  const prefs = classicPref.value;
+  const enabledCount = classicModeEnabledCount(prefs);
+  const allOn = isClassicModeAllOn(prefs);
+
+  const handleToggleAll = (nextOn: boolean) => {
+    void classicPref.set({
+      escStopsGeneration: nextOn,
+      alwaysShowStopButton: nextOn,
+      keepMultilineOnBlur: nextOn,
+      disableMessageMotion: nextOn,
+      instantModelPicker: nextOn,
+    });
+  };
+
+  const handleToggleFlag = (key: ClassicModeFlagKey, nextOn: boolean) => {
+    void classicPref.set({
+      ...prefs,
+      [key]: nextOn,
+    });
+  };
+
+  return (
+    <section className={s.commonGroup} data-testid="classic-mode-section">
+      <h3 className={s.commonGroupTitle}>经典交互模式</h3>
+      <div className={localStyles.classicBox}>
+        <div className={localStyles.classicMasterRow}>
+          <div className={localStyles.classicMasterLead}>
+            <div className={localStyles.classicMasterTitle}>
+              <span>经典交互模式</span>
+              <span
+                className={localStyles.classicCountBadge}
+                data-active={enabledCount > 0 ? "true" : undefined}
+                data-testid="classic-mode-count"
+              >
+                {allOn
+                  ? "已全部开启"
+                  : enabledCount > 0
+                    ? `已开启 ${enabledCount}/${CLASSIC_MODE_KEYS.length} 项`
+                    : "默认模式"}
+              </span>
+            </div>
+            <p className={localStyles.classicMasterSub}>
+              面向高频键盘操作与传统终端/编辑器习惯的独立开关箱；可一键全开，也可按需逐项勾选。
+            </p>
+          </div>
+          <ClassicSwitch
+            checked={allOn}
+            label="全部开启经典交互模式"
+            onToggle={handleToggleAll}
+          />
+        </div>
+        <div className={localStyles.classicItems}>
+          {CLASSIC_MODE_ITEMS.map((item) => (
+            <Row
+              key={item.key}
+              label={item.label}
+              sub={item.sub}
+              right={(
+                <ClassicSwitch
+                  checked={prefs[item.key]}
+                  label={item.label}
+                  onToggle={(nextOn) => handleToggleFlag(item.key, nextOn)}
+                />
+              )}
+            />
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -107,6 +252,8 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
           )}
         </div>
       </section>
+
+      <ClassicModeSection />
 
       <section className={s.commonGroup}>
         <h3 className={s.commonGroupTitle}>开机自启与后台保活</h3>

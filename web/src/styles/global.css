@@ -172,3 +172,26 @@ body[data-hermes-window-type="electron"] [data-window-drag] {
 body[data-hermes-window-type="electron"] :where(button, input, textarea, select, a, [role="button"]) {
   -webkit-app-region: no-drag;
 }
+
+/* Classic mode: disable message entrance & send-transition motion immediately on initial boot (H247 1.11). */
+html[data-classic-no-motion="true"] {
+  --h-duration-instant: 0.01ms;
+  --h-duration-fast: 0.01ms;
+  --h-duration-normal: 0.01ms;
+  --h-duration-slow: 0.01ms;
+  --h-rail-move-duration: 0ms;
+}
+
+html[data-classic-no-motion="true"] :where(
+  [data-part="timeline-item"],
+  [data-part="message-row"],
+  [data-part="message-bubble"],
+  [data-send-enter],
+  [data-send-stagger],
+  [data-markdown-surface="message"] *
+) {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

@@ -1,0 +1,96 @@
+.noticeRoot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+}
+
+.noticeRoot[data-settled="true"] {
+  opacity: 0.78;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+}
+
+.repeatBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 var(--h-space-2);
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-color-danger-border);
+  background: var(--h-color-danger-bg);
+  color: var(--h-color-danger-fg);
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.actionsRow {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-3);
+  flex-wrap: wrap;
+  margin-top: var(--h-space-2);
+}
+
+.primaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  height: 28px;
+  padding: 0 var(--h-space-3);
+  border: 1px solid var(--h-accent);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-accent);
+  color: var(--h-accent-contrast);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-sm);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.primaryBtn:hover {
+  background: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+  border-color: color-mix(in srgb, var(--h-accent) 88%, var(--h-bg-pane));
+}
+
+.secondaryLink {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  height: 28px;
+  padding: 0 var(--h-space-1);
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.secondaryLink:hover {
+  color: var(--h-text);
+}
+
+.actionFeedback {
+  margin-top: var(--h-space-1);
+  font-size: var(--h-font-size-xs);
+  color: var(--h-color-success-fg);
+}
+
+.foldedList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-2);
+}

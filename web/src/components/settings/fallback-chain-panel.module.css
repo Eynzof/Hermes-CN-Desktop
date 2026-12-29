@@ -204,3 +204,100 @@
   color: var(--h-ok);
   font-weight: 500;
 }
+
+.cacheWaitBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-2);
+  padding: var(--h-space-3);
+  border: 1px solid var(--h-line-soft);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+}
+
+.cacheWaitHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-3);
+  flex-wrap: wrap;
+}
+
+.cacheWaitTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+}
+
+.cacheWaitTitle {
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+  color: var(--h-text);
+}
+
+.cacheWaitCustomBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--h-space-2);
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-xs);
+}
+
+.cacheWaitPresets {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--h-space-1);
+  padding: var(--h-space-1);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
+}
+
+.cacheWaitPresetBtn {
+  height: 24px;
+  padding: 0 var(--h-space-2);
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: var(--h-font-size-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cacheWaitPresetBtn:hover:not(:disabled) {
+  color: var(--h-text);
+}
+
+.cacheWaitPresetBtn[data-active="true"] {
+  background: var(--h-bg-thumb);
+  color: var(--h-text);
+  box-shadow: var(--h-shadow-thumb);
+  font-weight: 600;
+}
+
+.cacheWaitPresetBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cacheWaitHint {
+  margin: 0;
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  color: var(--h-text-3);
+}
+
+.saveActionBtn {
+  height: 28px;
+  padding: 0 var(--h-space-3);
+  border-radius: var(--h-radius-sm);
+  font-size: var(--h-font-size-xs);
+  font-weight: 600;
+}
