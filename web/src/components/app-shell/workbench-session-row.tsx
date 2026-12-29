@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { useAtomValue } from "jotai";
 import {
   ChatArchiveIcon,
   ChatUnarchiveIcon,
@@ -17,6 +18,7 @@ import type { SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { resolveWorkbenchSemanticStatus } from "@/lib/workbench-session-summary";
 import type { WorkbenchDisplayMode } from "@/lib/workbench-view-prefs";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import type { PendingArchiveEntry } from "./use-pending-archive-queue";
 import {
   SessionPlatformOriginIndicator,
@@ -92,6 +94,9 @@ function WorkbenchSessionRowInner({
 }: WorkbenchSessionRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLSpanElement | null>(null);
+  const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
+  const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
+  const sidebarHidden = sidebarCollapsed && !sidebarPeeking;
   const [expandedTitleRect, setExpandedTitleRect] = useState<{
     top: number;
     left: number;
@@ -148,26 +153,33 @@ function WorkbenchSessionRowInner({
   }, []);
 
   const revealExpandedTitleIfTruncated = useCallback(() => {
-    if (isArchiving || contextMenuOpen) return;
+    if (isArchiving || contextMenuOpen || sidebarHidden) return;
     const el = titleRef.current;
     if (!el || el.scrollWidth <= el.clientWidth + 1) {
       setExpandedTitleRect(null);
       return;
     }
     const rect = el.getBoundingClientRect();
+    const chipHeight = 30;
     const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1280;
-    const maxWidth = Math.max(rect.width, Math.min(480, Math.max(120, viewportWidth - rect.left - 16)));
-    setExpandedTitleRect({
-      top: Math.max(4, Math.round(rect.top - 4)),
-      left: Math.max(4, Math.round(rect.left - 8)),
-      minWidth: Math.round(rect.width + 16),
-      maxWidth: Math.round(maxWidth + 16),
-    });
-  }, [contextMenuOpen, isArchiving]);
+    const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 800;
+    const maxLeft = Math.max(4, viewportWidth - 8);
+    const left = Math.min(Math.max(4, Math.round(rect.left - 8)), maxLeft);
+    const availableWidth = Math.max(0, viewportWidth - left - 8);
+    const maxWidth = Math.min(480, availableWidth);
+    const minWidth = Math.min(Math.round(rect.width + 16), maxWidth);
+    // Anchor strictly above the title (flipping below near the top edge) so the
+    // non-interactive chip never visually covers `.topActions` / quick-archive buttons.
+    const aboveTop = Math.round(rect.top - chipHeight - 4);
+    const rawTop = aboveTop >= 4 ? aboveTop : Math.round(rect.bottom + 4);
+    const maxTop = Math.max(4, viewportHeight - chipHeight - 4);
+    const top = Math.min(Math.max(4, rawTop), maxTop);
+    setExpandedTitleRect({ top, left, minWidth, maxWidth });
+  }, [contextMenuOpen, isArchiving, sidebarHidden]);
 
   useEffect(() => {
-    if (isArchiving || contextMenuOpen) setExpandedTitleRect(null);
-  }, [contextMenuOpen, isArchiving, title]);
+    if (isArchiving || contextMenuOpen || sidebarHidden) setExpandedTitleRect(null);
+  }, [contextMenuOpen, isArchiving, sidebarHidden, title]);
 
   useEffect(() => {
     if (!expandedTitleRect) return;
@@ -190,6 +202,9 @@ function WorkbenchSessionRowInner({
   const handleHover = () => {
     if (isArchiving) return;
     onHover?.(session);
+  };
+  const handleTitleMouseEnter = () => {
+    if (isArchiving) return;
     revealExpandedTitleIfTruncated();
   };
   const handlePointerDown = () => {
@@ -214,6 +229,7 @@ function WorkbenchSessionRowInner({
   const renderQuickArchiveButton = () => (
     <div
       className={r.topActions}
+      onMouseEnter={hideExpandedTitle}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
@@ -409,7 +425,13 @@ function WorkbenchSessionRowInner({
           ) : (
             <SessionPlatformOriginIndicator session={session} showLocalIcon={false} />
           )}
-          <span ref={titleRef} className={r.title} title={expandedTitleRect ? undefined : title}>
+          <span
+            ref={titleRef}
+            className={r.title}
+            title={expandedTitleRect ? undefined : title}
+            onMouseEnter={handleTitleMouseEnter}
+            onMouseLeave={hideExpandedTitle}
+          >
             {title}
           </span>
           {unread && !active ? <SessionUnreadDot /> : null}
@@ -484,7 +506,13 @@ function WorkbenchSessionRowInner({
           ) : (
             <SessionPlatformOriginIndicator session={session} showLocalIcon />
           )}
-          <span ref={titleRef} className={r.title} title={expandedTitleRect ? undefined : title}>
+          <span
+            ref={titleRef}
+            className={r.title}
+            title={expandedTitleRect ? undefined : title}
+            onMouseEnter={handleTitleMouseEnter}
+            onMouseLeave={hideExpandedTitle}
+          >
             {title}
           </span>
           {unread && !active ? <SessionUnreadDot /> : null}

@@ -3,7 +3,7 @@ import { getSoftwareUpdateState } from "./software-update";
 import { readUiValue, removeUiValue, writeUiValue } from "./ui-store";
 
 export type FeatureStage = "beta" | "experimental";
-export type ReleaseChannel = "stable" | "canary" | "beta" | "dev";
+export type ReleaseChannel = "stable" | "canary" | "beta" | "prototype" | "dev";
 
 export interface FeatureSpec {
   readonly stage: FeatureStage;
@@ -55,6 +55,8 @@ export type ExperimentalFeatureOverrides = Record<string, boolean>;
 export interface ResolveReleaseChannelOptions {
   version?: string;
   updateChannel?: string;
+  /** Override Vite/runtime dev detection for deterministic unit tests. */
+  development?: boolean;
 }
 
 export interface FeatureEvalOptions {
@@ -78,33 +80,50 @@ function hasFeatureKey(registry: Record<string, FeatureSpec>, id: string): boole
   return Object.prototype.hasOwnProperty.call(registry, id);
 }
 
+function mapKnownChannelName(raw: string | undefined): ReleaseChannel | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === "canary") return "canary";
+  if (normalized === "prototype") return "prototype";
+  if (normalized === "beta" || normalized === "alpha" || normalized === "rc") return "beta";
+  if (normalized === "dev") return "dev";
+  return null;
+}
+
 /**
- * Resolve the current desktop build channel (`stable` vs `canary` / `beta` / `dev`).
+ * Resolve the current desktop build channel (`stable` vs `canary` / `beta` / `prototype` / `dev`).
  *
- * Uses `DESKTOP_VERSION` from `build-info.ts` and the software-update channel snapshot
- * so pre-release builds automatically qualify as test channels while tagged release
- * builds resolve to `stable`.
+ * Uses `DESKTOP_VERSION` from `build-info.ts`, `getSoftwareUpdateState()`, and Vite `DEV`
+ * so local dev builds (`pnpm tauri:dev` / `pnpm web:dev`), `prototype`, and pre-release
+ * builds qualify as test channels while tagged stable builds resolve to `stable`.
  */
 export function resolveReleaseChannel(options?: ResolveReleaseChannelOptions): ReleaseChannel {
-  const rawUpdateChannel = options?.updateChannel?.trim().toLowerCase();
-  if (rawUpdateChannel === "canary") return "canary";
-  if (rawUpdateChannel === "beta" || rawUpdateChannel === "alpha" || rawUpdateChannel === "rc") {
-    return "beta";
-  }
-  if (rawUpdateChannel === "dev") return "dev";
+  const explicitChannel = mapKnownChannelName(options?.updateChannel);
+  if (explicitChannel) return explicitChannel;
 
-  const explicitVersion = options?.version !== undefined;
+  if (options?.development === true) return "dev";
+
+  const hasExplicitInputs =
+    options?.version !== undefined || options?.updateChannel !== undefined;
   const version = (options?.version ?? DESKTOP_VERSION).trim();
   if (/-canary(?:\b|[.\-_])/i.test(version) || /\bcanary\b/i.test(version)) return "canary";
+  if (/-prototype(?:\b|[.\-_])/i.test(version) || /\bprototype\b/i.test(version)) return "prototype";
   if (/-(?:beta|alpha|rc)(?:\b|[.\-_])/i.test(version)) return "beta";
-  if (!version || version === UNKNOWN_VALUE || version === "unknown" || /(?:^|[-.])dev(?:\b|[.\-_])/i.test(version)) {
+  if (
+    !version ||
+    version === UNKNOWN_VALUE ||
+    version === "unknown" ||
+    /(?:^|[-.])dev(?:\b|[.\-_])/i.test(version)
+  ) {
     return "dev";
   }
 
-  if (!explicitVersion && options?.updateChannel === undefined) {
-    const liveChannel = getSoftwareUpdateState().channel?.trim().toLowerCase();
-    if (liveChannel === "canary") return "canary";
-    if (liveChannel === "beta" || liveChannel === "alpha" || liveChannel === "rc") return "beta";
+  if (!hasExplicitInputs) {
+    const updateState = getSoftwareUpdateState();
+    const liveChannel = mapKnownChannelName(updateState.channel);
+    if (liveChannel) return liveChannel;
+    if (updateState.development === true) return "dev";
+    if (options?.development !== false && Boolean(import.meta.env?.DEV)) return "dev";
   }
 
   return "stable";

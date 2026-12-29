@@ -20,6 +20,8 @@ import {
 export const DEFAULT_FREEZE_LEAVE_DEBOUNCE_MS = 250;
 export const DEFAULT_FREEZE_SCROLL_SETTLE_MS = 250;
 
+const pinnedTopItemKey = (item: PinnedTopRenderItem): string => item.topId;
+
 export interface HoverFrozenOrderOptions {
   /** When true, keep the captured key order instead of adopting incoming reorders. */
   frozen: boolean;
@@ -118,7 +120,7 @@ export function useHoverFrozenPinnedTopItems(
   items: readonly PinnedTopRenderItem[],
   options: HoverFrozenOrderOptions,
 ): PinnedTopRenderItem[] {
-  const topFrozen = useHoverFrozenOrder(items, (item) => item.topId, options);
+  const topFrozen = useHoverFrozenOrder(items, pinnedTopItemKey, options);
   const folderSnapshotsRef = useRef<{
     map: Map<string, string[]>;
     resetKey: string | number | undefined;
@@ -226,25 +228,40 @@ export function useSidebarFreezeInteraction({
     }
   }, []);
 
-  useEffect(() => {
-    if (enabled) return;
+  const clearAllTransient = useCallback(() => {
     clearLeaveTimer();
     clearScrollTimer();
     setHovered(false);
     setPressed(false);
     setScrolling(false);
-  }, [clearLeaveTimer, clearScrollTimer, enabled]);
+  }, [clearLeaveTimer, clearScrollTimer]);
+
+  useEffect(() => {
+    if (!enabled) clearAllTransient();
+  }, [clearAllTransient, enabled]);
+
+  useEffect(() => {
+    if (!enabled || (!hovered && !pressed && !scrolling)) return;
+    const onWindowBlur = () => clearAllTransient();
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) clearAllTransient();
+    };
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [clearAllTransient, enabled, hovered, pressed, scrolling]);
 
   useEffect(() => {
     if (!pressed) return;
     const release = () => setPressed(false);
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", release, true);
-    window.addEventListener("blur", release);
     return () => {
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", release, true);
-      window.removeEventListener("blur", release);
     };
   }, [pressed]);
 
@@ -378,6 +395,8 @@ export function collectVisibleSidebarSessions({
 
 export interface UseWorkbenchFrozenListsArgs {
   enabled: boolean;
+  /** Only publish visible sessions to `visibleSidebarSessionsAtom` while on the chats rail view. */
+  publishVisible?: boolean;
   menuOpen: boolean;
   resetKey: string;
   isFilteredView: boolean;
@@ -399,6 +418,7 @@ export interface UseWorkbenchFrozenListsArgs {
  */
 export function useWorkbenchFrozenLists({
   enabled,
+  publishVisible = true,
   menuOpen,
   resetKey,
   isFilteredView,
@@ -449,10 +469,11 @@ export function useWorkbenchFrozenLists({
   );
 
   useEffect(() => {
+    if (!publishVisible) return;
     setVisibleSidebarSessions((prev) =>
       areVisibleSidebarSessionsEqual(prev, visibleSessions) ? prev : visibleSessions,
     );
-  }, [setVisibleSidebarSessions, visibleSessions]);
+  }, [publishVisible, setVisibleSidebarSessions, visibleSessions]);
 
   return {
     orderFrozen: frozen,

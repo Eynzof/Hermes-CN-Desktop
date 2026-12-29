@@ -129,5 +129,43 @@ test("extractRegisteredFeatures and scanFeatureUsages handle quotes and metadata
   assert.equal(map.get("quoted-id")?.defaultOn, false);
 
   const usages = scanFeatureUsages(`const x = useFeatureEnabled('quoted-id');`, "a.tsx");
-  assert.deepEqual(usages, [{ file: "a.tsx", line: 1, fnName: "useFeatureEnabled", id: "quoted-id" }]);
+  assert.deepEqual(usages, [
+    { file: "a.tsx", line: 1, fnName: "useFeatureEnabled", id: "quoted-id", dynamic: false },
+  ]);
+});
+
+test("P1-6 AST scanner handles URLs/escaped quotes in registry, ignores strings & property calls, and rejects dynamic/template calls", () => {
+  const dir = makeTempProject({
+    "web/src/lib/features.ts": `
+      export const FEATURES = {
+        liveSwitch: {
+          stage: "experimental",
+          defaultOn: true,
+          title: "带 \\"引号\\" 与 https://example.com 的开关",
+          description: "包含 /* 不是注释 */ 和 '单引号' 说明",
+          revertNote: "关闭后立即恢复 // 原样保留",
+        },
+      } as const;
+    `,
+    "web/src/components/safe.tsx": `
+      const example = "useFeatureEnabled('fakeInString')";
+      const tmpl = \`featureEnabled("fakeInTemplate")\`;
+      const methodCall = obj.featureEnabled("ignoredMethod");
+      export const ok = useFeatureEnabled("liveSwitch");
+    `,
+    "web/src/components/bad-dynamic.tsx": `
+      const key = "liveSwitch";
+      export const a = useFeatureEnabled(key);
+      export const b = featureEnabled(\`liveSwitch\`);
+    `,
+  });
+
+  try {
+    const result = runFeatureCheck(dir);
+    assert.equal(result.faults.length, 2);
+    assert.match(result.faults[0], /bad-dynamic\.tsx:3: useFeatureEnabled\(key\) must pass a static string literal/);
+    assert.match(result.faults[1], /bad-dynamic\.tsx:4: featureEnabled\(`liveSwitch`\) must pass a static string literal/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -171,6 +171,31 @@ describe("useHoverFrozenOrder & reconcileFrozenOrder (1.12a)", () => {
     expect(result.current.frozen).toBe(true);
     rerender({ enabled: false, menuOpen: true });
     expect(result.current.frozen).toBe(false);
+
+    // P1-1: window blur and hidden visibilitychange release hover freeze immediately
+    rerender({ enabled: true, menuOpen: false });
+    act(() => {
+      result.current.containerProps.onPointerEnter({ pointerType: "mouse" } as any);
+    });
+    expect(result.current.frozen).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(result.current.frozen).toBe(false);
+
+    act(() => {
+      result.current.containerProps.onPointerEnter({ pointerType: "mouse" } as any);
+    });
+    expect(result.current.frozen).toBe(true);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(result.current.frozen).toBe(false);
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    }
   });
 
   it("flattens visible sidebar sessions matching collapsed folders and active-in-collapsed exception", () => {

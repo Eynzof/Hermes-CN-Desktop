@@ -67,9 +67,21 @@ describe("features registry (1.16)", () => {
 
     expect(resolveReleaseChannel({ version: "1.0.9-beta.1" })).toBe("beta");
     expect(resolveReleaseChannel({ version: "1.0.9-rc.2" })).toBe("beta");
+    expect(resolveReleaseChannel({ version: "1.0.9-prototype.1" })).toBe("prototype");
+    expect(isTestChannel(resolveReleaseChannel({ version: "1.0.9-prototype.1" }))).toBe(true);
+    expect(resolveReleaseChannel({ version: "1.0.9", updateChannel: "prototype" })).toBe("prototype");
     expect(resolveReleaseChannel({ version: "1.0.9", updateChannel: "canary" })).toBe("canary");
     expect(resolveReleaseChannel({ version: "—" })).toBe("dev");
     expect(resolveReleaseChannel({ version: "1.0.9-dev.1" })).toBe("dev");
+    expect(resolveReleaseChannel({ version: "1.0.9", development: true })).toBe("dev");
+
+    // P1-3: live software-update development flag / prototype channel resolves as test channel
+    acceptSoftwareUpdateState({ ...INITIAL_UPDATE_STATE, development: true, channel: "stable" });
+    expect(resolveReleaseChannel()).toBe("dev");
+    expect(isTestChannel(resolveReleaseChannel())).toBe(true);
+
+    acceptSoftwareUpdateState({ ...INITIAL_UPDATE_STATE, development: false, channel: "prototype" as any });
+    expect(resolveReleaseChannel({ development: false })).toBe("prototype");
   });
 
   it("evaluates beta, betaOnly, and defaultOn semantics on stable vs test channels", () => {

@@ -6,12 +6,13 @@ import { previewPanelStorageKey } from "@/hooks/use-session-preview-panel";
 import {
   PREVIEW_PANEL_QUERY_KEY,
   UNSAVED_DISCARD_CONFIRM,
+  normalizePreviewPanel,
   type PreviewPanel,
 } from "@/lib/preview-rail";
 import { detectHostOS, type HostOS } from "@/lib/runtime";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { sessionRoute } from "@/lib/session-profile";
-import { registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { hasBlockingOverlay, isEditableTarget, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { previewEditorDirtyAtom } from "@/stores/preview-rail";
@@ -24,6 +25,9 @@ import {
 } from "@/stores/sidebar-collapse";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 
+const MODAL_DIALOG_SELECTOR = '[aria-modal="true"], [role="dialog"], [role="alertdialog"]';
+const MODAL_OR_MENU_SELECTOR = `${MODAL_DIALOG_SELECTOR}, [role="menu"]`;
+
 export function isPrimaryPlatformMod(event: KeyboardEvent, hostOS: HostOS): boolean {
   if (hostOS === "macos") return event.metaKey && !event.ctrlKey;
   return event.ctrlKey && !event.metaKey;
@@ -33,6 +37,20 @@ function isCodeEditorOrTerminalTarget(target: EventTarget | null): boolean {
   if (!target || typeof HTMLElement === "undefined") return false;
   if (!(target instanceof HTMLElement)) return false;
   return Boolean(target.closest(".cm-content, .xterm-helper-textarea"));
+}
+
+function hasOpenDomOverlay(includeMenu: boolean): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(includeMenu ? MODAL_OR_MENU_SELECTOR : MODAL_DIALOG_SELECTOR) !== null;
+}
+
+function hasNonCheatsheetModal(): boolean {
+  if (typeof document === "undefined") return false;
+  const overlays = document.querySelectorAll(MODAL_DIALOG_SELECTOR);
+  for (const el of Array.from(overlays)) {
+    if (el.getAttribute("data-testid") !== "shortcut-cheatsheet-dialog") return true;
+  }
+  return false;
 }
 
 export function extractTaskIdFromPathname(pathname: string): string | null {
@@ -46,6 +64,11 @@ export function extractTaskIdFromPathname(pathname: string): string | null {
   }
 }
 
+function normalizeSessionLookupId(id: string | null | undefined): string | null {
+  if (!id) return null;
+  return resolvePersistentSessionId(id) ?? id;
+}
+
 export function findAdjacentVisibleSession(
   visible: readonly VisibleSidebarSession[],
   current: { id: string | null; profile: string },
@@ -55,11 +78,16 @@ export function findAdjacentVisibleSession(
   if (!current.id) {
     return direction > 0 ? visible[0]! : visible[visible.length - 1]!;
   }
+  const canonicalCurrentId = normalizeSessionLookupId(current.id);
+  const idMatches = (candidateId: string) =>
+    candidateId === current.id ||
+    (canonicalCurrentId !== null && normalizeSessionLookupId(candidateId) === canonicalCurrentId);
+
   let idx = visible.findIndex(
-    (item) => item.id === current.id && item.profile === current.profile,
+    (item) => item.profile === current.profile && idMatches(item.id),
   );
   if (idx < 0) {
-    idx = visible.findIndex((item) => item.id === current.id);
+    idx = visible.findIndex((item) => idMatches(item.id));
   }
   if (idx < 0) {
     return direction > 0 ? visible[0]! : visible[visible.length - 1]!;
@@ -72,6 +100,7 @@ export function findAdjacentVisibleSession(
 export interface OpenPreviewRailTarget {
   storageKey: string;
   hasUrlParam: boolean;
+  activePanel: PreviewPanel;
 }
 
 /**
@@ -88,10 +117,12 @@ export function resolveOpenPreviewRailTarget(
   const persistentId = resolvePersistentSessionId(urlTaskId) ?? urlTaskId;
   const storageKey = previewPanelStorageKey(activeProfile, persistentId);
   const params = new URLSearchParams(search);
-  const hasUrlParam = params.has(PREVIEW_PANEL_QUERY_KEY);
+  const fromUrl = params.get(PREVIEW_PANEL_QUERY_KEY);
+  const hasUrlParam = fromUrl !== null;
   const saved = readUiValue<PreviewPanel | null>(storageKey, null);
   if (!hasUrlParam && saved === null) return null;
-  return { storageKey, hasUrlParam };
+  const activePanel = hasUrlParam ? normalizePreviewPanel(fromUrl) : saved!;
+  return { storageKey, hasUrlParam, activePanel };
 }
 
 /**
@@ -112,6 +143,11 @@ export function GlobalNavigationShortcuts() {
     const hostOS = detectHostOS();
     const isMac = hostOS === "macos";
 
+    const isBlockedByModal = () =>
+      store.get(commandPaletteOpenAtom) ||
+      store.get(shortcutCheatsheetOpenAtom) ||
+      hasOpenDomOverlay(false);
+
     const unsubs = [
       // ⌘\ (Ctrl+\): toggle Arc-style sidebar collapse
       registerGlobalShortcut({
@@ -124,6 +160,7 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
           if (event.key !== "\\" && event.code !== "Backslash") return;
+          if (isBlockedByModal()) return false;
           event.preventDefault();
           store.set(toggleSidebarCollapsedAtom);
           return true;
@@ -141,6 +178,7 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
           if (event.key.toLowerCase() !== "n") return;
+          if (isBlockedByModal()) return false;
           event.preventDefault();
           store.set(activeSessionIdAtom, null);
           latestRef.current.navigate("/");
@@ -169,6 +207,7 @@ export function GlobalNavigationShortcuts() {
               !event.shiftKey &&
               event.key === "ArrowLeft";
           if (!matched) return;
+          if (isBlockedByModal()) return false;
           event.preventDefault();
           latestRef.current.navigate(-1);
           return true;
@@ -196,6 +235,7 @@ export function GlobalNavigationShortcuts() {
               !event.shiftKey &&
               event.key === "ArrowRight";
           if (!matched) return;
+          if (isBlockedByModal()) return false;
           event.preventDefault();
           latestRef.current.navigate(1);
           return true;
@@ -213,6 +253,7 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
           if (event.key !== "ArrowUp") return;
+          if (isBlockedByModal()) return false;
           const visible = store.get(visibleSidebarSessionsAtom);
           if (visible.length === 0) return;
           event.preventDefault();
@@ -243,6 +284,7 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
           if (event.key !== "ArrowDown") return;
+          if (isBlockedByModal()) return false;
           const visible = store.get(visibleSidebarSessionsAtom);
           if (visible.length === 0) return;
           event.preventDefault();
@@ -274,6 +316,7 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
           if (event.key !== "," && event.code !== "Comma") return;
+          if (isBlockedByModal()) return false;
           event.preventDefault();
           latestRef.current.navigate("/common");
           return true;
@@ -291,30 +334,33 @@ export function GlobalNavigationShortcuts() {
         handler: (event) => {
           if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
           if (event.key.toLowerCase() !== "w") return;
-          const { location: loc, activeProfile: profile, navigate: nav, confirmApi: confirm } =
-            latestRef.current;
+          if (isBlockedByModal()) return false;
+          const { location: loc, activeProfile: profile, confirmApi: confirm } = latestRef.current;
           const openTarget = resolveOpenPreviewRailTarget(loc.pathname, loc.search, profile);
           if (!openTarget) return false;
 
           event.preventDefault();
           const closeNow = () => {
             removeUiValue(openTarget.storageKey);
-            if (openTarget.hasUrlParam) {
-              const params = new URLSearchParams(loc.search);
+            const { location: currentLoc, navigate: currentNav } = latestRef.current;
+            const params = new URLSearchParams(currentLoc.search);
+            if (params.has(PREVIEW_PANEL_QUERY_KEY)) {
               params.delete(PREVIEW_PANEL_QUERY_KEY);
               const nextSearch = params.toString();
-              nav(
+              currentNav(
                 {
-                  pathname: loc.pathname,
+                  pathname: currentLoc.pathname,
                   search: nextSearch ? `?${nextSearch}` : "",
-                  hash: loc.hash,
+                  hash: currentLoc.hash,
                 },
                 { replace: true },
               );
             }
           };
 
-          if (store.get(previewEditorDirtyAtom) && confirm) {
+          const shouldConfirmDirty =
+            openTarget.activePanel === "files" && store.get(previewEditorDirtyAtom);
+          if (shouldConfirmDirty && confirm) {
             void confirm
               .confirm({
                 title: "放弃未保存的修改？",
@@ -348,22 +394,39 @@ export function GlobalNavigationShortcuts() {
           if (!isPrimaryPlatformMod(event, hostOS) || event.altKey || event.shiftKey) return;
           if (event.key !== "/" && event.code !== "Slash") return;
           if (isCodeEditorOrTerminalTarget(event.target)) return;
+          const currentlyOpen = store.get(shortcutCheatsheetOpenAtom);
+          if (!currentlyOpen && (store.get(commandPaletteOpenAtom) || hasNonCheatsheetModal())) {
+            return false;
+          }
           event.preventDefault();
-          store.set(shortcutCheatsheetOpenAtom, (open) => !open);
+          store.set(shortcutCheatsheetOpenAtom, !currentlyOpen);
           return true;
         },
       }),
 
-      // Layered Escape: dismiss peeking sidebar if no higher-priority overlay is open
+      // Layered Escape: dismiss peeking sidebar only when no input, dialog, or menu owns Esc
       registerGlobalShortcut({
         id: "panel.dismiss-sidebar-peek",
         priority: 10,
-        allowInEditable: true,
+        allowInEditable: false,
         handler: (event) => {
-          if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+          if (
+            event.defaultPrevented ||
+            event.key !== "Escape" ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.shiftKey
+          ) {
             return;
           }
-          if (store.get(commandPaletteOpenAtom) || store.get(shortcutCheatsheetOpenAtom)) {
+          if (isEditableTarget(event.target)) return;
+          if (
+            store.get(commandPaletteOpenAtom) ||
+            store.get(shortcutCheatsheetOpenAtom) ||
+            hasBlockingOverlay() ||
+            hasOpenDomOverlay(true)
+          ) {
             return;
           }
           if (!store.get(sidebarPeekingAtom)) return;

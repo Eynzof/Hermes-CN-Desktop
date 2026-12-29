@@ -8,7 +8,11 @@ import type { SessionSummary } from "@hermes/protocol";
 import { DEFAULT_FREEZE_LEAVE_DEBOUNCE_MS } from "@/hooks/use-hover-frozen-order";
 import { setExperimentalFeatureOverride } from "@/lib/features";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
-import { visibleSidebarSessionsAtom } from "@/stores/sidebar-collapse";
+import {
+  sidebarCollapsedAtom,
+  sidebarPeekingAtom,
+  visibleSidebarSessionsAtom,
+} from "@/stores/sidebar-collapse";
 
 const mockState = vi.hoisted(() => ({
   sessions: [] as SessionSummary[],
@@ -159,5 +163,51 @@ describe("WorkbenchSidebar hover-frozen ordering & visible order sync (1.12a)", 
       setExperimentalFeatureOverride("sidebarHoverFreeze", false);
     });
     expect(aside.getAttribute("data-order-frozen")).toBeNull();
+  });
+
+  it("P1-1: unfreezes when sidebar collapses out of view and stops publishing chat rows on non-chats rail views", () => {
+    const now = Math.floor(Date.now() / 1000);
+    mockState.sessions = [
+      makeRow("s-a", "对话 A", now - 10),
+      makeRow("s-b", "对话 B", now - 20),
+    ];
+
+    const store = createStore();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderTree = (railView: "chats" | "agents") => (
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/"]}>
+            <WorkbenchSidebar activeRailView={railView} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>
+    );
+
+    const { container, rerender } = render(renderTree("chats"));
+    const aside = container.querySelector("aside")!;
+    fireEvent.pointerEnter(aside, { pointerType: "mouse" });
+    expect(aside.getAttribute("data-order-frozen")).toBe("true");
+
+    // Collapsing sidebar without peeking unfreezes immediately
+    act(() => {
+      store.set(sidebarPeekingAtom, false);
+      store.set(sidebarCollapsedAtom, true);
+    });
+    expect(aside.getAttribute("data-order-frozen")).toBeNull();
+
+    // Switching to agents view stops publishing subsequent chat list changes to visibleSidebarSessionsAtom
+    act(() => {
+      store.set(sidebarCollapsedAtom, false);
+    });
+    rerender(renderTree("agents"));
+    act(() => {
+      store.set(visibleSidebarSessionsAtom, [{ id: "custom-sentinel", profile: "default" }]);
+    });
+    mockState.sessions = [makeRow("s-new", "新对话", now)];
+    rerender(renderTree("agents"));
+    expect(store.get(visibleSidebarSessionsAtom)).toEqual([
+      { id: "custom-sentinel", profile: "default" },
+    ]);
   });
 });

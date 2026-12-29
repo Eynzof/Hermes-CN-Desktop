@@ -4,7 +4,9 @@ import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { previewPanelStorageKey } from "@/hooks/use-session-preview-panel";
+import { invalidateAttachedSessions, rememberSessionMapping } from "@/lib/session-map";
 import { __resetUiStoreForTests, readUiValue, writeUiValue } from "@/lib/ui-store";
+import { previewEditorDirtyAtom } from "@/stores/preview-rail";
 import {
   shortcutCheatsheetOpenAtom,
   sidebarCollapsedAtom,
@@ -244,5 +246,72 @@ describe("GlobalNavigationShortcuts (1.14)", () => {
       fireEvent.keyDown(window, { key: "Escape" });
     });
     expect(store.get(sidebarPeekingAtom)).toBe(false);
+  });
+
+  it("P0-2 & P1-4: layered Escape yields to inputs/dialogs/menus, nav shortcuts yield to modals, ⌘W ignores dirty flag on non-files tab, and ⌥↑/↓ matches gateway alias IDs", () => {
+    const store = createStore();
+    store.set(visibleSidebarSessionsAtom, [
+      { id: "pers-1", profile: "default" },
+      { id: "pers-2", profile: "default" },
+      { id: "pers-3", profile: "default" },
+    ]);
+    rememberSessionMapping("gw-alias-2", "pers-2");
+
+    try {
+      renderHarness(["/tasks/gw-alias-2"], store);
+
+      // P1-4: ⌥↓ from gateway alias URL resolves persistent ID pers-2 -> jumps to pers-3 (not pers-1!)
+      act(() => {
+        fireEvent.keyDown(window, { key: "ArrowDown", altKey: true });
+      });
+      expect(screen.getByTestId("loc").textContent).toBe("/tasks/pers-3");
+
+      // P0-2: Escape while focus is inside an input OR a dialog/menu exists in DOM must NOT dismiss sidebar peek
+      store.set(sidebarPeekingAtom, true);
+      const input = document.createElement("input");
+      document.body.appendChild(input);
+      try {
+        act(() => {
+          fireEvent.keyDown(input, { key: "Escape" });
+        });
+        expect(store.get(sidebarPeekingAtom)).toBe(true);
+      } finally {
+        input.remove();
+      }
+
+      const modal = document.createElement("div");
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      document.body.appendChild(modal);
+      try {
+        // Both Escape and nav shortcuts (⌘N, ⌘,) yield while blocking modal is present
+        act(() => {
+          fireEvent.keyDown(window, { key: "Escape" });
+          fireEvent.keyDown(window, { key: "n", metaKey: true });
+          fireEvent.keyDown(window, { key: ",", code: "Comma", metaKey: true });
+        });
+        expect(store.get(sidebarPeekingAtom)).toBe(true);
+        expect(screen.getByTestId("loc").textContent).toBe("/tasks/pers-3");
+      } finally {
+        modal.remove();
+      }
+
+      // P1-4: ⌘W on non-"files" tab closes immediately even if previewEditorDirtyAtom is stale true
+      const storageKey = previewPanelStorageKey("default", "pers-3");
+      writeUiValue(storageKey, "logs");
+      store.set(previewEditorDirtyAtom, true);
+      const closeLogsEvent = new KeyboardEvent("keydown", {
+        key: "w",
+        metaKey: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(closeLogsEvent);
+      });
+      expect(closeLogsEvent.defaultPrevented).toBe(true);
+      expect(readUiValue(storageKey, null)).toBeNull();
+    } finally {
+      invalidateAttachedSessions();
+    }
   });
 });

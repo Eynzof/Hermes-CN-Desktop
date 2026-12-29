@@ -70,4 +70,41 @@ describe("shortcut-registry metadata extensions (1.14)", () => {
 
     expect(getRegisteredShortcuts()).toEqual([]);
   });
+
+  it("P0-2 & P2-2: ignores already-defaultPrevented events and lists registered shortcuts in registration order", () => {
+    const handler = vi.fn();
+    const unsubBack = registerGlobalShortcut({
+      id: "nav.history-back",
+      label: "返回上一页",
+      group: "navigation",
+      keys: { mac: "⌘[", other: "Alt+←" },
+      priority: 60,
+      handler,
+    });
+    const unsubForward = registerGlobalShortcut({
+      id: "nav.history-forward",
+      label: "前进到下一页",
+      group: "navigation",
+      keys: { mac: "⌘]", other: "Alt+→" },
+      priority: 60,
+      handler,
+    });
+
+    try {
+      // Registration order preserved (Back before Forward) despite equal-priority LIFO dispatch
+      expect(getRegisteredShortcuts().map((s) => s.id)).toEqual([
+        "nav.history-back",
+        "nav.history-forward",
+      ]);
+
+      // Already-prevented event (e.g. consumed by Radix menu or search input) must not fire registry handlers
+      const prevented = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      prevented.preventDefault();
+      window.dispatchEvent(prevented);
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      unsubBack();
+      unsubForward();
+    }
+  });
 });

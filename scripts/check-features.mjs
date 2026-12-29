@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const DEFAULT_REGISTRY_REL = "web/src/lib/features.ts";
 const DEFAULT_SCAN_ROOT_REL = "web/src";
@@ -12,120 +13,178 @@ const SKIP_FILES = new Set([
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
 const SOURCE_EXT_PATTERN = /\.(?:[cm]?tsx?)$/;
+const FEATURE_CALL_NAMES = new Set(["useFeatureEnabled", "featureEnabled"]);
 
 function toPosix(relPath) {
   return relPath.split(path.sep).join("/");
 }
 
-function stripComments(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, " "))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+function unwrapExpression(expr) {
+  let current = expr;
+  while (
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isParenthesizedExpression(current) ||
+    ts.isTypeAssertionExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
 }
 
-function findMatchingBrace(source, openBraceIndex) {
-  let depth = 0;
-  let quote = null;
-  let escaped = false;
-  for (let i = openBraceIndex; i < source.length; i += 1) {
-    const ch = source[i];
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
+function propertyNameText(name) {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
+    return name.text;
   }
-  return -1;
+  return null;
+}
+
+function staticStringValue(expr) {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  return null;
+}
+
+function staticBooleanValue(expr) {
+  const unwrapped = unwrapExpression(expr);
+  if (unwrapped.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (unwrapped.kind === ts.SyntaxKind.FalseKeyword) return false;
+  return null;
 }
 
 /**
- * Parse `export const FEATURES = { ... } as const ...` from `web/src/lib/features.ts`
- * without requiring a TypeScript transpiler.
+ * Parse `export const FEATURES = { ... } as const ...` using the TypeScript AST
+ * so strings containing `//`, `/*`, escaped quotes, or nested quotes are read accurately.
  */
 export function extractRegisteredFeatures(registrySource) {
-  const clean = stripComments(registrySource);
-  const headerMatch = /export\s+const\s+FEATURES\s*=\s*\{/.exec(clean);
-  if (!headerMatch) {
+  const sourceFile = ts.createSourceFile(
+    "features.ts",
+    registrySource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+
+  let featuresObj = null;
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    const isExported = stmt.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword);
+    if (!isExported) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.name.text === "FEATURES" && decl.initializer) {
+        const unwrapped = unwrapExpression(decl.initializer);
+        if (ts.isObjectLiteralExpression(unwrapped)) {
+          featuresObj = unwrapped;
+          break;
+        }
+      }
+    }
+    if (featuresObj) break;
+  }
+
+  if (!featuresObj) {
     throw new Error("Could not locate `export const FEATURES = { ... }` in features registry");
   }
-  const openIdx = headerMatch.index + headerMatch[0].length - 1;
-  const closeIdx = findMatchingBrace(clean, openIdx);
-  if (closeIdx < 0) {
-    throw new Error("Unclosed `FEATURES` object literal in features registry");
-  }
-  const body = clean.slice(openIdx + 1, closeIdx);
+
   const features = new Map();
+  for (const prop of featuresObj.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    const id = propertyNameText(prop.name);
+    if (!id) continue;
+    const specExpr = unwrapExpression(prop.initializer);
+    if (!ts.isObjectLiteralExpression(specExpr)) continue;
 
-  let cursor = 0;
-  while (cursor < body.length) {
-    const rest = body.slice(cursor);
-    const entryMatch = /^\s*(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*:\s*\{/.exec(rest);
-    if (!entryMatch) {
-      const nextNewline = body.indexOf("\n", cursor);
-      if (nextNewline < 0) break;
-      cursor = nextNewline + 1;
-      continue;
-    }
-    const id = entryMatch[1] ?? entryMatch[2];
-    const objStart = cursor + entryMatch[0].length - 1;
-    const objEnd = findMatchingBrace(body, objStart);
-    if (objEnd < 0) {
-      throw new Error(`Unclosed feature spec object for "${id}"`);
-    }
-    const objText = body.slice(objStart + 1, objEnd);
-    const stageMatch = /\bstage\s*:\s*["'](beta|experimental)["']/.exec(objText);
-    const titleMatch = /\btitle\s*:\s*["']([^"']+)["']/.exec(objText);
-    const descMatch = /\bdescription\s*:\s*["']([^"']+)["']/.exec(objText);
-    const revertMatch = /\brevertNote\s*:\s*["']([^"']+)["']/.exec(objText);
-    const betaOnlyMatch = /\bbetaOnly\s*:\s*(true|false)\b/.exec(objText);
-    const defaultOnMatch = /\bdefaultOn\s*:\s*(true|false)\b/.exec(objText);
-
-    features.set(id, {
+    const entry = {
       id,
-      stage: stageMatch?.[1] ?? null,
-      title: titleMatch?.[1]?.trim() ?? "",
-      description: descMatch?.[1]?.trim() ?? "",
-      revertNote: revertMatch?.[1]?.trim() ?? "",
-      betaOnly: betaOnlyMatch?.[1] === "true",
-      defaultOn: defaultOnMatch?.[1] === "true",
-    });
+      stage: null,
+      title: "",
+      description: "",
+      revertNote: "",
+      betaOnly: false,
+      defaultOn: false,
+    };
 
-    cursor = objEnd + 1;
-    while (cursor < body.length && (body[cursor] === "," || /\s/.test(body[cursor]))) {
-      cursor += 1;
+    for (const field of specExpr.properties) {
+      if (!ts.isPropertyAssignment(field)) continue;
+      const key = propertyNameText(field.name);
+      if (!key) continue;
+      if (key === "stage") {
+        const val = staticStringValue(field.initializer);
+        if (val === "beta" || val === "experimental") entry.stage = val;
+      } else if (key === "title") {
+        entry.title = (staticStringValue(field.initializer) ?? "").trim();
+      } else if (key === "description") {
+        entry.description = (staticStringValue(field.initializer) ?? "").trim();
+      } else if (key === "revertNote") {
+        entry.revertNote = (staticStringValue(field.initializer) ?? "").trim();
+      } else if (key === "betaOnly") {
+        entry.betaOnly = staticBooleanValue(field.initializer) === true;
+      } else if (key === "defaultOn") {
+        entry.defaultOn = staticBooleanValue(field.initializer) === true;
+      }
     }
+
+    features.set(id, entry);
   }
 
   return features;
 }
 
 /**
- * Scan TypeScript/TSX source for literal `useFeatureEnabled("id")` and `featureEnabled("id")` calls.
+ * AST-scan TypeScript/TSX source for direct `useFeatureEnabled(...)` and `featureEnabled(...)` calls.
+ * - Ignores comments, string/template literals containing example code, and property calls (`obj.featureEnabled(...)`).
+ * - Flags non-literal first arguments (variables, template literals, expressions) with `dynamic: true`.
  */
 export function scanFeatureUsages(source, relFile = "<inline>") {
-  const clean = stripComments(source);
+  const normalizedFile = toPosix(relFile);
+  const scriptKind = normalizedFile.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : normalizedFile.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(
+    normalizedFile,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
   const usages = [];
-  const callRe = /\b(useFeatureEnabled|featureEnabled)\s*\(\s*["']([^"']+)["']/g;
-  for (const match of clean.matchAll(callRe)) {
-    const fnName = match[1];
-    const id = match[2];
-    const line = clean.slice(0, match.index).split("\n").length;
-    usages.push({ file: toPosix(relFile), line, fnName, id });
+
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      FEATURE_CALL_NAMES.has(node.expression.text)
+    ) {
+      const fnName = node.expression.text;
+      const line = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+      const firstArg = node.arguments[0];
+      if (firstArg && ts.isStringLiteral(firstArg)) {
+        usages.push({
+          file: normalizedFile,
+          line,
+          fnName,
+          id: firstArg.text,
+          dynamic: false,
+        });
+      } else {
+        usages.push({
+          file: normalizedFile,
+          line,
+          fnName,
+          id: null,
+          dynamic: true,
+          rawArg: firstArg ? firstArg.getText(sourceFile) : "",
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
   }
+
+  visit(sourceFile);
   return usages;
 }
 
@@ -181,6 +240,12 @@ export function runFeatureCheck(
     const source = fs.readFileSync(path.resolve(cwd, relFile), "utf8");
     const usages = scanFeatureUsages(source, relFile);
     for (const usage of usages) {
+      if (usage.dynamic) {
+        faults.push(
+          `${usage.file}:${usage.line}: ${usage.fnName}(${usage.rawArg}) must pass a static string literal (no variables or template strings)`,
+        );
+        continue;
+      }
       if (!registered.has(usage.id)) {
         faults.push(
           `${usage.file}:${usage.line}: ${usage.fnName}("${usage.id}") references an unregistered feature (graduated or dropped: remove the branch or register it in ${registryPath})`,

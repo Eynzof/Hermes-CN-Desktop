@@ -154,6 +154,7 @@ function sortEntries(list: InternalEntry[]): void {
 }
 
 function dispatchPhase(list: InternalEntry[], event: KeyboardEvent): void {
+  if (event.defaultPrevented) return;
   const composing = isImeComposingEvent(event);
   let editable: boolean | undefined;
 
@@ -265,13 +266,15 @@ export function getRegisteredShortcutIds(): string[] {
 }
 
 /**
- * Return metadata for all currently registered shortcuts (deduplicated by `id`),
- * merging built-in defaults for legacy registrations without explicit metadata.
+ * Return metadata for all currently registered shortcuts (deduplicated by `id`)
+ * in ascending registration order (`a.order - b.order`) so paired shortcuts like
+ * Back/Forward or Prev/Next stay in intuitive reading order.
  */
 export function getRegisteredShortcuts(): RegisteredShortcutMeta[] {
+  const sorted = [...captureEntries, ...bubbleEntries].sort((a, b) => a.order - b.order);
   const seen = new Set<string>();
   const out: RegisteredShortcutMeta[] = [];
-  for (const entry of [...captureEntries, ...bubbleEntries]) {
+  for (const entry of sorted) {
     if (seen.has(entry.id)) continue;
     seen.add(entry.id);
     out.push(resolveEntryMeta(entry));

@@ -10,6 +10,7 @@ import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { subagentsBySessionAtom } from "@/stores/subagents";
 import { activeSessionIdAtom } from "@/stores/ui";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useWorkbenchFrozenLists } from "@/hooks/use-hover-frozen-order";
 import { useActiveProfileName } from "@/hooks/use-profiles";
@@ -78,6 +79,8 @@ export function WorkbenchSidebar({
   const location = useLocation();
   const setActiveId = useSetAtom(activeSessionIdAtom);
   const hoverFreezeEnabled = useFeatureEnabled("sidebarHoverFreeze");
+  const sidebarCollapsed = useAtomValue(sidebarCollapsedAtom);
+  const sidebarPeeking = useAtomValue(sidebarPeekingAtom);
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
@@ -323,9 +326,10 @@ export function WorkbenchSidebar({
     displayedPinnedTopItems,
     displayedRecent,
   } = useWorkbenchFrozenLists({
-    enabled: hoverFreezeEnabled && activeRailView === "chats",
+    enabled: hoverFreezeEnabled && activeRailView === "chats" && (!sidebarCollapsed || sidebarPeeking),
+    publishVisible: activeRailView === "chats",
     menuOpen: Boolean(sessionContextMenu || folderMenuAnchor),
-    resetKey: `${statusFilter}|${originFilter}|${channelFilter ?? ""}|${searchQuery}|${sortMode}|${orderResetNonce}`,
+    resetKey: `${profile}|${statusFilter}|${originFilter}|${channelFilter ?? ""}|${searchQuery}|${sortMode}|${orderResetNonce}`,
     isFilteredView,
     filteredSessions,
     active,
