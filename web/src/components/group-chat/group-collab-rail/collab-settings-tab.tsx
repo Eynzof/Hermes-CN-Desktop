@@ -105,7 +105,7 @@ export function CollabSettingsTab({
   const handleDisband = async () => {
     const ok = await confirm({
       title: `解散「${room.name}」？`,
-      body: "解散后将停止协作并归档标记，群聊不能恢复；本机历史记录按 Core 策略保留最长 90 天后清理。成员身份本身不受影响。",
+      body: "解散后将停止协作，群聊不能恢复；本地历史记录最多保留 90 天后自动清理。成员身份本身不受影响。",
       confirmLabel: "解散",
       danger: true,
     });
@@ -174,7 +174,7 @@ export function CollabSettingsTab({
       </section>
 
       <section className={s.card} data-testid="collab-budget-card">
-        <h3 className={s.cardTitle}>讨论防失控预算</h3>
+        <h3 className={s.cardTitle}>讨论轮次上限</h3>
         <div className={s.budgetGrid}>
           <div className={s.budgetCell}>
             <span className={s.metaLabel}>单轮上限</span>
@@ -196,7 +196,7 @@ export function CollabSettingsTab({
         <div className={s.prefRow}>
           <div className={s.prefText}>
             <h3 className={s.cardTitle}>消息通知静音</h3>
-            <span className={s.metaLabel}>关闭侧栏主轨提醒点，不影响随时进入查看。</span>
+            <span className={s.metaLabel}>关闭侧栏提醒红点，不影响随时进入查看。</span>
           </div>
           <Button
             size="xs"
@@ -220,7 +220,7 @@ export function CollabSettingsTab({
       <section className={s.dangerCard}>
         <h3 className={s.cardTitle}>归档与解散</h3>
         <span className={s.metaLabel}>
-          归档仅从默认群列表隐藏并保留全部记录，可随时在侧栏「已归档」恢复；解散后将停止协作并归档标记（不能恢复），本机历史记录按 Core 策略保留最长 90 天后清理。
+          归档仅从默认群列表隐藏并保留全部记录，可随时在「已归档」恢复；解散后将停止协作且无法恢复，本地历史记录最多保留 90 天后自动清理。
         </span>
         <div className={s.dangerActions}>
           <Button size="sm" variant="outline" onClick={onArchived}>

@@ -371,6 +371,7 @@ function applyPartialClosedDom(
 }
 
 export interface CollapsibleProps {
+  id?: string;
   open: boolean;
   /** @deprecated Duration is now distance-scaled via Monoid `moveMs(H)`. Kept for caller compatibility. */
   speed?: CollapsibleSpeed;
@@ -393,6 +394,7 @@ export interface CollapsibleProps {
  * lockstep `--disclosure-progress`, deferred unmount, and `press_stays` scroll anchoring.
  */
 export function Collapsible({
+  id,
   open,
   speed = "normal",
   mode = "reveal",
@@ -681,6 +683,7 @@ export function Collapsible({
 
   return (
     <div
+      id={id}
       ref={containerRef}
       className={className ? `${s.collapsible} ${className}` : s.collapsible}
       data-collapsible="true"

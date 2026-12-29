@@ -5,9 +5,9 @@ test('VOICE-001 语音供应商表单、参数保存和重新加载', async ({ a
   await expect(app.getByRole('button', { name: '保存配置', exact: true })).toBeEnabled();
   const originalVoice = await app.getByRole('textbox', { name: 'Edge 语音', exact: true }).inputValue();
   const originalDuration = await app.getByRole('spinbutton', { name: '最长录音时长' }).inputValue();
-  await app.getByRole('button', { name: /^OpenAI TTS 需要/ }).click();
-  await expect(app.getByText('VOICE_TOOLS_OPENAI_KEY', { exact: true }).first()).toBeVisible();
-  await app.getByRole('button', { name: /^Edge TTS 无需密钥/ }).click();
+  await app.getByRole('button', { name: /^OpenAI TTS (?:需要|需密钥|已配置)/ }).click();
+  await expect(app.locator('[title*="VOICE_TOOLS_OPENAI_KEY"]').first()).toBeVisible();
+  await app.getByRole('button', { name: /^Edge TTS (?:无需密钥|免密钥)/ }).click();
   await app.getByRole('textbox', { name: 'Edge 语音', exact: true }).fill('zh-CN-YunxiNeural');
   await app.getByRole('spinbutton', { name: '最长录音时长' }).fill('30');
   await app.getByRole('button', { name: '保存配置', exact: true }).click();
@@ -25,7 +25,7 @@ test('VOICE-001 语音供应商表单、参数保存和重新加载', async ({ a
 
 test('VOICE-003 真实 Edge 语音合成和播放', async ({ app }, testInfo) => {
   await route(app, '/voice');
-  await app.getByRole('button', { name: /^Edge TTS 无需密钥/ }).click();
+  await app.getByRole('button', { name: /^Edge TTS (?:无需密钥|免密钥)/ }).click();
   const voice = app.getByRole('textbox', { name: 'Edge 语音', exact: true });
   const originalVoice = await voice.inputValue();
   try {

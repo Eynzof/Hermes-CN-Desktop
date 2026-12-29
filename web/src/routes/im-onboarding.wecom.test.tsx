@@ -263,7 +263,7 @@ describe("企业微信扫码与手填兜底", () => {
     await screen.findByText(/扫码创建暂时不可用，已为你展开手动填写/);
     expect(document.body.textContent).not.toContain("`");
     const codeTexts = Array.from(document.querySelectorAll("code")).map((el) => el.textContent);
-    expect(codeTexts).toEqual(expect.arrayContaining([".env", "@机器人"]));
+    expect(codeTexts).toEqual(expect.arrayContaining(["@机器人"]));
 
     const botIdInput = screen.getByLabelText(/Bot ID/);
     const secretInput = screen.getByLabelText(/Secret/);

@@ -333,7 +333,8 @@ describe("ProfilesRoute Master-Detail workbench", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "切换为当前档案" }));
     const switchDialog = await screen.findByRole("dialog");
-    expect(within(switchDialog).getByText(/内核会自动重启/)).toBeTruthy();
+    expect(within(switchDialog).getByText(/载入该档案的模型配置、技能与历史对话/)).toBeTruthy();
+    expect(switchDialog.textContent).not.toContain("20–30");
 
     fireEvent.click(within(switchDialog).getByRole("button", { name: "确认切换" }));
     expect(mocks.setActiveMutate).toHaveBeenCalledWith("archivist", expect.any(Object));

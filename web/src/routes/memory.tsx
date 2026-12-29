@@ -109,7 +109,7 @@ function RemoteMemoryRoute() {
   return (
     <SectionShell
       title="内置记忆"
-      sub="远程连接 · MEMORY.md / USER.md"
+      sub="远程连接 · 长期记忆与用户画像"
     >
       <SettingsHero
         ok={summary.isSuccess && !!data}
@@ -140,7 +140,7 @@ function RemoteMemoryRoute() {
             const bytes = data.builtin_files?.[key];
             return (
               <div key={key}>
-                <dt>{key === "memory" ? "MEMORY.md" : "USER.md"}</dt>
+                <dt>{key === "memory" ? "长期记忆" : "用户画像"}</dt>
                 <dd>{bytes === undefined ? "未知" : `${bytes.toLocaleString()} 字节`}</dd>
               </div>
             );
@@ -270,7 +270,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
       ) {
         setLimitsFeedback({
           tone: "err",
-          text: `长期记忆字符上限必须是 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数（Core 默认 ${DEFAULT_MEMORY_CHAR_LIMIT}）。`,
+          text: `长期记忆字符上限必须是 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数（默认 ${DEFAULT_MEMORY_CHAR_LIMIT}）。`,
         });
         return;
       }
@@ -286,7 +286,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
       ) {
         setLimitsFeedback({
           tone: "err",
-          text: `用户画像字符上限必须是 ${MIN_USER_CHAR_LIMIT}–${MAX_USER_CHAR_LIMIT} 之间的整数（Core 默认 ${DEFAULT_USER_CHAR_LIMIT}）。`,
+          text: `用户画像字符上限必须是 ${MIN_USER_CHAR_LIMIT}–${MAX_USER_CHAR_LIMIT} 之间的整数（默认 ${DEFAULT_USER_CHAR_LIMIT}）。`,
         });
         return;
       }
@@ -380,7 +380,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
   );
 
   const pageSub = data
-    ? `长期事实与用户画像（MEMORY.md / USER.md）· ${data.memory.entries.length} 条记忆`
+    ? `长期事实与用户画像 · ${data.memory.entries.length} 条记忆`
     : "管理当前档案的长期记忆与用户画像";
 
   return (
@@ -421,9 +421,8 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={hub.rowText}>
                 <div className={hub.rowLabel}>
                   <span>启用长期事实记忆</span>
-                  <code className={hub.mono}>memory.memory_enabled</code>
                 </div>
-                <div className={hub.rowSub}>写入当前档案的 memories/MEMORY.md。</div>
+                <div className={hub.rowSub}>记录对话中沉淀的长期事实与经验。</div>
               </div>
               <button
                 type="button"
@@ -442,9 +441,8 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={hub.rowText}>
                 <div className={hub.rowLabel}>
                   <span>启用用户画像</span>
-                  <code className={hub.mono}>memory.user_profile_enabled</code>
                 </div>
-                <div className={hub.rowSub}>写入当前档案的 memories/USER.md。</div>
+                <div className={hub.rowSub}>记录你的偏好、常用环境与沟通习惯。</div>
               </div>
               <button
                 type="button"
@@ -463,10 +461,9 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={hub.rowText}>
                 <div className={hub.rowLabel}>
                   <span>写入前需审批</span>
-                  <code className={hub.mono}>memory.write_approval</code>
                 </div>
                 <div className={hub.rowSub}>
-                  开启后，前景写入会弹出确认提示，后台复盘提炼的记忆会暂存到待审批队列。
+                  开启后，记忆更新前会弹出确认，后台提炼的记忆会先进入待审批列表。
                 </div>
               </div>
               <button
@@ -487,10 +484,9 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={hub.rowText}>
                 <div className={hub.rowLabel}>
                   <span>长期记忆字符上限</span>
-                  <code className={hub.mono}>memory.memory_char_limit</code>
                 </div>
                 <div className={hub.rowSub}>
-                  MEMORY.md 容量上限（Core 默认 {DEFAULT_MEMORY_CHAR_LIMIT} 字符，范围 {MIN_MEMORY_CHAR_LIMIT}–{MAX_MEMORY_CHAR_LIMIT}）。
+                  长期记忆容量上限（默认 {DEFAULT_MEMORY_CHAR_LIMIT} 字符，范围 {MIN_MEMORY_CHAR_LIMIT}–{MAX_MEMORY_CHAR_LIMIT}）。
                 </div>
               </div>
               <Input
@@ -516,10 +512,9 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={hub.rowText}>
                 <div className={hub.rowLabel}>
                   <span>用户画像字符上限</span>
-                  <code className={hub.mono}>memory.user_char_limit</code>
                 </div>
                 <div className={hub.rowSub}>
-                  USER.md 容量上限（Core 默认 {DEFAULT_USER_CHAR_LIMIT} 字符，范围 {MIN_USER_CHAR_LIMIT}–{MAX_USER_CHAR_LIMIT}）。
+                  用户画像容量上限（默认 {DEFAULT_USER_CHAR_LIMIT} 字符，范围 {MIN_USER_CHAR_LIMIT}–{MAX_USER_CHAR_LIMIT}）。
                 </div>
               </div>
               <Input
@@ -665,7 +660,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
               <div className={s.panelHead}>
                 <div>
                   <strong>{data.memory.entries.length} 条记忆</strong>
-                  <span>保存在当前档案的 memories/MEMORY.md</span>
+                  <span>保存在当前档案的长期记忆中</span>
                 </div>
                 <Button type="button" variant="solid" tone="accent" size="sm" disabled={authorityLocked} onClick={() => setShowAdd((v) => !v)}>
                   <CtrlPlusIcon size={16} /> 添加记忆

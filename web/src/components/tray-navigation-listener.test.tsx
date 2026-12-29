@@ -88,7 +88,7 @@ describe("TrayNavigationListener & QuitConfirmDialog", () => {
     expect(screen.getByText(/飞书 \/ 微信/)).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText("下次不再提示"));
-    fireEvent.click(screen.getByRole("button", { name: "停止后台并完全退出" }));
+    fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
 
     await waitFor(() => {
       expect(confirmQuit).toHaveBeenCalledWith({ dontAskAgain: true });

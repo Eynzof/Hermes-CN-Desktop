@@ -1,12 +1,26 @@
-import { useCallback, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { useAtom, useAtomValue } from "jotai";
 import { QueryClientContext } from "@tanstack/react-query";
+import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
+import { GlobalNavigationShortcuts } from "./global-nav-shortcuts";
+import { ShortcutCheatsheetDialog } from "./shortcut-cheatsheet-dialog";
 import { WorkbenchBannerSlots } from "./workbench-extension-slots";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
@@ -18,6 +32,22 @@ import {
 } from "./use-sidebar-width";
 import s from "./app-shell.module.css";
 
+export const SIDEBAR_PEEK_LEAVE_DEBOUNCE_MS = 200;
+
+const PORTAL_OVERLAY_SELECTOR =
+  '[role="menu"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]';
+const FLOATING_MENU_SELECTOR = '[role="menu"], [data-radix-popper-content-wrapper]';
+
+function hasOpenFloatingMenu(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(FLOATING_MENU_SELECTOR) !== null;
+}
+
+function isInsidePortalOverlay(target: EventTarget | null): boolean {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return false;
+  return Boolean(target.closest(PORTAL_OVERLAY_SELECTOR));
+}
+
 interface AppShellProps {
   children: ReactNode;
 }
@@ -26,6 +56,13 @@ function AppShellLayout({ children }: AppShellProps) {
   const queryClient = useContext(QueryClientContext);
   const activeProfile = useActiveProfileName();
   const [toolbarWidth, setToolbarWidth] = useState<number>(248);
+  const collapsed = useAtomValue(sidebarCollapsedAtom);
+  const [peeking, setPeeking] = useAtom(sidebarPeekingAtom);
+  const edgePeekEnabled = useFeatureEnabled("sidebarEdgePeek");
+  const sidebarSlotRef = useRef<HTMLDivElement | null>(null);
+  const edgePeekZoneRef = useRef<HTMLDivElement | null>(null);
+  const peekLeaveTimerRef = useRef<number | null>(null);
+  const deferredLeaveRef = useRef(false);
   const {
     paneWidth,
     sidebarWidth,
@@ -41,6 +78,138 @@ function AppShellLayout({ children }: AppShellProps) {
     if (!queryClient) return;
     return scheduleBootPrewarm(queryClient, activeProfile);
   }, [queryClient, activeProfile]);
+
+  const clearPeekLeaveTimer = useCallback(() => {
+    deferredLeaveRef.current = false;
+    if (peekLeaveTimerRef.current !== null) {
+      window.clearTimeout(peekLeaveTimerRef.current);
+      peekLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissPeekNow = useCallback(() => {
+    clearPeekLeaveTimer();
+    setPeeking(false);
+  }, [clearPeekLeaveTimer, setPeeking]);
+
+  const schedulePeekLeave = useCallback(() => {
+    clearPeekLeaveTimer();
+    peekLeaveTimerRef.current = window.setTimeout(() => {
+      peekLeaveTimerRef.current = null;
+      // Keep the peeking sidebar open while a row/folder context menu or popover is open.
+      if (hasOpenFloatingMenu()) {
+        deferredLeaveRef.current = true;
+        return;
+      }
+      setPeeking(false);
+    }, SIDEBAR_PEEK_LEAVE_DEBOUNCE_MS);
+  }, [clearPeekLeaveTimer, setPeeking]);
+
+  const effectivePeeking = collapsed && edgePeekEnabled && peeking;
+  const isSidebarHidden = collapsed && !effectivePeeking;
+
+  useEffect(() => {
+    if (!collapsed || !edgePeekEnabled) {
+      clearPeekLeaveTimer();
+      setPeeking(false);
+    }
+  }, [clearPeekLeaveTimer, collapsed, edgePeekEnabled, setPeeking]);
+
+  // Blur any focused element left inside the sidebar when it collapses out of view.
+  useEffect(() => {
+    if (!isSidebarHidden) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (active instanceof HTMLElement && sidebarSlotRef.current?.contains(active)) {
+      active.blur();
+    }
+  }, [isSidebarHidden]);
+
+  // While peeking, collapse cleanly on window blur, viewport exit, or clicks outside
+  // #app-sidebar (ignoring Portal menus/dialogs/popovers).
+  useEffect(() => {
+    if (!effectivePeeking) return;
+
+    const onWindowBlur = () => {
+      dismissPeekNow();
+    };
+    const onDocumentLeave = () => {
+      if (hasOpenFloatingMenu()) {
+        deferredLeaveRef.current = true;
+        return;
+      }
+      dismissPeekNow();
+    };
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node) {
+        if (sidebarSlotRef.current?.contains(target)) return;
+        if (edgePeekZoneRef.current?.contains(target)) return;
+      }
+      if (isInsidePortalOverlay(target)) return;
+      dismissPeekNow();
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (!deferredLeaveRef.current || hasOpenFloatingMenu()) return;
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        (sidebarSlotRef.current?.contains(target) || edgePeekZoneRef.current?.contains(target))
+      ) {
+        deferredLeaveRef.current = false;
+        return;
+      }
+      deferredLeaveRef.current = false;
+      schedulePeekLeave();
+    };
+
+    window.addEventListener("blur", onWindowBlur);
+    document.documentElement.addEventListener("mouseleave", onDocumentLeave);
+    document.documentElement.addEventListener("pointerleave", onDocumentLeave);
+    document.addEventListener("pointerdown", onOutsidePointerDown, true);
+    document.addEventListener("pointermove", onPointerMove);
+    return () => {
+      window.removeEventListener("blur", onWindowBlur);
+      document.documentElement.removeEventListener("mouseleave", onDocumentLeave);
+      document.documentElement.removeEventListener("pointerleave", onDocumentLeave);
+      document.removeEventListener("pointerdown", onOutsidePointerDown, true);
+      document.removeEventListener("pointermove", onPointerMove);
+    };
+  }, [dismissPeekNow, effectivePeeking, schedulePeekLeave]);
+
+  useEffect(() => () => clearPeekLeaveTimer(), [clearPeekLeaveTimer]);
+
+  const handlePeekZoneEnter = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      clearPeekLeaveTimer();
+      setPeeking(true);
+    },
+    [clearPeekLeaveTimer, collapsed, edgePeekEnabled, setPeeking],
+  );
+
+  const handlePeekZoneLeave = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      schedulePeekLeave();
+    },
+    [collapsed, edgePeekEnabled, schedulePeekLeave],
+  );
+
+  const handleSidebarPointerEnter = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      clearPeekLeaveTimer();
+    },
+    [clearPeekLeaveTimer, collapsed, edgePeekEnabled],
+  );
+
+  const handleSidebarPointerLeave = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!collapsed || !peeking || event.pointerType === "touch") return;
+      schedulePeekLeave();
+    },
+    [collapsed, peeking, schedulePeekLeave],
+  );
 
   const handleToolbarWidth = useCallback((width: number) => {
     setToolbarWidth((prev) => (Math.abs(prev - width) >= 2 ? width : prev));
@@ -61,27 +230,52 @@ function AppShellLayout({ children }: AppShellProps) {
       style={shellStyle}
       data-testid="app-shell"
       data-sidebar-layout="dual-rail"
-      data-sidebar-visible="true"
+      data-sidebar-visible={collapsed ? "false" : "true"}
+      data-sidebar-collapsed={collapsed ? "true" : undefined}
+      data-sidebar-peeking={effectivePeeking ? "true" : undefined}
       data-sidebar-resizing={resizing ? "true" : undefined}
       onMouseDown={onShellTopStripDragMouseDown}
     >
-      <div id="app-sidebar" className={s.sidebarSlot}>
-        <AppSidebar />
+      {collapsed && edgePeekEnabled ? (
         <div
-          className={s.sidebarResizeHandle}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整侧边栏宽度"
-          aria-valuemin={MIN_WORKBENCH_PANE_WIDTH + WORKBENCH_RAIL_WIDTH}
-          aria-valuemax={maxSidebarWidth}
-          aria-valuenow={sidebarWidth}
-          title="拖拽调整侧边栏宽度，双击恢复默认"
-          data-testid="sidebar-resize-handle"
-          data-resizing={resizing ? "true" : undefined}
-          data-no-drag="true"
-          onPointerDown={onResizeStart}
-          onDoubleClick={onResizeReset}
+          ref={edgePeekZoneRef}
+          className={s.edgePeekZone}
+          data-testid="sidebar-edge-peek-zone"
+          aria-hidden="true"
+          onPointerEnter={handlePeekZoneEnter}
+          onPointerLeave={handlePeekZoneLeave}
         />
+      ) : null}
+
+      <div
+        ref={sidebarSlotRef}
+        id="app-sidebar"
+        className={s.sidebarSlot}
+        data-collapsed={collapsed ? "true" : undefined}
+        data-peeking={effectivePeeking ? "true" : undefined}
+        aria-hidden={isSidebarHidden ? true : undefined}
+        inert={isSidebarHidden ? true : undefined}
+        onPointerEnter={handleSidebarPointerEnter}
+        onPointerLeave={handleSidebarPointerLeave}
+      >
+        <AppSidebar />
+        {!collapsed ? (
+          <div
+            className={s.sidebarResizeHandle}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
+            aria-valuemin={MIN_WORKBENCH_PANE_WIDTH + WORKBENCH_RAIL_WIDTH}
+            aria-valuemax={maxSidebarWidth}
+            aria-valuenow={sidebarWidth}
+            title="拖拽调整侧边栏宽度，双击恢复默认"
+            data-testid="sidebar-resize-handle"
+            data-resizing={resizing ? "true" : undefined}
+            data-no-drag="true"
+            onPointerDown={onResizeStart}
+            onDoubleClick={onResizeReset}
+          />
+        ) : null}
       </div>
 
       <div className={s.mainSlot} style={mainStyle}>
@@ -92,6 +286,9 @@ function AppShellLayout({ children }: AppShellProps) {
         {children}
         <ArchiveUndoToast />
       </div>
+
+      <GlobalNavigationShortcuts />
+      <ShortcutCheatsheetDialog />
     </div>
   );
 }

@@ -148,7 +148,7 @@ export const test = base.extend<{ app: Page }>({
       await testInfo.attach('independent-case-offline-baseline', { body: await page.screenshot(), contentType: 'image/png' });
       // Prior lifecycle failures keep their failed result and screenshots.
       // Prepare the next independent workflow via real OfflineShell controls.
-      const install = page.getByRole('button', { name: '重新安装内核', exact: true });
+      const install = page.getByRole('button', { name: /^(?:恢复内置内核|重新安装内核)$/ });
       if (await install.isVisible()) {
         await install.click();
         await expect(page.getByRole('button', { name: '启动内核', exact: true })).toBeEnabled({ timeout: 120_000 });

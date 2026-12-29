@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { isOpenFindShortcut, stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 import type { PreviewPanel } from "@/lib/preview-rail";
@@ -18,38 +19,66 @@ export function useDetailFindController({
   togglePreviewPanel,
   onSessionReset,
 }: UseDetailFindControllerArgs) {
-  const [query, setQuery] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const findParam = searchParams.get("find")?.trim() || "";
+  const [query, setQuery] = useState(() => findParam);
   const [activeIndex, setActiveIndex] = useState(0);
   const [matches, setMatches] = useState<FindMatchItem[]>([]);
   const [focusNonce, setFocusNonce] = useState(0);
   const panelBeforeFindRef = useRef<PreviewPanel | null>(null);
+  const previewPanelRef = useRef(previewPanel);
+  previewPanelRef.current = previewPanel;
+  const prevTaskIdRef = useRef<string | undefined>(taskId);
   const onSessionResetRef = useRef(onSessionReset);
   onSessionResetRef.current = onSessionReset;
 
   const active = previewPanel === "find";
 
   const openFindTab = useCallback(() => {
-    if (previewPanel !== "find") {
-      panelBeforeFindRef.current = previewPanel;
+    if (previewPanelRef.current !== "find") {
+      panelBeforeFindRef.current = previewPanelRef.current;
       selectPreviewPanel("find");
     }
     setFocusNonce((nonce) => nonce + 1);
-  }, [previewPanel, selectPreviewPanel]);
+  }, [selectPreviewPanel]);
 
   const closeFindTab = useCallback(() => {
-    if (previewPanel !== "find") return;
+    if (previewPanelRef.current !== "find") return;
     const previous = panelBeforeFindRef.current;
     panelBeforeFindRef.current = null;
     selectPreviewPanel(previous && previous !== "find" ? previous : null);
-  }, [previewPanel, selectPreviewPanel]);
+  }, [selectPreviewPanel]);
 
   useEffect(() => {
-    setQuery("");
-    setActiveIndex(0);
-    setMatches([]);
-    panelBeforeFindRef.current = null;
-    onSessionResetRef.current?.();
-  }, [taskId]);
+    const taskChanged = prevTaskIdRef.current !== taskId;
+    if (taskChanged) {
+      prevTaskIdRef.current = taskId;
+      setMatches([]);
+      panelBeforeFindRef.current = null;
+      onSessionResetRef.current?.();
+    }
+
+    if (findParam) {
+      setQuery(findParam);
+      setActiveIndex(0);
+      openFindTab();
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("find")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("find");
+          return next;
+        },
+        { replace: true },
+      );
+      return;
+    }
+
+    if (taskChanged) {
+      setQuery("");
+      setActiveIndex(0);
+    }
+  }, [findParam, openFindTab, setSearchParams, taskId]);
 
   useEffect(() => {
     return registerGlobalShortcut({

@@ -4,7 +4,6 @@ import {
   ChatPlayIcon,
   ChatSaveIcon,
   ChatSpeakerIcon,
-  SysKeyIcon,
   SysSuccessIcon,
 } from "@hermes/icons";
 import { LoadingIndicator, Select } from "@hermes/shared-ui";
@@ -98,10 +97,10 @@ function EnvBadge({
   envKey?: string;
   compact?: boolean;
 }) {
-  if (!envKey) return <span className={s.badge} data-tone="ok">{compact ? "免Key" : "无需密钥"}</span>;
+  if (!envKey) return <span className={s.badge} data-tone="ok">{compact ? "免密钥" : "无需密钥"}</span>;
   const configured = envConfigured(envVars, envKey);
   const fullLabel = configured ? `${envKey} 已配置` : `需要 ${envKey}`;
-  const label = compact ? (configured ? "已配置" : "需Key") : fullLabel;
+  const label = compact ? (configured ? "已配置" : "需密钥") : configured ? "密钥已配置" : "需要配置密钥";
   return <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={fullLabel}>{label}</span>;
 }
 
@@ -187,7 +186,6 @@ function ProviderFields({
             <div key={key} className={s.switchRow}>
               <span className={s.switchText}>
                 <strong>{label}</strong>
-                <span>{key}</span>
               </span>
               <button
                 type="button"
@@ -231,7 +229,6 @@ function ProviderFields({
                 }}
               />
             )}
-            <span className={s.fieldHint}>{key}</span>
           </div>
         );
       })}
@@ -270,7 +267,7 @@ function VoiceApiKeyField({
           type="password"
           value={value}
           disabled={busy || clearing}
-          placeholder={configured ? `已配置 ${envKey}，留空则不变` : `填写 ${envKey}`}
+          placeholder={configured ? "已配置密钥，留空保持不变" : "请输入 API Key"}
           onChange={(event) => onChange(event.target.value)}
         />
         {configured ? (
@@ -287,7 +284,6 @@ function VoiceApiKeyField({
           </button>
         ) : null}
       </div>
-      <span className={s.fieldHint}><SysKeyIcon size={12} /> {envKey}</span>
     </div>
   );
 }
@@ -384,7 +380,7 @@ export function VoiceSettingsView({
       <section className={s.hero}>
         <div>
           <h2>语音设置</h2>
-          <p>设置输入框的语音输入和回复朗读。API Key 保存在当前档案的 .env，其他设置保存在 config.yaml。</p>
+          <p>设置输入框的语音输入和回复朗读，所有配置与密钥均保存在当前档案。</p>
         </div>
         <div className={s.heroActions}>
           <button type="button" className={s.primaryButton} onClick={onSave} disabled={saving || isClearing}>

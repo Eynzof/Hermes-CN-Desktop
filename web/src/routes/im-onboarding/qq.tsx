@@ -74,7 +74,7 @@ function QqUsageNotes({ groupOpen }: { groupOpen: boolean }) {
       <div className={s.consoleStep}>
         <span>1</span>
         <b>免公网 IP 纯出站长连接</b>
-        <p>桌面端主动与 QQ 开放平台建立出站 WebSocket 长连接，无需配置公网服务器或 Webhook 回调域名。{groupOpen ? "群聊已开启，在测试群或正式群中 @机器人 即可触发。" : "群聊默认保持安全策略（pairing），需要时可在上方开启“允许在 QQ 群聊中 @机器人”。"}</p>
+        <p>桌面端主动与 QQ 开放平台建立长连接，无需配置公网服务器或回调域名。{groupOpen ? "群聊已开启，在测试群或正式群中 @机器人 即可触发。" : "群聊默认需要配对确认，需要时可在上方开启「允许在 QQ 群聊中 @机器人」。"}</p>
       </div>
       <div className={s.consoleStep}>
         <span>2</span>
@@ -282,7 +282,7 @@ export function QqRoute() {
             <button className={s.btn} type="button" onClick={onboarding.pollOnce} disabled={!onboarding.polling || busy}>
               <ImRefreshIcon size={16} />立即检查
             </button>
-            <small className={s.scopeNote}>保存前会通过 QQ 开放平台两步无状态接口预检凭据与 IP 白名单；仅切换群聊开关时不触发外网预检。</small>
+            <small className={s.scopeNote}>保存前会自动校验凭据与 IP 白名单；仅切换群聊开关时不触发外网校验。</small>
           </div>
 
           {credential ? (
@@ -319,7 +319,7 @@ export function QqRoute() {
                 {manualGuidedByError ? (
                   <div className={s.advancedHint} role="status">
                     <b>扫码绑定暂时不可用，已为你展开手动填写</b>
-                    <span>可前往 QQ 开放平台（q.qq.com）复制机器人的 AppID 和 AppSecret 填入下方，保存前会自动完成两步无状态预检。</span>
+                    <span>可前往 QQ 开放平台（q.qq.com）复制机器人的 AppID 和 AppSecret 填入下方，保存前会自动完成凭据校验。</span>
                   </div>
                 ) : null}
                 <div className={s.advancedHint}>
@@ -342,8 +342,8 @@ export function QqRoute() {
                   <input type="password" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} placeholder={last(configured.QQ_CLIENT_SECRET)} autoComplete="off" />
                 </Field>
                 <div className={s.advancedHint}>
-                  <b>保存前两步无状态 HTTP 预检</b>
-                  <span>点击“验证并保存”会先校验 AppID/AppSecret 换取访问令牌并请求 <code>/gateway</code> 确认网关权限，校验失败绝不修改 <code>.env</code> 也不会重启网关。</span>
+                  <b>保存前自动校验凭据</b>
+                  <span>点击“验证并保存”会先校验 AppID / AppSecret 与网关权限，校验失败不会改动已有配置或重启网关。</span>
                 </div>
                 <div className={s.sectionActions}>
                   <button className={`${s.btn} ${s.primary}`} type="button" onClick={saveManual} disabled={busy || !appId.trim() || !appSecret.trim()}>
@@ -383,7 +383,7 @@ export function QqRoute() {
               />
               <span>
                 <b>允许在 QQ 群聊中 <code>@机器人</code></b>
-                {" "}（开启后写入 <code>QQ_GROUP_POLICY=open</code>；关闭时默认保持安全策略 <code>pairing</code>。请确认已在 QQ 开放平台开通群聊 <code>@</code> 事件权限并将测试群加入沙箱。）
+                {" "}（开启后允许群聊触发，关闭时默认需要配对确认。请确认已在 QQ 开放平台开通群聊 <code>@</code> 事件权限并将测试群加入沙箱。）
               </span>
             </label>
             <QrSaveFeedback

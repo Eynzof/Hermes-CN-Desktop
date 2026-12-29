@@ -86,12 +86,13 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     render(<OfflineOfficialSkillsPanel profileOverride={null} />);
 
-    expect(screen.getByText("内置官方技能库（离线）")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "官方技能库" })).toBeTruthy();
+    expect(screen.queryByText(/离线|Offline Official Skills|Core cn\.17/)).toBeNull();
     expect(screen.getByText("k8s-debug")).toBeTruthy();
     expect(screen.getByText("sql-tuning")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /安装 k8s-debug/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /安装 sql-tuning/ })).toBeNull();
-    expect(screen.getAllByText("已安装").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: /启用 k8s-debug/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /启用 sql-tuning/ })).toBeNull();
+    expect(screen.getAllByText("已启用").length).toBeGreaterThanOrEqual(1);
 
     // Filter by category
     fireEvent.click(screen.getByRole("button", { name: /数据科学/ }));
@@ -100,7 +101,7 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     // Reset to all categories and filter by keyword
     fireEvent.click(screen.getByRole("button", { name: /全部分类/ }));
-    fireEvent.change(screen.getByPlaceholderText(/搜索离线官方技能/), {
+    fireEvent.change(screen.getByPlaceholderText(/搜索官方技能/), {
       target: { value: "kubernetes" },
     });
     expect(screen.getByText("k8s-debug")).toBeTruthy();
@@ -120,8 +121,8 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
 
-    const btnA = screen.getByRole("button", { name: /安装 skill-a/ }) as HTMLButtonElement;
-    const btnB = screen.getByRole("button", { name: /安装 skill-b/ }) as HTMLButtonElement;
+    const btnA = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
+    const btnB = screen.getByRole("button", { name: /启用 skill-b/ }) as HTMLButtonElement;
 
     fireEvent.click(btnA);
 
@@ -134,7 +135,7 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     // Switching profile mid-install must NOT lock skill-a under "work"
     rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    const workBtnA = screen.getByRole("button", { name: /安装 skill-a/ }) as HTMLButtonElement;
+    const workBtnA = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
     expect(workBtnA.disabled).toBe(false);
 
     // Switch back to default and resolve
@@ -149,7 +150,7 @@ describe("OfflineOfficialSkillsPanel", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText(/已离线安装.*skill-a.*default/)).toBeTruthy();
+      expect(screen.getByText(/已启用「skill-a」/)).toBeTruthy();
     });
   });
 
@@ -159,8 +160,9 @@ describe("OfflineOfficialSkillsPanel", () => {
 
     render(<OfflineOfficialSkillsPanel profileOverride={null} />);
 
-    expect(screen.getByText(/Core cn\.17/)).toBeTruthy();
-    expect(screen.queryByPlaceholderText(/搜索离线官方技能/)).toBeNull();
+    expect(screen.getByText(/当前内核版本暂不支持官方技能库/)).toBeTruthy();
+    expect(screen.queryByText(/Core cn\.17|离线/)).toBeNull();
+    expect(screen.queryByPlaceholderText(/搜索官方技能/)).toBeNull();
   });
 
   it("shows readable error feedback when install fails (409 conflict / 404 older Core)", async () => {
@@ -172,7 +174,7 @@ describe("OfflineOfficialSkillsPanel", () => {
     );
 
     render(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("skill-a");
@@ -189,14 +191,14 @@ describe("OfflineOfficialSkillsPanel", () => {
     );
 
     const view = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
-    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
     expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
 
     // Simulate switching away to "我的技能" (unmount) and back (remount) while POST is still pending
     view.unmount();
     render(<OfflineOfficialSkillsPanel profileOverride="default" />);
 
-    const remountedBtn = screen.getByRole("button", { name: /安装 skill-a/ }) as HTMLButtonElement;
+    const remountedBtn = screen.getByRole("button", { name: /启用 skill-a/ }) as HTMLButtonElement;
     expect(remountedBtn.disabled).toBe(true);
     fireEvent.click(remountedBtn);
     expect(hookState.installMutateAsync).toHaveBeenCalledTimes(1);
@@ -226,11 +228,11 @@ describe("OfflineOfficialSkillsPanel", () => {
     });
 
     const { rerender } = render(<OfflineOfficialSkillsPanel profileOverride="default" />);
-    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
 
     // Switch to work and install same skill; work resolves first
     rerender(<OfflineOfficialSkillsPanel profileOverride="work" />);
-    fireEvent.click(screen.getByRole("button", { name: /安装 skill-a/ }));
+    fireEvent.click(screen.getByRole("button", { name: /启用 skill-a/ }));
 
     resolveWork({
       ok: true,
@@ -241,7 +243,7 @@ describe("OfflineOfficialSkillsPanel", () => {
       message: "Installed work",
     });
     await waitFor(() => {
-      expect(screen.getByText(/已离线安装.*skill-a.*work/)).toBeTruthy();
+      expect(screen.getByText(/已在档案「work」启用「skill-a」/)).toBeTruthy();
     });
 
     // Late default resolution must NOT erase work's visible banner or show default's banner under work
@@ -257,7 +259,7 @@ describe("OfflineOfficialSkillsPanel", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(screen.getByText(/已离线安装.*skill-a.*work/)).toBeTruthy();
-    expect(screen.queryByText(/已离线安装.*skill-a.*default/)).toBeNull();
+    expect(screen.getByText(/已在档案「work」启用「skill-a」/)).toBeTruthy();
+    expect(screen.queryByText(/已启用「skill-a」/)).toBeNull();
   });
 });

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
+import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
 import { ARCHIVE_COUNTDOWN_MS } from "./use-pending-archive-queue";
 import { WorkbenchSessionRow } from "./workbench-session-row";
 
@@ -318,6 +320,128 @@ describe("WorkbenchSessionRow", () => {
     } finally {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
       Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+    }
+  });
+
+  it("P0-3: reveals portaled title chip only on truncated title hover, anchors clear of quick-archive actions, clamps to viewport, and hides on sidebar collapse", () => {
+    const longTitle = "超长会话标题用于验证侧边栏截断后悬停原位向右展开芯片功能";
+    const sess = makeSession({ title: longTitle });
+    const store = createStore();
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 240 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 320 });
+
+    try {
+      const { container, rerender } = render(
+        <JotaiProvider store={store}>
+          <WorkbenchSessionRow
+            session={sess}
+            visualState={completedVisual}
+            active={false}
+            summary="正文摘要"
+            displayMode="standard"
+            pinned={false}
+            allowQuickArchive
+            onClick={vi.fn()}
+            onQuickArchive={vi.fn()}
+          />
+        </JotaiProvider>,
+      );
+
+      const row = container.querySelector('[data-session-id="sess-row-1"]') as HTMLElement;
+      const titleEl = Array.from(row.querySelectorAll("span")).find(
+        (el) => el.textContent === longTitle,
+      ) as HTMLElement;
+      const archiveBtn = container.querySelector('[data-archive-action="true"]') as HTMLElement;
+      expect(titleEl).toBeTruthy();
+      expect(archiveBtn).toBeTruthy();
+
+      // 1. Not truncated (scrollWidth <= clientWidth) -> no chip
+      Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 240 });
+      Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 200 });
+      fireEvent.mouseEnter(titleEl);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+      fireEvent.mouseLeave(titleEl);
+
+      // 2. Truncated -> hovering row outside titleEl or archiveBtn does NOT open chip
+      Object.defineProperty(titleEl, "clientWidth", { configurable: true, value: 140 });
+      Object.defineProperty(titleEl, "scrollWidth", { configurable: true, value: 360 });
+      vi.spyOn(titleEl, "getBoundingClientRect").mockReturnValue({
+        x: 96,
+        y: 120,
+        left: 96,
+        top: 120,
+        right: 236,
+        bottom: 140,
+        width: 140,
+        height: 20,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.mouseEnter(row);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+      // Hovering titleEl opens portaled chip strictly above the row (never covering archiveBtn) & clamped to viewport
+      fireEvent.mouseEnter(titleEl);
+      const chip = document.body.querySelector('[data-testid="session-title-expand-chip"]') as HTMLElement;
+      expect(chip).not.toBeNull();
+      expect(chip.parentElement).toBe(document.body);
+      expect(chip.textContent).toBe(longTitle);
+      expect(titleEl.hasAttribute("title")).toBe(false);
+
+      const chipTop = Number.parseInt(chip.style.top, 10);
+      const chipLeft = Number.parseInt(chip.style.left, 10);
+      const chipMaxWidth = Number.parseInt(chip.style.maxWidth, 10);
+      expect(chipTop + 30).toBeLessThanOrEqual(120); // strictly above titleEl / topActions row
+      expect(chipLeft).toBeGreaterThanOrEqual(4);
+      expect(chipLeft + chipMaxWidth).toBeLessThanOrEqual(240 - 8);
+
+      // Moving pointer onto quick-archive action container immediately hides chip
+      fireEvent.mouseEnter(archiveBtn.parentElement!);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+      // Dismisses immediately on capture-phase scroll
+      fireEvent.mouseEnter(titleEl);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
+      fireEvent.scroll(container);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+      // Dismisses immediately when sidebar collapses out of view
+      fireEvent.mouseEnter(titleEl);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
+      act(() => {
+        store.set(sidebarPeekingAtom, false);
+        store.set(sidebarCollapsedAtom, true);
+      });
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+
+      // Re-expand and verify contextMenuOpen dismisses chip
+      act(() => {
+        store.set(sidebarCollapsedAtom, false);
+      });
+      fireEvent.mouseEnter(titleEl);
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).not.toBeNull();
+      rerender(
+        <JotaiProvider store={store}>
+          <WorkbenchSessionRow
+            session={sess}
+            visualState={completedVisual}
+            active={false}
+            summary="正文摘要"
+            displayMode="standard"
+            pinned={false}
+            allowQuickArchive
+            contextMenuOpen
+            onClick={vi.fn()}
+            onQuickArchive={vi.fn()}
+          />
+        </JotaiProvider>,
+      );
+      expect(document.body.querySelector('[data-testid="session-title-expand-chip"]')).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
     }
   });
 });

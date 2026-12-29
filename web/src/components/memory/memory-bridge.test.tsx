@@ -126,9 +126,9 @@ describe("跨工具记忆", () => {
   it("克隆档案不会默认接入，可以单独清除", async () => {
     mock.refresh.mockResolvedValue({ ...empty, orphanedClone: true });
     mount();
-    await screen.findByRole("heading", { name: "发现未授权的克隆镜像" });
+    await screen.findByRole("heading", { name: "发现未授权的同步副本" });
     expect(mock.connect).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "清除孤立镜像" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除残留副本" }));
     await waitFor(() => expect(mock.disconnect).toHaveBeenCalledWith("chief-of-staff"));
   });
   it("幕僚长欢迎卡独立提供可关闭的发现入口，不依赖首次引导", async () => {
@@ -166,16 +166,16 @@ describe("跨工具记忆", () => {
       </QueryClientProvider>
     );
     const view = render(app());
-    await screen.findByText(/默认档案.*未授权的克隆镜像/);
+    await screen.findByText(/默认档案.*未授权的同步副本/);
     expect(mock.discover).not.toHaveBeenCalled();
     mock.active = "beta";
     view.rerender(app());
-    await screen.findByText(/beta.*未授权的克隆镜像/);
-    expect(screen.queryByText(/默认档案.*克隆镜像/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "处理克隆镜像" }));
-    await screen.findByText("清除孤立镜像");
+    await screen.findByText(/beta.*未授权的同步副本/);
+    expect(screen.queryByText(/默认档案.*同步副本/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "处理同步副本" }));
+    await screen.findByText("清除残留副本");
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("beta");
-    expect(screen.queryByRole("button", { name: "处理克隆镜像" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "处理同步副本" })).toBeNull();
     expect(mock.disconnect).not.toHaveBeenCalled();
     expect(mock.connect).not.toHaveBeenCalled();
   });

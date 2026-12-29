@@ -333,3 +333,32 @@
   font-size: 11px;
   line-height: 1.4;
 }
+
+.modelSwitchError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 4px 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--h-err) 35%, var(--h-line));
+  border-radius: var(--h-radius-sm);
+  background: color-mix(in srgb, var(--h-err) 10%, var(--h-bg-soft));
+  color: var(--h-err);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.modelSwitchErrorText {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modelSwitchErrorActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}

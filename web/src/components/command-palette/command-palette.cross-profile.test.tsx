@@ -34,6 +34,10 @@ vi.mock("@/hooks/use-sessions", () => ({
     data: { sessions: [], total: 0, limit: 200, offset: 0 },
     isFetching: false,
   }),
+  useSessionSearch: () => ({
+    data: undefined,
+    isFetching: false,
+  }),
 }));
 vi.mock("@/hooks/use-skills", () => ({
   useSkills: () => ({ data: [], isFetching: false }),

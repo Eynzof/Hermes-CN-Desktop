@@ -8,18 +8,26 @@ import s from "./settings.module.css";
 
 const TYPE_OPTIONS: { id: DebugEntryType | "all"; label: string }[] = [
   { id: "all", label: "全部" },
-  { id: "gateway", label: "Gateway" },
-  { id: "rest", label: "REST" },
-  { id: "backend", label: "Backend" },
-  { id: "console", label: "Console" },
-  { id: "exception", label: "Exception" },
+  { id: "gateway", label: "网关" },
+  { id: "rest", label: "接口请求" },
+  { id: "backend", label: "内核日志" },
+  { id: "console", label: "控制台" },
+  { id: "exception", label: "异常" },
 ];
+
+const TYPE_LABEL_MAP: Record<DebugEntryType, string> = {
+  gateway: "网关",
+  rest: "接口请求",
+  backend: "内核日志",
+  console: "控制台",
+  exception: "异常",
+};
 
 const LEVEL_OPTIONS: { id: DebugEntryLevel | "all"; label: string }[] = [
   { id: "all", label: "全部" },
-  { id: "info", label: "info" },
-  { id: "warn", label: "warn" },
-  { id: "error", label: "error" },
+  { id: "info", label: "信息" },
+  { id: "warn", label: "警告" },
+  { id: "error", label: "错误" },
 ];
 
 function formatTs(ts: number): string {
@@ -96,11 +104,11 @@ export function DebugSection({ showHeading = true, fillHeight = false }: DebugSe
   return (
     <div className={fillHeight ? ds.debugSection : undefined}>
       <div className={fillHeight ? ds.debugChrome : undefined}>
-        {showHeading && <h2 className={s.heading}>Debug</h2>}
+        {showHeading && <h2 className={s.heading}>调试事件</h2>}
         <p className={s.desc}>
-          实时记录前端的网关事件、REST 请求失败、控制台错误和未捕获异常。
-          最近 {entries.length} 条 · 错误 {counts.errors} · REST 失败 {counts.restFailures}。
-          只保存在内存里，刷新页面后清空。
+          实时记录网关事件、接口请求失败、控制台日志与异常。
+          最近 {entries.length} 条 · 错误 {counts.errors} · 请求失败 {counts.restFailures}。
+          仅保存在内存中，刷新页面后清空。
         </p>
 
         <div className={s.filterBar}>
@@ -196,7 +204,7 @@ export function DebugSection({ showHeading = true, fillHeight = false }: DebugSe
                     }}
                   >
                     <span style={{ opacity: 0.65, marginRight: 8 }}>{formatTs(entry.ts)}</span>
-                    <span style={{ marginRight: 8, fontWeight: 600 }}>[{entry.type}]</span>
+                    <span style={{ marginRight: 8, fontWeight: 600 }}>[{TYPE_LABEL_MAP[entry.type] ?? entry.type}]</span>
                     <span>{entry.summary}</span>
                   </button>
                   {isOpen && entry.payload !== undefined ? (

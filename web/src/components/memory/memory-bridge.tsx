@@ -33,9 +33,9 @@ const labels: Record<MemoryAgent, string> = {
   doubao: "豆包工作",
 };
 
-const disabledReason = "跨工具记忆仅在桌面端本机托管模式可用。远程和外接模式不会探测这台电脑。";
+const disabledReason = "跨工具记忆仅在本机内置内核模式下可用。连接外部或远程 Hermes 时不会读取本机文件。";
 const revokeNote =
-  "断开只清除此档案的镜像和授权。已写入 USER.md 或 MEMORY.md 的摘要请在「内置记忆」管理，历史对话需单独清理，已发给模型服务商的内容无法撤回。";
+  "断开只清除此档案的同步副本和授权。已写入的长期记忆与用户画像请在「内置记忆」管理，历史对话需单独清理，已发给模型服务商的内容无法撤回。";
 
 function FileLabel({ file }: { file: BridgeFile }) {
   return (
@@ -152,7 +152,7 @@ function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps)
       </div>
       {profile !== active && current.data?.orphanedClone && (
         <Alert>
-          当前档案「{profileLabel(active)}」有未授权的克隆镜像。
+          当前档案「{profileLabel(active)}」有未授权的同步副本。
           <Button variant="plain" size="sm" disabled={locked} onClick={() => setPicked(active)}>
             切到该档案处理
           </Button>
@@ -162,7 +162,7 @@ function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps)
         <div className={s.line}>
           <div>
             <h3 className={hub.cardTitle}>
-              {orphan ? "发现未授权的克隆镜像" : grants.length ? "已连接 " + grants.length + " 个文件" : "尚未连接"}
+              {orphan ? "发现未授权的同步副本" : grants.length ? "已连接 " + grants.length + " 个文件" : "尚未连接"}
             </h3>
             <p className={hub.cardSub}>
               {status.data?.syncedAt
@@ -186,7 +186,7 @@ function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps)
             </Button>
             {!!grants.length && (
               <Button size="sm" variant="outline" disabled={blocked} onClick={disconnect}>
-                断开并清除镜像
+                断开并清除副本
               </Button>
             )}
           </div>
@@ -197,7 +197,7 @@ function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps)
               此档案没有独立授权，已暂停同步。可以直接清除，或在下方重新选择文件，确认后替换副本。
             </span>
             <Button size="sm" variant="outline" onClick={disconnect} disabled={blocked}>
-              清除孤立镜像
+              清除残留副本
             </Button>
           </div>
         )}
@@ -334,7 +334,7 @@ function ProfileBridge({ api, profile, active, names, setPicked }: ProfileProps)
                   以下内容已在本机脱敏，请核对是否有遗漏。
                   <strong>Hermes 读取的内容会发送给当前配置的模型服务商。</strong>
                   确认后会同步这些文件的后续变化。
-                  {orphan && "此操作将替换未授权的克隆镜像。"}
+                  {orphan && "此操作将替换未授权的同步副本。"}
                 </Dialog.Description>
                 {preview.files.map((file) => (
                   <div key={file.fileId}>

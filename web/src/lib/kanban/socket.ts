@@ -7,6 +7,7 @@
 // 查询参数，从最后一帧续上。
 
 import { runtime } from "@/lib/runtime";
+import { getDemoKanbanEventsOpener } from "@/demo/flag";
 import {
   buildPluginWebappSubprotocols,
   buildWebappWsTarget,
@@ -222,6 +223,10 @@ export function openKanbanEvents(
   onMessage: (data: unknown) => void,
   factory: ChannelFactory = defaultFactory(),
 ): () => void {
+  const demoOpener = getDemoKanbanEventsOpener();
+  if (demoOpener) {
+    return demoOpener(query, onMessage);
+  }
   let stopped = false;
   let channel: Channel | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;

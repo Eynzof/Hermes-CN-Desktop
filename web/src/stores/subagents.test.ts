@@ -6,6 +6,8 @@ import {
   activeSubagentCount,
   buildSubagentTree,
   clearFinishedSubagentsAtom,
+  computeSubagentAggregateTone,
+  createSessionSubagentToneAtom,
   delegateTaskPayloads,
   dropFinishedSubagents,
   flattenSubagents,
@@ -14,7 +16,10 @@ import {
   pruneDelegateFallback,
   reduceSubagentList,
   routeSubagentGatewayEventAtom,
+  subagentAggregateToneAtom,
+  subagentAggregateToneBySessionAtom,
   subagentsBySessionAtom,
+  triageSubagentRoots,
   type SubagentPayload,
   type SubagentProgress,
 } from "./subagents";
@@ -311,5 +316,55 @@ describe("routeSubagentGatewayEventAtom", () => {
       NOW + 1,
     );
     expect(store.get(subagentsBySessionAtom).s1!.map((n) => n.id)).toEqual(["native"]);
+  });
+});
+
+describe("subagent aggregate tone selectors & triage ordering (H250 1.10)", () => {
+  it("computes highest-severity aggregate tone strictly in order failed > waiting > running > idle", () => {
+    expect(computeSubagentAggregateTone([])).toBe("idle");
+    expect(computeSubagentAggregateTone([progress({ status: "completed" })])).toBe("idle");
+    expect(computeSubagentAggregateTone([progress({ status: "completed" }), progress({ status: "running" })])).toBe(
+      "running",
+    );
+    expect(computeSubagentAggregateTone([progress({ status: "running" }), progress({ status: "queued" })])).toBe(
+      "waiting",
+    );
+    expect(
+      computeSubagentAggregateTone([
+        progress({ status: "running" }),
+        progress({ status: "queued" }),
+        progress({ status: "failed" }),
+      ]),
+    ).toBe("failed");
+
+    const store = createStore();
+    store.set(subagentsBySessionAtom, {
+      s1: [progress({ id: "r1", status: "running" }), progress({ id: "q1", status: "queued" })],
+      s2: [progress({ id: "f1", status: "failed" })],
+      s3: [progress({ id: "c1", status: "completed" })],
+    });
+    expect(store.get(subagentAggregateToneBySessionAtom)).toEqual({
+      s1: "waiting",
+      s2: "failed",
+      s3: "idle",
+    });
+    expect(store.get(subagentAggregateToneAtom)).toBe("failed");
+    expect(store.get(createSessionSubagentToneAtom(["missing", "s1"]))).toBe("waiting");
+    expect(store.get(createSessionSubagentToneAtom(["s3"]))).toBe("idle");
+  });
+
+  it("triages failed/waiting/running to top and sorts completed newest-first", () => {
+    const roots = buildSubagentTree([
+      progress({ id: "c-old", status: "completed", startedAt: NOW + 1, updatedAt: NOW + 10 }),
+      progress({ id: "run-1", status: "running", startedAt: NOW + 2, updatedAt: NOW + 20 }),
+      progress({ id: "fail-1", status: "failed", startedAt: NOW + 3, updatedAt: NOW + 30 }),
+      progress({ id: "c-new", status: "completed", startedAt: NOW + 4, updatedAt: NOW + 40 }),
+      progress({ id: "wait-1", status: "queued", startedAt: NOW + 5, updatedAt: NOW + 50 }),
+    ]);
+
+    const triaged = triageSubagentRoots(roots);
+    expect(triaged.attention.map((n) => n.id)).toEqual(["fail-1", "wait-1", "run-1"]);
+    expect(triaged.completed.map((n) => n.id)).toEqual(["c-new", "c-old"]);
+    expect(triaged.ordered.map((n) => n.id)).toEqual(["fail-1", "wait-1", "run-1", "c-new", "c-old"]);
   });
 });

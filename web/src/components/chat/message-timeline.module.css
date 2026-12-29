@@ -1004,6 +1004,13 @@
   animation: fadeIn 0.3s ease;
 }
 
+.progressClock {
+  margin-left: auto; flex: 0 0 auto; white-space: nowrap; color: var(--h-text-3);
+  font-family: var(--h-font-mono); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums;
+}
+.progressBlock[data-clock-state="offline"] .thinkingDot { animation: none; background: var(--h-text-3); }
+.progressBlock[data-stuck="true"] .thinkingDot { animation: none; background: var(--h-status-warning-dot); }
+.progressBlock[data-stuck="true"] .thinkingLabel, .progressBlock[data-stuck="true"] .progressClock { color: var(--h-warn); }
 .toolChain {
   display: flex;
   flex-direction: column;
@@ -1381,11 +1388,6 @@
   margin-top: 4px;
   font-size: 12px;
   color: var(--h-text-3);
-}
-
-.errorDetail summary {
-  cursor: pointer;
-  user-select: none;
 }
 
 .errorDetail pre {

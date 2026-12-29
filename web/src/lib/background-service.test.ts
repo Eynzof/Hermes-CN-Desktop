@@ -75,7 +75,7 @@ describe("background-service helpers", () => {
   it("formats watchdog phases, wake reasons, and quit confirmation summaries", () => {
     expect(watchdogPhaseLabel("running").tone).toBe("ok");
     expect(watchdogPhaseLabel("paused").tone).toBe("error");
-    expect(wakeReasonLabel("system_resume")).toBe("系统盒盖/休眠唤醒");
+    expect(wakeReasonLabel("system_resume")).toBe("系统合盖或休眠唤醒");
 
     const summary = formatQuitConfirmSummary({
       activeTurns: 1,

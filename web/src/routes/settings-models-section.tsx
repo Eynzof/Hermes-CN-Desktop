@@ -1736,7 +1736,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 {envPending ? "正在读取密钥状态…" : `已配置 ${configuredCount} 个`}
                 ，自定义 {customProviders.length} 个
                 {" · "}
-                使用账号订阅？<Link to="/subscriptions" className={`${s.link} ${s.linkNowrap}`}>前往「订阅」→</Link>
+                使用账号订阅？<Link to="/subscriptions" className={`${s.link} ${s.linkNowrap}`}>前往「账号订阅」→</Link>
               </p>
             </div>
             {catalogMessage ? (
@@ -1880,8 +1880,8 @@ function ModelsSectionInner({ profile }: { profile: string }) {
               </div>
               <div className={s.providerListHint}>
                 {providerSearch.trim() || providerGroupFilter !== "all"
-                  ? "清空筛选后可以拖动卡片排序。"
-                  : "拖动卡片可以调整服务商的顺序，顺序保存在当前档案里。"}
+                  ? "清空筛选后可拖动调整顺序。"
+                  : "拖动卡片可调整排序。"}
               </div>
               <PlacementSlot
                 slot="models.header_banner"
@@ -1904,7 +1904,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                           <span>{selectedProvider.name}</span>
                         </div>
                         <div className={s.providerDetailVendor}>
-                          {selectedProvider.id} · {selectedProvider.vendor} · {apiModeDisplayName(selectedProvider.apiMode)}
+                          {selectedProvider.vendor} · {apiModeDisplayName(selectedProvider.apiMode)}
                         </div>
                       </div>
                       <div className={s.providerHeaderActions}>
@@ -1984,9 +1984,10 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                     )}
 
                     <div className={s.providerFormGrid}>
-                      <Field label={selectedProvider.apiKeyLabel} className={s.fieldRow}>
+                      <Field label="API Key" className={s.fieldRow}>
                         <Input
                           aria-label={selectedProvider.apiKeyLabel}
+                          title={selectedProvider.apiKeyLabel}
                           mono
                           type="password"
                           value={providerForm.apiKey}
@@ -2195,14 +2196,14 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           />
 
           <div className={split.envLinkStrip}>
-            <span>非模型密钥（工具、消息平台、服务凭证与全量 .env 环境变量）已独立管理。</span>
+            <span>其他工具与消息平台的密钥可前往密钥管理查看。</span>
             <Button
               type="button"
               variant="outline"
               size="xs"
               onClick={() => navigate("/env-vars")}
             >
-              前往「高级 → 引擎与连接 → 密钥与环境变量」→
+              前往「密钥与环境变量」→
             </Button>
           </div>
 

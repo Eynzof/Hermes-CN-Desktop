@@ -101,6 +101,10 @@ export interface MessageBubbleProps {
   onRetryNow?: () => Promise<RetryNowResult | void> | RetryNowResult | void;
   speech?: SpeechPlaybackControls;
   onRetry?: () => void;
+  onCompress?: () => void;
+  compressDisabled?: boolean;
+  isLatestError?: boolean;
+  errorRepeatCount?: number;
   actionPlan?: MessageActionPlan;
   actions?: TimelineMessageActionsProps;
   editing?: boolean;
@@ -121,6 +125,10 @@ export const MessageBubble = memo(function MessageBubble({
   onRetryNow,
   speech,
   onRetry,
+  onCompress,
+  compressDisabled,
+  isLatestError,
+  errorRepeatCount,
   actionPlan,
   actions,
   editing = false,
@@ -366,7 +374,14 @@ export const MessageBubble = memo(function MessageBubble({
           </span>
           <div className={s.systemNoticeBody}>
             {message.error ? (
-              <ErrorNotice text={text} onRetry={onRetry} />
+              <ErrorNotice
+                text={text}
+                onRetry={onRetry}
+                onCompress={onCompress}
+                compressDisabled={compressDisabled}
+                isLatest={isLatestError}
+                repeatCount={errorRepeatCount}
+              />
             ) : (
               <>
                 <SystemNoticeText text={text} />

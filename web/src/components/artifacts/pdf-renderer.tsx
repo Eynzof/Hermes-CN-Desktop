@@ -55,7 +55,7 @@ export function PdfRenderer({
       {showSubToolbar ? (
         <div className={s.subToolbar}>
           <div className={s.actionGroup}>
-            <span className={s.assetBadge}>PDF · Range 流式预览</span>
+            <span className={s.assetBadge}>PDF</span>
           </div>
           <div className={s.actionGroup}>
             {onSaveAs ? (
@@ -81,7 +81,7 @@ export function PdfRenderer({
                 onClick={() => void handleReveal()}
               >
                 <DocFolderOpenIcon size={12} aria-hidden="true" />
-                在访达显示
+                打开所在文件夹
               </button>
             ) : null}
           </div>
@@ -98,7 +98,7 @@ export function PdfRenderer({
         />
       ) : (
         <div className={s.emptyState}>
-          <div>{unavailableMessage || "当前环境暂无法直接内嵌 PDF 流，请点击“另存为”或“在访达显示”查看。"}</div>
+          <div>{unavailableMessage || "当前环境暂无法直接预览 PDF，请点击「另存为」或「打开所在文件夹」查看。"}</div>
         </div>
       )}
     </>

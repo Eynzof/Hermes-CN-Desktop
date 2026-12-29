@@ -12,6 +12,7 @@ import {
   resetVersionCheck,
   type BackendRecoveryReason,
 } from "./version-check";
+import { getDemoActiveProfile, isDemoMode } from "@/demo/flag";
 import type { HermesDesktopBackgroundBridge } from "./runtime-background";
 export * from "./runtime-background";
 import type {
@@ -623,6 +624,7 @@ export const runtime = {
   isAuthRequired: isWebappAuthRequired,
   getBasePath: getWebappBasePath,
   getConnectionMode(): ConnectionMode {
+    if (isDemoMode()) return "managed";
     return window.__HERMES_RUNTIME__?.connectionMode ?? "managed";
   },
   isManaged(): boolean { return this.getConnectionMode() === "managed"; },
@@ -630,18 +632,22 @@ export const runtime = {
   isRemote(): boolean { return this.getConnectionMode() === "remote"; },
   isAttached(): boolean { return this.getConnectionMode() !== "managed"; },
   isNativeGateway(): boolean {
+    if (isDemoMode()) return true;
     return window.__HERMES_RUNTIME__?.nativeGateway === true || isGatewayWebappSurface();
   },
 
   isBackendReady(): boolean {
+    if (isDemoMode()) return true;
     return window.__HERMES_RUNTIME__?.backendReady ?? true;
   },
 
   isBackendRestarting(): boolean {
+    if (isDemoMode()) return false;
     return window.__HERMES_RUNTIME__?.backendRestarting === true;
   },
 
   getGuideState(): import("@hermes/protocol").GuideState {
+    if (isDemoMode()) return "completed";
     if (typeof window === "undefined") return "completed";
     return window.__HERMES_RUNTIME__?.guideState ?? "completed";
   },
@@ -714,6 +720,7 @@ export const runtime = {
   // 推过来；web 模式下没有这个值，调用方可以走 GET /api/profiles/active
   // 来 fallback。
   getCurrentProfile(): string | undefined {
+    if (isDemoMode()) return getDemoActiveProfile();
     return window.__HERMES_RUNTIME__?.currentProfile ?? getWebappActiveProfile();
   },
 

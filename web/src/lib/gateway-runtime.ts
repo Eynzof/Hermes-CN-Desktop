@@ -68,6 +68,7 @@ interface GatewayRuntimeLease {
 }
 
 interface GatewayRuntimeBridge {
+  client: ReturnType<typeof getGatewayClient>;
   leases: GatewayRuntimeLease[];
   unsubscribeState: () => void;
   unsubscribeAny: () => void;
@@ -581,7 +582,9 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
     return runtimeBridge;
   }
 
+  const client = getGatewayClient();
   const bridge: GatewayRuntimeBridge = {
+    client,
     leases: lease ? [lease] : [],
     unsubscribeState: () => {},
     unsubscribeAny: () => {},
@@ -592,7 +595,6 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
     applyEvent: () => {},
   };
 
-  const client = getGatewayClient();
   primaryLease(bridge).store.set(pausedDeliveriesAtom, client.pausedDeliveries ?? []);
   client.setActiveSessionResolver?.(({ session_id: sid, profile_id: profile }) => {
     const { store } = primaryLease(bridge);
@@ -763,8 +765,8 @@ export function acquireGatewayRuntime(
       bridge.unsubscribeAny();
       bridge.unsubscribeDisconnect();
       bridge.unsubscribeVisibleResync();
-      getGatewayClient().setActiveSessionResolver?.();
-      getGatewayClient().disableAutoReconnect();
+      bridge.client.setActiveSessionResolver?.();
+      bridge.client.disableAutoReconnect();
       runtimeBridge = null;
     }
   };

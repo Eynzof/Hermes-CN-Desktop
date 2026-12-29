@@ -309,6 +309,8 @@ export function groupPickerRows(candidates: Candidate[], expanded: ReadonlySet<s
     slug,
     total: models.length,
     rows: filtering || expanded.has(slug) ? models : models.slice(0, MAX_MODELS_PER_PROVIDER),
+    previewRows: models.slice(0, MAX_MODELS_PER_PROVIDER),
+    overflowRows: models.slice(MAX_MODELS_PER_PROVIDER),
   }));
 }
 

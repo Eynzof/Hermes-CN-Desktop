@@ -147,4 +147,41 @@ describe("ErrorNotice — zero-dead-end actions, stale auto-settlement & ×N fol
     );
     expect(screen.queryByTestId("error-notice-actions")).toBeNull();
   });
+
+  it("uses Monoid Collapsible with aria-expanded for raw error detail instead of native <details> (H252 P0-3)", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <ErrorNotice text="503 Service Unavailable: upstream pool drained" isLatest />
+      </MemoryRouter>,
+    );
+
+    expect(container.querySelector("details")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "详情" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("503 Service Unavailable: upstream pool drained")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[data-collapsible="true"]')).toBeTruthy();
+    expect(screen.getByText("503 Service Unavailable: upstream pool drained")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("P1-3: hides compress_session primary CTA without clipboard fallback when compressDisabled is true while preserving 新开对话", () => {
+    render(
+      <MemoryRouter>
+        <ErrorNotice
+          text="This model's maximum context length is 128000 tokens"
+          isLatest
+          compressDisabled
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("button", { name: "压缩上下文 (/compress)" })).toBeNull();
+    expect(screen.queryByTestId("error-compress-feedback")).toBeNull();
+    expect(screen.getByRole("button", { name: "新开对话" })).toBeTruthy();
+  });
 });

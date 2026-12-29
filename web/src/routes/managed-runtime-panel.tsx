@@ -8,6 +8,7 @@ import {
   ChatPlayIcon,
   ChatStopIcon,
   DocDownloadIcon,
+  ImDriveIcon,
   ImRefreshIcon,
   ImResetIcon,
   SysOfflineIcon,
@@ -286,6 +287,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
     attached,
     lifecycleState: lifecycle,
     desiredState,
+    bundledAvailable: Boolean(runtimeInfoQuery.data?.packaged),
   });
   const anyBusy = busy !== null || updates.busy;
   const standaloneOfflineKernel =
@@ -338,10 +340,16 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
           <Button
             variant="solid"
             tone="accent"
-            onClick={() => void run("install", desktop?.installManagedRuntime?.bind(desktop), "内置内核已安装，暂未启动。")}
+            onClick={() => void run("install", desktop?.installManagedRuntime?.bind(desktop), "内置内核已就绪，暂未启动。")}
             disabled={anyBusy}
           >
-            {busy === "install" ? <LoadingIndicator size="xs" /> : <DocDownloadIcon size={12} />}
+            {busy === "install" ? (
+              <LoadingIndicator size="xs" />
+            ) : presentation.useBundledIcon ? (
+              <ImDriveIcon size={12} />
+            ) : (
+              <DocDownloadIcon size={12} />
+            )}
             {presentation.installLabel}
           </Button>
         )}

@@ -25,8 +25,8 @@ test('ABOUT-002 关于页官网和项目外链打开真实系统浏览器', asyn
   const opened: any[] = [];
   for (const [label, url] of [
     ['hermesagent.org.cn', 'https://hermesagent.org.cn/'],
-    ['github.com/Eynzof/hermes-agent-cn-desktop', 'https://github.com/Eynzof/hermes-agent-cn-desktop'],
-    ['github.com/Eynzof/hermes-agent-cn', 'https://github.com/Eynzof/hermes-agent-cn'],
+    ['Eynzof/Hermes-CN-Desktop', 'https://github.com/Eynzof/Hermes-CN-Desktop'],
+    ['Eynzof/Hermes-CN-Core', 'https://github.com/Eynzof/Hermes-CN-Core'],
   ]) {
     await app.getByRole('main').getByRole('link', { name: label, exact: true }).click();
     let external: any;

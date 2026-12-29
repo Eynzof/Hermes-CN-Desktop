@@ -7,6 +7,13 @@ import {
   filterCommandPaletteGroups,
   shouldLoadCommandPaletteFiles,
 } from "./command-palette";
+import {
+  buildFtsSessionItems,
+  mergeGroupsWithFtsHits,
+  stripHighlightTags,
+  tokenizeHighlightedSnippet,
+} from "./command-palette-fts";
+import { __resetSessionProfilesForTests, rememberSessionProfiles } from "./session-profile";
 import type { WorkspaceProject } from "./workspaces";
 
 function session(id: string, title: string, preview = ""): SessionSummary {
@@ -40,7 +47,7 @@ function groupLabels(query: string, items = buildCommandPaletteItems({})): strin
 describe("command palette item building and filtering", () => {
   it("matches fixed commands by Chinese and English keywords", () => {
     expect(groupLabels("健康")).toContain("健康检查");
-    expect(groupLabels("provider")).toContain("模型配置");
+    expect(groupLabels("provider")).toContain("主模型");
     for (const query of ["新手", "引导", "怎么用", "guide", "onboarding"]) {
       expect(groupLabels(query)).toContain("新手指南");
     }
@@ -50,7 +57,7 @@ describe("command palette item building and filtering", () => {
 
   it("opens the theme page from interface zoom, font size, appearance, and blob motion searches", () => {
     for (const query of ["字体大小", "字号", "缩放", "放大", "缩小", "小团子动效", "外观", "font size", "zoom", "scale", "bigger", "smaller", "motion"]) {
-      expect(groupLabels(query)).toContain("偏好设置 · 外观与主题");
+      expect(groupLabels(query)).toContain("外观");
     }
     expect(COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-interface-scale")?.action)
       .toEqual({ type: "navigate", to: "/theme" });
@@ -127,7 +134,7 @@ describe("command palette item building and filtering", () => {
     const command = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-artifacts");
     expect(command?.action).toEqual({ type: "navigate", to: "/artifacts" });
     expect(groupLabels("产物库")).toContain("产物库");
-    expect(groupLabels("纯离线")).toContain("HTML 产物沙箱纯离线模式");
+    expect(groupLabels("纯离线")).toContain("HTML 预览禁止联网");
 
     const items = buildCommandPaletteItems({
       artifacts: [
@@ -285,5 +292,154 @@ describe("command palette item building and filtering", () => {
     expect(shouldLoadCommandPaletteFiles("a")).toBe(false);
     expect(shouldLoadCommandPaletteFiles("中文")).toBe(true);
     expect(shouldLoadCommandPaletteFiles("ab")).toBe(true);
+  });
+
+  it("covers all H243 added routes/actions without bare route prefixes in subtitles", () => {
+    const requiredRoutes: Array<[string, string]> = [
+      ["/mobile-access", "手机"],
+      ["/webapp-access", "远程网页"],
+      ["/models/auxiliary", "辅助模型"],
+      ["/models/context", "上下文"],
+      ["/models/moa", "多模型协作"],
+      ["/skills?tab=official", "官方技能库"],
+      ["/skills?tab=market", "技能市场"],
+      ["/skills?tab=stats", "技能使用统计"],
+      ["/plugins", "插件"],
+      ["/memory/bridge", "跨工具记忆"],
+      ["/openviking", "OpenViking"],
+      ["/hindsight", "Hindsight"],
+      ["/profiles/new", "新建档案"],
+      ["/im/weixin", "微信"],
+      ["/im/dingtalk", "钉钉"],
+      ["/im/wecom", "企业微信"],
+      ["/im/qq", "QQ"],
+    ];
+
+    for (const [route, query] of requiredRoutes) {
+      const cmd = COMMAND_PALETTE_COMMANDS.find(
+        (item) => item.action.type === "navigate" && item.action.to === route,
+      );
+      expect(cmd, `missing route ${route}`).toBeDefined();
+      expect(groupLabels(query)).toContain(cmd!.label);
+    }
+
+    const restartCmd = COMMAND_PALETTE_COMMANDS.find((item) => item.id === "command-restart-gateway");
+    expect(restartCmd?.action).toEqual({ type: "action", actionId: "restart-gateway" });
+    expect(groupLabels("重启网关")).toContain("重启网关");
+
+    for (const cmd of COMMAND_PALETTE_COMMANDS) {
+      expect(cmd.subtitle ?? "").not.toMatch(/^\/[a-z0-9/_-]+(?:\?[a-z0-9=&_-]+)?\s*·/i);
+    }
+  });
+
+  it("parses and strips Hermes-CN-Core FTS5 >>>...<<< delimiters alongside <mark>/<b> tags", () => {
+    expect(tokenizeHighlightedSnippet("前缀 >>>连接池<<< 中间 >>>超时<<< 后缀", "连接池")).toEqual([
+      { text: "前缀 ", hit: false },
+      { text: "连接池", hit: true },
+      { text: " 中间 ", hit: false },
+      { text: "超时", hit: true },
+      { text: " 后缀", hit: false },
+    ]);
+    expect(tokenizeHighlightedSnippet("混合 <mark>alpha</mark> 与 <b>beta</b>", "alpha")).toEqual([
+      { text: "混合 ", hit: false },
+      { text: "alpha", hit: true },
+      { text: " 与 ", hit: false },
+      { text: "beta", hit: true },
+    ]);
+    expect(stripHighlightTags("... >>>关键错误<<< 与 <mark>详情</mark> ...")).toBe(
+      "... 关键错误 与 详情 ...",
+    );
+  });
+
+  it("isolates cross-profile same-ID sessions during FTS5 item build and merge, falling back to activeProfile", () => {
+    __resetSessionProfilesForTests();
+    rememberSessionProfiles([
+      ["dup-1", "work"],
+      ["dup-1", "default"],
+    ]);
+
+    const workSession: SessionSummary = {
+      ...session("dup-1", "工作档案对话", "含 postgres 关键词"),
+      profile: "work",
+    };
+    const localItems = buildCommandPaletteItems({
+      sessions: [workSession],
+      activeProfile: "default",
+    });
+    const localGroups = filterCommandPaletteGroups(localItems, "postgres");
+    const ftsItems = buildFtsSessionItems({
+      results: [
+        {
+          session_id: "dup-1",
+          snippet: "默认档案 >>>postgres<<< 片段",
+          role: "assistant",
+          source: "web",
+          model: "gpt-6.3-astra",
+          session_started: 100,
+        },
+      ],
+      query: "postgres",
+      localSessions: [workSession],
+      activeProfile: "default",
+    });
+
+    // FTS item must belong to activeProfile ("default"), never adopt workSession's title or route
+    expect(ftsItems).toHaveLength(1);
+    expect(ftsItems[0]?.sessionProfile).toBe("default");
+    expect(ftsItems[0]?.label).not.toContain("工作档案对话");
+    expect(ftsItems[0]?.label).not.toContain(">>>");
+    expect(ftsItems[0]?.action).toEqual({
+      type: "navigate",
+      to: "/tasks/dup-1?profile=default&find=postgres",
+    });
+
+    // Merging must keep the work session untouched alongside the default FTS5 hit
+    const merged = mergeGroupsWithFtsHits(localGroups, ftsItems, 8);
+    const sessionGroup = merged.find((g) => g.id === "sessions")!;
+    expect(sessionGroup.items).toHaveLength(2);
+    expect(sessionGroup.items[0]).toMatchObject({
+      label: "工作档案对话",
+      sessionProfile: "work",
+      action: { type: "navigate", to: "/tasks/dup-1?profile=work" },
+    });
+    expect(sessionGroup.items[1]).toMatchObject({
+      sessionProfile: "default",
+      isFtsHit: true,
+      action: { type: "navigate", to: "/tasks/dup-1?profile=default&find=postgres" },
+    });
+
+    __resetSessionProfilesForTests();
+  });
+
+  it("switches command-demo-mode between enter and exit states based on demoActive", () => {
+    const inactiveItems = buildCommandPaletteItems({});
+    const inactiveCmd = inactiveItems.find((item) => item.id === "command-demo-mode");
+    expect(inactiveCmd).toMatchObject({
+      id: "command-demo-mode",
+      group: "commands",
+      label: "进入演示模式",
+      subtitle: "在独立内存沙箱中体验研发、办公与多智能体完整场景",
+      keywords: ["demo", "sandbox", "preview", "演示", "演示模式", "体验", "沙箱", "示例", "样例"],
+      action: { type: "action", actionId: "enter-demo-mode" },
+    });
+    expect(groupLabels("演示", inactiveItems)).toContain("进入演示模式");
+    expect(groupLabels("沙箱", inactiveItems)).toContain("进入演示模式");
+    expect(groupLabels("demo", inactiveItems)).toContain("进入演示模式");
+
+    const activeItems = buildCommandPaletteItems({ demoActive: true });
+    expect(activeItems.filter((item) => item.id === "command-demo-mode")).toHaveLength(1);
+    const activeCmd = activeItems.find((item) => item.id === "command-demo-mode");
+    expect(activeCmd).toMatchObject({
+      id: "command-demo-mode",
+      group: "commands",
+      label: "退出演示模式",
+      subtitle: "退出当前内存沙箱并返回真实工作台",
+      keywords: ["demo", "sandbox", "exit", "演示", "退出演示", "退出沙箱"],
+      action: { type: "action", actionId: "exit-demo-mode" },
+    });
+    expect(groupLabels("演示", activeItems)).toContain("退出演示模式");
+    expect(groupLabels("演示", activeItems)).not.toContain("进入演示模式");
+    expect(groupLabels("sandbox", activeItems)).toContain("退出演示模式");
+    expect(groupLabels("退出沙箱", activeItems)).toContain("退出演示模式");
   });
 });

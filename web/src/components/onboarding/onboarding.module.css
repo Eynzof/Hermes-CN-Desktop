@@ -386,12 +386,32 @@
   margin-top: 20px;
 }
 
+.welcomeCtaRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 .primaryCtaBtn {
   min-width: 240px;
   height: 44px;
   padding: 0 24px;
   font-size: 14px;
   font-weight: 600;
+}
+
+.secondaryCtaBtn {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.demoHint {
+  font-size: 12px;
+  color: var(--h-text-3);
 }
 
 .engineStatus {

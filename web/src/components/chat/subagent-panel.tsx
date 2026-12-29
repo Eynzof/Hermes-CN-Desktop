@@ -1,8 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "jotai";
-import { CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
+import { CtrlChevronLeftIcon, CtrlChevronRightIcon, CtrlCloseIcon, NavAgentIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
-import { Collapsible } from "@/components/ui/collapsible";
+import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { CLI_AGENT_LABELS } from "@/lib/cli-delegation";
@@ -15,8 +15,14 @@ import {
 import {
   activeSubagentCount,
   buildSubagentTree,
+  COMPLETED_SUBAGENT_VISIBLE_LIMIT,
+  computeSubagentAggregateTone,
   flattenSubagents,
+  isSubagentNodeCompleted,
+  subagentAggregateToneBySessionAtom,
   subagentsBySessionAtom,
+  triageSubagentRoots,
+  type SubagentAggregateTone,
   type SubagentNode,
   type SubagentProgress,
   type SubagentStatus,
@@ -69,6 +75,39 @@ export function useSessionCliDelegations(candidates: (string | undefined)[]): Cl
     return [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bySession, key]);
+}
+
+/** Highest-severity aggregate tone for the session's subagents via derived Jotai selector. */
+export function useSessionSubagentTone(candidates: (string | undefined)[]): SubagentAggregateTone {
+  const bySession = useAtomValue(subagentsBySessionAtom);
+  const tonesBySession = useAtomValue(subagentAggregateToneBySessionAtom);
+  const key = candidates.filter(Boolean).join("|");
+  return useMemo(() => {
+    for (const id of candidates) {
+      if (id && bySession[id]?.length) return tonesBySession[id] ?? "idle";
+    }
+    return "idle";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bySession, tonesBySession, key]);
+}
+
+export { isSubagentNodeCompleted, triageSubagentRoots };
+
+const AGGREGATE_TONE_LABELS: Record<SubagentAggregateTone, string> = {
+  failed: "异常",
+  waiting: "等待中",
+  running: "运行中",
+  idle: "空闲",
+};
+
+function SubagentToneBadge({ tone }: { tone: SubagentAggregateTone }) {
+  if (tone === "idle") return null;
+  return (
+    <span className={s.toneBadge} data-testid="subagent-aggregate-tone" data-tone={tone}>
+      <span className={s.toneDot} data-tone={tone} aria-hidden="true" />
+      <span>{AGGREGATE_TONE_LABELS[tone]}</span>
+    </span>
+  );
 }
 
 export interface SubagentChatContextValue {
@@ -142,9 +181,31 @@ function SubagentFooter({
   );
 }
 
-function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; now: number }) {
+interface SubagentInspectionControl {
+  expandedId: string | null;
+  orderedIds: readonly string[];
+  onToggle: (id: string) => void;
+  onStep: (delta: -1 | 1) => void;
+}
+
+function SubagentRow({
+  node,
+  depth,
+  now,
+  inspection,
+}: {
+  node: SubagentNode;
+  depth: number;
+  now: number;
+  inspection?: SubagentInspectionControl;
+}) {
   const running = node.status === "running" || node.status === "queued";
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const controlled = depth === 0 && Boolean(inspection);
+  const open = controlled ? inspection!.expandedId === node.id : localOpen;
+  const siblingIndex = controlled ? inspection!.orderedIds.indexOf(node.id) : -1;
+  const siblingTotal = controlled ? inspection!.orderedIds.length : 0;
+  const showStepper = open && siblingIndex >= 0 && siblingTotal > 1;
 
   const durationSeconds =
     typeof node.durationSeconds === "number"
@@ -179,17 +240,24 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
 
   const hasTraceItems = trace.items.length > 0;
   const hasFiles = fileLines.length > 0;
-  const expandable = hasTraceItems || hasFiles;
+  const expandable = hasTraceItems || hasFiles || siblingTotal > 1;
   const displayToolCount =
     node.toolCount && node.toolCount > 0 ? node.toolCount : trace.items.length;
   const toggleLabel = hasTraceItems
     ? open
       ? "收起工具调用"
       : `查看 ${displayToolCount} 次工具调用`
-    : open
-      ? "收起涉及文件"
-      : `查看涉及文件（${fileLines.length}）`;
-  const toggleOpen = () => setOpen((value) => !value);
+    : hasFiles
+      ? open
+        ? "收起涉及文件"
+        : `查看涉及文件（${fileLines.length}）`
+      : open
+        ? "收起详情"
+        : "展开查看";
+  const toggleOpen = () => {
+    if (controlled) inspection!.onToggle(node.id);
+    else setLocalOpen((value) => !value);
+  };
   const showControls = node.status === "running" && !node.id.startsWith("delegate-tool:");
 
   return (
@@ -198,55 +266,46 @@ function SubagentRow({ node, depth, now }: { node: SubagentNode; depth: number; 
       data-subagent-id={node.id}
       data-status={node.status}
       data-running={running ? "true" : undefined}
+      data-expanded={open ? "true" : undefined}
     >
       <SubagentCardHeader
         statusIcon={<SubagentStatusIcon status={node.status} />}
-        goal={node.goal}
-        model={node.model}
-        metaItems={metaItems}
-        durationLabel={durationLabel}
-        running={running}
-        open={open}
-        expandable={expandable}
-        collapseLabel={open ? "收起工具调用明细" : "展开工具调用明细"}
-        onToggleOpen={toggleOpen}
+        goal={node.goal} model={node.model} metaItems={metaItems} durationLabel={durationLabel}
+        running={running} open={open} expandable={expandable}
+        collapseLabel={open ? "收起工具调用明细" : "展开工具调用明细"} onToggleOpen={toggleOpen}
       />
-
+      {showStepper ? (
+        <div className={s.stepperBar} data-testid="subagent-sibling-stepper">
+          <button type="button" className={s.stepperBtn} disabled={siblingIndex <= 0} onClick={() => inspection!.onStep(-1)} aria-label="上一条">
+            <CtrlChevronLeftIcon size={12} aria-hidden="true" />
+            <span>上一条</span>
+          </button>
+          <span className={s.stepperCount} data-testid="subagent-sibling-position">{`${siblingIndex + 1} / ${siblingTotal}`}</span>
+          <button type="button" className={s.stepperBtn} disabled={siblingIndex >= siblingTotal - 1} onClick={() => inspection!.onStep(1)} aria-label="下一条">
+            <span>下一条</span>
+            <CtrlChevronRightIcon size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
       <SubagentTraceList items={trace.items} expanded={open} />
-
       {trace.live ? <SubagentLiveStatus live={trace.live} /> : null}
-
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
-
       <Collapsible open={open && hasFiles} speed="fast">
         <div className={s.files}>
           <span className={s.filesLabel}>涉及文件</span>
           {fileLines.slice(0, 6).map((line) => (
-            <span className={s.fileLine} key={line} title={line}>
-              {line}
-            </span>
+            <span className={s.fileLine} key={line} title={line}>{line}</span>
           ))}
-          {fileLines.length > 6 ? (
-            <span className={s.fileMore}>另有 {fileLines.length - 6} 个文件</span>
-          ) : null}
+          {fileLines.length > 6 ? <span className={s.fileMore}>另有 {fileLines.length - 6} 个文件</span> : null}
         </div>
       </Collapsible>
-
       <SubagentFooter
-        id={node.id}
-        showControls={showControls}
-        leading={
-          expandable ? (
-            <SubagentTraceToggle open={open} label={toggleLabel} onToggle={toggleOpen} />
-          ) : null
-        }
+        id={node.id} showControls={showControls}
+        leading={expandable ? <SubagentTraceToggle open={open} label={toggleLabel} onToggle={toggleOpen} /> : null}
       />
-
       {node.children.length > 0 ? (
         <div className={s.children}>
-          {node.children.map((child) => (
-            <SubagentRow key={child.id} node={child} depth={depth + 1} now={now} />
-          ))}
+          {node.children.map((child) => <SubagentRow key={child.id} node={child} depth={depth + 1} now={now} />)}
         </div>
       ) : null}
     </article>
@@ -287,26 +346,13 @@ function groupDelegations(roots: readonly SubagentNode[]): RootGroup[] {
 // ── 外部 CLI 委派（Claude Code / Codex / DeepSeek Harness / Gemini CLI）──
 
 const CLI_AGENT_BRAND_HINTS: Record<CliDelegationEntry["agent"], string> = {
-  "claude-code": "claude",
-  codex: "openai",
-  dsh: "deepseek",
-  gemini: "gemini",
+  "claude-code": "claude", codex: "openai", dsh: "deepseek", gemini: "gemini",
 };
-
 const CLI_MODE_LABELS: Record<string, string> = {
-  print: "单次任务",
-  exec: "执行任务",
-  headless: "执行任务",
-  review: "代码审查",
-  resume: "继续对话",
-  interactive: "交互对话",
+  print: "单次任务", exec: "执行任务", headless: "执行任务", review: "代码审查", resume: "继续对话", interactive: "交互对话",
 };
-
 const CLI_ABNORMAL_STATUS_LABELS: Partial<Record<CliDelegationEntry["status"], string>> = {
-  failed: "失败",
-  killed: "已终止",
-  lost: "状态丢失",
-  detached: "已脱离跟踪",
+  failed: "失败", killed: "已终止", lost: "状态丢失", detached: "已脱离跟踪",
 };
 
 function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
@@ -316,27 +362,19 @@ function cliStreamEntries(entry: CliDelegationEntry): SubagentStreamEntry[] {
     let kind: SubagentStreamEntry["kind"] = "progress";
     if (event.kind === "tool_use") {
       kind = "tool";
-      const snippet = event.text ? `("${event.text.slice(0, 96)}")` : "";
-      text = `${event.toolName ?? "工具"}${snippet}`;
+      text = `${event.toolName ?? "工具"}${event.text ? `("${event.text.slice(0, 96)}")` : ""}`;
     } else if (event.kind === "result") {
       kind = "summary";
       const eventTokens =
         event.totalTokens ??
-        ((event.inputTokens ?? 0) +
-          (event.outputTokens ?? 0) +
-          (event.cacheCreationInputTokens ?? 0) +
-          (event.cacheReadInputTokens ?? 0));
+        ((event.inputTokens ?? 0) + (event.outputTokens ?? 0) + (event.cacheCreationInputTokens ?? 0) + (event.cacheReadInputTokens ?? 0));
       text = [
         event.isError ? "子任务出错" : "子任务完成",
         event.numTurns !== undefined ? `${event.numTurns} 轮` : "",
         eventTokens > 0 ? `${formatTokens(eventTokens)} tok` : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      ].filter(Boolean).join(" · ");
     } else if (event.kind === "init") {
-      text = ["已连接", event.model ?? "", event.workdir ? `目录 ${event.workdir}` : ""]
-        .filter(Boolean)
-        .join(" · ");
+      text = ["已连接", event.model ?? "", event.workdir ? `目录 ${event.workdir}` : ""].filter(Boolean).join(" · ");
     } else {
       text = event.text ?? "";
     }
@@ -420,34 +458,20 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
     >
       <SubagentCardHeader
         statusIcon={<CliStatusIcon status={entry.status} />}
-        goal={goalText}
-        model={model || undefined}
-        brandHint={brandHint}
-        fallbackModelLabel={CLI_AGENT_LABELS[entry.agent]}
-        metaItems={metaItems}
-        durationLabel={durationLabel}
-        running={running}
-        open={open}
-        expandable
-        collapseLabel={open ? "收起外部 Agent 详情" : "展开外部 Agent 详情"}
-        onToggleOpen={toggleOpen}
+        goal={goalText} model={model || undefined} brandHint={brandHint}
+        fallbackModelLabel={CLI_AGENT_LABELS[entry.agent]} metaItems={metaItems}
+        durationLabel={durationLabel} running={running} open={open} expandable
+        collapseLabel={open ? "收起外部 Agent 详情" : "展开外部 Agent 详情"} onToggleOpen={toggleOpen}
       />
-
       <SubagentTraceList items={trace.items} expanded={open} />
-
       {trace.live ? <SubagentLiveStatus live={trace.live} /> : null}
-
       {lastSummary ? <SubagentSummaryBlock entry={lastSummary} /> : null}
-
       <Collapsible open={open} speed="fast">
         <div className={s.files}>
-          <span className={s.filesLabel}>
-            详情{metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}
-          </span>
+          <span className={s.filesLabel}>详情{metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}</span>
           <CliDelegationDetails entry={entry} running={running} />
         </div>
       </Collapsible>
-
       <div className={s.controls}>
         <div className={s.controlRow}>
           <div className={s.controlLeading}>
@@ -459,9 +483,17 @@ function CliDelegationRow({ entry, now }: { entry: CliDelegationEntry; now: numb
   );
 }
 
-function DelegationGroup({ group, now }: { group: RootGroup; now: number }) {
+function DelegationGroup({
+  group,
+  now,
+  inspection,
+}: {
+  group: RootGroup;
+  now: number;
+  inspection?: SubagentInspectionControl;
+}) {
   if (group.nodes.length === 1 && group.taskCount <= 1) {
-    return <SubagentRow node={group.nodes[0]!} depth={0} now={now} />;
+    return <SubagentRow node={group.nodes[0]!} depth={0} now={now} inspection={inspection} />;
   }
   const activeWorkers = group.nodes.filter(
     (nd) => nd.status === "running" || nd.status === "queued",
@@ -475,7 +507,7 @@ function DelegationGroup({ group, now }: { group: RootGroup; now: number }) {
       </p>
       <div className={s.groupBody}>
         {group.nodes.map((node) => (
-          <SubagentRow key={node.id} node={node} depth={0} now={now} />
+          <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
         ))}
       </div>
     </section>
@@ -502,18 +534,64 @@ export function SubagentPanelContent({
   const controls = useMemo(() => (sessionId ? { stop } : null), [sessionId, stop]);
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
-  const groups = useMemo(() => groupDelegations(tree), [tree]);
+  const { attention, completed, ordered } = useMemo(() => triageSubagentRoots(tree), [tree]);
+  const attentionGroups = useMemo(() => groupDelegations(attention), [attention]);
+  const hasAttention = attention.length > 0;
+  const visibleCompleted = hasAttention ? [] : completed.slice(0, COMPLETED_SUBAGENT_VISIBLE_LIMIT);
+  const overflowCompleted = hasAttention ? completed : completed.slice(COMPLETED_SUBAGENT_VISIBLE_LIMIT);
   const active = activeSubagentCount(flat) + activeCliDelegationCount(cliDelegations);
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const propTone = useMemo(
+    () => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)),
+    [cliDelegations, flat],
+  );
+  const aggregateTone = flat.length > 0 || cliDelegations.length > 0 ? propTone : storeTone;
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingScrollIdRef = useRef<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [completedOpen, setCompletedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    pendingScrollIdRef.current = null;
+    setExpandedId(null);
+    setCompletedOpen(false);
+  }, [sessionId]);
+  useEffect(() => {
+    const targetId = pendingScrollIdRef.current;
+    if (!targetId || targetId !== expandedId) return;
+    pendingScrollIdRef.current = null;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(targetId) : targetId.replace(/["\\]/g, "\\$&");
+    scrollRef.current?.querySelector<HTMLElement>(`[data-subagent-id="${escaped}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [completedOpen, expandedId]);
   useEffect(() => {
     if (active <= 0) return;
     const id = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(id);
   }, [active]);
+
+  const orderedIds = useMemo(() => ordered.map((node) => node.id), [ordered]);
+  const inspection = useMemo<SubagentInspectionControl>(
+    () => ({
+      expandedId,
+      orderedIds,
+      onToggle: (id: string) => setExpandedId((cur) => (cur === id ? null : id)),
+      onStep: (delta: -1 | 1) => {
+        if (!expandedId) return;
+        const idx = orderedIds.indexOf(expandedId);
+        const nextIdx = idx + delta;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= orderedIds.length) return;
+        const targetId = orderedIds[nextIdx]!;
+        if (overflowCompleted.some((node) => node.id === targetId)) setCompletedOpen(true);
+        pendingScrollIdRef.current = targetId;
+        setExpandedId(targetId);
+      },
+    }),
+    [expandedId, orderedIds, overflowCompleted],
+  );
 
   const failed =
     flat.filter((nd) => nd.status === "failed" || nd.status === "interrupted").length +
@@ -548,10 +626,13 @@ export function SubagentPanelContent({
           </p>
         </div>
       ) : (
-        <div className={s.embedded} data-testid="preview-rail-subagents-tab">
+        <div className={s.embedded} data-testid="preview-rail-subagents-tab" data-aggregate-tone={aggregateTone}>
           {flat.length > 0 || canClear ? (
-            <div className={s.summaryBar}>
-              <p className={s.summaryText}>{summary.join(" · ")}</p>
+            <div className={s.summaryBar} data-aggregate-tone={aggregateTone}>
+              <div className={s.summaryLead}>
+                <SubagentToneBadge tone={aggregateTone} />
+                <p className={s.summaryText}>{summary.join(" · ")}</p>
+              </div>
               {canClear ? (
                 <button
                   className={s.clearFinished}
@@ -564,7 +645,7 @@ export function SubagentPanelContent({
               ) : null}
             </div>
           ) : null}
-          <div className={s.scroll}>
+          <div ref={scrollRef} className={s.scroll}>
             {cliDelegations.length > 0 ? (
               <section className={s.group}>
                 <p className={s.groupLabel}>
@@ -583,9 +664,47 @@ export function SubagentPanelContent({
                 </div>
               </section>
             ) : null}
-            {groups.map((group) => (
-              <DelegationGroup key={group.id} group={group} now={now} />
+            {attentionGroups.map((group) => (
+              <DelegationGroup key={group.id} group={group} now={now} inspection={inspection} />
             ))}
+            {visibleCompleted.length > 0 ? (
+              <section className={s.group} data-testid="subagent-completed-visible">
+                <div className={s.groupBody}>
+                  {visibleCompleted.map((node) => (
+                    <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
+                  ))}
+                </div>
+              </section>
+            ) : null}
+            {overflowCompleted.length > 0 ? (
+              <section className={s.group} data-testid="subagent-completed-fold">
+                <button
+                  type="button"
+                  className={s.completedToggle}
+                  data-testid="subagent-completed-toggle"
+                  aria-expanded={completedOpen}
+                  onClick={() => setCompletedOpen((value) => !value)}
+                >
+                  <CollapsibleChevron open={completedOpen} size={12} speed="fast" />
+                  <span>
+                    {hasAttention
+                      ? completedOpen
+                        ? `收起已完成（${overflowCompleted.length}）`
+                        : `已完成（${overflowCompleted.length}）`
+                      : completedOpen
+                        ? `收起其余 ${overflowCompleted.length} 条`
+                        : `展开其余 ${overflowCompleted.length} 条`}
+                  </span>
+                </button>
+                <Collapsible open={completedOpen} speed="fast">
+                  <div className={s.groupBody}>
+                    {overflowCompleted.map((node) => (
+                      <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
+                    ))}
+                  </div>
+                </Collapsible>
+              </section>
+            ) : null}
           </div>
         </div>
       )}
@@ -608,6 +727,9 @@ export function SubagentPanel({
 }) {
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
+  const storeTone = useSessionSubagentTone(sessionId ? [sessionId] : []);
+  const propTone = useMemo(() => computeSubagentAggregateTone(flat, cliDelegations.map((entry) => entry.status)), [cliDelegations, flat]);
+  const aggregateTone = flat.length > 0 || cliDelegations.length > 0 ? propTone : storeTone;
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
@@ -619,6 +741,7 @@ export function SubagentPanel({
       className={s.panel}
       aria-label="子 Agent 面板"
       data-resizing={resizing ? "true" : undefined}
+      data-aggregate-tone={aggregateTone}
       style={{ width, flexBasis: width }}
     >
       <PanelResizeHandle ariaLabel="调整子 Agent 面板宽度" resizing={resizing} onPointerDown={onResizeStart} />
@@ -626,6 +749,7 @@ export function SubagentPanel({
         <span className={s.headerTitle}>
           <NavAgentIcon size={16} aria-hidden />
           子 Agent
+          <SubagentToneBadge tone={aggregateTone} />
         </span>
         <div className={s.headerActions}>
           {onClearFinished && finishedCount > 0 ? (
