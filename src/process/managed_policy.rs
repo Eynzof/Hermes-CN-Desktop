@@ -10,7 +10,7 @@ use super::managed_env::{self, PolicyUpdate};
 use super::managed_gateway::{self, ManagedBackend, ManagedGatewayMeta};
 use crate::commands::{profiles, restart};
 use crate::connection::ConnectionMode;
-use crate::desktop_control::{self, ManagedRuntimeDesiredState};
+use crate::desktop_control;
 use crate::error::AppError;
 use crate::profile_name::is_valid_profile_name;
 use crate::state::{AppState, AppStateInner};
@@ -39,11 +39,11 @@ pub async fn stop_managed_gateway_for_recovery(
     clear_managed_policy: bool,
 ) -> Result<(), AppError> {
     let mut change = Change::begin(state).await?;
-    change.stop(app).await?;
+    let pending = change.stop(app).await?;
     if clear_managed_policy {
         change.policy.replace(None)?;
     }
-    Ok(())
+    desktop_control::confirm_recovery_stop(pending && !clear_managed_policy)
 }
 
 /// Drain without a prompt, replace the process policy, then launch and select
@@ -53,7 +53,8 @@ pub async fn stop_managed_gateway_for_recovery(
 ///
 /// Await to completion on the desktop async runtime. Once shutdown begins,
 /// automatic recovery stays disabled until a new connection is committed.
-/// A failed launch leaves the requested registration in place for recovery.
+/// A failed switch blocks ordinary launches until another host relaunch
+/// commits the pair or recovery explicitly clears the registration.
 pub async fn relaunch_managed_gateway_with_policy(
     state: &AppState,
     app: Option<&AppHandle>,
@@ -63,17 +64,13 @@ pub async fn relaunch_managed_gateway_with_policy(
     if !is_valid_profile_name(profile_name) {
         return Err(AppError::ProfileInvalidName(profile_name.into()));
     }
-    if let Some(dir) = &managed_dir {
-        managed_env::validate_policy_dir(dir)?;
-    }
+    let target = managed_env::PolicySnapshot::prepare(managed_dir)?;
     let mut change = Change::begin(state).await?;
     let base = change.lock.home.to_str().ok_or(AppError::ProfileNotOwner)?;
     let home = profiles::profile_hermes_home(base, profile_name);
     check_profile(profile_name, &home)?;
     // Acquiring the OS lock may have waited for a different process.
-    if let Some(dir) = &managed_dir {
-        managed_env::validate_policy_dir(dir)?;
-    }
+    target.recheck_target()?;
     {
         let inner = state.inner.lock()?;
         next_profile_generation(&inner)?;
@@ -84,38 +81,30 @@ pub async fn relaunch_managed_gateway_with_policy(
             .ok_or(AppError::NotReady)?;
     }
     change.stop(app).await?;
-    change.policy.replace(managed_dir)?;
-    let effective = managed_env::current_managed_policy_dir();
-    managed_gateway::validate_current().await?;
+    desktop_control::confirm_recovery_stop(true)?;
+    let env = change.policy.install_for_launch(target)?;
+    managed_gateway::validate_current_with(&env).await?;
     change.lock.confirm_stopped().await?;
     check_profile(profile_name, &home)?;
-    managed_env::check_launch_policy(effective.as_deref())?;
 
-    // Split spawn_and_adopt at the point where it would publish the backend.
-    // A Core-initiated restart may have won during the second capability probe.
-    let backend = managed_gateway::ensure_locked(&change.lock).await?;
-    let meta = backend
-        .handle
-        .managed_gateway
-        .clone()
-        .ok_or(AppError::NotReady)?;
-    if backend.handle.ownership_state.as_deref() != Some("managed-detached")
-        || meta.gateway_home != change.lock.home
-    {
-        return Err(AppError::ProfileNotOwner);
-    }
-    let result = commit_profile(state, backend, profile_name, &home, effective.as_deref());
-    if let Err(err) = &result {
-        // Persistence can fail even after the process has started. It has not
-        // been published to AppState. Drain this exact peer under the same lock.
-        drain(&change.lock, &meta).await.map_err(|cleanup| {
-            AppError::ProfileSwitchFailed(format!("{err}；停止新网关失败：{cleanup}"))
-        })?;
-    } else if let Some(app) = app {
-        // An offline bootstrap has no supervisor or telemetry task yet.
+    // Only disarm cleanup when the profile and connection are both published.
+    let result = managed_gateway::ensure_with(&change.lock, &env, |backend| {
+        if backend.handle.ownership_state.as_deref() != Some("managed-detached")
+            || !backend
+                .handle
+                .managed_gateway
+                .as_ref()
+                .is_some_and(|meta| meta.gateway_home == change.lock.home)
+        {
+            return Err(AppError::ProfileNotOwner);
+        }
+        commit_profile(state, backend, profile_name, &home, &env.policy)
+    })
+    .await?;
+    if let Some(app) = app {
         crate::supervisor::ensure_managed_background_tasks_started(app);
     }
-    result
+    Ok(result)
 }
 
 fn check_profile(profile: &str, home: &Path) -> Result<(), AppError> {
@@ -137,10 +126,10 @@ fn commit_profile(
     backend: ManagedBackend,
     profile: &str,
     home: &Path,
-    policy: Option<&Path>,
+    policy: &managed_env::PolicySnapshot,
 ) -> Result<ManagedPolicyRelaunchResult, AppError> {
     check_profile(profile, home)?;
-    managed_env::check_launch_policy(policy)?;
+    policy.check()?;
     let home = home.to_str().ok_or(AppError::ProfileNotOwner)?;
     let offline = crate::ui_store::artifact_sandbox_offline(home);
     let mut inner = state.inner.lock()?;
@@ -153,8 +142,9 @@ fn commit_profile(
     let generation = next_profile_generation(&inner)?;
     let base = &inner.hermes_home_base;
     profiles::write_active_profile_sticky(base, profile)?;
-    if let Err(err) =
-        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)
+    if let Err(err) = policy
+        .check()
+        .and_then(|_| desktop_control::commit_policy())
     {
         profiles::write_active_profile_sticky(base, &inner.current_profile)?;
         return Err(err);
@@ -193,11 +183,13 @@ fn check_owner(inner: &AppStateInner) -> Result<(), AppError> {
 
 struct Change<'a> {
     state: &'a AppState,
-    notify: Option<&'a AppHandle>,
     policy: PolicyUpdate,
     lock: LifecycleLock,
     _operation: UpdateOperation,
     _restart: restart::RestartGuard<'a>,
+    // Fields drop in declaration order. Synchronous listeners must be able
+    // to acquire every guard above, on failure and cancellation too.
+    notify: AfterChange<'a>,
 }
 
 impl<'a> Change<'a> {
@@ -224,7 +216,7 @@ impl<'a> Change<'a> {
         }
         Ok(Self {
             state,
-            notify: None,
+            notify: AfterChange(None),
             policy: PolicyUpdate::begin()?,
             lock,
             _operation: operation,
@@ -232,25 +224,32 @@ impl<'a> Change<'a> {
         })
     }
 
-    async fn stop(&mut self, app: Option<&'a AppHandle>) -> Result<(), AppError> {
+    async fn stop(&mut self, app: Option<&'a AppHandle>) -> Result<bool, AppError> {
         // Persist the fail-closed intent *before* the first destructive step.
         // This covers a failed policy write, probe, launch, or dropped future.
-        desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Stopped)?;
-        self.notify = app;
+        let pending = desktop_control::begin_recovery()?;
+        if let Some(app) = app {
+            self.notify.0 = Some(Box::new(move || {
+                let _ = app.emit("managed-runtime-changed", ());
+                crate::tray::sync_menu_from_runtime(app);
+            }));
+        }
         if let Some(meta) = restart::owner_for_drain(self.state, &self.lock).await? {
             drain(&self.lock, &meta).await?;
         } else {
             self.lock.confirm_stopped().await?;
         }
-        restart::detach_dashboard(self.state)
+        restart::detach_dashboard(self.state)?;
+        Ok(pending)
     }
 }
 
-impl Drop for Change<'_> {
+struct AfterChange<'a>(Option<Box<dyn FnOnce() + Send + 'a>>);
+
+impl Drop for AfterChange<'_> {
     fn drop(&mut self) {
-        if let Some(app) = self.notify {
-            let _ = app.emit("managed-runtime-changed", ());
-            crate::tray::sync_menu_from_runtime(app);
+        if let Some(notify) = self.0.take() {
+            notify();
         }
     }
 }
@@ -267,6 +266,7 @@ async fn drain(lock: &LifecycleLock, meta: &ManagedGatewayMeta) -> Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_control::ManagedRuntimeDesiredState;
     use crate::process::managed_env::{current_managed_policy_dir, replace_managed_policy_dir};
     use crate::process::runtime;
     use crate::state::{test_native_client, BackendOwnership, DashboardHandle};
@@ -291,6 +291,7 @@ mod tests {
         second: PathBuf,
         previous_root: Option<std::ffi::OsString>,
         _temp: tempfile::TempDir,
+        _reset: managed_env::TestReset,
     }
 
     impl Fixture {
@@ -326,6 +327,7 @@ mod tests {
                 second,
                 previous_root,
                 _temp: temp,
+                _reset: managed_env::TestReset,
             }
         }
 
@@ -482,7 +484,9 @@ mod tests {
     #[serial]
     async fn failed_stop_intent_write_prevents_detach_and_policy_changes() {
         let f = Fixture::new();
-        fs::create_dir(desktop_control::control_path().with_extension("json.tmp")).unwrap();
+        let lock = runtime::runtime_root().join("desktop-control.lock");
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(lock).unwrap();
         assert!(matches!(f.stop(true).await, Err(AppError::FileError(_))));
         assert!(matches!(f.relaunch().await, Err(AppError::FileError(_))));
         f.assert_untouched();
@@ -493,13 +497,15 @@ mod tests {
     async fn failed_running_intent_write_restores_sticky_and_leaves_backend_detached() {
         let f = Fixture::new();
         f.stop(false).await.unwrap();
-        fs::create_dir(desktop_control::control_path().with_extension("json.tmp")).unwrap();
+        let lock = runtime::runtime_root().join("desktop-control.lock");
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(lock).unwrap();
         let result = commit_profile(
             &f.state,
             mock_backend(),
             "work",
             &f.base.join("profiles/work"),
-            current_managed_policy_dir().as_deref(),
+            &managed_env::LaunchEnv::for_drain().policy,
         );
         assert!(matches!(result, Err(AppError::FileError(_))));
         assert!(!f.base.join("active_profile").exists());
@@ -543,7 +549,7 @@ mod tests {
             mock_backend(),
             "work",
             &work,
-            current_managed_policy_dir().as_deref(),
+            &managed_env::LaunchEnv::for_drain().policy,
         )
         .unwrap();
         let inner = f.state.inner.lock().unwrap();
@@ -568,186 +574,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    mod gateway {
-        use super::*;
-        use crate::process::gateway_control::{
-            REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES,
-        };
-        use serde_json::json;
-        use std::os::unix::fs::PermissionsExt;
-        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
-
-        // Reuse the existing detached test Core, including its real peer
-        // credentials, PID birth check, busy work and control socket.
-        fn install(f: &Fixture, origin: &str) -> PathBuf {
-            let cli = runtime::runtime_root().join("versions/test/hermes");
-            fs::create_dir_all(cli.parent().unwrap()).unwrap();
-            let probe = json!({"protocol":1, "purposes":REQUIRED_TICKET_PURPOSES,
-                "managed_lifecycle_revision":1, "managed_capabilities":REQUIRED_MANAGED_CAPABILITIES});
-            let script = format!(
-                r#"#!/bin/sh
-[ "$*" = "gateway --help" ] && exit 0
-if [ "$*" = "gateway tickets --probe" ]; then
-  echo "$HERMES_MANAGED_DIR" >> "$0.probes"
-  echo '{probe}'
-  exit 0
-fi
-[ "$*" = "--profile default gateway run" ] || exit 9
-echo "$HERMES_MANAGED_DIR" >> "$HERMES_HOME/policies"
-export HERMES_TEST_CORE_HOME="$HERMES_HOME"
-exec '{}' --exact process::managed_gateway::tests::persistent::mock_core --nocapture
-"#,
-                std::env::current_exe().unwrap().display()
-            );
-            fs::write(&cli, script).unwrap();
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
-            fs::write(f.base.join("origin"), origin).unwrap();
-            runtime::write_test_current_record(&cli);
-            cli
-        }
-
-        fn owner_hash() -> String {
-            let path = runtime::managed_host_state_dir().join("managed-gateway-owner.json");
-            let record: serde_json::Value =
-                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            record["bundled_env_hash"].as_str().unwrap().to_owned()
-        }
-
-        async fn start_busy(f: &Fixture, server: &MockServer) -> ManagedGatewayMeta {
-            install(f, &server.uri());
-            let backend = managed_gateway::ensure_managed_backend().await.unwrap();
-            let meta = backend.handle.managed_gateway.clone().unwrap();
-            let mut inner = f.state.inner.lock().unwrap();
-            inner.dashboard_handle = Some(backend.handle);
-            inner.native_gateway = Some(backend.native_gateway);
-            fs::write(f.base.join("busy"), "").unwrap();
-            meta
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn relaunch_replaces_detached_owner_and_hashes_the_launched_policy() {
-            let f = Fixture::new();
-            let cli = install(&f, URL);
-            // No in-memory metadata. The old owner must be discovered and drained.
-            let backend = managed_gateway::ensure_managed_backend().await.unwrap();
-            let old = backend.handle.managed_gateway.unwrap();
-            let before = owner_hash();
-            crate::supervisor::pause_for_test();
-            let result = f.relaunch().await.unwrap();
-            assert!(!crate::supervisor::is_paused());
-            assert!(old.peer.exited());
-            let new = f
-                .state
-                .inner
-                .lock()
-                .unwrap()
-                .dashboard_handle
-                .as_ref()
-                .unwrap()
-                .managed_gateway
-                .clone()
-                .unwrap();
-            assert_ne!(old.peer, new.peer);
-            assert_eq!(new.gateway_home, f.base);
-            assert_eq!(result.profile_name, "work");
-            assert_eq!(
-                (result.profile_generation, result.backend_generation),
-                (1, 2)
-            );
-            let first = effective(Some(&f.first)).unwrap();
-            let second = effective(Some(&f.second)).unwrap();
-            assert_eq!(
-                fs::read_to_string(f.base.join("policies")).unwrap(),
-                format!("{}\n{}\n", first.display(), second.display())
-            );
-            let probes = fs::read_to_string(cli.with_extension("probes")).unwrap();
-            assert_eq!(probes.lines().last(), second.to_str());
-            assert_eq!(before != owner_hash(), first != second);
-            f.stop(true).await.unwrap();
-            f.assert_stopped(3);
-            assert!(new.peer.exited());
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn busy_drain_failure_preserves_old_policy_and_recovery_forces_without_prompt() {
-            let server = MockServer::start().await;
-            let f = Fixture::new();
-            let old = start_busy(&f, &server).await;
-            Mock::given(path("/api/plugins/kanban/dispatch/freeze"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"frozen":true,"drained":false,"in_flight":1})),
-                )
-                .mount(&server)
-                .await;
-            assert!(f.relaunch().await.is_err());
-            assert!(f.stop(true).await.is_err());
-            assert!(old.peer.verify());
-            assert_eq!(current_managed_policy_dir(), effective(Some(&f.first)));
-            assert_eq!(f.state.inner.lock().unwrap().backend_generation, 0);
-            assert!(f.state.inner.lock().unwrap().native_gateway.is_some());
-            server.reset().await;
-            f.stop(true).await.unwrap();
-            assert!(old.peer.exited());
-            assert!(fs::read_to_string(f.base.join("calls"))
-                .unwrap()
-                .contains("pause-for-update true"));
-            f.assert_stopped(1);
-            assert_eq!(current_managed_policy_dir(), effective(None));
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn policy_removed_during_drain_stays_stopped_without_a_bare_launch() {
-            let server = MockServer::start().await;
-            let f = Fixture::new();
-            let old = start_busy(&f, &server).await;
-            let target = f.second.clone();
-            Mock::given(path("/api/plugins/kanban/dispatch/freeze"))
-                .respond_with(move |_: &wiremock::Request| {
-                    fs::remove_dir(&target).unwrap();
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"frozen":true,"drained":true,"in_flight":0}))
-                })
-                .mount(&server)
-                .await;
-            assert!(matches!(
-                f.relaunch().await,
-                Err(AppError::InvalidRequest(_))
-            ));
-            assert!(old.peer.exited());
-            f.assert_stopped(1);
-            assert_eq!(
-                replace_managed_policy_dir(None).unwrap(),
-                Some(f.first.clone())
-            );
-            assert_eq!(
-                fs::read_to_string(f.base.join("policies"))
-                    .unwrap()
-                    .lines()
-                    .count(),
-                1
-            );
-        }
-
-        #[tokio::test]
-        #[serial]
-        async fn sticky_write_failure_drains_the_unpublished_gateway() {
-            let f = Fixture::new();
-            install(&f, URL);
-            fs::create_dir(f.base.join("active_profile")).unwrap();
-            assert!(matches!(f.relaunch().await, Err(AppError::FileError(_))));
-            f.assert_stopped(1);
-            assert_eq!(f.state.inner.lock().unwrap().profile_generation, 0);
-            assert!(f.base.join("policies").exists());
-            LifecycleLock::acquire()
-                .await
-                .unwrap()
-                .confirm_stopped()
-                .await
-                .unwrap();
-        }
-    }
+    mod gateway;
+    mod recovery;
 }

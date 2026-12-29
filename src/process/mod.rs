@@ -8,6 +8,7 @@ pub mod managed_gateway;
 pub mod managed_policy;
 pub mod process_util;
 pub mod runtime;
+pub(crate) mod runtime_uninstall;
 pub mod ui_update;
 pub mod webapp_dist;
 pub mod ws_dialer;

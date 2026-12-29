@@ -8,7 +8,9 @@ use tauri::Emitter;
 use crate::connection::{ConnectionMode, LocalBackend, RemoteBackend};
 use crate::environment;
 use crate::error::AppError;
-use crate::process::{dashboard, runtime};
+use crate::process::{
+    dashboard, lifecycle, managed_env::LaunchEnv, managed_gateway::ManagedBackend, runtime,
+};
 use crate::state::{AppState, DashboardHandle};
 
 /// Emit a "runtime-status" event for the frontend overlay to consume.
@@ -160,7 +162,14 @@ pub async fn acquire_managed_backend(
         Ok(())
     })
     .await
-    .map_err(|err| record_bootstrap_error(app, err))
+    .map_err(|err| {
+        if crate::desktop_control::should_start_managed_runtime(&crate::desktop_control::read()) {
+            record_bootstrap_error(app, err)
+        } else {
+            emit_runtime_status(app, "ready-offline", "内核已停止");
+            err
+        }
+    })
 }
 
 /// Keep the entire cold-boot preparation (including bundled install) behind
@@ -177,17 +186,86 @@ where
     let lock = crate::process::lifecycle::LifecycleLock::acquire()
         .await
         .map_err(|e| e.to_string())?;
+    require_boot_intent().map_err(|e| e.to_string())?;
     let _ = tauri::async_runtime::spawn_blocking(runtime::cleanup_staging_dirs).await;
-    if let Some(live) = crate::process::managed_gateway::attach_for_boot(&lock, resources, install)
-        .await
-        .map_err(|e| e.to_string())?
+    // The same reservation covers attach, candidate checks and installation.
+    let preparing = LaunchEnv::acquire().map_err(|e| e.to_string())?;
+    if let Some(live) =
+        crate::process::managed_gateway::attach_for_boot_with(&lock, resources, install, &preparing)
+            .await
+            .map_err(|e| e.to_string())?
     {
         return Ok(live);
     }
+    preparing.policy.check().map_err(|e| e.to_string())?;
     prepare().await?;
-    crate::process::managed_gateway::ensure_locked(&lock)
+    require_boot_intent().map_err(|e| e.to_string())?;
+    let env = preparing.after_install().map_err(|e| e.to_string())?;
+    crate::process::managed_gateway::ensure_with(&lock, &env, Ok)
         .await
         .map_err(|e| e.to_string())
+}
+
+fn require_boot_intent() -> Result<(), AppError> {
+    let (control, unresolved) = crate::desktop_control::control_snapshot()?;
+    if unresolved || !crate::desktop_control::should_start_managed_runtime(&control) {
+        return Err(AppError::RuntimeUnavailable("内核已停止".into()));
+    }
+    Ok(())
+}
+
+/// Acquisition and finalization can run in separate tasks. Reacquire the
+/// lifecycle lock and revalidate the exact admitted peer before publication.
+/// Never publish the profile captured when the desktop queued the task.
+pub(crate) async fn publish_managed_boot(
+    state: &AppState,
+    backend: ManagedBackend,
+) -> Result<(), AppError> {
+    use crate::commands::{profiles, restart};
+    let lock = lifecycle::LifecycleLock::acquire().await?;
+    require_boot_intent()?;
+    let env = LaunchEnv::acquire()?;
+    let meta = backend
+        .handle
+        .managed_gateway
+        .as_ref()
+        .ok_or(AppError::ProfileNotOwner)?;
+    if meta.gateway_home != lock.home
+        || meta.host_state_dir != lock.host
+        || !std::sync::Arc::ptr_eq(&meta.native_client, &backend.native_gateway)
+        || meta.policy != env.policy
+        || !matches!(lifecycle::probe(&lock.home).await?, lifecycle::Probe::Ready(owner)
+            if owner.peer == meta.peer && owner.endpoint.instance_id == meta.instance_id)
+    {
+        return Err(AppError::ProfileNotOwner);
+    }
+    let base = lock.home.to_string_lossy();
+    let mut inner = state.inner.lock()?;
+    if inner.connection_mode != ConnectionMode::Managed || inner.dashboard_restart_in_flight {
+        return Err(AppError::ProfileSwitchInFlight);
+    }
+    require_boot_intent()?;
+    meta.policy.check()?;
+    let profile = profiles::read_active_profile_sticky(&base);
+    if !crate::profile_name::is_valid_profile_name(&profile) {
+        return Err(AppError::ProfileInvalidName(profile));
+    }
+    let home = profiles::profile_hermes_home(&base, &profile);
+    if profile != "default" && !home.is_dir() {
+        return Err(AppError::ProfileDirMissing(home.display().to_string()));
+    }
+    let home = home.to_string_lossy();
+    let offline = crate::ui_store::artifact_sandbox_offline(&home);
+    if inner.current_profile != profile {
+        inner.profile_generation = inner
+            .profile_generation
+            .checked_add(1)
+            .ok_or(AppError::NotReady)?;
+    }
+    inner.hermes_home_base = base.into_owned();
+    inner.current_profile = profile;
+    restart::adopt_backend(&mut inner, backend, &home, offline);
+    Ok(())
 }
 
 /// Attach to a remote Hermes Agent: no runtime install, no spawn, no ownership
@@ -344,6 +422,44 @@ pub async fn finalize_bootstrap_with_native_gateway(
 ) {
     use tauri::Manager;
 
+    if mode == ConnectionMode::Managed {
+        let Some(native_gateway) = native_gateway else {
+            record_bootstrap_error(app, "托管网关缺少原生连接，请更新内核后重试。".into());
+            return;
+        };
+        let state = app.state::<AppState>();
+        match publish_managed_boot(
+            &state,
+            ManagedBackend {
+                handle,
+                native_gateway,
+            },
+        )
+        .await
+        {
+            Ok(()) => emit_runtime_status(app, "ready", ""),
+            Err(_)
+                if !crate::desktop_control::should_start_managed_runtime(
+                    &crate::desktop_control::read(),
+                ) =>
+            {
+                emit_runtime_status(app, "ready-offline", "内核已停止");
+            }
+            Err(err) => {
+                if state
+                    .inner
+                    .lock()
+                    .is_ok_and(|inner| inner.dashboard_handle.is_some())
+                {
+                    emit_runtime_status(app, "ready", "");
+                } else {
+                    record_bootstrap_error(app, err.to_string());
+                }
+            }
+        }
+        return;
+    }
+
     // An OAuth remote authenticates via the cookie session, not a token — the
     // registry already holds it (seeded in connect_remote_backend).
     let oauth_session = if mode == ConnectionMode::Remote {
@@ -358,13 +474,7 @@ pub async fn finalize_bootstrap_with_native_gateway(
     };
 
     let session_token = match mode {
-        ConnectionMode::Managed => {
-            if native_gateway.is_none() {
-                record_bootstrap_error(app, "托管网关缺少原生连接，请更新内核后重试。".into());
-                return;
-            }
-            None
-        }
+        ConnectionMode::Managed => unreachable!("managed bootstrap finalized above"),
         ConnectionMode::Remote => handle.session_token.clone(),
         ConnectionMode::Local if native_gateway.is_some() => None,
         ConnectionMode::Local => {

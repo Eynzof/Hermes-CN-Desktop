@@ -104,9 +104,8 @@ pub(crate) fn detach_dashboard(state: &AppState) -> Result<(), AppError> {
 
 /// Release the dashboard-restart guard claimed by [`try_begin_restart`].
 pub fn end_restart(state: &AppState) {
-    if let Ok(mut inner) = state.inner.lock() {
-        inner.dashboard_restart_in_flight = false;
-    }
+    let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    inner.dashboard_restart_in_flight = false;
 }
 
 /// What a respawn ended up doing.
@@ -199,12 +198,28 @@ pub(crate) async fn spawn_and_adopt(
     lock: &LifecycleLock,
     hermes_home: &str,
 ) -> Result<(String, String), AppError> {
-    let backend = managed_gateway::ensure_locked(lock).await?;
-    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
-    let urls = {
+    let env = crate::process::managed_env::LaunchEnv::acquire()?;
+    spawn_and_adopt_with(state, lock, hermes_home, &env).await
+}
+
+pub(crate) async fn spawn_and_adopt_with(
+    state: &AppState,
+    lock: &LifecycleLock,
+    hermes_home: &str,
+    env: &std::sync::Arc<crate::process::managed_env::LaunchEnv>,
+) -> Result<(String, String), AppError> {
+    let urls = managed_gateway::ensure_with(lock, env, |backend| {
+        let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
         let mut inner = state.inner.lock()?;
-        adopt_backend(&mut inner, backend, hermes_home, sandbox_offline)
-    };
+        env.policy.check()?;
+        Ok(adopt_backend(
+            &mut inner,
+            backend,
+            hermes_home,
+            sandbox_offline,
+        ))
+    })
+    .await?;
     crate::supervisor::resume_after_manual_restart();
     Ok(urls)
 }
@@ -236,6 +251,19 @@ pub(crate) fn adopt_backend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_edge_inner_poison() {
+        let state = AppState::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = RestartGuard::try_begin(&state).unwrap().unwrap();
+            let _inner = state.inner.lock().unwrap();
+            panic!("interrupt a guarded update");
+        }));
+        assert!(state.inner.is_poisoned());
+        state.inner.clear_poison();
+        assert!(RestartGuard::try_begin(&state).unwrap().is_some());
+    }
 
     #[test]
     fn detaching_clears_old_credentials_and_invalidates_work() {

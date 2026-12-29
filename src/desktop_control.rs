@@ -84,93 +84,176 @@ pub fn control_path() -> PathBuf {
     runtime::runtime_root().join(CONTROL_FILE)
 }
 
-fn read_from(path: &Path) -> Option<DesktopControlState> {
-    let raw = fs::read_to_string(path).ok()?;
-    let state = serde_json::from_str::<DesktopControlState>(&raw).ok()?;
-    (state.schema_version == CONTROL_SCHEMA_VERSION).then_some(state)
+// A legacy v1 file has no recovery field. Only a verified stop may clear
+// Stopping, and only a committed pair or explicit clear may undo Pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Recovery {
+    Stopping,
+    Stopped,
+    Pending,
 }
 
-fn write_to(path: &Path, state: &DesktopControlState) -> AppResult<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::FileError(format!("no parent dir for {}", path.display())))?;
-    fs::create_dir_all(parent)?;
-    let json = serde_json::to_string_pretty(state)
-        .map_err(|e| AppError::Internal(format!("serialize desktop control: {}", e)))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, format!("{}\n", json))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(tmp, path)?;
-    Ok(())
+#[derive(Serialize, Deserialize)]
+struct StoredControl {
+    #[serde(flatten)]
+    state: DesktopControlState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
 }
 
-/// Initialize the v1 control file without interrupting existing users. Clean
-/// installs enter the 3-step `/guide` while prewarming the managed runtime in
-/// the background; established installs keep `completed` without interruption,
-/// and any explicit stop/uninstall/deferred choice is preserved.
-pub fn initialize() -> AppResult<DesktopControlState> {
-    let path = control_path();
-    if let Some(state) = read_from(&path) {
-        // Legacy v1 parked a clean install in pending/stopped, which could trap
-        // users in the offline shell. Auto-migrate pending/stopped to
-        // pending/running so the managed engine prewarms while /guide renders,
-        // without overriding deferred/completed or deliberate stop/uninstall.
-        if state.guide_state == GuideState::Pending
-            && state.managed_runtime_desired_state == ManagedRuntimeDesiredState::Stopped
-        {
-            let migrated = DesktopControlState::fresh_install();
-            write_to(&path, &migrated)?;
-            return Ok(migrated);
+impl StoredControl {
+    fn load(path: &Path) -> AppResult<Self> {
+        let raw = match fs::read(path) {
+            Ok(raw) => Some(raw),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        if let Some(stored) = raw.and_then(|v| serde_json::from_slice::<Self>(&v).ok()) {
+            if stored.state.schema_version == CONTROL_SCHEMA_VERSION {
+                return Ok(stored);
+            }
         }
-        return Ok(state);
+        Ok(Self::initial())
     }
-    let established = runtime::read_current_record().is_some()
-        || connection::config_path().is_file()
-        || connection::env_override_active();
-    let state = if established {
-        DesktopControlState::migrated_existing_install()
-    } else {
-        DesktopControlState::fresh_install()
-    };
-    write_to(&path, &state)?;
-    Ok(state)
-}
 
-pub fn read() -> DesktopControlState {
-    read_from(&control_path()).unwrap_or_else(|| {
-        if runtime::read_current_record().is_some()
+    fn initial() -> Self {
+        let established = runtime::read_current_record().is_some()
             || connection::config_path().is_file()
-            || connection::env_override_active()
-        {
+            || connection::env_override_active();
+        let state = if established {
             DesktopControlState::migrated_existing_install()
         } else {
             DesktopControlState::fresh_install()
+        };
+        Self {
+            state,
+            recovery: None,
         }
+    }
+
+    fn require_committed(&self) -> AppResult<()> {
+        if matches!(self.recovery, Some(Recovery::Pending | Recovery::Stopping)) {
+            return Err(AppError::RuntimeUnavailable(
+                "托管策略切换未完成，请先恢复内核".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// Guide updates, migration and runtime intent all share the entire read /
+// modify / replace transaction. Never lock the inode that is being replaced.
+fn update<T>(edit: impl FnOnce(&mut StoredControl) -> AppResult<T>) -> AppResult<T> {
+    use std::io::Write;
+    let path = control_path();
+    let parent = path.parent().ok_or(AppError::NotReady)?;
+    fs::create_dir_all(parent)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join("desktop-control.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let mut stored = StoredControl::load(&path)?;
+    let result = edit(&mut stored)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut tmp, &stored)
+        .map_err(|e| AppError::FileError(e.to_string()))?;
+    writeln!(tmp)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| AppError::from(e.error))?;
+    Ok(result)
+}
+
+/// Re-enable only the legacy first-run prewarm. Host recovery survives a
+/// cold desktop launch, including while the first-run guide is pending.
+pub fn initialize() -> AppResult<DesktopControlState> {
+    update(|stored| {
+        if stored.recovery.is_none()
+            && stored.state.guide_state == GuideState::Pending
+            && stored.state.managed_runtime_desired_state == ManagedRuntimeDesiredState::Stopped
+        {
+            stored.state = DesktopControlState::fresh_install();
+        }
+        Ok(stored.state.clone())
     })
 }
 
+pub fn read() -> DesktopControlState {
+    StoredControl::load(&control_path())
+        .unwrap_or_else(|_| StoredControl::initial())
+        .state
+}
+
 pub fn write(state: &DesktopControlState) -> AppResult<()> {
-    write_to(&control_path(), state)
+    update(|stored| {
+        stored.require_committed()?;
+        stored.state = state.clone();
+        if state.managed_runtime_desired_state != ManagedRuntimeDesiredState::Stopped {
+            stored.recovery = None;
+        }
+        Ok(())
+    })
 }
 
 pub fn set_guide_state(guide_state: GuideState) -> AppResult<DesktopControlState> {
-    let mut state = read();
-    state.guide_state = guide_state;
-    write(&state)?;
-    Ok(state)
+    update(|stored| {
+        stored.state.guide_state = guide_state;
+        Ok(stored.state.clone())
+    })
 }
 
 pub fn set_managed_runtime_desired_state(
     desired: ManagedRuntimeDesiredState,
 ) -> AppResult<DesktopControlState> {
-    let mut state = read();
-    state.managed_runtime_desired_state = desired;
-    write(&state)?;
-    Ok(state)
+    update(|stored| {
+        if desired == ManagedRuntimeDesiredState::Running {
+            stored.require_committed()?;
+            crate::process::managed_env::check_current_policy()?;
+            stored.recovery = None;
+        }
+        stored.state.managed_runtime_desired_state = desired;
+        Ok(stored.state.clone())
+    })
+}
+
+pub(crate) fn require_committed_policy() -> AppResult<()> {
+    StoredControl::load(&control_path())?.require_committed()
+}
+
+pub(crate) fn control_snapshot() -> AppResult<(DesktopControlState, bool)> {
+    let stored = StoredControl::load(&control_path())?;
+    Ok((stored.state, stored.recovery == Some(Recovery::Stopping)))
+}
+
+pub(crate) fn begin_recovery() -> AppResult<bool> {
+    update(|stored| {
+        let pending = stored.require_committed().is_err();
+        stored.state.managed_runtime_desired_state = ManagedRuntimeDesiredState::Stopped;
+        stored.recovery = Some(Recovery::Stopping);
+        Ok(pending)
+    })
+}
+
+pub(crate) fn confirm_recovery_stop(pending: bool) -> AppResult<()> {
+    update(|stored| {
+        stored.recovery = Some(if pending {
+            Recovery::Pending
+        } else {
+            Recovery::Stopped
+        });
+        Ok(())
+    })
+}
+
+pub(crate) fn commit_policy() -> AppResult<()> {
+    update(|stored| {
+        stored.recovery = None;
+        stored.state.managed_runtime_desired_state = ManagedRuntimeDesiredState::Running;
+        Ok(())
+    })
 }
 
 /// Decide whether bootstrap may install/start the managed runtime. Clean
