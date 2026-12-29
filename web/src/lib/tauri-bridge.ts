@@ -94,7 +94,17 @@ export {
 };
 export type { BootstrapOverlayTone, TauriIpcError };
 
+const feedbackBridge: import("./feedback").FeedbackBridge = {
+  feedbackGetConfig: () => invokeCommand("feedback_get_config"),
+  prepareFeedbackPreview: (input) => invokeCommand("prepare_feedback_preview", { input }),
+  submitFeedback: (input) => invokeCommand("submit_feedback", { input }),
+  exportFeedbackFallback: (input) => invokeCommand("export_feedback_fallback", { input }),
+  feedbackGetStatus: ({ ticketId, ticketToken }) => invokeCommand("feedback_get_status", { ticketId, ticketToken }),
+  feedbackPostReply: ({ ticketId, ticketToken, body }) => invokeCommand("feedback_post_reply", { ticketId, ticketToken, body }),
+};
+
 const tauriBridge = {
+  ...feedbackBridge,
   ...(detectHostOS() === "windows" && window.location.origin === __DESKTOP_IDENTITY__.windowsOrigin ? {
     getMicrophoneBlocked: () => invokeCommand<boolean>("windows_microphone_permission", { reset: false }),
     resetMicrophonePermission: async () => {

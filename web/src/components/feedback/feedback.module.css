@@ -1,0 +1,115 @@
+.surface {
+  font: var(--h-font-size-lg) / 1.55 var(--h-font-ui);
+  overflow-wrap: anywhere;
+}
+
+.surface :is(p, pre, h2) { margin: 0; }
+
+.title {
+  font-size: var(--h-font-size-xl);
+  font-weight: 600;
+}
+
+.stack, .fields, .field, .list, .panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-3);
+  min-width: 0;
+}
+
+.stack > * { flex-shrink: 0; }
+
+.fields {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.field, .list { gap: var(--h-space-1); }
+
+.grid {
+  display: grid;
+  gap: var(--h-space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(208px, 100%), 1fr));
+}
+
+.row, .check {
+  display: flex;
+  gap: var(--h-space-2);
+  align-items: center;
+}
+
+.row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.check, .surface summary { cursor: pointer; }
+
+.check input { accent-color: var(--h-accent); }
+.check span:last-child { margin-inline-start: auto; }
+
+.surface :is(textarea, select, input:not([type=checkbox])) {
+  font: inherit;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  padding: var(--h-space-2) var(--h-space-3);
+  resize: vertical;
+  min-width: 0;
+}
+
+.surface :focus-visible {
+  outline: none;
+  border-color: var(--h-color-accent-border);
+  box-shadow: 0 0 0 2px var(--h-color-accent-border);
+}
+
+.muted {
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-sm);
+}
+
+.panel {
+  gap: var(--h-space-2);
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  padding: var(--h-space-3);
+}
+
+.snippet, .json, .reply {
+  padding: var(--h-space-2);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-fill-subtle);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.snippet, .json {
+  font: var(--h-font-size-sm) / 1.55 var(--h-font-mono);
+  max-height: 24vh;
+  overflow: auto;
+}
+
+.list {
+  font-size: var(--h-font-size-sm);
+  max-height: 24vh;
+  overflow: auto;
+}
+
+.number {
+  font: var(--h-font-size-xl) var(--h-font-mono);
+  user-select: all;
+}
+
+.badge {
+  font-size: var(--h-font-size-sm);
+  padding: var(--h-space-1) var(--h-space-2);
+  background: var(--h-fill-subtle);
+  border-radius: var(--h-radius-pill);
+}
+
+.error { color: var(--h-color-danger-fg); }
+.notice { user-select: text; }
+.footer { flex-wrap: wrap; }

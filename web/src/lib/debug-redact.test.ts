@@ -157,6 +157,7 @@ describe("cloud diagnostics", () => {
     "sk-ant-0123456789ABCDE-",
     "AIza" + "X".repeat(34) + "-",
     "AKIA1234567890ABCDEF",
+    "ASIA1234567890ABCDEF",
     "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
     "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
     "https://open.larksuite.com/open-apis/bot/v2/hook/private-code",

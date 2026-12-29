@@ -16,6 +16,7 @@ pub mod devtools;
 pub mod environment;
 pub mod external_memory;
 pub mod fatal_error;
+pub mod feedback;
 pub mod file_dialogs;
 pub mod file_save;
 pub mod gateway;

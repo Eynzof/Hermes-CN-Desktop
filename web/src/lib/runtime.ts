@@ -419,7 +419,7 @@ declare global {
       /** Combined platform+arch target (`darwin-arm64`, `darwin-x64`, `win32-x64`, `linux-x64`). */
       platformArch?: string;
     };
-    hermesDesktop?: HermesDesktopBackgroundBridge & {
+    hermesDesktop?: HermesDesktopBackgroundBridge & Partial<import("./feedback").FeedbackBridge> & {
       windowType: "electron" | "tauri";
       /** Fatal compatibility/error dialog + force-quit the app. */
       fatalErrorAndExit?(input: { title: string; message: string }): Promise<never>;

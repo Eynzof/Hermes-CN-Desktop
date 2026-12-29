@@ -1,6 +1,11 @@
+import { openExternalUrl } from "@/lib/external-links";
+import { useAboutConfig } from "@/hooks/use-about-config";
+import { BUNDLED_ABOUT_CONFIG, sanitizeHttpsUrl } from "@/lib/about-config";
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { useMemo, useState } from "react";
 import { DocBundleIcon, DocFolderOpenIcon, SysDebugIcon } from "@hermes/icons";
-import { LoadingIndicator } from "@hermes/shared-ui";
+import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { debugBus } from "@/lib/debug-bus";
 import { BUILD_COMMIT, BUILD_DATE, DESKTOP_VERSION } from "@/lib/build-info";
 import { runtime } from "@/lib/runtime";
@@ -53,6 +58,9 @@ function buildRendererDiagnostics(): Record<string, unknown> {
 }
 
 export function DebugRoute({ showHubTabs: _showHubTabs = true }: { showHubTabs?: boolean } = {}) {
+  const about = useAboutConfig();
+  const developerUrl = sanitizeHttpsUrl(about.community.feedbackLinks[0]?.href)
+    ?? BUNDLED_ABOUT_CONFIG.community.feedbackLinks[0].href;
   const [exporting, setExporting] = useState(false);
   const [exportState, setExportState] = useState<ExportState>(null);
   const canExport = typeof window !== "undefined" && Boolean(window.hermesDesktop?.exportDebugBundle);
@@ -109,10 +117,16 @@ export function DebugRoute({ showHubTabs: _showHubTabs = true }: { showHubTabs?:
               )}
             </div>
             <div className={s.debugHeroActions}>
-              <button className={s.btnPrimary} type="button" onClick={handleExport} disabled={!canExport || exporting}>
+              {canGiveFeedback() && (
+                <Button variant="solid" tone="accent" onClick={() => openFeedback()}>应用内反馈与诊断上报</Button>
+              )}
+              <Button variant={canGiveFeedback() ? "outline" : "solid"} onClick={handleExport} disabled={!canExport || exporting}>
                 {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
                 导出诊断包
-              </button>
+              </Button>
+              <Button size="sm" variant="plain" onClick={() => void openExternalUrl(developerUrl)}>
+                开发者可前往 GitHub 提交问题 ↗
+              </Button>
               <span><DocFolderOpenIcon size={12} /> 导出后自动打开所在文件夹</span>
             </div>
           </div>

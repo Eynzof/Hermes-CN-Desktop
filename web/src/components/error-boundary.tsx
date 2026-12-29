@@ -1,3 +1,5 @@
+import { canGiveFeedback, crashSeed } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { debugBus } from "@/lib/debug-bus";
 import styles from "./error-boundary.module.css";
@@ -55,6 +57,11 @@ export class ErrorBoundary extends Component<Props, State> {
               <button className={styles.button} onClick={this.handleRetry}>
                 重试
               </button>
+              {canGiveFeedback() && (
+                <button className={styles.buttonSecondary} onClick={() => openFeedback(crashSeed(
+                  this.state.error?.name ?? "Error", this.props.resetKey ?? (location.hash || location.pathname),
+                ))}>上报此崩溃</button>
+              )}
               <button className={styles.buttonSecondary} onClick={this.handleReload}>
                 刷新页面
               </button>

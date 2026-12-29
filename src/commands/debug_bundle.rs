@@ -1,3 +1,5 @@
+pub(super) mod cloud;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -49,7 +51,7 @@ static BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
 static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?-u:\b)(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}",
-        r"|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
+        r"|AIza[0-9A-Za-z_-]{35}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
     )).expect("valid token redaction regex")
 });
 static BOT_WEBHOOK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1093,6 +1095,7 @@ mod tests {
             "sk-ant-0123456789ABCDE-",
             "AIzaXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX-",
             "AKIA1234567890ABCDEF",
+            "ASIA1234567890ABCDEF",
             "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
             "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
             "https://open.larksuite.com/open-apis/bot/v2/hook/private-code",

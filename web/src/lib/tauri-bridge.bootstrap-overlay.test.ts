@@ -159,3 +159,48 @@ describe("tauri-bridge bootstrap splash overlay", () => {
     expect(document.getElementById("hermes-bootstrap-overlay")).toBeNull();
   });
 });
+
+it("skips the live feedback bridge on cold demo startup", async () => {
+  window.history.replaceState(null, "", "/?demo=1");
+  const overlay = showBootstrapOverlay("starting");
+  try {
+    overlay.update("error", "startup failed");
+    await vi.dynamicImportSettled();
+    expect(invoke).not.toHaveBeenCalledWith("feedback_get_config");
+  } finally {
+    overlay.dismiss();
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+it("submits only reviewed data before React mounts and retains the anonymous receipt", async () => {
+  const { screen, fireEvent } = await import("@testing-library/dom");
+  const { receipts } = await import("./feedback");
+  const baseUrl = "https://example.org/api/feedback";
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "feedback_get_config") return { enabled: true, baseUrl };
+    if (command === "prepare_feedback_preview") return {
+      previewId: "review", summaryJson: '{"state":"redacted"}',
+      files: [{ id: "panic", name: "desktop-panic.log", sizeBytes: 123, defaultSelected: true }],
+    };
+    if (command === "submit_feedback") return {
+      ok: true, ticketId: "FB-20261230-2ABC", ticketToken: "fbt_" + "a".repeat(64), bundleUploaded: false,
+    };
+    throw new Error(command);
+  });
+  const overlay = showBootstrapOverlay("starting");
+  overlay.update("error", "raw private failure");
+  (await screen.findByText("在线上报启动问题")).click();
+  await screen.findByText('{"state":"redacted"}');
+  expect(invoke).not.toHaveBeenCalledWith("submit_feedback", expect.anything());
+  fireEvent.input(screen.getByLabelText("启动问题描述"), { target: { value: "应用一直无法启动，请帮忙检查。" } });
+  screen.getByLabelText("附加脱敏诊断包").click();
+  screen.getByText("提交启动反馈").click();
+  await screen.findByText(/反馈已收到 FB-/);
+  const sent = invoke.mock.calls.find(([name]) => name === "submit_feedback")?.[1].input;
+  expect(sent).toMatchObject({ previewId: "review", category: "startup_failure", includeBundle: false, selectedFiles: [] });
+  expect(JSON.stringify(sent)).not.toContain("private");
+  expect(receipts(baseUrl)[0].ticketId).toBe("FB-20261230-2ABC");
+  overlay.dismiss();
+  localStorage.clear();
+});

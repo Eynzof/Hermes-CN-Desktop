@@ -1,4 +1,6 @@
 import { createHermesPyramidSvgElement } from "@/components/brand/hermes-pyramid-vector";
+import { hasDemoUrlParam } from "@/demo/flag";
+import { installBootstrapFeedback } from "./bootstrap-feedback";
 import type { ExportDebugBundleResult } from "../runtime";
 import {
   buildBootstrapVersionLine,
@@ -94,6 +96,7 @@ export function showBootstrapOverlay(
   dismiss(): void;
 } {
   let lastErrorMessage = "";
+  let feedbackInstalled = false;
   const tone = resolveBootstrapOverlayTone(options?.tone);
   const palette = BOOTSTRAP_OVERLAY_PALETTE[tone];
 
@@ -192,7 +195,12 @@ export function showBootstrapOverlay(
   exportButton.type = "button";
   exportButton.style.cssText = copyButton.style.cssText;
   exportButton.textContent = "导出诊断信息";
-  actions.append(copyButton, exportButton);
+  const reloadButton = document.createElement("button");
+  reloadButton.type = "button";
+  reloadButton.style.cssText = copyButton.style.cssText;
+  reloadButton.textContent = "重新加载";
+  reloadButton.onclick = () => window.location.reload();
+  actions.append(copyButton, exportButton, reloadButton);
   detailHeader.appendChild(actions);
   detail.appendChild(detailHeader);
 
@@ -301,6 +309,13 @@ export function showBootstrapOverlay(
         detail.style.display = "block";
         copyButton.disabled = false;
         sub.textContent = "启动失败";
+        panel.style.marginBlock = "auto";
+        if (!feedbackInstalled && !hasDemoUrlParam()) {
+          feedbackInstalled = true;
+          void installBootstrapFeedback(actions, detail, copyButton.style.cssText).catch(() => {
+            // A missing or disabled feedback command must never block local export.
+          });
+        }
       } else if (msg) {
         message.textContent = msg;
       }
