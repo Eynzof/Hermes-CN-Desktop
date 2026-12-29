@@ -5,7 +5,12 @@ import {
   type RemoteConfigModuleName,
   type RemoteRecommendationsFeed,
 } from "@hermes/protocol";
-import { BUNDLED_ABOUT_CONFIG, parseAboutConfig, type AboutConfig } from "@/lib/about-config";
+import {
+  BUNDLED_ABOUT_CONFIG,
+  parseAboutConfig,
+  sanitizeHttpsUrl,
+  type AboutConfig,
+} from "@/lib/about-config";
 import {
   EMPTY_ANNOUNCEMENTS_FEED,
   parseAnnouncementsFeed,
@@ -16,7 +21,11 @@ import {
   parseChangelogFeed,
   type ChangelogFeed,
 } from "@/lib/changelog-feed";
-import { BUNDLED_COMMUNITY_FEED, type CommunityFeed } from "@/lib/community-feed";
+import {
+  BUNDLED_COMMUNITY_FEED,
+  type CommunityChannel,
+  type CommunityFeed,
+} from "@/lib/community-feed";
 import {
   BUILTIN_PROVIDER_CATALOG,
   BUILTIN_PROVIDER_CATALOG_VERSION,
@@ -35,7 +44,11 @@ import {
   readRemoteConfigLkgCache,
   type RemoteConfigLkgCache,
 } from "./cache";
-import { isCommunityFeaturesEnabled } from "./identity";
+import {
+  isCommunityFeaturesEnabled,
+  resolveRemoteConfigManifestUrl,
+  type RemoteConfigChannel,
+} from "./identity";
 
 /**
  * Cryptographically established Tier 1 trust for a specific hydration pass.
@@ -57,7 +70,7 @@ export const UNVERIFIED_LKG_TRUST: VerifiedLkgTrust = {
 };
 
 export interface RemoteConfigState {
-  channel: "stable" | "canary";
+  channel: RemoteConfigChannel;
   revision: string | null;
   manifestVerified: boolean;
   /** Whether announcements were hydrated from unified remote-config (vs empty floor). */
@@ -92,25 +105,103 @@ function withBundledCommunityImages(feed: CommunityFeed): CommunityFeed {
   };
 }
 
-export function isStoredCommunityFeed(raw: unknown): raw is CommunityFeed {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+/**
+ * Strictly validates and normalizes a cached `CommunityFeed` object.
+ * Rejects any non-string optional fields (`meta`, `help`, `groupNumber`, `platform`)
+ * or malformed URLs/images so corrupt cache values can NEVER crash React rendering.
+ */
+export function parseStoredCommunityFeed(raw: unknown): CommunityFeed | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const feed = raw as Record<string, unknown>;
-  if (typeof feed.groupsPageUrl !== "string" || !Array.isArray(feed.channels) || feed.channels.length === 0) {
-    return false;
+  const groupsPageUrl = sanitizeHttpsUrl(feed.groupsPageUrl);
+  if (!groupsPageUrl || !Array.isArray(feed.channels) || feed.channels.length === 0) {
+    return null;
   }
   if (feed.updatedAt !== undefined && typeof feed.updatedAt !== "string") {
+    return null;
+  }
+
+  const channels: CommunityChannel[] = [];
+  const seen = new Set<string>();
+  for (const entry of feed.channels) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const ch = entry as Record<string, unknown>;
+    if (
+      typeof ch.id !== "string" ||
+      !ch.id.trim() ||
+      seen.has(ch.id) ||
+      typeof ch.label !== "string" ||
+      !ch.label.trim() ||
+      typeof ch.note !== "string" ||
+      !ch.note.trim()
+    ) {
+      return null;
+    }
+    if (ch.platform !== undefined && typeof ch.platform !== "string") return null;
+    if (ch.meta !== undefined && typeof ch.meta !== "string") return null;
+    if (ch.help !== undefined && typeof ch.help !== "string") return null;
+    if (ch.groupNumber !== undefined && typeof ch.groupNumber !== "string") return null;
+    if (ch.recommended !== undefined && typeof ch.recommended !== "boolean") return null;
+    if (
+      ch.image !== undefined &&
+      (typeof ch.image !== "string" || !ch.image.startsWith("data:image/"))
+    ) {
+      return null;
+    }
+    seen.add(ch.id);
+    channels.push({
+      id: ch.id.trim().slice(0, 40),
+      platform: (ch.platform?.trim() || "other").slice(0, 40),
+      label: ch.label.trim().slice(0, 40),
+      note: ch.note.trim().slice(0, 200),
+      ...(ch.meta !== undefined && ch.meta.trim() ? { meta: ch.meta.trim().slice(0, 40) } : {}),
+      ...(ch.help !== undefined && ch.help.trim() ? { help: ch.help.trim().slice(0, 200) } : {}),
+      ...(ch.groupNumber !== undefined && ch.groupNumber.trim()
+        ? { groupNumber: ch.groupNumber.trim().slice(0, 40) }
+        : {}),
+      ...(ch.recommended !== undefined ? { recommended: ch.recommended } : {}),
+      ...(ch.image !== undefined ? { image: ch.image } : {}),
+    });
+    if (channels.length > 6) return null;
+  }
+
+  return {
+    ...(feed.updatedAt !== undefined ? { updatedAt: feed.updatedAt } : {}),
+    groupsPageUrl,
+    channels,
+  };
+}
+
+export function isStoredCommunityFeed(raw: unknown): raw is CommunityFeed {
+  return parseStoredCommunityFeed(raw) !== null;
+}
+
+/**
+ * Checks whether a cached module's `data` field strictly conforms to its module schema
+ * (used on 304 / startup hydration to detect tampered or corrupted `localStorage` data).
+ */
+export function isCachedModuleDataStructurallyValid(
+  name: RemoteConfigModuleName,
+  data: unknown,
+): boolean {
+  try {
+    switch (name) {
+      case "providers":
+        return RemoteProvidersV2Schema.safeParse(data).success;
+      case "recommendations":
+        return RemoteRecommendationsFeedSchema.safeParse(data).success;
+      case "announcements":
+        return parseAnnouncementsFeed(data) !== null;
+      case "changelog":
+        return parseChangelogFeed(data) !== null;
+      case "about":
+        return parseAboutConfig(data) !== null;
+      case "community":
+        return parseStoredCommunityFeed(data) !== null;
+    }
+  } catch {
     return false;
   }
-  return feed.channels.every((entry) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-    const ch = entry as Record<string, unknown>;
-    return (
-      typeof ch.id === "string" &&
-      typeof ch.label === "string" &&
-      typeof ch.note === "string" &&
-      (ch.image === undefined || (typeof ch.image === "string" && ch.image.startsWith("data:image/")))
-    );
-  });
 }
 
 function syncRemoteTelemetryIds(catalog: ProviderCatalog, verified: boolean): void {
@@ -124,8 +215,8 @@ function syncRemoteTelemetryIds(catalog: ProviderCatalog, verified: boolean): vo
   registerRemoteTelemetryProviderIds(newRemoteIds);
 }
 
+/** Pure builder — does NOT mutate global telemetry state until committed via `setRemoteConfigState`. */
 export function buildBundledRemoteConfigState(): RemoteConfigState {
-  syncRemoteTelemetryIds(BUILTIN_PROVIDER_CATALOG, false);
   return {
     channel: "stable",
     revision: null,
@@ -150,18 +241,26 @@ export function buildBundledRemoteConfigState(): RemoteConfigState {
 }
 
 /**
- * Hydrates runtime state from a persisted LKG cache while strictly enforcing:
+ * Purely hydrates a runtime state snapshot from a persisted LKG cache while enforcing:
  * - Enterprise / Pure brand isolation (`communityFeaturesEnabled === false` -> bundled only)
+ * - Strict `(channel, manifestUrl)` scoping (prevents canary cache leaking into stable cold start)
  * - Strict per-module schema validation with corrupt-entry isolation (never throws)
  * - Complete anti-rollback against newer bundled snapshots after a Desktop upgrade
  * - Tier 1 Fail-Closed gate bound exclusively to `trust` (NEVER trusting raw localStorage booleans!)
+ *
+ * Pure function: does NOT mutate global telemetry allowlist until committed via `setRemoteConfigState`.
  */
 export function buildStateFromLkgCache(
   lkg: RemoteConfigLkgCache | null,
   trust: VerifiedLkgTrust = UNVERIFIED_LKG_TRUST,
+  scope?: { channel: RemoteConfigChannel; url: string },
 ): RemoteConfigState {
   const base = buildBundledRemoteConfigState();
-  if (!isCommunityFeaturesEnabled() || !lkg) {
+  const expected = scope ?? resolveRemoteConfigManifestUrl();
+  if (!isCommunityFeaturesEnabled() || !expected.url || !lkg) {
+    return base;
+  }
+  if (lkg.channel !== expected.channel || lkg.manifestUrl !== expected.url) {
     return base;
   }
 
@@ -198,7 +297,6 @@ export function buildStateFromLkgCache(
       providers = base.providers;
     }
   }
-  syncRemoteTelemetryIds(providers, providersVerified);
 
   let about = base.about;
   if (lkg.modules.about) {
@@ -230,12 +328,12 @@ export function buildStateFromLkgCache(
   let community = base.community;
   if (lkg.modules.community) {
     try {
-      const rawCommunity = readModulePayload("community");
+      const parsedCommunity = parseStoredCommunityFeed(readModulePayload("community"));
       if (
-        isStoredCommunityFeed(rawCommunity) &&
-        isRemoteNotOlderThanBundled(rawCommunity.updatedAt, BUNDLED_COMMUNITY_FEED.updatedAt)
+        parsedCommunity &&
+        isRemoteNotOlderThanBundled(parsedCommunity.updatedAt, BUNDLED_COMMUNITY_FEED.updatedAt)
       ) {
-        community = withBundledCommunityImages(rawCommunity);
+        community = withBundledCommunityImages(parsedCommunity);
       }
     } catch {
       community = base.community;
@@ -310,11 +408,17 @@ export function buildStateFromLkgCache(
 
 type Listener = () => void;
 
+let stateGeneration = 0;
 let currentState: RemoteConfigState = buildStateFromLkgCache(readRemoteConfigLkgCache());
+syncRemoteTelemetryIds(currentState.providers, currentState.manifestVerified);
 const listeners = new Set<Listener>();
 
 function emit(): void {
   listeners.forEach((listener) => listener());
+}
+
+export function getRemoteConfigGeneration(): number {
+  return stateGeneration;
 }
 
 export function getRemoteConfigState(): RemoteConfigState {
@@ -323,9 +427,14 @@ export function getRemoteConfigState(): RemoteConfigState {
 
 export function setRemoteConfigState(
   updater: RemoteConfigState | ((prev: RemoteConfigState) => RemoteConfigState),
+  options?: { metadataOnly?: boolean },
 ): RemoteConfigState {
   const next = typeof updater === "function" ? updater(currentState) : updater;
   currentState = next;
+  if (!options?.metadataOnly) {
+    stateGeneration += 1;
+    syncRemoteTelemetryIds(next.providers, next.manifestVerified);
+  }
   emit();
   return next;
 }
@@ -337,9 +446,7 @@ export function subscribeRemoteConfigState(listener: Listener): () => void {
 
 export function rehydrateRemoteConfigStoreFromLkg(): RemoteConfigState {
   const next = buildStateFromLkgCache(readRemoteConfigLkgCache());
-  currentState = next;
-  emit();
-  return next;
+  return setRemoteConfigState(next);
 }
 
 // Jotai atoms synchronized with the singleton snapshot so both default-store

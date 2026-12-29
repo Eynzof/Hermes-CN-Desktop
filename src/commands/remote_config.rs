@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
+use ed25519_dalek::{pkcs8::DecodePublicKey as _, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
@@ -184,7 +185,12 @@ pub fn extract_public_key_pems(raw: &str) -> Result<Vec<String>, String> {
             return Err("invalid_public_key_pem_bundle:unterminated_block".to_string());
         };
         let end = end_offset + PEM_END_MARKER.len();
-        blocks.push(rest[..end].trim().to_string());
+        let block = rest[..end].trim();
+        let inner = &block[PEM_BEGIN_MARKER.len()..];
+        if inner.contains(PEM_BEGIN_MARKER) {
+            return Err("invalid_public_key_pem_bundle:nested_begin_marker".to_string());
+        }
+        blocks.push(block.to_string());
         rest = &rest[end..];
     }
 
@@ -217,6 +223,20 @@ pub fn verify_remote_config_manifest_with_key(
             };
         }
     };
+
+    // Validate EVERY PEM block in the rotation bundle up front so a malformed
+    // secondary key fails closed instead of being masked by an earlier key match.
+    for (idx, pem) in pems.iter().enumerate() {
+        if let Err(err) = VerifyingKey::from_public_key_pem(pem) {
+            return VerifyRemoteConfigManifestResult {
+                verified: false,
+                configured: true,
+                reason: Some(format!(
+                    "invalid_public_key_pem_bundle:malformed_key_at_{idx}:{err}"
+                )),
+            };
+        }
+    }
 
     let Some(sig) = input.signature.as_ref() else {
         return VerifyRemoteConfigManifestResult {
@@ -555,5 +575,32 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("unterminated_block"));
+
+        // Nested BEGIN marker inside a block MUST fail closed
+        let nested_begin =
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----BEGIN PUBLIC KEY-----\nBBBB\n-----END PUBLIC KEY-----";
+        let res_nested = verify_remote_config_manifest_with_key(&manifest, nested_begin);
+        assert_eq!(res_nested.configured, true);
+        assert_eq!(res_nested.verified, false);
+        assert!(res_nested
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("nested_begin_marker"));
+
+        // Multi-key rotation bundle: even when key #1 matches the signature, a
+        // malformed key #2 MUST fail closed instead of returning early!
+        let malformed_second = format!(
+            "{pem}\n-----BEGIN PUBLIC KEY-----\nNOT_A_VALID_ED25519_SPKI_KEY==\n-----END PUBLIC KEY-----"
+        );
+        let res_malformed_second =
+            verify_remote_config_manifest_with_key(&manifest, &malformed_second);
+        assert_eq!(res_malformed_second.configured, true);
+        assert_eq!(res_malformed_second.verified, false);
+        assert!(res_malformed_second
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("malformed_key_at_1"));
     }
 }

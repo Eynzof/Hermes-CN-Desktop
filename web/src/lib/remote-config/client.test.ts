@@ -244,13 +244,32 @@ async function buildSignedTestFixture(options: {
   return { manifest, moduleBodies };
 }
 
+async function makeRawExternalResponse(
+  body: string,
+  headers: Record<string, string> = {},
+) {
+  const bytes = new TextEncoder().encode(body);
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    headers,
+    body,
+    rawBytesLen: bytes.byteLength,
+    rawSha256: await sha256HexBytes(bytes),
+    rawBodyBase64: bytesToBase64(bytes),
+  };
+}
+
 function wireProbeResponses(
   fixture: { manifest: Record<string, unknown>; moduleBodies: Record<string, string> },
   options: {
     etag?: string;
     tamperModule?: string;
+    failModuleStatus?: Record<string, number>;
     manifestUrl?: string;
     verifyResult?: { verified: boolean; configured: boolean; reason?: string };
+    verifyImpl?: () => Promise<{ verified: boolean; configured: boolean; reason?: string }>;
   } = {},
 ) {
   const manifestUrl =
@@ -262,32 +281,26 @@ function wireProbeResponses(
       if (input.headers?.["If-None-Match"] === etag) {
         return { ok: false, status: 304, statusText: "Not Modified", headers: { ETag: etag }, body: "" };
       }
-      return {
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        headers: { ETag: etag },
-        body: JSON.stringify(fixture.manifest),
-      };
+      return makeRawExternalResponse(JSON.stringify(fixture.manifest), { ETag: etag });
     }
     for (const [name, body] of Object.entries(fixture.moduleBodies)) {
       if (url.includes(`/config/v1/${name}.json?v=`)) {
-        return {
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          headers: {},
-          body: options.tamperModule === name ? `${body} ` : body,
-        };
+        const errStatus = options.failModuleStatus?.[name];
+        if (errStatus) {
+          return { ok: false, status: errStatus, statusText: "Error", headers: {}, body: "error" };
+        }
+        return makeRawExternalResponse(options.tamperModule === name ? `${body} ` : body);
       }
     }
     return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "not found" };
   });
   (window as any).hermesDesktop = {
     externalRequest: mockExternalRequest,
-    ...(options.verifyResult
-      ? { verifyRemoteConfigManifest: vi.fn().mockResolvedValue(options.verifyResult) }
-      : {}),
+    ...(options.verifyImpl
+      ? { verifyRemoteConfigManifest: vi.fn().mockImplementation(options.verifyImpl) }
+      : options.verifyResult
+        ? { verifyRemoteConfigManifest: vi.fn().mockResolvedValue(options.verifyResult) }
+        : {}),
   };
 }
 
@@ -594,7 +607,7 @@ describe("unified remote-config client", () => {
       }
       for (const [name, body] of Object.entries(fixture.moduleBodies)) {
         if (input.path.includes(`/config/v1/${name}.json?v=`)) {
-          return { ok: true, status: 200, statusText: "OK", headers: {}, body };
+          return makeRawExternalResponse(body);
         }
       }
       return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
@@ -805,11 +818,11 @@ describe("unified remote-config client", () => {
         throw new Error("cold boot offline");
       }
       if (input.path.endsWith("/manifest.json")) {
-        return { ok: true, status: 200, statusText: "OK", headers: { ETag: '"ok"' }, body: JSON.stringify(fixture.manifest) };
+        return makeRawExternalResponse(JSON.stringify(fixture.manifest), { ETag: '"ok"' });
       }
       for (const [name, body] of Object.entries(fixture.moduleBodies)) {
         if (input.path.includes(`/config/v1/${name}.json?v=`)) {
-          return { ok: true, status: 200, statusText: "OK", headers: {}, body };
+          return makeRawExternalResponse(body);
         }
       }
       return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
@@ -848,5 +861,212 @@ describe("unified remote-config client", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(mockExternalRequest).not.toHaveBeenCalled();
     stop();
+  });
+
+  it("blocks stale startup async LKG verification from rolling back a newer live refresh (503 downgrade AND verified removal) (R2 P0-1)", async () => {
+    // Seed signed cache A with Tier 1 privileges (new-relay-cn, voice.stt preset, critical announcement)
+    const fixtureA = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+    wireProbeResponses(fixtureA, {
+      etag: '"rev-A"',
+      verifyResult: { verified: true, configured: true },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", verified: true });
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
+    expect(telemetryProvider("new-relay-cn")).toBe("new-relay-cn");
+
+    // Simulate cold restart: synchronous hydration drops Tier 1
+    rehydrateRemoteConfigStoreFromLkg();
+    expect(getRemoteConfigState().manifestVerified).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    // ── Case 1: Delayed hydration of A races against live refresh B whose providers 503s (downgrades to Tier 2) ──
+    let releaseVerifyA!: (value: { verified: boolean; configured: boolean }) => void;
+    const verifyAPromise = new Promise<{ verified: boolean; configured: boolean }>((resolve) => {
+      releaseVerifyA = resolve;
+    });
+    let verifyCall = 0;
+    const fixtureB503 = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      providersVersion: "2026.12.31.2",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+    });
+    wireProbeResponses(fixtureB503, {
+      etag: '"rev-B1"',
+      failModuleStatus: { providers: 503 },
+      verifyImpl: () => {
+        verifyCall += 1;
+        // Call #1 is startup hydration of A (delayed!); Call #2 is live refresh B (resolves immediately!)
+        if (verifyCall === 1) return verifyAPromise;
+        return Promise.resolve({ verified: true, configured: true });
+      },
+    });
+
+    const hydrationAPromise = hydrateVerifiedRemoteConfigFromLkg();
+    // Live refresh B completes and downgrades to Tier 2 before A's verification resolves!
+    const refreshBRes = await refreshRemoteConfig({ force: true });
+    expect(refreshBRes).toMatchObject({ status: "updated", revision: "2026.12.31.2", verified: false });
+    expect(getRemoteConfigState().manifestVerified).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    // Now release A's delayed verification -> MUST be discarded with ZERO state or telemetry side effects!
+    releaseVerifyA({ verified: true, configured: true });
+    expect(await hydrationAPromise).toBe(false);
+
+    const stateAfterCase1 = getRemoteConfigState();
+    expect(stateAfterCase1.revision).toBe("2026.12.31.2");
+    expect(stateAfterCase1.manifestVerified).toBe(false);
+    expect(stateAfterCase1.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(stateAfterCase1.announcementsVerified).toBe(false);
+    expect(stateAfterCase1.recommendationsVerified).toBe(false);
+    expect(stateAfterCase1.recommendations.placements.some((p) => p.slot === "voice.stt")).toBe(false);
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.2");
+
+    // ── Case 2: Re-seed A, then delayed hydration of A races against verified live refresh B removing provider & voice card ──
+    clearRemoteConfigLkgCache();
+    __resetRemoteConfigClientForTests();
+    wireProbeResponses(fixtureA, {
+      etag: '"rev-A2"',
+      verifyResult: { verified: true, configured: true },
+    });
+    await refreshRemoteConfig();
+    rehydrateRemoteConfigStoreFromLkg();
+
+    let releaseVerifyA2!: (value: { verified: boolean; configured: boolean }) => void;
+    const verifyA2Promise = new Promise<{ verified: boolean; configured: boolean }>((resolve) => {
+      releaseVerifyA2 = resolve;
+    });
+    let verifyCall2 = 0;
+    const fixtureBClean = await buildSignedTestFixture({
+      revision: "2026.12.31.3",
+      providersVersion: "2026.12.31.3",
+      extraRemoteProvider: false,
+      includeVoiceApplyPreset: false,
+      criticalAnnouncement: false,
+    });
+    wireProbeResponses(fixtureBClean, {
+      etag: '"rev-B2"',
+      verifyImpl: () => {
+        verifyCall2 += 1;
+        if (verifyCall2 === 1) return verifyA2Promise;
+        return Promise.resolve({ verified: true, configured: true });
+      },
+    });
+
+    const hydrationA2Promise = hydrateVerifiedRemoteConfigFromLkg();
+    const refreshBCleanRes = await refreshRemoteConfig({ force: true });
+    expect(refreshBCleanRes).toMatchObject({ status: "updated", revision: "2026.12.31.3", verified: true });
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+    releaseVerifyA2({ verified: true, configured: true });
+    expect(await hydrationA2Promise).toBe(false);
+
+    const stateAfterCase2 = getRemoteConfigState();
+    expect(stateAfterCase2.revision).toBe("2026.12.31.3");
+    expect(stateAfterCase2.manifestVerified).toBe(true);
+    expect(stateAfterCase2.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(stateAfterCase2.recommendations.placements.some((p) => p.slot === "voice.stt")).toBe(false);
+    expect(readRemoteConfigLkgCache()?.revision).toBe("2026.12.31.3");
+  });
+
+  it("rejects corrupt community channels[0].meta objects on cold start and unsigned 304, healing from rawBase64 and dropping ETag (R2 P1-3)", async () => {
+    const unsignedFixture = await buildSignedTestFixture({ includeSignature: false });
+    wireProbeResponses(unsignedFixture, {
+      etag: '"unsigned-v1"',
+      verifyResult: { verified: false, configured: false },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "updated", verified: false });
+
+    // Tamper cached community.data.channels[0].meta to an object (would crash React About rendering)
+    const cached = readRemoteConfigLkgCache()!;
+    const corruptCommunity = structuredClone(cached.modules.community!.data as Record<string, any>);
+    corruptCommunity.channels[0].meta = { crashReact: true };
+    cached.modules.community!.data = corruptCommunity;
+    writeRemoteConfigLkgCache(cached);
+
+    // 1. Cold start synchronous hydration MUST reject the corrupt meta object and fall back to bundled community feed
+    const cold = rehydrateRemoteConfigStoreFromLkg();
+    expect(cold.community).toEqual(BUNDLED_COMMUNITY_FEED);
+    expect(typeof cold.community.channels[0]?.meta === "string" || cold.community.channels[0]?.meta === undefined).toBe(true);
+
+    // 2. Unsigned 304 with intact rawBase64 re-parses clean community from verified rawBase64 AND drops ETag!
+    const on304 = await refreshRemoteConfig();
+    expect(on304).toMatchObject({ status: "not-modified", verified: false });
+    const after304 = getRemoteConfigState();
+    expect(after304.community.channels[0]?.label).toBe("微信社区（远端）");
+    expect(after304.community.channels[0]?.meta).toBeUndefined();
+    const persistedAfter304 = readRemoteConfigLkgCache()!;
+    expect(persistedAfter304.etag).toBeUndefined();
+    expect((persistedAfter304.modules.community?.data as any)?.channels?.[0]?.meta).toBeUndefined();
+
+    // 3. Unsigned 304 when rawBase64 is ALSO missing/corrupt drops the module entry & ETag cleanly!
+    persistedAfter304.etag = '"unsigned-v1"';
+    persistedAfter304.modules.community!.data = corruptCommunity;
+    delete persistedAfter304.modules.community!.rawBase64;
+    writeRemoteConfigLkgCache(persistedAfter304);
+
+    const on304MissingRaw = await refreshRemoteConfig();
+    expect(on304MissingRaw).toMatchObject({ status: "not-modified", verified: false });
+    expect(getRemoteConfigState().community).toEqual(BUNDLED_COMMUNITY_FEED);
+    const persistedDropped = readRemoteConfigLkgCache()!;
+    expect(persistedDropped.etag).toBeUndefined();
+    expect(persistedDropped.modules.community).toBeUndefined();
+  });
+
+  it("rejects verifyRaw fetch when bridge omits raw wire byte metadata instead of re-encoding decoded text (R2 P2-5)", async () => {
+    const { fetchExternalConditionalJSON } = await import("@/lib/transport");
+    mockExternalRequest.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      body: JSON.stringify({ schemaVersion: 1, ok: true }),
+      // Missing rawBodyBase64 / rawBytesLen / rawSha256 (legacy bridge)
+    });
+    (window as any).hermesDesktop = { externalRequest: mockExternalRequest };
+
+    await expect(
+      fetchExternalConditionalJSON("https://desktop.hermesagent.org.cn/config/v1/providers.json", {
+        verifyRaw: () => {},
+      }),
+    ).rejects.toThrow("Raw wire bytes unavailable for integrity verification");
+  });
+
+  it("filters cold-start synchronous LKG hydration by (channel, manifestUrl) to prevent canary cache leaking into stable (R2 P2-6)", () => {
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "canary",
+      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json",
+      fetchedAt: Date.now(),
+      revision: "2026.12.31.9",
+      manifestVerified: false,
+      modules: {
+        about: {
+          sha256: "a".repeat(64),
+          version: "2026.12.31.9",
+          bytes: 100,
+          verified: false,
+          data: {
+            ...BUNDLED_ABOUT_CONFIG,
+            updatedAt: "2026-12-31",
+            brand: { ...BUNDLED_ABOUT_CONFIG.brand, title: "Canary 专属测试标题" },
+          },
+        },
+      },
+    });
+
+    // Booting on stable channel MUST NOT hydrate canary cache as Tier 2!
+    const stableHydrated = rehydrateRemoteConfigStoreFromLkg();
+    expect(stableHydrated.channel).toBe("stable");
+    expect(stableHydrated.about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
   });
 });

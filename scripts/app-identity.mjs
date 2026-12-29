@@ -40,6 +40,26 @@ function checkedUrl(value, field) {
   return url;
 }
 
+function normalizeIdentitySourceValue(field, value) {
+  const raw = (value || "").trim();
+  return urlFields.includes(field) ? raw.replace(/\/+$/, "") : raw;
+}
+
+function isSeparateSourceField(field, value) {
+  const normalized = normalizeIdentitySourceValue(field, value);
+  const expected = normalizeIdentitySourceValue(field, community[field]);
+  if (normalized === expected) return false;
+  if (field === "shell_update_endpoint" && normalized) {
+    try {
+      const host = checkedUrl(normalized, field).hostname;
+      if (community.control_hosts.split(",").includes(host)) return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
 export function isCommunityPromosDisabled(env = process.env) {
   const raw = env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS?.trim().toLowerCase();
   return raw === "1" || raw === "true";
@@ -47,18 +67,14 @@ export function isCommunityPromosDisabled(env = process.env) {
 
 /**
  * Single unified community isolation predicate shared by Rust (`build.rs` -> `APP_IDENTITY`)
- * and Vite (`webIdentity`): returns true when this build must NOT connect to community
- * remote-config or render community promo surfaces (custom bundle ID, non-official site/UI
- * origin, or explicit `HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1`).
+ * and Vite (`webIdentity`): returns true whenever the build is separated from the official
+ * community trust domain (custom bundle ID, ANY non-official source/site/UI/runtime origin,
+ * or explicit `HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1`).
  */
 export function isCommunityBuildIsolated(identity, env = process.env) {
   if (isCommunityPromosDisabled(env)) return true;
   if (identity.app_identifier !== community.app_identifier) return true;
-  const site = (identity.site_base_url || "").replace(/\/+$/, "");
-  if (site !== community.site_base_url) return true;
-  const uiBase = (identity.ui_base_url || "").replace(/\/+$/, "");
-  if (uiBase !== community.ui_base_url) return true;
-  return false;
+  return sourceFields.some((field) => isSeparateSourceField(field, identity[field]));
 }
 
 export function resolveAppIdentity(env = process.env) {
@@ -121,12 +137,14 @@ export function resolveAppIdentity(env = process.env) {
   for (const field of updateFields) {
     identity[field] = input[field] ?? (separate ? "" : community[field]);
   }
-  // Unified pure/isolated build guard: explicit pure/disable-promos builds
-  // always clear `remote_config_public_key_pem`, and isolated builds (custom
-  // bundle ID or non-official site/UI origin) clear any inherited community key.
-  if (isCommunityPromosDisabled(env)) {
-    identity.remote_config_public_key_pem = "";
-  } else if (isCommunityBuildIsolated(identity, env) && !input.remote_config_public_key_pem) {
+  // Validate raw PEM env input before isolation clearing so malformed env values still fail fast.
+  if (input.remote_config_public_key_pem) {
+    check(!PEM_CONTROL_CHARS.test(input.remote_config_public_key_pem), "remote_config_public_key_pem");
+  }
+  // Unified pure/isolated build guard: ANY isolated build (custom bundle ID, non-official
+  // site/UI/runtime/source origin, or HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1) MUST clear
+  // `remote_config_public_key_pem` in Rust to stay 100% aligned with Vite isolation.
+  if (isCommunityBuildIsolated(identity, env)) {
     identity.remote_config_public_key_pem = "";
   }
   for (const field of urlFields) {

@@ -95,16 +95,47 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(pure.telemetryUrl, "");
 
   // Non-official ui_base_url isolates BOTH Rust remote_config_public_key_pem AND Vite community URLs
-  // even when site_base_url still points at the official host.
+  // even when site_base_url and explicit public key PEM are provided (R2 P1-2).
   const mixedUiEnv = {
     HERMES_DESKTOP_SITE_BASE_URL: community.site_base_url,
     HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui",
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
   };
   const mixedUiIdentity = resolveAppIdentity(mixedUiEnv);
   assert.equal(mixedUiIdentity.remote_config_public_key_pem, "");
   const mixedUiWeb = webIdentity(mixedUiIdentity, mixedUiEnv);
   assert.equal(mixedUiWeb.communityFeaturesEnabled, false);
+  assert.equal(mixedUiWeb.remoteConfigManifestUrl, "");
+  assert.equal(mixedUiWeb.remoteConfigCanaryManifestUrl, "");
+  assert.equal(mixedUiWeb.telemetryUrl, "");
   assert.doesNotMatch(JSON.stringify(mixedUiWeb), /hermesagent\.org\.cn/);
+
+  // Non-official runtime_base_url isolates BOTH Rust remote_config_public_key_pem AND Vite community URLs
+  // even when official site_base_url and ui_base_url are explicitly passed (R2 P1-2).
+  const mixedRuntimeEnv = {
+    HERMES_DESKTOP_RUNTIME_BASE_URL: "https://cdn.example.test/runtime",
+    HERMES_DESKTOP_SITE_BASE_URL: community.site_base_url,
+    HERMES_DESKTOP_UI_BASE_URL: community.ui_base_url,
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  };
+  const mixedRuntimeIdentity = resolveAppIdentity(mixedRuntimeEnv);
+  assert.equal(mixedRuntimeIdentity.remote_config_public_key_pem, "");
+  const mixedRuntimeWeb = webIdentity(mixedRuntimeIdentity, mixedRuntimeEnv);
+  assert.equal(mixedRuntimeWeb.communityFeaturesEnabled, false);
+  assert.equal(mixedRuntimeWeb.remoteConfigManifestUrl, "");
+  assert.equal(mixedRuntimeWeb.remoteConfigCanaryManifestUrl, "");
+  assert.equal(mixedRuntimeWeb.telemetryUrl, "");
+  assert.doesNotMatch(JSON.stringify(mixedRuntimeWeb), /hermesagent\.org\.cn/);
+
+  // Official build preserves an explicitly provided remote_config_public_key_pem.
+  const officialWithKey = resolveAppIdentity({
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  });
+  assert.equal(
+    officialWithKey.remote_config_public_key_pem,
+    "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  );
+  assert.equal(webIdentity(officialWithKey, {}).communityFeaturesEnabled, true);
 });
 
 test("explicit build choices reach their own channels and OS integrations", () => {
@@ -138,7 +169,9 @@ test("explicit build choices reach their own channels and OS integrations", () =
   assert.equal(app.updater_pubkey, "test-key");
   assert.equal(app.runtime_public_key_pem, "test-runtime-key");
   assert.equal(app.ui_public_key_pem, "test-ui-key");
-  assert.equal(app.remote_config_public_key_pem, "test-remote-config-key");
+  // Custom app_identifier is isolated from community remote-config: key is forcibly cleared
+  // to stay aligned with Vite `communityFeaturesEnabled: false` & empty manifest URLs (R2 P1-2).
+  assert.equal(app.remote_config_public_key_pem, "");
 });
 
 test("reject colliding names and unsafe path, scheme and script substitutions", () => {

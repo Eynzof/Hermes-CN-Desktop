@@ -13,6 +13,7 @@ import {
 import {
   __resetRemoteConfigClientForTests,
   __setRemoteConfigIdentityOverrideForTests,
+  bytesToBase64,
   clearRemoteConfigLkgCache,
   sha256HexBytes,
 } from "@/lib/remote-config";
@@ -41,14 +42,21 @@ async function mockManifestWithProviders(providersJson: Record<string, unknown>,
     recommendations: minimalRecs,
   };
   const modules: Record<string, unknown> = {};
+  const rawMeta: Record<string, { rawBytesLen: number; rawSha256: string; rawBodyBase64: string }> = {};
   for (const [name, body] of Object.entries(bodies)) {
     const raw = new TextEncoder().encode(body);
+    const sha256 = await sha256HexBytes(raw);
     modules[name] = {
       path: `/config/v1/${name}.json`,
       version: String(providersJson.version ?? "2026.12.31.1"),
-      sha256: await sha256HexBytes(raw),
+      sha256,
       bytes: raw.byteLength,
       signedRequired: name === "providers",
+    };
+    rawMeta[name] = {
+      rawBytesLen: raw.byteLength,
+      rawSha256: sha256,
+      rawBodyBase64: bytesToBase64(raw),
     };
   }
   const manifest = {
@@ -64,11 +72,29 @@ async function mockManifestWithProviders(providersJson: Record<string, unknown>,
 
   mockExternalRequest.mockImplementation(async (input: { path: string }) => {
     if (input.path.endsWith("/manifest.json")) {
-      return { ok: true, status: 200, statusText: "OK", headers: { ETag: '"m1"' }, body: JSON.stringify(manifest) };
+      const mBody = JSON.stringify(manifest);
+      const mBytes = new TextEncoder().encode(mBody);
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: { ETag: '"m1"' },
+        body: mBody,
+        rawBytesLen: mBytes.byteLength,
+        rawSha256: await sha256HexBytes(mBytes),
+        rawBodyBase64: bytesToBase64(mBytes),
+      };
     }
     for (const [name, body] of Object.entries(bodies)) {
       if (input.path.includes(`/config/v1/${name}.json?v=`)) {
-        return { ok: true, status: 200, statusText: "OK", headers: {}, body };
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body,
+          ...rawMeta[name],
+        };
       }
     }
     return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };

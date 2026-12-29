@@ -358,16 +358,30 @@ export async function fetchExternalConditionalJSON<T>(
     rawSha256Hint = result.rawSha256;
 
     if (status >= 200 && status < 300) {
-      if (typeof result.rawBodyBase64 === "string") {
-        rawBytes = new Uint8Array(base64ToArrayBuffer(result.rawBodyBase64));
-        if (typeof result.rawBytesLen === "number" && result.rawBytesLen !== rawBytes.byteLength) {
+      const hasRawBase64 = typeof result.rawBodyBase64 === "string";
+      const hasRawLen = typeof result.rawBytesLen === "number" && Number.isFinite(result.rawBytesLen);
+      const hasRawSha =
+        typeof result.rawSha256 === "string" && /^[0-9a-f]{64}$/i.test(result.rawSha256);
+
+      if (options?.verifyRaw) {
+        // Strict raw-byte integrity mode: NEVER re-encode decoded UTF-8 text (an older
+        // bridge could have stripped a 3-byte UTF-8 BOM or lossily replaced invalid bytes).
+        if (!hasRawBase64 || !hasRawLen || !hasRawSha) {
+          throw new Error("Raw wire bytes unavailable for integrity verification");
+        }
+        rawBytes = new Uint8Array(base64ToArrayBuffer(result.rawBodyBase64!));
+        if (result.rawBytesLen !== rawBytes.byteLength) {
           throw new Error(`Raw byte length mismatch (${rawBytes.byteLength} !== ${result.rawBytesLen})`);
         }
-      } else if (typeof result.rawBytesLen === "number") {
-        if (options?.maxBytes !== undefined && result.rawBytesLen > options.maxBytes) {
+      } else if (hasRawBase64) {
+        rawBytes = new Uint8Array(base64ToArrayBuffer(result.rawBodyBase64!));
+        if (hasRawLen && result.rawBytesLen !== rawBytes.byteLength) {
+          throw new Error(`Raw byte length mismatch (${rawBytes.byteLength} !== ${result.rawBytesLen})`);
+        }
+      } else if (hasRawLen) {
+        if (options?.maxBytes !== undefined && result.rawBytesLen! > options.maxBytes) {
           throw new Error(`Payload exceeds limit (${result.rawBytesLen} > ${options.maxBytes} bytes)`);
         }
-        if (options?.verifyRaw) throw new Error("Raw response bytes unavailable for integrity verification");
         rawBytes = new TextEncoder().encode(result.body ?? "");
       } else {
         rawBytes = new TextEncoder().encode(result.body ?? "");
