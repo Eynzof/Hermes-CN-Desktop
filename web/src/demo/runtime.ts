@@ -32,6 +32,7 @@ import {
   DEMO_DEFAULT_LANDING_ROUTE,
   getDemoModeSnapshot,
   getDemoNavigate,
+  isDemoRoutePath,
   registerDemoRuntimeHooks,
   setDemoModeSnapshotInternal,
   stripDemoUrlParam,
@@ -135,6 +136,7 @@ function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void 
   setDemoModeSnapshotInternal({
     active: false,
     entering: false,
+    exitingTargetPath: null,
     entryContext: null,
     tourOpen: true,
     activeProfile: "default",
@@ -192,12 +194,16 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
       view: "preview",
     });
 
+    const defaultTourOpen =
+      typeof window === "undefined" || window.innerWidth <= 0 ? true : window.innerWidth > 1200;
+
     setDemoModeSnapshotInternal({
       active: true,
       entering: false,
+      exitingTargetPath: null,
       resetEpoch,
       entryContext,
-      tourOpen: true,
+      tourOpen: defaultTourOpen,
       activeProfile: "default",
       notice: null,
     });
@@ -268,13 +274,17 @@ export async function resetDemoRuntime(options: ResetDemoModeOptions = {}): Prom
 
 export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promise<void> {
   const snapshot = getDemoModeSnapshot();
-  const targetPath = options.targetPath ?? snapshot.entryContext?.returnPath ?? "/";
+  const rawTarget = options.targetPath ?? snapshot.entryContext?.returnPath ?? "/";
+  const targetPath = isDemoRoutePath(rawTarget.split("?")[0] ?? "") ? "/" : rawTarget;
   const prev = activeInstance;
   activeInstance = null;
 
   // 1. Strip `?demo=1` from window.location.search/hash (covers HashRouter in Tauri too)
-  //    and navigate AWAY from `/tasks/demo-*` BEFORE flipping `active: false` so the
-  //    remounting `<App key="live">` never fires `/api/sessions/demo-*` to the real backend.
+  //    and schedule navigation AWAY from `/tasks/demo-*` BEFORE flipping `active: false`.
+  //    Because React Router v7 wraps `navigate()` in `startTransition()` (TransitionLane)
+  //    while `useSyncExternalStore` commits on SyncLane, we also stamp `exitingTargetPath`
+  //    so `DemoModeRouterHost` holds off mounting `<App key="live">` until the router has
+  //    actually committed the non-demo route.
   clearDemoNotice();
   stripDemoUrlParam();
   const navigate = options.navigate ?? getDemoNavigate();
@@ -301,7 +311,8 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
   });
   __resetOnboardingStateCacheForTests();
 
-  // 4. Finally release demo hooks, clear demo QueryClient, and flip `active: false`.
+  // 4. Finally release demo hooks, clear demo QueryClient, and flip `active: false` with
+  //    `exitingTargetPath` armed until `DemoModeRouterHost` confirms route commit.
   registerDemoRuntimeHooks(null);
   setDemoQueryClient(null);
   prev?.queryClient.clear();
@@ -309,6 +320,7 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
   setDemoModeSnapshotInternal({
     active: false,
     entering: false,
+    exitingTargetPath: targetPath,
     entryContext: null,
     tourOpen: true,
     activeProfile: "default",

@@ -19,6 +19,7 @@ export interface DemoNotice {
 export interface DemoModeSnapshot {
   active: boolean;
   entering: boolean;
+  exitingTargetPath: string | null;
   resetEpoch: number;
   entryContext: DemoEntryContext | null;
   tourOpen: boolean;
@@ -76,6 +77,7 @@ export const DEMO_DEFAULT_LANDING_ROUTE = "/tasks/demo-dev-feature?panel=artifac
 let snapshot: DemoModeSnapshot = {
   active: false,
   entering: false,
+  exitingTargetPath: null,
   resetEpoch: 0,
   entryContext: null,
   tourOpen: true,
@@ -131,6 +133,16 @@ export function setDemoActiveProfile(profile: string): void {
 export function setDemoTourOpen(open: boolean): void {
   if (snapshot.tourOpen === open) return;
   snapshot = { ...snapshot, tourOpen: open };
+  emit();
+}
+
+export function isDemoRoutePath(pathname: string): boolean {
+  return /^\/(?:tasks|groups)\/demo-/.test(pathname);
+}
+
+export function clearDemoExitingTarget(): void {
+  if (snapshot.exitingTargetPath === null) return;
+  snapshot = { ...snapshot, exitingTargetPath: null };
   emit();
 }
 
@@ -342,6 +354,7 @@ export function __resetDemoFlagForTests(): void {
   snapshot = {
     active: false,
     entering: false,
+    exitingTargetPath: null,
     resetEpoch: 0,
     entryContext: null,
     tourOpen: true,

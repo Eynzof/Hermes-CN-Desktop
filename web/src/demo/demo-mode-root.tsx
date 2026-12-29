@@ -3,8 +3,10 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { getActiveQueryClient, subscribeActiveQueryClient } from "@/lib/query-client";
 import {
+  clearDemoExitingTarget,
   enterDemoMode,
   hasDemoUrlParam,
+  isDemoRoutePath,
   registerDemoNavigate,
   stripDemoUrlParam,
   useDemoModeSnapshot,
@@ -29,9 +31,12 @@ export function DemoQueryClientProvider({ children }: { children: ReactNode }) {
  * lazily on demand, and remounts `<App />` with an isolated `key` on enter /
  * reset / exit so live and demo runtimes never share component state.
  *
- * On cold `?demo=1` startup, synchronously latches before rendering so
- * `<App key="live" />` is NEVER mounted (preventing live telemetry, external
- * fetches, `/api/*`, or `/api/ws` from leaking before Demo Mode activates).
+ * - On cold `?demo=1` startup, synchronously latches before rendering so
+ *   `<App key="live" />` is NEVER mounted before Demo Mode activates.
+ * - On exit, React Router v7 runs `navigate()` inside `startTransition()`
+ *   (TransitionLane) while `useSyncExternalStore` commits on SyncLane; we hold
+ *   off mounting `<App key="live" />` until React Router actually commits the
+ *   non-demo target route, preventing `/api/sessions/demo-*` leaks to live Core.
  */
 export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: string) => ReactNode }) {
   const snapshot = useDemoModeSnapshot();
@@ -51,6 +56,15 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
     !snapshot.active &&
     !autoEnteredRef.current &&
     (hasDemoUrlParam({ search: location.search, hash: "" }) || hasDemoUrlParam());
+
+  const currentFullPath = `${location.pathname || "/"}${location.search || ""}`;
+  const onDemoRoute = isDemoRoutePath(location.pathname);
+  const waitingForExitRoute =
+    !snapshot.active &&
+    !urlDemoPending &&
+    !urlHasDemoNow &&
+    (onDemoRoute ||
+      (snapshot.exitingTargetPath !== null && currentFullPath !== snapshot.exitingTargetPath));
 
   useEffect(() => {
     if (autoEnteredRef.current || snapshot.active || snapshot.entering) return;
@@ -79,7 +93,21 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
       });
   }, [location.pathname, location.search, navigate, snapshot.active, snapshot.entering]);
 
-  if (!snapshot.active && (urlDemoPending || urlHasDemoNow)) {
+  useEffect(() => {
+    if (snapshot.active) return;
+    if (waitingForExitRoute) {
+      const target = snapshot.exitingTargetPath || "/";
+      if (currentFullPath !== target) {
+        navigate(target, { replace: true });
+      }
+      return;
+    }
+    if (snapshot.exitingTargetPath !== null) {
+      clearDemoExitingTarget();
+    }
+  }, [currentFullPath, navigate, snapshot.active, snapshot.exitingTargetPath, waitingForExitRoute]);
+
+  if (!snapshot.active && (urlDemoPending || urlHasDemoNow || waitingForExitRoute)) {
     return (
       <div
         data-testid="demo-loading-shell"
@@ -95,7 +123,7 @@ export function DemoModeRouterHost({ renderApp }: { renderApp: (remountKey: stri
           fontSize: "12px",
         }}
       >
-        正在载入离线演示环境…
+        {waitingForExitRoute ? "正在返回工作台…" : "正在载入离线演示环境…"}
       </div>
     );
   }

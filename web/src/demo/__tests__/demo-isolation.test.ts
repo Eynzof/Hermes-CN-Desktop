@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveArtifactFileUrl } from "@/components/artifacts/artifact-meta";
 import { DemoModeRouterHost } from "@/demo/demo-mode-root";
@@ -502,5 +502,69 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     expect(setLowMemoryTarget).not.toHaveBeenCalled();
 
     stopWatchdog();
+  });
+
+  it("P0-2 R3: real MemoryRouter exit from /tasks/demo-dev-feature never mounts live <App /> on demo pathname", async () => {
+    const mountedSnapshots: Array<{ key: string; pathname: string; search: string }> = [];
+
+    function ProbeApp({ remountKey }: { remountKey: string }) {
+      const loc = useLocation();
+      mountedSnapshots.push({ key: remountKey, pathname: loc.pathname, search: loc.search });
+      return createElement("div", { "data-testid": `probe-${remountKey}` }, `${remountKey}:${loc.pathname}`);
+    }
+
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/"] },
+        createElement(DemoModeRouterHost, {
+          renderApp: (remountKey: string) => createElement(ProbeApp, { remountKey }),
+        }),
+      ),
+    );
+
+    await enterDemoMode({
+      returnPath: "/",
+      enteredFromGuide: false,
+      hadConfiguredModel: true,
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("probe-demo-1").textContent).toBe("demo-1:/tasks/demo-dev-feature");
+    });
+
+    mountedSnapshots.length = 0;
+    await exitDemoMode();
+
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("probe-live").textContent).toBe("live:/");
+    });
+
+    // Live <App /> must NEVER have rendered on /tasks/demo-* or /groups/demo-*
+    const leakedLiveMounts = mountedSnapshots.filter(
+      (s) => s.key === "live" && /^\/(?:tasks|groups)\/demo-/.test(s.pathname),
+    );
+    expect(leakedLiveMounts).toEqual([]);
+
+    // Also verify exiting from a demo group route to a query-bearing targetPath (/guide?step=2)
+    await enterDemoMode({
+      returnPath: "/guide",
+      enteredFromGuide: true,
+      hadConfiguredModel: false,
+      initialRoute: "/groups/demo-room-launch",
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("probe-demo-2").textContent).toBe("demo-2:/groups/demo-room-launch");
+    });
+
+    mountedSnapshots.length = 0;
+    await exitDemoMode({ targetPath: "/guide?step=2" });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("probe-live").textContent).toBe("live:/guide");
+    });
+    expect(
+      mountedSnapshots.filter(
+        (s) => s.key === "live" && (/^\/(?:tasks|groups)\/demo-/.test(s.pathname) || s.search !== "?step=2"),
+      ),
+    ).toEqual([]);
   });
 });
