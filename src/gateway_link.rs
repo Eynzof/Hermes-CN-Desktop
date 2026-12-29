@@ -1,6 +1,8 @@
 //! One renderer-owned Core socket. Events only hint that the in-memory
 //! cursor changed. Only poll delivers data, including frames read before open
 //! returns and the unacknowledged tail of a socket that already closed.
+mod outbound;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -565,15 +567,9 @@ pub async fn gateway_link_send(
     let observed = turn_notify::parse_outbound(&data);
     {
         let mut inner = state.inner.lock()?;
-        let link = current(&mut inner, link_id)?;
-        if link.spool.closed.is_some() {
-            return Ok(link.spool.closed.clone());
+        if let Some(closed) = outbound::enqueue(&mut inner, link_id, data)? {
+            return Ok(Some(closed));
         }
-        link.tx
-            .as_ref()
-            .ok_or_else(stale)?
-            .try_send(data)
-            .map_err(|_| AppError::GatewayWs("gateway send queue unavailable".into()))?;
         if let Some(outbound) = observed {
             turn_notify::watch().lock()?.sent(link_id, outbound);
         } else {

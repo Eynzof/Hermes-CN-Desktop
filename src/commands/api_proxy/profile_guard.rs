@@ -1,4 +1,4 @@
-//! Validate all selectors before minting a ticket or running a disk intercept.
+//! Validate selectors before ticket issuance, local disk access or WS delivery.
 //! The ticket resolver prioritizes one selector. A handler can also read a
 //! later query parameter, the JSON body, or a different header.
 
@@ -13,6 +13,47 @@ fn denied() -> AppError {
 
 fn named(value: &str) -> bool {
     !matches!(value.trim(), "" | "default")
+}
+
+/// Validate one outbound JSON-RPC frame for a single-profile link.
+pub(crate) fn check_ws_frame(data: &str) -> Result<(), AppError> {
+    use serde_json::Value;
+
+    let Ok(Value::Object(frame)) = serde_json::from_str(data) else {
+        return Err(AppError::InvalidRequest(
+            "隔离网关需要单条 JSON-RPC 消息".into(),
+        ));
+    };
+    let Some(method) = frame.get("method") else {
+        // Responses to server requests carry no routing method.
+        return Ok(());
+    };
+    let method = method
+        .as_str()
+        .filter(|name| !name.is_empty() && name.trim() == *name)
+        .ok_or_else(|| AppError::InvalidRequest("无效的 JSON-RPC 方法名".into()))?
+        .to_ascii_lowercase();
+    let params = frame.get("params").and_then(Value::as_object);
+    if method == "profiles.create" {
+        return Err(denied());
+    }
+    // Future profile operations must explicitly target the default profile.
+    if method.starts_with("profiles.")
+        && method != "profiles.list"
+        && params.and_then(|p| p.get("name")).and_then(Value::as_str) != Some("default")
+    {
+        return Err(denied());
+    }
+    if let Some(params) = params {
+        for key in ["profile", "recents_profile"] {
+            if params.get(key).is_some_and(|value| {
+                !value.is_null() && !matches!(value.as_str(), Some("" | "default"))
+            }) {
+                return Err(denied());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check(input: &ApiRequestInput) -> Result<(), AppError> {
@@ -50,6 +91,11 @@ pub(super) fn check(input: &ApiRequestInput) -> Result<(), AppError> {
                 return Err(denied());
             }
         }
+    } else if route.starts_with("/dashboard-plugins/@") {
+        let selector = &path["/dashboard-plugins/@".len()..];
+        if selector.split('/').next() != Some("default") {
+            return Err(denied());
+        }
     } else if let Some(rest) = path.strip_prefix("/__hermes_cron_runs/") {
         if rest.split('/').next() != Some("default") {
             return Err(denied());
@@ -84,4 +130,44 @@ pub(super) fn check(input: &ApiRequestInput) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_assets_use_only_the_exact_default_selector() {
+        let request = |path: &str| {
+            check(&ApiRequestInput {
+                path: path.into(),
+                method: None,
+                headers: None,
+                body: None,
+            })
+        };
+        for path in [
+            "/dashboard-plugins/@default/main.js",
+            "/dashboard-plugins/%40%64efault/main.js?rev=1",
+            "/dashboard-plugins/common/style.css",
+        ] {
+            assert!(request(path).is_ok(), "{path}");
+        }
+        let denied = [
+            "/dashboard-plugins/@work/main.js",
+            "/dashboard-plugins/@DEFAULT/main.js",
+            "/dashboard-plugins/@%77ork/main.js",
+            "/dashboard-plugins/%40work/main.js",
+            "/dashboard-plugins/@default/../@work/main.js",
+            "/dashboard-plugins/@default/%2e%2e/%40work/main.js",
+            "/dashboard-plugins/@",
+            "/DASHBOARD-PLUGINS/@work/",
+            "http://127.0.0.1:9120/dashboard-plugins/@work/main.js",
+        ];
+        let leaks: Vec<_> = denied
+            .into_iter()
+            .filter(|path| !matches!(request(path), Err(AppError::InvalidRequest(_))))
+            .collect();
+        assert!(leaks.is_empty(), "{leaks:?}");
+    }
 }

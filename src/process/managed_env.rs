@@ -493,7 +493,7 @@ pub(super) fn bundled_env() -> impl Iterator<Item = (&'static str, Option<PathBu
 }
 
 #[cfg(test)]
-pub(super) struct TestReset;
+pub(crate) struct TestReset;
 
 #[cfg(test)]
 impl Drop for TestReset {

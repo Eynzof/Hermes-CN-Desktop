@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 mod profile_guard;
+pub(crate) use profile_guard::check_ws_frame;
 
 use crate::cron_runs;
 use crate::error::AppError;
