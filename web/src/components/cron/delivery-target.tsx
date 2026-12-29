@@ -1,9 +1,9 @@
-import { Select } from "@hermes/shared-ui";
+import { Button, Select } from "@hermes/shared-ui";
 import { useCronDeliveryTargets } from "@/hooks/use-cron";
 import s from "@/routes/cron.module.css";
 
 const labels = new Map([
-  ["local", "仅保存在内核"], ["feishu", "飞书"], ["weixin", "微信"], ["email", "Email"],
+  ["local", "仅保存在本地"], ["feishu", "飞书"], ["weixin", "微信"], ["email", "Email"],
   ["dingtalk", "钉钉"], ["wecom", "企业微信"], ["qqbot", "QQ"], ["qq", "QQ"], ["telegram", "Telegram"],
 ]);
 const legacyTargets = ["local", "feishu", "weixin", "email"];
@@ -31,7 +31,7 @@ export function DeliveryTarget({ profile, value, onChange }: DeliveryTargetProps
   const custom = !options.some(option => option.id === value);
   return (
     <div className={s.field}>
-      <span>发送目标</span>
+      <span className={s.fieldLabel}>发送目标</span>
       <Select aria-label="发送目标" value={value} disabled={isLoading} onChange={event => onChange(event.target.value)}>
         {custom && <option value={value}>{deliveryLabel(value)}（当前设置）</option>}
         {options.map(({ id, name, missingHome }) => (
@@ -40,8 +40,13 @@ export function DeliveryTarget({ profile, value, onChange }: DeliveryTargetProps
           </option>
         ))}
       </Select>
-      {isLoading && <small>正在加载发送目标…</small>}
-      {isError && <div role="alert">加载发送目标失败。<button type="button" className={s.secondaryButton} onClick={() => void refetch()}>重试</button></div>}
+      {isLoading && <small className={s.fieldHint}>正在加载发送目标…</small>}
+      {isError && (
+        <div role="alert" className={s.inlineErrorRow}>
+          <span>加载发送目标失败。</span>
+          <Button variant="outline" size="xs" onClick={() => void refetch()}>重试</Button>
+        </div>
+      )}
     </div>
   );
 }

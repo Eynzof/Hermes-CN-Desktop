@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { DocMarkdownIcon, SysClockIcon } from "@hermes/icons";
+import { DocMarkdownIcon, ImRefreshIcon } from "@hermes/icons";
 import type { CronJob } from "@hermes/protocol";
-import { LoadingState, StatusDot } from "@hermes/shared-ui";
+import { Alert, Badge, Button, EmptyState, IconButton, LoadingState, StatusDot } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
 import { isMissingCronEndpoint, useCronRunDetail, type CronHistoryRun, type useCronRuns } from "@/hooks/use-cron";
 import { cronRunResponse } from "@/lib/cron-results";
@@ -11,7 +11,6 @@ import s from "@/routes/cron.module.css";
 
 interface RunHistoryProps {
   job: CronJob | null;
-  jobTitle?: string;
   query: ReturnType<typeof useCronRuns>;
 }
 
@@ -20,69 +19,84 @@ function rowKey(run: CronHistoryRun) {
   return `${run.kind}:${run.id}:${run.started_at}`;
 }
 
-export function RunHistory({ job, jobTitle, query }: RunHistoryProps) {
+export function RunHistory({ job, query }: RunHistoryProps) {
   const [selectedKey, select] = useState<string | null>(null);
   const runs = query.data ?? [];
   const selected = runs.find(run => rowKey(run) === selectedKey) ?? runs[0];
+
   return (
-    <aside className={s.historyPane} aria-label="运行历史记录">
-      <div className={s.panelHeader}>
-        <div className={s.panelHeaderMeta}>
-          <div className={s.panelTitle}>运行历史记录</div>
-          <div className={s.panelSub}>{jobTitle ? `${jobTitle.slice(0, 28)} · 最近 30 次` : "选中任务后可查看"}</div>
-        </div>
-        <SysClockIcon size={16} />
+    <div className={s.historyContainer} aria-label="运行历史记录">
+      <div className={s.historyHeader}>
+        <span className={s.historySubtitle}>最近 30 次执行</span>
+        <IconButton
+          variant="ghost"
+          size="sm"
+          aria-label="刷新运行记录"
+          title="刷新运行记录"
+          disabled={!job || query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          <ImRefreshIcon size={16} />
+        </IconButton>
       </div>
-      {!jobTitle ? <div className={s.empty}>还没有选中任务。</div> : null}
-      {jobTitle && query.isLoading ? <LoadingState variant="block" label="正在加载运行历史…" /> : null}
-      {jobTitle && query.isError ? (
-        <div className={s.errorState} role="alert">
+
+      {!job ? <div className={s.emptyInline}>还没有选中任务。</div> : null}
+      {job && query.isLoading ? <LoadingState variant="block" label="正在加载运行历史…" /> : null}
+      {job && query.isError ? (
+        <Alert tone="danger" size="sm">
           {isMissingCronEndpoint(query.error) ? "当前内核不支持查看运行历史，请升级内核。" : `运行历史加载失败：${query.error.message}`}
+        </Alert>
+      ) : null}
+      {job && query.isSuccess && runs.length === 0 ? (
+        <EmptyState variant="subtle" title="还没有运行记录" description="点击「立即运行」或等待下次计划执行。" />
+      ) : null}
+
+      {runs.length > 0 ? (
+        <div className={s.runList}>
+          {runs.map(run => {
+            const { label, tone, title } = describeRun(run, job);
+            return (
+              <button
+                key={rowKey(run)}
+                type="button"
+                className={s.runRow}
+                data-selected={selected === run ? "true" : undefined}
+                aria-pressed={selected === run}
+                onClick={() => select(rowKey(run))}
+              >
+                <StatusDot tone={tone} />
+                <span className={s.runMain}>
+                  <span className={s.runTitle}>{label} · {stripMarkdownPreview(title) || title}</span>
+                  <span className={s.runMeta}>
+                    {formatFullTime(run.started_at)}{run.kind === "disk" ? ` · ${Math.ceil(run.size_bytes / 1024)} KB` : ""}
+                  </span>
+                </span>
+                <span className={s.runAgo}>{relativeTime(run.started_at)}</span>
+              </button>
+            );
+          })}
         </div>
       ) : null}
-      {jobTitle && query.isSuccess && runs.length === 0 ? <div className={s.empty}>还没有运行记录。</div> : null}
-      <div className={s.runList}>
-        {runs.map(run => {
-          const { label, tone, title } = describeRun(run, job);
-          return (
-            <button
-              key={rowKey(run)}
-              type="button"
-              className={s.runRow}
-              data-selected={selected === run ? "true" : undefined}
-              aria-pressed={selected === run}
-              onClick={() => select(rowKey(run))}
-            >
-              <StatusDot tone={tone} />
-              <span className={s.runMain}>
-                <span className={s.runTitle}>{label} · {stripMarkdownPreview(title) || title}</span>
-                <span className={s.runMeta}>
-                  {formatFullTime(run.started_at)}{run.kind === "disk" ? ` · ${Math.ceil(run.size_bytes / 1024)} KB` : ""}
-                </span>
-              </span>
-              <span className={s.runAgo}>{relativeTime(run.started_at)}</span>
-            </button>
-          );
-        })}
-      </div>
+
       {selected && <RunDetail key={rowKey(selected)} run={selected} job={job} />}
-    </aside>
+    </div>
   );
 }
 
 function RunDetail({ run, job }: { run: CronHistoryRun; job: CronJob | null }) {
-  const { label, title, preview } = describeRun(run, job);
+  const { label, tone, title, preview } = describeRun(run, job);
+  const badgeTone = tone === "ok" ? "success" : tone === "err" ? "danger" : tone === "warn" ? "warning" : tone === "live" ? "live" : "neutral";
   return (
     <div className={s.runDetailBox}>
       <div className={s.runDetailHeader}>
-        <span><DocMarkdownIcon size={12} /> {run.kind === "disk" ? "输出详情" : "服务端摘要"}</span>
-        <span>{label}</span>
+        <span className={s.runDetailHeading}><DocMarkdownIcon size={12} /> {run.kind === "disk" ? "输出详情" : "服务端摘要"}</span>
+        <Badge tone={badgeTone} size="sm">{label}</Badge>
       </div>
       {run.kind === "disk" ? <DiskOutput run={run} /> : (
         <div className={s.outputMarkdown}>
           <div>{title}</div>
           {preview && preview !== title && <p>{preview}</p>}
-          <small>内核仅提供这条记录的摘要，未返回完整输出。</small>
+          <small className={s.fieldHint}>内核仅提供这条记录的摘要，未返回完整输出。</small>
         </div>
       )}
     </div>
@@ -92,11 +106,15 @@ function RunDetail({ run, job }: { run: CronHistoryRun; job: CronJob | null }) {
 function DiskOutput({ run }: { run: CronHistoryRun }) {
   const detail = useCronRunDetail(run);
   if (detail.isLoading) return <LoadingState variant="block" label="正在读取输出…" />;
-  if (detail.isError) return <div className={s.errorState}>读取输出失败：{detail.error.message}</div>;
+  if (detail.isError) return <Alert tone="danger" size="sm">读取输出失败：{detail.error.message}</Alert>;
   if (!detail.data) return null;
   return (
     <>
-      {detail.data.truncated && <div className={s.truncated}>输出超过 2 MiB，只显示了前面一部分。</div>}
+      {detail.data.truncated && (
+        <div className={s.truncated}>
+          <Alert tone="warning" size="sm">输出超过 2 MiB，只显示了前面一部分。</Alert>
+        </div>
+      )}
       <RunOutput content={detail.data.content} />
     </>
   );
@@ -116,9 +134,15 @@ function RunOutput({ content }: { content: string }) {
         <pre className={s.outputPre}>{content || "（没有输出）"}</pre>
       )}
       {response ? (
-        <button type="button" className={s.outputToggle} onClick={() => setShowAll(!showAll)}>
+        <Button
+          variant="ghost"
+          size="sm"
+          fullWidth
+          className={s.outputToggle}
+          onClick={() => setShowAll(!showAll)}
+        >
           {showAll ? "只看结果" : "查看完整记录"}
-        </button>
+        </Button>
       ) : null}
     </>
   );

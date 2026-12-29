@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   get: vi.fn<(path: string) => unknown>(),
   post: vi.fn<(path: string, body: unknown) => unknown>(),
   put: vi.fn<(path: string, body: unknown) => unknown>(),
+  del: vi.fn<(path: string) => unknown>(),
 }));
 vi.mock("@/lib/transport", () => {
   type Parser = { parse(data: unknown): unknown };
@@ -21,6 +22,7 @@ vi.mock("@/lib/transport", () => {
     fetchJSON: async (path: string, _: RequestInit, schema: Parser) => schema.parse(await api.get(path)),
     postJSON: async (path: string, body: unknown, schema: Parser) => schema.parse(await api.post(path, body)),
     putJSON: async (path: string, body: unknown, schema: Parser) => schema.parse(await api.put(path, body)),
+    deleteJSON: async (path: string, _: unknown, schema: Parser) => schema.parse(await api.del(path)),
   };
 });
 vi.mock("@/lib/gateway-client", () => ({
@@ -46,9 +48,32 @@ const target = (id: string, name = id, ready = true) =>
   ({ id, name, home_target_set: ready, home_env_var: ready ? null : "QQBOT_HOME_CHANNEL" });
 const profiles = ["default", "work"].map(name =>
   ({ name, is_default: name === "default", path: name, has_env: true, skill_count: 0, provider: null, model: null }));
-const button = (name: string) => screen.getByRole("button", { name });
 const paths = () => api.get.mock.calls.map(([path]) => path);
 const diskRequests = () => paths().filter(path => path.startsWith("/__hermes_cron_runs/"));
+
+function drawer() {
+  return within(screen.getByRole("dialog"));
+}
+
+function drawerButton(name: string) {
+  return drawer().getByRole("button", { name });
+}
+
+async function openJob(name = "每日巡检") {
+  const trigger = await screen.findByRole("button", { name: new RegExp(`查看 ${name} 详情`) });
+  fireEvent.click(trigger);
+  await screen.findByRole("dialog");
+  await screen.findByRole("heading", { name });
+}
+
+async function switchToRunsTab() {
+  fireEvent.click(drawer().getByRole("tab", { name: /^运行记录/ }));
+}
+
+function selectStatusFilter(label: string) {
+  const group = screen.getByRole("radiogroup", { name: "按状态筛选" });
+  fireEvent.click(within(group).getByRole("radio", { name: new RegExp(`^${label}`) }));
+}
 
 function deferred() {
   let resolve!: (value: unknown) => void;
@@ -110,26 +135,130 @@ afterEach(() => {
   localStorage.clear();
 });
 
+describe("Scheme A layout, unread badge, and inline controls", () => {
+  it("renders a full-width list with humanized schedules and does not auto-clear unseen badge on load", async () => {
+    job = {
+      ...job,
+      schedule: "0 8 * * *",
+      prompt: "北京时间早上 8 点晨间点检，核对当日待办与昨日完成情况。",
+      last_run_at: "2026-12-29T00:00:00Z",
+      last_status: "ok",
+    };
+    store.set(cronSeenAtom, { "work:j#1": "2026-12-28T00:00:00Z" });
+    setup();
+    const list = await screen.findByRole("list", { name: "定时任务列表" });
+    expect(within(list).getByText("每天 08:00")).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "查看 每日巡检 的新结果" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Initial browse must NOT mark the first job seen.
+    expect(store.get(cronSeenAtom)).toEqual({ "work:j#1": "2026-12-28T00:00:00Z" });
+    // No N+1 /runs requests while browsing the list.
+    expect(paths().filter(p => p.includes("/runs?"))).toEqual([]);
+
+    // Clicking the "新结果" badge opens the drawer directly on the 运行记录 tab and clears unseen.
+    fireEvent.click(within(list).getByRole("button", { name: "查看 每日巡检 的新结果" }));
+    await screen.findByRole("dialog");
+    expect(drawer().getByRole("tab", { name: /^运行记录/ }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(store.get(cronSeenAtom)).toEqual({ "work:j#1": job.last_run_at }));
+  });
+
+  it("renders prompt only once inside detail tab and omits the pause lecture box", async () => {
+    const prompt = "检查线上服务延迟、错误率与磁盘余量，异常时输出汇总。";
+    job = { ...job, enabled: false, state: "paused", paused_reason: "模型配额不足", prompt };
+    setup();
+    await openJob();
+    expect(drawer().getAllByText(prompt)).toHaveLength(1);
+    expect(drawer().getByText(/已暂停：模型配额不足/)).toBeTruthy();
+    expect(drawer().queryByText(/触发已暂停任务会同时恢复后续计划/)).toBeNull();
+    expect(drawer().queryByText(/自动化 \//)).toBeNull();
+  });
+
+  it("toggles pause/resume and triggers/stops inline from the list row without opening the drawer", async () => {
+    api.post
+      .mockImplementationOnce(() => (job = { ...job, enabled: false, state: "paused" }))
+      .mockImplementationOnce(() => (job = { ...job, live_execution: live }));
+    setup();
+    await screen.findByRole("list", { name: "定时任务列表" });
+    fireEvent.click(screen.getByRole("switch", { name: "启停 每日巡检" }));
+    await screen.findByText(/已暂停「每日巡检」的后续计划/);
+    expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/pause?profile=work", {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "恢复并立即运行 每日巡检" }));
+    await screen.findByText(/已恢复后续计划.*立即运行/);
+    expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/trigger?profile=work", {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stops a live run inline from the list row", async () => {
+    job = { ...job, live_execution: live };
+    api.post.mockResolvedValue({ job_id: job.id, success: true, cancelled: true, execution_id: live.id });
+    setup();
+    await screen.findByRole("list", { name: "定时任务列表" });
+    fireEvent.click(screen.getByRole("button", { name: "停止 每日巡检" }));
+    await screen.findByText(/已请求停止本次运行/);
+    expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/cancel?profile=work", {});
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("supports preset schedule chips, live preview, close, and delete confirmation inside the drawer", async () => {
+    const created: CronJob = {
+      id: "new-1",
+      name: "晨间汇总",
+      profile: "default",
+      enabled: true,
+      schedule: "0 9 * * 1-5",
+      prompt: "整理昨日动态",
+      deliver: "local",
+    };
+    api.post.mockResolvedValue(created);
+    api.del.mockResolvedValue({ ok: true });
+    setup();
+    await screen.findByRole("list", { name: "定时任务列表" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    await screen.findByRole("dialog");
+    fireEvent.click(drawerButton("工作日 09:00"));
+    expect((drawer().getByLabelText("运行计划") as HTMLInputElement).value).toBe("0 9 * * 1-5");
+    expect(drawer().getByText("解析预览：工作日 09:00")).toBeTruthy();
+    fireEvent.change(drawer().getByLabelText("名称（可选）"), { target: { value: "晨间汇总" } });
+    fireEvent.change(drawer().getByLabelText("任务内容"), { target: { value: "整理昨日动态" } });
+    fireEvent.click(drawerButton("创建任务"));
+    await drawer().findByRole("heading", { name: "晨间汇总" });
+
+    // Close drawer and reopen existing job to delete it.
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await openJob("每日巡检");
+    fireEvent.click(drawerButton("删除"));
+    const dialogs = screen.getAllByRole("dialog");
+    const confirmDialog = dialogs[dialogs.length - 1]!;
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(api.del).toHaveBeenCalledWith("/api/cron/jobs/j%231?profile=work"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
 describe("Cron controls", () => {
-  it.each([{ enabled: false }, { state: "paused" }])("B02 explains atomic trigger for %o", async (state) => {
+  it.each([{ enabled: false }, { state: "paused" }])("B02 supports paused reason alert and atomic trigger for %o", async (state) => {
     Object.assign(job, state, { paused_reason: "模型不可用" });
     api.post.mockImplementation(() => (job = { ...job, enabled: true, state: "scheduled", paused_reason: null }));
     setup();
-    await screen.findByRole("heading", { name: job.name! });
-    expect(screen.getByText(/暂停原因.*模型不可用/)).toBeTruthy();
-    expect(screen.getByText(/触发已暂停任务会同时恢复后续计划/)).toBeTruthy();
-    expect(button("恢复")).toBeTruthy();
-    fireEvent.click(button("恢复并立即运行"));
-    await screen.findByText(/已恢复后续计划.*立即运行/);
+    await openJob();
+    expect(drawer().getByText(/已暂停：模型不可用/)).toBeTruthy();
+    expect(drawer().queryByText(/触发已暂停任务会同时恢复后续计划/)).toBeNull();
+    expect(drawer().getByRole("switch", { name: "恢复" })).toBeTruthy();
+    fireEvent.click(drawerButton("恢复并立即运行"));
+    await drawer().findByText(/已恢复后续计划.*立即运行/);
     expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/trigger?profile=work", {}]]);
   });
 
-  it("B02 keeps a separate resume without triggering", async () => {
+  it("B02 keeps a separate resume switch without triggering", async () => {
     job.enabled = false;
     api.post.mockResolvedValue({ ...job, enabled: true });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "恢复" }));
-    await screen.findByText(/已恢复.*后续计划/);
+    await openJob();
+    fireEvent.click(drawer().getByRole("switch", { name: "恢复" }));
+    await drawer().findByText(/已恢复.*后续计划/);
     expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/resume?profile=work", {}]]);
   });
 
@@ -139,30 +268,32 @@ describe("Cron controls", () => {
     const reply = deferred();
     api.post.mockReturnValue(reply.promise);
     setup();
-    await screen.findByRole("heading", { name: job.name! });
-    const stop = button("停止本次");
-    expect(button("暂停后续计划")).toBeTruthy();
+    await openJob();
+    const stop = drawerButton("停止本次");
+    expect(drawer().getByRole("switch", { name: "暂停后续计划" })).toBeTruthy();
     fireEvent.click(stop);
     fireEvent.click(stop);
     await waitFor(() => expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/cancel?profile=work", {}]]));
     expect(stop.hasAttribute("disabled")).toBe(true);
     reply.resolve({ job_id: job.id, success: true, cancelled: true, execution_id: live.id, status: "running", pid: 42 });
-    await screen.findByText(/已请求停止本次运行/);
+    await drawer().findByText(/已请求停止本次运行/);
     expect(paths().filter(p => p === jobsPath).length).toBeGreaterThan(1);
     expect(paths().filter(p => p === runsPath).length).toBeGreaterThan(1);
-    expect(button("停止本次").hasAttribute("disabled")).toBe(true);
+    expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(true);
     job = { ...job, live_execution: null, latest_execution: { ...live, status: "cancelled" } };
-    fireEvent.click(button("刷新任务与运行记录"));
-    await screen.findByText(/本次运行已结束/);
-    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+    await switchToRunsTab();
+    fireEvent.click(drawerButton("刷新运行记录"));
+    await drawer().findByText(/本次运行已结束/);
+    expect(drawer().queryByRole("button", { name: "停止本次" })).toBeNull();
   });
 
   it("B03 accepts scheduler ownership without a heartbeat, and handles an idle reply", async () => {
     history = () => ({ limit: 30, runs: [{ ...session, is_active: false, ended_at: null, scheduler_owned: true }] });
     api.post.mockResolvedValue({ job_id: job.id, success: true, cancelled: false, execution_id: null });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "停止本次" }));
-    await screen.findByText(/当前无进行中的执行/);
+    await openJob();
+    fireEvent.click(await drawer().findByRole("button", { name: "停止本次" }));
+    await drawer().findByText(/当前无进行中的执行/);
   });
 
   it("B03 does not treat recent activity, enabled schedules or a stale claim as a live owner", async () => {
@@ -170,18 +301,20 @@ describe("Cron controls", () => {
     job.latest_execution = { ...live };
     history = () => ({ limit: 30, runs: [{ ...session, is_active: true, ended_at: null, scheduler_owned: false }] });
     setup();
-    await screen.findByText(/服务端摘要/);
-    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
-    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText(/服务端摘要/);
+    expect(drawer().queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(drawerButton("立即运行").hasAttribute("disabled")).toBe(false);
   });
 
   it.each([404, 405])("B03 explains an unavailable cancel endpoint (HTTP %i)", async code => {
     job.state = "running";
     api.post.mockRejectedValue(new Error("HTTP " + code + ": Not Found"));
     setup();
-    await screen.findByRole("heading", { name: job.name! });
-    fireEvent.click(button("停止本次"));
-    await screen.findByText(/内核.*不支持.*停止本次/);
+    await openJob();
+    fireEvent.click(drawerButton("停止本次"));
+    await drawer().findByText(/内核.*不支持.*停止本次/);
     expect(api.post).toHaveBeenCalledOnce();
   });
 
@@ -192,9 +325,10 @@ describe("Cron controls", () => {
       return { job_id: job.id, success: true, cancelled: false, execution_id: null };
     });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "停止本次" }));
-    await screen.findByText(/本次运行已结束/);
-    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
+    await openJob();
+    fireEvent.click(drawerButton("停止本次"));
+    await drawer().findByText(/本次运行已结束/);
+    expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(false);
   });
 
   it("B03 does not lock Stop on a different profile's same-id job during trigger", async () => {
@@ -203,10 +337,12 @@ describe("Cron controls", () => {
     api.get.mockImplementation(path => path === jobsPath ? [job, other] : { runs: [], limit: 30 });
     api.post.mockReturnValueOnce(trigger.promise).mockResolvedValue({ job_id: job.id, cancelled: false });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await openJob();
+    fireEvent.click(drawerButton("立即运行"));
     await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: /背景任务/ }));
-    const stop = await screen.findByRole("button", { name: "停止本次" });
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await openJob("背景任务");
+    const stop = await drawer().findByRole("button", { name: "停止本次" });
     expect(stop.hasAttribute("disabled")).toBe(false);
     fireEvent.click(stop);
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/cancel?profile=default", {}));
@@ -220,13 +356,14 @@ describe("Cron controls", () => {
       return trigger.promise;
     }).mockResolvedValue({ job_id: job.id, cancelled: true, execution_id: "e1" });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await openJob();
+    fireEvent.click(drawerButton("立即运行"));
     await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
     await act(() => client.invalidateQueries({ queryKey: ["cron-jobs"] }));
-    const stop = await screen.findByRole("button", { name: "停止本次" });
+    const stop = await drawer().findByRole("button", { name: "停止本次" });
     expect(stop.hasAttribute("disabled")).toBe(false);
     fireEvent.click(stop);
-    await screen.findByText(/已请求停止本次运行/);
+    await drawer().findByText(/已请求停止本次运行/);
     trigger.resolve(job);
   });
 });
@@ -244,13 +381,15 @@ describe("R2 cron execution state", () => {
       return { job_id: job.id, cancelled: true, execution_id: live.id };
     });
     setup();
-    await screen.findByText("服务端摘要");
-    fireEvent.click(button("停止本次"));
-    await screen.findByText("本次运行已结束。");
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText("服务端摘要");
+    fireEvent.click(drawerButton("停止本次"));
+    await drawer().findByText("本次运行已结束。");
     expect(client.isFetching({ queryKey: ["cron-runs"] })).toBe(1);
-    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
-    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
-    expect(screen.getByRole("button", { name: /已取消.*巡检摘要/ })).toBeTruthy();
+    expect(drawer().queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(drawer().queryAllByText(/执行中/)).toHaveLength(0);
+    expect(drawer().getByRole("button", { name: /已取消.*巡检摘要/ })).toBeTruthy();
     expect(api.post).toHaveBeenCalledOnce();
     refetch.resolve({ limit: 30, runs: [] });
   });
@@ -262,10 +401,12 @@ describe("R2 cron execution state", () => {
     job.latest_execution = { ...live, status };
     history = () => ({ limit: 30, runs: [cached] });
     setup();
-    await screen.findByText("服务端摘要");
-    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
-    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
-    expect(screen.getByRole("button", { name: new RegExp(label + ".*巡检摘要") })).toBeTruthy();
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText("服务端摘要");
+    expect(drawer().queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(drawer().queryAllByText(/执行中/)).toHaveLength(0);
+    expect(drawer().getByRole("button", { name: new RegExp(label + ".*巡检摘要") })).toBeTruthy();
   });
 
   it("does not resurrect a stale claim when Core explicitly reports no live owner", async () => {
@@ -274,17 +415,21 @@ describe("R2 cron execution state", () => {
     job.latest_execution = live;
     history = () => ({ limit: 30, runs: [cached] });
     setup();
-    await screen.findByText("服务端摘要");
-    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
-    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText("服务端摘要");
+    expect(drawer().queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(drawer().queryAllByText(/执行中/)).toHaveLength(0);
   });
 
   it("keeps a different live attempt stoppable behind a terminal verdict", async () => {
     job.latest_execution = { id: "other", status: "failed" };
     history = () => ({ limit: 30, runs: [cached] });
     setup();
-    await screen.findByText("服务端摘要");
-    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText("服务端摘要");
+    expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(false);
   });
 });
 
@@ -296,22 +441,23 @@ describe("R2 cron action concurrency", () => {
       return trigger.promise;
     }).mockImplementationOnce(() => (job = { ...job, enabled: false, state: "paused" }));
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await openJob();
+    fireEvent.click(drawerButton("立即运行"));
     await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
     await act(() => client.invalidateQueries({ queryKey: ["cron-jobs"] }));
-    const pause = await screen.findByRole("button", { name: "暂停后续计划" });
+    const pause = await drawer().findByRole("switch", { name: "暂停后续计划" });
     expect(pause.hasAttribute("disabled")).toBe(false);
     fireEvent.click(pause);
     const receipt = "已暂停「每日巡检」的后续计划。";
-    await screen.findByText(receipt);
+    await drawer().findByText(receipt);
     expect(api.post.mock.calls).toEqual([
       ["/api/cron/jobs/j%231/trigger?profile=work", {}],
       ["/api/cron/jobs/j%231/pause?profile=work", {}],
     ]);
-    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
-    expect((await screen.findByRole("button", { name: "恢复" })).hasAttribute("disabled")).toBe(false);
+    expect(drawerButton("停止本次").hasAttribute("disabled")).toBe(false);
+    expect((await drawer().findByRole("switch", { name: "恢复" })).hasAttribute("disabled")).toBe(false);
     await act(async () => { trigger.resolve(job); });
-    expect(screen.getByText(receipt)).toBeTruthy();
+    expect(drawer().getByText(receipt)).toBeTruthy();
   });
 
   it.each([
@@ -323,27 +469,33 @@ describe("R2 cron action concurrency", () => {
     api.get.mockImplementation(path => path === jobsPath ? [job, other] : { runs: [], limit: 30 });
     api.post.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await openJob();
+    fireEvent.click(drawerButton("立即运行"));
     await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: /其他任务/ }));
-    for (const name of ["编辑", "暂停", "立即运行", "删除"]) {
-      expect(button(name).hasAttribute("disabled"), name).toBe(false);
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await openJob("其他任务");
+    expect(drawer().getByRole("switch", { name: "暂停" }).hasAttribute("disabled")).toBe(false);
+    for (const name of ["编辑", "立即运行", "删除"]) {
+      expect(drawerButton(name).hasAttribute("disabled"), name).toBe(false);
     }
-    fireEvent.click(button("立即运行"));
+    fireEvent.click(drawerButton("立即运行"));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/" + encoded + "/trigger?profile=" + profile, {}));
-    fireEvent.click(screen.getByRole("button", { name: /每日巡检/ }));
-    expect(button("立即运行").hasAttribute("disabled")).toBe(true);
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await openJob("每日巡检");
+    expect(drawerButton("立即运行").hasAttribute("disabled")).toBe(true);
     await act(async () => { second.resolve(other); });
-    expect(button("立即运行").hasAttribute("disabled")).toBe(true);
-    expect(screen.queryByText(/已触发.*其他任务/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /其他任务/ }));
-    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
-    expect(screen.getByText(/已触发.*其他任务/)).toBeTruthy();
+    expect(drawerButton("立即运行").hasAttribute("disabled")).toBe(true);
+    expect(drawer().queryByText(/已触发.*其他任务/)).toBeNull();
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await openJob("其他任务");
+    expect(drawerButton("立即运行").hasAttribute("disabled")).toBe(false);
+    expect(drawer().getByText(/已触发.*其他任务/)).toBeTruthy();
     await act(async () => { first.resolve(job); });
-    expect(screen.queryByText(/已触发.*每日巡检/)).toBeNull();
+    expect(drawer().queryByText(/已触发.*每日巡检/)).toBeNull();
     expect(api.post).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("button", { name: /每日巡检/ }));
-    expect(screen.getByText(/已触发.*每日巡检/)).toBeTruthy();
+    fireEvent.click(drawerButton("关闭抽屉"));
+    await openJob("每日巡检");
+    expect(drawer().getByText(/已触发.*每日巡检/)).toBeTruthy();
   });
 });
 
@@ -351,25 +503,28 @@ describe("R2 terminal schedules", () => {
   it.each(["completed", "error"])("does not offer rejected schedule actions or paused filtering for %s", async state => {
     job = { ...job, enabled: false, state, schedule: { kind: "once" }, next_run_at: null, paused_reason: "过期原因" };
     setup();
-    await screen.findByRole("heading", { name: job.name! });
-    expect(screen.queryAllByText(/触发已暂停任务|过期原因/)).toHaveLength(0);
-    expect(screen.queryAllByRole("button", { name: /暂停|恢复|立即运行|停止本次/ })).toHaveLength(0);
-    expect(button("删除").hasAttribute("disabled")).toBe(false);
-    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: "paused" } });
-    expect(screen.queryByRole("button", { name: /每日巡检/ })).toBeNull();
-    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: state } });
-    expect(await screen.findByRole("heading", { name: job.name! })).toBeTruthy();
+    await openJob();
+    expect(drawer().queryAllByText(/触发已暂停任务|过期原因/)).toHaveLength(0);
+    expect(drawer().queryAllByRole("button", { name: /暂停|恢复|立即运行|停止本次/ })).toHaveLength(0);
+    expect(drawer().queryByRole("switch")).toBeNull();
+    expect(drawerButton("删除").hasAttribute("disabled")).toBe(false);
+    fireEvent.click(drawerButton("关闭抽屉"));
+    selectStatusFilter("已暂停");
+    expect(screen.queryByRole("button", { name: /查看 每日巡检 详情/ })).toBeNull();
+    selectStatusFilter(state === "completed" ? "已完成" : "出错");
+    expect(await screen.findByRole("button", { name: /查看 每日巡检 详情/ })).toBeTruthy();
   });
 
   it.each(["cron", "interval"])("keeps the scheduler's recoverable %s error actionable without paused copy", async kind => {
     job = { ...job, state: "error", schedule: { kind }, enabled: false };
     setup();
-    await screen.findByRole("heading", { name: job.name! });
-    expect(screen.queryByText(/触发已暂停任务/)).toBeNull();
-    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
-    expect(button("暂停").hasAttribute("disabled")).toBe(false);
-    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: "paused" } });
-    expect(screen.queryByRole("button", { name: /每日巡检/ })).toBeNull();
+    await openJob();
+    expect(drawer().queryByText(/触发已暂停任务/)).toBeNull();
+    expect(drawerButton("立即运行").hasAttribute("disabled")).toBe(false);
+    expect(drawer().getByRole("switch", { name: "暂停" }).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(drawerButton("关闭抽屉"));
+    selectStatusFilter("已暂停");
+    expect(screen.queryByRole("button", { name: /查看 每日巡检 详情/ })).toBeNull();
   });
 });
 
@@ -386,12 +541,13 @@ describe("Cron history and ownership", () => {
         { ...session, id: "local-2", title: "第二次", execution_outcome: { status: "completed", delivery_outcome: "failed" } },
       ] });
       setup(mode);
-      await screen.findByRole("heading", { name: job.name! });
+      await openJob();
       await waitFor(() => expect(paths()).toContain(runsPath));
-      expect(screen.getByText("运行环境").nextElementSibling?.textContent).toContain(environment);
-      expect(screen.getByText("档案").nextElementSibling?.textContent).toBe("work");
-      expect(screen.getByText("发送目标").nextElementSibling?.textContent).toContain("仅保存");
-      const panel = within(screen.getByRole("complementary", { name: "运行历史记录" }));
+      expect(drawer().getByText("运行环境").nextElementSibling?.textContent).toContain(environment);
+      expect(drawer().getByText("档案").nextElementSibling?.textContent).toBe("work");
+      expect(drawer().getByText("发送目标").nextElementSibling?.textContent).toContain("仅保存在本地");
+      await switchToRunsTab();
+      const panel = within(drawer().getByLabelText("运行历史记录"));
       await panel.findByText(/服务端摘要/);
       expect(panel.getByRole("button", { name: /失败.*巡检摘要/ })).toBeTruthy();
       expect(panel.getByText(/服务端预览/)).toBeTruthy();
@@ -408,7 +564,9 @@ describe("Cron history and ownership", () => {
   it.each([["managed", 404], ["local", 405]] as const)("B04 %s falls back to disk list and detail only on %i", async (mode, code) => {
     history = () => { throw new Error("HTTP " + code + ": Not Found"); };
     setup(mode);
-    await screen.findByText("旧核原始输出");
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText("旧核原始输出");
     expect(paths().filter(path => path.includes("/runs?") || path.startsWith(diskPath))).toEqual([
       runsPath, diskPath + "?limit=30", diskPath + "/" + file.filename,
     ]);
@@ -421,19 +579,25 @@ describe("Cron history and ownership", () => {
   ] as const)("B04 %s never opens the disk route on %s", async (mode, error) => {
     history = () => { throw new Error(error); };
     setup(mode);
-    await screen.findByRole("heading", { name: job.name! });
+    await openJob();
+    await switchToRunsTab();
     expect(diskRequests()).toEqual([]);
-    await screen.findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
+    await drawer().findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
     expect(diskRequests()).toEqual([]);
   });
 
   it("B04 reopens the latest result on a notification link for the same job", async () => {
     history = () => ({ limit: 30, runs: [session, { ...session, id: "other", title: "早前巡检", preview: "早前预览" }] });
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: /早前巡检/ }));
-    expect(screen.getByText("早前预览")).toBeTruthy();
+    await openJob();
+    await switchToRunsTab();
+    fireEvent.click(await drawer().findByRole("button", { name: /早前巡检/ }));
+    expect(drawer().getByText("早前预览")).toBeTruthy();
+    fireEvent.click(drawerButton("关闭抽屉"));
     fireEvent.click(screen.getByRole("link", { name: "查看新结果" }));
-    await waitFor(() => expect(screen.queryByText("服务端预览")).toBeTruthy(), { timeout: 1800 });
+    await screen.findByRole("dialog");
+    expect(drawer().getByRole("tab", { name: /^运行记录/ }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(drawer().queryByText("服务端预览")).toBeTruthy(), { timeout: 1800 });
   });
 
   it("B04 never sends disk paths over HTTP if the native bridge disappears", async () => {
@@ -442,10 +606,11 @@ describe("Cron history and ownership", () => {
       throw new Error('HTTP 404: {"detail":"Not Found"}');
     };
     setup("local");
-    await screen.findByRole("heading", { name: job.name! });
+    await openJob();
+    await switchToRunsTab();
     await waitFor(() => expect(paths()).toContain(runsPath));
     expect(diskRequests()).toEqual([]);
-    await screen.findByText(/内核.*不支持.*运行历史/);
+    await drawer().findByText(/内核.*不支持.*运行历史/);
   });
 
   it("B04 identifies failures from old output metadata, without scanning prompts", async () => {
@@ -455,20 +620,23 @@ describe("Cron history and ownership", () => {
       { ...output, id: "cron_output:j#1:two", preview: "# Cron Job: 正常 ## Prompt **Status:** BLOCKED" },
     ] });
     setup();
-    await screen.findByText(/服务端摘要/);
-    expect(screen.getByRole("button", { name: /失败.*Timeout/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /被拦截/ })).toBeNull();
+    await openJob();
+    await switchToRunsTab();
+    await drawer().findByText(/服务端摘要/);
+    expect(drawer().getByRole("button", { name: /失败.*Timeout/ })).toBeTruthy();
+    expect(drawer().queryByRole("button", { name: /被拦截/ })).toBeNull();
   });
 
   it("B04 cannot fall through to disk after a connection switches mid-request", async () => {
     const pending = deferred();
     history = () => pending.promise;
     setup("managed");
-    await screen.findByRole("heading", { name: job.name! });
+    await openJob();
+    await switchToRunsTab();
     await waitFor(() => expect(paths()).toContain(runsPath));
     window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "remote" };
     pending.reject(new Error("HTTP 404: Not Found"));
-    await screen.findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
+    await drawer().findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
     expect(diskRequests()).toEqual([]);
   });
 
@@ -506,8 +674,8 @@ describe("Cron history and ownership", () => {
 });
 
 describe("Cron delivery targets", () => {
-  const select = () => screen.getByRole("combobox", { name: "发送目标" }) as HTMLSelectElement;
-  const profile = () => screen.getByRole("combobox", { name: "档案" });
+  const select = () => drawer().getByRole("combobox", { name: "发送目标" }) as HTMLSelectElement;
+  const profile = () => drawer().getByRole("combobox", { name: "档案" });
   const values = () => Array.from(select().options, option => option.value);
 
   it("T2-3 loads real channels per profile, resets selection and posts the new owner's id", async () => {
@@ -516,7 +684,7 @@ describe("Cron delivery targets", () => {
     api.post.mockResolvedValue({ ...job, id: "new" });
     setup();
     fireEvent.click(await screen.findByRole("button", { name: "新建任务" }));
-    await screen.findByRole("option", { name: "Telegram" });
+    await drawer().findByRole("option", { name: "Telegram" });
     expect(values()).toEqual(["local", "telegram"]);
     fireEvent.change(select(), { target: { value: "telegram" } });
     fireEvent.change(profile(), { target: { value: "work" } });
@@ -526,16 +694,16 @@ describe("Cron delivery targets", () => {
       target("local"), target("dingtalk"), target("wecom"), target("qqbot", "Qqbot", false),
       target("feishu"), target("weixin"), target("bot:ops", "Bot Chat (ops)"),
     ] });
-    await screen.findByRole("option", { name: "钉钉" });
+    await drawer().findByRole("option", { name: "钉钉" });
     expect(paths().filter(p => p.startsWith(targetsPath))).toEqual([targetsPath + "default", targetsPath + "work"]);
     expect(values()).toEqual(["local", "dingtalk", "wecom", "qqbot", "feishu", "weixin", "bot:ops"]);
     for (const name of [/企业微信|企微/, /QQ.*未设置/, /飞书/, /微信/, /Bot Chat/]) {
       expect(within(select()).getAllByRole("option", { name }).length).toBeGreaterThan(0);
     }
     fireEvent.change(select(), { target: { value: "wecom" } });
-    fireEvent.change(screen.getByLabelText("运行计划"), { target: { value: "every 1h" } });
-    fireEvent.change(screen.getByLabelText("任务内容"), { target: { value: "report" } });
-    fireEvent.click(button("创建任务"));
+    fireEvent.change(drawer().getByLabelText("运行计划"), { target: { value: "every 1h" } });
+    fireEvent.change(drawer().getByLabelText("任务内容"), { target: { value: "report" } });
+    fireEvent.click(drawerButton("创建任务"));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs?profile=work", expect.objectContaining({ deliver: "wecom" })));
   });
 
@@ -544,12 +712,13 @@ describe("Cron delivery targets", () => {
     targets = () => ({ targets: [target("local"), target("qqbot")] });
     api.put.mockResolvedValue(job);
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-    await screen.findByRole("option", { name: /QQ/ });
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
+    await drawer().findByRole("option", { name: /QQ/ });
     expect(paths().filter(p => p.startsWith(targetsPath))).toEqual([targetsPath + "work"]);
     expect(profile().hasAttribute("disabled")).toBe(true);
     expect(select().value).toBe(job.deliver);
-    fireEvent.click(button("保存修改"));
+    fireEvent.click(drawerButton("保存修改"));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith("/api/cron/jobs/j%231?profile=work", {
       updates: expect.objectContaining({ deliver: "feishu:oc_custom" }),
     }));
@@ -558,7 +727,8 @@ describe("Cron delivery targets", () => {
   it.each([404, 405])("T2-3 provides the old static choices for a missing endpoint (%i)", async code => {
     targets = () => { throw new Error("HTTP " + code + ": Not Found"); };
     setup();
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    await openJob();
+    fireEvent.click(drawerButton("编辑"));
     expect(paths()).toContain(targetsPath + "work");
     await waitFor(() => expect(values()).toEqual(["local", "feishu", "weixin", "email"]));
   });
@@ -567,8 +737,9 @@ describe("Cron delivery targets", () => {
     "T2-3 exposes real delivery lookup errors without guessing channels (%s)", async message => {
       targets = () => { throw new Error(message); };
       setup();
-      fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-      await screen.findByText(/加载发送目标失败/);
+      await openJob();
+      fireEvent.click(drawerButton("编辑"));
+      await drawer().findByText(/加载发送目标失败/);
       expect(values()).toEqual(["local"]);
     },
   );
