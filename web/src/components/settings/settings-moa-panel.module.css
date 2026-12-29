@@ -424,30 +424,6 @@
   opacity: 0.55;
 }
 
-@container section-body (max-width: 640px) {
-  .detailTopBar,
-  .detailFooter {
-    padding: 12px 16px;
-  }
-
-  .flowBody {
-    padding: 16px;
-  }
-
-  .slotPickerWrap {
-    flex: 1 1 180px;
-    min-width: min(180px, 100%);
-  }
-
-  .connectorPill {
-    height: auto;
-    min-height: 24px;
-    padding: 4px 12px;
-    white-space: normal;
-    text-align: center;
-  }
-}
-
 .slotIndex {
   width: 24px;
   height: 24px;
@@ -755,5 +731,29 @@
 .footerError {
   color: var(--h-color-danger-fg);
   font-weight: 500;
+}
+
+@container section-body (max-width: 640px) {
+  .detailTopBar,
+  .detailFooter {
+    padding: 12px 16px;
+  }
+
+  .flowBody {
+    padding: 16px;
+  }
+
+  .slotPickerWrap {
+    flex: 1 1 180px;
+    min-width: min(180px, 100%);
+  }
+
+  .connectorPill {
+    height: auto;
+    min-height: 24px;
+    padding: 4px 12px;
+    white-space: normal;
+    text-align: center;
+  }
 }
 

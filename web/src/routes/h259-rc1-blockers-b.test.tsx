@@ -317,12 +317,20 @@ describe("H259 LOW-02: copy polish, layout guards & mid-turn route sync", () => 
     expect(arrayJson.error).not.toContain("extra_body");
   });
 
-  it("enforces responsive guards for BLK-05 (/history), MED-01..03, /groups chip nowrap, and /health path rows", () => {
+  it("enforces responsive guards and CSS cascade order for BLK-05 (/history), MED-01..03, /groups, and /health", () => {
     const historyCss = readWebSrc("routes/history.module.css");
     expect(historyCss).toContain("container: history-page / inline-size");
     expect(historyCss).toContain("minmax(180px, 1fr)");
-    expect(historyCss).toMatch(/@container history-page \(max-width:\s*780px\)/);
-    expect(historyCss).toMatch(/@container history-page \(max-width:\s*640px\)/);
+    const convRowIdx = historyCss.indexOf("\n.convRow {");
+    const history920Idx = historyCss.indexOf("@container history-page (max-width: 920px)");
+    const history780Idx = historyCss.indexOf("@container history-page (max-width: 780px)");
+    const history640Idx = historyCss.indexOf("@container history-page (max-width: 640px)");
+    expect(convRowIdx).toBeGreaterThan(-1);
+    expect(history920Idx).toBeGreaterThan(convRowIdx);
+    expect(history780Idx).toBeGreaterThan(history920Idx);
+    expect(history640Idx).toBeGreaterThan(history780Idx);
+    expect(historyCss.slice(history640Idx)).toContain(".scroll { padding-left: 16px; padding-right: 16px; }");
+    expect(historyCss.slice(history780Idx, history640Idx)).toContain("24px minmax(180px, 1fr) 80px 112px 72px 28px");
 
     const artifactCardCss = readWebSrc("components/chat/published-artifact-card.module.css");
     expect(artifactCardCss).toContain("container: published-artifact-card / inline-size");
@@ -331,6 +339,21 @@ describe("H259 LOW-02: copy polish, layout guards & mid-turn route sync", () => 
     const artifactsCss = readWebSrc("components/artifacts/artifacts.module.css");
     expect(cssRuleBlock(artifactsCss, ".select")).toMatch(/padding:\s*0\s+28px\s+0\s+8px/);
     expect(cssRuleBlock(artifactsCss, ".select")).toMatch(/text-overflow:\s*ellipsis/);
+
+    const composerCss = readWebSrc("components/chat/goose-composer.module.css");
+    expect(cssRuleBlock(composerCss, ".wrapper")).toMatch(/container:\s*hermes-composer\s*\/\s*inline-size/);
+    expect(cssRuleBlock(composerCss, ".box")).not.toMatch(/container:\s*hermes-composer/);
+    const composer280Idx = composerCss.indexOf("@container hermes-composer (max-width: 280px)");
+    expect(composer280Idx).toBeGreaterThan(-1);
+    const composer280Block = composerCss.slice(composer280Idx, composer280Idx + 320);
+    expect(composer280Block).toContain("padding-left: 12px;");
+    expect(composer280Block).not.toMatch(/\bpadding\s*:/);
+
+    const detailCss = readWebSrc("routes/detail.module.css");
+    const detailMedia720Idx = detailCss.indexOf("@media (max-width: 720px)");
+    const detailContainer380Idx = detailCss.indexOf("@container chat-column (max-width: 380px)");
+    expect(detailMedia720Idx).toBeGreaterThan(-1);
+    expect(detailContainer380Idx).toBeGreaterThan(detailMedia720Idx);
 
     const skillsCss = readWebSrc("routes/skills.module.css");
     expect(skillsCss).not.toContain("grid-template-rows: minmax(0, 280px)");
@@ -342,6 +365,10 @@ describe("H259 LOW-02: copy polish, layout guards & mid-turn route sync", () => 
     const moaCss = readWebSrc("components/settings/settings-moa-panel.module.css");
     expect(moaCss).toContain("align-items: stretch");
     expect(moaCss).toMatch(/\.detailCard\s*\{[^}]*width:\s*100%/);
+    const moa640Idx = moaCss.indexOf("@container section-body (max-width: 640px)");
+    expect(moa640Idx).toBeGreaterThan(moaCss.indexOf(".slotPickerWrap {"));
+    expect(moa640Idx).toBeGreaterThan(moaCss.indexOf(".connectorPill {"));
+    expect(moa640Idx).toBeGreaterThan(moaCss.indexOf(".detailFooter {"));
 
     const groupsCss = readWebSrc("routes/groups.module.css");
     expect(cssRuleBlock(groupsCss, ".templateModeChip")).toMatch(/white-space:\s*nowrap/);

@@ -90,12 +90,6 @@
   pointer-events: none;
 }
 
-@container chat-column (max-width: 380px) {
-  .composerArea {
-    padding: 0 8px;
-  }
-}
-
 .stopStatus {
   pointer-events: auto;
 }
@@ -296,5 +290,11 @@
 @media (max-width: 720px) {
   .composerArea {
     padding: 0 16px;
+  }
+}
+
+@container chat-column (max-width: 380px) {
+  .composerArea {
+    padding: 0 8px;
   }
 }

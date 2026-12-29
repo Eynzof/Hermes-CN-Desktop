@@ -471,22 +471,6 @@
   min-width: 0;
 }
 
-@container history-page (max-width: 920px) {
-  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 104px 156px minmax(84px, 132px) 92px 32px; }
-  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 28px minmax(180px, 1fr) 96px 140px minmax(76px, 112px) 84px 28px; }
-}
-
-@container history-page (max-width: 780px) {
-  .colWorkspace { display: none; }
-  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 96px 136px 84px 32px; }
-  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 28px minmax(180px, 1fr) 96px 136px 84px 32px; }
-}
-
-@container history-page (max-width: 640px) {
-  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 72px 96px 64px 28px; gap: 8px; padding-left: 8px; padding-right: 8px; }
-  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 68px 72px 60px 24px; gap: 8px; }
-}
-
 .alignRight {
   text-align: right;
 }
@@ -498,6 +482,23 @@
   border: 1px solid transparent;
   contain: layout style paint;
   transition: background 0.1s, border-color 0.1s;
+}
+
+@container history-page (max-width: 920px) {
+  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 96px 144px minmax(80px, 128px) 84px 32px; }
+  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 88px 128px minmax(72px, 108px) 76px 28px; gap: 8px; }
+}
+
+@container history-page (max-width: 780px) {
+  .colWorkspace { display: none; }
+  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 88px 124px 76px 28px; }
+  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 80px 112px 72px 28px; gap: 8px; }
+}
+
+@container history-page (max-width: 640px) {
+  .scroll { padding-left: 16px; padding-right: 16px; }
+  .colHead, .convRow { grid-template-columns: minmax(180px, 1fr) 64px 84px 60px 28px; gap: 8px; padding-left: 8px; padding-right: 8px; }
+  .colHead[data-bulk="true"], .convRow[data-bulk="true"] { grid-template-columns: 24px minmax(180px, 1fr) 64px 68px 56px 24px; gap: 8px; }
 }
 
 .convRow:hover {
