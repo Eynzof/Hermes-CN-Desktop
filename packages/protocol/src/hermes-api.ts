@@ -1350,6 +1350,13 @@ export const CronSchedule = z.union([
 ]).nullable().optional();
 export type CronSchedule = z.infer<typeof CronSchedule>;
 
+const CronJobExecution = z.object({
+  id: z.string(),
+  status: z.string(),
+  error: z.string().nullish(),
+  delivery_outcome: z.string().nullish(),
+}).passthrough();
+
 export const CronJob = z.object({
   id: z.string(),
   name: z.string().nullable().optional(),
@@ -1372,6 +1379,8 @@ export const CronJob = z.object({
   last_error: z.string().nullable().optional(),
   paused_at: z.string().nullable().optional(),
   paused_reason: z.string().nullable().optional(),
+  latest_execution: CronJobExecution.nullish(),
+  live_execution: CronJobExecution.nullish(),
   created_at: z.string().nullable().optional(),
   profile: z.string().nullable().optional(),
   profile_name: z.string().nullable().optional(),
@@ -1383,10 +1392,59 @@ export type CronJob = z.infer<typeof CronJob>;
 export const CronJobsResponse = z.array(CronJob);
 export type CronJobsResponse = z.infer<typeof CronJobsResponse>;
 
+// POST /api/cron/jobs/{job_id}/cancel acknowledges a request, not a new job state.
+export const CronCancelResponse = z.object({
+  job_id: z.string(),
+  cancelled: z.boolean(),
+  success: z.boolean().optional(),
+  execution_id: z.string().nullish(),
+  status: z.string().nullish(),
+  pid: z.number().int().nullish(),
+  detail: z.string().optional(),
+}).passthrough();
+export type CronCancelResponse = z.infer<typeof CronCancelResponse>;
+
+export const CronDeliveryTargetsResponse = z.object({
+  targets: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    home_target_set: z.boolean(),
+    home_env_var: z.string().nullish(),
+  }).passthrough()),
+});
+export type CronDeliveryTargetsResponse = z.infer<typeof CronDeliveryTargetsResponse>;
+
+// Core merges sessions, output previews and ledger-only rows. Output rows have
+// neither a session to open nor a filename, and their preview can be null.
+export const CronCoreRun = SessionSummary.pick({
+  id: true, started_at: true, end_reason: true, last_active: true, is_active: true, profile: true,
+}).extend({
+  source: z.enum(["cron", "cron_output"]),
+  model: z.string().nullish(),
+  title: z.string().nullish(),
+  preview: z.string().nullish(),
+  ended_at: z.number().nullish(),
+  scheduler_owned: z.boolean().optional(),
+  cron_job_id: z.string().nullish(),
+  cron_execution_id: z.string().nullish(),
+  execution_outcome: z.object({
+    status: z.string(),
+    delivery_outcome: z.string().nullish(),
+  }).nullish(),
+}).transform(run => ({ ...run, summary: run.preview?.trim() || run.title?.trim() || "" }));
+export type CronCoreRun = z.infer<typeof CronCoreRun>;
+
+export const CronCoreRunsResponse = z.object({
+  runs: z.array(CronCoreRun),
+  limit: z.number().int().positive(),
+});
+export type CronCoreRunsResponse = z.infer<typeof CronCoreRunsResponse>;
+
+// Legacy desktop disk reader. Keep its wire format and status set strict.
 export const CronRunStatus = z.enum(["success", "error", "blocked", "silent", "unknown"]);
 export type CronRunStatus = z.infer<typeof CronRunStatus>;
 
-export const CronRun = z.object({
+const CronDiskRun = z.object({
   job_id: z.string(),
   profile: z.string(),
   filename: z.string(),
@@ -1395,16 +1453,17 @@ export const CronRun = z.object({
   summary: z.string(),
   size_bytes: z.number(),
 }).passthrough();
+export const CronRun = z.union([CronDiskRun, CronCoreRun]);
 export type CronRun = z.infer<typeof CronRun>;
 
 export const CronRunsResponse = z.object({
   job_id: z.string(),
   profile: z.string(),
-  runs: z.array(CronRun),
+  runs: z.array(CronDiskRun),
 }).passthrough();
 export type CronRunsResponse = z.infer<typeof CronRunsResponse>;
 
-export const CronRunDetail = CronRun.extend({
+export const CronRunDetail = CronDiskRun.extend({
   content: z.string(),
   truncated: z.boolean(),
 }).passthrough();

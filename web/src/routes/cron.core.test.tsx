@@ -1,0 +1,575 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createStore, Provider } from "jotai";
+import { Link, MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CronJob } from "@hermes/protocol";
+import { CronResultNotifier } from "@/hooks/use-cron-results";
+import { cronSeenAtom } from "@/stores/ui";
+import { ConfirmProvider } from "@/lib/use-confirm";
+import { CronRoute } from "./cron";
+
+const api = vi.hoisted(() => ({
+  get: vi.fn<(path: string) => unknown>(),
+  post: vi.fn<(path: string, body: unknown) => unknown>(),
+  put: vi.fn<(path: string, body: unknown) => unknown>(),
+}));
+vi.mock("@/lib/transport", () => {
+  type Parser = { parse(data: unknown): unknown };
+  return {
+    fetchJSON: async (path: string, _: RequestInit, schema: Parser) => schema.parse(await api.get(path)),
+    postJSON: async (path: string, body: unknown, schema: Parser) => schema.parse(await api.post(path, body)),
+    putJSON: async (path: string, body: unknown, schema: Parser) => schema.parse(await api.put(path, body)),
+  };
+});
+vi.mock("@/lib/gateway-client", () => ({
+  getGatewayClient: () => ({ isCanonicalGateway: false, on: () => () => {} }),
+}));
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => "default",
+  useProfiles: () => ({ data: [{ name: "default" }, { name: "work" }] }),
+}));
+vi.mock("@/components/top-bar/top-bar", () => ({ TopBar: () => null }));
+vi.mock("@/components/chat/markdown-renderer", () => ({ MarkdownText: ({ text }: { text: string }) => text }));
+
+const jobsPath = "/api/cron/jobs?profile=all";
+const runsPath = "/api/cron/jobs/j%231/runs?profile=work&limit=30";
+const diskPath = "/__hermes_cron_runs/work/j%231";
+const targetsPath = "/api/cron/delivery-targets?profile=";
+const live = { id: "e1", status: "running" };
+const session = { id: "local-1", source: "cron", started_at: 1760000000, ended_at: 1760000010,
+  preview: "服务端预览", title: "巡检摘要", cron_execution_id: "e1", profile: "work" };
+const file = { profile: "work", job_id: "j#1", filename: "2026-10-09_11-30-00.md",
+  started_at: "2026-10-09T11:30:00", summary: "旧记录", size_bytes: 24, status: "success" };
+const target = (id: string, name = id, ready = true) =>
+  ({ id, name, home_target_set: ready, home_env_var: ready ? null : "QQBOT_HOME_CHANNEL" });
+const profiles = ["default", "work"].map(name =>
+  ({ name, is_default: name === "default", path: name, has_env: true, skill_count: 0, provider: null, model: null }));
+const button = (name: string) => screen.getByRole("button", { name });
+const paths = () => api.get.mock.calls.map(([path]) => path);
+const diskRequests = () => paths().filter(path => path.startsWith("/__hermes_cron_runs/"));
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<unknown>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+let job: CronJob;
+let history: () => unknown;
+let targets: (name: string) => unknown;
+let client: QueryClient;
+let store: ReturnType<typeof createStore>;
+
+function setup(mode: "remote" | "webapp" | "managed" | "local" | "web" = "remote") {
+  if (mode === "webapp") window.__HERMES_UI_SURFACE__ = "webapp";
+  window.__HERMES_RUNTIME__ = mode === "webapp" || mode === "web"
+    ? { platform: "web" } : { platform: "tauri", connectionMode: mode };
+  if (mode === "managed" || mode === "local" || mode === "remote") {
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn() };
+  }
+  return render(
+    <Provider store={store}>
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Link to="/cron?job=work%3Aj%231">查看新结果</Link>
+          <ConfirmProvider><CronRoute /></ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  store = createStore();
+  client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1, gcTime: Infinity } } });
+  job = { id: "j#1", enabled: true, profile: "work", name: "每日巡检", schedule: "every 1h", prompt: "巡检", deliver: "local" };
+  history = () => ({ runs: [], limit: 30 });
+  targets = () => ({ targets: [target("local")] });
+  api.get.mockImplementation((path) => {
+    if (path === jobsPath || path === "/api/cron/jobs?profile=work") return [job];
+    if (path === "/api/cron/jobs?profile=default") return [];
+    if (path === "/api/profiles") return { profiles };
+    if (path === runsPath) return history();
+    if (path.startsWith(targetsPath)) return targets(path.slice(targetsPath.length));
+    if (path === diskPath + "?limit=30") return { job_id: job.id, profile: "work", runs: [file] };
+    if (path === diskPath + "/" + file.filename) return { ...file, content: "旧核原始输出", truncated: false };
+    throw new Error("Unexpected GET " + path);
+  });
+});
+afterEach(() => {
+  cleanup();
+  client.clear();
+  vi.resetAllMocks();
+  delete window.__HERMES_RUNTIME__;
+  delete window.__HERMES_UI_SURFACE__;
+  delete window.hermesDesktop;
+  localStorage.clear();
+});
+
+describe("Cron controls", () => {
+  it.each([{ enabled: false }, { state: "paused" }])("B02 explains atomic trigger for %o", async (state) => {
+    Object.assign(job, state, { paused_reason: "模型不可用" });
+    api.post.mockImplementation(() => (job = { ...job, enabled: true, state: "scheduled", paused_reason: null }));
+    setup();
+    await screen.findByRole("heading", { name: job.name! });
+    expect(screen.getByText(/暂停原因.*模型不可用/)).toBeTruthy();
+    expect(screen.getByText(/触发已暂停任务会同时恢复后续计划/)).toBeTruthy();
+    expect(button("恢复")).toBeTruthy();
+    fireEvent.click(button("恢复并立即运行"));
+    await screen.findByText(/已恢复后续计划.*立即运行/);
+    expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/trigger?profile=work", {}]]);
+  });
+
+  it("B02 keeps a separate resume without triggering", async () => {
+    job.enabled = false;
+    api.post.mockResolvedValue({ ...job, enabled: true });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "恢复" }));
+    await screen.findByText(/已恢复.*后续计划/);
+    expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/resume?profile=work", {}]]);
+  });
+
+  it("B03 stops the live execution even behind a later refusal, once, and refreshes both queries", async () => {
+    job.live_execution = live;
+    job.latest_execution = { id: "e2", status: "failed" };
+    const reply = deferred();
+    api.post.mockReturnValue(reply.promise);
+    setup();
+    await screen.findByRole("heading", { name: job.name! });
+    const stop = button("停止本次");
+    expect(button("暂停后续计划")).toBeTruthy();
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    await waitFor(() => expect(api.post.mock.calls).toEqual([["/api/cron/jobs/j%231/cancel?profile=work", {}]]));
+    expect(stop.hasAttribute("disabled")).toBe(true);
+    reply.resolve({ job_id: job.id, success: true, cancelled: true, execution_id: live.id, status: "running", pid: 42 });
+    await screen.findByText(/已请求停止本次运行/);
+    expect(paths().filter(p => p === jobsPath).length).toBeGreaterThan(1);
+    expect(paths().filter(p => p === runsPath).length).toBeGreaterThan(1);
+    expect(button("停止本次").hasAttribute("disabled")).toBe(true);
+    job = { ...job, live_execution: null, latest_execution: { ...live, status: "cancelled" } };
+    fireEvent.click(button("刷新任务与运行记录"));
+    await screen.findByText(/本次运行已结束/);
+    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+  });
+
+  it("B03 accepts scheduler ownership without a heartbeat, and handles an idle reply", async () => {
+    history = () => ({ limit: 30, runs: [{ ...session, is_active: false, ended_at: null, scheduler_owned: true }] });
+    api.post.mockResolvedValue({ job_id: job.id, success: true, cancelled: false, execution_id: null });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "停止本次" }));
+    await screen.findByText(/当前无进行中的执行/);
+  });
+
+  it("B03 does not treat recent activity, enabled schedules or a stale claim as a live owner", async () => {
+    job.live_execution = null;
+    job.latest_execution = { ...live };
+    history = () => ({ limit: 30, runs: [{ ...session, is_active: true, ended_at: null, scheduler_owned: false }] });
+    setup();
+    await screen.findByText(/服务端摘要/);
+    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each([404, 405])("B03 explains an unavailable cancel endpoint (HTTP %i)", async code => {
+    job.state = "running";
+    api.post.mockRejectedValue(new Error("HTTP " + code + ": Not Found"));
+    setup();
+    await screen.findByRole("heading", { name: job.name! });
+    fireEvent.click(button("停止本次"));
+    await screen.findByText(/内核.*不支持.*停止本次/);
+    expect(api.post).toHaveBeenCalledOnce();
+  });
+
+  it("B03 distinguishes a finished attempt from an idle reply and leaves its successor stoppable", async () => {
+    job.live_execution = live;
+    api.post.mockImplementation(() => {
+      job = { ...job, live_execution: { id: "next", status: "claimed" }, latest_execution: { ...live, status: "completed" } };
+      return { job_id: job.id, success: true, cancelled: false, execution_id: null };
+    });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "停止本次" }));
+    await screen.findByText(/本次运行已结束/);
+    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("B03 does not lock Stop on a different profile's same-id job during trigger", async () => {
+    const trigger = deferred();
+    const other = { ...job, profile: "default", name: "背景任务", live_execution: live };
+    api.get.mockImplementation(path => path === jobsPath ? [job, other] : { runs: [], limit: 30 });
+    api.post.mockReturnValueOnce(trigger.promise).mockResolvedValue({ job_id: job.id, cancelled: false });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: /背景任务/ }));
+    const stop = await screen.findByRole("button", { name: "停止本次" });
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(stop);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/j%231/cancel?profile=default", {}));
+    trigger.resolve(job);
+  });
+
+  it("B03 allows stop while the synchronous trigger is still pending", async () => {
+    const trigger = deferred();
+    api.post.mockImplementationOnce(() => {
+      job = { ...job, live_execution: live };
+      return trigger.promise;
+    }).mockResolvedValue({ job_id: job.id, cancelled: true, execution_id: "e1" });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+    await act(() => client.invalidateQueries({ queryKey: ["cron-jobs"] }));
+    const stop = await screen.findByRole("button", { name: "停止本次" });
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(stop);
+    await screen.findByText(/已请求停止本次运行/);
+    trigger.resolve(job);
+  });
+});
+
+describe("R2 cron execution state", () => {
+  const cached = { ...session, ended_at: null, scheduler_owned: true, is_active: true };
+
+  it("does not offer a second stop when jobs settle before the history refetch", async () => {
+    const refetch = deferred();
+    job.live_execution = live;
+    history = () => ({ limit: 30, runs: [cached] });
+    api.post.mockImplementation(() => {
+      job = { ...job, live_execution: null, latest_execution: { ...live, status: "cancelled" } };
+      history = () => refetch.promise;
+      return { job_id: job.id, cancelled: true, execution_id: live.id };
+    });
+    setup();
+    await screen.findByText("服务端摘要");
+    fireEvent.click(button("停止本次"));
+    await screen.findByText("本次运行已结束。");
+    expect(client.isFetching({ queryKey: ["cron-runs"] })).toBe(1);
+    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /已取消.*巡检摘要/ })).toBeTruthy();
+    expect(api.post).toHaveBeenCalledOnce();
+    refetch.resolve({ limit: 30, runs: [] });
+  });
+
+  it.each([
+    ["completed", "成功"], ["failed", "失败"], ["cancelled", "已取消"],
+    ["missed", "已错过"], ["unknown", "状态未知"],
+  ])("respects the matching %s verdict even without live_execution", async (status, label) => {
+    job.latest_execution = { ...live, status };
+    history = () => ({ limit: 30, runs: [cached] });
+    setup();
+    await screen.findByText("服务端摘要");
+    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
+    expect(screen.getByRole("button", { name: new RegExp(label + ".*巡检摘要") })).toBeTruthy();
+  });
+
+  it("does not resurrect a stale claim when Core explicitly reports no live owner", async () => {
+    job.state = "running";
+    job.live_execution = null;
+    job.latest_execution = live;
+    history = () => ({ limit: 30, runs: [cached] });
+    setup();
+    await screen.findByText("服务端摘要");
+    expect(screen.queryByRole("button", { name: "停止本次" })).toBeNull();
+    expect(screen.queryAllByText(/执行中/)).toHaveLength(0);
+  });
+
+  it("keeps a different live attempt stoppable behind a terminal verdict", async () => {
+    job.latest_execution = { id: "other", status: "failed" };
+    history = () => ({ limit: 30, runs: [cached] });
+    setup();
+    await screen.findByText("服务端摘要");
+    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("R2 cron action concurrency", () => {
+  it("pauses future slots independently while a trigger is waiting for the run", async () => {
+    const trigger = deferred();
+    api.post.mockImplementationOnce(() => {
+      job = { ...job, live_execution: live };
+      return trigger.promise;
+    }).mockImplementationOnce(() => (job = { ...job, enabled: false, state: "paused" }));
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+    await act(() => client.invalidateQueries({ queryKey: ["cron-jobs"] }));
+    const pause = await screen.findByRole("button", { name: "暂停后续计划" });
+    expect(pause.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(pause);
+    const receipt = "已暂停「每日巡检」的后续计划。";
+    await screen.findByText(receipt);
+    expect(api.post.mock.calls).toEqual([
+      ["/api/cron/jobs/j%231/trigger?profile=work", {}],
+      ["/api/cron/jobs/j%231/pause?profile=work", {}],
+    ]);
+    expect(button("停止本次").hasAttribute("disabled")).toBe(false);
+    expect((await screen.findByRole("button", { name: "恢复" })).hasAttribute("disabled")).toBe(false);
+    await act(async () => { trigger.resolve(job); });
+    expect(screen.getByText(receipt)).toBeTruthy();
+  });
+
+  it.each([
+    ["default", "j#1", "j%231"], ["work", "j2", "j2"],
+  ])("isolates simultaneous triggers by owner and id when switching to %s/%s", async (profile, id, encoded) => {
+    const first = deferred();
+    const second = deferred();
+    const other = { ...job, id, profile, name: "其他任务" };
+    api.get.mockImplementation(path => path === jobsPath ? [job, other] : { runs: [], limit: 30 });
+    api.post.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "立即运行" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: /其他任务/ }));
+    for (const name of ["编辑", "暂停", "立即运行", "删除"]) {
+      expect(button(name).hasAttribute("disabled"), name).toBe(false);
+    }
+    fireEvent.click(button("立即运行"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs/" + encoded + "/trigger?profile=" + profile, {}));
+    fireEvent.click(screen.getByRole("button", { name: /每日巡检/ }));
+    expect(button("立即运行").hasAttribute("disabled")).toBe(true);
+    await act(async () => { second.resolve(other); });
+    expect(button("立即运行").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByText(/已触发.*其他任务/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /其他任务/ }));
+    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
+    expect(screen.getByText(/已触发.*其他任务/)).toBeTruthy();
+    await act(async () => { first.resolve(job); });
+    expect(screen.queryByText(/已触发.*每日巡检/)).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: /每日巡检/ }));
+    expect(screen.getByText(/已触发.*每日巡检/)).toBeTruthy();
+  });
+});
+
+describe("R2 terminal schedules", () => {
+  it.each(["completed", "error"])("does not offer rejected schedule actions or paused filtering for %s", async state => {
+    job = { ...job, enabled: false, state, schedule: { kind: "once" }, next_run_at: null, paused_reason: "过期原因" };
+    setup();
+    await screen.findByRole("heading", { name: job.name! });
+    expect(screen.queryAllByText(/触发已暂停任务|过期原因/)).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /暂停|恢复|立即运行|停止本次/ })).toHaveLength(0);
+    expect(button("删除").hasAttribute("disabled")).toBe(false);
+    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: "paused" } });
+    expect(screen.queryByRole("button", { name: /每日巡检/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: state } });
+    expect(await screen.findByRole("heading", { name: job.name! })).toBeTruthy();
+  });
+
+  it.each(["cron", "interval"])("keeps the scheduler's recoverable %s error actionable without paused copy", async kind => {
+    job = { ...job, state: "error", schedule: { kind }, enabled: false };
+    setup();
+    await screen.findByRole("heading", { name: job.name! });
+    expect(screen.queryByText(/触发已暂停任务/)).toBeNull();
+    expect(button("立即运行").hasAttribute("disabled")).toBe(false);
+    expect(button("暂停").hasAttribute("disabled")).toBe(false);
+    fireEvent.change(screen.getByLabelText("按状态筛选"), { target: { value: "paused" } });
+    expect(screen.queryByRole("button", { name: /每日巡检/ })).toBeNull();
+  });
+});
+
+describe("Cron history and ownership", () => {
+  it.each([["remote", "远程"], ["webapp", "Gateway Webapp"], ["managed", "本地"]] as const)(
+    "B04 uses Core merged history and summaries on %s", async (mode, environment) => {
+      const output = { id: "cron_output:j#1:exec:0", source: "cron_output", started_at: 1759999900, ended_at: 1759999900 };
+      history = () => ({ limit: 30, runs: [
+        { ...session, execution_outcome: { status: "failed", delivery_outcome: "suppressed" } },
+        { ...output, title: "CANCELLED · 用户停止", preview: null },
+        { ...output, id: "cron_output:j#1:latest", title: "FAILED · [blocked_config] missing key",
+          preview: "# Cron Job: test **Status:** BLOCKED (configuration)" },
+        { ...output, id: "cron_output:j#1:exec:2", title: "MISSED · 已离线", preview: "已离线" },
+        { ...session, id: "local-2", title: "第二次", execution_outcome: { status: "completed", delivery_outcome: "failed" } },
+      ] });
+      setup(mode);
+      await screen.findByRole("heading", { name: job.name! });
+      expect(paths()).toContain(runsPath);
+      expect(screen.getByText("运行环境").nextElementSibling?.textContent).toContain(environment);
+      expect(screen.getByText("档案").nextElementSibling?.textContent).toBe("work");
+      expect(screen.getByText("发送目标").nextElementSibling?.textContent).toContain("仅保存");
+      const panel = within(screen.getByRole("complementary", { name: "运行历史记录" }));
+      await panel.findByText(/服务端摘要/);
+      expect(panel.getByRole("button", { name: /失败.*巡检摘要/ })).toBeTruthy();
+      expect(panel.getByText(/服务端预览/)).toBeTruthy();
+      expect(panel.getByRole("button", { name: /被拦截.*missing key/ })).toBeTruthy();
+      expect(panel.getByRole("button", { name: /错过.*已离线/ })).toBeTruthy();
+      expect(panel.getByRole("button", { name: /投递失败.*第二次/ })).toBeTruthy();
+      fireEvent.click(panel.getByRole("button", { name: /已取消.*用户停止/ }));
+      expect(panel.getByText("用户停止")).toBeTruthy();
+      expect(panel.queryByText(/KB|查看完整记录|读取输出失败/)).toBeNull();
+      expect(diskRequests()).toEqual([]);
+    },
+  );
+
+  it.each([["managed", 404], ["local", 405]] as const)("B04 %s falls back to disk list and detail only on %i", async (mode, code) => {
+    history = () => { throw new Error("HTTP " + code + ": Not Found"); };
+    setup(mode);
+    await screen.findByText("旧核原始输出");
+    expect(paths().filter(path => path.includes("/runs?") || path.startsWith(diskPath))).toEqual([
+      runsPath, diskPath + "?limit=30", diskPath + "/" + file.filename,
+    ]);
+  });
+
+  it.each([
+    ["webapp", "HTTP 404: Not Found"], ["remote", "HTTP 405: Method Not Allowed"],
+    ["web", "HTTP 404: Not Found"], ["managed", "HTTP 403: profile_scope_mismatch"],
+    ["local", "HTTP 500: nested HTTP 404"], ["managed", "HTTP 404: Job not found"],
+  ] as const)("B04 %s never opens the disk route on %s", async (mode, error) => {
+    history = () => { throw new Error(error); };
+    setup(mode);
+    await screen.findByRole("heading", { name: job.name! });
+    expect(diskRequests()).toEqual([]);
+    await screen.findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
+    expect(diskRequests()).toEqual([]);
+  });
+
+  it("B04 reopens the latest result on a notification link for the same job", async () => {
+    history = () => ({ limit: 30, runs: [session, { ...session, id: "other", title: "早前巡检", preview: "早前预览" }] });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: /早前巡检/ }));
+    expect(screen.getByText("早前预览")).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "查看新结果" }));
+    await waitFor(() => expect(screen.queryByText("服务端预览")).toBeTruthy(), { timeout: 1800 });
+  });
+
+  it("B04 never sends disk paths over HTTP if the native bridge disappears", async () => {
+    history = () => {
+      delete window.hermesDesktop;
+      throw new Error('HTTP 404: {"detail":"Not Found"}');
+    };
+    setup("local");
+    await screen.findByRole("heading", { name: job.name! });
+    await waitFor(() => expect(paths()).toContain(runsPath));
+    expect(diskRequests()).toEqual([]);
+    await screen.findByText(/内核.*不支持.*运行历史/);
+  });
+
+  it("B04 identifies failures from old output metadata, without scanning prompts", async () => {
+    const output = { ...session, source: "cron_output", title: null, id: "cron_output:j#1:one" };
+    history = () => ({ limit: 30, runs: [
+      { ...output, preview: "# Cron Job: 巡检 (FAILED) **Job ID:** j#1 ## Error Timeout" },
+      { ...output, id: "cron_output:j#1:two", preview: "# Cron Job: 正常 ## Prompt **Status:** BLOCKED" },
+    ] });
+    setup();
+    await screen.findByText(/服务端摘要/);
+    expect(screen.getByRole("button", { name: /失败.*Timeout/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /被拦截/ })).toBeNull();
+  });
+
+  it("B04 cannot fall through to disk after a connection switches mid-request", async () => {
+    const pending = deferred();
+    history = () => pending.promise;
+    setup("managed");
+    await screen.findByRole("heading", { name: job.name! });
+    expect(paths()).toContain(runsPath);
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "remote" };
+    pending.reject(new Error("HTTP 404: Not Found"));
+    await screen.findByText(/运行历史加载失败|内核.*不支持.*运行历史/);
+    expect(diskRequests()).toEqual([]);
+  });
+
+  it("A07 preserves the successful snapshot and seen stamps across all-profile failure, then notifies via Core", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "remote", nativeGateway: true };
+    const notify = vi.fn();
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), desktopNotify: notify };
+    let down = false;
+    job.last_run_at = "2026-12-29T00:00:00Z";
+    job.last_status = "ok";
+    api.get.mockImplementation(path => {
+      if (path === "/api/profiles") return { profiles };
+      if (path === runsPath.replace("limit=30", "limit=1")) return { limit: 1, runs: [session] };
+      if (down) throw new Error("HTTP 503: unavailable");
+      return path.endsWith("=work") ? [job] : [];
+    });
+    render(<Provider store={store}><QueryClientProvider client={client}><CronResultNotifier /></QueryClientProvider></Provider>);
+    const key = ["cron-jobs", "default"];
+    await waitFor(() => expect(store.get(cronSeenAtom)).toEqual({ "work:j#1": job.last_run_at }));
+    const snapshot = client.getQueryData(key);
+    down = true;
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    expect(client.getQueryState(key)?.status).toBe("error");
+    expect(client.getQueryData(key)).toBe(snapshot);
+    expect(store.get(cronSeenAtom)).toEqual({ "work:j#1": job.last_run_at });
+    expect(notify).not.toHaveBeenCalled();
+    down = false;
+    job = { ...job, last_run_at: "2026-12-29T01:00:00Z" };
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(notify).toHaveBeenCalledOnce());
+    expect(paths()).toContain(runsPath.replace("limit=30", "limit=1"));
+    expect(diskRequests()).toEqual([]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ cronJob: "work:j#1", body: "服务端预览" }));
+  });
+});
+
+describe("Cron delivery targets", () => {
+  const select = () => screen.getByRole("combobox", { name: "发送目标" }) as HTMLSelectElement;
+  const profile = () => screen.getByRole("combobox", { name: "档案" });
+  const values = () => Array.from(select().options, option => option.value);
+
+  it("T2-3 loads real channels per profile, resets selection and posts the new owner's id", async () => {
+    const work = deferred();
+    targets = name => name === "work" ? work.promise : { targets: [target("local"), target("telegram")] };
+    api.post.mockResolvedValue({ ...job, id: "new" });
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "新建任务" }));
+    await screen.findByRole("option", { name: "Telegram" });
+    expect(values()).toEqual(["local", "telegram"]);
+    fireEvent.change(select(), { target: { value: "telegram" } });
+    fireEvent.change(profile(), { target: { value: "work" } });
+    expect(values()).not.toContain("telegram");
+    expect(select().value).toBe("local");
+    work.resolve({ targets: [
+      target("local"), target("dingtalk"), target("wecom"), target("qqbot", "Qqbot", false),
+      target("feishu"), target("weixin"), target("bot:ops", "Bot Chat (ops)"),
+    ] });
+    await screen.findByRole("option", { name: "钉钉" });
+    expect(paths().filter(p => p.startsWith(targetsPath))).toEqual([targetsPath + "default", targetsPath + "work"]);
+    expect(values()).toEqual(["local", "dingtalk", "wecom", "qqbot", "feishu", "weixin", "bot:ops"]);
+    for (const name of [/企业微信|企微/, /QQ.*未设置/, /飞书/, /微信/, /Bot Chat/]) {
+      expect(within(select()).getAllByRole("option", { name }).length).toBeGreaterThan(0);
+    }
+    fireEvent.change(select(), { target: { value: "wecom" } });
+    fireEvent.change(screen.getByLabelText("运行计划"), { target: { value: "every 1h" } });
+    fireEvent.change(screen.getByLabelText("任务内容"), { target: { value: "report" } });
+    fireEvent.click(button("创建任务"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs?profile=work", expect.objectContaining({ deliver: "wecom" })));
+  });
+
+  it("T2-3 edits in the owner profile and preserves an existing explicit target outside the list", async () => {
+    job.deliver = "feishu:oc_custom";
+    targets = () => ({ targets: [target("local"), target("qqbot")] });
+    api.put.mockResolvedValue(job);
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    await screen.findByRole("option", { name: /QQ/ });
+    expect(paths().filter(p => p.startsWith(targetsPath))).toEqual([targetsPath + "work"]);
+    expect(profile().hasAttribute("disabled")).toBe(true);
+    expect(select().value).toBe(job.deliver);
+    fireEvent.click(button("保存修改"));
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith("/api/cron/jobs/j%231?profile=work", {
+      updates: expect.objectContaining({ deliver: "feishu:oc_custom" }),
+    }));
+  });
+
+  it.each([404, 405])("T2-3 provides the old static choices for a missing endpoint (%i)", async code => {
+    targets = () => { throw new Error("HTTP " + code + ": Not Found"); };
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    expect(paths()).toContain(targetsPath + "work");
+    await waitFor(() => expect(values()).toEqual(["local", "feishu", "weixin", "email"]));
+  });
+
+  it.each(["HTTP 503: unavailable", "HTTP 404: Profile 'work' does not exist."])(
+    "T2-3 exposes real delivery lookup errors without guessing channels (%s)", async message => {
+      targets = () => { throw new Error(message); };
+      setup();
+      fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+      await screen.findByText(/加载发送目标失败/);
+      expect(values()).toEqual(["local"]);
+    },
+  );
+});

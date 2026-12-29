@@ -10,12 +10,12 @@ import { CronResultNotifier } from "./use-cron-results";
 const state = vi.hoisted(() => ({ jobs: undefined as unknown, changed: undefined as (() => void) | undefined }));
 vi.mock("@/hooks/use-cron", () => ({
   useCronJobs: () => ({ data: state.jobs }),
+  fetchCronRuns: vi.fn(async () => [{ summary: "该喝水了！" }]),
   cronJobProfile: (job: { profile?: string }) => job.profile ?? "default",
 }));
 vi.mock("@/lib/gateway-client", () => ({
   getGatewayClient: () => ({ on: (_type: string, cb: () => void) => { state.changed = cb; return () => {}; } }),
 }));
-vi.mock("@/lib/transport", () => ({ fetchJSON: vi.fn(async () => ({ runs: [{ summary: "该喝水了！" }] })) }));
 
 const job = (at: string | null, over: Partial<CronJob> = {}): CronJob => ({
   id: "j1", name: "喝水提醒", schedule: "every 5m", enabled: true, deliver: "local",

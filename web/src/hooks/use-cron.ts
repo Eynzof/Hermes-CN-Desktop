@@ -1,9 +1,15 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useQuery, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { fetchJSON, postJSON, putJSON, deleteJSON } from "@/lib/transport";
+import { runtime } from "@/lib/runtime";
+import { sessionStorageKey } from "@/lib/connection-scope";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { isExplicitProfileRouting } from "@/lib/session-profile";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
+  CronCancelResponse,
+  CronCoreRunsResponse,
+  CronDeliveryTargetsResponse,
   CronJob as CronJobSchema,
   CronJobsResponse,
   CronRunDetail,
@@ -11,7 +17,7 @@ import {
   MutationOkResponse,
   ProfilesListResponse,
   type CronJob,
-  type CronRun,
+  type CronCoreRun,
 } from "@hermes/protocol";
 
 function encodePart(value: string): string {
@@ -170,10 +176,39 @@ export function useUpdateCronJob() {
   });
 }
 
+interface CronJobTarget {
+  id: string;
+  profile?: string;
+}
+
+interface CronAction extends CronJobTarget {
+  action: "pause" | "resume" | "trigger";
+}
+
+const jobMutationKey = () => ["cron-job-action", sessionStorageKey(cronEnvironment())];
+
+// A mutation observer only sees its last call. Keep earlier triggers visible
+// across concurrent actions and when the user leaves and reopens a job.
+export function usePendingCronActions(job: CronJob) {
+  const pending = useMutationState({
+    filters: { mutationKey: jobMutationKey(), status: "pending" },
+    select: ({ state }) => state.variables as CronAction | CronJobTarget,
+  });
+  const actions = pending
+    .filter(({ id, profile = "default" }) => id === job.id && profile === cronJobProfile(job))
+    .map(vars => "action" in vars ? vars.action : "delete");
+  return {
+    triggering: actions.includes("trigger"),
+    changingSchedule: actions.includes("pause") || actions.includes("resume"),
+    deleting: actions.includes("delete"),
+  };
+}
+
 export function useDeleteCronJob() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, profile = "default" }: { id: string; profile?: string }) =>
+    mutationKey: jobMutationKey(),
+    mutationFn: ({ id, profile = "default" }: CronJobTarget) =>
       deleteJSON(`/api/cron/jobs/${encodePart(id)}?profile=${encodePart(profile)}`, undefined, MutationOkResponse),
     onSuccess: (_result, vars) => {
       qc.invalidateQueries({ queryKey: ["cron-jobs"] });
@@ -182,49 +217,203 @@ export function useDeleteCronJob() {
   });
 }
 
-export function useCronAction() {
+export function useCronAction({ followUp = false } = {}) {
   const qc = useQueryClient();
+  const refreshTimers = useRef<Set<number> | null>(null);
+  useEffect(() => {
+    if (!followUp) return;
+    const timers = new Set<number>();
+    refreshTimers.current = timers;
+    return () => {
+      timers.forEach(id => window.clearTimeout(id));
+      refreshTimers.current = null;
+    };
+  }, [followUp]);
+
   return useMutation({
-    mutationFn: ({ id, profile = "default", action }: { id: string; profile?: string; action: "pause" | "resume" | "trigger" }) =>
+    mutationKey: jobMutationKey(),
+    mutationFn: ({ id, profile = "default", action }: CronAction) =>
       postJSON(`/api/cron/jobs/${encodePart(id)}/${action}?profile=${encodePart(profile)}`, {}, CronJobSchema),
     onSuccess: (_job, vars) => {
-      qc.invalidateQueries({ queryKey: ["cron-jobs"] });
-      qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });
+      const refresh = () => {
+        void qc.invalidateQueries({ queryKey: ["cron-jobs"] });
+        void qc.invalidateQueries({ queryKey: ["cron-runs", vars.profile ?? "default", vars.id] });
+      };
+      refresh();
+      // Every trigger needs its own follow-up, including one that finished
+      // after a pause or a request for another job.
+      const timers = refreshTimers.current;
+      if (vars.action !== "trigger" || !timers) return;
+      for (const delay of [2_000, 8_000, 30_000, 65_000]) {
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          refresh();
+        }, delay);
+        timers.add(timer);
+      }
     },
   });
+}
+
+// A missing job/profile also yields 404. Only a missing route qualifies for
+// compatibility mode. Match transport's HTTP status, never one in a 5xx body.
+export function isMissingCronEndpoint(error: unknown): boolean {
+  if (!(error instanceof Error) || isAbortError(error)) return false;
+  return /^HTTP (404|405)\b/.test(error.message)
+    && !/job not found|profile .*does not exist|profile not found|unknown profile/i.test(error.message);
+}
+
+export function cronEnvironment(): string {
+  if (runtime.isGatewayWebapp()) return "Gateway Webapp";
+  if (runtime.isRemote()) return "远程内核";
+  if (runtime.platform === "web" || window.__HERMES_RUNTIME__?.browserCompanion) return "浏览器";
+  return runtime.isLocalConnection() ? "本地内核" : "本地托管";
+}
+
+function canReadCronDisk(): boolean {
+  return (runtime.platform === "tauri" || runtime.platform === "electron")
+    && typeof window.hermesDesktop?.request === "function"
+    && !runtime.isGatewayWebapp() && !window.__HERMES_RUNTIME__?.browserCompanion
+    && (runtime.isManaged() || runtime.isLocalConnection());
+}
+
+export function useCronDeliveryTargets(profile: string) {
+  return useQuery({
+    queryKey: ["cron-delivery-targets", profile, sessionStorageKey(cronEnvironment())],
+    queryFn: async ({ signal }) => {
+      try {
+        const { targets } = await fetchJSON(
+          `/api/cron/delivery-targets?profile=${encodePart(profile)}`,
+          { signal }, CronDeliveryTargetsResponse,
+        );
+        return targets;
+      } catch (error) {
+        if (isMissingCronEndpoint(error)) return null;
+        throw error;
+      }
+    },
+    retry: false,
+    staleTime: 0,
+  });
+}
+
+// The trigger POST can wait for the entire execution. Refresh while it is
+// pending so a real claim (including a script-only one) enables Stop in time.
+export function useRefreshActiveCronJob(job: CronJob | null, active: boolean) {
+  const qc = useQueryClient();
+  const profile = cronJobProfile(job);
+  const id = job?.id;
+  useEffect(() => {
+    if (!active || !id) return;
+    const timer = window.setInterval(() => {
+      void qc.invalidateQueries({ queryKey: ["cron-jobs"] }, { cancelRefetch: false });
+      void qc.invalidateQueries({ queryKey: ["cron-runs", profile, id] }, { cancelRefetch: false });
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [qc, profile, id, active]);
+}
+
+const terminalExecutionStates = new Set(["completed", "failed", "cancelled", "unknown", "missed"]);
+
+// The jobs response can settle before /runs. An explicit null owner also
+// invalidates a stale claim, but gives us no verdict for that execution.
+export function inactiveCronExecution(job: CronJob, id?: string | null) {
+  const latest = job.latest_execution;
+  if (!id || latest?.id !== id) return null;
+  if (terminalExecutionStates.has(latest.status)) return latest;
+  return job.live_execution === null ? { ...latest, status: "unknown" } : null;
+}
+
+export function useCancelCronRun(job: CronJob, active: { id?: string | null } | null) {
+  const qc = useQueryClient();
+  const submitting = useRef(false);
+  const mutation = useMutation({
+    mutationFn: async ({ id, profile }: { id: string; profile: string; executionId?: string | null }) => {
+      const result = await postJSON(
+        `/api/cron/jobs/${encodePart(id)}/cancel?profile=${encodePart(profile)}`,
+        {}, CronCancelResponse,
+      );
+      if (result.success === false || result.job_id !== id) throw new Error(result.detail || "停止请求未确认");
+      return result;
+    },
+    onSettled: (_result, _error, { id, profile }) => {
+      submitting.current = false;
+      void qc.invalidateQueries({ queryKey: ["cron-jobs"] });
+      void qc.invalidateQueries({ queryKey: ["cron-runs", profile, id] });
+    },
+    retry: false,
+  });
+  const { data, error } = mutation;
+  // A new execution under the same job must have its own Stop button.
+  const requestedId = data?.execution_id ?? mutation.variables?.executionId;
+  const finished = inactiveCronExecution(job, requestedId);
+  const stopping = data?.cancelled && !finished && active && (!active.id || !requestedId || active.id === requestedId);
+  const disabled = mutation.isPending || Boolean(stopping);
+  const stop = () => {
+    if (!active || disabled || submitting.current) return;
+    submitting.current = true;
+    mutation.mutate({ id: job.id, profile: cronJobProfile(job), executionId: active.id });
+  };
+  let message: string | undefined;
+  if (error) {
+    message = isMissingCronEndpoint(error)
+      ? "当前内核不支持「停止本次」，请升级内核。"
+      : `停止本次运行失败：${error.message}`;
+  } else if (data) {
+    if (!data.cancelled && !finished) message = "当前无进行中的执行。";
+    else if (stopping) message = "已请求停止本次运行，后续计划不变。";
+    else message = "本次运行已结束。";
+  }
+  return { stop, disabled, message, error, reset: mutation.reset };
+}
+
+export type CronHistoryRun =
+  | (CronCoreRun & { kind: "core" })
+  | (CronRunsResponse["runs"][number] & { kind: "disk"; id: string });
+
+/** Shared by the history pane and result notifications, including in Remote mode. */
+export async function fetchCronRuns(profile: string, id: string, limit: number, signal?: AbortSignal): Promise<CronHistoryRun[]> {
+  const local = canReadCronDisk();
+  try {
+    const { runs } = await fetchJSON(
+      `/api/cron/jobs/${encodePart(id)}/runs?profile=${encodePart(profile)}&limit=${limit}`,
+      { signal }, CronCoreRunsResponse,
+    );
+    return runs.map(run => ({ ...run, kind: "core" }));
+  } catch (error) {
+    if (!local || !canReadCronDisk() || signal?.aborted || !isMissingCronEndpoint(error)) throw error;
+    const { runs } = await fetchJSON(
+      `/__hermes_cron_runs/${encodePart(profile)}/${encodePart(id)}?limit=${limit}`,
+      { signal }, CronRunsResponse,
+    );
+    return runs.map(run => ({ ...run, kind: "disk", id: run.filename }));
+  }
 }
 
 export function useCronRuns(job: CronJob | null | undefined, limit = 30) {
   const profile = cronJobProfile(job);
   const id = job?.id ?? "";
-  return useQuery<CronRun[]>({
-    queryKey: ["cron-runs", profile, id, limit],
-    enabled: Boolean(job?.id),
-    queryFn: async ({ signal }) => {
-      const result = await fetchJSON(
-        `/__hermes_cron_runs/${encodePart(profile)}/${encodePart(id)}?limit=${limit}`,
-        { signal },
-        CronRunsResponse,
-      );
-      return result.runs;
-    },
-    retry: 1,
+  return useQuery({
+    queryKey: ["cron-runs", profile, id, limit, sessionStorageKey(cronEnvironment())],
+    enabled: Boolean(id),
+    queryFn: ({ signal }) => fetchCronRuns(profile, id, limit, signal),
+    retry: (count, error) => count < 1 && !isMissingCronEndpoint(error),
     staleTime: 10_000,
   });
 }
 
-export function useCronRunDetail(run: CronRun | null | undefined) {
-  const profile = run?.profile ?? "default";
-  const jobId = run?.job_id ?? "";
-  const filename = run?.filename ?? "";
+export function useCronRunDetail(run: CronHistoryRun | null | undefined) {
+  const disk = run?.kind === "disk" && canReadCronDisk() ? run : null;
   return useQuery({
-    queryKey: ["cron-run-detail", profile, jobId, filename],
-    enabled: Boolean(run?.job_id && run?.filename),
-    queryFn: ({ signal }) => fetchJSON(
-      `/__hermes_cron_runs/${encodePart(profile)}/${encodePart(jobId)}/${encodePart(filename)}`,
-      { signal },
-      CronRunDetail,
-    ),
+    queryKey: ["cron-run-detail", disk?.profile, disk?.job_id, disk?.filename, sessionStorageKey(cronEnvironment())],
+    enabled: Boolean(disk),
+    queryFn: ({ signal }) => {
+      if (!disk || !canReadCronDisk()) return null;
+      return fetchJSON(
+        `/__hermes_cron_runs/${encodePart(disk.profile)}/${encodePart(disk.job_id)}/${encodePart(disk.filename)}`,
+        { signal }, CronRunDetail,
+      );
+    },
     retry: 1,
     staleTime: 60_000,
   });
