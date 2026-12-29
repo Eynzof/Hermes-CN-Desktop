@@ -1,5 +1,5 @@
 import { isLikelyImageUrl, isSingleUrl } from "@/lib/composer-url";
-import type { ClipboardImagePayload, ClipboardMediaResult } from "@/lib/runtime";
+import { runtime, type ClipboardImagePayload, type ClipboardMediaResult } from "@/lib/runtime";
 
 export interface NativeClipboardImage {
   rgba(): Promise<Uint8Array>;
@@ -353,6 +353,64 @@ function hasTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
 
+const FILE_SELECTION_TYPES = new Set(["files", "public.file-url", "nsfilenamespboardtype", "text/uri-list"]);
+
+function localFileReader(snapshot: ClipboardPasteSnapshot) {
+  if (typeof window === "undefined" || runtime.platform !== "tauri" || runtime.isRemote()) return;
+  // Empty events occur in WebKit. A string alone, even a filename or a file:
+  // URL, is never evidence of a file selection. Browser links also use uri-list.
+  const selection = snapshot.types.some((type) => FILE_SELECTION_TYPES.has(type.toLowerCase()));
+  if (!selection && (snapshot.text || snapshot.html || snapshot.types.length)) return;
+  if (/^https?:\/\//i.test(snapshot.text.trim())) return;
+  return window.hermesDesktop?.readClipboardFiles;
+}
+
+function distinctPaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  return paths.filter((path) => {
+    const key = /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, MAX_CLIPBOARD_MEDIA_ITEMS);
+}
+
+async function resolveSelectedFiles(
+  snapshot: ClipboardPasteSnapshot,
+  options: ResolvePasteMediaOptions,
+): Promise<ResolvedPasteMedia | null> {
+  const read = localFileReader(snapshot);
+  if (!read) return null;
+  const selected = await read().catch(() => []);
+  if (runtime.isRemote()) return { kind: "none" };
+  if (!selected.length) return null;
+  // A real selection is authoritative. Never also attach its icon or the
+  // overlapping image paths from the older media reader.
+  const paths = distinctPaths(selected.map((file) => file.path));
+  const convert = /\.(?:heic|heif|tiff?)$/i;
+  const mediaReader = resolveDesktopClipboardMediaReader(options);
+  if (!mediaReader || !paths.some((path) => convert.test(path))) return { kind: "paths", paths };
+
+  // Keep the existing PNG conversion for non-web image formats in a mixed
+  // selection. Match only converted items from this selection, once each.
+  const media = await mediaReader().catch(() => null);
+  if (runtime.isRemote()) return { kind: "none" };
+  const images = media?.kind === "bundle" ? [...media.images] : media?.kind === "image" ? [media] : [];
+  const files: File[] = [];
+  const remaining = paths.filter((path) => {
+    if (!convert.test(path)) return true;
+    const filename = path.split(/[\\/]/).pop()!.replace(convert, ".png");
+    const index = images.findIndex((item) => item.filename === filename);
+    if (index < 0) return true;
+    const file = payloadToFile(images.splice(index, 1)[0], options.now ?? (() => new Date()), files.length);
+    if (!file) return true;
+    files.push(file);
+    return false;
+  });
+  if (!files.length) return { kind: "paths", paths };
+  return remaining.length ? { kind: "bundle", paths: remaining, files } : { kind: "files", files };
+}
+
 /**
  * Decides whether a paste event with no direct `clipboardData.files` and no
  * inline HTML data-URL image should be intercepted for an async native
@@ -363,7 +421,7 @@ export function shouldProbeNativeClipboard(
   options: ResolvePasteMediaOptions = {},
 ): boolean {
   if (options.nativeFallback === false) return false;
-  if (!snapshot.text.trim()) return true;
+  if (!snapshot.text.trim() || localFileReader(snapshot)) return true;
 
   const hasDesktopBridge = Boolean(resolveDesktopClipboardMediaReader(options));
   if (hasDesktopBridge) {
@@ -515,13 +573,20 @@ export async function resolvePasteClipboardMedia(
     return { kind: "none" };
   }
 
+  const selection = await resolveSelectedFiles(snapshot, options);
+  if (selection) return selection;
+
   const desktopReader = resolveDesktopClipboardMediaReader(options);
   if (desktopReader) {
     try {
       const native = await desktopReader();
       if (native) {
+        // Older shells also report paths from the image command. Never
+        // reintroduce a local path through that fallback in remote mode.
+        if (runtime.platform === "tauri" && runtime.isRemote()
+            && (native.kind === "files" || native.kind === "bundle")) return { kind: "none" };
         if (native.kind === "files" && native.paths.length > 0) {
-          return { kind: "paths", paths: native.paths };
+          return { kind: "paths", paths: distinctPaths(native.paths) };
         }
         if (native.kind === "image") {
           const file = payloadToFile(native, now, 0);
@@ -532,10 +597,10 @@ export async function resolvePasteClipboardMedia(
             .map((item, index) => payloadToFile(item, now, index))
             .filter((file): file is File => file !== null);
           if (native.paths.length > 0 && files.length > 0) {
-            return { kind: "bundle", paths: native.paths, files };
+            return { kind: "bundle", paths: distinctPaths(native.paths), files };
           }
           if (native.paths.length > 0) {
-            return { kind: "paths", paths: native.paths };
+            return { kind: "paths", paths: distinctPaths(native.paths) };
           }
           if (files.length > 0) {
             return { kind: "files", files };

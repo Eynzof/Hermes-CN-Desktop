@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   extractDataUrlImagesFromHtml,
   filesFromClipboardData,
@@ -393,5 +393,101 @@ describe("universal clipboard media paste engine", () => {
       text: "aicon.pngbc",
       cursor: 9,
     });
+  });
+});
+
+describe("desktop file selections", () => {
+  function desktop(mode: "managed" | "local" | "remote" = "managed", platform = "tauri") {
+    const readClipboardFiles = vi.fn<NonNullable<NonNullable<Window["hermesDesktop"]>["readClipboardFiles"]>>();
+    const readClipboardMedia = vi.fn(async () => ({ kind: "none" as const }));
+    vi.stubGlobal("window", {
+      __HERMES_RUNTIME__: { platform, connectionMode: mode },
+      hermesDesktop: { readClipboardFiles, readClipboardMedia },
+    });
+    return { readClipboardFiles, readClipboardMedia };
+  }
+
+  const handlers = () => ({ onFiles: vi.fn(), onPaths: vi.fn(), onFallbackText: vi.fn() });
+  const event = (input: Parameters<typeof makeClipboardData>[0]) => ({
+    clipboardData: makeClipboardData(input), preventDefault: vi.fn(),
+  });
+  const entry = (path: string) => ({ path, name: path.split("/").pop()!, size: 12 });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["managed", "local"] as const)("pastes mixed %s file selections exactly once", async (mode) => {
+    const { readClipboardFiles, readClipboardMedia } = desktop(mode);
+    readClipboardFiles.mockResolvedValue([
+      entry("C:/docs/note.pdf"), entry("C:/docs/shot.png"), entry("c:\\DOCS\\shot.png"),
+    ]);
+    const e = event({ types: ["Files", "text/plain"], text: "note.pdf\nshot.png" });
+    const sink = handlers();
+    const result = handleComposerPaste(e, sink);
+    expect(e.preventDefault).toHaveBeenCalledOnce();
+    await result.pending;
+    expect(readClipboardFiles).toHaveBeenCalledOnce();
+    expect(readClipboardMedia).not.toHaveBeenCalled();
+    expect(sink.onPaths).toHaveBeenCalledExactlyOnceWith(["C:/docs/note.pdf", "C:/docs/shot.png"]);
+    expect(sink.onFiles).not.toHaveBeenCalled();
+    expect(sink.onFallbackText).not.toHaveBeenCalled();
+  });
+
+  it("preserves existing HEIC conversion without duplicating file or image paths", async () => {
+    const { readClipboardFiles } = desktop();
+    readClipboardFiles.mockResolvedValue([entry("/a.pdf"), entry("/a.png"), entry("/b.heic")]);
+    const sink = handlers();
+    await handleComposerPaste(event({}), sink, {
+      readClipboardMedia: async () => ({
+        kind: "bundle", paths: ["/a.png"],
+        images: [{ mime: "image/png", filename: "b.png", dataBase64: SAMPLE_PNG_BASE64 }],
+      }),
+    }).pending;
+    expect(sink.onPaths).toHaveBeenCalledExactlyOnceWith(["/a.pdf", "/a.png"]);
+    expect(sink.onFiles).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name: "b.png" })]);
+  });
+
+  it("uses browser files synchronously and never probes file paths for text or clipboard image data", async () => {
+    const { readClipboardFiles } = desktop();
+    const sink = handlers();
+    const file = new File(["doc"], "doc.pdf");
+    handleComposerPaste(event({ files: [file] }), sink);
+    expect(sink.onFiles).toHaveBeenCalledExactlyOnceWith([file]);
+    for (const text of ["doc.pdf", "/etc/passwd", "file:///tmp/id.pdf", "text and code"]) {
+      expect(handleComposerPaste(event({ text }), sink).handled).toBe(false);
+    }
+    await handleComposerPaste(event({ types: ["image/png"] }), sink).pending;
+    await handleComposerPaste(event({ text: "icon.png" }), sink).pending;
+    expect(readClipboardFiles).not.toHaveBeenCalled();
+  });
+
+  it("does not access local selections from a browser or a remote profile, including mid-read switches", async () => {
+    const sink = handlers();
+    const remote = desktop("remote");
+    await handleComposerPaste(event({ types: ["Files"] }), sink, {
+      readClipboardMedia: async () => ({ kind: "files", paths: ["/secret.png"] }),
+    }).pending;
+    expect(remote.readClipboardFiles).not.toHaveBeenCalled();
+    const web = desktop("managed", "web");
+    await handleComposerPaste(event({ types: ["Files"] }), sink).pending;
+    expect(web.readClipboardFiles).not.toHaveBeenCalled();
+    const { readClipboardFiles } = desktop();
+    readClipboardFiles.mockImplementation(async () => {
+      window.__HERMES_RUNTIME__!.connectionMode = "remote";
+      return [entry("/secret")];
+    });
+    await handleComposerPaste(event({ types: ["Files"] }), sink).pending;
+    expect(sink.onPaths).not.toHaveBeenCalled();
+  });
+
+  it("falls back to image media or original text if the native selection is unavailable", async () => {
+    const { readClipboardFiles } = desktop();
+    readClipboardFiles.mockRejectedValue(new Error("old shell"));
+    const sink = handlers();
+    await handleComposerPaste(event({ types: ["public.file-url"] }), sink, {
+      readClipboardMedia: async () => ({ kind: "files", paths: ["/a.png", "/a.png"] }),
+    }).pending;
+    expect(sink.onPaths).toHaveBeenCalledExactlyOnceWith(["/a.png"]);
+    await handleComposerPaste(event({ types: ["public.file-url"], text: "doc.pdf" }), sink).pending;
+    expect(sink.onFallbackText).toHaveBeenCalledExactlyOnceWith("doc.pdf");
   });
 });
