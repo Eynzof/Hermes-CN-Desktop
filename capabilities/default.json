@@ -14,6 +14,8 @@
     "dialog:default",
     "dialog:allow-open",
     "clipboard-manager:allow-read-image",
+    "clipboard-manager:allow-write-html",
+    "clipboard-manager:allow-write-image",
     "notification:default"
   ]
 }

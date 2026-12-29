@@ -1,0 +1,60 @@
+.imageWrap {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.copyImageBtn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line-strong);
+  border-radius: var(--h-radius-xs);
+  background: color-mix(in srgb, var(--h-bg-elevated) 92%, transparent);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.imageWrap:hover .copyImageBtn,
+.imageWrap:focus-within .copyImageBtn,
+.copyImageBtn[data-copy-state="copying"],
+.copyImageBtn[data-copy-state="copied"],
+.copyImageBtn[data-copy-state="error"] {
+  opacity: 1;
+}
+
+.copyImageBtn:hover:not(:disabled) {
+  color: var(--h-text);
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-elevated);
+}
+
+.copyImageBtn:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.copyImageBtn[data-copy-state="copied"] {
+  border-color: var(--h-ok-border);
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.copyImageBtn[data-copy-state="error"] {
+  border-color: var(--h-err-border);
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}

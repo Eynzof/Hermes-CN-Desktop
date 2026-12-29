@@ -4,6 +4,7 @@ import type {
   HermesUIMessage,
 } from "@hermes/protocol";
 import { stripHermesUiWorkspaceContext } from "@/lib/composer-prompt";
+import { mediaImagePath } from "@/lib/message-images";
 import { normalizeReasoningText } from "@/lib/reasoning-filter";
 import type { ChatImageItem } from "../chat-types";
 
@@ -15,6 +16,23 @@ export function normalizeContent(value: string | null | undefined): string | und
   return text ? text : undefined;
 }
 
+/**
+ * 规范化助手正文：不套用用户输入框附件/工作区剥离，完整保留段首全角空格
+ * `U+3000`、`U+00A0`、行首代码缩进与代码块内连续空行。
+ */
+export function normalizeAssistantText(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  return /^[ \t\n\r\f]*$/.test(value) ? undefined : value;
+}
+
+
+function safeFileNameFromImageUrl(url: string): string | undefined {
+  if (!url || url.startsWith("data:")) return undefined;
+  const gatewayPath = mediaImagePath(url);
+  const base = gatewayPath ?? (url.split(/[?#]/, 1)[0] ?? "");
+  const file = base.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim();
+  return file || undefined;
+}
 
 export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
   const record = part as Record<string, unknown>;
@@ -27,9 +45,11 @@ export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
     (record.image_url && typeof record.image_url === "object"
       ? (record.image_url as Record<string, unknown>).url
       : undefined);
-  const name = part.name || part.filename || part.file_name || (typeof url === "string" && !url.startsWith("data:")
-    ? url.replace(/\\/g, "/").split("/").pop()
-    : undefined);
+  const name =
+    part.name ||
+    part.filename ||
+    part.file_name ||
+    (typeof url === "string" ? safeFileNameFromImageUrl(url) : undefined);
   return {
     ...(typeof url === "string" && url ? { url } : {}),
     ...(part.alt || name ? { alt: part.alt || name } : {}),
@@ -48,6 +68,14 @@ export function textFromParts(parts: HermesMessagePart[]): string | undefined {
     .map((part) => part.text)
     .join("");
   return normalizeContent(text);
+}
+
+export function assistantTextFromParts(parts: HermesMessagePart[]): string | undefined {
+  const text = parts
+    .filter((part): part is Extract<HermesMessagePart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+  return normalizeAssistantText(text);
 }
 
 export function reasoningFromParts(parts: HermesMessagePart[]): string | undefined {

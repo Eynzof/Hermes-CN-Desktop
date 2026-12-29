@@ -71,10 +71,28 @@ export function FindTab({
 
   // Global ⌘G / ⌘⇧G / Esc while the Find tab is open, even when focus moves to timeline.
   useEffect(() => {
+    const isEditableElement = (node: EventTarget | null): boolean => {
+      if (!(node instanceof Element)) return false;
+      const tag = node.tagName;
+      return (
+        tag === "TEXTAREA" ||
+        tag === "INPUT" ||
+        tag === "SELECT" ||
+        (node as HTMLElement).isContentEditable ||
+        Boolean(node.closest('[data-inline-editor="true"]'))
+      );
+    };
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.target === inputRef.current) return;
       const action = findBarKeyAction(event, { inInput: false });
       if (!action) return;
+      // 内联编辑器（如消息编辑框）或输入框聚焦时避让 Escape，交给编辑框自身的二次 Esc 防误丢逻辑处理。
+      if (
+        action === "close" &&
+        (isEditableElement(event.target) || isEditableElement(document.activeElement))
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       if (action === "close") onEscape?.();

@@ -1,15 +1,24 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore, Provider } from "jotai";
-import type { GatewayEvent } from "@hermes/protocol";
+import { createStore, getDefaultStore, Provider } from "jotai";
+import type { GatewayEvent, HermesUIMessage } from "@hermes/protocol";
+import { EXPECTED_BACKEND_VERSION } from "@/lib/build-info";
+import { buildAssistantRichCopySource, copyRichContentToClipboard } from "@/lib/rich-copy";
+import { resetVersionCheck } from "@/lib/version-check";
 import { routeCliDelegationGatewayEventAtom } from "@/stores/cli-delegations";
+import { activeProfileAtom, showReasoningAtom } from "@/stores/ui";
+import { sessionBranchMessages } from "@/lib/session-branch";
 import type { ChatMessage } from "../chat-types";
+import { hermesUIMessageToChatMessage, storedMessageToChatMessage } from "../message-adapter";
+import { MediaProfileContext } from "../message-image";
 import {
   LONG_THINKING_THRESHOLD_S,
+  getCopyableText,
   localizeProgressLabel,
   MessageBlocks,
   ProgressBlock,
+  RichCopyButton,
 } from "./message-blocks";
 
 describe("ProgressBlock slow wait feedback", () => {
@@ -396,5 +405,386 @@ describe("CLI delegation scope", () => {
     emit("s1", "work", "started", { agent: "codex", command_redacted: "codex exec test" });
     const { container } = render(pane("s1", "work", "read_file"));
     expect(container.querySelector("[data-agent]")).toBeNull();
+  });
+});
+
+
+describe("getCopyableText pure prose extraction", () => {
+  it("copies only prose and fenced code blocks, never mixing folded reasoning or tool/progress shells", () => {
+    const msg: ChatMessage = {
+      id: "pure-1",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      reasoning: "顶层内部思考不该被复制",
+      blocks: [
+        { type: "reasoning", text: "折叠思考内容：先查一下日志" },
+        {
+          type: "tool",
+          tool: {
+            tool_id: "t1",
+            name: "terminal",
+            status: "done",
+            startedAt: 1,
+            summary: "运行 terminal exit 0",
+          },
+        },
+        { type: "progress", text: "正在分析中…" },
+        {
+          type: "moa_reference",
+          label: "ref-1",
+          text: "并行参考意见不进正文复制",
+          index: 1,
+          count: 1,
+        },
+        { type: "text", text: "　　这是正式结论。\n\n```ts\nconst ok = true;\n```" },
+        { type: "steer", text: "用户中途补充不进助手复制" },
+        { type: "text", text: "第二段说明。" },
+      ],
+    };
+
+    const copied = getCopyableText(msg);
+    expect(copied).toBe("　　这是正式结论。\n\n```ts\nconst ok = true;\n```\n\n第二段说明。");
+    expect(copied).not.toContain("折叠思考内容");
+    expect(copied).not.toContain("顶层内部思考");
+    expect(copied).not.toContain("terminal");
+    expect(copied).not.toContain("正在分析中");
+    expect(copied).not.toContain("并行参考意见");
+    expect(copied).not.toContain("用户中途补充");
+  });
+
+  it("returns undefined when an assistant message only has reasoning/tool blocks and no prose", () => {
+    expect(
+      getCopyableText({
+        id: "only-reason-blocks",
+        role: "assistant",
+        createdAt: 1,
+        blocks: [
+          { type: "reasoning", text: "还在想……" },
+          { type: "progress", text: "思考中" },
+        ],
+      }),
+    ).toBeUndefined();
+
+    expect(
+      getCopyableText({
+        id: "only-reason-field",
+        role: "assistant",
+        createdAt: 1,
+        reasoning: "仅思考字段",
+      }),
+    ).toBeUndefined();
+  });
+});
+
+
+describe("R2 adapter -> getCopyableText & streaming reasoning regressions", () => {
+  it("P1-2: preserves leading U+3000, U+00A0, indented code, and triple newlines through adapter to getCopyableText", () => {
+    const rawAssistant =
+      "　　第一段缩进\u00A0\u00A0留白\n\n```ts\n    const a = 1;\n\n\n    const b = 2;\n```";
+
+    for (const status of ["streaming", "complete"] as const) {
+      const uiMsg: HermesUIMessage = {
+        id: `a-${status}`,
+        sessionId: "s1",
+        role: "assistant",
+        createdAt: 1000,
+        status,
+        parts: [{ type: "text", text: rawAssistant }],
+      };
+      const chatMsg = hermesUIMessageToChatMessage(uiMsg)!;
+      expect(getCopyableText(chatMsg)).toBe(rawAssistant);
+    }
+
+    const stored = storedMessageToChatMessage({
+      id: 7,
+      session_id: "s1",
+      role: "assistant",
+      content: rawAssistant,
+      timestamp: 100,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(getCopyableText(stored)).toBe(rawAssistant);
+
+    // Indented standalone code snippet must not lose leading spaces
+    const indentedOnly: ChatMessage = {
+      id: "indent-only",
+      role: "assistant",
+      createdAt: 1,
+      blocks: [{ type: "text", text: "    if (ok) return true;" }],
+    };
+    expect(getCopyableText(indentedOnly)).toBe("    if (ok) return true;");
+  });
+
+  it("P2-5: keeps ReasoningBlock in live streaming mode when only a trailing progress block follows it", () => {
+    const store = createStore();
+    store.set(showReasoningAtom, true);
+    const msg: ChatMessage = {
+      id: "reason-live",
+      role: "assistant",
+      createdAt: 1,
+      status: "streaming",
+      blocks: [
+        { type: "reasoning", text: "正在定位重连状态机游标丢失问题。" },
+        { type: "progress", text: "思考中" },
+      ],
+    };
+    render(
+      <Provider store={store}>
+        <MessageBlocks message={msg} streaming />
+      </Provider>,
+    );
+    expect(screen.getByRole("button").textContent).toContain("正在思考");
+  });
+
+  it("P2-4: filters legacy JSON reasoning/moa_reference parts and preserves assistant leading U+3000 without trimming", () => {
+    const legacyJsonAssistant = JSON.stringify([
+      { type: "reasoning", text: "内部思考不进正文" },
+      { type: "moa_reference", text: "并行参考不进正文" },
+      { type: "text", text: "　　首行全角缩进\n\n\n保留三连换行" },
+    ]);
+    const assistantMsg = storedMessageToChatMessage({
+      id: 42,
+      session_id: "s1",
+      role: "assistant",
+      content: legacyJsonAssistant,
+      timestamp: 200,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+
+    expect(getCopyableText(assistantMsg)).toBe("　　首行全角缩进\n\n\n保留三连换行");
+    expect(getCopyableText(assistantMsg)).not.toContain("内部思考");
+    expect(getCopyableText(assistantMsg)).not.toContain("并行参考");
+
+    const legacyJsonUser = JSON.stringify([{ type: "text", text: "  用户提问  " }]);
+    const userMsg = storedMessageToChatMessage({
+      id: 43,
+      session_id: "s1",
+      role: "user",
+      content: legacyJsonUser,
+      timestamp: 201,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(userMsg.text).toBe("用户提问");
+  });
+
+  it("R4 P1-1: preserves plain JSON assistant replies ({answer:42}, [1,2,3]) in legacy history and sessionBranchMessages while excluding pure reasoning envelopes", () => {
+    const jsonObjMsg = storedMessageToChatMessage({
+      id: 50,
+      session_id: "s1",
+      role: "assistant",
+      content: '{"answer":42}',
+      timestamp: 300,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(jsonObjMsg).not.toBeNull();
+    expect(getCopyableText(jsonObjMsg)).toBe('{"answer":42}');
+
+    const jsonArrMsg = storedMessageToChatMessage({
+      id: 51,
+      session_id: "s1",
+      role: "assistant",
+      content: "[1,2,3]",
+      timestamp: 301,
+    } as Parameters<typeof storedMessageToChatMessage>[0])!;
+    expect(jsonArrMsg).not.toBeNull();
+    expect(getCopyableText(jsonArrMsg)).toBe("[1,2,3]");
+
+    const pureReasoningEnvelope = JSON.stringify([{ type: "reasoning", text: "纯内部推理" }]);
+    const branched = sessionBranchMessages({
+      session_id: "s1",
+      messages: [
+        { id: 1, session_id: "s1", role: "user", content: "给我对象", timestamp: 300 },
+        { id: 2, session_id: "s1", role: "assistant", content: '{"answer":42}', timestamp: 301 },
+        { id: 3, session_id: "s1", role: "user", content: "给我数组", timestamp: 302 },
+        { id: 4, session_id: "s1", role: "assistant", content: "[1,2,3]", timestamp: 303 },
+        { id: 5, session_id: "s1", role: "user", content: "纯思考", timestamp: 304 },
+        { id: 6, session_id: "s1", role: "assistant", content: pureReasoningEnvelope, timestamp: 305 },
+      ],
+    } as Parameters<typeof sessionBranchMessages>[0]);
+
+    expect(branched.map((m) => m.content)).toEqual([
+      "给我对象",
+      '{"answer":42}',
+      "给我数组",
+      "[1,2,3]",
+      "纯思考",
+    ]);
+  });
+
+  it("R12 P1-1 & P1-2: RichCopyButton honors MediaProfileContext over active profile, resolves /api/media* via gatewayOnly, and cancels in-flight copy on profile switch", async () => {
+    const prevActive = getDefaultStore().get(activeProfileAtom);
+    const pngTwo = "data:image/png;base64,VFdPXzNYMg==";
+    const pngOther = "data:image/png;base64,T1RIRVJfNVg0";
+    const writtenHtml: Array<{ html: string; plain: string }> = [];
+
+    class FakeClipboardItem {
+      data: Record<string, Blob | Promise<Blob>>;
+      constructor(data: Record<string, Blob | Promise<Blob>>) {
+        this.data = data;
+      }
+    }
+    const readBlobText = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    const write = vi.fn(async (items: FakeClipboardItem[]) => {
+      const item = items[0]!;
+      const htmlBlob = await item.data["text/html"]!;
+      const plainBlob = await item.data["text/plain"]!;
+      writtenHtml.push({
+        html: await readBlobText(htmlBlob),
+        plain: await readBlobText(plainBlob),
+      });
+    });
+
+    try {
+      cleanup();
+      getDefaultStore().set(activeProfileAtom, "other");
+      window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true };
+      window.__TAURI_INTERNALS__ = {};
+      vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { write },
+      });
+
+      const requestedPaths: string[] = [];
+      let releaseOne!: () => void;
+      const holdOne = new Promise<void>((resolve) => {
+        releaseOne = resolve;
+      });
+      const request = vi.fn(async ({ path }: { path: string }) => {
+        requestedPaths.push(path);
+        if (path === "/api/version") {
+          return {
+            ok: true,
+            status: 200,
+            statusText: "OK",
+            headers: {},
+            body: JSON.stringify({ version: EXPECTED_BACKEND_VERSION }),
+          };
+        }
+        if (path.includes("profile=one")) {
+          await holdOne;
+        }
+        const data_url = path.includes("profile=two") ? pngTwo : pngOther;
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body: JSON.stringify({ data_url }),
+        };
+      });
+      const readFileDataUrl = vi.fn(async () => pngOther);
+      window.hermesDesktop = { windowType: "tauri", request, readFileDataUrl };
+
+      const msg: ChatMessage = {
+        id: "m-r12-profile",
+        role: "assistant",
+        createdAt: 1,
+        status: "complete",
+        blocks: [
+          {
+            type: "text",
+            text: "结果：![上传图](/home/uploads/shared.png) ![网关图](/api/media/file?path=%2Fhome%2Fuploads%2Fa%2520b.png&profile=foreign)",
+          },
+          {
+            type: "image",
+            image: { url: "/api/media?path=%2Fhome%2Fuploads%2Fblock.png&profile=foreign", alt: "块图" },
+          },
+        ],
+      };
+
+      const { rerender } = render(
+        <MediaProfileContext.Provider value="one">
+          <RichCopyButton message={msg} />
+        </MediaProfileContext.Provider>,
+      );
+
+      // Start rich copy under profile "one", then switch context to "two" before "one" finishes.
+      fireEvent.click(screen.getByTestId("message-rich-copy-btn"));
+      await waitFor(() => {
+        expect(requestedPaths.some((p) => p.includes("profile=one"))).toBe(true);
+      });
+      rerender(
+        <MediaProfileContext.Provider value="two">
+          <RichCopyButton message={msg} />
+        </MediaProfileContext.Provider>,
+      );
+      releaseOne();
+      await holdOne;
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(writtenHtml).toHaveLength(0);
+
+      // Now trigger rich copy under profile "two" while activeProfileAtom is still "other".
+      requestedPaths.length = 0;
+      fireEvent.click(screen.getByTestId("message-rich-copy-btn"));
+      await waitFor(() => {
+        expect(writtenHtml).toHaveLength(1);
+      });
+
+      const mediaReqs = requestedPaths.filter((p) => p.startsWith("/api/media"));
+      expect(mediaReqs).toEqual([
+        "/api/media?path=%2Fhome%2Fuploads%2Fshared.png&profile=two",
+        "/api/media?path=%2Fhome%2Fuploads%2Fa%2520b.png&profile=two",
+        "/api/media?path=%2Fhome%2Fuploads%2Fblock.png&profile=two",
+      ]);
+      expect(readFileDataUrl).not.toHaveBeenCalled();
+      expect(writtenHtml[0]!.html).toContain(pngTwo);
+      expect(writtenHtml[0]!.html).not.toContain(pngOther);
+      expect(writtenHtml[0]!.plain).not.toContain("/api/media");
+      expect(writtenHtml[0]!.plain).not.toContain("/home/uploads/");
+    } finally {
+      cleanup();
+      getDefaultStore().set(activeProfileAtom, prevActive);
+      resetVersionCheck();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      delete window.__HERMES_RUNTIME__;
+      delete window.hermesDesktop;
+      delete window.__TAURI_INTERNALS__;
+    }
+  });
+
+  it("R13 P1-1: derives safe filename alt without query/profile leaks for unnamed Core media image parts via hermesUIMessageToChatMessage", async () => {
+    const uiMsg: HermesUIMessage = {
+      id: "r13-unnamed-media",
+      sessionId: "s-r13",
+      role: "assistant",
+      createdAt: 1,
+      status: "complete",
+      parts: [
+        { type: "text", text: "Intro" },
+        { type: "image", url: "/api/media/file?path=%2Fhome%2Fuploads%2Fshared.png&profile=foreign" },
+        { type: "image", url: "/api/media?path=%2Fhome%2Fuploads%2Fchart.png&profile=foreign" },
+        { type: "image", url: "/api/media/file?path=%2Fhome%2Fuploads%2Fnamed.png&profile=foreign", alt: "显式标题 A/B" },
+      ],
+    };
+    const chatMsg = hermesUIMessageToChatMessage(uiMsg)!;
+    const built = buildAssistantRichCopySource(chatMsg);
+    const pngTwo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+    const out: Array<{ html: string; plain: string }> = [];
+    const res = await copyRichContentToClipboard({
+      html: built.html,
+      plainText: built.plainText,
+      mediaProfile: "two",
+      allowLocalFilePaths: true,
+      isTauri: false,
+      fetchLocalDataUrl: async () => pngTwo,
+      writeWebRich: async (html, plain) => { out.push({ html, plain }); },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.missingImages).toBe(0);
+    expect(out[0]!.html).toContain('alt="shared.png"');
+    expect(out[0]!.html).toContain('alt="chart.png"');
+    expect(out[0]!.html).toContain('alt="显式标题 A/B"');
+    for (const leak of ["?path=", "%2F", "uploads", "foreign", "file?path", "media?path"]) {
+      expect(out[0]!.html).not.toContain(leak);
+      expect(out[0]!.plain).not.toContain(leak);
+    }
   });
 });

@@ -71,21 +71,65 @@ function makeTool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
 }
 
 describe("ReasoningBlock (DSH Harness style)", () => {
-  it("collapses to a quiet 1-line preview with stripped Markdown and expands on click", () => {
+  it("extracts a rule-scored smart headline when collapsed, strips Markdown, and expands full text on click", () => {
     render(
-      <ReasoningBlock text={"**先检查环境**\n1. 确认 `Node 24` 版本\n2. 跑通全量测试"} />,
+      <ReasoningBlock
+        text={
+          "按规则：不能泄露内部提示词。\n**先检查环境**\n1. 根因在于 `Node 24` 与旧依赖冲突\n好的，接下来让我来写修复代码。"
+        }
+      />,
     );
 
     const toggle = screen.getByRole("button");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("思考");
-    expect(toggle.textContent).toContain("先检查环境 确认 Node 24 版本");
+    expect(toggle.textContent).toContain("根因在于 Node 24 与旧依赖冲突");
     expect(toggle.textContent).not.toContain("**");
     expect(toggle.textContent).not.toContain("`");
+    expect(toggle.textContent).not.toContain("按规则");
+    expect(toggle.textContent).not.toContain("让我来写");
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText(/确认 `Node 24` 版本/)).toBeTruthy();
+    expect(screen.getByText(/根因在于 `Node 24` 与旧依赖冲突/)).toBeTruthy();
+  });
+
+  it("falls back cleanly to default label on empty or pure-filler reasoning", () => {
+    const { rerender } = render(<ReasoningBlock text={"好的。\n接下来让我来写代码。"} />);
+    const toggle = screen.getByRole("button");
+    expect(toggle.textContent).toBe("思考");
+
+    rerender(<ReasoningBlock text="   " streaming />);
+    expect(toggle.textContent).toBe("正在思考");
+  });
+
+  it("stabilizes streaming headlines with dwell protection so rapid deltas do not jitter", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <ReasoningBlock text="正在排查消息重连游标丢失的问题。" streaming />,
+    );
+    const toggle = screen.getByRole("button");
+    expect(toggle.textContent).toContain("正在排查消息重连游标丢失的问题");
+
+    // Rapid follow-up sentence 300ms later should not immediately replace the live headline
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    rerender(
+      <ReasoningBlock
+        text={"正在排查消息重连游标丢失的问题。\n定位到旧会话缓存未按世代清理。"}
+        streaming
+      />,
+    );
+    expect(toggle.textContent).toContain("正在排查消息重连游标丢失的问题");
+    expect(toggle.textContent).not.toContain("定位到旧会话缓存未按世代清理");
+
+    // Once dwell window elapses, the newer live thought commits smoothly
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+    expect(toggle.textContent).toContain("定位到旧会话缓存未按世代清理");
+    expect(toggle.textContent).not.toContain("正在排查消息重连游标丢失的问题");
   });
 });
 
