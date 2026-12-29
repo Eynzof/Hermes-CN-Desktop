@@ -18,6 +18,7 @@ import {
   explainWecomFailure,
 } from "@/lib/im-onboarding-diagnostics";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { runtime } from "@/lib/runtime";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import {
   ImOnboardingRoute,
@@ -104,7 +105,9 @@ beforeEach(() => {
   pairingPayload = { pending: [], approved: [] };
   platforms = async () => ({ platforms: [dingtalkPlatform(dingtalkCn5), wecomPlatform(wecomCn14)] });
   vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
-    if (path === "/api/messaging/platforms") return (await platforms()) as never;
+    if (path === "/api/messaging/platforms" || path.startsWith("/api/messaging/platforms?")) {
+      return (await platforms()) as never;
+    }
     if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
     if (path === "/api/status") return StatusResponse.parse(status) as never;
     if (path === "/api/pairing" || path.startsWith("/api/pairing?")) return pairingPayload as never;
@@ -530,5 +533,44 @@ describe("企业微信诊断错误映射与侧栏检查", () => {
     expect(alert).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
     await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(2));
+  });
+
+  it("R3 P1-5: 后端经 applyConfigMigrationResult 原地切到 B 后，点企业微信重试启用向 B 发 0 次请求", async () => {
+    const prevRuntime = window.__HERMES_RUNTIME__;
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      dashboardApiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      sessionToken: "tok-a",
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "default",
+    };
+    try {
+      vi.mocked(putJSON).mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'));
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: /已有智能机器人？手动填写/ }));
+      fireEvent.change(screen.getByLabelText(/Bot ID/), { target: { value: "bot_fence_1" } });
+      fireEvent.change(screen.getByLabelText(/Secret/), { target: { value: "sec_fence_1" } });
+      fireEvent.click(screen.getByRole("button", { name: "验证并保存" }));
+
+      await screen.findByText(/凭据已保存，但重新启用平台失败/);
+      vi.mocked(putJSON).mockClear();
+
+      runtime.applyConfigMigrationResult({
+        ok: true,
+        apiBaseUrl: "http://127.0.0.1:49999",
+        gatewayUrl: "ws://127.0.0.1:49999/api/ws",
+        sessionToken: "tok-b",
+        targetProfileName: "default",
+      } as never);
+
+      fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+    } finally {
+      window.__HERMES_RUNTIME__ = prevRuntime;
+    }
   });
 });

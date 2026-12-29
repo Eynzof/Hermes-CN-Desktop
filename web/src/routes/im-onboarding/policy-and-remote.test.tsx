@@ -9,7 +9,8 @@ import type {
   ImOnboardingBeginResult,
   ImOnboardingPollResult,
 } from "@hermes/protocol";
-import { deleteJSON, putJSON } from "@/lib/transport";
+import { deleteJSON, fetchJSON, putJSON } from "@/lib/transport";
+import { runtime } from "@/lib/runtime";
 import { ConfirmProvider } from "@/lib/use-confirm";
 import { FeishuRoute } from "./feishu";
 import { WeixinRoute } from "./weixin";
@@ -668,8 +669,9 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
           live: { applied: true },
         } as never;
       });
-    vi.mocked(putJSON).mockImplementation(async () => {
-      order.push("PUT-enable");
+    vi.mocked(putJSON).mockImplementation(async (_path, body) => {
+      const enabled = (body as { enabled?: boolean } | undefined)?.enabled;
+      order.push(enabled === false ? "PUT-pause" : "PUT-enable");
       return { ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never;
     });
 
@@ -725,14 +727,16 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new_bot" } });
     fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
 
-    // 1. DELETE failed -> MUST NOT call PUT enabled:true, and MUST show visible recoverable error + retry button.
+    // 1. 4-step order pauses first, applies credentials, then DELETE fails -> MUST NOT call PUT enabled:true!
     const errBox = await screen.findByTestId("weixin-home-clear-error");
     expect(errBox.textContent).toContain("Home");
-    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+    expect(order).not.toContain("PUT-enable");
 
     // 2. Click retry -> DELETE succeeds first, THEN PUT enabled:true runs.
     fireEvent.click(screen.getByRole("button", { name: /重试/ }));
-    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(order).toContain("PUT-enable"));
+    expect(order.indexOf("PUT-pause")).toBeLessThan(order.indexOf("APPLY"));
+    expect(order.indexOf("APPLY")).toBeLessThan(order.indexOf("DELETE-fail"));
     expect(order.indexOf("DELETE-ok")).toBeLessThan(order.indexOf("PUT-enable"));
   });
 
@@ -914,5 +918,629 @@ describe("IM onboarding P0-5 policy persistence & P0-3 remote mode guards", () =
     await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
     expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
     expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+  });
+
+  it("R3 P1-1: disables Weixin save while initial state/platforms queries are still pending", async () => {
+    let resolveState!: (v: unknown) => void;
+    let resolvePlatforms!: (v: unknown) => void;
+    const imOnboardingState = vi.fn(() => new Promise((r) => { resolveState = r; }));
+    const imOnboardingApply = vi.fn();
+
+    vi.mocked(fetchJSON).mockImplementation((path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return new Promise((r) => { resolvePlatforms = r; }) as never;
+      }
+      if (path.startsWith("/api/pairing")) return Promise.resolve({ pending: [], approved: [] }) as never;
+      if (path.startsWith("/api/messaging/channels")) return Promise.resolve({ profile: "default", platforms: [] }) as never;
+      return Promise.resolve({ platforms: [] }) as never;
+    });
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
+
+    const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(saveBtn);
+    expect(imOnboardingApply).not.toHaveBeenCalled();
+
+    // Release both delayed reads -> button becomes enabled.
+    resolveState({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    });
+    resolvePlatforms({
+      platforms: [
+        {
+          id: "weixin",
+          name: "Weixin",
+          enabled: true,
+          configured: true,
+          home_channel: { chat_id: "old-weixin", name: "旧微信" },
+          env_vars: [],
+        },
+      ],
+    });
+    await waitFor(() => expect(saveBtn.disabled).toBe(false));
+  });
+
+  it("R3 P1-2: cn.16 405 keeps replacement Weixin bot disabled and warning/retry survives follow-up policy save", async () => {
+    const putBodies: Array<unknown> = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            {
+              id: "weixin",
+              name: "Weixin",
+              enabled: true,
+              configured: true,
+              home_channel: { chat_id: "old-weixin", name: "旧微信" },
+              env_vars: [],
+            },
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return { platforms: [] } as never;
+    });
+    vi.mocked(putJSON).mockImplementation(async (_path, body) => {
+      putBodies.push(body);
+      return { ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never;
+    });
+    vi.mocked(deleteJSON).mockRejectedValue(new Error('HTTP 405: {"detail":"Method Not Allowed"}'));
+
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    }));
+    const imOnboardingApply = vi.fn(async () => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••new", fingerprint: "sha256:newbot" },
+      },
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
+    const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
+    await waitFor(() => expect(saveBtn.disabled).toBe(false));
+    fireEvent.click(saveBtn);
+
+    // Must pause (enabled:false), persist newbot, hit 405 on DELETE, and NEVER send enabled:true!
+    const warning = await screen.findByTestId("weixin-home-clear-error");
+    expect(warning.textContent).toContain("未启用");
+    expect(putBodies).toEqual([{ enabled: false }]);
+
+    // Subsequent policy-only save on the same page MUST preserve the warning/retry and send 0 enable PUTs.
+    fireEvent.click(screen.getByRole("button", { name: /所有私聊都可用/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("weixin-home-clear-error")).toBeTruthy();
+    expect(putBodies).toEqual([{ enabled: false }]);
+  });
+
+  it("R3 P1-3: invalid bad/id and Rust apply failure preserve working bot's Home with zero DELETE calls", async () => {
+    const putBodies: Array<unknown> = [];
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            {
+              id: "weixin",
+              name: "Weixin",
+              enabled: true,
+              configured: true,
+              home_channel: { chat_id: "old-weixin", name: "旧微信" },
+              env_vars: [],
+            },
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return { platforms: [] } as never;
+    });
+    vi.mocked(putJSON).mockImplementation(async (_path, body) => {
+      putBodies.push(body);
+      return { ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never;
+    });
+    vi.mocked(deleteJSON).mockClear();
+
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    }));
+    const imOnboardingApply = vi.fn(async () => {
+      throw new Error("disk full");
+    });
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+
+    // 1. Invalid bad/id -> blocked pre-flight: 0 DELETE, 0 PUT, 0 Rust apply!
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "bad/id" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
+    expect(screen.getByTestId("weixin-invalid-manual-error")).toBeTruthy();
+    const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+    expect(imOnboardingApply).not.toHaveBeenCalled();
+    expect(putBodies).toEqual([]);
+
+    // 2. Valid newbot but Rust apply fails -> 0 DELETE, original bot restored to enabled:true!
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "valid_newbot" } });
+    await waitFor(() => expect(saveBtn.disabled).toBe(false));
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(putBodies).toEqual([{ enabled: false }, { enabled: true }]));
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+  });
+
+  it("R3 P1-4: successful manual save retires unsubmitted confirmed QR flow so later policy edit keeps manual bot", async () => {
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) return { platforms: [{ id: "weixin", name: "Weixin", enabled: false, configured: false, home_channel: null, env_vars: [] }] } as never;
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return { platforms: [] } as never;
+    });
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {},
+    }));
+    const imOnboardingBegin = vi.fn(async () => ({
+      flowId: "flow-qr-unsubmitted",
+      platform: "weixin",
+      status: "pending",
+      qrUrl: "https://example.test/wx",
+      qrScanData: "https://example.test/wx",
+      intervalSeconds: 2,
+      expiresAtMs: Date.now() + 300_000,
+    } satisfies ImOnboardingBeginResult));
+    const imOnboardingPoll = vi.fn(async () => ({
+      flowId: "flow-qr-unsubmitted",
+      platform: "weixin",
+      status: "confirmed",
+      intervalSeconds: 2,
+      expiresAtMs: Date.now() + 300_000,
+      credentialSummary: {
+        accountId: { isSet: true, redactedValue: "wx_••qrbot", fingerprint: "sha256:qrbot" },
+        token: { isSet: true, redactedValue: "••••qrtok", fingerprint: "sha256:qrtok" },
+        userId: { isSet: true, redactedValue: "wxid_••qr", fingerprint: "sha256:qruser" },
+      },
+    } satisfies ImOnboardingPollResult));
+    const imOnboardingApply = vi.fn(async (_input: ImOnboardingApplyInput) => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: { WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••intended", fingerprint: "sha256:intended" } },
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin,
+      imOnboardingPoll,
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+    // 1. Confirm QR without saving it.
+    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    await waitFor(() => expect(imOnboardingBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await waitFor(() => expect(screen.getByText(/已拿到微信扫码信息/)).toBeTruthy());
+
+    // 2. Override with manual intendedbot and save.
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "intendedbot" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_intended" } });
+    fireEvent.click(screen.getByRole("button", { name: /需要确认再放行/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(vi.mocked(putJSON)).toHaveBeenCalledTimes(1));
+
+    // 3. Subsequent policy edit on the SAME page MUST keep manual bot: flowId undefined, 0 DELETE, 0 enable PUT!
+    vi.mocked(putJSON).mockClear();
+    vi.mocked(deleteJSON).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /所有私聊都可用/ }));
+    fireEvent.click(screen.getByRole("button", { name: /保存设置并重启网关|保存并启动网关/ }));
+    await waitFor(() => expect(imOnboardingApply).toHaveBeenCalledTimes(2));
+    expect(imOnboardingApply.mock.calls[1]![0].flowId).toBeUndefined();
+    expect(imOnboardingApply.mock.calls[1]![0].manualCredentials).toBeUndefined();
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+  });
+
+  it("R3 P1-5: Weixin & Feishu retries bound to original WriteFence send 0 writes to Backend B after runtime.applyConfigMigrationResult", async () => {
+    // 1. Feishu enable retry bound to original fence:
+    vi.mocked(putJSON).mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'));
+    const feishuState = vi.fn(async () => ({
+      platform: "feishu",
+      currentProfile: "default",
+      hermesHome: "/fake/home-a",
+      envPath: "/fake/home-a/.env",
+      configured: {},
+      feishuGroupPolicy: "disabled",
+    }));
+    const feishuBegin = vi.fn(async () => ({
+      flowId: "flow-retry-fence",
+      platform: "feishu",
+      status: "pending",
+      qrUrl: "https://example.test/feishu",
+      qrScanData: "https://example.test/feishu",
+      intervalSeconds: 5,
+      expiresAtMs: Date.now() + 300_000,
+    } satisfies ImOnboardingBeginResult));
+    const feishuPoll = vi.fn(async () => ({
+      flowId: "flow-retry-fence",
+      platform: "feishu",
+      status: "confirmed",
+      intervalSeconds: 5,
+      expiresAtMs: Date.now() + 300_000,
+      credentialSummary: {
+        appId: { isSet: true, redactedValue: "cli_••a", fingerprint: "sha256:a1" },
+        appSecret: { isSet: true, redactedValue: "••••a", fingerprint: "sha256:a2" },
+        openId: { isSet: true, redactedValue: "ou_••a", fingerprint: "sha256:a3" },
+      },
+    } satisfies ImOnboardingPollResult));
+    const feishuApply = vi.fn(async () => ({
+      ok: true,
+      platform: "feishu",
+      currentProfile: "default",
+      envPath: "/fake/home-a/.env",
+      written: {},
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+
+    window.hermesDesktop = {
+      imOnboardingState: feishuState,
+      imOnboardingBegin: feishuBegin,
+      imOnboardingPoll: feishuPoll,
+      imOnboardingApply: feishuApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <FeishuRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+
+    await waitFor(() => expect(feishuState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "生成二维码" }));
+    await waitFor(() => expect(feishuBegin).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
+    await waitFor(() => expect(screen.getByText(/扫码结果/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /保存并启动网关/ }));
+    await screen.findByTestId("feishu-enable-error");
+
+    // Switch writable backend in place via real runtime.applyConfigMigrationResult (no reload/event):
+    vi.mocked(putJSON).mockClear();
+    runtime.applyConfigMigrationResult({
+      ok: true,
+      apiBaseUrl: "http://127.0.0.1:49999",
+      gatewayUrl: "ws://127.0.0.1:49999/api/ws",
+      sessionToken: "tok-backend-b",
+      targetProfileName: "default",
+    } as never);
+
+    fireEvent.click(screen.getByRole("button", { name: "重试启用" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+
+    // 2. Weixin clear-Home retry bound to original fence:
+    cleanup();
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      dashboardApiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      sessionToken: "tok-a",
+      connectionMode: "managed",
+      nativeGateway: true,
+      currentProfile: "default",
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            {
+              id: "weixin",
+              name: "Weixin",
+              enabled: true,
+              configured: true,
+              home_channel: { chat_id: "old-weixin", name: "旧微信" },
+              env_vars: [],
+            },
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return { platforms: [] } as never;
+    });
+    vi.mocked(putJSON).mockResolvedValue({ ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never);
+    vi.mocked(deleteJSON).mockRejectedValueOnce(new Error('HTTP 503: {"detail":"busy"}'));
+
+    const wxState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home-a",
+      envPath: "/fake/home-a/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    }));
+    const wxApply = vi.fn(async () => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/fake/home-a/.env",
+      written: { WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••new", fingerprint: "sha256:newbot" } },
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState: wxState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply: wxApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <Provider store={createStore()}>
+        <QueryClientProvider client={qc2}>
+          <ConfirmProvider>
+            <MemoryRouter>
+              <WeixinRoute />
+            </MemoryRouter>
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await waitFor(() => expect(wxState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "newbot" } });
+    fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_new" } });
+    const wxSaveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
+    await waitFor(() => expect(wxSaveBtn.disabled).toBe(false));
+    fireEvent.click(wxSaveBtn);
+    await screen.findByTestId("weixin-home-clear-error");
+
+    vi.mocked(deleteJSON).mockClear();
+    vi.mocked(putJSON).mockClear();
+    runtime.applyConfigMigrationResult({
+      ok: true,
+      apiBaseUrl: "http://127.0.0.1:49999",
+      gatewayUrl: "ws://127.0.0.1:49999/api/ws",
+      sessionToken: "tok-backend-b",
+      targetProfileName: "default",
+    } as never);
+
+    fireEvent.click(screen.getByRole("button", { name: /重试/ }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.mocked(deleteJSON)).not.toHaveBeenCalled();
+    expect(vi.mocked(putJSON)).not.toHaveBeenCalled();
+  });
+
+  it("R3 P1-1 & P1-3 edge cases: Web Crypto unavailable falls back to replacement (pauses before apply), and unmount mid-DELETE never enables", async () => {
+    const putBodies: Array<unknown> = [];
+    let resolveDelete!: (v: unknown) => void;
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/messaging/platforms")) {
+        return {
+          platforms: [
+            {
+              id: "weixin",
+              name: "Weixin",
+              enabled: true,
+              configured: true,
+              home_channel: { chat_id: "old-weixin", name: "旧微信" },
+              env_vars: [],
+            },
+          ],
+        } as never;
+      }
+      if (path.startsWith("/api/pairing")) return { pending: [], approved: [] } as never;
+      if (path.startsWith("/api/messaging/channels")) return { profile: "default", platforms: [] } as never;
+      return { platforms: [] } as never;
+    });
+    vi.mocked(putJSON).mockImplementation(async (_path, body) => {
+      putBodies.push(body);
+      return { ok: true, platform: "weixin", hot_served: true, live: { applied: true } } as never;
+    });
+    vi.mocked(deleteJSON).mockImplementation(
+      () => new Promise((r) => { resolveDelete = r; }) as never,
+    );
+
+    const imOnboardingState = vi.fn(async () => ({
+      platform: "weixin",
+      currentProfile: "default",
+      hermesHome: "/fake/home",
+      envPath: "/fake/home/.env",
+      configured: {
+        WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••old", fingerprint: "sha256:oldbot" },
+        WEIXIN_TOKEN: { isSet: true, redactedValue: "••••old", fingerprint: "sha256:oldtok" },
+      },
+    }));
+    const imOnboardingApply = vi.fn(async () => ({
+      ok: true,
+      platform: "weixin",
+      currentProfile: "default",
+      envPath: "/fake/home/.env",
+      written: { WEIXIN_ACCOUNT_ID: { isSet: true, redactedValue: "wx_••new", fingerprint: "sha256:newbot" } },
+      restart: { requested: true, ok: true, message: "ok" },
+    }));
+    window.hermesDesktop = {
+      imOnboardingState,
+      imOnboardingBegin: vi.fn(),
+      imOnboardingPoll: vi.fn(),
+      imOnboardingApply,
+      backgroundStatus: vi.fn(async () => ({ activeTurns: 0, activeTurnsUnknown: false })),
+    } as unknown as typeof window.hermesDesktop;
+
+    // Stub crypto.subtle undefined to simulate unavailable Web Crypto.
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", {});
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <Provider store={createStore()}>
+          <QueryClientProvider client={qc}>
+            <ConfirmProvider>
+              <MemoryRouter>
+                <WeixinRoute />
+              </MemoryRouter>
+            </ConfirmProvider>
+          </QueryClientProvider>
+        </Provider>,
+      );
+
+      await waitFor(() => expect(imOnboardingState).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+      fireEvent.change(screen.getByLabelText(/微信接入账号/), { target: { value: "old_or_new_bot" } });
+      fireEvent.change(screen.getByLabelText(/微信接入口令/), { target: { value: "tok_x" } });
+      const saveBtn = screen.getByRole("button", { name: /保存并启动网关/ }) as HTMLButtonElement;
+      await waitFor(() => expect(saveBtn.disabled).toBe(false));
+      fireEvent.click(saveBtn);
+
+      // Must pause FIRST (PUT enabled:false), apply credentials, and start DELETE despite missing Web Crypto!
+      await waitFor(() => expect(vi.mocked(deleteJSON)).toHaveBeenCalledTimes(1));
+      expect(putBodies).toEqual([{ enabled: false }]);
+      expect(imOnboardingApply).toHaveBeenCalledTimes(1);
+
+      // Unmount mid-DELETE and then resolve DELETE -> Step 4 PUT enabled:true MUST NEVER run!
+      view.unmount();
+      resolveDelete({
+        ok: true,
+        profile: "default",
+        platform: "weixin",
+        home_channel: null,
+        reachability: { cron: false, send_message: false, notices: false },
+        reasons: {},
+        hot_served: true,
+        live: { applied: true },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(putBodies).toEqual([{ enabled: false }]);
+    } finally {
+      vi.stubGlobal("crypto", originalCrypto);
+    }
   });
 });

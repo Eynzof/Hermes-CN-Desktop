@@ -55,6 +55,8 @@ export interface HomeChannelWriteFence {
   dashboardApiBaseUrl: string;
   gatewayUrl: string;
   principal: string;
+  sessionToken: string;
+  currentProfile: string;
   nativeProfileGeneration: number | undefined;
   nativeBaseUrl: string | null;
   isAlive?: () => boolean;
@@ -77,6 +79,8 @@ export function captureWriteFence(isAlive?: () => boolean): HomeChannelWriteFenc
     dashboardApiBaseUrl: cfg?.dashboardApiBaseUrl ?? "",
     gatewayUrl: cfg?.gatewayUrl ?? "",
     principal: cfg?.principal ?? "",
+    sessionToken: cfg?.sessionToken ?? "",
+    currentProfile: cfg?.currentProfile ?? "",
     nativeProfileGeneration: cfg?.profileGeneration,
     nativeBaseUrl: normalizeHttpBaseUrl(cfg?.dashboardApiBaseUrl ?? cfg?.apiBaseUrl),
     isAlive,
@@ -107,6 +111,8 @@ export function isWriteFenceValid(fence: HomeChannelWriteFence): boolean {
   if ((cfg?.dashboardApiBaseUrl ?? "") !== fence.dashboardApiBaseUrl) return false;
   if ((cfg?.gatewayUrl ?? "") !== fence.gatewayUrl) return false;
   if ((cfg?.principal ?? "") !== fence.principal) return false;
+  if ((cfg?.sessionToken ?? "") !== fence.sessionToken) return false;
+  if ((cfg?.currentProfile ?? "") !== fence.currentProfile) return false;
   if (
     fence.nativeProfileGeneration !== undefined &&
     typeof cfg?.profileGeneration === "number" &&
@@ -177,6 +183,20 @@ async function assertNativeRuntimeFence(
     }
   }
   if (live.principal !== undefined && (live.principal ?? "") !== fence.principal) {
+    throw makeStaleAbortError();
+  }
+  if (
+    live.sessionToken !== undefined &&
+    fence.sessionToken !== "" &&
+    live.sessionToken !== fence.sessionToken
+  ) {
+    throw makeStaleAbortError();
+  }
+  if (
+    live.currentProfile !== undefined &&
+    fence.currentProfile !== "" &&
+    live.currentProfile !== fence.currentProfile
+  ) {
     throw makeStaleAbortError();
   }
   if (

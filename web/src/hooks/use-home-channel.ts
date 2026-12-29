@@ -251,11 +251,13 @@ export function useClearHomeChannel(options?: { profile?: string }) {
 
 export interface EnablePlatformVariables extends WriteFenceInput {
   profile?: string;
+  /** Defaults to `true`. Pass `false` to temporarily pause a platform without clearing credentials. */
+  enabled?: boolean;
 }
 
 /**
- * Restores `enabled: true` in Core's `config.yaml` for a platform after a deliberate
- * new/reconnect credential save (never invoked on policy-only edits).
+ * Updates `enabled` in Core's `config.yaml` for a platform without modifying `.env` credentials
+ * (used to restore `enabled: true` after deliberate reconnect or pause before lossless bot swap).
  */
 export function useEnableMessagingPlatform(platform: ImPlatform) {
   const qc = useQueryClient();
@@ -271,7 +273,7 @@ export function useEnableMessagingPlatform(platform: ImPlatform) {
       try {
         response = await putJSON(
           pinNativeWritePath(fence, buildUpdateMessagingPlatformUrl(platform, targetProfile)),
-          { enabled: true },
+          { enabled: input.enabled ?? true },
           MessagingPlatformUpdateResponse,
         );
       } catch (error) {

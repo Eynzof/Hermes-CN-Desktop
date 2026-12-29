@@ -27,6 +27,8 @@ import {
   isFenceAbortError,
   isWriteFenceValid,
   useEnableMessagingPlatform,
+  useHomeChannelConnectionScope,
+  type HomeChannelWriteFence,
 } from "@/hooks/use-home-channel";
 import { PairingRequests } from "@/components/pairing/pairing-requests";
 import {
@@ -190,6 +192,7 @@ export function FeishuRoute() {
 
 function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | undefined) => void }) {
   const activeProfile = useActiveProfileName();
+  const connectionScope = useHomeChannelConnectionScope();
   const gatewayStart = useGatewayStartControl();
   const stateQuery = useImOnboardingState("feishu");
   const statusQuery = useStatus();
@@ -212,7 +215,12 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   const [pollResult, setPollResult] = useState<ImOnboardingPollResult | null>(null);
   const [consumedFlowId, setConsumedFlowId] = useState<string | null>(null);
   const [result, setResult] = useState<ImOnboardingApplyResult | null>(null);
-  const [enableError, setEnableError] = useState<{ profile: string; message: string } | null>(null);
+  const [enableError, setEnableError] = useState<{
+    profile: string;
+    hermesHome?: string;
+    message: string;
+    fence: HomeChannelWriteFence;
+  } | null>(null);
   const [diagnosticPending, setDiagnosticPending] = useState(false);
   const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
   const qrAnchorRef = useRef<HTMLDivElement>(null);
@@ -229,6 +237,16 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   useLayoutEffect(() => {
     onObservedHome(observedHome);
   }, [observedHome, onObservedHome]);
+
+  useEffect(() => {
+    if (
+      enableError &&
+      (!isWriteFenceValid(enableError.fence) ||
+        (enableError.hermesHome && observedHome && observedHome !== enableError.hermesHome))
+    ) {
+      setEnableError(null);
+    }
+  }, [activeProfile, connectionScope, enableError, observedHome]);
 
   const configured = stateQuery.data?.configured ?? {};
   const savedDmPolicy: DmPolicy =
@@ -386,6 +404,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
     const submittedFlowId = canApplyQr ? flow?.flowId : undefined;
     const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
     const originProfile = knownProfile ?? activeProfile;
+    const expectedHome = (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome;
     setEnableError(null);
     apply.mutate({
       platform: "feishu",
@@ -393,7 +412,7 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
       manualCredentials: undefined,
       settings: settings(),
       restartGateway: true,
-      expectedHermesHome: (canApplyQr ? flowHomeRef.current : undefined) || stateQuery.data?.hermesHome,
+      expectedHermesHome: expectedHome,
     }, {
       onSuccess: (next) => {
         if (mountedRef.current) {
@@ -413,6 +432,8 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
               if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
               setEnableError({
                 profile: originProfile,
+                hermesHome: expectedHome,
+                fence: originFence,
                 message: textFromError(error) ?? "重新启用飞书失败",
               });
             });
@@ -422,15 +443,27 @@ function FeishuRouteInner({ onObservedHome }: { onObservedHome: (home: string | 
   };
   const retryEnable = async () => {
     if (!enableError || isRemote) return;
-    const originFence = captureHomeChannelWriteFence(() => mountedRef.current);
-    const targetProfile = enableError.profile;
+    const { fence: originFence, profile: targetProfile, hermesHome: expectedHome } = enableError;
+    // Strictly validate against the ORIGINAL failed operation's WriteFence (never re-capture).
+    if (
+      !isWriteFenceValid(originFence) ||
+      (expectedHome && observedHome && observedHome !== expectedHome)
+    ) {
+      setEnableError(null);
+      return;
+    }
     try {
       await enablePlatform.mutateAsync({ profile: targetProfile, fence: originFence });
       if (isWriteFenceValid(originFence)) setEnableError(null);
     } catch (error) {
-      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) return;
+      if (isFenceAbortError(error) || !isWriteFenceValid(originFence)) {
+        if (mountedRef.current) setEnableError(null);
+        return;
+      }
       setEnableError({
         profile: targetProfile,
+        hermesHome: expectedHome,
+        fence: originFence,
         message: textFromError(error) ?? "重新启用飞书失败",
       });
     }
