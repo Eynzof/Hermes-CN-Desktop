@@ -585,6 +585,11 @@ export function peekUiValue(key: string): unknown {
 
 const pendingWrites = new Set<Promise<unknown>>();
 let lastWriteError: unknown;
+
+export function hasPendingUiWrites(): boolean {
+  return debouncedWrites.size > 0 || pendingWrites.size > 0;
+}
+
 function trackWrite(promise: Promise<unknown> | undefined): void {
   if (!promise) return;
   pendingWrites.add(promise);
