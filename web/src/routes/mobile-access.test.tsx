@@ -516,4 +516,121 @@ describe("MobileAccessRoute", () => {
     // Online-only hub tabs must not leak into OfflineShell.
     expect(screen.queryByRole("tab", { name: "连接与访问" })).toBeNull();
   });
+
+  it("rejects trailing-dot localhost and IPv4-mapped IPv6 loopback/unspecified hosts in public and lan modes (R3-1)", () => {
+    const baseRaw = (webappAccess: webappApi.WebappAccessStatus): MobileAccessRawSnapshot => ({
+      webappAccess,
+      webappAccessError: null,
+      health: { ok: true, version: "1.0.3" },
+      status: { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] },
+      authProviders: [{ name: "basic", supports_password: true }],
+      authProvidersStatus: "ok",
+      profiles: ["default"],
+      pluginsHub: { plugins: [] },
+      pluginsHubState: "ok",
+    });
+
+    for (const badPublicUrl of [
+      "https://localhost.:9121",
+      "https://sub.localhost.:9121",
+      "https://[::ffff:127.0.0.1]:9121",
+      "https://[::ffff:7f00:1]:9121",
+      "https://[::ffff:7f01:0203]:9121",
+      "https://[::ffff:0.0.0.0]:9121",
+      "https://[::ffff:0:0]:9121",
+      "https://[0:0:0:0:0:ffff:7f00:1]:9121",
+    ]) {
+      const status: webappApi.WebappAccessStatus = {
+        ...publicHttpsStatus(),
+        public_url: badPublicUrl,
+        gateway: {
+          ...publicHttpsStatus().gateway,
+          public_url: badPublicUrl,
+        },
+      };
+      const report = buildMobileAccessReport(baseRaw(status), 3000);
+      expect(report.liveUrl, `expected ${badPublicUrl} to be rejected`).toBeNull();
+      expect(report.isHttpsUrl, `expected ${badPublicUrl} not isHttpsUrl`).toBe(false);
+      expect(report.addressIssue, `expected public-non-https for ${badPublicUrl}`).toBe("public-non-https");
+    }
+
+    for (const badLanHost of [
+      "localhost.",
+      "demo.localhost.",
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:0.0.0.0",
+      "::ffff:0:0",
+      "0.0.0.0",
+      "::",
+    ]) {
+      const status: webappApi.WebappAccessStatus = {
+        ...lanHttpStatus(),
+        lan_address: badLanHost,
+      };
+      const report = buildMobileAccessReport(baseRaw(status), 3000);
+      expect(report.liveUrl, `expected LAN host ${badLanHost} to be rejected`).toBeNull();
+      expect(report.addressIssue, `expected lan-missing for ${badLanHost}`).toBe("lan-missing");
+    }
+  });
+
+  it("immediately revokes stale URL, copy button, and QR during refresh while plugins/hub is still pending (R3-3)", async () => {
+    let releaseSlowHub!: () => void;
+    const slowHubPromise = new Promise<{ plugins: unknown[] }>((resolve) => {
+      releaseSlowHub = () => resolve({ plugins: [] });
+    });
+
+    vi.spyOn(webappApi, "fetchWebappAccessStatus")
+      .mockResolvedValueOnce(publicHttpsStatus())
+      .mockResolvedValueOnce({ enabled: true, mode: "lan", port: 9121 } as unknown as webappApi.WebappAccessStatus);
+
+    let callRound = 0;
+    vi.spyOn(transport, "fetchJSON").mockImplementation(async (path: string) => {
+      if (path === "/api/health") return { ok: true, version: "1.0.3" } as never;
+      if (path === "/api/status") return { version: "1.0.3", gateway_running: true, auth_required: true, auth_providers: ["basic"] } as never;
+      if (path === "/api/auth/providers") {
+        return (callRound === 0
+          ? { providers: [{ name: "basic", supports_password: true }] }
+          : { providers: [null] }) as never;
+      }
+      if (path === "/api/profiles") return { profiles: [{ name: "default" }] } as never;
+      if (path === "/api/dashboard/plugins/hub") {
+        if (callRound === 0) return { plugins: [] } as never;
+        return (await slowHubPromise) as never;
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderMobileAccess();
+    expect((await screen.findByTestId("mobile-access-live-url")).textContent).toBe(
+      "https://hermes.example.com",
+    );
+
+    // Expand QR while valid.
+    fireEvent.click(screen.getAllByRole("button", { name: "在手机浏览器打开中文网页版" })[0]!);
+    expect(await screen.findByTestId("mobile-webapp-browser-qr")).toBeTruthy();
+
+    // Start refresh with malformed webapp-access/status and a hung plugins/hub.
+    callRound = 1;
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+
+    // BEFORE plugins/hub resolves, stale URL, copy button, verified badge, and QR MUST already be revoked!
+    await waitFor(() => {
+      expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
+    expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
+    expect(screen.queryByText("HTTPS 已核验（电脑端）")).toBeNull();
+    // Static 4-step guide stays mounted throughout refresh.
+    expect(screen.getByTestId("mobile-guide-step-1")).toBeTruthy();
+    expect(screen.getByTestId("mobile-guide-step-4")).toBeTruthy();
+
+    // Releasing the slow hub settles cleanly with malformed address state.
+    releaseSlowHub();
+    await waitFor(() => {
+      expect(screen.getByTestId("mobile-diagnostic-address-tls").textContent).toContain("状态异常");
+    });
+    expect(screen.queryByTestId("mobile-access-live-url")).toBeNull();
+    expect(screen.queryByTestId("mobile-webapp-browser-qr")).toBeNull();
+  });
 });

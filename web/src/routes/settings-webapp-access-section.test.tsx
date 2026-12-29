@@ -443,4 +443,36 @@ describe("WebappAccessSection", () => {
     expect(await screen.findByTestId("mobile-access-dest")).toBeTruthy();
     expect(screen.getByTestId("webapp-loc").textContent).toBe("/mobile-access");
   });
+
+  it("hides copy button and phone QR when mode=lan has lan_address=null instead of encoding 127.0.0.1 (R3-2)", async () => {
+    vi.mocked(QRCode.toDataURL).mockClear();
+    const lanWithoutIp: api.WebappAccessStatus = {
+      ...servingLanStatus(9121),
+      lan_address: null,
+      gateway: {
+        state: "serving",
+        url: "http://127.0.0.1:9121",
+        bind_host: "0.0.0.0",
+        public_url: "",
+        auth_required: true,
+        auth_providers: ["basic"],
+        auth_verified: true,
+      },
+    };
+    vi.spyOn(api, "fetchWebappAccessStatus").mockResolvedValue(lanWithoutIp);
+
+    render(<WebappAccessSection pollDelayMs={1} />);
+
+    // Listener health stays visible and recovery/sign-out controls remain usable.
+    expect(await screen.findByText("已启用 · 密码鉴权运行中")).toBeTruthy();
+    expect(await screen.findByTestId("webapp-access-unshareable-hint")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "强制全部设备下线" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "停用远程访问" })).toBeTruthy();
+
+    // Loopback 127.0.0.1 must NEVER be displayed, copied, or QR-encoded for a phone.
+    expect(screen.queryByTestId("webapp-access-live-url")).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
+    expect(screen.queryByTestId("webapp-access-qr")).toBeNull();
+    expect(QRCode.toDataURL).not.toHaveBeenCalled();
+  });
 });

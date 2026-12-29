@@ -127,7 +127,11 @@ export function MobileAccessRoute({
       const controller = new AbortController();
       abortRef.current = controller;
       if (isManual) {
+        // Immediately revoke stale shareable address & QR as soon as a manual recheck
+        // starts so a slow diagnostic endpoint (e.g. plugins/hub) never leaves old QR/URL active.
         setRefreshing(true);
+        setShowBrowserQr(false);
+        setQrDataUrl(null);
         setFeedback(null);
       } else {
         setLoading(true);
@@ -136,6 +140,25 @@ export function MobileAccessRoute({
         const next = await fetchMobileAccessDiagnostics({
           signal: controller.signal,
           canFetchWebappAccess: canQueryWebappAccess,
+          onAddressSettled: (resolved) => {
+            if (controller.signal.aborted) return;
+            if (!resolved.url) {
+              setShowBrowserQr(false);
+              setQrDataUrl(null);
+              setReport((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      liveUrl: null,
+                      isHttpsUrl: false,
+                      isLanHttpUrl: false,
+                      isLiveServing: resolved.isLiveServing,
+                      addressIssue: resolved.issue,
+                    }
+                  : prev,
+              );
+            }
+          },
         });
         if (!controller.signal.aborted) {
           setReport(next);
@@ -173,7 +196,9 @@ export function MobileAccessRoute({
     };
   }, [runDiagnostics]);
 
-  const liveUrl = isOffline ? null : (report?.liveUrl ?? null);
+  const liveUrl = isOffline || refreshing ? null : (report?.liveUrl ?? null);
+  const showVerifiedHttps = !refreshing && Boolean(report?.isHttpsUrl && liveUrl);
+  const showVerifiedLanHttp = !refreshing && Boolean(report?.isLanHttpUrl && liveUrl);
 
   useEffect(() => {
     let active = true;
@@ -218,8 +243,9 @@ export function MobileAccessRoute({
     void openExternalUrl(liveUrl);
   };
 
-  const unverifiedAddressMessage =
-    report?.addressIssue === "lan-missing"
+  const unverifiedAddressMessage = refreshing
+    ? "正在重新核验远程访问状态与地址，核验完成前已暂时隐藏旧的连接地址与二维码..."
+    : report?.addressIssue === "lan-missing"
       ? "当前已启用局域网模式，但未检测到可用的局域网 IP 地址（本机回环地址 127.0.0.1 无法被手机访问），已隐藏复制与扫码入口。请检查网络后重新检测，或改用 Tailscale Serve / 受信任的 HTTPS 地址。"
       : report?.addressIssue === "public-non-https"
         ? "当前自定义远程地址不是有效的 https:// 外部地址，已隐藏复制与扫码入口。请前往「远程网页访问」更正为受信任的 https:// 地址。"
@@ -302,34 +328,38 @@ export function MobileAccessRoute({
                   <div className={s.heroPanel} data-testid="mobile-address-panel">
                     <div className={s.heroLabelRow}>
                       <span className={s.heroLabel}>
-                        {report?.isHttpsUrl
+                        {showVerifiedHttps
                           ? "推荐的 HTTPS 地址"
-                          : report?.isLanHttpUrl
+                          : showVerifiedLanHttp
                             ? "当前局域网地址（纯 HTTP）"
                             : "连接地址"}
                       </span>
                       <Badge
                         tone={
-                          report?.isHttpsUrl
-                            ? "success"
-                            : report?.isLanHttpUrl ||
-                                report?.addressIssue === "lan-missing" ||
-                                report?.addressIssue === "public-non-https" ||
-                                report?.addressIssue === "malformed"
-                              ? "warning"
-                              : "neutral"
+                          refreshing
+                            ? "info"
+                            : showVerifiedHttps
+                              ? "success"
+                              : showVerifiedLanHttp ||
+                                  report?.addressIssue === "lan-missing" ||
+                                  report?.addressIssue === "public-non-https" ||
+                                  report?.addressIssue === "malformed"
+                                ? "warning"
+                                : "neutral"
                         }
                         size="sm"
                       >
-                        {report?.isHttpsUrl
-                          ? "HTTPS 已核验（电脑端）"
-                          : report?.isLanHttpUrl
-                            ? "局域网 HTTP"
-                            : report?.addressIssue === "lan-missing"
-                              ? "局域网地址不可用"
-                              : report?.addressIssue === "public-non-https"
-                                ? "地址需为 HTTPS"
-                                : "未配置或未核验"}
+                        {refreshing
+                          ? "正在重新核验"
+                          : showVerifiedHttps
+                            ? "HTTPS 已核验（电脑端）"
+                            : showVerifiedLanHttp
+                              ? "局域网 HTTP"
+                              : report?.addressIssue === "lan-missing"
+                                ? "局域网地址不可用"
+                                : report?.addressIssue === "public-non-https"
+                                  ? "地址需为 HTTPS"
+                                  : "未配置或未核验"}
                       </Badge>
                     </div>
 

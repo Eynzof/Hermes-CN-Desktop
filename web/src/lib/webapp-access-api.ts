@@ -117,16 +117,145 @@ function effectiveUrlPort(parsed: URL): number {
   return Number.NaN;
 }
 
+function normalizeHostToken(raw: string): string {
+  const noBrackets = raw.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const noZone = noBrackets.split("%", 1)[0] ?? "";
+  return noZone.replace(/\.+$/, "");
+}
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) return null;
+    octets.push(value);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function parseIpv6Groups(host: string): number[] | null {
+  if (!host.includes(":")) return null;
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSegment = (segment: string): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (i === tokens.length - 1 && token.includes(".")) {
+        const octets = parseIpv4Octets(token);
+        if (!octets) return null;
+        groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(token)) return null;
+        groups.push(parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+
+  const left = parseSegment(halves[0]!);
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseSegment(halves[1]!);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function embeddedIpv4FirstOctet(groups: readonly number[]): number | null {
+  const isV4Mapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff;
+  const isV4Translated =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0xffff &&
+    groups[5] === 0;
+  const isV4Compatible =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    (groups[6] !== 0 || (groups[7] !== 0 && groups[7] !== 1));
+  if (!isV4Mapped && !isV4Translated && !isV4Compatible) return null;
+  return (groups[6]! >> 8) & 0xff;
+}
+
 function isLoopbackBindHost(raw: string): boolean {
-  const host = raw.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const host = normalizeHostToken(raw);
   if (!host) return false;
-  return (
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.startsWith("127.")
-  );
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) return ipv4[0] === 127;
+  if (host.startsWith("127.")) return true;
+  const ipv6 = parseIpv6Groups(host);
+  if (ipv6) {
+    const isIpv6Loopback = ipv6.slice(0, 7).every((g) => g === 0) && ipv6[7] === 1;
+    if (isIpv6Loopback) return true;
+    return embeddedIpv4FirstOctet(ipv6) === 127;
+  }
+  return false;
+}
+
+/**
+ * True for any loopback or unspecified host (including trailing-dot DNS root
+ * `localhost.`, IPv4 `127.0.0.0/8` & `0.0.0.0/8`, IPv6 `::1` & `::`, and
+ * IPv4-mapped/translated/compatible IPv6 forms such as `::ffff:7f00:1`,
+ * `::ffff:127.0.0.1`, `::ffff:0:0`, `::ffff:0.0.0.0`).
+ */
+export function isLoopbackOrUnspecifiedHost(raw: string): boolean {
+  const host = normalizeHostToken(raw);
+  if (!host) return true;
+  if (isLoopbackBindHost(host)) return true;
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4) return ipv4[0] === 0;
+  if (host === "0.0.0.0" || host.startsWith("0.")) return true;
+  const ipv6 = parseIpv6Groups(host);
+  if (ipv6) {
+    if (ipv6.every((g) => g === 0)) return true;
+    const firstOctet = embeddedIpv4FirstOctet(ipv6);
+    if (firstOctet === 0 || firstOctet === 127) return true;
+  }
+  return false;
+}
+
+function formatHostForUrl(rawHost: string): string {
+  const trimmed = rawHost.trim().replace(/^\[|\]$/g, "");
+  return trimmed.includes(":") ? `[${trimmed}]` : trimmed;
+}
+
+export type ShareableWebappUrlIssue =
+  | "none"
+  | "lan-missing"
+  | "public-non-https"
+  | "restart-required"
+  | "malformed"
+  | "unverified"
+  | "disabled";
+
+export interface ShareableWebappUrlResolution {
+  url: string | null;
+  isLiveServing: boolean;
+  isHttps: boolean;
+  isLanHttp: boolean;
+  issue: ShareableWebappUrlIssue;
 }
 
 function normalizeShareablePublicUrl(rawUrl: string): string {
@@ -216,6 +345,137 @@ export function resolveLiveWebappUrl(
       : `http://${status.lan_address}:${status.port}`;
   }
   return status.gateway.url ?? null;
+}
+
+/**
+ * Resolve a phone/remote-shareable URL without ever falling back to local
+ * loopback or unspecified addresses (`127.0.0.1`, `localhost.`, `[::ffff:7f00:1]`,
+ * `0.0.0.0`, `::`, etc.). Enforces non-loopback `https://` for `public` mode
+ * and a concrete non-loopback `lan_address` for `lan` mode.
+ */
+export function resolveShareableWebappUrl(
+  status: WebappAccessStatus | null | undefined,
+  options: { fetchError?: string | null; expectedProvider?: "basic" | "nous" } = {},
+): ShareableWebappUrlResolution {
+  const { fetchError = null, expectedProvider = "basic" } = options;
+  if (fetchError === "malformed_response") {
+    return { url: null, isLiveServing: false, isHttps: false, isLanHttp: false, issue: "malformed" };
+  }
+  if (
+    !status ||
+    typeof status !== "object" ||
+    !status.gateway ||
+    typeof status.gateway !== "object"
+  ) {
+    return {
+      url: null,
+      isLiveServing: false,
+      isHttps: false,
+      isLanHttp: false,
+      issue: fetchError ? "unverified" : "disabled",
+    };
+  }
+  if (status.restart_required === true) {
+    return {
+      url: null,
+      isLiveServing: false,
+      isHttps: false,
+      isLanHttp: false,
+      issue: "restart-required",
+    };
+  }
+  if (!verifyWebappServing(status, expectedProvider)) {
+    return {
+      url: null,
+      isLiveServing: false,
+      isHttps: false,
+      isLanHttp: false,
+      issue: status.enabled ? "unverified" : "disabled",
+    };
+  }
+
+  if (status.mode === "public") {
+    const rawPublic = typeof status.public_url === "string" ? status.public_url.trim() : "";
+    try {
+      const parsed = new URL(rawPublic);
+      if (parsed.protocol !== "https:" || isLoopbackOrUnspecifiedHost(parsed.hostname)) {
+        return {
+          url: null,
+          isLiveServing: true,
+          isHttps: false,
+          isLanHttp: false,
+          issue: "public-non-https",
+        };
+      }
+      return {
+        url: normalizeShareablePublicUrl(rawPublic),
+        isLiveServing: true,
+        isHttps: true,
+        isLanHttp: false,
+        issue: "none",
+      };
+    } catch {
+      return {
+        url: null,
+        isLiveServing: true,
+        isHttps: false,
+        isLanHttp: false,
+        issue: "public-non-https",
+      };
+    }
+  }
+
+  if (status.mode === "lan") {
+    const rawLan = typeof status.lan_address === "string" ? status.lan_address.trim() : "";
+    if (!rawLan || isLoopbackOrUnspecifiedHost(rawLan)) {
+      return {
+        url: null,
+        isLiveServing: true,
+        isHttps: false,
+        isLanHttp: false,
+        issue: "lan-missing",
+      };
+    }
+    const hostPart = formatHostForUrl(rawLan);
+    const candidate = status.port === 80 ? `http://${hostPart}` : `http://${hostPart}:${status.port}`;
+    try {
+      const parsed = new URL(candidate);
+      if (
+        parsed.protocol !== "http:" ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== "/" ||
+        parsed.search ||
+        parsed.hash ||
+        isLoopbackOrUnspecifiedHost(parsed.hostname)
+      ) {
+        return {
+          url: null,
+          isLiveServing: true,
+          isHttps: false,
+          isLanHttp: false,
+          issue: "lan-missing",
+        };
+      }
+      return {
+        url: candidate,
+        isLiveServing: true,
+        isHttps: false,
+        isLanHttp: true,
+        issue: "none",
+      };
+    } catch {
+      return {
+        url: null,
+        isLiveServing: true,
+        isHttps: false,
+        isLanHttp: false,
+        issue: "lan-missing",
+      };
+    }
+  }
+
+  return { url: null, isLiveServing: false, isHttps: false, isLanHttp: false, issue: "disabled" };
 }
 
 export function extractApiErrorMessage(error: unknown, fallback: string): string {

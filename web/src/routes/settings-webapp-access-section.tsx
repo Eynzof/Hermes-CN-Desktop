@@ -8,7 +8,7 @@ import {
   extractApiErrorMessage,
   fetchWebappAccessStatus,
   resetWebappAccess,
-  resolveLiveWebappUrl,
+  resolveShareableWebappUrl,
   setWebappAccessPassword,
   signOutWebappAccess,
   startWebappAccess,
@@ -147,7 +147,11 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
     void refresh();
   }, [refresh]);
 
-  const liveUrl = resolveLiveWebappUrl(status);
+  const shareableAddress = resolveShareableWebappUrl(status, {
+    fetchError: fetchFailed ? "fetch_failed" : null,
+    expectedProvider: "basic",
+  });
+  const liveUrl = shareableAddress.url;
 
   useEffect(() => {
     let active = true;
@@ -528,19 +532,29 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
           </div>
         )}
 
-        {isLive && liveUrl && (
+        {isLive && (
           <div className={s.liveRow} data-testid="webapp-access-live-panel">
             <div className={s.liveInfo}>
-              <div className={s.urlBox} data-testid="webapp-access-live-url">
-                {liveUrl}
-              </div>
+              {liveUrl ? (
+                <div className={s.urlBox} data-testid="webapp-access-live-url">
+                  {liveUrl}
+                </div>
+              ) : (
+                <Alert tone="warning" size="sm" data-testid="webapp-access-unshareable-hint">
+                  {shareableAddress.issue === "public-non-https"
+                    ? "当前自定义远程地址不是有效的非回环 https:// 地址，已隐藏复制地址与手机扫码二维码。请更正为受信任的 https:// 地址并保存生效。"
+                    : "当前已启用局域网监听，但未检测到可用的局域网 IP 地址（本机回环地址 127.0.0.1 无法被其他手机访问），已隐藏复制地址与手机扫码二维码。请检查电脑网络后点击「刷新状态」，或切换为自定义 HTTPS 地址。"}
+                </Alert>
+              )}
               <div className={s.hint}>
                 登录账号：{status?.basic_auth_username || username} · 监听端口：{status?.port}
               </div>
               <div className={s.actions}>
-                <Button variant="solid" tone="accent" size="sm" onClick={() => void handleCopyUrl()}>
-                  复制地址
-                </Button>
+                {liveUrl && (
+                  <Button variant="solid" tone="accent" size="sm" onClick={() => void handleCopyUrl()}>
+                    复制地址
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"
@@ -571,7 +585,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
                 {SIGN_OUT_HONESTY_NOTE}
               </div>
             </div>
-            {qrDataUrl && (
+            {liveUrl && qrDataUrl && (
               <div className={s.qrBox}>
                 <img
                   className={s.qrImage}

@@ -1,7 +1,9 @@
 import { fetchJSON } from "@/lib/transport";
 import {
   fetchWebappAccessStatus,
-  verifyWebappServing,
+  resolveShareableWebappUrl,
+  type ShareableWebappUrlIssue,
+  type ShareableWebappUrlResolution,
   type WebappAccessStatus,
 } from "@/lib/webapp-access-api";
 
@@ -10,14 +12,7 @@ export const MOBILE_PUSH_PLUGIN_NAME = "hermes-mobile-app-connector";
 
 export type DiagnosticLevel = "pass" | "warn" | "fail" | "info";
 export type PluginsHubReadState = "ok" | "not_found" | "error";
-export type MobileAddressIssue =
-  | "none"
-  | "lan-missing"
-  | "public-non-https"
-  | "restart-required"
-  | "malformed"
-  | "unverified"
-  | "disabled";
+export type MobileAddressIssue = ShareableWebappUrlIssue;
 
 export interface MobileDiagnosticItem {
   id: "core-version" | "auth-provider" | "address-tls" | "profiles" | "push-plugin";
@@ -98,34 +93,6 @@ export function compareSemverTriplet(
 
 function isHttpStatusError(error: unknown, code: number): boolean {
   return error instanceof Error && new RegExp(`\\bHTTP\\s+${code}\\b`).test(error.message);
-}
-
-function isLoopbackOrUnspecifiedHost(rawHost: string): boolean {
-  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host) return true;
-  return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "127.0.0.1" ||
-    host.startsWith("127.") ||
-    host === "::1" ||
-    host === "0:0:0:0:0:0:0:1" ||
-    host === "0.0.0.0" ||
-    host === "::"
-  );
-}
-
-function normalizeShareableSubpath(parsed: URL): string {
-  if (parsed.pathname && parsed.pathname !== "/" && !parsed.pathname.endsWith("/")) {
-    parsed.pathname = `${parsed.pathname}/`;
-    return parsed.toString();
-  }
-  return parsed.toString().replace(/\/$/, (slash) => (parsed.pathname === "/" ? "" : slash));
-}
-
-function formatHostForUrl(rawHost: string): string {
-  const trimmed = rawHost.trim().replace(/^\[|\]$/g, "");
-  return trimmed.includes(":") ? `[${trimmed}]` : trimmed;
 }
 
 function sanitizeWebappAccessStatus(raw: unknown): {
@@ -245,106 +212,17 @@ export function resolveShareableMobileAddress(
   isLanHttpUrl: boolean;
   issue: MobileAddressIssue;
 } {
-  if (webappAccessError === "malformed_response") {
-    return { liveUrl: null, isLiveServing: false, isHttpsUrl: false, isLanHttpUrl: false, issue: "malformed" };
-  }
-  if (!status || !isRecord(status) || !isRecord(status.gateway)) {
-    return {
-      liveUrl: null,
-      isLiveServing: false,
-      isHttpsUrl: false,
-      isLanHttpUrl: false,
-      issue: webappAccessError ? "unverified" : "disabled",
-    };
-  }
-  if (status.restart_required === true) {
-    return { liveUrl: null, isLiveServing: false, isHttpsUrl: false, isLanHttpUrl: false, issue: "restart-required" };
-  }
-  if (!verifyWebappServing(status, "basic")) {
-    return {
-      liveUrl: null,
-      isLiveServing: false,
-      isHttpsUrl: false,
-      isLanHttpUrl: false,
-      issue: status.enabled ? "unverified" : "disabled",
-    };
-  }
-
-  if (status.mode === "public") {
-    const rawPublic = typeof status.public_url === "string" ? status.public_url.trim() : "";
-    try {
-      const parsed = new URL(rawPublic);
-      if (parsed.protocol !== "https:" || isLoopbackOrUnspecifiedHost(parsed.hostname)) {
-        return {
-          liveUrl: null,
-          isLiveServing: true,
-          isHttpsUrl: false,
-          isLanHttpUrl: false,
-          issue: "public-non-https",
-        };
-      }
-      return {
-        liveUrl: normalizeShareableSubpath(parsed),
-        isLiveServing: true,
-        isHttpsUrl: true,
-        isLanHttpUrl: false,
-        issue: "none",
-      };
-    } catch {
-      return {
-        liveUrl: null,
-        isLiveServing: true,
-        isHttpsUrl: false,
-        isLanHttpUrl: false,
-        issue: "public-non-https",
-      };
-    }
-  }
-
-  if (status.mode === "lan") {
-    const rawLan = typeof status.lan_address === "string" ? status.lan_address.trim() : "";
-    if (!rawLan || isLoopbackOrUnspecifiedHost(rawLan)) {
-      // Never fall back to `gateway.url` (typically 127.0.0.1 loopback) for a phone QR/copy action.
-      return {
-        liveUrl: null,
-        isLiveServing: true,
-        isHttpsUrl: false,
-        isLanHttpUrl: false,
-        issue: "lan-missing",
-      };
-    }
-    const hostPart = formatHostForUrl(rawLan);
-    const candidate = status.port === 80 ? `http://${hostPart}` : `http://${hostPart}:${status.port}`;
-    try {
-      const parsed = new URL(candidate);
-      if (parsed.protocol !== "http:" || isLoopbackOrUnspecifiedHost(parsed.hostname)) {
-        return {
-          liveUrl: null,
-          isLiveServing: true,
-          isHttpsUrl: false,
-          isLanHttpUrl: false,
-          issue: "lan-missing",
-        };
-      }
-      return {
-        liveUrl: candidate,
-        isLiveServing: true,
-        isHttpsUrl: false,
-        isLanHttpUrl: true,
-        issue: "none",
-      };
-    } catch {
-      return {
-        liveUrl: null,
-        isLiveServing: true,
-        isHttpsUrl: false,
-        isLanHttpUrl: false,
-        issue: "lan-missing",
-      };
-    }
-  }
-
-  return { liveUrl: null, isLiveServing: false, isHttpsUrl: false, isLanHttpUrl: false, issue: "disabled" };
+  const resolved = resolveShareableWebappUrl(status, {
+    fetchError: webappAccessError,
+    expectedProvider: "basic",
+  });
+  return {
+    liveUrl: resolved.url,
+    isLiveServing: resolved.isLiveServing,
+    isHttpsUrl: resolved.isHttps,
+    isLanHttpUrl: resolved.isLanHttp,
+    issue: resolved.issue,
+  };
 }
 
 function resolveBestCoreVersion(
@@ -640,16 +518,47 @@ export function buildMobileAccessReport(
 export interface FetchMobileDiagnosticsOptions {
   signal?: AbortSignal;
   canFetchWebappAccess?: boolean;
+  /** Fired immediately when `/api/webapp-access/status` settles, before slower probes like `plugins/hub`. */
+  onAddressSettled?: (resolution: ShareableWebappUrlResolution) => void;
 }
 
 export async function fetchMobileAccessDiagnostics(
   options: FetchMobileDiagnosticsOptions = {},
 ): Promise<MobileAccessDiagnosticsReport> {
-  const { signal, canFetchWebappAccess = true } = options;
+  const { signal, canFetchWebappAccess = true, onAddressSettled } = options;
 
-  const [webappRes, healthRes, statusRes, providersRes, profilesRes, pluginsHubRes] =
+  const webappPromise = (
+    canFetchWebappAccess ? fetchWebappAccessStatus() : Promise.resolve(null)
+  ).then(
+    (value) => {
+      const parsed = sanitizeWebappAccessStatus(value);
+      if (!signal?.aborted) {
+        onAddressSettled?.(
+          resolveShareableWebappUrl(parsed.status, {
+            fetchError: parsed.error,
+            expectedProvider: "basic",
+          }),
+        );
+      }
+      return parsed;
+    },
+    (reason) => {
+      const error = reason instanceof Error ? reason.message : "unavailable";
+      if (!signal?.aborted) {
+        onAddressSettled?.(
+          resolveShareableWebappUrl(null, {
+            fetchError: error,
+            expectedProvider: "basic",
+          }),
+        );
+      }
+      return { status: null, error };
+    },
+  );
+
+  const [webappParsed, healthRes, statusRes, providersRes, profilesRes, pluginsHubRes] =
     await Promise.allSettled([
-      canFetchWebappAccess ? fetchWebappAccessStatus() : Promise.resolve(null),
+      webappPromise,
       fetchJSON<unknown>("/api/health", { signal }),
       fetchJSON<unknown>("/api/status", { signal }),
       fetchJSON<unknown>("/api/auth/providers", { signal }),
@@ -657,16 +566,9 @@ export async function fetchMobileAccessDiagnostics(
       fetchJSON<unknown>("/api/dashboard/plugins/hub", { signal }),
     ]);
 
-  let webappAccess: WebappAccessStatus | null = null;
-  let webappAccessError: string | null = null;
-  if (webappRes.status === "fulfilled") {
-    const parsed = sanitizeWebappAccessStatus(webappRes.value);
-    webappAccess = parsed.status;
-    webappAccessError = parsed.error;
-  } else {
-    webappAccessError =
-      webappRes.reason instanceof Error ? webappRes.reason.message : "unavailable";
-  }
+  const webappAccess = webappParsed.status === "fulfilled" ? webappParsed.value.status : null;
+  const webappAccessError =
+    webappParsed.status === "fulfilled" ? webappParsed.value.error : "unavailable";
 
   let authProviders: MobileAuthProvider[] | null = null;
   let authProvidersStatus: MobileAccessRawSnapshot["authProvidersStatus"] = "unconfigured";
