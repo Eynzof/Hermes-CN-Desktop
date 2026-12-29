@@ -390,8 +390,8 @@ function nudged<T>(write: Promise<T>, board?: string): Promise<T> {
   });
 }
 
-export const patchTask = (id: string, patch: Record<string, unknown>) =>
-  nudged(kanbanRest(withBoard(`/tasks/${id}`), { method: "PATCH", body: patch }));
+export const patchTask = (id: string, patch: Record<string, unknown>, board?: string) =>
+  nudged(kanbanRest(withBoard(`/tasks/${id}`, {}, board), { method: "PATCH", body: patch }), board);
 
 export const createTask = (body: Record<string, unknown>) =>
   nudged(kanbanRest<{ task: KanbanTask | null; warning?: string }>(withBoard("/tasks"), { method: "POST", body }));
@@ -410,21 +410,21 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
   );
 
 // 不带 author：内核自己署名（登录身份，否则内核所在机器的账户）。
-export const addComment = (id: string, body: string) =>
-  kanbanRest(withBoard(`/tasks/${id}/comments`), { method: "POST", body: { body } });
+export const addComment = (id: string, body: string, board?: string) =>
+  kanbanRest(withBoard(`/tasks/${id}/comments`, {}, board), { method: "POST", body: { body } });
 
-export const reassignTask = (id: string, profile: string) => {
+export const reassignTask = (id: string, profile: string, board?: string) => {
   // On canonical native-HTTP gateways, body["profile"] is intercepted by native_http.py's
   // tenant scope check; use the additive assignee_profile field (Core P-193).
   const useAssigneeField = isExplicitProfileRouting() || getGatewayClient().isCanonicalGateway;
   const body = useAssigneeField
     ? { assignee_profile: profile, reclaim_first: true }
     : { profile, reclaim_first: true };
-  return nudged(kanbanRest(withBoard(`/tasks/${id}/reassign`), { method: "POST", body }));
+  return nudged(kanbanRest(withBoard(`/tasks/${id}/reassign`, {}, board), { method: "POST", body }), board);
 };
 
-export const reclaimTask = (id: string) =>
-  nudged(kanbanRest(withBoard(`/tasks/${id}/reclaim`), { method: "POST", body: {} }));
+export const reclaimTask = (id: string, board?: string) =>
+  nudged(kanbanRest(withBoard(`/tasks/${id}/reclaim`, {}, board), { method: "POST", body: {} }), board);
 
 /** 看板的项目和它所属的智能体（'' / '' = 不绑项目）。 */
 export interface BoardProjectChoice {
@@ -444,8 +444,8 @@ export const createBoard = (slug: string, name: string, project?: BoardProjectCh
   });
 
 /** 辅助模型粗估一个任务（token 数 + 复杂度）。会调模型，只在用户点了才发。 */
-export const estimateTask = (id: string) =>
-  kanbanRest<TaskEstimate>(withBoard(`/tasks/${id}/estimate`), { method: "POST", body: {} });
+export const estimateTask = (id: string, board?: string) =>
+  kanbanRest<TaskEstimate>(withBoard(`/tasks/${id}/estimate`, {}, board), { method: "POST", body: {} });
 
 export const estimateNew = (title: string, body: string) =>
   kanbanRest<TaskEstimate>("/estimate", { method: "POST", body: { title, body: body || undefined } });
@@ -558,4 +558,5 @@ export const autoDescribeProfile = (name: string) =>
 /** 内核单个附件的上限（kanban_db.KANBAN_ATTACHMENT_MAX_BYTES，25 MiB）；超过的在前端就拦下，不读进内存。 */
 export const KANBAN_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 
-export const uploadAttachment = (id: string, file: File) => uploadKanbanAttachment(id, $boardSlug.get(), file);
+export const uploadAttachment = (id: string, file: File, board?: string) =>
+  uploadKanbanAttachment(id, board !== undefined ? board : $boardSlug.get(), file);

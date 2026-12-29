@@ -1285,4 +1285,75 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(openBrowserMock.mock.calls[0]?.[0]).toContain("/doc.html");
     expect(openBrowserMock.mock.calls[0]?.[0]).not.toContain("/style.css");
   });
+
+  it("P2-2: in non-sandbox / Gateway Webapp mode, switching back to 预览 after selecting style.css renders doc.html instead of raw CSS", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "local", backendReady: true };
+    delete window.hermesDesktop;
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("path=style.css")) {
+        return {
+          slug: "webapp-html",
+          version: 1,
+          path: "style.css",
+          mime_type: "text/css",
+          size_bytes: 20,
+          encoding: "utf-8",
+          content: "body { color: red; }",
+          sha256: "css1",
+        };
+      }
+      return {
+        slug: "webapp-html",
+        version: 1,
+        path: "doc.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Rendered HTML Entry</h1>",
+        sha256: "html1",
+      };
+    });
+
+    const multiPage: ArtifactDetail = {
+      slug: "webapp-html",
+      title: "Webapp 多文件页面",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 52,
+      file_count: 2,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+      versions: [{ version: 1, label: null, entry_file: "doc.html", file_count: 2, size_bytes: 52, sha256: "v1", created_at: "2026-12-29T00:00:00Z" }],
+      current_files: [
+        { path: "doc.html", mime_type: "text/html", size_bytes: 32, sha256: "html1" },
+        { path: "style.css", mime_type: "text/css", size_bytes: 20, sha256: "css1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiPage} profile="default" />);
+    const initialIframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(initialIframe.getAttribute("srcdoc")).toContain("Rendered HTML Entry");
+
+    // Select style.css (switches to 源码), then switch back to 预览 -> iframe MUST render doc.html, NOT CSS!
+    fireEvent.click(screen.getByRole("button", { name: "style.css" }));
+    expect(await screen.findByText(/body \{ color: red; \}/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /预览/ }));
+    const backIframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(backIframe.getAttribute("srcdoc")).toContain("Rendered HTML Entry");
+    expect(backIframe.getAttribute("srcdoc")).not.toContain("body { color: red; }");
+  });
 });

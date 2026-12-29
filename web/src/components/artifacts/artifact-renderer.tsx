@@ -233,14 +233,24 @@ export function ArtifactRenderer({
   );
   const sandboxInfo = isSandboxCompatible ? (sandboxQuery.data ?? null) : null;
 
+  const canToggleSource = canToggleArtifactSourceView(kind);
+  const effectiveView: ArtifactViewMode =
+    kind === "code" ? "source" : canToggleSource ? view : "preview";
+  const pageEntryPath =
+    kind === "page" && !/\.html?$/i.test(activePath) ? entryFile : activePath;
+  const previewPath =
+    kind === "page" && effectiveView === "preview" ? pageEntryPath : activePath;
+
   // Fetch textual/binary content when needed (for source view, text renderers, or export fallback).
+  // In page preview mode (e.g. Gateway Webapp fallback without desktop sandbox), load the HTML entry
+  // file rather than a non-HTML sibling such as style.css; source view & Save As still target activePath.
   const needsContent =
     Boolean(slug) &&
-    (view === "source" ||
+    (effectiveView === "source" ||
       isTextualContentKind(kind) ||
       (kind === "image" && !sandboxInfo));
 
-  const contentQuery = useArtifactContent(slug, activeVersion, activePath, {
+  const contentQuery = useArtifactContent(slug, activeVersion, previewPath, {
     enabled: needsContent,
     profile: artifactProfile,
   });
@@ -254,14 +264,6 @@ export function ArtifactRenderer({
     }
     return null;
   }, [contentQuery.data, inlineDraft, slug]);
-
-  const canToggleSource = canToggleArtifactSourceView(kind);
-  const effectiveView: ArtifactViewMode =
-    kind === "code" ? "source" : canToggleSource ? view : "preview";
-  const pageEntryPath =
-    kind === "page" && !/\.html?$/i.test(activePath) ? entryFile : activePath;
-  const previewPath =
-    kind === "page" && effectiveView === "preview" ? pageEntryPath : activePath;
 
   const streamUrl = useMemo(() => {
     if (!slug) return null;
@@ -344,7 +346,7 @@ export function ArtifactRenderer({
         ? activePath.split("/").pop() || sanitizeExportFilename(title, ext)
         : sanitizeExportFilename(title, ext);
 
-      if (contentQuery.data) {
+      if (contentQuery.data && previewPath === activePath) {
         const base64 =
           contentQuery.data.encoding === "base64"
             ? contentQuery.data.content
@@ -354,7 +356,7 @@ export function ArtifactRenderer({
         return;
       }
 
-      if (textContent !== null) {
+      if (textContent !== null && previewPath === activePath) {
         const saved = await saveArtifactExportFile(
           filename,
           encodeUtf8ToBase64(textContent),

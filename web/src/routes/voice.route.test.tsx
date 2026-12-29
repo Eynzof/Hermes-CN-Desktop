@@ -891,15 +891,19 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /确认清除/ }));
     await waitFor(() => expect(mockDeleteJSON).toHaveBeenCalledTimes(1));
 
-    // P1-1: While DELETE is pending, test/save/provider/key-input controls must be disabled and cannot auto-save!
+    // P1-1 & P2-1: While DELETE is pending, test/save/provider/key-input AND experience controls must be disabled!
     const ttsTestBtn = screen.getByRole("button", { name: "试听" }) as HTMLButtonElement;
     const sttTestBtn = screen.getByRole("button", { name: "测试识别" }) as HTMLButtonElement;
     const xaiProviderBtn = screen.getByRole("button", { name: /xAI Grok STT/ }) as HTMLButtonElement;
     const sttInputPending = screen.getAllByLabelText("API Key")[0] as HTMLInputElement;
+    const autoTtsToggle = screen.getByRole("button", { name: "自动朗读回复" }) as HTMLButtonElement;
+    const maxRecInput = screen.getByLabelText("最长录音时长") as HTMLInputElement;
     expect(ttsTestBtn.disabled).toBe(true);
     expect(sttTestBtn.disabled).toBe(true);
     expect(xaiProviderBtn.disabled).toBe(true);
     expect(sttInputPending.disabled).toBe(true);
+    expect(autoTtsToggle.disabled).toBe(true);
+    expect(maxRecInput.disabled).toBe(true);
     fireEvent.click(ttsTestBtn);
     fireEvent.click(xaiProviderBtn);
     expect(mockPutJSON).not.toHaveBeenCalled();

@@ -29,7 +29,15 @@ beforeEach(() => {
       if (path.startsWith("/dispatch")) return {} as T;
       return write(path, opts.body);
     }
-    if (path === "/boards") return { boards: [{ slug: "default", name: "默认看板" }], current: "default" } as T;
+    if (path === "/boards")
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+          { slug: "team", name: "团队看板" },
+        ],
+        current: "default",
+      } as T;
     if (path === "/orchestration") return { default_assignee: "" } as T;
     if (path === "/profiles") return { profiles: [] } as T;
     return detail(path.split("/")[2].split("?")[0], runningTask) as T;
@@ -52,8 +60,8 @@ function mount(running = false, onClose?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板" }], current: "default" });
   for (const id of ["one", "two"]) {
-    client.setQueryData(taskKey("local", "", id), detail(id, running));
-    client.setQueryData(logKey("local", "", id), { exists: id === "one", content: id === "one" ? "log-1" : "" });
+    client.setQueryData(taskKey("local", "default", id), detail(id, running));
+    client.setQueryData(logKey("local", "default", id), { exists: id === "one", content: id === "one" ? "log-1" : "" });
   }
   render(
     <QueryClientProvider client={client}>
@@ -78,7 +86,7 @@ it("switching from a log to a cached related task returns to comments and resets
 it("falls back to comments if the current task loses its log", async () => {
   const client = mount();
   fireEvent.click(screen.getByRole("tab", { name: "执行进程日志" }));
-  act(() => { client.setQueryData(logKey("local", "", "one"), { exists: false, content: "" }); });
+  act(() => { client.setQueryData(logKey("local", "default", "one"), { exists: false, content: "" }); });
   await waitFor(() => expect(screen.queryByRole("tablist", { name: "讨论区" })).toBeNull());
   expect(screen.getByRole("textbox", { name: "添加评论…" })).toBeTruthy();
 });
@@ -112,7 +120,9 @@ it("retries a failed reclaim without posting the same note twice", async () => {
   fireEvent.click(requeue());
   await waitFor(() => expect(screen.queryByDisplayValue("请重跑")).toBeNull());
   expect(write.mock.calls.map(([path]) => path)).toEqual([
-    "/tasks/one/comments", "/tasks/one/reclaim", "/tasks/one/reclaim",
+    "/tasks/one/comments?board=default",
+    "/tasks/one/reclaim?board=default",
+    "/tasks/one/reclaim?board=default",
   ]);
 });
 
@@ -141,7 +151,7 @@ it("keeps an edited description on PATCH failure and leaves edit mode after retr
   await waitFor(() => expect(screen.getByDisplayValue<HTMLTextAreaElement>("新描述").disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "描述" })).toBeNull());
-  expect(write).toHaveBeenLastCalledWith("/tasks/one", { body: "新描述" });
+  expect(write).toHaveBeenLastCalledWith("/tasks/one?board=default", { body: "新描述" });
 });
 
 it("requires useConfirm before deleting inside TaskDrawer, preserves draft context on cancel/error, and guards pending double clicks", async () => {
@@ -210,11 +220,26 @@ it("requires useConfirm before deleting inside TaskDrawer, preserves draft conte
   expect(write.mock.calls.every(([path]) => path === "/tasks/one?board=default")).toBe(true);
 });
 
-it("disables drawer close button during pending delete and cancels delete if board changes while confirm dialog is open", async () => {
+it("disables drawer close button during pending delete, isolates cache/draft by boardSlug, and cancels delete if board changes or is re-imported", async () => {
   const onClose = vi.fn();
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
-  client.setQueryData(taskKey("local", "", "one"), detail("one", false));
-  client.setQueryData(logKey("local", "", "one"), { exists: false, content: "" });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  client.setQueryData(boardsKey("local"), {
+    boards: [
+      { slug: "default", name: "默认看板" },
+      { slug: "copy", name: "副本看板" },
+      { slug: "team", name: "团队看板" },
+    ],
+    current: "default",
+  });
+  const detailA = { ...detail("one", false), task: { ...detail("one", false).task, title: "Original A", body: "A 正文" } };
+  const detailB = { ...detail("one", false), task: { ...detail("one", false).task, title: "Copy B", body: "B 正文" } };
+  const detailTeam = { ...detail("one", false), task: { ...detail("one", false).task, title: "Team Old", body: "T 正文" } };
+  client.setQueryData(taskKey("local", "default", "one"), detailA);
+  client.setQueryData(taskKey("local", "copy", "one"), detailB);
+  client.setQueryData(taskKey("local", "team", "one"), detailTeam);
+  client.setQueryData(logKey("local", "default", "one"), { exists: false, content: "" });
+  client.setQueryData(logKey("local", "copy", "one"), { exists: false, content: "" });
+  client.setQueryData(logKey("local", "team", "one"), { exists: false, content: "" });
 
   let resolveDelete!: () => void;
   write.mockImplementationOnce(
@@ -232,10 +257,17 @@ it("disables drawer close button during pending delete and cancels delete if boa
     </QueryClientProvider>,
   );
 
-  // 1. Confirm open -> boardSlug prop switches to "copy" before confirming -> must cancel without DELETE.
+  // P0-1: Drawer shows Original A on "default"; dirty its description draft then switch to "copy".
+  expect(screen.getByRole("heading", { name: "Original A" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "编辑描述" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "描述" }), { target: { value: "A 未保存草稿" } });
+
+  // 1. Confirm open on "default" -> boardSlug prop switches to "copy" before confirming -> cancels without DELETE,
+  //    AND drawer immediately displays Copy B (not stale Original A) with clean description editor!
   fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
   const dlg1 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  expect(dlg1.textContent).toContain("Original A");
   rerender(
     <QueryClientProvider client={client}>
       <ConfirmProvider>
@@ -246,11 +278,50 @@ it("disables drawer close button during pending delete and cancels delete if boa
   fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
   await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
   expect(write).not.toHaveBeenCalled();
+  expect(screen.getByRole("heading", { name: "Copy B" })).toBeTruthy();
+  expect(screen.queryByDisplayValue("A 未保存草稿")).toBeNull();
 
-  // 2. Confirm on "copy" -> DELETE carries ?board=copy AND top-right close button is disabled while pending.
+  // P0-2: On "team", board disappears from /boards then is re-imported with same slug "team" while confirm is open -> MUST cancel!
+  rerender(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" boardSlug="team" onOpen={() => {}} onClose={onClose} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole("heading", { name: "Team Old" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlgTeam = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  await act(async () => {
+    client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板" }], current: "default" });
+  });
+  await act(async () => {
+    client.setQueryData(boardsKey("local"), {
+      boards: [
+        { slug: "default", name: "默认看板" },
+        { slug: "copy", name: "副本看板" },
+        { slug: "team", name: "团队看板（重导入）" },
+      ],
+      current: "default",
+    });
+  });
+  fireEvent.click(within(dlgTeam).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(write).not.toHaveBeenCalled();
+
+  // 2. Switch to "copy", confirm delete -> dialog says Copy B, DELETE carries ?board=copy AND close button disabled while pending.
+  rerender(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={onClose} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
   fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
   const dlg2 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  expect(dlg2.textContent).toContain("Copy B");
   fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
   await waitFor(() => expect(write).toHaveBeenCalledWith("/tasks/one?board=copy", undefined));
 
@@ -263,4 +334,52 @@ it("disables drawer close button during pending delete and cancels delete if boa
     resolveDelete();
   });
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+});
+
+it("P1: pairs GET and PATCH/write requests under the same explicit ?board=default even on implicit active board", async () => {
+  const reads: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method && opts.method !== "GET") {
+      if (path.startsWith("/dispatch")) return {} as T;
+      return write(path, opts.body);
+    }
+    reads.push(path);
+    if (path === "/boards")
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.startsWith("/tasks/one/log")) return { exists: false, size_bytes: 0, content: "", truncated: false } as T;
+    return {
+      ...detail("one", false),
+      task: { ...detail("one", false).task, title: "Default Task", body: "旧描述" },
+    } as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["running", "done"]} id="one" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Default Task" })).toBeTruthy();
+  expect(reads).toContain("/tasks/one?board=default");
+  expect(reads.some((p) => p === "/tasks/one")).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "编辑描述" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "描述" }), { target: { value: "更新后的默认板描述" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledWith("/tasks/one?board=default", { body: "更新后的默认板描述" }),
+  );
 });

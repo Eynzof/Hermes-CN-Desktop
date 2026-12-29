@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
-import { $boardSlug, $introDismissed, __setKanbanRestForTests } from "@/lib/kanban/api";
+import { $boardSlug, $introDismissed, __setKanbanRestForTests, boardsKey } from "@/lib/kanban/api";
 import { $kanbanToasts } from "@/lib/kanban/toast";
 import type { KanbanBoard } from "@/lib/kanban/types";
 import { KanbanBoardPage, lanePhaseSignature, moveCard, prunedLaneOverrides, removeCard } from "./board";
@@ -563,6 +563,105 @@ describe("看板页", () => {
     expect(deletedPaths).toEqual(["/tasks/t_ready1?board=default"]);
 
     resolveSingle();
+  });
+
+  it("P0-2：显式选中看板被删后又以同 slug 重导入，旧单条/批量确认框失效不误删；路由卸载时旧确认也不发 DELETE", async () => {
+    restore();
+    const deletedPaths: string[] = [];
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (path === "/boards")
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 3 },
+            { slug: "team", name: "团队看板", total: 3 },
+          ],
+          current: "default",
+        } as T;
+      if (path.startsWith("/board")) return BOARD as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+    $kanbanToasts.set([]);
+    $boardSlug.set("team");
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderWithShell = (showBoard: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            {showBoard ? <KanbanBoardPage /> : <div data-testid="other-route">其他页面</div>}
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(renderWithShell(true));
+    const card = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "整理周报" });
+
+    // 1. 打开单条删除确认框 -> team 从 /boards 消失后又被同 slug 重导入 -> 点确认必须中止！
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlg1 = await screen.findByRole("dialog");
+
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" });
+    });
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 3 },
+          { slug: "team", name: "重导入团队看板", total: 3 },
+        ],
+        current: "default",
+      });
+    });
+
+    fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toHaveLength(0);
+
+    // 2. 打开批量删除确认框 -> team 从 /boards 消失又重导入 -> 点确认必须中止！
+    const card2 = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "整理周报" });
+    fireEvent.contextMenu(card2);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dlg2 = await screen.findByRole("dialog");
+
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" });
+    });
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 3 },
+          { slug: "team", name: "再次重导入", total: 3 },
+        ],
+        current: "default",
+      });
+    });
+
+    fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toHaveLength(0);
+
+    // 3. 打开卡片删除确认框 -> 路由切走卸载 KanbanBoardPage -> 点确认绝不发 DELETE！
+    const card3 = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "整理周报" });
+    fireEvent.contextMenu(card3);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlg3 = await screen.findByRole("dialog");
+    rerender(renderWithShell(false));
+    expect(screen.getByTestId("other-route")).toBeTruthy();
+
+    fireEvent.click(within(dlg3).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deletedPaths).toHaveLength(0);
   });
 });
 

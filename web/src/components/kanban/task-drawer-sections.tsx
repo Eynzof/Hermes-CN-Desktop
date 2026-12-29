@@ -98,17 +98,25 @@ export function AttachmentsSection({
 }
 
 /** 用辅助模型粗估 token 数和复杂度（从不估钱）。会调模型，所以要点了才发。 */
-export function EstimateSection({ id }: { id: string }) {
+export function EstimateSection({
+  boardSlug,
+  id,
+  onEstimate,
+}: {
+  boardSlug?: string;
+  id: string;
+  onEstimate?: () => Promise<TaskEstimate>;
+}) {
   const [result, setResult] = useState<null | TaskEstimate>(null);
   const est = useMutation({
-    mutationFn: () => estimateTask(id),
+    mutationFn: () => (onEstimate ? onEstimate() : estimateTask(id, boardSlug)),
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
     onSuccess: (r) => {
       if (r.ok) setResult(r);
       else kanbanNotify({ kind: "warning", message: r.reason || K.couldNotEstimate });
     },
   });
-  useEffect(() => setResult(null), [id]);
+  useEffect(() => setResult(null), [boardSlug, id]);
   return (
     <Section label={K.estimate}>
       {result?.ok ? (

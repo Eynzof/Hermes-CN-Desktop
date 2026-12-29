@@ -149,17 +149,20 @@ function ProviderFields({
   draft,
   schema,
   elevenLabsVoices,
+  disabled = false,
   onDraftChange,
 }: {
   provider?: VoiceProviderMeta;
   draft: VoiceSettingsDraft;
   schema: ConfigSchemaResponse;
   elevenLabsVoices?: ElevenLabsVoicesResponse | null;
+  disabled?: boolean;
   onDraftChange?: (draft: VoiceSettingsDraft) => void;
 }) {
   if (!provider || provider.configKeys.length === 0) return null;
 
   const updateValue = (key: string, value: string | boolean | number) => {
+    if (disabled) return;
     onDraftChange?.({
       ...draft,
       values: { ...draft.values, [key]: value },
@@ -185,6 +188,7 @@ function ProviderFields({
                 className={s.toggle}
                 data-on={Boolean(value) ? "true" : undefined}
                 aria-label={label}
+                disabled={disabled}
                 onClick={() => updateValue(key, !Boolean(value))}
               />
             </div>
@@ -198,6 +202,7 @@ function ProviderFields({
                 id={`voice-field-${key}`}
                 className={s.select}
                 value={String(value ?? "")}
+                disabled={disabled}
                 onChange={(event) => updateValue(key, event.target.value)}
               >
                 <option value="">使用默认值</option>
@@ -210,6 +215,7 @@ function ProviderFields({
                 id={`voice-field-${key}`}
                 className={s.input}
                 value={String(value ?? "")}
+                disabled={disabled}
                 placeholder={VOICE_FIELD_PLACEHOLDERS[key] ?? "使用默认值"}
                 onChange={(event) => {
                   const nextValue = field?.type === "number" && event.target.value.trim()
@@ -370,6 +376,7 @@ export function VoiceSettingsView({
             provider={sttProvider}
             draft={draft}
             schema={schema}
+            disabled={isClearing}
             onDraftChange={onDraftChange}
           />
 
@@ -430,6 +437,7 @@ export function VoiceSettingsView({
             draft={draft}
             schema={schema}
             elevenLabsVoices={elevenLabsVoices}
+            disabled={isClearing}
             onDraftChange={onDraftChange}
           />
 
@@ -475,6 +483,7 @@ export function VoiceSettingsView({
               className={s.toggle}
               data-on={draft.sttEnabled ? "true" : undefined}
               aria-label="启用语音识别"
+              disabled={isClearing}
               onClick={() => onDraftChange?.({ ...draft, sttEnabled: !draft.sttEnabled })}
             />
           </div>
@@ -488,6 +497,7 @@ export function VoiceSettingsView({
               className={s.toggle}
               data-on={draft.autoTts ? "true" : undefined}
               aria-label="自动朗读回复"
+              disabled={isClearing}
               onClick={() => onDraftChange?.({ ...draft, autoTts: !draft.autoTts })}
             />
           </div>
@@ -502,6 +512,7 @@ export function VoiceSettingsView({
               min={1}
               max={600}
               value={draft.maxRecordingSeconds}
+              disabled={isClearing}
               onChange={(event) => onDraftChange?.({ ...draft, maxRecordingSeconds: Number(event.target.value) })}
               aria-label="最长录音时长"
               style={{ width: 120 }}

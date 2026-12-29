@@ -18,6 +18,7 @@ import { columnLabel, K } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import { columnTone, type KanbanTask } from "@/lib/kanban/types";
 import { useConfirm } from "@/lib/use-confirm";
+import type { BoardOwnershipSnapshot, KanbanBoardOwnership } from "./board-ownership";
 import {
   $pendingTaskDeletes,
   bulkTaskDeleteConfirmSpec,
@@ -35,19 +36,19 @@ import s from "./kanban.module.css";
  * 逐个应用、报告部分失败，失败的卡片保持选中。
  */
 export function SelectionBar({
-  boardSlug,
   columns,
   onClear,
   onDeletedIds,
   onDone,
+  ownership,
   selected,
   tasks,
 }: {
-  boardSlug: string;
   columns: string[];
   onClear: () => void;
-  onDeletedIds?: (ids: string[], boardSlug: string) => void;
-  onDone: (failed: string[], boardSlug?: string) => void;
+  onDeletedIds?: (ids: string[], snapshot: BoardOwnershipSnapshot) => void;
+  onDone: (failed: string[], snapshot?: BoardOwnershipSnapshot) => void;
+  ownership: KanbanBoardOwnership;
   selected: ReadonlySet<string>;
   /** 看板上的卡片，批量完成时看哪些已有结果。 */
   tasks: ReadonlyMap<string, KanbanTask>;
@@ -59,8 +60,6 @@ export function SelectionBar({
   const pendingTaskDeletes = useAtomValue($pendingTaskDeletes);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const confirmingDeleteRef = useRef(false);
-  const boardSlugRef = useRef(boardSlug);
-  boardSlugRef.current = boardSlug;
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -72,7 +71,7 @@ export function SelectionBar({
   const finish = (
     failed: Array<{ error?: string; id: string }>,
     totalCount = selected.size,
-    targetBoardSlug?: string,
+    snapshot?: BoardOwnershipSnapshot,
   ) => {
     void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
     void qc.invalidateQueries({ queryKey: boardsKey(scope) });
@@ -82,7 +81,7 @@ export function SelectionBar({
         message: K.bulkFailed(failed.length, totalCount, failed[0].error ?? K.refused),
       });
     }
-    onDone(failed.map((f) => f.id), targetBoardSlug);
+    onDone(failed.map((f) => f.id), snapshot);
   };
 
   const bulk = useMutation({
@@ -122,25 +121,33 @@ export function SelectionBar({
 
   // 内核没有批量删除，逐个按显式 boardSlug 删，部分失败同样处理。
   const bulkDelete = useMutation({
-    mutationFn: async ({ ids, targetBoardSlug }: { ids: string[]; targetBoardSlug: string; locks: string[] }) => {
-      const settled = await Promise.allSettled(ids.map((id) => deleteTask(id, targetBoardSlug)));
+    mutationFn: async ({
+      ids,
+      snapshot,
+    }: {
+      ids: string[];
+      snapshot: BoardOwnershipSnapshot;
+      locks: string[];
+    }) => {
+      const settled = await Promise.allSettled(ids.map((id) => deleteTask(id, snapshot.boardSlug)));
       const failed = ids.flatMap((id, i) => {
         const result = settled[i];
         return result.status === "rejected" ? [{ error: errText(result.reason), id }] : [];
       });
       const failedSet = new Set(failed.map((entry) => entry.id));
       const deletedIds = ids.filter((id) => !failedSet.has(id));
-      return { failed, deletedIds, total: ids.length, targetBoardSlug };
+      return { failed, deletedIds, total: ids.length, snapshot };
     },
-    onSuccess: ({ failed, deletedIds, total, targetBoardSlug }) => {
-      if (deletedIds.length > 0) onDeletedIds?.(deletedIds, targetBoardSlug);
-      finish(failed, total, targetBoardSlug);
+    onSuccess: ({ failed, deletedIds, total, snapshot }) => {
+      if (deletedIds.length > 0) onDeletedIds?.(deletedIds, snapshot);
+      finish(failed, total, snapshot);
     },
     onSettled: (_data, _err, vars) => {
       releaseTaskDeleteLocks(vars.locks);
     },
   });
 
+  const boardSlug = ownership.boardSlug;
   const hasLockedSelection =
     Boolean(boardSlug) &&
     [...selected].some((id) => pendingTaskDeletes.has(taskDeleteLockKey(boardSlug, id)));
@@ -164,26 +171,26 @@ export function SelectionBar({
 
   const requestBulkDelete = async () => {
     if (deleteBusy || confirmingDeleteRef.current || selected.size === 0) return;
-    const targetBoardSlug = boardSlugRef.current.trim();
-    if (!targetBoardSlug) {
+    const snapshot = ownership.capture();
+    if (!snapshot) {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
     const ids = [...selected];
-    if (ids.some((id) => isTaskDeleteLocked(targetBoardSlug, id))) return;
+    if (ids.some((id) => isTaskDeleteLocked(snapshot.boardSlug, id))) return;
     const runningCount = ids.filter((id) => tasks.get(id)?.status === "running").length;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
       const ok = await confirm(bulkTaskDeleteConfirmSpec(ids.length, runningCount));
-      if (!ok || !mountedRef.current) return;
-      if (boardSlugRef.current.trim() !== targetBoardSlug) {
-        kanbanNotify({ kind: "info", message: "当前看板已切换，已取消删除。" });
+      if (!ok || !mountedRef.current || !ownership.isMounted()) return;
+      if (!ownership.isValid(snapshot)) {
+        kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
         return;
       }
-      const locks = tryAcquireTaskDeleteLocks(targetBoardSlug, ids);
+      const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, ids);
       if (!locks) return;
-      bulkDelete.mutate({ ids, targetBoardSlug, locks });
+      bulkDelete.mutate({ ids, snapshot, locks });
     } finally {
       confirmingDeleteRef.current = false;
       if (mountedRef.current) setConfirmingDelete(false);
