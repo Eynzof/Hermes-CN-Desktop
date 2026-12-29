@@ -1,5 +1,4 @@
-//! Windows control transport. Path normalization and peer policy are pure so
-//! Unix CI exercises the same decisions as the native client.
+//! Core names pipes by canonical home. Scope the home by edition, never change the wire prefix.
 use sha2::{Digest, Sha256};
 
 pub fn normalize_windows_pipe_home(canonical: &str) -> String {

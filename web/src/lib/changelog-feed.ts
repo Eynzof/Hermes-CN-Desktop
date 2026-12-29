@@ -7,7 +7,7 @@ import { fetchExternalJSON } from "./transport";
  * Served from `https://desktop.hermesagent.org.cn/config/changelog.json` with a
  * bundled Chinese release history snapshot for instant offline rendering.
  */
-export const CHANGELOG_FEED_URL = "https://desktop.hermesagent.org.cn/config/changelog.json";
+export const CHANGELOG_FEED_URL = __DESKTOP_IDENTITY__.changelogUrl;
 export const CHANGELOG_FEED_CACHE_KEY = "hermes.changelog-feed.v2";
 
 const MAX_RELEASES = 20;
@@ -413,6 +413,7 @@ export function getChangelogReleases(
 }
 
 export async function fetchChangelogFeed(url = CHANGELOG_FEED_URL): Promise<ChangelogFeed> {
+  if (!url) return BUNDLED_CHANGELOG_FEED;
   const raw = await fetchExternalJSON<unknown>(url, { headers: { Accept: "application/json" } });
   const parsed = parseChangelogFeed(raw);
   if (!parsed) throw new Error("更新日志数据格式无效");

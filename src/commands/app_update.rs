@@ -21,6 +21,7 @@ use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
 use url::Url;
 
 use crate::error::AppError;
+use crate::identity::APP_IDENTITY;
 use crate::state::AppState;
 #[cfg(test)]
 use crate::state::DashboardHandle;
@@ -32,11 +33,6 @@ const SHELL_UPDATE_TOKEN_ENV: &str = "HERMES_SHELL_UPDATE_TOKEN";
 const MANIFEST_SOURCE: &str = "cloudflare-control";
 const PRIMARY_DOWNLOAD_SOURCE: &str = "cloudflare-cache";
 const FALLBACK_DOWNLOAD_SOURCE: &str = "github-release";
-const PRIMARY_DOWNLOAD_HOSTS: &[&str] = &[
-    "hot-update-download.hermesagent.org.cn",
-    "hot-update-download-staging.hermesagent.org.cn",
-    "dl-desktop.hermesagent.org.cn",
-];
 const UPDATER_CACHE_DIR: &str = "desktop-updater-cache";
 const PENDING_RECORD_FILE: &str = "pending.json";
 #[cfg(target_os = "windows")]
@@ -354,6 +350,7 @@ fn updater_endpoint(config: &UpdateConfig) -> Result<(Url, Duration), String> {
 }
 
 fn events_endpoint(config: &UpdateConfig) -> Result<Url, String> {
+    crate::update_config::validate_shell_updater_endpoint(&config.shell_updater_endpoint)?;
     let raw = config
         .shell_updater_endpoint
         .trim()
@@ -435,8 +432,12 @@ fn report_event(
 fn build_updater(app: &AppHandle) -> Result<(Updater, UpdateConfig), String> {
     let config = resolved_config()?;
     let (endpoint, timeout) = updater_endpoint(&config)?;
+    if APP_IDENTITY.updater_pubkey.is_empty() {
+        return Err("壳更新未配置签名验证公钥".into());
+    }
     let mut builder = app
         .updater_builder()
+        .pubkey(APP_IDENTITY.updater_pubkey)
         .target(updater_target(
             std::env::consts::OS,
             tauri::utils::platform::bundle_type(),
@@ -523,17 +524,17 @@ fn validate_github_fallback_url(metadata: &ShellUpdateMetadata) -> Result<Url, S
         .map(|items| items.collect::<Vec<_>>())
         .unwrap_or_default();
     let valid = segments.len() == 6
-        && segments[0] == "Eynzof"
-        && segments[1] == "Hermes-CN-Desktop"
+        && APP_IDENTITY.matches_repository(segments[0], segments[1])
         && segments[2] == "releases"
         && segments[3] == "download"
         && segments[4] == metadata.github_release_tag
         && !segments[5].is_empty()
         && !segments[5].contains('%');
     if !valid {
-        return Err(
-            "githubFallbackUrl 必须指向 Eynzof/Hermes-CN-Desktop 的固定 tag 单层资产".to_string(),
-        );
+        return Err(format!(
+            "githubFallbackUrl 必须指向 {} 的固定 tag 单层资产",
+            APP_IDENTITY.update_repository
+        ));
     }
     Ok(url)
 }
@@ -552,7 +553,7 @@ fn validate_primary_download_url(
         .map(|items| items.collect::<Vec<_>>())
         .unwrap_or_default();
     let valid = primary.scheme() == "https"
-        && PRIMARY_DOWNLOAD_HOSTS.contains(&primary.host_str().unwrap_or_default())
+        && APP_IDENTITY.allows_download_host(primary.host_str().unwrap_or_default())
         && primary.username().is_empty()
         && primary.password().is_none()
         && primary.query().is_none()

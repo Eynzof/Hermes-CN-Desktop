@@ -66,6 +66,7 @@ fn is_reserved(key: &str) -> bool {
         }
     };
     RESERVED_KEYS.iter().copied().any(matches)
+        || matches(crate::identity::APP_IDENTITY.runtime_root_env)
         || key.starts_with(RESERVED_PREFIX)
         || (cfg!(windows) && key.to_ascii_uppercase().starts_with(RESERVED_PREFIX))
 }

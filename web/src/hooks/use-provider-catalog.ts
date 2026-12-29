@@ -16,8 +16,7 @@ import {
 // the remote catalog lands after the on-mount fetch.
 
 /** 远端目录默认源。构建时可用 VITE_HERMES_PROVIDER_CATALOG_URL 覆盖。 */
-const DEFAULT_PROVIDER_CATALOG_URL =
-  "https://desktop.hermesagent.org.cn/api/provider-catalog.json";
+const DEFAULT_PROVIDER_CATALOG_URL = __DESKTOP_IDENTITY__.providerCatalogUrl;
 
 function resolveCatalogUrl(): string {
   const override = import.meta.env.VITE_HERMES_PROVIDER_CATALOG_URL;
@@ -42,9 +41,11 @@ export function useProviderCatalog(): UseProviderCatalogResult {
   const [message, setMessage] = useState("");
 
   const refresh = async () => {
+    const url = resolveCatalogUrl();
+    if (!url) return;
     setRefreshing(true);
     try {
-      const remote = await fetchRemoteProviderCatalog(resolveCatalogUrl());
+      const remote = await fetchRemoteProviderCatalog(url);
       const merged = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, remote);
       setCatalog(merged);
       setMessage(`服务商预设已更新到 ${merged.version}`);

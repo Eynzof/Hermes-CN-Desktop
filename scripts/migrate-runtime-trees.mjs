@@ -6,6 +6,7 @@
  * Safe to run multiple times. Does not delete version directories.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { resolveAppIdentity } from "./app-identity.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -19,7 +20,7 @@ function dataDir() {
   return process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share");
 }
 
-const base = join(dataDir(), "cn.org.hermesagent.desktop");
+const base = join(dataDir(), resolveAppIdentity().runtime_dir_name);
 const production = join(base, "runtime");
 const dev = join(base, "dev-runtime");
 const current = join(production, "current.json");

@@ -188,9 +188,8 @@ fn try_acquire_named_mutex() -> Result<(), bool> {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     let root = runtime::runtime_root();
-    let root_str = root.to_string_lossy();
-    let safe_name = root_str.replace("\\", "_").replace(":", "");
-    let wide: Vec<u16> = OsStr::new(&format!("Local\\HermesDesktop_{safe_name}"))
+    let name = crate::identity::APP_IDENTITY.windows_mutex_name(&root);
+    let wide: Vec<u16> = OsStr::new(&name)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();

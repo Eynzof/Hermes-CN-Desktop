@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { resolveAppIdentity, webIdentity } from "../scripts/app-identity.mjs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { execFileSync, execSync } from "node:child_process";
@@ -408,12 +409,15 @@ function hermesSessionArchivePlugin(): Plugin {
   };
 }
 
+const identity = resolveAppIdentity();
+
 export default defineConfig({
   // Packaged Tauri builds load web/dist through a custom protocol, so asset
   // URLs must stay relative instead of resolving to tauri://localhost/assets/*.
   base: "./",
   plugins: [react(), hermesTokenPlugin(), hermesSessionLogPlugin(), hermesSessionArchivePlugin()],
   define: {
+    __DESKTOP_IDENTITY__: JSON.stringify(webIdentity(identity)),
     "import.meta.env.VITE_HERMES_BUILD_COMMIT": JSON.stringify(gitShortCommit()),
     "import.meta.env.VITE_HERMES_BUILD_DATE": JSON.stringify(gitCommitDate()),
     "import.meta.env.VITE_HERMES_DESKTOP_VERSION": JSON.stringify(desktopAppVersion()),

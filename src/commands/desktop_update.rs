@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-const DESKTOP_UPDATE_MANIFEST_URL: &str = "https://desktop.hermesagent.org.cn/latest.json";
+const DESKTOP_UPDATE_MANIFEST_URL: &str = crate::identity::APP_IDENTITY.release_manifest_url;
 const DESKTOP_UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 
 static DESKTOP_UPDATE_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -74,6 +74,15 @@ async fn fetch_desktop_update_manifest_from(
     manifest_url: &str,
 ) -> DesktopUpdateManifestFetchResult {
     let checked_at_ms = now_ms();
+    if manifest_url.is_empty() {
+        return DesktopUpdateManifestFetchResult {
+            ok: false,
+            manifest_url: String::new(),
+            manifest: None,
+            error: Some("未配置桌面更新清单".into()),
+            checked_at_ms,
+        };
+    }
     let response = match client
         .get(manifest_url)
         .header(reqwest::header::ACCEPT, "application/json")

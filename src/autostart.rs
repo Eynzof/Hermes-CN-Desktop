@@ -140,8 +140,8 @@ mod platform {
     use super::{remove_file, write_file, Entry, AUTOSTART_ARG};
     use std::path::{Path, PathBuf};
 
-    const LABEL: &str = "cn.org.hermesagent.desktop.autostart";
-    const BUNDLE_ID: &str = "cn.org.hermesagent.desktop";
+    const LABEL: &str = crate::identity::APP_IDENTITY.autostart_label;
+    const BUNDLE_ID: &str = crate::identity::APP_IDENTITY.app_identifier;
 
     #[link(name = "ServiceManagement", kind = "framework")]
     extern "C" {}
@@ -233,7 +233,10 @@ mod platform {
 
     fn file() -> Result<PathBuf, String> {
         dirs::config_dir()
-            .map(|dir| dir.join("autostart/hermes-agent-cn-desktop.desktop"))
+            .map(|dir| {
+                dir.join("autostart")
+                    .join(crate::identity::APP_IDENTITY.linux_autostart_file)
+            })
             .ok_or_else(|| "找不到用户配置目录".into())
     }
 
@@ -250,7 +253,7 @@ mod platform {
         }
         let exec = exec.replace('\\', "\\\\");
         format!(
-            "[Desktop Entry]\nType=Application\nName=Hermes Agent CN Desktop\nExec=\"{exec}\" {AUTOSTART_ARG}\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName={}\nExec=\"{exec}\" {AUTOSTART_ARG}\nTerminal=false\n", crate::identity::APP_IDENTITY.product_name
         )
     }
 
@@ -308,7 +311,7 @@ mod platform {
     use winreg::RegKey;
 
     /// 卸载程序也按这个名字清理（installer/nsis/hooks.nsh）。
-    const VALUE: &str = "HermesAgentCNDesktop";
+    const VALUE: &str = crate::identity::APP_IDENTITY.windows_run_value;
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const APPROVED: &str =
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";

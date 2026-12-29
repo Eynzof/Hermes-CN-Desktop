@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { cargoIdentity, community, prepareTauriConfig, renderWindowsScripts, resolveAppIdentity } from "./app-identity.mjs";
 import test from "node:test";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -645,4 +646,138 @@ test("constrained PowerShell permits a fresh install and protects an existing co
   writeFileSync(target, "existing");
   assert.equal(run("Inspect"), 13);
   assert.equal(readFileSync(target, "utf8"), "existing");
+});
+
+const customBuild = {
+  HERMES_DESKTOP_APP_IDENTIFIER: "org.example.reader",
+  HERMES_DESKTOP_PRODUCT_NAME: "Example Reader",
+  HERMES_DESKTOP_RUNTIME_DIR_NAME: "org.example.reader.state",
+  HERMES_DESKTOP_RUNTIME_ROOT_ENV: "EXAMPLE_READER_ROOT",
+  HERMES_DESKTOP_INSTALL_DATA_DIR: "reader-data",
+  HERMES_DESKTOP_WINDOWS_RUN_VALUE: "ExampleReader",
+  HERMES_DESKTOP_UI_SCHEME: "readerui",
+  HERMES_DESKTOP_UPDATER_PUBKEY: "test-public-key",
+};
+
+test("Community uses the original Tauri config and byte-identical installer scripts", () => {
+  assert.deepEqual(prepareTauriConfig({}), []);
+  const config = JSON.parse(read("../tauri.conf.json"));
+  assert.equal(config.identifier, community.app_identifier);
+  assert.equal(config.productName, community.product_name);
+  assert.equal(config.plugins.updater.pubkey, community.updater_pubkey);
+  assert.deepEqual(config.plugins.updater.endpoints, []);
+  assert.equal(config.bundle.windows.nsis.installerHooks, "installer/nsis/hooks.nsh");
+  const scripts = renderWindowsScripts(resolveAppIdentity({}));
+  for (const [file, source] of Object.entries(scripts)) {
+    const folder = file.startsWith("windows-") ? "./templates/" : "../installer/nsis/";
+    assert.deepEqual(Buffer.from(source), readFileSync(new URL(folder + file, import.meta.url)));
+  }
+});
+
+test("the bundle uses only its own hooks, process helper, Run key and launch environment", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "identity build "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [flag, path] = prepareTauriConfig(customBuild, root);
+  assert.equal(flag, "--config");
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  const build = { ...customBuild, TAURI_ENV_PLATFORM: "windows", TAURI_CONFIG: JSON.stringify(config) };
+  assert.deepEqual(cargoIdentity(build).config, config);
+  assert.throws(() => cargoIdentity({ ...build, TAURI_CONFIG: "{}" }), /--config/);
+  assert.throws(() => cargoIdentity({ ...build, HERMES_DESKTOP_WINDOWS_RUN_VALUE: "Other" }), /installer hooks/);
+  assert.equal(config.identifier, "org.example.reader");
+  assert.equal(config.mainBinaryName, "org.example.reader");
+  assert.equal(config.productName, "Example Reader");
+  assert.equal(config.plugins.updater.pubkey, "test-public-key");
+  assert.match(config.app.security.csp, /readerui: http:\/\/readerui\.localhost/);
+  assert.doesNotMatch(config.app.security.csp, /hermesui/);
+  const hooksPath = config.bundle.windows.nsis.installerHooks;
+  const hooks = readFileSync(hooksPath, "utf8");
+  const helper = readFileSync(join(dirname(hooksPath), "install-process.ps1"), "utf8");
+  const launch = readFileSync(join(dirname(hooksPath), "windows-hot-update-launch.ps1"), "utf8");
+  for (const text of [hooks, helper, launch, JSON.stringify(config)]) {
+    assert.doesNotMatch(text, /cn\.org\.hermesagent\.desktop|HermesAgentCNDesktop|HERMES_DESKTOP_RUNTIME_ROOT/i);
+  }
+  assert.ok(hooks.includes('"${__FILEDIR__}\\install-process.ps1"'));
+  assert.equal(hooks.match(/"ExampleReader"/g)?.length, 3);
+  assert.equal(hooks.match(/\$INSTDIR\\reader-data/g)?.length, 6);
+  assert.ok(hooks.indexOf('RMDir /r "$APPDATA\\org.example.reader.state\\runtime"') <
+    hooks.indexOf('IfFileExists "$INSTDIR\\reader-data\\*.*"'));
+  assert.equal(hooks.match(/RMDir \/r "\$APPDATA\\org\.example\.reader\.state\\runtime"/g)?.length, 2);
+  assert.equal(helper.match(/'org\.example\.reader\.state\\runtime'/g)?.length, 2);
+  assert.equal(helper.match(/'reader-data'/g)?.length, 2);
+  assert.doesNotMatch(helper, /'data'/);
+  assert.ok(launch.includes("$env:EXAMPLE_READER_ROOT = $runtime"));
+  assert.ok(launch.includes("StartsWith($runtime.TrimEnd('\\') + '\\',"));
+});
+
+test("a custom drain and quit leave initialized sibling roots untouched", (t) => {
+  const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+  if (process.platform !== "win32" && spawnSync(shell, ["-Version"]).error?.code === "ENOENT") {
+    t.skip("PowerShell is unavailable");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "isolated-installer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appdata = join(root, "roaming");
+  const identity = resolveAppIdentity(customBuild);
+  const scripts = renderWindowsScripts(identity);
+  const helper = scripts["install-process.ps1"];
+  const env = { ...process.env, APPDATA: appdata, HERMES_NSIS_TARGET: join(root, "reader.exe") };
+  function run(source, ...args) {
+    const path = join(root, "check.ps1");
+    writeFileSync(path, source);
+    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", path, ...args],
+      { env, encoding: "utf8", timeout: 20000 });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const dirs = (app) => [join(root, app.install_data_dir), join(appdata, app.runtime_dir_name, "runtime")];
+  for (const path of dirs(community)) mkdirSync(join(path, "hermes-home"), { recursive: true });
+  // With only sibling roots, this must exit before native process inspection.
+  run(helper, "-Action", "DrainManagedGateway");
+  for (const path of dirs(identity)) mkdirSync(join(path, "hermes-home"), { recursive: true });
+  const quit = helper.slice(helper.indexOf("function Send-GracefulQuitSignal"), helper.indexOf("function Test-GatewayLocked"));
+  run("$ErrorActionPreference = 'Stop'\n" + quit + "\nSend-GracefulQuitSignal (Split-Path -LiteralPath $env:HERMES_NSIS_TARGET)");
+  for (const path of dirs(identity)) assert.match(readFileSync(join(path, "quit-request.json"), "utf8"), /nsis-installer/);
+  for (const path of dirs(community)) {
+    for (const file of ["quit-request.json", "gateway-runtime/host-state/lifecycle.lock"]) {
+      assert.throws(() => readFileSync(join(path, file)), { code: "ENOENT" });
+    }
+  }
+});
+
+test("the checkout launcher selects both explicit and derived keys before touching any process", (t) => {
+  const shell = process.platform === "win32" ? "powershell.exe" : "pwsh";
+  if (process.platform !== "win32" && spawnSync(shell, ["-Version"]).error?.code === "ENOENT") {
+    t.skip("PowerShell is unavailable");
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), "launcher-check-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const file of ["scripts/app-identity.mjs", "scripts/windows-hot-update-launch.ps1",
+    "scripts/templates/windows-hot-update-launch.ps1", "installer/nsis/hooks.nsh",
+    "installer/nsis/install-process.ps1", "src/identity/defaults.json", "tauri.conf.json"]) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    copyFileSync(new URL("../" + file, import.meta.url), join(root, file));
+  }
+  for (const input of [
+    { HERMES_DESKTOP_RUNTIME_ROOT_ENV: "EXAMPLE_SMOKE_ROOT" },
+    { HERMES_DESKTOP_APP_IDENTIFIER: "org.example.smoke" },
+  ]) {
+    // The standalone script rejects an empty token before any process access.
+    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+      "-File", join(root, "scripts/windows-hot-update-launch.ps1"), "-AppExe", join(root, "unused.exe"),
+      "-RuntimeRoot", join(root, "unused"), "-Endpoint", "https://example.test", "-DeviceId", "unused"],
+      { encoding: "utf8", timeout: 20000, env: {
+        ...process.env, ...input, HERMES_SHELL_UPDATE_TOKEN: "",
+        PATH: dirname(process.execPath) + delimiter + process.env.PATH,
+      } });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /HERMES_SHELL_UPDATE_TOKEN is required/);
+    const out = join(root, "target/desktop-identity");
+    const [subdir] = readdirSync(out);
+    const contents = readFileSync(join(out, subdir, "windows-hot-update-launch.ps1"), "utf8");
+    assert.ok(contents.includes("$env:" + resolveAppIdentity(input).runtime_root_env + " = $runtime"));
+    assert.doesNotMatch(contents, /HERMES_DESKTOP_RUNTIME_ROOT/);
+    rmSync(out, { recursive: true });
+  }
 });

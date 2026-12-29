@@ -15,6 +15,7 @@ pub mod environment;
 pub mod error;
 pub mod gateway_link;
 pub mod gateway_telemetry;
+pub mod identity;
 pub mod kanban_exit;
 pub mod kanban_notify;
 pub mod local_gateways;

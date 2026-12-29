@@ -17,6 +17,8 @@ import { resolveManagedRuntimePresentation } from "@/lib/managed-runtime-present
 import { useConfirm } from "@/lib/use-confirm";
 import { runtime } from "@/lib/runtime";
 import {
+  DEFAULT_RELEASE_MANIFEST_URL,
+  DEFAULT_RUNTIME_BASE_URL,
   defaultUpdateConfig,
   getUpdateCredentialStatus,
   getUpdateConfig,
@@ -492,7 +494,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               className={s.fieldInput}
               value={cfgDraft.releaseManifestUrl}
               onChange={(e) => setCfgDraft((c) => ({ ...c, releaseManifestUrl: e.target.value }))}
-              placeholder="https://desktop.hermesagent.org.cn/latest.json"
+              placeholder={DEFAULT_RELEASE_MANIFEST_URL}
             />
           </label>
           <label className={s.fieldLabel}>
@@ -501,7 +503,7 @@ export function ManagedRuntimePanel({ compact = false, advancedUpdates = false }
               className={s.fieldInput}
               value={cfgDraft.runtimeBaseUrl}
               onChange={(e) => setCfgDraft((c) => ({ ...c, runtimeBaseUrl: e.target.value }))}
-              placeholder="https://desktop.hermesagent.org.cn/runtime"
+              placeholder={DEFAULT_RUNTIME_BASE_URL}
             />
           </label>
           <label className={s.fieldLabel}>

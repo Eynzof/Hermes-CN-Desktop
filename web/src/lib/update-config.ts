@@ -11,8 +11,8 @@ import type {
   UpdateCredentialStatus,
 } from "@hermes/protocol";
 
-export const DEFAULT_RELEASE_MANIFEST_URL = "https://desktop.hermesagent.org.cn/latest.json";
-export const DEFAULT_RUNTIME_BASE_URL = "https://desktop.hermesagent.org.cn/runtime";
+export const DEFAULT_RELEASE_MANIFEST_URL = __DESKTOP_IDENTITY__.releaseManifestUrl;
+export const DEFAULT_RUNTIME_BASE_URL = __DESKTOP_IDENTITY__.runtimeBaseUrl;
 export const DEFAULT_UPDATE_CHANNEL = "stable";
 export const DEFAULT_UPDATE_TIMEOUT_SECONDS = 10;
 export const UPDATE_CHANNELS = ["stable", "beta", "canary", "prototype"] as const;
@@ -83,10 +83,7 @@ export function validateUpdateConfig(config: UpdateConfig): string | null {
   if (config.shellUpdaterEndpoint.trim()) {
     try {
       const endpoint = new URL(config.shellUpdaterEndpoint.trim());
-      const controlHosts = new Set([
-        "hot-update-staging.hermesagent.org.cn",
-        "hot-update.hermesagent.org.cn",
-      ]);
+      const controlHosts = new Set(__DESKTOP_IDENTITY__.controlHosts);
       const segments = endpoint.pathname.split("/").filter(Boolean);
       if (
         endpoint.protocol !== "https:" ||

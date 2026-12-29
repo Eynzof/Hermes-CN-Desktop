@@ -34,23 +34,7 @@ use crate::process::runtime;
 const UI_SCHEMA_VERSION: u32 = 1;
 const UI_CURRENT_FILE: &str = "current.json";
 const UI_MANIFEST_FILE: &str = "manifest.json";
-/// Hardcoded fallback base URL for the UI update channel (same host layout as
-/// the runtime channel, `/ui` sub-path). Overridable at runtime via
-/// `HERMES_UI_UPDATE_MANIFEST_URL` / `HERMES_UI_UPDATE_BASE_URL` and at build
-/// time via `HERMES_UI_UPDATE_BASE_URL_DEFAULT`.
-const UI_FALLBACK_MANIFEST_BASE_URL: &str = "https://desktop.hermesagent.org.cn/ui";
-const UI_BAKED_MANIFEST_BASE_URL: Option<&str> = option_env!("HERMES_UI_UPDATE_BASE_URL_DEFAULT");
 const UI_BAKED_MANIFEST_CHANNEL: Option<&str> = option_env!("HERMES_UI_UPDATE_CHANNEL_DEFAULT");
-const UI_BAKED_PUBLIC_KEY_PEM: Option<&str> =
-    option_env!("HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT");
-/// Dedicated production Ed25519 public key for Track B UI manifests signed by
-/// `Eynzof/Hermes-CN-Desktop`'s `UI_SIGN_PRIVATE_KEY_PEM` secret (decoupled from
-/// Core's `RUNTIME_SIGN_PRIVATE_KEY_PEM` so UI and Core keys rotate independently).
-const UI_FALLBACK_PUBLIC_KEY_PEM: &str = concat!(
-    "-----BEGIN PUBLIC KEY-----\n",
-    "MCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n",
-    "-----END PUBLIC KEY-----\n"
-);
 const UI_MANIFEST_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const UI_ARTIFACT_HTTP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Extra staging marker so concurrent installs (guarded by the command layer)
@@ -264,8 +248,7 @@ pub(crate) fn ui_manifest_url() -> Option<String> {
     let base = std::env::var("HERMES_UI_UPDATE_BASE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| UI_BAKED_MANIFEST_BASE_URL.map(|s| s.to_string()))
-        .unwrap_or_else(|| UI_FALLBACK_MANIFEST_BASE_URL.to_string());
+        .unwrap_or_else(|| crate::identity::APP_IDENTITY.ui_base_url.to_string());
     let base = base.trim();
     if base.is_empty() {
         return None;
@@ -316,8 +299,7 @@ pub(crate) fn ui_signature_payload(manifest: &UiUpdateManifest) -> Vec<u8> {
 /// Cascade (highest first):
 ///   1. `HERMES_UI_UPDATE_PUBLIC_KEY_PEM` (explicit UI runtime override)
 ///   2. `HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM` (legacy/shared test & dev override)
-///   3. `HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT` (compile-time override)
-///   4. `UI_FALLBACK_PUBLIC_KEY_PEM` (dedicated Track B production UI public key)
+///   3. Dedicated UI verification key from the build identity, if configured.
 pub(crate) fn configured_ui_public_key() -> Option<String> {
     if let Ok(direct) = std::env::var("HERMES_UI_UPDATE_PUBLIC_KEY_PEM") {
         let trimmed = direct.trim().to_string();
@@ -331,13 +313,8 @@ pub(crate) fn configured_ui_public_key() -> Option<String> {
             return Some(trimmed);
         }
     }
-    if let Some(baked) = UI_BAKED_PUBLIC_KEY_PEM {
-        let trimmed = baked.trim().to_string();
-        if !trimmed.is_empty() {
-            return Some(trimmed);
-        }
-    }
-    Some(UI_FALLBACK_PUBLIC_KEY_PEM.to_string())
+    let key = crate::identity::APP_IDENTITY.ui_public_key_pem;
+    (!key.is_empty()).then(|| key.replace("\\n", "\n"))
 }
 
 /// Verify the UI manifest signature with the configured UI public key.
@@ -1348,7 +1325,7 @@ mod tests {
         std::env::remove_var("HERMES_UI_UPDATE_CHANNEL");
         let expected = format!(
             "{}/stable-{}-{}.json",
-            UI_FALLBACK_MANIFEST_BASE_URL,
+            crate::identity::APP_IDENTITY.ui_base_url,
             runtime::current_platform(),
             runtime::current_arch()
         );
