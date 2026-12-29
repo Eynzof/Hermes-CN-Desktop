@@ -156,7 +156,18 @@ export function useCronJobs({ watch = false }: { watch?: boolean } = {}) {
 export function useCreateCronJob() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (job: { prompt: string; schedule: string; name?: string; deliver?: string; profile?: string; context_from?: string[]; monitor_url?: string | null }) => {
+    mutationFn: (job: {
+      prompt: string;
+      schedule: string;
+      name?: string;
+      deliver?: string;
+      profile?: string;
+      context_from?: string[];
+      monitor_url?: string | null;
+      timezone?: string | null;
+      grace_minutes?: number | null;
+      catch_up?: boolean | null;
+    }) => {
       const { profile = "default", ...body } = job;
       return postJSON(`/api/cron/jobs?profile=${encodePart(profile)}`, body, CronJobSchema);
     },

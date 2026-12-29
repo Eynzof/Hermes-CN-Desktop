@@ -1185,6 +1185,9 @@ export const CronSchedule = z.union([
     expr: z.string().optional(),
     display: z.string().optional(),
     value: z.string().optional(),
+    run_at: z.string().optional(),
+    minutes: z.number().optional(),
+    every_minutes: z.number().optional(),
   }).passthrough(),
 ]).nullable().optional();
 export type CronSchedule = z.infer<typeof CronSchedule>;
@@ -1208,6 +1211,9 @@ export const CronJob = z.object({
   monitor_url: z.string().nullable().optional(),
   monitor_script: z.string().nullable().optional(),
   no_agent: z.boolean().optional(),
+  timezone: z.string().nullable().optional(),
+  grace_minutes: z.number().nullable().optional(),
+  catch_up: z.boolean().nullable().optional(),
   enabled: z.boolean().default(true),
   state: z.string().nullable().optional(),
   last_run: z.number().nullable().optional(),

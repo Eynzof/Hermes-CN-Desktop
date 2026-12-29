@@ -49,6 +49,7 @@ import {
   type CronFormState,
 } from "@/components/cron/cron-job-drawer";
 import { CronJobRow } from "@/components/cron/cron-job-row";
+import { catchUpToForm, formToCatchUp } from "@/components/cron/cron-schedule-preview";
 import { SectionShell } from "./section-shell";
 import s from "./cron.module.css";
 
@@ -61,6 +62,8 @@ function emptyForm(profile: string): CronFormState {
     deliver: "local",
     continuity: false,
     monitorUrl: "",
+    timezone: "",
+    catchUp: "default",
   };
 }
 
@@ -100,7 +103,9 @@ function isSameForm(a: CronFormState, b: CronFormState): boolean {
     a.prompt === b.prompt &&
     a.deliver === b.deliver &&
     a.continuity === b.continuity &&
-    a.monitorUrl === b.monitorUrl
+    a.monitorUrl === b.monitorUrl &&
+    a.timezone === b.timezone &&
+    a.catchUp === b.catchUp
   );
 }
 
@@ -307,6 +312,8 @@ export function CronRoute() {
       deliver: job.deliver || "local",
       continuity: isContinuityEnabled(job),
       monitorUrl: job.monitor_url ?? "",
+      timezone: (job.timezone ?? "").trim(),
+      catchUp: catchUpToForm(job.catch_up),
     };
     setEditingJob(job);
     setSelectedKey(cronJobKey(job));
@@ -351,6 +358,7 @@ export function CronRoute() {
     const refs = (editingJob?.context_from ?? []).filter((ref) => ref.toLowerCase() !== "self");
     if (form.continuity) refs.push("self");
     const targetProfile = form.profile || activeProfile || "default";
+    const normalizedTz = form.timezone.trim();
     const updates = {
       name: form.name.trim(),
       prompt,
@@ -379,10 +387,21 @@ export function CronRoute() {
       updateJob.mutate({
         id: editingJob.id,
         profile: targetProfile,
-        updates: { ...updates, ...(schedule !== rawScheduleExpr(editingJob) ? { schedule } : {}) },
+        updates: {
+          ...updates,
+          ...(schedule !== rawScheduleExpr(editingJob) ? { schedule } : {}),
+          ...(normalizedTz !== (editingJob.timezone ?? "").trim() ? { timezone: normalizedTz || null } : {}),
+          ...(form.catchUp !== catchUpToForm(editingJob.catch_up) ? { catch_up: formToCatchUp(form.catchUp) } : {}),
+        },
       }, callbacks);
     } else {
-      createJob.mutate({ ...updates, schedule, profile: targetProfile }, callbacks);
+      createJob.mutate({
+        ...updates,
+        schedule,
+        profile: targetProfile,
+        ...(normalizedTz ? { timezone: normalizedTz } : {}),
+        ...(form.catchUp !== "default" ? { catch_up: formToCatchUp(form.catchUp) } : {}),
+      }, callbacks);
     }
   };
 
