@@ -2191,7 +2191,7 @@ mod tests {
     fn routed_gateway_endpoint_maps_default_and_sibling_profiles() {
         let root_ep = sample_endpoint("/tmp/hermes-root");
         let work_ep = routed_gateway_endpoint(&root_ep, Some("work")).unwrap();
-        assert_eq!(work_ep.profile_id, "/tmp/hermes-root/profiles/work");
+        assert!(work_ep.profile_id.replace('\\', "/") == "/tmp/hermes-root/profiles/work");
         assert_eq!(work_ep.control_home.as_deref(), Some("/tmp/hermes-root"));
 
         let back_to_default = routed_gateway_endpoint(&work_ep, Some("default")).unwrap();
@@ -2728,7 +2728,7 @@ exit 2
         );
         let ep = sample_endpoint("/tmp/hermes-root");
         let routed = routed_gateway_endpoint(&ep, Some("current")).unwrap();
-        assert_eq!(routed.profile_id, "/tmp/hermes-root/profiles/current");
+        assert!(routed.profile_id.replace('\\', "/") == "/tmp/hermes-root/profiles/current");
         assert_eq!(routed.control_home.as_deref(), Some("/tmp/hermes-root"));
     }
 

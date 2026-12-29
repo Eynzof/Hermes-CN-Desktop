@@ -102,7 +102,9 @@ mod tests {
                 if rel == "win_console.rs" {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
                 // Only production code: stop at the first unit-test module.
                 let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
                 let lines: Vec<&str> = prod.lines().collect();
