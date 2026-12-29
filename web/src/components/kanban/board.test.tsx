@@ -1479,9 +1479,12 @@ describe("看板页", () => {
     await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
 
     hasB = false;
-    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("button", { name: "筛选" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "显示已归档" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull());
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sibling" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+    });
 
     await act(async () => {
       releaseNormalVerify!();
@@ -1492,7 +1495,7 @@ describe("看板页", () => {
 
     // 切回普通视图并恢复 B，测试批量删除（无重导入场景：验证期间切开显示已归档且 B 消失 -> 整批中止，Sibling 也不得被删！）
     hasB = true;
-    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("button", { name: "筛选" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
     await act(async () => {
       await client.invalidateQueries({ queryKey: boardKey("local", "copy", true) });
@@ -1513,9 +1516,12 @@ describe("看板页", () => {
     await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
 
     hasB = false;
-    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("button", { name: "筛选" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull());
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sibling" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+    });
 
     await act(async () => {
       releaseNormalVerify!();
