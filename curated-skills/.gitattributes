@@ -1,0 +1,5 @@
+# Preserve exact upstream & local bytes so SHA-256 / contentHash match on Windows and Unix
+vendor/** -text
+entries/** -text
+manifest.json text eol=lf
+sources.json text eol=lf

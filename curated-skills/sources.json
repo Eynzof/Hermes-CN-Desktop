@@ -1,0 +1,330 @@
+{
+  "$comment": "Hermes Agent CN 精选内置技能源清单。外部技能只允许 MIT / Apache-2.0 / BSD-3-Clause，必须钉死完整 40 位 commit SHA 且随目录携带完整 LICENSE 原文（作者文件一字不改）。严禁引入 LicenseRef-Anthropic-Proprietary 或 LicenseRef-Remotion。特例说明：vercel-labs/agent-skills@063bee94c3f4df8453406c830b0a7df0f2860278 在上游仓库根与技能目录均未单独放置 LICENSE 文件，但在该技能 SKILL.md frontmatter（license: MIT）及仓库 README 中明确声明 MIT 许可，因此通过本清单 license.text 随目录补齐标准 MIT 许可正文（作者文件一字不改）。修改本文件后运行 `node scripts/vendor-curated-skills.mjs`（仅改本地第一方技能运行 `--sync-local`）并以 `--check` 校验。",
+  "sources": [
+    {
+      "repo": "hermes-cn",
+      "commit": "local",
+      "local": true,
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "evidence-gate",
+          "name": "evidence-gate",
+          "category": "software-development",
+          "hint": "说完成、修好、已验证之前读：必须有本轮亲眼看到的退出码、真实返回或截图证据，没跑就明说没跑"
+        },
+        {
+          "dir": "lesson-capture",
+          "name": "lesson-capture",
+          "category": "productivity",
+          "hint": "用户反复纠偏或复盘教训时读：提取真实纠正沉淀进当前档案 MEMORY.md，同类 3 次升级为硬检查"
+        },
+        {
+          "dir": "consolidate-memory",
+          "name": "consolidate-memory",
+          "category": "productivity",
+          "hint": "整理、去重或清理记忆时读：在字符上限内合并重复项、核实过期条目并压缩 MEMORY.md 与 USER.md"
+        },
+        {
+          "dir": "explain-usage",
+          "name": "explain-usage",
+          "category": "productivity",
+          "hint": "用户问 Token 去哪了、上下文为什么涨或变慢时读：拆解会话占用占比、画条形图并给出瘦身建议"
+        },
+        {
+          "dir": "fewer-permission-prompts",
+          "name": "fewer-permission-prompts",
+          "category": "productivity",
+          "hint": "用户嫌命令审批弹窗太多时读：扫描项目脚本与历史，只推荐纯本地只读的 command_allowlist 规则"
+        },
+        {
+          "dir": "app-scripting",
+          "name": "app-scripting",
+          "category": "desktop",
+          "hint": "在桌面软件里做多步精确操作前读：优先走无头 CLI、系统脚本或本地 Electron CDP，而非盲点像素"
+        },
+        {
+          "dir": "code-map",
+          "name": "code-map",
+          "category": "software-development",
+          "hint": "改高风险模块前或修完隐蔽 Bug 后读：按代码位置维护一起改、踩过的雷、拍板决策与验证命令地图"
+        }
+      ]
+    },
+    {
+      "repo": "vercel-labs/agent-skills",
+      "commit": "063bee94c3f4df8453406c830b0a7df0f2860278",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "text": "MIT License\n\nThis skill (vercel-react-best-practices, from https://github.com/vercel-labs/agent-skills at commit\n063bee94c3f4df8453406c830b0a7df0f2860278, directory skills/react-best-practices) is published by Vercel under\nthe MIT License, as declared by the author in the skill's SKILL.md frontmatter (\"license: MIT\",\n\"metadata.author: vercel\") and in the repository README (\"## License\" / \"MIT\"). The repository itself ships no\nLICENSE file; this file reproduces the standard MIT License text so that the permission notice travels with\nevery copy. The author's files are included unmodified.\n\nCopyright (c) Vercel\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+      },
+      "skills": [
+        {
+          "dir": "skills/react-best-practices",
+          "name": "vercel-react-best-practices",
+          "category": "web-development",
+          "hint": "React / Next.js 性能优化规范（Vercel 工程团队）：写、审、重构 React 组件、数据获取与包体积优化时用"
+        }
+      ]
+    },
+    {
+      "repo": "shadcn-ui/ui",
+      "commit": "d75a96ab781f3d659be1ad287347d5887ce9f2fc",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE.md"
+      },
+      "skills": [
+        {
+          "dir": "skills/shadcn",
+          "name": "shadcn",
+          "category": "web-development",
+          "include": [
+            "SKILL.md",
+            "cli.md",
+            "customization.md",
+            "mcp.md",
+            "registry.md",
+            "rules/"
+          ],
+          "hint": "shadcn/ui 组件与项目：用 shadcn CLI 检索、添加与定制组件，遵循语义色与内置变体规则；项目有 components.json 时用"
+        }
+      ]
+    },
+    {
+      "repo": "currents-dev/playwright-best-practices-skill",
+      "commit": "283d5cbc5d11aac1abda058b16ad22c317d54dc0",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE.md"
+      },
+      "skills": [
+        {
+          "dir": "playwright-best-practices",
+          "name": "playwright-best-practices",
+          "category": "testing",
+          "hint": "编写与修复 Playwright 自动化测试：定位器、等待、夹具、登录态、接口模拟、不稳定用例排查与 CI 配置"
+        }
+      ]
+    },
+    {
+      "repo": "anthropics/skills",
+      "commit": "8a1541c4a3ffa5a20a5a91de0dcf3f0bab1d1ef4",
+      "license": {
+        "spdx": "Apache-2.0",
+        "file": "LICENSE.txt"
+      },
+      "skills": [
+        {
+          "dir": "skills/webapp-testing",
+          "name": "webapp-testing",
+          "category": "testing",
+          "hint": "用 Playwright 测本地 Web 应用：起服务、验证前端交互、截图取证、查控制台日志（可与 playwright-best-practices 配合）"
+        }
+      ]
+    },
+    {
+      "repo": "supabase/agent-skills",
+      "commit": "544bfc56c89afe2b87b20017a59b2c6e9502a1fb",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/supabase-postgres-best-practices",
+          "name": "supabase-postgres-best-practices",
+          "category": "databases",
+          "include": [
+            "SKILL.md",
+            "references/"
+          ],
+          "hint": "PostgreSQL 建表改表、数据类型、索引、迁移、RLS、慢查询与连接池调优（不限托管方）；动 Postgres 前先读"
+        }
+      ]
+    },
+    {
+      "repo": "planetscale/database-skills",
+      "commit": "73b20b7eb64716d8c7100c054f0677c0c6e77e30",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/mysql",
+          "name": "mysql",
+          "category": "databases",
+          "hint": "MySQL / InnoDB 建表改表、索引设计、慢查询与锁等待排查、事务、迁移、复制与连接问题"
+        }
+      ]
+    },
+    {
+      "repo": "redis/agent-skills",
+      "commit": "a84871d065f398fed55e1633f66b66f731eb4e2b",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/redis-core",
+          "name": "redis-core",
+          "category": "databases",
+          "hint": "Redis 数据建模：按场景选数据结构（缓存、计数器、排行榜、会话）、冒号分隔键命名及 Hash / JSON 取舍"
+        }
+      ]
+    },
+    {
+      "repo": "fastapi/fastapi",
+      "commit": "33d411dbc3236275dd64d200bfe18d5d60a49b2e",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "fastapi/.agents/skills/fastapi",
+          "name": "fastapi",
+          "category": "software-development",
+          "hint": "FastAPI 后端接口开发：Pydantic 模型、依赖注入、路径操作、流式响应与 SSE、静态前端托管"
+        }
+      ]
+    },
+    {
+      "repo": "anthropics/knowledge-work-plugins",
+      "commit": "da38ec1ee89d41e5380e652a97382695003396e7",
+      "license": {
+        "spdx": "Apache-2.0",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "engineering/skills/architecture",
+          "name": "architecture",
+          "category": "software-development",
+          "hint": "技术选型与架构决策（如消息队列/存储对比）：列候选方案、分析权衡、产出架构决策记录（ADR）或评审设计"
+        },
+        {
+          "dir": "engineering/skills/system-design",
+          "name": "system-design",
+          "category": "software-development",
+          "hint": "设计新系统或核心服务：拆解需求与非功能指标、模块与数据流、API 与数据模型、缓存队列及扩展可靠性"
+        }
+      ]
+    },
+    {
+      "repo": "addyosmani/agent-skills",
+      "commit": "2686b620fc1fed2e8f60c704839c766b8594c6b6",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/ci-cd-and-automation",
+          "name": "ci-cd-and-automation",
+          "category": "devops",
+          "hint": "搭建或优化 CI/CD 流水线：自动执行 lint、测试与构建，配置质量门禁及灰度发布部署策略"
+        }
+      ]
+    },
+    {
+      "repo": "github/awesome-copilot",
+      "commit": "d6131471b85fbb4799e64175ebc42c9309ecc28a",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/git-commit",
+          "name": "git-commit",
+          "category": "software-development",
+          "hint": "提交改动时用：按 diff 判定类型与范围、只暂存相关文件、写 Conventional Commits 提交说明，不改配置不强推"
+        }
+      ]
+    },
+    {
+      "repo": "openai/skills",
+      "commit": "49f948faa9258a0c61caceaf225e179651397431",
+      "license": {
+        "spdx": "Apache-2.0",
+        "file": "LICENSE.txt"
+      },
+      "skills": [
+        {
+          "dir": "skills/.curated/gh-fix-ci",
+          "name": "gh-fix-ci",
+          "category": "github",
+          "include": [
+            "SKILL.md",
+            "scripts/",
+            "LICENSE.txt"
+          ],
+          "hint": "PR 的 GitHub Actions 检查失败时用：用 gh 拉取检查结果与失败日志、定位根因并给出修复方案，确认后再修改"
+        }
+      ]
+    },
+    {
+      "repo": "mattpocock/skills",
+      "commit": "d81f3a183412e71a5b1e84ca21bc1a35eea03a60",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/productivity/handoff",
+          "name": "handoff",
+          "category": "productivity",
+          "hint": "把当前对话压缩整理成结构化交接文档，交给新会话或其他智能体无缝接手时用"
+        },
+        {
+          "dir": "skills/productivity/writing-for-agents",
+          "name": "writing-for-agents",
+          "category": "productivity",
+          "hint": "给智能体写高信噪比文档的规矩：新建或改写 SKILL.md、AGENTS.md、CLAUDE.md 时用"
+        },
+        {
+          "dir": "skills/engineering/domain-modeling",
+          "name": "domain-modeling",
+          "category": "software-development",
+          "hint": "建立与打磨项目领域模型：统一代码术语表、撰写 CONTEXT.md 或沉淀架构决策记录（ADR）时用"
+        },
+        {
+          "dir": "skills/engineering/codebase-design",
+          "name": "codebase-design",
+          "category": "software-development",
+          "hint": "设计深模块接口与边界：寻找加深机会、划分可测试接缝、让代码更易读易测且便于智能体协作时用"
+        },
+        {
+          "dir": "skills/engineering/wizard",
+          "name": "wizard",
+          "category": "software-development",
+          "hint": "生成交互式终端向导，引导用户分步完成只能本人操作的开通、配密钥或一次性迁移（智能体能直接做的不用）"
+        }
+      ]
+    },
+    {
+      "repo": "mattpocock/skills",
+      "commit": "153fc1b93de6584562765cdce299324e1ff9e661",
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE"
+      },
+      "skills": [
+        {
+          "dir": "skills/engineering/resolving-merge-conflicts",
+          "name": "resolving-merge-conflicts",
+          "category": "software-development",
+          "hint": "解决进行中的 git merge 或 git rebase 合并冲突时用，先理清双方意图再合入并验证"
+        }
+      ]
+    }
+  ]
+}
