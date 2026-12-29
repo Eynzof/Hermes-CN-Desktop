@@ -32,6 +32,7 @@ import {
 import type { ModelOptionsResult, PendingRouteView } from "@hermes/protocol";
 import { getProviderEntry } from "@/lib/provider-catalog";
 import {
+  forgetModelUsage,
   modelUsageKey,
   readModelUsageLog,
   subscribeModelUsage,
@@ -492,6 +493,20 @@ function ModelPickerBody({
             {!isCurrent && <CtrlArrowRightIcon aria-hidden="true" />}
           </span>
         </button>
+        {group === "recent" && (
+          <button
+            type="button"
+            className={s.mpRemoveRecent}
+            aria-label={`从最近用过移除 ${candidate.providerName} 的 ${candidate.model}`}
+            title="从最近用过移除"
+            onClick={(event) => {
+              event.stopPropagation();
+              forgetModelUsage(usage?.key ?? modelUsageKey(candidate.providerSlug, candidate.model));
+            }}
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+          </button>
+        )}
         {!candidate.routeConflict && (
           <button
             type="button"

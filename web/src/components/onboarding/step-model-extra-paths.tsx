@@ -6,9 +6,10 @@ import {
   UiEyeOffIcon,
 } from "@hermes/icons";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
-import { apiModeDisplayName, type ProviderApiMode } from "@/lib/provider-catalog";
+import { apiModeDisplayName, chatEndpointPreviewUrl, type ProviderApiMode } from "@/lib/provider-catalog";
 import { ONBOARDING_LOCAL_PRESETS, type OnboardingLocalPreset } from "./onboarding-presets";
 import s from "./onboarding-steps.module.css";
+import extra from "./step-model-extra-paths.module.css";
 
 export interface ProbeFeedback {
   status: "idle" | "pending" | "ok" | "error";
@@ -63,10 +64,12 @@ export function CustomEndpointForm({
   apiKey,
   model,
   showKey,
-  detectedApiMode,
+  apiMode,
+  apiModeTouched,
   probe,
   saving,
   onBaseUrlChange,
+  onApiModeChange,
   onApiKeyChange,
   onModelChange,
   onToggleShowKey,
@@ -76,22 +79,28 @@ export function CustomEndpointForm({
   apiKey: string;
   model: string;
   showKey: boolean;
-  detectedApiMode: ProviderApiMode;
+  apiMode: ProviderApiMode;
+  apiModeTouched: boolean;
   probe: ProbeFeedback;
   saving: boolean;
   onBaseUrlChange: (value: string) => void;
+  onApiModeChange: (value: ProviderApiMode) => void;
   onApiKeyChange: (value: string) => void;
   onModelChange: (value: string) => void;
   onToggleShowKey: () => void;
   onProbe: () => void;
 }) {
+  const endpointPreview = /^https?:\/\//i.test(baseUrl.trim())
+    ? chatEndpointPreviewUrl(apiMode, baseUrl)
+    : "";
+
   return (
     <div className={s.formStack}>
       <div className={s.fieldBlock}>
         <div className={s.fieldHeader}>
           <label className={s.fieldLabel} htmlFor="onboarding-custom-url">1. 接口地址</label>
           <span className={s.modelTag}>
-            自动识别：{apiModeDisplayName(detectedApiMode)}
+            {apiModeTouched ? "已选格式" : "自动识别"}：{apiModeDisplayName(apiMode)}
           </span>
         </div>
         <input
@@ -104,6 +113,36 @@ export function CustomEndpointForm({
           placeholder="https://api.example.com/v1"
           onChange={(event) => onBaseUrlChange(event.target.value)}
         />
+        {endpointPreview && (
+          <p className={s.fieldHint}>
+            请求地址：<code>{endpointPreview}</code>
+          </p>
+        )}
+      </div>
+
+      <div className={s.fieldBlock}>
+        <label className={s.fieldLabel}>接口格式</label>
+        <div className={extra.apiModeGrid} role="radiogroup" aria-label="接口格式">
+          {(
+            [
+              ["chat_completions", "OpenAI 兼容"],
+              ["anthropic_messages", "Anthropic (Claude Code)"],
+              ["codex_responses", "OpenAI Responses"],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={apiMode === mode}
+              className={extra.apiModeBtn}
+              data-active={apiMode === mode ? "true" : undefined}
+              onClick={() => onApiModeChange(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className={s.fieldBlock}>

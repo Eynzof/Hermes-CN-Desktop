@@ -1302,6 +1302,23 @@
   fill: currentColor;
 }
 
+.mpRemoveRecent {
+  display: inline-flex;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  cursor: pointer;
+}
+
+.mpRemoveRecent:hover,
+.mpRemoveRecent:focus-visible {
+  color: var(--h-err);
+  background: var(--h-err-soft);
+}
+
 .mpRow:hover,
 .mpRow[data-highlighted="true"] {
   background: var(--h-bg-soft);

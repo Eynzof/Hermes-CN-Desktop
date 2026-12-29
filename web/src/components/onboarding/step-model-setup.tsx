@@ -18,7 +18,7 @@ import {
   customProviderPresetsFromConfig,
   desktopRuntimeProvider, detectCustomApiModeFromUrl, getProviderCredentialPreview,
   getProviderEntry, getStoredProviderApiKey, providerApiKeyLabels,
-  providerHasSavedCredentials, sortProvidersForModelsPage, type ProviderPreset,
+  providerHasSavedCredentials, sortProvidersForModelsPage, type ProviderApiMode, type ProviderPreset,
 } from "@/lib/provider-catalog";
 import { planProviderWrite, writeProviderEnv } from "@/lib/provider-settings-write";
 import { getProviderIconUrl } from "@/lib/provider-icons";
@@ -26,6 +26,7 @@ import {
   probeAnthropicMessagesProvider,
   probeChatCompletionsProvider,
   probeGeminiProvider,
+  probeResponsesProvider,
   redactProbeSecret,
   sanitizeProbeResult,
 } from "@/lib/provider-probe";
@@ -116,8 +117,13 @@ function StepModelSetupInner({
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [selectedModel, setSelectedModel] = useState("deepseek-v4-flash");
+  const [modelUserSelected, setModelUserSelected] = useState(false);
+  const [staleModelNotice, setStaleModelNotice] = useState("");
+  const prevPresetIdRef = useRef<string | undefined>(undefined);
 
   const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customApiMode, setCustomApiMode] = useState<ProviderApiMode>("chat_completions");
+  const [customApiModeTouched, setCustomApiModeTouched] = useState(false);
   const [customApiKey, setCustomApiKey] = useState("");
   const [customModel, setCustomModel] = useState("");
   const [showCustomKey, setShowCustomKey] = useState(false);
@@ -161,18 +167,37 @@ function StepModelSetupInner({
   }, [catalog.providers, codingPlanId, directProviderId, path]);
 
   useEffect(() => {
-    if (!activeCatalogPreset) return;
-    setSelectedModel(activeCatalogPreset.defaultModel);
-    setApiKey("");
-    setShowKey(false);
-    setProbe({ status: "idle" });
-    setSaveError("");
-  }, [activeCatalogPreset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!activeCatalogPreset) {
+      prevPresetIdRef.current = undefined;
+      return;
+    }
+    if (prevPresetIdRef.current !== activeCatalogPreset.id) {
+      prevPresetIdRef.current = activeCatalogPreset.id;
+      setSelectedModel(activeCatalogPreset.defaultModel); setModelUserSelected(false); setStaleModelNotice("");
+      setApiKey(""); setShowKey(false); setProbe({ status: "idle" }); setSaveError("");
+      return;
+    }
+    // Same provider after a late remote catalog refresh: sync untouched default,
+    // preserve valid user picks, or warn & require re-selection if removed.
+    const validIds = new Set(activeCatalogPreset.models.map((item) => item.id));
+    if (!modelUserSelected) {
+      setSelectedModel(activeCatalogPreset.defaultModel);
+      setStaleModelNotice("");
+    } else if (selectedModel && validIds.has(selectedModel)) {
+      setStaleModelNotice("");
+    } else if (selectedModel) {
+      setStaleModelNotice(`你之前选择的模型「${selectedModel}」已从最新目录中移除，请重新选择一个可用模型。`);
+      setSelectedModel("");
+    }
+  }, [activeCatalogPreset, modelUserSelected, selectedModel]);
 
-  const detectedCustomApiMode = useMemo(
-    () => detectCustomApiModeFromUrl(customBaseUrl),
-    [customBaseUrl],
-  );
+  const handleCustomBaseUrlChange = (nextUrl: string) => {
+    setCustomBaseUrl(nextUrl);
+    if (!customApiModeTouched) setCustomApiMode(detectCustomApiModeFromUrl(nextUrl));
+  };
+  const handleCustomApiModeChange = (mode: ProviderApiMode) => {
+    setCustomApiMode(mode); setCustomApiModeTouched(true); setProbe({ status: "idle" }); setSaveError("");
+  };
 
   const activeHasSavedCredential = useMemo(() => {
     if (!activeCatalogPreset) return false;
@@ -251,7 +276,11 @@ function StepModelSetupInner({
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
       const trimmedKey = apiKey.trim();
-      const targetModel = selectedModel.trim() || activeCatalogPreset.defaultModel;
+      const targetModel = selectedModel.trim();
+      if (staleModelNotice || !targetModel || !activeCatalogPreset.models.some((m) => m.id === targetModel)) {
+        setProbe({ status: "error", message: staleModelNotice || "请先从最新目录中选择一个可用模型。" });
+        return;
+      }
       if (!trimmedKey && !activeHasSavedCredential) {
         setProbe({ status: "error", message: "请先粘贴 API Key 再测试连通。" });
         return;
@@ -319,9 +348,11 @@ function StepModelSetupInner({
 
     setProbe({ status: "pending" });
     try {
-      const rawResult = !isLocal && detectedCustomApiMode === "anthropic_messages"
+      const rawResult = !isLocal && customApiMode === "anthropic_messages"
         ? await probeAnthropicMessagesProvider({ apiKey: key, baseUrl, model })
-        : await probeChatCompletionsProvider({ apiKey: key, baseUrl, model });
+        : !isLocal && customApiMode === "codex_responses"
+          ? await probeResponsesProvider({ apiKey: key, baseUrl, model })
+          : await probeChatCompletionsProvider({ apiKey: key, baseUrl, model });
       if (!isScopeActive(startGen)) return;
       const result = sanitizeProbeResult(rawResult, key);
       if (result.ok) {
@@ -402,9 +433,9 @@ function StepModelSetupInner({
     if (path === "direct" || path === "subscription") {
       if (!activeCatalogPreset) return;
       const targetProvider = activeCatalogPreset.id.trim();
-      const targetModel = selectedModel.trim() || activeCatalogPreset.defaultModel.trim();
-      if (!targetProvider || !targetModel) {
-        setSaveError("请先选择有效的服务商与模型名称。");
+      const targetModel = selectedModel.trim();
+      if (staleModelNotice || !targetProvider || !targetModel || !activeCatalogPreset.models.some((m) => m.id === targetModel)) {
+        setSaveError(staleModelNotice || "请先从最新目录中选择有效的服务商与模型名称。");
         return;
       }
       if (!trimmedKey && !activeHasSavedCredential) {
@@ -472,11 +503,11 @@ function StepModelSetupInner({
       let suffix = 2;
       while (existingIds.has(candidate) || existingIds.has(candidate.slice(7))) candidate = `custom:${slug || "endpoint"}-${suffix++}`;
 
-      const apiMode = isLocal ? "chat_completions" : detectedCustomApiMode;
+      const apiMode: ProviderApiMode = isLocal ? "chat_completions" : customApiMode;
       const presetName = isLocal ? `${activeLocalPreset.name} 本机模型` : `自定义接口 (${host})`;
       const customPreset: ProviderPreset = {
         id: candidate, name: presetName, vendor: isLocal ? "本地部署" : "自定义", region: "cn",
-        baseUrl, apiMode, transport: apiMode === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
+        baseUrl, apiMode, transport: apiMode === "chat_completions" ? "openai_chat" : apiMode,
         apiKeyLabel: "API Key", defaultModel: model, models: [{ id: model, supportsTools: true }], isCustom: true,
       };
       const plan = planProviderWrite(config, catalog.providers, envVars, {
@@ -521,10 +552,9 @@ function StepModelSetupInner({
         backendReady={backendReady}
         onConnected={() => onSaved()}
         onPrefillCustomEndpoint={({ baseUrl }) => {
-          setPath("custom");
-          setCustomBaseUrl(baseUrl);
-          setProbe({ status: "idle" });
-          setSaveError("");
+          setPath("custom"); setCustomBaseUrl(baseUrl);
+          setCustomApiMode(detectCustomApiModeFromUrl(baseUrl)); setCustomApiModeTouched(false);
+          setProbe({ status: "idle" }); setSaveError("");
         }}
       />
 
@@ -616,11 +646,13 @@ function StepModelSetupInner({
                 <label className={s.fieldLabel} htmlFor="onboarding-direct-model">3. 默认模型（已自动推荐）</label>
                 <span className={s.modelTag}>{activeDirectMeta.recommendedModelTag}</span>
               </div>
-              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setDirectTouched(true); }}>
+              <select id="onboarding-direct-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setDirectTouched(true); }}>
+                {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
                 ))}
               </select>
+              {staleModelNotice && <Alert tone="warning" size="sm">{staleModelNotice}</Alert>}
             </div>
 
             <ModelProbeRow probe={probe} disabled={saving} onProbe={() => void runProbe()} />
@@ -676,11 +708,13 @@ function StepModelSetupInner({
 
             <div className={s.fieldBlock}>
               <label className={s.fieldLabel} htmlFor="onboarding-coding-model">推荐默认模型</label>
-              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
+              <select id="onboarding-coding-model" className={s.select} value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); setModelUserSelected(true); setStaleModelNotice(""); setSaveError(""); setCodingPlanTouched(true); setSubscriptionChoice("coding_plan"); }}>
+                {!selectedModel && <option value="" disabled>原模型已下线，请重新选择…</option>}
                 {activeCatalogPreset.models.map((item) => (
                   <option key={item.id} value={item.id}>{formatFriendlyModelLabel(item.id, item.label)}</option>
                 ))}
               </select>
+              {staleModelNotice && <Alert tone="warning" size="sm">{staleModelNotice}</Alert>}
             </div>
 
             <ModelProbeRow probe={probe} disabled={saving} onProbe={() => void runProbe()} />
@@ -699,10 +733,12 @@ function StepModelSetupInner({
             apiKey={customApiKey}
             model={customModel}
             showKey={showCustomKey}
-            detectedApiMode={detectedCustomApiMode}
+            apiMode={customApiMode}
+            apiModeTouched={customApiModeTouched}
             probe={probe}
             saving={saving}
-            onBaseUrlChange={setCustomBaseUrl}
+            onBaseUrlChange={handleCustomBaseUrlChange}
+            onApiModeChange={handleCustomApiModeChange}
             onApiKeyChange={setCustomApiKey}
             onModelChange={setCustomModel}
             onToggleShowKey={() => setShowCustomKey((prev) => !prev)}
