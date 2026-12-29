@@ -1,8 +1,8 @@
-import { canGiveFeedback } from "@/lib/feedback";
-import { openFeedback, openMyFeedback } from "@/stores/feedback";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
+  ChatPlayIcon,
   ChatSearchIcon,
+  CtrlCloseIcon,
   DocChecklistIcon,
   ImChatTextIcon,
   NavExternalIcon,
@@ -12,15 +12,23 @@ import {
 } from "@hermes/icons";
 import { DropdownMenu } from "@hermes/shared-ui";
 import { useCommandPalette } from "@/components/command-palette";
+import {
+  enterDemoMode,
+  exitDemoMode,
+  normalizeDemoExitPath,
+  useDemoModeSnapshot,
+} from "@/demo/flag";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { resolveBugFeedbackUrl } from "@/lib/about-config";
 import { openExternalUrl } from "@/lib/external-links";
+import { canGiveFeedback } from "@/lib/feedback";
 import {
   getPlatformShortcuts,
   restoreOnboardingChecklist,
 } from "@/lib/onboarding-state";
 import { detectHostOS } from "@/lib/runtime";
+import { openFeedback, openMyFeedback } from "@/stores/feedback";
 import s from "./help-menu.module.css";
 
 export interface HelpMenuProps {
@@ -29,6 +37,8 @@ export interface HelpMenuProps {
 
 export function HelpMenu({ triggerClassName }: HelpMenuProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const demoSnapshot = useDemoModeSnapshot();
   const { openCommandPalette } = useCommandPalette();
   const community = useCommunityFeed();
   const aboutConfig = useAboutConfig();
@@ -67,6 +77,37 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
             <NavGuideIcon size={16} aria-hidden="true" />
             <span className={s.menuItemLabel}>重温 3 步新手指南</span>
           </DropdownMenu.Item>
+
+          {demoSnapshot.active ? (
+            <DropdownMenu.Item
+              className={s.menuItem}
+              data-testid="help-menu-exit-demo"
+              onSelect={() => void exitDemoMode({ navigate })}
+            >
+              <CtrlCloseIcon size={16} aria-hidden="true" />
+              <span className={s.menuItemLabel}>退出演示模式</span>
+            </DropdownMenu.Item>
+          ) : (
+            <DropdownMenu.Item
+              className={s.menuItem}
+              data-testid="help-menu-enter-demo"
+              disabled={demoSnapshot.entering}
+              onSelect={() => {
+                if (demoSnapshot.entering) return;
+                void enterDemoMode({
+                  returnPath: normalizeDemoExitPath(
+                    `${location.pathname}${location.search}${location.hash}`,
+                  ),
+                  navigate,
+                });
+              }}
+            >
+              <ChatPlayIcon size={16} aria-hidden="true" />
+              <span className={s.menuItemLabel}>
+                {demoSnapshot.entering ? "正在进入演示模式…" : "体验演示模式"}
+              </span>
+            </DropdownMenu.Item>
+          )}
 
           <DropdownMenu.Item
             className={s.menuItem}
