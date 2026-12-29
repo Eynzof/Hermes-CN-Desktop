@@ -29,13 +29,126 @@ const SUMMARY_CHARS = 80;
 const SESSION_TITLE_CHARS = 24;
 const MAX_DEDUPE_KEYS = 500;
 
+const PUA_START = 0xe000;
+const PUA_END = 0xf8ff;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|heic|avif)(\?[^)\s]*)?$/i;
+const STACK_TRACE_RE =
+  /^(?:Traceback\b|File\s+"|at\s+\S+\s+\(|panicked at\b|stack backtrace:|caused by:|[A-Z]\w*(?:Error|Exception):)/i;
+
+let graphemeSegmenter: Intl.Segmenter | undefined;
+
+function getGraphemeSegmenter(): Intl.Segmenter | undefined {
+  if (graphemeSegmenter) return graphemeSegmenter;
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  }
+  return graphemeSegmenter;
+}
+
+/**
+ * Strip Markdown syntax while protecting inline backtick code spans via Private
+ * Use Area placeholders (matching Monoid `shared/plain.ts`), so `**` or `_`
+ * inside `` `foo_bar` `` is never mangled.
+ */
+export function stripMarkdown(text: string): string {
+  const targetWord = (url: string) =>
+    /^(https?:|mailto:|www\.)/i.test(url)
+      ? "[链接]"
+      : IMAGE_EXT_RE.test(url)
+        ? "[图片]"
+        : "[文件]";
+
+  const lines = text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter(
+      (line) =>
+        !/^ {0,3}(?:```|~~~)/.test(line) &&
+        !/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line),
+    )
+    .map((line) =>
+      line
+        .replace(/^ {0,3}(?:#{1,6}\s+|>\s?)+/, "")
+        .replace(/^\s*(?:[-*+•]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+        .replace(/^\s*\|(.*?)\|?\s*$/, (_, cells: string) =>
+          cells
+            .split("|")
+            .map((cell) => cell.trim())
+            .join(" "),
+        )
+        .replace(/^ {0,3}(?:[-*_]\s*){3,}$/, ""),
+    );
+
+  const kept: string[] = [];
+  const held = lines
+    .join("\n")
+    .replace(
+      /(`+)([^`]*?)\1|[\uE000-\uF8FF]/g,
+      (whole, _ticks: string | undefined, code: string | undefined) => {
+        if (kept.length > PUA_END - PUA_START) return code ?? whole;
+        kept.push(code ?? whole);
+        return String.fromCharCode(PUA_START + kept.length - 1);
+      },
+    );
+
+  const stripped = held
+    .replace(/!\[[^\]\n]*\]\(\s*<?([^)\s>]*)>?[^)]*\)/g, (_, url: string) =>
+      /^(https?:|mailto:)/i.test(url) || IMAGE_EXT_RE.test(url) ? "[图片]" : "[文件]",
+    )
+    .replace(/\[([^\]\n]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)/g, (_, label: string, url: string) =>
+      label.trim() !== "" ? label : targetWord(url),
+    )
+    .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, "$2")
+    .replace(/(^|[^\w*])([*_])(?=[^\s*_])([^\n]*?[^\s*_])\2(?![\w*])/gm, "$1$3")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+  return stripped
+    .replace(/[\uE000-\uF8FF]/g, (ch) => kept[ch.charCodeAt(0) - PUA_START] ?? ch)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Collapse whitespace and truncate within `max` Unicode code points strictly at
+ * an extended grapheme cluster boundary so flag emojis (`🇨🇳`), skin-tone
+ * modifiers (`👋🏽`), and ZWJ sequences (`👨‍👩‍👧‍👦`) are never split.
+ */
+export function truncateGraphemes(text: string, max: number): string {
+  const value = text.replace(/\s+/g, " ").trim();
+  if (max <= 0) return "";
+  if (value.length <= max) return value;
+
+  let totalPoints = 0;
+  for (const _ of value) {
+    totalPoints += 1;
+    if (totalPoints > max) break;
+  }
+  if (totalPoints <= max) return value;
+
+  const budget = Math.max(0, max - 1);
+  const segmenter = getGraphemeSegmenter();
+  if (!segmenter) {
+    const chars = Array.from(value);
+    return `${chars.slice(0, budget).join("").trimEnd()}…`;
+  }
+
+  let usedPoints = 0;
+  let cutIndex = 0;
+  for (const { segment, index } of segmenter.segment(value)) {
+    let segPoints = 0;
+    for (const _ of segment) segPoints += 1;
+    if (usedPoints + segPoints > budget) break;
+    usedPoints += segPoints;
+    cutIndex = index + segment.length;
+  }
+  return `${value.slice(0, cutIndex).trimEnd()}…`;
+}
+
 function truncate(text: string, max: number): string {
-  const trimmed = text.replace(/\s+/g, " ").trim();
-  if (trimmed.length <= max) return trimmed;
-  // 按码点切，`slice` 按 UTF-16 截断会把 emoji 的代理对劈成孤立代理字符。
-  const chars = Array.from(trimmed);
-  if (chars.length <= max) return trimmed;
-  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+  return truncateGraphemes(text, max);
 }
 
 function payloadOf(event: GatewayEvent): Record<string, any> {
@@ -51,15 +164,40 @@ function firstNonEmptyString(values: unknown[]): string | undefined {
   return undefined;
 }
 
-function localizeNotificationError(detail: string | undefined): string {
+function extractErrorSummary(text: string): string {
+  const para = (text.split(/\r?\n[ \t]*\r?\n/)[0] ?? text).trim();
+  const kept: string[] = [];
+  for (const line of para.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (STACK_TRACE_RE.test(trimmed)) break;
+    kept.push(trimmed);
+  }
+  return kept.join(" ");
+}
+
+export function localizeNotificationError(detail: string | undefined): string {
   if (!detail) return "这次回复没有完成，点击查看详情";
   const trimmed = detail.trim();
   if (!trimmed) return "这次回复没有完成，点击查看详情";
   const humanized = humanizeGatewayError(trimmed);
   if (humanized !== trimmed) return humanized;
-  if (/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+  const summary = extractErrorSummary(trimmed);
+  if (!summary) {
+    const presented = presentError(trimmed);
+    return presented.title !== "这次回复出错了"
+      ? presented.title
+      : "这次回复没有完成，点击查看详情";
+  }
+  if (summary === "连接已断开") return "与内核的连接断开了";
+  if (/[\u4e00-\u9fff]/.test(summary)) {
+    const plain = stripMarkdown(summary);
+    return plain || "这次回复没有完成，点击查看详情";
+  }
   const presented = presentError(trimmed);
-  return presented.title !== "这次回复出错了" ? presented.title : trimmed;
+  if (presented.title !== "这次回复出错了") return presented.title;
+  const plain = stripMarkdown(summary);
+  return plain || "这次回复没有完成，点击查看详情";
 }
 
 function lastUserPromptSummary(
@@ -74,7 +212,10 @@ function lastUserPromptSummary(
       .map((part) => (part.type === "text" ? part.text : ""))
       .join(" ")
       .trim();
-    if (text) return truncate(text, max);
+    if (text) {
+      const plain = stripMarkdown(text);
+      if (plain) return truncate(plain, max);
+    }
   }
   return undefined;
 }

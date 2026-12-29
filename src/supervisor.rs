@@ -1,28 +1,36 @@
 //! Supervise a detached managed Gateway by verified control-socket identity.
 //! Respect explicit stop, external connections, maintenance and crash-loop pauses.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use tauri::{Emitter, Manager};
 use tokio::sync::Notify;
 
-use crate::commands::restart;
+use crate::commands::{restart, runtime_manager};
 use crate::connection::ConnectionMode;
 use crate::desktop_control::ManagedRuntimeDesiredState;
 use crate::process::lifecycle::{self, LifecycleLock, Probe};
+use crate::process::runtime;
 use crate::state::AppState;
 
 static SUPERVISOR_WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 static AUTO_RESTART_COUNT: AtomicU32 = AtomicU32::new(0);
 static SUPERVISOR_PAUSED: AtomicBool = AtomicBool::new(false);
 static MANAGED_BACKGROUND_TASKS_STARTED: AtomicBool = AtomicBool::new(false);
+static SYSTEM_RESUME_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Wake the gateway supervisor immediately (e.g., on OS resume or network
 /// recovery) instead of waiting for the next 5s poll tick.
 pub fn trigger_wake() {
     SUPERVISOR_WAKE.notify_one();
+}
+
+/// Record that the host OS woke from sleep/suspend so the supervisor resets
+/// `RestartGrace`, crash-loop timestamps, and unpromoted LKG stability timers.
+pub fn note_system_resume() {
+    SYSTEM_RESUME_GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Clear crash-loop pause state after a manual restart, managed start, or
@@ -111,6 +119,9 @@ fn decide_probe_action(
 struct CrashLoopTracker {
     consecutive: u32,
     last_restart: Option<Instant>,
+    /// Prevents infinite rollback ping-pong if an auto-rolled-back LKG itself
+    /// crash-loops before surviving [`HEALTHY_WINDOW`].
+    auto_rollback_used: bool,
 }
 
 impl CrashLoopTracker {
@@ -128,9 +139,123 @@ impl CrashLoopTracker {
         Some(next)
     }
 
+    fn can_auto_rollback(&self) -> bool {
+        !self.auto_rollback_used
+    }
+
+    fn record_auto_rollback(&mut self) {
+        self.consecutive = 0;
+        self.last_restart = None;
+        self.auto_rollback_used = true;
+    }
+
+    fn clear_auto_rollback_budget(&mut self) {
+        self.auto_rollback_used = false;
+    }
+
+    fn on_system_resume(&mut self) {
+        self.consecutive = 0;
+        self.last_restart = None;
+    }
+
     fn reset(&mut self) {
         self.consecutive = 0;
         self.last_restart = None;
+        self.auto_rollback_used = false;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CrashLoopRecovery {
+    AutoRollback {
+        crashing_version: String,
+        lkg_version: String,
+    },
+    Pause {
+        reason: String,
+    },
+}
+
+fn decide_crash_loop_recovery(
+    tracker: &CrashLoopTracker,
+    lkg_candidate: Result<(String, String), String>,
+) -> CrashLoopRecovery {
+    if !tracker.can_auto_rollback() {
+        return CrashLoopRecovery::Pause {
+            reason: "已执行过自动回滚但内核仍连续异常退出，停止重复回滚".to_string(),
+        };
+    }
+    match lkg_candidate {
+        Ok((crashing_version, lkg_version)) => CrashLoopRecovery::AutoRollback {
+            crashing_version,
+            lkg_version,
+        },
+        Err(reason) => CrashLoopRecovery::Pause { reason },
+    }
+}
+
+/// Maximum elapsed gap between two healthy supervisor ticks that counts toward
+/// [`HEALTHY_WINDOW`]. Larger gaps indicate OS sleep/suspend or host stalls
+/// (notably on Windows where `Instant` can advance across suspend), so the
+/// unpromoted stability accumulator resets rather than crediting sleep time.
+const MAX_HEALTHY_TICK_GAP: Duration = Duration::from_secs(15);
+
+/// Promotes the active managed runtime to verified LKG only after a single
+/// gateway instance accumulates [`HEALTHY_WINDOW`] (60s) of awake healthy ticks
+/// AND disk persistence succeeds via [`Self::mark_promoted`].
+#[derive(Debug, Default)]
+struct LkgStabilityTracker {
+    instance_id: Option<String>,
+    last_healthy: Option<Instant>,
+    accumulated_awake: Duration,
+    promoted: bool,
+}
+
+impl LkgStabilityTracker {
+    /// Observe a healthy probe for `instance_id` at `now`. Returns `true` when
+    /// the instance has accumulated at least [`HEALTHY_WINDOW`] of awake ticks
+    /// and has not yet been marked promoted (allowing retries after transient I/O errors).
+    fn observe_healthy(&mut self, instance_id: &str, now: Instant) -> bool {
+        if self.instance_id.as_deref() != Some(instance_id) {
+            self.instance_id = Some(instance_id.to_owned());
+            self.last_healthy = Some(now);
+            self.accumulated_awake = Duration::ZERO;
+            self.promoted = false;
+            return false;
+        }
+        if self.promoted {
+            self.last_healthy = Some(now);
+            return false;
+        }
+        let delta = self
+            .last_healthy
+            .map(|prev| now.saturating_duration_since(prev))
+            .unwrap_or(Duration::ZERO);
+        self.last_healthy = Some(now);
+        if delta > MAX_HEALTHY_TICK_GAP {
+            self.accumulated_awake = Duration::ZERO;
+            return false;
+        }
+        self.accumulated_awake = self.accumulated_awake.saturating_add(delta);
+        self.accumulated_awake >= HEALTHY_WINDOW
+    }
+
+    fn mark_promoted(&mut self) {
+        self.promoted = true;
+    }
+
+    fn on_system_resume(&mut self, now: Instant) {
+        if !self.promoted && self.instance_id.is_some() {
+            self.accumulated_awake = Duration::ZERO;
+            self.last_healthy = Some(now);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.instance_id = None;
+        self.last_healthy = None;
+        self.accumulated_awake = Duration::ZERO;
+        self.promoted = false;
     }
 }
 
@@ -154,6 +279,28 @@ impl RestartGrace {
         self.0 = Some((instance.to_owned(), now));
         false
     }
+
+    fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
+fn apply_system_resume_if_needed(
+    last_seen: &mut u64,
+    current: u64,
+    grace: &mut RestartGrace,
+    tracker: &mut CrashLoopTracker,
+    stability: &mut LkgStabilityTracker,
+    now: Instant,
+) -> bool {
+    if current == *last_seen {
+        return false;
+    }
+    *last_seen = current;
+    grace.reset();
+    tracker.on_system_resume();
+    stability.on_system_resume(now);
+    true
 }
 
 async fn recover(
@@ -172,6 +319,8 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
 
     let mut grace = RestartGrace::default();
     let mut tracker = CrashLoopTracker::default();
+    let mut stability = LkgStabilityTracker::default();
+    let mut seen_resume_gen = SYSTEM_RESUME_GENERATION.load(Ordering::SeqCst);
     SUPERVISOR_PAUSED.store(false, Ordering::SeqCst);
 
     loop {
@@ -180,6 +329,18 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             _ = SUPERVISOR_WAKE.notified() => {
                 log::info!("Gateway supervisor woken early for immediate liveness probe");
             }
+        }
+        if apply_system_resume_if_needed(
+            &mut seen_resume_gen,
+            SYSTEM_RESUME_GENERATION.load(Ordering::SeqCst),
+            &mut grace,
+            &mut tracker,
+            &mut stability,
+            Instant::now(),
+        ) {
+            log::info!(
+                "System resume observed by supervisor; deferred restart grace and reset crash-loop window"
+            );
         }
         let state = app.state::<AppState>();
 
@@ -209,18 +370,47 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                     if owner.endpoint.instance_id == meta.instance_id
                         && owner.peer == meta.peer =>
                 {
-                    grace.0 = None;
+                    grace.reset();
+                    if stability.observe_healthy(&meta.instance_id, Instant::now()) {
+                        match tokio::task::spawn_blocking(runtime::promote_current_runtime_to_lkg)
+                            .await
+                        {
+                            Ok(Ok(Some(lkg))) => {
+                                stability.mark_promoted();
+                                tracker.clear_auto_rollback_budget();
+                                log::info!(
+                                    "Promoted managed runtime {} to verified LKG after {}s healthy window",
+                                    lkg.runtime_version,
+                                    HEALTHY_WINDOW.as_secs()
+                                );
+                            }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(err)) => {
+                                log::warn!(
+                                    "Failed to promote managed runtime to LKG (will retry): {err}"
+                                );
+                            }
+                            Err(err) => {
+                                log::warn!("LKG promotion task failed (will retry): {err}");
+                            }
+                        }
+                    }
                     continue;
                 }
-                Ok(Probe::Ready(_)) => planned = true,
+                Ok(Probe::Ready(_)) => {
+                    stability.reset();
+                    planned = true;
+                }
                 Ok(Probe::InTransition) => continue,
                 Ok(Probe::Absent) => {
                     if !grace.expired(&meta.instance_id, Instant::now()) {
                         continue;
                     }
+                    stability.reset();
                     planned = meta.planned_exit();
                 }
                 Err(error) => {
+                    stability.reset();
                     let refused = matches!(error, crate::error::AppError::GatewayOwnerRefused(_));
                     if let Ok(mut inner) = state.inner.lock() {
                         if inner.backend_generation != *generation
@@ -237,6 +427,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                         let _ = app.emit("managed-runtime-changed", ());
                         wait_while_paused().await;
                         tracker.reset();
+                        stability.reset();
                     }
                     continue;
                 }
@@ -297,18 +488,84 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             tracker.next_attempt(now)
         };
         let Some(attempt) = attempt else {
-            log::error!(
-                "Managed gateway crashed {} times in a row; pausing auto-restart.",
-                tracker.consecutive.saturating_sub(1)
-            );
+            let lkg_candidate = tokio::task::spawn_blocking(|| {
+                runtime::verified_lkg_rollback_candidate()
+                    .map(|(cur, lkg)| (cur.runtime_version, lkg.runtime_version))
+            })
+            .await
+            .unwrap_or_else(|err| Err(format!("LKG 候选检查任务失败：{err}")));
+            let pause_error = match decide_crash_loop_recovery(&tracker, lkg_candidate) {
+                CrashLoopRecovery::AutoRollback {
+                    crashing_version,
+                    lkg_version,
+                } => {
+                    log::warn!(
+                        "Managed gateway {} crashed {} times in a row; attempting automatic LKG rollback to {}.",
+                        crashing_version,
+                        tracker.consecutive.saturating_sub(1),
+                        lkg_version
+                    );
+                    grace.reset();
+                    stability.reset();
+                    match runtime_manager::auto_rollback_to_verified_lkg(&state).await {
+                        Ok(outcome) => {
+                            restart::end_restart(&state);
+                            tracker.record_auto_rollback();
+                            let notice_body = format!(
+                                "内核版本 {} 连续异常退出，已自动隔离并回滚至上一稳定版本 {} 恢复运行。",
+                                outcome.crashing_version, outcome.restored_version
+                            );
+                            log::info!(
+                                "Managed gateway auto-rolled back from {} to verified LKG {}",
+                                outcome.crashing_version,
+                                outcome.restored_version
+                            );
+                            let _ = app.emit("managed-runtime-changed", ());
+                            crate::commands::notify::notify_background_system(
+                                &app,
+                                "内置内核已自动回滚恢复",
+                                &notice_body,
+                                true,
+                            );
+                            crate::tray::sync_menu_from_runtime(&app);
+                            continue;
+                        }
+                        Err(err) => {
+                            log::error!(
+                                "Automatic LKG rollback from {} to {} failed: {}; pausing auto-restart.",
+                                crashing_version,
+                                lkg_version,
+                                err
+                            );
+                            format!(
+                                "内核版本 {} 多次启动失败，自动回滚至 {} 也未成功（{}），已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。",
+                                crashing_version, lkg_version, err
+                            )
+                        }
+                    }
+                }
+                CrashLoopRecovery::Pause { reason } => {
+                    log::error!(
+                        "Managed gateway crashed {} times in a row ({}); pausing auto-restart.",
+                        tracker.consecutive.saturating_sub(1),
+                        reason
+                    );
+                    if tracker.can_auto_rollback() {
+                        "网关多次启动失败，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
+                            .to_string()
+                    } else {
+                        "自动回滚到上一稳定内核后仍多次异常退出，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
+                            .to_string()
+                    }
+                }
+            };
+
             SUPERVISOR_PAUSED.store(true, Ordering::SeqCst);
             if let Ok(mut inner) = state.inner.lock() {
                 inner.dashboard_restart_in_flight = false;
-                inner.last_runtime_error = Some(
-                    "网关多次启动失败，已暂停自动重启。请手动重启，或检查配置 / 杀毒软件是否拦截。"
-                        .to_string(),
-                );
+                inner.last_runtime_error = Some(pause_error);
             }
+            let _ = app.emit("managed-runtime-changed", ());
             crate::commands::notify::notify_background_system(
                 &app,
                 "内置内核多次异常退出",
@@ -320,6 +577,7 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             // `SUPERVISOR_PAUSED` via `resume_after_manual_restart()`.
             wait_while_paused().await;
             tracker.reset();
+            stability.reset();
             log::info!("Gateway supervisor resumed after manual restart.");
             crate::tray::sync_menu_from_runtime(&app);
             continue;
@@ -331,7 +589,8 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
             log::warn!("Managed gateway exited unexpectedly; auto-restarting (attempt {attempt}/{MAX_CONSECUTIVE_RESTARTS}).");
             AUTO_RESTART_COUNT.fetch_add(1, Ordering::Relaxed);
         }
-        grace.0 = None;
+        grace.reset();
+        stability.reset();
         let result = recover(&state, &target_home).await;
         let refused = matches!(&result, Err(crate::error::AppError::GatewayOwnerRefused(_)));
         if refused {
@@ -545,5 +804,223 @@ mod tests {
             .await
             .expect("waiter should wake after manual restart")
             .expect("waiter task should not panic");
+    }
+
+    #[test]
+    fn lkg_stability_tracker_promotes_once_after_healthy_window_and_defers_across_sleep() {
+        let mut stability = LkgStabilityTracker::default();
+        let mut t = Instant::now();
+
+        assert!(!stability.observe_healthy("inst-1", t));
+        // Accumulate 55s across regular 5s ticks (below 60s threshold).
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-1", t));
+        }
+
+        // Large single-tick jump (>15s, e.g. Windows suspend advancing Instant before
+        // system-resume fires) must reset the unpromoted accumulator instead of crediting sleep.
+        t += Duration::from_secs(30);
+        assert!(!stability.observe_healthy("inst-1", t));
+
+        // Explicit sleep/wake mid-window also resets accumulated awake time.
+        t += Duration::from_secs(10);
+        assert!(!stability.observe_healthy("inst-1", t));
+        stability.on_system_resume(t);
+
+        // Accumulate a clean 60s across 12 x 5s awake ticks.
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-1", t));
+        }
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-1", t));
+
+        // Transient I/O failure: without mark_promoted(), the next healthy tick retries.
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-1", t));
+
+        // Once persistence succeeds and mark_promoted() is called, further ticks are no-ops.
+        stability.mark_promoted();
+        t += Duration::from_secs(5);
+        assert!(!stability.observe_healthy("inst-1", t));
+
+        // A new gateway instance must earn its own 60s awake window.
+        t += Duration::from_secs(5);
+        assert!(!stability.observe_healthy("inst-2", t));
+        for _ in 0..11 {
+            t += Duration::from_secs(5);
+            assert!(!stability.observe_healthy("inst-2", t));
+        }
+        t += Duration::from_secs(5);
+        assert!(stability.observe_healthy("inst-2", t));
+    }
+
+    #[test]
+    fn crash_loop_recovery_triggers_lkg_rollback_once_and_stops_ping_pong() {
+        let mut tracker = CrashLoopTracker::default();
+        let t0 = Instant::now();
+
+        // Hit the consecutive crash cap on crashing version v17.
+        for i in 1..=MAX_CONSECUTIVE_RESTARTS {
+            assert_eq!(
+                tracker.next_attempt(t0 + Duration::from_secs(u64::from(i))),
+                Some(i)
+            );
+        }
+        assert_eq!(
+            tracker.next_attempt(t0 + Duration::from_secs(u64::from(MAX_CONSECUTIVE_RESTARTS + 1))),
+            None
+        );
+
+        // No LKG -> pause immediately.
+        assert!(matches!(
+            decide_crash_loop_recovery(&tracker, Err("No verified last-good runtime".into())),
+            CrashLoopRecovery::Pause { .. }
+        ));
+
+        // Valid verified LKG -> trigger auto-rollback once.
+        assert_eq!(
+            decide_crash_loop_recovery(&tracker, Ok(("1.0.3-cn.17".into(), "1.0.3-cn.16".into()))),
+            CrashLoopRecovery::AutoRollback {
+                crashing_version: "1.0.3-cn.17".into(),
+                lkg_version: "1.0.3-cn.16".into(),
+            }
+        );
+
+        // Record auto-rollback: resets crash counter once, but consumes rollback budget.
+        tracker.record_auto_rollback();
+        assert!(!tracker.can_auto_rollback());
+        for i in 1..=MAX_CONSECUTIVE_RESTARTS {
+            assert_eq!(
+                tracker.next_attempt(t0 + Duration::from_secs(20 + u64::from(i))),
+                Some(i)
+            );
+        }
+        assert_eq!(
+            tracker.next_attempt(
+                t0 + Duration::from_secs(20 + u64::from(MAX_CONSECUTIVE_RESTARTS + 1))
+            ),
+            None
+        );
+
+        // If the rolled-back LKG itself crash-loops, stop with Pause (no ping-pong!).
+        assert!(matches!(
+            decide_crash_loop_recovery(&tracker, Ok(("1.0.3-cn.16".into(), "1.0.3-cn.15".into()))),
+            CrashLoopRecovery::Pause { .. }
+        ));
+
+        // Staying healthy for 60s restores the rollback budget for future updates.
+        tracker.clear_auto_rollback_budget();
+        assert!(tracker.can_auto_rollback());
+    }
+
+    #[test]
+    #[serial]
+    fn system_resume_resets_restart_grace_and_crash_window_preventing_false_rollback() {
+        let mut grace = RestartGrace::default();
+        let mut tracker = CrashLoopTracker::default();
+        let mut stability = LkgStabilityTracker::default();
+        let t0 = Instant::now();
+
+        // Simulate 4 crashes and an almost-expired RestartGrace right before sleep.
+        for i in 1..=4 {
+            assert_eq!(
+                tracker.next_attempt(t0 + Duration::from_secs(u64::from(i))),
+                Some(i)
+            );
+        }
+        assert!(!grace.expired("inst-sleep", t0 + Duration::from_secs(5)));
+        assert!(!stability.observe_healthy("inst-sleep", t0 + Duration::from_secs(5)));
+
+        let mut seen = SYSTEM_RESUME_GENERATION.load(Ordering::SeqCst);
+        note_system_resume();
+        let wake_at = t0 + Duration::from_secs(30);
+        assert!(apply_system_resume_if_needed(
+            &mut seen,
+            SYSTEM_RESUME_GENERATION.load(Ordering::SeqCst),
+            &mut grace,
+            &mut tracker,
+            &mut stability,
+            wake_at,
+        ));
+        // Duplicate check with no new wake event is a no-op.
+        assert!(!apply_system_resume_if_needed(
+            &mut seen,
+            SYSTEM_RESUME_GENERATION.load(Ordering::SeqCst),
+            &mut grace,
+            &mut tracker,
+            &mut stability,
+            wake_at + Duration::from_secs(1),
+        ));
+
+        // After wake, RestartGrace starts fresh (not immediately expired despite >12s gap).
+        assert!(!grace.expired("inst-sleep", wake_at + Duration::from_secs(1)));
+        assert!(!grace.expired("inst-sleep", wake_at + Duration::from_secs(12)));
+        assert!(grace.expired("inst-sleep", wake_at + Duration::from_secs(13)));
+
+        // Crash counter was reset on wake: a post-wake restart is attempt 1, NOT 5/rollback.
+        assert_eq!(
+            tracker.next_attempt(wake_at + Duration::from_secs(2)),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn auto_rollback_preserves_u4c_isolated_scope_and_fails_closed_when_root_missing() {
+        use crate::process::managed_env::{
+            replace_managed_gateway_scope, ManagedGatewayScope, TestReset,
+        };
+        let _reset = TestReset;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let runtime_dir = root.join("runtime");
+        let isolated_dir = root.join("isolated-home");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::create_dir_all(&isolated_dir).unwrap();
+
+        let prev_root = std::env::var_os(runtime::RUNTIME_ROOT_ENV);
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, &runtime_dir);
+        crate::desktop_control::set_managed_runtime_desired_state(
+            ManagedRuntimeDesiredState::Running,
+        )
+        .unwrap();
+        replace_managed_gateway_scope(ManagedGatewayScope::Isolated(isolated_dir.clone()), None)
+            .unwrap();
+
+        // Remove the isolated home to violate the U4-c scope invariant.
+        std::fs::remove_dir(&isolated_dir).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = ConnectionMode::Managed;
+            inner.dashboard_restart_in_flight = true;
+        }
+        let err = runtime_manager::auto_rollback_to_verified_lkg(&state)
+            .await
+            .expect_err("auto rollback must fail closed when U4-c isolated root disappears");
+        assert!(
+            !runtime::bad_versions_path().exists(),
+            "failed U4-c preflight must not mutate quarantine state: {err}"
+        );
+
+        // Also verify recovery stop marker blocks auto-rollback (even with stale Running state).
+        std::fs::create_dir_all(&isolated_dir).unwrap();
+        crate::desktop_control::begin_recovery().unwrap();
+        crate::desktop_control::confirm_recovery_stop(false).unwrap();
+        assert!(runtime_manager::auto_rollback_to_verified_lkg(&state)
+            .await
+            .is_err());
+        assert_eq!(
+            crate::desktop_control::read().managed_runtime_desired_state,
+            ManagedRuntimeDesiredState::Stopped
+        );
+
+        match prev_root {
+            Some(v) => std::env::set_var(runtime::RUNTIME_ROOT_ENV, v),
+            None => std::env::remove_var(runtime::RUNTIME_ROOT_ENV),
+        }
     }
 }
