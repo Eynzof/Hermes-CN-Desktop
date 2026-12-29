@@ -380,7 +380,7 @@ declare global {
       /** Connected to a canonical session-authority Gateway (`hermes-gateway-v1`) using native tickets. */
       nativeGateway?: boolean;
     };
-    hermesDesktop?: HermesDesktopBackgroundBridge & {
+    hermesDesktop?: HermesDesktopBackgroundBridge & Partial<import("./feedback").FeedbackBridge> & {
       windowType: "electron" | "tauri";
       /** Fatal compatibility/error dialog + force-quit the app. */
       fatalErrorAndExit?(input: { title: string; message: string }): Promise<never>;

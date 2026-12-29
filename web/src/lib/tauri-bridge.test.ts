@@ -198,6 +198,31 @@ describe("isTauriDevMode", () => {
     });
   });
 
+  it("routes feedback to native IPC without going through api_request", async () => {
+    await installTauriBridge();
+    mockInvoke.mockClear();
+    const bridge = window.hermesDesktop!;
+    const auth = { ticketId: "FB-20261230-2ABC", ticketToken: "fbt_" + "a".repeat(64) };
+    const input = {
+      category: "startup_failure" as const, description: "第一次启动时遇到了问题。",
+      reproducibility: null, previewId: "snap", selectedFiles: [], includeBundle: false,
+    };
+    await bridge.feedbackGetConfig!();
+    await bridge.prepareFeedbackPreview!({ frontendDebug: [] });
+    await bridge.submitFeedback!(input);
+    await bridge.exportFeedbackFallback!(input);
+    await bridge.feedbackGetStatus!(auth);
+    await bridge.feedbackPostReply!({ ...auth, body: "已恢复" });
+    expect(mockInvoke.mock.calls).toEqual([
+      ["feedback_get_config", undefined],
+      ["prepare_feedback_preview", { input: { frontendDebug: [] } }],
+      ["submit_feedback", { input }],
+      ["export_feedback_fallback", { input }],
+      ["feedback_get_status", auth],
+      ["feedback_post_reply", { ...auth, body: "已恢复" }],
+    ]);
+  });
+
   it("exposes debug bundle export through Tauri IPC", async () => {
     await installTauriBridge();
 

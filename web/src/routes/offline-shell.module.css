@@ -18,6 +18,7 @@
 .page > header span { display: block; margin-top: 4px; color: var(--h-text-2); font-size: 11px; }
 .body { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 28px 60px; }
 .empty { min-height: 360px; display: grid; align-content: center; justify-items: center; gap: 12px; text-align: center; color: var(--h-text-3); }
+.recoveryActions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--h-space-2); }
 .empty h2, .empty p { margin: 0; }
 .empty h2 { color: var(--h-text); font-size: 17px; }
 .empty p { max-width: 480px; color: var(--h-text-2); font-size: 12px; line-height: 1.6; }

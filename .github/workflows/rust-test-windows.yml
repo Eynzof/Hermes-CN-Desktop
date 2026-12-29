@@ -14,6 +14,10 @@ on:
       - "src/commands/gateway.rs"
       - "src/commands/backup.rs"
       - "src/commands/config_migration.rs"
+      - "src/commands/debug_bundle.rs"
+      - "src/commands/debug_bundle/**"
+      - "src/commands/feedback.rs"
+      - "src/commands/feedback/**"
       - "src/process/runtime.rs"
       - "src/bundled_skills_ledger.rs"
       - "tests/bundled_skills_ledger.rs"
@@ -63,6 +67,10 @@ on:
       - "src/commands/gateway.rs"
       - "src/commands/backup.rs"
       - "src/commands/config_migration.rs"
+      - "src/commands/debug_bundle.rs"
+      - "src/commands/debug_bundle/**"
+      - "src/commands/feedback.rs"
+      - "src/commands/feedback/**"
       - "src/process/runtime.rs"
       - "src/bundled_skills_ledger.rs"
       - "tests/bundled_skills_ledger.rs"
@@ -135,7 +143,7 @@ jobs:
         env:
           RUSTFLAGS: "-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTINPUT:${{ github.workspace }}\\installer\\windows-test.manifest"
         run: |
-          cargo test --locked --lib -- bundled_skills_ledger:: app::startup::curated_skills_tests:: commands::backup::tests::curated_ commands::config_migration::tests::curated_ process::runtime::tests::curated_skills path_resolver:: env_file:: spawn_error:: gateway_telemetry:: gateway_link:: process::gateway_control:: process::gateway_control_windows:: process::ws_dialer:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: win_console:: store_atomic:: ui_store:: web_process:: commands::clipboard_files:: external_memory_bridge:: commands::external_memory:: --show-output
+          cargo test --locked --lib -- bundled_skills_ledger:: app::startup::curated_skills_tests:: commands::backup::tests::curated_ commands::config_migration::tests::curated_ commands::debug_bundle::cloud:: commands::feedback:: process::runtime::tests::curated_skills path_resolver:: env_file:: spawn_error:: gateway_telemetry:: gateway_link:: process::gateway_control:: process::gateway_control_windows:: process::ws_dialer:: process::process_util:: process::managed_gateway:: process::lifecycle:: app_update::tests::stopping_for_an_install commands::restart:: win_console:: store_atomic:: ui_store:: web_process:: commands::clipboard_files:: external_memory_bridge:: commands::external_memory:: --show-output
 
       # 集成测试还会构建主程序。build.rs 给集成测试加清单，Tauri 给主程序加清单。
       # 这里继承上一步的 RUSTFLAGS 会让主程序链接两份 MANIFEST（CVT1100）。

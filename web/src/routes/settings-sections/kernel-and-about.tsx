@@ -1,3 +1,5 @@
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -393,7 +395,10 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
           </div>
         </div>
         <div className={s.aboutBrandActions}>
-          <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
+          {canGiveFeedback() && (
+            <Button variant="solid" tone="accent" onClick={() => openFeedback()}>应用内反馈与诊断上报</Button>
+          )}
+          <Button variant={canGiveFeedback() ? "outline" : "solid"} tone="accent" onClick={() => { window.location.hash = "#/updates"; }}>
             <ImRefreshIcon size={12} />查看软件更新
           </Button>
           <Button variant="outline" onClick={() => navigate("/guide?replay=1")}>

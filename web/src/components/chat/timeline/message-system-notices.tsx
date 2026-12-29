@@ -8,6 +8,8 @@ import {
   type ErrorPresentationAction,
 } from "@/lib/error-presentation";
 import { openExternalUrl } from "@/lib/external-links";
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { SmoothCollapse } from "../tool-trace";
 import s from "../message-timeline.module.css";
 import b from "./message-bubble.module.css";
@@ -312,6 +314,14 @@ export function ErrorNotice({
     >
       <div className={ns.titleRow}>
         <div className={s.systemNoticeTitle}>{shown.title}</div>
+        {!isSettled && canGiveFeedback() && (
+          <button type="button" className={ns.secondaryLink} onClick={() => openFeedback({
+            category: "model_connection",
+            // Generic signatures include normalized raw text. Never forward it.
+            description: "模型连接异常，" + shown.title + "（" +
+              (shown.signature.startsWith("generic:") ? "generic" : shown.signature) + "）",
+          })}>一键反馈</button>
+        )}
         {repeatCount > 1 ? (
           <span
             className={ns.repeatBadge}

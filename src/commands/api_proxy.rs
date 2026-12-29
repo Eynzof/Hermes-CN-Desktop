@@ -306,7 +306,7 @@ fn ensure_upload_decoded_size(decoded_len: usize) -> Result<(), AppError> {
     Ok(())
 }
 
-fn is_blocked_external_ip(ip: IpAddr) -> bool {
+pub(super) fn is_blocked_external_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
