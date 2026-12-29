@@ -673,3 +673,95 @@ it("R6 P0 / P2: drawer pre-delete authoritative read aborts on silent replacemen
   );
   expect(updatedBoard?.columns[0].tasks[0].title).toBe("Replacement C");
 });
+
+it("R7 P0: held drawer pre-delete verification returning old B aborts DELETE and preserves newer C cache when event refreshes caches during await", async () => {
+  let serverTitle = "Copy B";
+  let holdVerifyRead = false;
+  let releaseVerifyRead: (() => void) | null = null;
+  const deletedPaths: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method === "DELETE" && path.startsWith("/tasks/one")) {
+      deletedPaths.push(path);
+      return {} as T;
+    }
+    if (opts?.method && opts.method !== "GET") return {} as T;
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    const makeDetail = (title: string) => ({
+      ...detail("one", false),
+      task: {
+        ...detail("one", false).task,
+        title,
+        status: "ready",
+        created_at: 1_700_000_000,
+      },
+    });
+    if (holdVerifyRead) {
+      const staleDetail = makeDetail(serverTitle);
+      holdVerifyRead = false;
+      await new Promise<void>((resolve) => {
+        releaseVerifyRead = resolve;
+      });
+      return staleDetail as T;
+    }
+    return makeDetail(serverTitle) as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  client.setQueryData(boardKey("local", "copy", false), {
+    columns: [{ name: "ready", tasks: [{ id: "one", title: "Copy B", status: "ready", created_at: 1_700_000_000 }] }],
+    tenants: [],
+    assignees: [],
+    latest_event_id: 1,
+    now: 0,
+  });
+
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // 确认删除 Copy B -> 挂起校验 GET（已捕获 Copy B）。
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const delDlg = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  holdVerifyRead = true;
+  fireEvent.click(within(delDlg).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+  // 挂起期间服务端变为 Replacement C 且正常刷新已把 detail 与 board 缓存都更新为 C。
+  serverTitle = "Replacement C";
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: taskKey("local", "copy", "one") });
+  });
+  expect(await screen.findByRole("heading", { name: "Replacement C" })).toBeTruthy();
+
+  // 放行旧校验 GET（返回 Copy B）：必须中止 DELETE，且抽屉与 board 缓存仍保持 Replacement C！
+  await act(async () => {
+    releaseVerifyRead!();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(deletedPaths).toEqual([]);
+  expect(screen.getByRole("heading", { name: "Replacement C" })).toBeTruthy();
+  const cachedBoard = client.getQueryData<{ columns: Array<{ tasks: Array<{ id: string; title: string }> }> }>(
+    boardKey("local", "copy", false),
+  );
+  expect(cachedBoard?.columns[0].tasks[0].title).toBe("Replacement C");
+});

@@ -1260,5 +1260,137 @@ describe("看板页", () => {
     const restoredReady = screen.getByRole("region", { name: "就绪（1）" });
     expect(within(restoredReady).getByRole("button", { name: "整理周报" })).toBeTruthy();
   });
+
+  it("R7 P0：挂起删除前校验 GET 期间若事件或兄弟 Move 将缓存更新为 C/改名，旧校验返回 B 必须中止单条与整批 DELETE 且不覆写新缓存", async () => {
+    restore();
+    let serverTitle = "Copy B";
+    let holdVerifyRead = false;
+    let releaseVerifyRead: (() => void) | null = null;
+    const deletedPaths: string[] = [];
+
+    const makeBoard = (title: string, sibStatus = "ready"): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: sibStatus === "triage" ? [{ id: "t_sib", title: "Sibling", status: "triage", assignee: "writer", created_at: 1_700_000_001 }] : [] },
+        {
+          name: "ready",
+          tasks: [
+            { id: "t_same", title, status: "ready", assignee: "writer", created_at: 1_700_000_000 },
+            ...(sibStatus === "ready" ? [{ id: "t_sib", title: "Sibling", status: "ready", assignee: "writer", created_at: 1_700_000_001 }] : []),
+          ],
+        },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: 1,
+      now: 0,
+    });
+
+    let sibStatus = "ready";
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (opts?.method === "PATCH" && path.startsWith("/tasks/t_sib")) {
+        sibStatus = "triage";
+        return {} as T;
+      }
+      if (opts?.method && opts.method !== "GET") return {} as T;
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 2 },
+            { slug: "copy", name: "副本看板", total: 2 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        if (holdVerifyRead) {
+          // 模拟 Core 在校验请求进入时已读出旧快照，但响应延迟返回。
+          const staleSnapshot = makeBoard(serverTitle, sibStatus);
+          holdVerifyRead = false;
+          await new Promise<void>((resolve) => {
+            releaseVerifyRead = resolve;
+          });
+          return staleSnapshot as T;
+        }
+        return makeBoard(serverTitle, sibStatus) as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const cardB = within(await screen.findByRole("region", { name: "就绪（2）" })).getByRole("button", { name: "Copy B" });
+
+    // 1. 卡片单条删除确认 -> 挂起校验 GET（已捕获 Copy B）-> 期间服务端原地替换为 Replacement C 且兄弟卡片 Move 刷新缓存为 C。
+    fireEvent.contextMenu(cardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlg1 = await screen.findByRole("dialog");
+    holdVerifyRead = true;
+    fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+    serverTitle = "Replacement C";
+    // 兄弟 Move 触发正常 board 刷新，缓存与界面立即显示 Replacement C。
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Sibling" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+    expect(await screen.findByRole("button", { name: "Replacement C" })).toBeTruthy();
+
+    // 放行旧校验 GET（返回 Copy B）：绝不发出 DELETE，且绝不用旧 B 覆盖缓存中的 Replacement C！
+    await act(async () => {
+      releaseVerifyRead!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+    expect(screen.getByRole("button", { name: "Replacement C" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull();
+
+    // 2. 批量删除 [Replacement C, Sibling] -> 挂起校验 GET（已捕获 C + Sibling）-> 期间缓存刷新为 Renamed D -> 整批中止（含 Sibling 也零 DELETE）且保留 Renamed D！
+    releaseVerifyRead = null;
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Replacement C" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Sibling" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dlg2 = await screen.findByRole("dialog");
+    holdVerifyRead = true;
+    fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+    serverTitle = "Renamed D";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: boardKey("local", "copy", false) });
+    });
+    expect(await screen.findByRole("button", { name: "Renamed D" })).toBeTruthy();
+
+    await act(async () => {
+      releaseVerifyRead!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+    expect(screen.getByRole("button", { name: "Renamed D" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replacement C" })).toBeNull();
+  });
 });
 
