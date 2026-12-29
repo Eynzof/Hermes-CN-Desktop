@@ -59,6 +59,7 @@ vi.mock("@/components/app-shell/config-hub-tabs", () => ({
   MediaHubTabs: () => <div data-testid="media-hub-tabs" />,
 }));
 
+import s from "@/components/settings/capability-hub.module.css";
 import { VisionSettingsRoute } from "./vision-settings";
 
 function renderVision() {
@@ -160,5 +161,16 @@ describe("VisionSettingsRoute mutation error surfacing and pending guards", () =
 
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText(/stale default save failed/)).toBeNull();
+  });
+
+  it("keeps image_input_mode Select compact inside .rowActions with width applied to the outer wrapper (H234)", () => {
+    renderVision();
+    const select = screen.getByRole("combobox", { name: "图片输入模式" }) as HTMLSelectElement;
+    const wrap = select.parentElement as HTMLSpanElement;
+    expect(wrap.style.width).toBe("320px");
+    expect(wrap.getAttribute("data-full-width")).toBe("false");
+    expect(select.style.width).toBe("");
+    expect(select.getAttribute("data-full-width")).toBe("false");
+    expect(wrap.parentElement?.classList.contains(s.rowActions)).toBe(true);
   });
 });

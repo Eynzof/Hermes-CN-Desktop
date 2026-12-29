@@ -307,22 +307,25 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                   </div>
                   <div className={s.rowSub}>控制长对话达到阈值时负责摘要与压缩的引擎实现（Core 默认 compressor）。</div>
                 </div>
-                <Select
-                  aria-label="上下文压缩引擎"
-                  value={engine}
-                  onChange={(event) => {
-                    setEngine(event.target.value);
-                    setPolicyDirty(true);
-                    setFeedback(null);
-                  }}
-                  style={{ width: 240 }}
-                >
-                  {engineOptions.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt === DEFAULT_CONTEXT_ENGINE ? "内置上下文压缩引擎（默认）" : opt}
-                    </option>
-                  ))}
-                </Select>
+                <div className={s.rowActions}>
+                  <Select
+                    aria-label="上下文压缩引擎"
+                    fullWidth={false}
+                    value={engine}
+                    onChange={(event) => {
+                      setEngine(event.target.value);
+                      setPolicyDirty(true);
+                      setFeedback(null);
+                    }}
+                    style={{ width: 240 }}
+                  >
+                    {engineOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt === DEFAULT_CONTEXT_ENGINE ? "内置上下文压缩引擎（默认）" : opt}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
 
               <div className={s.row}>
@@ -361,20 +364,22 @@ function ModelsContextRouteInner({ profile }: { profile: string }) {
                   </div>
                   <div className={s.rowSub}>压缩时原样保留最近 N 条消息不参与折叠（Core 默认 {DEFAULT_PROTECT_LAST_N}）。</div>
                 </div>
-                <Input
-                  type="number"
-                  min={0}
-                  max={100}
-                  aria-label="保护最近消息数"
-                  placeholder={String(DEFAULT_PROTECT_LAST_N)}
-                  value={protectLastN}
-                  onChange={(event) => {
-                    setProtectLastN(event.target.value);
-                    setPolicyDirty(true);
-                    setFeedback(null);
-                  }}
-                  style={{ width: 96 }}
-                />
+                <div className={s.rowActions}>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={100}
+                    aria-label="保护最近消息数"
+                    placeholder={String(DEFAULT_PROTECT_LAST_N)}
+                    value={protectLastN}
+                    onChange={(event) => {
+                      setProtectLastN(event.target.value);
+                      setPolicyDirty(true);
+                      setFeedback(null);
+                    }}
+                    style={{ width: 96 }}
+                  />
+                </div>
               </div>
             </div>
 

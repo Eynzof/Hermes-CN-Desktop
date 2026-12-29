@@ -5,6 +5,7 @@ import { createStore, Provider as JotaiProvider, useAtomValue } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeProfileAtom } from "@/stores/ui";
+import s from "@/components/settings/capability-hub.module.css";
 import { ModelsContextRoute } from "./models-context";
 
 const mocks = vi.hoisted(() => ({
@@ -338,5 +339,28 @@ describe("ModelsContextRoute protect_last_n validation, default & profile isolat
     const mismatchAlert = await screen.findByRole("alert");
     expect(mismatchAlert.textContent).toContain("未生效");
     expect(screen.queryByText("上下文窗口与压缩策略已保存。")).toBeNull();
+  });
+
+  it("wraps context.engine Select and protect_last_n Input in .rowActions with controlled wrapper width (H234)", () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <ModelsContextRoute />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    const engineSelect = screen.getByRole("combobox", { name: "上下文压缩引擎" }) as HTMLSelectElement;
+    const engineWrap = engineSelect.parentElement as HTMLSpanElement;
+    expect(engineWrap.style.width).toBe("240px");
+    expect(engineWrap.getAttribute("data-full-width")).toBe("false");
+    expect(engineSelect.style.width).toBe("");
+    expect(engineWrap.parentElement?.classList.contains(s.rowActions)).toBe(true);
+    expect(engineWrap.parentElement?.parentElement?.classList.contains(s.row)).toBe(true);
+
+    const protectInput = screen.getByLabelText("保护最近消息数") as HTMLInputElement;
+    expect(protectInput.parentElement?.classList.contains(s.rowActions)).toBe(true);
   });
 });
