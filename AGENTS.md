@@ -112,9 +112,10 @@ pnpm tauri:run               # 终端 3：cargo run（tauri:run = cargo run，�
 ### 改完代码必做（本地优先验证）
 
 ```bash
-pnpm verify                           # Push 前（~1 分钟）：typecheck + 全量 vitest + 脚本测试；涉及 Rust 自动跑 fmt/clippy/nextest
-pnpm verify -- --e2e                  # 合并前（~3 分钟）：叠加本机 2 分片隔离 Playwright E2E（不碰线上 9120）
-pnpm verify -- --e2e --record-status  # 干净工作树提交后运行，回写 hermes/local-e2e tree 状态以跳过 main 重复云端 E2E
+pnpm verify                                # Push 前（~1 分钟）：typecheck + 全量 vitest + 脚本测试；涉及 Rust 自动跑 fmt/clippy/nextest
+pnpm verify:e2e                            # 合并前（~3 分钟）：自动复用 ~/.cache/hermes-e2e-core/<pinned-ref> 跑本机 2 分片隔离 E2E（不碰线上 9120）
+pnpm verify:merge                          # rebase origin/main + push 后运行：全量验证 + 2 分片 E2E 并回写 hermes/local-e2e，使 main 秒退跳过重复云端 E2E
+pnpm verify -- --e2e-only --record-status  # 若 push 前已跑过 pnpm verify，push 后可仅补跑 2 分片 E2E 并回写状态
 ```
 
 单独运行单项时仍可用：
