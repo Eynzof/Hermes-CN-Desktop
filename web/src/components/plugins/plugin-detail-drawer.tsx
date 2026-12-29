@@ -12,6 +12,7 @@ import type { PluginCatalogEntry } from "@hermes/protocol";
 import {
   PROVENANCE_LABELS,
   categoryLabel,
+  isCatalogEntryInstalled,
   isSafeHttpsUrl,
   platformLabel,
   runtimeStatusLabel,
@@ -27,6 +28,7 @@ export type PluginDrawerTarget =
 export interface PluginDetailDrawerProps {
   target: PluginDrawerTarget | null;
   busyName: string | null;
+  bundledOnly?: boolean;
   onClose: () => void;
   onToggleInstalled: (plugin: InstalledPluginView, nextEnabled: boolean) => void;
   onUpdateInstalled: (plugin: InstalledPluginView) => void;
@@ -54,6 +56,7 @@ function CapabilityListSection({ title, items }: { title: string; items: readonl
 export function PluginDetailDrawer({
   target,
   busyName,
+  bundledOnly = false,
   onClose,
   onToggleInstalled,
   onUpdateInstalled,
@@ -64,6 +67,7 @@ export function PluginDetailDrawer({
   const open = target !== null;
   const installed = target?.kind === "installed" ? target.plugin : null;
   const catalog = target?.kind === "catalog" ? target.entry : null;
+  const catalogInstalled = catalog ? isCatalogEntryInstalled(catalog) : false;
 
   const title = installed
     ? installed.displayName
@@ -173,9 +177,9 @@ export function PluginDetailDrawer({
                   <Badge size="sm" variant="outline">
                     {categoryLabel(catalog.category)}
                   </Badge>
-                  {catalog.installed ? (
-                    <Badge size="sm" tone={catalog.update_available ? "warning" : "success"}>
-                      {catalog.update_available ? "已安装 · 可更新" : "已安装"}
+                  {catalogInstalled ? (
+                    <Badge size="sm" tone={catalog.update_available && !bundledOnly ? "warning" : "success"}>
+                      {catalog.update_available && !bundledOnly ? "已安装 · 可更新" : "已安装"}
                     </Badge>
                   ) : null}
                 </>
@@ -357,7 +361,7 @@ export function PluginDetailDrawer({
                   )}
                 </div>
                 <div className={s.drawerFooterGroup}>
-                  {installed.updateAvailable || installed.canUpdateGit ? (
+                  {!bundledOnly && (installed.updateAvailable || installed.canUpdateGit) ? (
                     <Button
                       variant="outline"
                       size="md"
@@ -383,10 +387,18 @@ export function PluginDetailDrawer({
             ) : catalog ? (
               <>
                 <span className={s.protectedHint}>
-                  {catalog.installed ? "当前已安装此插件" : "将从官方目录审核版本安装"}
+                  {catalogInstalled
+                    ? "当前已安装此插件"
+                    : bundledOnly
+                      ? "外部插件安装将在后续版本开放"
+                      : "将从官方目录审核版本安装"}
                 </span>
                 <div className={s.drawerFooterGroup}>
-                  {catalog.installed && catalog.update_available ? (
+                  {bundledOnly ? (
+                    <Button variant="outline" size="md" onClick={onClose}>
+                      关闭
+                    </Button>
+                  ) : catalogInstalled && catalog.update_available ? (
                     <Button
                       variant="solid"
                       tone="accent"
@@ -397,7 +409,7 @@ export function PluginDetailDrawer({
                     >
                       更新插件
                     </Button>
-                  ) : !catalog.installed ? (
+                  ) : !catalogInstalled ? (
                     <Button
                       variant="solid"
                       tone="accent"

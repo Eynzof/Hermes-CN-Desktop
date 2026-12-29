@@ -120,6 +120,16 @@ describe("Demo Mode UI chrome & entry points", () => {
 
     fireEvent.click(screen.getByTestId("demo-tour-next-btn"));
     expect(mockNavigate).toHaveBeenCalledWith("/tasks/demo-visual-cover");
+
+    // LOW-02: /plugins maps to stop 5 (能力与记忆), never falling back to stop 1 (研发与产物)
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={["/plugins"]}>
+        <DemoTourChip />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("demo-tour-stop-capabilities").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("demo-tour-stop-dev").getAttribute("aria-selected")).toBe("false");
   });
 
   it("exposes 「先逛逛演示模式」 entry button on onboarding StepWelcome", () => {

@@ -438,6 +438,117 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
 
     const noticeText = await screen.findByText(/bad-srv（配置被安全规则拦截）/);
     expect(noticeText.textContent).toContain("已导入 1 个服务（ok-srv）");
-    expect(noticeText.textContent).toContain("没能立即生效");
+    await waitFor(() => {
+      expect(screen.getByText(/bad-srv（配置被安全规则拦截）/).textContent).toContain(
+        "没能立即生效",
+      );
+    });
+  });
+
+  it("LOW-01: surfaces batch import summary immediately without blocking on slow/dead stdio reloadMcp", async () => {
+    routeMocks.serversByProfile.default = [];
+    routeMocks.discover.mockResolvedValue({
+      enabled: true,
+      isolated: false,
+      generatedAtMs: 1234,
+      warnings: [],
+      servers: [
+        {
+          id: "claude-code:dead-stdio",
+          name: "dead-stdio",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "/nonexistent/mcp-bin",
+          args: [],
+          envKeys: [],
+          headerKeys: [],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+          envKeys: [],
+          headerKeys: [],
+        },
+      ],
+    });
+    routeMocks.resolve.mockResolvedValue({
+      servers: [
+        {
+          id: "claude-code:dead-stdio",
+          name: "dead-stdio",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "/nonexistent/mcp-bin",
+          args: [],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: [],
+        },
+      ],
+      missingIds: [],
+    });
+    routeMocks.createMcpServer.mockImplementation(async (body: { name: string }) => {
+      if (body.name === "bad-srv") throw new Error("配置无效");
+      return {
+        name: body.name,
+        transport: "stdio",
+        args: [],
+        env: {},
+        enabled: true,
+      };
+    });
+
+    // Simulate reload.mcp hanging for 60-90s on a dead stdio server.
+    let resolveReload!: (value: { status: string }) => void;
+    routeMocks.reloadMcp.mockReturnValue(
+      new Promise<{ status: string }>((resolve) => {
+        resolveReload = resolve;
+      }),
+    );
+
+    Object.defineProperty(window, "hermesDesktop", {
+      configurable: true,
+      value: {
+        windowType: "tauri",
+        mcpDiscovery: {
+          discover: routeMocks.discover,
+          resolve: routeMocks.resolve,
+        },
+      },
+    });
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "managed" };
+
+    renderMcpRoute("default");
+    fireEvent.click(await screen.findByRole("button", { name: "选择导入…" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入所选（2 个）" }));
+
+    // Summary (both succeeded & failed items) MUST render immediately while reloadMcp is still pending!
+    const immediateNotice = await screen.findByText(/已导入 1 个服务（dead-stdio）/);
+    expect(immediateNotice.textContent).toContain("bad-srv（配置无效）");
+    expect(immediateNotice.textContent).toContain("正在后台重新载入");
+    expect(routeMocks.reloadMcp).toHaveBeenCalledTimes(1);
+
+    // Once reloadMcp finishes, the notice settles cleanly without losing partial failure details.
+    await act(async () => {
+      resolveReload({ status: "reloaded" });
+    });
+    await waitFor(() => {
+      const settled = screen.getByText(/已导入 1 个服务（dead-stdio）/);
+      expect(settled.textContent).toContain("bad-srv（配置无效）");
+      expect(settled.textContent).not.toContain("正在后台重新载入");
+    });
   });
 });

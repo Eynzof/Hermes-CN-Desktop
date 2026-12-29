@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { createElement } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { createElement, useEffect, useRef } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatMessage } from "@/components/chat/chat-types";
 import { resolveArtifactFileUrl } from "@/components/artifacts/artifact-meta";
 import { DemoModeRouterHost } from "@/demo/demo-mode-root";
 import {
@@ -27,6 +28,11 @@ import {
 import { openKanbanEvents } from "@/lib/kanban/socket";
 import { installMemoryWatchdogHost } from "@/lib/memory-watchdog-host";
 import { getActiveQueryClient, liveQueryClient, queryClient } from "@/lib/query-client";
+import {
+  __resetReadAnchorsForTests,
+  READ_ANCHORS_STORAGE_KEY,
+  useTimelineReadAnchor,
+} from "@/lib/read-anchor";
 import { runtime } from "@/lib/runtime";
 import {
   downloadExternalImageFile,
@@ -583,5 +589,127 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
         mountedSnapshots.filter((s) => s.key === "live" && /^\/(?:tasks|groups)\/demo-/.test(s.pathname)),
       ).toEqual([]);
     }
+  });
+
+  it("BLK-04: exiting Demo Mode unmounts useTimelineReadAnchor on demo-dev-feature with ZERO writes to real localStorage or uiStoreSetKv", async () => {
+    __resetReadAnchorsForTests();
+    const realBridge = (window as unknown as { hermesDesktop: ReturnType<typeof installMockRealBridge> }).hermesDesktop;
+    const realSetItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const sampleMessages: ChatMessage[] = [
+      { id: "demo-m1", role: "user", createdAt: 1_000, text: "帮我检查快捷键导出", status: "complete" },
+      { id: "demo-m2", role: "assistant", createdAt: 2_000, text: "已完成检查与预览", status: "complete" },
+    ];
+
+    let unmountSawSandboxInstalled: boolean | null = null;
+    function DemoChatAnchorHarness({ remountKey }: { remountKey: string }) {
+      const loc = useLocation();
+      const viewportRef = useRef<HTMLDivElement | null>(null);
+      const contentRef = useRef<HTMLDivElement | null>(null);
+      const isDemoSession = remountKey.startsWith("demo-") && loc.pathname.startsWith("/tasks/demo-dev-feature");
+      const { recordScrollAnchor } = useTimelineReadAnchor({
+        anchorKey: isDemoSession ? "default:demo-dev-feature" : null,
+        active: isDemoSession,
+        loading: false,
+        visibleMessages: isDemoSession ? sampleMessages : [],
+        mountedWindowStart: 0,
+        containerRef: viewportRef,
+        messagesRef: contentRef,
+        syncScrollTop: () => undefined,
+        onExpandWindowToIndex: () => undefined,
+      });
+
+      useEffect(() => {
+        if (!remountKey.startsWith("demo-")) return;
+        return () => {
+          // Any demo component cleanup writing to localStorage must still hit the demo sandbox!
+          window.localStorage.setItem("demo-unmount-cleanup-sentinel", "must-not-leak");
+          unmountSawSandboxInstalled = window.localStorage.getItem("live-user-key") === null;
+        };
+      }, [remountKey]);
+
+      return createElement(
+        "div",
+        {
+          "data-testid": `anchor-harness-${remountKey}`,
+          "data-demo-ready": isDemoSession ? "true" : "false",
+        },
+        createElement(
+          "div",
+          {
+            ref: (el: HTMLDivElement | null) => {
+              viewportRef.current = el;
+              if (el) {
+                Object.defineProperty(el, "scrollHeight", { configurable: true, value: 1200 });
+                Object.defineProperty(el, "clientHeight", { configurable: true, value: 600 });
+                Object.defineProperty(el, "scrollTop", { configurable: true, value: 120, writable: true });
+              }
+            },
+            "data-testid": `viewport-${remountKey}`,
+            onScroll: () => recordScrollAnchor(false),
+          },
+          createElement(
+            "div",
+            { ref: contentRef },
+            sampleMessages.map((m) =>
+              createElement(
+                "div",
+                { key: m.id, "data-part": "timeline-item", "data-message-id": m.id },
+                m.text,
+              ),
+            ),
+          ),
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": `record-anchor-${remountKey}`,
+            onClick: () => recordScrollAnchor(false),
+          },
+          "record",
+        ),
+      );
+    }
+
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/"] },
+        createElement(DemoModeRouterHost, {
+          renderApp: (remountKey: string) => createElement(DemoChatAnchorHarness, { remountKey }),
+        }),
+      ),
+    );
+
+    await enterDemoMode({
+      returnPath: "/",
+      enteredFromGuide: false,
+      hadConfiguredModel: true,
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("anchor-harness-demo-1").getAttribute("data-demo-ready")).toBe("true");
+    });
+
+    // Trigger anchor capture on demo-dev-feature so lastValidAnchorRef is populated
+    fireEvent.click(screen.getByTestId("record-anchor-demo-1"));
+
+    // Clear spies right before exiting to prove exit itself does ZERO real writes
+    realSetItemSpy.mockClear();
+    realBridge.uiStoreSetKv.mockClear();
+
+    await exitDemoMode();
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("anchor-harness-live")).toBeTruthy();
+    });
+
+    // Demo tree must have unmounted WHILE sandbox was still active!
+    expect(unmountSawSandboxInstalled).toBe(true);
+    // Real ui-store & localStorage must remain 100% untouched (no default:demo-dev-feature!)
+    expect(realBridge.uiStoreSetKv).not.toHaveBeenCalled();
+    expect(realSetItemSpy).not.toHaveBeenCalled();
+    expect(readUiValue<Record<string, unknown>>(READ_ANCHORS_STORAGE_KEY, {})).toEqual({});
+    expect(window.localStorage.getItem("hermes_ui_backup")).toBeNull();
+    expect(window.localStorage.getItem("demo-unmount-cleanup-sentinel")).toBeNull();
+    expect(window.localStorage.getItem("live-user-key")).toBe("live-value-intact");
   });
 });

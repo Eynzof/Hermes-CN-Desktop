@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { ChatMessage } from "@/components/chat/chat-types";
+import { getDemoModeSnapshot } from "@/demo/flag";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import {
   flushDebouncedUiWrites,
@@ -117,6 +118,21 @@ function pruneAnchorMap(map: Record<string, SessionReadAnchor>): Record<string, 
   return Object.fromEntries(entries.slice(0, MAX_STORED_ANCHORS));
 }
 
+function isDemoAnchorKey(key: string | null | undefined): boolean {
+  if (!key) return false;
+  const sep = key.indexOf(":");
+  const sessionPart = sep >= 0 ? key.slice(sep + 1) : key;
+  return sessionPart.startsWith("demo-");
+}
+
+function shouldBlockAnchorPersistence(key?: string | null): boolean {
+  const demo = getDemoModeSnapshot();
+  if (demo.active || demo.exiting || demo.exitingTargetPath !== null) {
+    return true;
+  }
+  return isDemoAnchorKey(key);
+}
+
 export function readSessionReadAnchor(key: string | null | undefined): SessionReadAnchor | null {
   if (!key) return null;
   return peekAnchorMap()[key] ?? null;
@@ -127,7 +143,7 @@ export function writeSessionReadAnchor(
   anchor: Omit<SessionReadAnchor, "updatedAt"> & { updatedAt?: number },
   options: { immediate?: boolean } = {},
 ): boolean {
-  if (!key) return false;
+  if (!key || shouldBlockAnchorPersistence(key)) return false;
   const map: Record<string, SessionReadAnchor> = {
     ...peekAnchorMap(),
     [key]: {
@@ -448,6 +464,10 @@ export function useTimelineReadAnchor({
 
   const flushCachedAnchor = useCallback(() => {
     const cached = lastValidAnchorRef.current;
+    if (shouldBlockAnchorPersistence(cached?.key)) {
+      lastValidAnchorRef.current = null;
+      return;
+    }
     if (cached) {
       writeSessionReadAnchor(cached.key, cached.anchor, { immediate: true });
     }
@@ -456,7 +476,7 @@ export function useTimelineReadAnchor({
 
   const persistCurrentAnchor = useCallback(
     (immediate = false) => {
-      if (!activeRef.current || !anchorKey) return;
+      if (!activeRef.current || !anchorKey || shouldBlockAnchorPersistence(anchorKey)) return;
       const viewport = containerRef.current;
       const content = messagesRef.current;
       const msgs = visibleMessagesRef.current;

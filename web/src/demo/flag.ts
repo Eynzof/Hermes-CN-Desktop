@@ -19,6 +19,7 @@ export interface DemoNotice {
 export interface DemoModeSnapshot {
   active: boolean;
   entering: boolean;
+  exiting?: boolean;
   exitingTargetPath: string | null;
   resetEpoch: number;
   entryContext: DemoEntryContext | null;
@@ -77,6 +78,7 @@ export const DEMO_DEFAULT_LANDING_ROUTE = "/tasks/demo-dev-feature?panel=artifac
 let snapshot: DemoModeSnapshot = {
   active: false,
   entering: false,
+  exiting: false,
   exitingTargetPath: null,
   resetEpoch: 0,
   entryContext: null,
@@ -227,15 +229,15 @@ export function registerDemoRuntimeHooks(hooks: DemoRuntimeHooks | null): void {
 }
 
 export function getDemoTransportHooks(): DemoTransportHooks | null {
-  return snapshot.active ? activeHooks?.transport ?? null : null;
+  return snapshot.active || snapshot.exiting ? activeHooks?.transport ?? null : null;
 }
 
 export function getDemoGatewayClient(): GatewayClientLike | null {
-  return snapshot.active ? activeHooks?.gatewayClient ?? null : null;
+  return snapshot.active || snapshot.exiting ? activeHooks?.gatewayClient ?? null : null;
 }
 
 export function getDemoKanbanEventsOpener(): DemoKanbanEventsOpener | null {
-  return snapshot.active ? activeHooks?.kanbanEvents ?? null : null;
+  return snapshot.active || snapshot.exiting ? activeHooks?.kanbanEvents ?? null : null;
 }
 
 /**
@@ -248,7 +250,7 @@ export function resolveDemoArtifactFileUrl(
   version: number,
   path: string,
 ): string | null {
-  if (!snapshot.active) return null;
+  if (!snapshot.active && !snapshot.exiting) return null;
   return activeHooks?.resolveArtifactFileUrl?.(slug, version, path) ?? "";
 }
 
@@ -381,6 +383,7 @@ export function __resetDemoFlagForTests(): void {
   snapshot = {
     active: false,
     entering: false,
+    exiting: false,
     exitingTargetPath: null,
     resetEpoch: 0,
     entryContext: null,

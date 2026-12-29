@@ -139,7 +139,10 @@
   pointer-events: none;
 }
 
-.searchInput {
+/* Specificity (0,3,0) cleanly overrides @hermes/shared-ui .control[data-size="md"] (0,2,0)
+   so the leading search icon never overlaps the first typed character in Chromium or WebKit. */
+.searchBox .searchInput,
+.searchBox .searchInput[data-size] {
   padding-left: 36px;
   padding-right: 36px;
 }

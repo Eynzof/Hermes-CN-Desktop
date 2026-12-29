@@ -44,7 +44,7 @@ export const DEMO_TOUR_STOPS: readonly DemoTourStop[] = [
     label: "群聊与智能体",
     path: "/groups/demo-room-launch",
     match: (p) => p.startsWith("/groups") || p.startsWith("/agents"),
-    hint: "产品经理、全栈研发、品牌文案接力核对发版清单；智能体独立于普通对话",
+    hint: "主助手统筹、全栈研发、品牌文案接力核对发版清单；智能体独立于普通对话",
     quickLinks: [{ label: "查看智能体名册", path: "/agents" }],
   },
   {
@@ -65,12 +65,14 @@ export const DEMO_TOUR_STOPS: readonly DemoTourStop[] = [
       p.startsWith("/soul") ||
       p.startsWith("/mcp") ||
       p.startsWith("/skills") ||
+      p.startsWith("/plugins") ||
       p.startsWith("/im") ||
       p.startsWith("/analytics"),
-    hint: "全绿 5/5 能力总览、长期记忆、MCP 服务、飞书微信接入与用量统计",
+    hint: "全绿 5/5 能力总览、长期记忆、MCP 服务、插件中心、飞书微信接入与用量统计",
     quickLinks: [
       { label: "长期记忆", path: "/memory" },
       { label: "MCP", path: "/mcp" },
+      { label: "插件", path: "/plugins" },
       { label: "飞书接入", path: "/im/feishu" },
       { label: "用量分析", path: "/analytics" },
     ],

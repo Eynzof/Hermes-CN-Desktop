@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/components/chat/chat-types";
 import { MessageTimeline } from "@/components/chat/message-timeline";
 import { rememberSessionAlias } from "@/lib/session-map";
+import { __resetDemoFlagForTests, setDemoModeSnapshotInternal } from "@/demo/flag";
 import { __resetUiStoreForTests, flushDebouncedUiWrites } from "@/lib/ui-store";
 import {
   __resetReadAnchorsForTests,
@@ -27,6 +28,7 @@ function makeMsg(
 
 afterEach(() => {
   cleanup();
+  __resetDemoFlagForTests();
   __resetReadAnchorsForTests();
   __resetUiStoreForTests();
   vi.restoreAllMocks();
@@ -163,6 +165,35 @@ describe("read-anchor persistence and open placement priority", () => {
     expect(captured?.messageId).toBe("m1");
     expect(captured?.wasAtBottom).toBe(false);
     expect(captured?.lastReadMessageId).toBe("m4");
+  });
+
+  it("BLK-04 defense-in-depth: never persists demo-* session keys or anchors while Demo Mode is active/exiting", () => {
+    const sampleAnchor = {
+      messageId: "m1",
+      offsetPx: 0,
+      wasAtBottom: false,
+      lastReadMessageId: "m2",
+    };
+
+    // 1. Even outside Demo Mode, a `demo-*` session key is refused.
+    expect(writeSessionReadAnchor("default:demo-dev-feature", sampleAnchor, { immediate: true })).toBe(false);
+    expect(readSessionReadAnchor("default:demo-dev-feature")).toBeNull();
+
+    // 2. While Demo Mode is active, writes are refused.
+    setDemoModeSnapshotInternal({ active: true });
+    expect(writeSessionReadAnchor("default:live-session", sampleAnchor, { immediate: true })).toBe(false);
+    expect(readSessionReadAnchor("default:live-session")).toBeNull();
+
+    // 3. While Demo Mode is exiting (exiting=true or exitingTargetPath!=null), writes are refused.
+    setDemoModeSnapshotInternal({ active: false, exiting: true, exitingTargetPath: "/" });
+    expect(writeSessionReadAnchor("default:live-session", sampleAnchor, { immediate: true })).toBe(false);
+    setDemoModeSnapshotInternal({ active: false, exiting: false, exitingTargetPath: "/" });
+    expect(writeSessionReadAnchor("default:live-session", sampleAnchor, { immediate: true })).toBe(false);
+
+    // 4. Once fully back in live mode, real session anchors persist normally.
+    setDemoModeSnapshotInternal({ active: false, exiting: false, exitingTargetPath: null });
+    expect(writeSessionReadAnchor("default:live-session", sampleAnchor, { immediate: true })).toBe(true);
+    expect(readSessionReadAnchor("default:live-session")?.messageId).toBe("m1");
   });
 });
 

@@ -10,6 +10,7 @@ import s from "@/routes/plugins.module.css";
 
 export interface PluginCardProps {
   plugin: InstalledPluginView;
+  bundledOnly?: boolean;
   toggling: boolean;
   updating: boolean;
   deleting: boolean;
@@ -21,6 +22,7 @@ export interface PluginCardProps {
 
 export function PluginCard({
   plugin,
+  bundledOnly = false,
   toggling,
   updating,
   deleting,
@@ -127,7 +129,7 @@ export function PluginCard({
         className={s.cardActions}
         onClick={(event) => event.stopPropagation()}
       >
-        {plugin.updateAvailable ? (
+        {!bundledOnly && plugin.updateAvailable ? (
           <Button
             variant="soft"
             tone="accent"

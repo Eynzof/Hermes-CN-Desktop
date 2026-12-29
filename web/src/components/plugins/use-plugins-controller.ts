@@ -3,6 +3,8 @@ import type {
   AgentPluginInstallRequest,
   PluginCatalogEntry,
 } from "@hermes/protocol";
+import { isDemoMode } from "@/demo/flag";
+import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import {
   detectScanBlockFromHttpError,
   isUnsupportedPluginEndpointError,
@@ -17,9 +19,13 @@ import {
   useUpdateAllPlugins,
   useUpdatePlugin,
 } from "@/hooks/use-plugins";
+import { runtime } from "@/lib/runtime";
 import {
+  BUNDLED_ONLY_NOTICE_TEXT,
   buildInstalledPlugins,
   formatPluginError,
+  isBundledOnlyPluginMode,
+  isBundledOnlyRefusalText,
   sanitizePluginMessage,
   type InstalledPluginView,
   type PluginReviewPrompt,
@@ -35,6 +41,7 @@ export interface PluginNotice {
 export function usePluginsController() {
   const hubQuery = usePluginsHub();
   const hubUnsupported = hubQuery.isError && isUnsupportedPluginEndpointError(hubQuery.error);
+  const runtimeInfoQuery = useRuntimeInfo();
 
   const catalogQuery = usePluginsCatalog(!hubUnsupported);
   const catalogUnsupported =
@@ -52,6 +59,7 @@ export function usePluginsController() {
   const setAutoUpdateMut = useSetPluginAutoUpdate();
   const rescanMut = useRescanPlugins();
 
+  const [serverRefusedBundledOnly, setServerRefusedBundledOnly] = useState(false);
   const [notice, setNotice] = useState<PluginNotice | null>(null);
   const [drawerKey, setDrawerKey] = useState<
     { kind: "installed"; id: string } | { kind: "catalog"; name: string } | null
@@ -75,6 +83,18 @@ export function usePluginsController() {
   const catalogEntries = useMemo(
     () => catalogQuery.data?.entries ?? [],
     [catalogQuery.data],
+  );
+  const bundledOnly = useMemo(
+    () =>
+      isBundledOnlyPluginMode({
+        demoMode: isDemoMode(),
+        platform: runtime.platform,
+        managedConnection: runtime.isManaged(),
+        runtimeInfo: runtimeInfoQuery.data ?? null,
+        hub: hubQuery.data,
+        serverRefusedBundledOnly,
+      }),
+    [hubQuery.data, runtimeInfoQuery.data, serverRefusedBundledOnly],
   );
 
   // Resolve drawer target against live query data so toggling/updating reflects immediately.
@@ -172,6 +192,13 @@ export function usePluginsController() {
         }
         if (!res.ok) {
           const message = sanitizePluginMessage(res.error || "安装插件失败。");
+          if (isBundledOnlyRefusalText(message)) {
+            setServerRefusedBundledOnly(true);
+            setInstallUrlOpen(false);
+            setReviewPrompt(null);
+            setNotice({ tone: "warn", text: BUNDLED_ONLY_NOTICE_TEXT });
+            return;
+          }
           if (fromUrlDialog) setInstallUrlError(message);
           else if (fromReviewDialog) setReviewError(message);
           else setNotice({ tone: "err", text: message });
@@ -221,6 +248,13 @@ export function usePluginsController() {
           return;
         }
         const message = formatPluginError(err);
+        if (isBundledOnlyRefusalText(message)) {
+          setServerRefusedBundledOnly(true);
+          setInstallUrlOpen(false);
+          setReviewPrompt(null);
+          setNotice({ tone: "warn", text: BUNDLED_ONLY_NOTICE_TEXT });
+          return;
+        }
         if (fromUrlDialog) setInstallUrlError(message);
         else if (fromReviewDialog) setReviewError(message);
         else setNotice({ tone: "err", text: message });
@@ -291,6 +325,12 @@ export function usePluginsController() {
         }
         if (!res.ok) {
           const message = sanitizePluginMessage(res.error || `更新插件 ${displayName} 失败。`);
+          if (isBundledOnlyRefusalText(message)) {
+            setServerRefusedBundledOnly(true);
+            setReviewPrompt(null);
+            setNotice({ tone: "warn", text: BUNDLED_ONLY_NOTICE_TEXT });
+            return;
+          }
           if (fromReviewDialog) setReviewError(message);
           else setNotice({ tone: "err", text: message });
           return;
@@ -314,6 +354,12 @@ export function usePluginsController() {
         }
       } catch (err) {
         const message = formatPluginError(err);
+        if (isBundledOnlyRefusalText(message)) {
+          setServerRefusedBundledOnly(true);
+          setReviewPrompt(null);
+          setNotice({ tone: "warn", text: BUNDLED_ONLY_NOTICE_TEXT });
+          return;
+        }
         if (fromReviewDialog) setReviewError(message);
         else setNotice({ tone: "err", text: message });
       } finally {
@@ -402,7 +448,13 @@ export function usePluginsController() {
         reviewNames: needsReview.map((r) => r.name),
       });
     } catch (err) {
-      setNotice({ tone: "err", text: formatPluginError(err) });
+      const message = formatPluginError(err);
+      if (isBundledOnlyRefusalText(message)) {
+        setServerRefusedBundledOnly(true);
+        setNotice({ tone: "warn", text: BUNDLED_ONLY_NOTICE_TEXT });
+        return;
+      }
+      setNotice({ tone: "err", text: message });
     }
   }, [updateAllMut]);
 
@@ -495,6 +547,7 @@ export function usePluginsController() {
   const drawerBusyName = togglingId || updatingId || installingKey || deletingId;
 
   return {
+    bundledOnly,
     hubQuery,
     hubUnsupported,
     catalogQuery,

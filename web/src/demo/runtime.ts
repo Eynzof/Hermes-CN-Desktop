@@ -1,8 +1,10 @@
 import { createElement } from "react";
+import { flushSync } from "react-dom";
 import { QueryClient } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
 import { suspendLiveGatewayForDemo } from "@/lib/gateway-client";
+import { resetNotificationControlsCache } from "@/lib/notification-dnd";
 import { __resetOnboardingStateCacheForTests } from "@/lib/onboarding-state";
 import { setDemoQueryClient } from "@/lib/query-client";
 import { resetSoulStoresForTests } from "@/lib/soul-store";
@@ -107,6 +109,18 @@ function resolveDefaultReturnPath(): string {
   );
 }
 
+function flushDemoSnapshot(
+  patch: Parameters<typeof setDemoModeSnapshotInternal>[0],
+): void {
+  try {
+    flushSync(() => {
+      setDemoModeSnapshotInternal(patch);
+    });
+  } catch {
+    setDemoModeSnapshotInternal(patch);
+  }
+}
+
 function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void {
   clearDemoNotice();
   partial?.disposeExtension?.();
@@ -119,6 +133,7 @@ function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void 
   uninstallDemoDesktopBridge();
   uninstallDemoStorageSandbox();
   resetSoulStoresForTests();
+  resetNotificationControlsCache();
   exitDemoUiStore(() => {
     resetTransientJotaiAtoms();
     __resetOnboardingStateCacheForTests();
@@ -126,12 +141,14 @@ function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void 
     hydratePersistedChatAtoms(jotai);
   });
   __resetOnboardingStateCacheForTests();
+  resetNotificationControlsCache();
 
   registerDemoRuntimeHooks(null);
   setDemoQueryClient(null);
   setDemoModeSnapshotInternal({
     active: false,
     entering: false,
+    exiting: false,
     exitingTargetPath: null,
     entryContext: null,
     tourOpen: true,
@@ -155,6 +172,7 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
     suspendLiveGatewayForDemo();
     installDemoDesktopBridge(store);
     resetSoulStoresForTests();
+    resetNotificationControlsCache();
     enterDemoUiStore(store.uiStoreSeedKv, store.turnStats, "default");
     __resetOnboardingStateCacheForTests();
 
@@ -196,6 +214,7 @@ function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): 
     setDemoModeSnapshotInternal({
       active: true,
       entering: false,
+      exiting: false,
       exitingTargetPath: null,
       resetEpoch,
       entryContext,
@@ -277,25 +296,44 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
   // 1. Strip `?demo=1` from window.location.search/hash (covers HashRouter in Tauri too)
   //    and schedule navigation AWAY from `/tasks/demo-*` BEFORE flipping `active: false`.
   //    Because React Router v7 wraps `navigate()` in `startTransition()` (TransitionLane)
-  //    while `useSyncExternalStore` commits on SyncLane, we also stamp `exitingTargetPath`
-  //    so `DemoModeRouterHost` holds off mounting `<App key="live">` until the router has
-  //    actually committed the non-demo route.
+  //    while `useSyncExternalStore` commits on SyncLane, we stamp `exiting: true` +
+  //    `exitingTargetPath` so `DemoModeRouterHost` unmounts `<App key="demo-*">` immediately
+  //    AND holds off mounting `<App key="live">` until sandboxes are torn down AND the router
+  //    has committed the non-demo target route.
   clearDemoNotice();
   stripDemoUrlParam();
   const navigate = options.navigate ?? getDemoNavigate();
   navigate?.(targetPath, { replace: true });
 
-  // 2. Tear down demo extension/socket/bus while keeping hooks active until restoration completes.
+  // 2. Unmount the entire Demo React tree synchronously WHILE the demo desktop bridge,
+  //    storage sandbox, ui-store overlay, and transport hooks are STILL active (BLK-04).
+  //    Any unmount cleanup (e.g. `useTimelineReadAnchor`'s `flushCachedAnchor` or
+  //    localStorage drafts) writes harmlessly into the ephemeral demo sandbox.
+  flushDemoSnapshot({
+    active: false,
+    entering: false,
+    exiting: true,
+    exitingTargetPath: targetPath,
+    entryContext: null,
+    tourOpen: true,
+    activeProfile: "default",
+    notice: null,
+  });
+  await Promise.resolve();
+
+  // 3. Tear down demo extension/socket/bus now that Demo components have unmounted.
   if (prev) {
     prev.disposeExtension();
     prev.gatewayClient.close();
     prev.kanbanBus.clear();
   }
 
-  // 3. Restore real bridge, storage, soul & ui-store (suppressing persistence while rehydrating).
+  // 4. Restore real bridge, storage, soul, notification-dnd cache & ui-store
+  //    (suppressing persistence while rehydrating).
   uninstallDemoDesktopBridge();
   uninstallDemoStorageSandbox();
   resetSoulStoresForTests();
+  resetNotificationControlsCache();
 
   const jotai = getDefaultStore();
   exitDemoUiStore(() => {
@@ -305,23 +343,15 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
     hydratePersistedChatAtoms(jotai);
   });
   __resetOnboardingStateCacheForTests();
+  resetNotificationControlsCache();
 
-  // 4. Finally release demo hooks, clear demo QueryClient, and flip `active: false` with
-  //    `exitingTargetPath` armed until `DemoModeRouterHost` confirms route commit.
+  // 5. Release demo hooks, clear demo QueryClient, and lift the `exiting` hold so
+  //    `DemoModeRouterHost` mounts `<App key="live">` once `exitingTargetPath` commits.
   registerDemoRuntimeHooks(null);
   setDemoQueryClient(null);
   prev?.queryClient.clear();
 
-  setDemoModeSnapshotInternal({
-    active: false,
-    entering: false,
-    exitingTargetPath: targetPath,
-    entryContext: null,
-    tourOpen: true,
-    activeProfile: "default",
-    notice: null,
-  });
-
+  setDemoModeSnapshotInternal({ exiting: false });
   dispatchRuntimeChanged();
 }
 
