@@ -765,3 +765,242 @@ it("R7 P0: held drawer pre-delete verification returning old B aborts DELETE and
   );
   expect(cachedBoard?.columns[0].tasks[0].title).toBe("Replacement C");
 });
+
+it("R8 P0: drawer verification aborts when include_archived=true superset loses target or view toggles, while archived task delete still succeeds when normal view omits it", async () => {
+  let holdVerifyRead = false;
+  let releaseVerifyRead: (() => void) | null = null;
+  const deletedPaths: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+      deletedPaths.push(path);
+      return {} as T;
+    }
+    if (opts?.method && opts.method !== "GET") return {} as T;
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    const isArch = path.includes("/tasks/arch");
+    const payload = {
+      ...detail(isArch ? "arch" : "one", false),
+      task: {
+        ...detail(isArch ? "arch" : "one", false).task,
+        title: isArch ? "已归档任务" : "Copy B",
+        status: isArch ? "archived" : "ready",
+        created_at: isArch ? 1_700_000_002 : 1_700_000_000,
+      },
+    };
+    if (holdVerifyRead) {
+      holdVerifyRead = false;
+      await new Promise<void>((resolve) => {
+        releaseVerifyRead = resolve;
+      });
+    }
+    return payload as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  // 普通视图缓存仍保留 Copy B，超集视图（include_archived=true）一开始也包含 Copy B。
+  client.setQueryData(boardKey("local", "copy", false), {
+    columns: [{ name: "ready", tasks: [{ id: "one", title: "Copy B", status: "ready", created_at: 1_700_000_000 }] }],
+    tenants: [],
+    assignees: [],
+    latest_event_id: 1,
+    now: 0,
+  });
+  client.setQueryData(boardKey("local", "copy", true), {
+    columns: [
+      { name: "ready", tasks: [{ id: "one", title: "Copy B", status: "ready", created_at: 1_700_000_000 }] },
+      { name: "archived", tasks: [{ id: "arch", title: "已归档任务", status: "archived", created_at: 1_700_000_002 }] },
+    ],
+    tenants: [],
+    assignees: [],
+    latest_event_id: 1,
+    now: 0,
+  });
+
+  const { rerender } = render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer archived columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // 1. 开启显示已归档时在抽屉点删 Copy B -> 挂起校验 GET -> 期间超集 include_archived=true 刷新后 B 消失（普通视图缓存仍残留 B）-> 放行旧 GET 必须中止 DELETE！
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const delDlg = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  holdVerifyRead = true;
+  fireEvent.click(within(delDlg).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+  await act(async () => {
+    client.setQueryData(boardKey("local", "copy", true), {
+      columns: [
+        { name: "ready", tasks: [] },
+        { name: "archived", tasks: [{ id: "arch", title: "已归档任务", status: "archived", created_at: 1_700_000_002 }] },
+      ],
+      tenants: [],
+      assignees: [],
+      latest_event_id: 2,
+      now: 0,
+    });
+  });
+
+  await act(async () => {
+    releaseVerifyRead!();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(deletedPaths).toEqual([]);
+
+  // 2. 正向对照：已归档任务 arch 不在普通视图 boardKey(..., false) 中，但在超集 boardKey(..., true) 中存在 -> 正常删除成功。
+  rerender(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer archived columns={["triage", "ready", "done"]} id="arch" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("heading", { name: "已归档任务" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const delDlgArch = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  fireEvent.click(within(delDlgArch).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(deletedPaths).toEqual(["/tasks/arch?board=copy"]));
+});
+
+it("R8 P0: drawer aborts on archived-prop toggle, superset absence while archived=false, and detail 404 during verify", async () => {
+  let holdVerifyRead = false;
+  let releaseVerifyRead: (() => void) | null = null;
+  let failDetail404 = false;
+  const deletedPaths: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+      deletedPaths.push(path);
+      return {} as T;
+    }
+    if (opts?.method && opts.method !== "GET") return {} as T;
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    if (failDetail404 && !holdVerifyRead) {
+      throw new Error("HTTP 404: task not found");
+    }
+    const payload = {
+      ...detail("one", false),
+      task: {
+        ...detail("one", false).task,
+        title: "Copy B",
+        status: "ready",
+        created_at: 1_700_000_000,
+      },
+    };
+    if (holdVerifyRead) {
+      holdVerifyRead = false;
+      await new Promise<void>((resolve) => {
+        releaseVerifyRead = resolve;
+      });
+    }
+    return payload as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  const boardWithOne = {
+    columns: [{ name: "ready", tasks: [{ id: "one", title: "Copy B", status: "ready", created_at: 1_700_000_000 }] }],
+    tenants: [],
+    assignees: [],
+    latest_event_id: 1,
+    now: 0,
+  };
+  client.setQueryData(boardKey("local", "copy", false), boardWithOne);
+  client.setQueryData(boardKey("local", "copy", true), boardWithOne);
+
+  const { rerender } = render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer archived={false} columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // 1. archived=false 抽屉挂起校验期间，超集 include_archived=true 缓存缺失 one -> 中止 DELETE
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlg1 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  holdVerifyRead = true;
+  fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+  await act(async () => {
+    client.setQueryData(boardKey("local", "copy", true), { ...boardWithOne, columns: [{ name: "ready", tasks: [] }] });
+  });
+  await act(async () => {
+    releaseVerifyRead!();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(deletedPaths).toEqual([]);
+
+  // 2. 恢复超集后，在确认框打开期间切换 archived prop（false -> true）-> 确认后直接取消，不发 DELETE
+  await act(async () => {
+    client.setQueryData(boardKey("local", "copy", true), boardWithOne);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlg2 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  rerender(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer archived columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(deletedPaths).toEqual([]);
+
+  // 3. 挂起校验 GET 期间，detail 缓存刷新收到 404 错误 -> 旧校验返回 B 也必须中止 DELETE
+  releaseVerifyRead = null;
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const dlg3 = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  holdVerifyRead = true;
+  fireEvent.click(within(dlg3).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(releaseVerifyRead).toBeTypeOf("function"));
+
+  failDetail404 = true;
+  await act(async () => {
+    await client.refetchQueries({ queryKey: taskKey("local", "copy", "one") });
+  });
+  await act(async () => {
+    releaseVerifyRead!();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(deletedPaths).toEqual([]);
+});

@@ -65,6 +65,12 @@ export function SelectionBar({
   const pendingTaskDeletes = useAtomValue($pendingTaskDeletes);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const confirmingDeleteRef = useRef(false);
+  const archivedViewGenRef = useRef(0);
+  const prevArchivedRef = useRef(archived);
+  if (prevArchivedRef.current !== archived) {
+    prevArchivedRef.current = archived;
+    archivedViewGenRef.current += 1;
+  }
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -228,15 +234,23 @@ export function SelectionBar({
     }
     if (ids.some((id) => isTaskDeleteLocked(snapshot.boardSlug, id))) return;
     const expected = ids.map((id) => captureTaskIdentity(tasks.get(id)!));
+    const confirmedArchived = archived;
+    const confirmedArchivedGen = archivedViewGenRef.current;
+    const isViewValid = () => archivedViewGenRef.current === confirmedArchivedGen;
     const runningCount = ids.filter((id) => tasks.get(id)?.status === "running").length;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
       const ok = await confirm(bulkTaskDeleteConfirmSpec(ids.length, runningCount));
       if (!ok || !mountedRef.current || !ownership.isMounted()) return;
+      if (!isViewValid()) {
+        kanbanNotify({ kind: "info", message: "当前视图已切换，已取消删除。" });
+        return;
+      }
       const verified = await verifyBoardTasksBeforeDelete({
-        archived,
+        archived: confirmedArchived,
         expected,
+        isViewValid,
         ownership,
         qc,
         scope,

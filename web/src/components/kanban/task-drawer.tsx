@@ -414,6 +414,7 @@ function FeedTabs({
 }
 
 export function TaskDrawer({
+  archived = false,
   boardSlug,
   columns,
   id,
@@ -421,6 +422,7 @@ export function TaskDrawer({
   onOpen,
   ownership,
 }: {
+  archived?: boolean;
   boardSlug?: string;
   columns: string[];
   id: null | string;
@@ -437,6 +439,12 @@ export function TaskDrawer({
   const effectiveBoardSlug = boardOwnership.boardSlug;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const confirmingDeleteRef = useRef(false);
+  const archivedViewGenRef = useRef(0);
+  const prevArchivedRef = useRef(archived);
+  if (prevArchivedRef.current !== archived) {
+    prevArchivedRef.current = archived;
+    archivedViewGenRef.current += 1;
+  }
   const currentIdRef = useRef(id);
   currentIdRef.current = id;
   const mountedRef = useRef(true);
@@ -649,14 +657,23 @@ export function TaskDrawer({
       return;
     }
     const expected = captureTaskIdentity(task);
+    const confirmedArchived = archived;
+    const confirmedArchivedGen = archivedViewGenRef.current;
+    const isViewValid = () => archivedViewGenRef.current === confirmedArchivedGen;
     if (isTaskDeleteLocked(snapshot.boardSlug, targetId)) return;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
       const ok = await confirm(singleTaskDeleteConfirmSpec(expected.title || task.id, task.status));
       if (!ok || !mountedRef.current || !boardOwnership.isMounted() || currentIdRef.current !== targetId) return;
+      if (!isViewValid()) {
+        kanbanNotify({ kind: "info", message: "当前视图已切换，已取消删除。" });
+        return;
+      }
       const verified = await verifyTaskDetailBeforeDelete({
+        archived: confirmedArchived,
         expected,
+        isViewValid,
         ownership: boardOwnership,
         qc,
         scope,

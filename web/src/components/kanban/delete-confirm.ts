@@ -17,15 +17,19 @@ import type { BoardOwnershipSnapshot, KanbanBoardOwnership } from "./board-owner
 export interface TaskIdentity {
   id: string;
   title: string;
+  archived?: boolean;
   body?: null | string;
   createdAt?: number;
   updatedAt?: unknown;
 }
 
-export function captureTaskIdentity(task: Pick<KanbanTask, "id" | "title" | "body" | "created_at">): TaskIdentity {
+export function captureTaskIdentity(
+  task: Pick<KanbanTask, "id" | "title" | "body" | "created_at"> & { status?: string },
+): TaskIdentity {
   return {
     id: task.id,
     title: task.title ?? "",
+    ...(task.status !== undefined ? { archived: task.status === "archived" } : {}),
     ...(task.body !== undefined ? { body: task.body ?? null } : {}),
     ...(task.created_at !== undefined ? { createdAt: task.created_at } : {}),
     ...("updated_at" in task ? { updatedAt: (task as { updated_at?: unknown }).updated_at } : {}),
@@ -34,10 +38,13 @@ export function captureTaskIdentity(task: Pick<KanbanTask, "id" | "title" | "bod
 
 export function taskIdentityMatches(
   expected: TaskIdentity,
-  actual: Pick<KanbanTask, "id" | "title" | "body" | "created_at"> | undefined,
+  actual: (Pick<KanbanTask, "id" | "title" | "body" | "created_at"> & { status?: string }) | undefined,
 ): boolean {
   if (!actual || actual.id !== expected.id) return false;
   if ((actual.title ?? "") !== expected.title) return false;
+  if (expected.archived !== undefined && actual.status !== undefined && (actual.status === "archived") !== expected.archived) {
+    return false;
+  }
   if (expected.createdAt !== undefined && actual.created_at !== expected.createdAt) return false;
   if (expected.body !== undefined && actual.body !== undefined && (actual.body ?? null) !== expected.body) {
     return false;
@@ -47,21 +54,33 @@ export function taskIdentityMatches(
   return true;
 }
 
-/** 看板快照较新时，驱逐同一看板下身份已冲突的 task/log 详情缓存，避免 30s 窗口内抽屉继续展示旧任务。 */
+/** 看板快照较新时，驱逐同一看板下身份已冲突的 task/log 详情缓存；若为 include_archived=true 超集，同时驱逐已消失任务的详情缓存。 */
 export function reconcileDetailCachesFromBoard(
   qc: QueryClient,
   scope: string,
   boardSlug: string,
   board: KanbanBoard,
+  isSuperset = false,
 ): void {
   if (!boardSlug) return;
+  const liveIds = new Set<string>();
   for (const col of board.columns) {
     for (const card of col.tasks) {
+      liveIds.add(card.id);
       const key = taskKey(scope, boardSlug, card.id);
       const cached = qc.getQueryData<KanbanTaskDetail>(key);
       if (cached && !taskIdentityMatches(captureTaskIdentity(card), cached.task)) {
         qc.removeQueries({ queryKey: key });
         qc.removeQueries({ queryKey: logKey(scope, boardSlug, card.id) });
+      }
+    }
+  }
+  if (isSuperset) {
+    for (const query of qc.getQueryCache().findAll({ queryKey: ["kanban", "task", scope, boardSlug] })) {
+      const taskId = query.queryKey[4];
+      if (typeof taskId === "string" && taskId && !liveIds.has(taskId)) {
+        qc.removeQueries({ queryKey: query.queryKey });
+        qc.removeQueries({ queryKey: logKey(scope, boardSlug, taskId) });
       }
     }
   }
@@ -125,8 +144,35 @@ function findBoardTasksById(board: KanbanBoard | undefined): Map<string, KanbanT
 }
 
 /**
- * 在删除前校验 GET 挂起期间同步监听 board / detail 缓存变更：
- * 若 SSE 事件、兄弟 Move 或其他刷新在 await 期间已把目标任务更新为新身份或移除，
+ * 判定看板快照是否与待删目标集合存在冲突：
+ * - `include_archived=true` 为全量超集：缺失任一目标必然冲突；
+ * - `include_archived=false` 为普通视图：缺失非归档目标判冲突（已归档目标本就不在普通视图中）；
+ * - 任一视图中目标存在但身份字段变化均判冲突。
+ */
+function boardSnapshotConflicts(
+  board: KanbanBoard | undefined,
+  isSupersetArchivedView: boolean,
+  expected: readonly TaskIdentity[],
+): boolean {
+  const byId = findBoardTasksById(board);
+  return expected.some((item) => {
+    const actual = byId.get(item.id);
+    if (!actual) return isSupersetArchivedView || !item.archived;
+    return !taskIdentityMatches(item, actual);
+  });
+}
+
+function isCacheAsFreshAs(
+  state: { dataUpdatedAt: number; isInvalidated: boolean } | undefined,
+  baselineUpdatedAt: number,
+): boolean {
+  if (!state || state.dataUpdatedAt === 0) return false;
+  return state.dataUpdatedAt > baselineUpdatedAt || (!state.isInvalidated && state.dataUpdatedAt === baselineUpdatedAt);
+}
+
+/**
+ * 在删除前校验 GET 挂起期间同步监听双看板视图（normal + include_archived=true 超集）与 detail 缓存变更：
+ * 若 SSE 事件、兄弟 Move、视图刷新或 404/错误在 await 期间已反映目标消失或身份变更，
  * 立即标记冲突，确保旧校验响应返回后既不覆写较新缓存也不放行 DELETE。
  */
 function createVerifyCacheWatcher(params: {
@@ -138,70 +184,130 @@ function createVerifyCacheWatcher(params: {
   source: "board" | "detail";
 }) {
   const { archived, boardSlug, expected, qc, scope, source } = params;
-  const primaryBoardKey = boardKey(scope, boardSlug, archived);
-  const altBoardKey = boardKey(scope, boardSlug, !archived);
-  const primaryBoardHash = hashKey(primaryBoardKey);
-  const altBoardHash = hashKey(altBoardKey);
+  const normalBoardKey = boardKey(scope, boardSlug, false);
+  const supersetBoardKey = boardKey(scope, boardSlug, true);
+  const primaryBoardKey = archived ? supersetBoardKey : normalBoardKey;
+  const normalBoardHash = hashKey(normalBoardKey);
+  const supersetBoardHash = hashKey(supersetBoardKey);
+  const primaryBoardHash = archived ? supersetBoardHash : normalBoardHash;
 
-  const primaryBoardStateBefore = qc.getQueryState(primaryBoardKey);
-  const primaryBoardUpdatedAtBefore = primaryBoardStateBefore?.dataUpdatedAt ?? 0;
-  const primaryBoardDataBefore = qc.getQueryData<KanbanBoard>(primaryBoardKey);
-  const primaryBoardExistedBefore = primaryBoardDataBefore !== undefined;
-  const primaryBoardTasksBefore = findBoardTasksById(primaryBoardDataBefore);
-  const altBoardUpdatedAtBefore = qc.getQueryState(altBoardKey)?.dataUpdatedAt ?? 0;
+  const snapshotBoardState = (key: readonly unknown[]) => {
+    const state = qc.getQueryState(key);
+    return {
+      dataUpdatedAt: state?.dataUpdatedAt ?? 0,
+      errorUpdatedAt: state?.errorUpdatedAt ?? 0,
+      existed: qc.getQueryData<KanbanBoard>(key) !== undefined,
+    };
+  };
+
+  const boardBefore = new Map<boolean, { dataUpdatedAt: number; errorUpdatedAt: number; existed: boolean }>([
+    [false, snapshotBoardState(normalBoardKey)],
+    [true, snapshotBoardState(supersetBoardKey)],
+  ]);
 
   const taskHashToExpected = new Map<string, TaskIdentity>();
-  const detailBefore = new Map<string, { existed: boolean; updatedAt: number }>();
+  const detailBefore = new Map<string, { dataUpdatedAt: number; errorUpdatedAt: number; existed: boolean }>();
   for (const item of expected) {
     const tKey = taskKey(scope, boardSlug, item.id);
+    const state = qc.getQueryState(tKey);
     taskHashToExpected.set(hashKey(tKey), item);
     detailBefore.set(item.id, {
+      dataUpdatedAt: state?.dataUpdatedAt ?? 0,
+      errorUpdatedAt: state?.errorUpdatedAt ?? 0,
       existed: qc.getQueryData<KanbanTaskDetail>(tKey) !== undefined,
-      updatedAt: qc.getQueryState(tKey)?.dataUpdatedAt ?? 0,
     });
   }
 
+  const baselineUpdatedAt =
+    source === "board"
+      ? (boardBefore.get(archived)?.dataUpdatedAt ?? 0)
+      : (detailBefore.get(expected[0].id)?.dataUpdatedAt ?? 0);
+
   let conflictDuringAwait = false;
-  let newerBoardSawConflict = false;
-  let newerDetailSawConflict = false;
+
+  // 仅刷新仍停留在旧身份的落后缓存，绝不覆写已包含更新态的视图。
+  const refreshLaggingViews = () => {
+    for (const flag of [false, true]) {
+      const bKey = boardKey(scope, boardSlug, flag);
+      const curBoard = qc.getQueryData<KanbanBoard>(bKey);
+      if (curBoard && !boardSnapshotConflicts(curBoard, flag, expected)) {
+        void qc.invalidateQueries({ queryKey: bKey });
+      }
+    }
+    for (const item of expected) {
+      const tKey = taskKey(scope, boardSlug, item.id);
+      const curDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
+      if (curDetail && taskIdentityMatches(item, curDetail.task)) {
+        void qc.invalidateQueries({ queryKey: tKey });
+      }
+    }
+  };
 
   const checkPreAwait = (): boolean => {
     if (source === "board") {
-      const cachedBoard = qc.getQueryData<KanbanBoard>(primaryBoardKey);
-      if (cachedBoard) {
-        const byId = findBoardTasksById(cachedBoard);
-        if (expected.some((item) => !taskIdentityMatches(item, byId.get(item.id)))) {
-          return false;
-        }
+      const primaryState = qc.getQueryState(primaryBoardKey);
+      const cachedPrimary = qc.getQueryData<KanbanBoard>(primaryBoardKey);
+      if (primaryState?.status === "error" && primaryState.errorUpdatedAt >= baselineUpdatedAt) {
+        refreshLaggingViews();
+        return false;
       }
-      for (const item of expected) {
-        const tKey = taskKey(scope, boardSlug, item.id);
-        const cachedDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
-        const detailUpdatedAt = qc.getQueryState(tKey)?.dataUpdatedAt ?? 0;
-        if (cachedDetail && !taskIdentityMatches(item, cachedDetail.task) && detailUpdatedAt > primaryBoardUpdatedAtBefore) {
-          reconcileBoardCachesFromDetail(qc, scope, boardSlug, cachedDetail);
-          return false;
-        }
+      if (!cachedPrimary || boardSnapshotConflicts(cachedPrimary, archived, expected)) {
+        refreshLaggingViews();
+        return false;
       }
-      return true;
+    } else {
+      const item = expected[0];
+      const tKey = taskKey(scope, boardSlug, item.id);
+      const detailState = qc.getQueryState(tKey);
+      const cachedDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
+      if (detailState?.status === "error" && detailState.errorUpdatedAt >= baselineUpdatedAt) {
+        refreshLaggingViews();
+        return false;
+      }
+      if (!cachedDetail || !taskIdentityMatches(item, cachedDetail.task)) {
+        refreshLaggingViews();
+        return false;
+      }
     }
 
-    const item = expected[0];
-    const tKey = taskKey(scope, boardSlug, item.id);
-    const cachedDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
-    const detailUpdatedAt = detailBefore.get(item.id)?.updatedAt ?? 0;
-    if (cachedDetail && !taskIdentityMatches(item, cachedDetail.task)) {
-      return false;
-    }
     for (const flag of [false, true]) {
+      if (source === "board" && flag === archived) continue;
       const bKey = boardKey(scope, boardSlug, flag);
+      const bState = qc.getQueryState(bKey);
       const cachedBoard = qc.getQueryData<KanbanBoard>(bKey);
-      const bUpdatedAt = qc.getQueryState(bKey)?.dataUpdatedAt ?? 0;
-      const card = findBoardTasksById(cachedBoard).get(item.id);
-      if (card && !taskIdentityMatches(item, card) && bUpdatedAt > detailUpdatedAt) {
-        qc.removeQueries({ queryKey: tKey });
-        qc.removeQueries({ queryKey: logKey(scope, boardSlug, item.id) });
+      if (bState?.status === "error" && bState.errorUpdatedAt > baselineUpdatedAt) {
+        refreshLaggingViews();
         return false;
+      }
+      if (
+        cachedBoard &&
+        isCacheAsFreshAs(bState, baselineUpdatedAt) &&
+        boardSnapshotConflicts(cachedBoard, flag, expected)
+      ) {
+        if (source === "detail") {
+          const item = expected[0];
+          qc.removeQueries({ queryKey: taskKey(scope, boardSlug, item.id) });
+          qc.removeQueries({ queryKey: logKey(scope, boardSlug, item.id) });
+        }
+        refreshLaggingViews();
+        return false;
+      }
+    }
+
+    if (source === "board") {
+      for (const item of expected) {
+        const tKey = taskKey(scope, boardSlug, item.id);
+        const dState = qc.getQueryState(tKey);
+        const cachedDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
+        if (dState?.status === "error" && dState.errorUpdatedAt > baselineUpdatedAt) {
+          refreshLaggingViews();
+          return false;
+        }
+        if (cachedDetail && !taskIdentityMatches(item, cachedDetail.task) && isCacheAsFreshAs(dState, baselineUpdatedAt)) {
+          reconcileBoardCachesFromDetail(qc, scope, boardSlug, cachedDetail);
+          refreshLaggingViews();
+          return false;
+        }
       }
     }
     return true;
@@ -209,27 +315,20 @@ function createVerifyCacheWatcher(params: {
 
   const unsub = qc.getQueryCache().subscribe((event) => {
     const qHash = event.query.queryHash;
-    if (qHash === primaryBoardHash || qHash === altBoardHash) {
+    if (qHash === normalBoardHash || qHash === supersetBoardHash) {
+      const isSuperset = qHash === supersetBoardHash;
       if (event.type === "removed") {
-        if (qHash === primaryBoardHash) {
-          conflictDuringAwait = true;
-          newerBoardSawConflict = true;
-        }
+        if (isSuperset || qHash === primaryBoardHash) conflictDuringAwait = true;
+        return;
+      }
+      if (event.type === "updated" && event.action.type === "error") {
+        conflictDuringAwait = true;
         return;
       }
       if (event.type === "updated" && event.action.type === "success") {
         const nextBoard = event.query.state.data as KanbanBoard | undefined;
-        const byId = findBoardTasksById(nextBoard);
-        const conflicted = expected.some((item) => {
-          const actual = byId.get(item.id);
-          if (!actual) {
-            return qHash === primaryBoardHash && (source === "board" || primaryBoardTasksBefore.has(item.id));
-          }
-          return !taskIdentityMatches(item, actual);
-        });
-        if (conflicted) {
+        if (boardSnapshotConflicts(nextBoard, isSuperset, expected)) {
           conflictDuringAwait = true;
-          newerBoardSawConflict = true;
         }
       }
       return;
@@ -237,38 +336,17 @@ function createVerifyCacheWatcher(params: {
 
     const expectedTask = taskHashToExpected.get(qHash);
     if (!expectedTask) return;
-    if (event.type === "removed") {
+    if (event.type === "removed" || (event.type === "updated" && event.action.type === "error")) {
       conflictDuringAwait = true;
-      newerDetailSawConflict = true;
       return;
     }
     if (event.type === "updated" && event.action.type === "success") {
       const nextDetail = event.query.state.data as KanbanTaskDetail | undefined;
       if (!nextDetail?.task || !taskIdentityMatches(expectedTask, nextDetail.task)) {
         conflictDuringAwait = true;
-        newerDetailSawConflict = true;
       }
     }
   });
-
-  const refreshLaggingViews = () => {
-    if (newerDetailSawConflict) {
-      const curBoard = qc.getQueryData<KanbanBoard>(primaryBoardKey);
-      const byId = findBoardTasksById(curBoard);
-      if (expected.some((item) => taskIdentityMatches(item, byId.get(item.id)))) {
-        void qc.invalidateQueries({ queryKey: [...boardKeyPrefix(scope), boardSlug] });
-      }
-    }
-    if (newerBoardSawConflict) {
-      for (const item of expected) {
-        const tKey = taskKey(scope, boardSlug, item.id);
-        const curDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
-        if (curDetail && taskIdentityMatches(item, curDetail.task)) {
-          void qc.invalidateQueries({ queryKey: tKey });
-        }
-      }
-    }
-  };
 
   const hasPostAwaitConflict = (): boolean => {
     if (conflictDuringAwait) {
@@ -276,62 +354,56 @@ function createVerifyCacheWatcher(params: {
       return true;
     }
 
-    const curPrimaryBoard = qc.getQueryData<KanbanBoard>(primaryBoardKey);
-    const curPrimaryBoardUpdatedAt = qc.getQueryState(primaryBoardKey)?.dataUpdatedAt ?? 0;
-    if (primaryBoardExistedBefore && !curPrimaryBoard) {
-      newerBoardSawConflict = true;
-      refreshLaggingViews();
-      return true;
-    }
-    if (curPrimaryBoard) {
-      const byId = findBoardTasksById(curPrimaryBoard);
-      const conflicted = expected.some((item) => {
-        const actual = byId.get(item.id);
-        if (!actual) return source === "board" || primaryBoardTasksBefore.has(item.id);
-        return !taskIdentityMatches(item, actual);
-      });
-      if (
-        conflicted &&
-        (source === "board" ||
-          !primaryBoardExistedBefore ||
-          curPrimaryBoardUpdatedAt > primaryBoardUpdatedAtBefore ||
-          curPrimaryBoardUpdatedAt > (detailBefore.get(expected[0].id)?.updatedAt ?? 0))
-      ) {
-        newerBoardSawConflict = true;
+    for (const flag of [false, true]) {
+      const bKey = boardKey(scope, boardSlug, flag);
+      const before = boardBefore.get(flag)!;
+      const curState = qc.getQueryState(bKey);
+      const curBoard = qc.getQueryData<KanbanBoard>(bKey);
+      const curUpdatedAt = curState?.dataUpdatedAt ?? 0;
+      const curErrorAt = curState?.errorUpdatedAt ?? 0;
+      if ((flag || flag === archived) && before.existed && !curBoard) {
         refreshLaggingViews();
         return true;
       }
-    }
-
-    const curAltBoard = qc.getQueryData<KanbanBoard>(altBoardKey);
-    const curAltBoardUpdatedAt = qc.getQueryState(altBoardKey)?.dataUpdatedAt ?? 0;
-    if (curAltBoard && curAltBoardUpdatedAt > altBoardUpdatedAtBefore) {
-      const byId = findBoardTasksById(curAltBoard);
-      if (expected.some((item) => byId.has(item.id) && !taskIdentityMatches(item, byId.get(item.id)))) {
-        newerBoardSawConflict = true;
+      if (curState?.status === "error" && (curErrorAt > before.errorUpdatedAt || curErrorAt > baselineUpdatedAt)) {
         refreshLaggingViews();
         return true;
+      }
+      if (curBoard && boardSnapshotConflicts(curBoard, flag, expected)) {
+        const boardIsAuthoritative =
+          (source === "board" && flag === archived) ||
+          !before.existed ||
+          curUpdatedAt > before.dataUpdatedAt ||
+          isCacheAsFreshAs(curState, baselineUpdatedAt);
+        if (boardIsAuthoritative) {
+          refreshLaggingViews();
+          return true;
+        }
       }
     }
 
     for (const item of expected) {
       const tKey = taskKey(scope, boardSlug, item.id);
-      const curDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
-      const curDetailUpdatedAt = qc.getQueryState(tKey)?.dataUpdatedAt ?? 0;
       const before = detailBefore.get(item.id)!;
+      const curState = qc.getQueryState(tKey);
+      const curDetail = qc.getQueryData<KanbanTaskDetail>(tKey);
+      const curUpdatedAt = curState?.dataUpdatedAt ?? 0;
+      const curErrorAt = curState?.errorUpdatedAt ?? 0;
       if (before.existed && !curDetail) {
-        newerDetailSawConflict = true;
+        refreshLaggingViews();
+        return true;
+      }
+      if (curState?.status === "error" && (curErrorAt > before.errorUpdatedAt || curErrorAt > baselineUpdatedAt)) {
         refreshLaggingViews();
         return true;
       }
       if (curDetail && !taskIdentityMatches(item, curDetail.task)) {
-        const detailIsNewer =
+        const detailIsAuthoritative =
           source === "detail" ||
           !before.existed ||
-          curDetailUpdatedAt > before.updatedAt ||
-          curDetailUpdatedAt > primaryBoardUpdatedAtBefore;
-        if (detailIsNewer) {
-          newerDetailSawConflict = true;
+          curUpdatedAt > before.dataUpdatedAt ||
+          isCacheAsFreshAs(curState, baselineUpdatedAt);
+        if (detailIsAuthoritative) {
           refreshLaggingViews();
           return true;
         }
@@ -351,16 +423,18 @@ function createVerifyCacheWatcher(params: {
 export async function verifyBoardTasksBeforeDelete(params: {
   archived: boolean;
   expected: readonly TaskIdentity[];
+  isViewValid?: () => boolean;
   ownership: KanbanBoardOwnership;
   qc: QueryClient;
   scope: string;
   snapshot: BoardOwnershipSnapshot;
 }): Promise<PreDeleteVerifyResult> {
-  const { archived, expected, ownership, qc, scope, snapshot } = params;
+  const { archived, expected, isViewValid, ownership, qc, scope, snapshot } = params;
   const isOwnerValid = () =>
     ownership.isMounted() &&
     getBoardEpoch(snapshot.boardSlug) === snapshot.epoch &&
-    ownership.isValid(snapshot);
+    ownership.isValid(snapshot) &&
+    (isViewValid ? isViewValid() : true);
 
   if (!isOwnerValid()) return { ok: false, reason: "stale-owner" };
 
@@ -389,15 +463,20 @@ export async function verifyBoardTasksBeforeDelete(params: {
     }
 
     if (!isOwnerValid()) return { ok: false, reason: "stale-owner" };
-    // await 期间本地缓存已被更新为新身份或移除时，保留较新缓存、禁止旧响应覆写并中止整批删除。
+    // await 期间本地缓存已被更新为新身份、消失或出错时，保留较新缓存、禁止旧响应覆写并中止整批删除。
     if (watcher.hasPostAwaitConflict()) return { ok: false, reason: "mismatch" };
 
-    reconcileDetailCachesFromBoard(qc, scope, snapshot.boardSlug, freshBoard);
+    reconcileDetailCachesFromBoard(qc, scope, snapshot.boardSlug, freshBoard, archived);
 
     const freshById = findBoardTasksById(freshBoard);
     const mismatched = expected.filter((item) => !taskIdentityMatches(item, freshById.get(item.id)));
     if (mismatched.length > 0) {
       qc.setQueryData(key, freshBoard);
+      const altKey = boardKey(scope, snapshot.boardSlug, !archived);
+      const curAlt = qc.getQueryData<KanbanBoard>(altKey);
+      if (curAlt && !boardSnapshotConflicts(curAlt, !archived, expected)) {
+        void qc.invalidateQueries({ queryKey: altKey });
+      }
       for (const item of mismatched) {
         qc.removeQueries({ queryKey: taskKey(scope, snapshot.boardSlug, item.id) });
         qc.removeQueries({ queryKey: logKey(scope, snapshot.boardSlug, item.id) });
@@ -412,23 +491,26 @@ export async function verifyBoardTasksBeforeDelete(params: {
 
 /** 抽屉删除前即时拉取非缓存权威 /tasks/:id 核验任务身份，冲突或失败立即中止并同步刷新双侧缓存。 */
 export async function verifyTaskDetailBeforeDelete(params: {
+  archived?: boolean;
   expected: TaskIdentity;
+  isViewValid?: () => boolean;
   ownership: KanbanBoardOwnership;
   qc: QueryClient;
   scope: string;
   snapshot: BoardOwnershipSnapshot;
 }): Promise<PreDeleteVerifyResult> {
-  const { expected, ownership, qc, scope, snapshot } = params;
+  const { archived = false, expected, isViewValid, ownership, qc, scope, snapshot } = params;
   const isOwnerValid = () =>
     ownership.isMounted() &&
     getBoardEpoch(snapshot.boardSlug) === snapshot.epoch &&
-    ownership.isValid(snapshot);
+    ownership.isValid(snapshot) &&
+    (isViewValid ? isViewValid() : true);
 
   if (!isOwnerValid()) return { ok: false, reason: "stale-owner" };
 
   const key = taskKey(scope, snapshot.boardSlug, expected.id);
   const watcher = createVerifyCacheWatcher({
-    archived: false,
+    archived,
     boardSlug: snapshot.boardSlug,
     expected: [expected],
     qc,
@@ -452,7 +534,7 @@ export async function verifyTaskDetailBeforeDelete(params: {
     }
 
     if (!isOwnerValid()) return { ok: false, reason: "stale-owner" };
-    // await 期间本地 board/detail 缓存已更新为新身份或移除时，保留较新缓存并中止删除。
+    // await 期间本地 board/detail 缓存已更新为新身份、消失或出错时，保留较新缓存并中止删除。
     if (watcher.hasPostAwaitConflict()) return { ok: false, reason: "mismatch" };
 
     reconcileBoardCachesFromDetail(qc, scope, snapshot.boardSlug, freshDetail);

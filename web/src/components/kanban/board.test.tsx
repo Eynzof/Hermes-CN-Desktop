@@ -1392,5 +1392,267 @@ describe("看板页", () => {
     expect(screen.getByRole("button", { name: "Renamed D" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Replacement C" })).toBeNull();
   });
+
+  it("R8 P0：验证期间切开「显示已归档」并观测到目标从 include_archived=true 超集消失时，单条与无重导入批量均中止整批（不删兄弟），而已归档任务自身在超集视图可正常删除", async () => {
+    restore();
+    let hasB = true;
+    let holdNormalVerify = false;
+    let releaseNormalVerify: (() => void) | null = null;
+    const deletedPaths: string[] = [];
+
+    const makeBoard = (includeArchived: boolean, bPresent: boolean): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: [] },
+        {
+          name: "ready",
+          tasks: [
+            ...(bPresent ? [{ id: "t_same", title: "Copy B", status: "ready", assignee: "writer", created_at: 1_700_000_000 }] : []),
+            { id: "t_sib", title: "Sibling", status: "ready", assignee: "writer", created_at: 1_700_000_001 },
+          ],
+        },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+        ...(includeArchived
+          ? [{ name: "archived", tasks: [{ id: "t_arch", title: "已归档任务", status: "archived", assignee: "writer", created_at: 1_700_000_002 }] }]
+          : []),
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: 1,
+      now: 0,
+    });
+
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (opts?.method && opts.method !== "GET") return {} as T;
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 2 },
+            { slug: "copy", name: "副本看板", total: 2 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        const includeArchived = path.includes("include_archived=true");
+        if (!includeArchived && holdNormalVerify) {
+          const staleSnapshot = makeBoard(false, hasB);
+          holdNormalVerify = false;
+          await new Promise<void>((resolve) => {
+            releaseNormalVerify = resolve;
+          });
+          return staleSnapshot as T;
+        }
+        return makeBoard(includeArchived, hasB) as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const cardB = within(await screen.findByRole("region", { name: "就绪（2）" })).getByRole("button", { name: "Copy B" });
+
+    // 1. 单条删除确认 -> 挂起普通视图校验 GET（捕获 Copy B）-> 期间服务端删掉 B 且用户切开「显示已归档」-> 超集刷新后 B 消失 -> 放行旧 GET 绝不发 DELETE！
+    fireEvent.contextMenu(cardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlg1 = await screen.findByRole("dialog");
+    holdNormalVerify = true;
+    fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
+
+    hasB = false;
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "显示已归档" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull());
+
+    await act(async () => {
+      releaseNormalVerify!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+
+    // 切回普通视图并恢复 B，测试批量删除（无重导入场景：验证期间切开显示已归档且 B 消失 -> 整批中止，Sibling 也不得被删！）
+    hasB = true;
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: boardKey("local", "copy", true) });
+      await client.invalidateQueries({ queryKey: boardKey("local", "copy", false) });
+    });
+    const cardB2 = await screen.findByRole("button", { name: "Copy B" });
+    releaseNormalVerify = null;
+
+    fireEvent.contextMenu(cardB2);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Sibling" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dlg2 = await screen.findByRole("dialog");
+    holdNormalVerify = true;
+    fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
+
+    hasB = false;
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Copy B" })).toBeNull());
+
+    await act(async () => {
+      releaseNormalVerify!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+
+    // 3. 正向对照：当前已开启「显示已归档」，普通视图缓存不含 t_arch，删除已归档任务 t_arch 仍应正常放行。
+    const archCard = await screen.findByRole("button", { name: "已归档任务" });
+    fireEvent.contextMenu(archCard);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlgArch = await screen.findByRole("dialog");
+    fireEvent.click(within(dlgArch).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(deletedPaths).toEqual(["/tasks/t_arch?board=copy"]));
+  });
+
+  it("R8 P0：不切视图时仅 include_archived=true 超集缓存丢目标也会中止单条与整批删除，且确认/校验期间反复切视图（false->true->false）也会取消删除", async () => {
+    restore();
+    let holdNormalVerify = false;
+    let releaseNormalVerify: (() => void) | null = null;
+    const deletedPaths: string[] = [];
+
+    const makeBoard = (includeArchived: boolean, bPresent: boolean): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: [] },
+        {
+          name: "ready",
+          tasks: [
+            ...(bPresent ? [{ id: "t_same", title: "Copy B", status: "ready", assignee: "writer", created_at: 1_700_000_000 }] : []),
+            { id: "t_sib", title: "Sibling", status: "ready", assignee: "writer", created_at: 1_700_000_001 },
+          ],
+        },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+        ...(includeArchived
+          ? [{ name: "archived", tasks: [{ id: "t_arch", title: "已归档任务", status: "archived", assignee: "writer", created_at: 1_700_000_002 }] }]
+          : []),
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: 1,
+      now: 0,
+    });
+
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (opts?.method && opts.method !== "GET") return {} as T;
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 2 },
+            { slug: "copy", name: "副本看板", total: 2 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        const includeArchived = path.includes("include_archived=true");
+        if (!includeArchived && holdNormalVerify) {
+          holdNormalVerify = false;
+          await new Promise<void>((resolve) => {
+            releaseNormalVerify = resolve;
+          });
+        }
+        return makeBoard(includeArchived, true) as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const cardB = within(await screen.findByRole("region", { name: "就绪（2）" })).getByRole("button", { name: "Copy B" });
+
+    // 1. 保持普通视图不变（不切换 showArchived）：批量删除 [Copy B, Sibling] 挂起校验 GET 期间，
+    //    仅超集缓存 boardKey("local", "copy", true) 刷新并缺失 Copy B -> 必须中止整批，Sibling 也不被删！
+    fireEvent.contextMenu(cardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Sibling" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dlgBulk = await screen.findByRole("dialog");
+    holdNormalVerify = true;
+    fireEvent.click(within(dlgBulk).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
+
+    await act(async () => {
+      client.setQueryData(boardKey("local", "copy", true), makeBoard(true, false));
+    });
+    await act(async () => {
+      releaseNormalVerify!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+
+    // 恢复超集缓存一致后，验证单调视图代次守卫：挂起校验期间切换 显示已归档 false -> true -> false（服务端 B 仍在）也必须中止删除！
+    await act(async () => {
+      client.setQueryData(boardKey("local", "copy", true), makeBoard(true, true));
+    });
+    releaseNormalVerify = null;
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "Copy B" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlgToggle = await screen.findByRole("dialog");
+    holdNormalVerify = true;
+    fireEvent.click(within(dlgToggle).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(releaseNormalVerify).toBeTypeOf("function"));
+
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^显示已归档/ }));
+
+    await act(async () => {
+      releaseNormalVerify!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deletedPaths).toEqual([]);
+  });
 });
 

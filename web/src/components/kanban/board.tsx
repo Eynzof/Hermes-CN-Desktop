@@ -686,6 +686,12 @@ export function KanbanBoardPage() {
   const scope = useKanbanScope();
   const slug = useAtomValue($boardSlug);
   const [archived, setArchived] = useState(false);
+  const archivedViewGenRef = useRef(0);
+  const prevArchivedRef = useRef(archived);
+  if (prevArchivedRef.current !== archived) {
+    prevArchivedRef.current = archived;
+    archivedViewGenRef.current += 1;
+  }
 
   const ownership = useKanbanBoardOwnership();
   const resolvedBoardSlug = ownership.boardSlug;
@@ -702,7 +708,7 @@ export function KanbanBoardPage() {
       if (startSlug && getBoardEpoch(startSlug) !== startEpoch) {
         throw new Error("看板状态已更新，正在重新加载。");
       }
-      if (startSlug) reconcileDetailCachesFromBoard(qc, scope, startSlug, data);
+      if (startSlug) reconcileDetailCachesFromBoard(qc, scope, startSlug, data, archived);
       return data;
     },
     queryKey: boardKey(scope, cacheSlug, archived),
@@ -883,9 +889,11 @@ export function KanbanBoardPage() {
       if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !ownership.isValid(vars.snapshot)) {
         return;
       }
-      const key = boardKey(scope, vars.snapshot.boardSlug, archived);
-      const current = qc.getQueryData<KanbanBoard>(key);
-      if (current) qc.setQueryData(key, removeCard(current, vars.id));
+      for (const flag of [false, true]) {
+        const key = boardKey(scope, vars.snapshot.boardSlug, flag);
+        const current = qc.getQueryData<KanbanBoard>(key);
+        if (current) qc.setQueryData(key, removeCard(current, vars.id));
+      }
       setSelected((prev) => {
         if (!prev.has(vars.id)) return prev;
         const next = new Set(prev);
@@ -914,15 +922,23 @@ export function KanbanBoardPage() {
       return;
     }
     const expected = captureTaskIdentity(task);
+    const confirmedArchived = archived;
+    const confirmedArchivedGen = archivedViewGenRef.current;
+    const isViewValid = () => archivedViewGenRef.current === confirmedArchivedGen;
     const lockKey = taskDeleteLockKey(snapshot.boardSlug, id);
     if (isTaskDeleteLocked(snapshot.boardSlug, id) || confirmingDeleteRef.current.has(lockKey)) return;
     confirmingDeleteRef.current.add(lockKey);
     try {
       const ok = await confirm(singleTaskDeleteConfirmSpec(expected.title || id, task.status));
       if (!ok || !ownership.isMounted()) return;
+      if (!isViewValid()) {
+        kanbanNotify({ kind: "info", message: "当前视图已切换，已取消删除。" });
+        return;
+      }
       const verified = await verifyBoardTasksBeforeDelete({
-        archived,
+        archived: confirmedArchived,
         expected: [expected],
+        isViewValid,
         ownership,
         qc,
         scope,
@@ -1124,7 +1140,7 @@ export function KanbanBoardPage() {
         target={addDraft?.lane ?? null}
       />
       <CompletionNoteDialog />
-      <TaskDrawer columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} ownership={ownership} />
+      <TaskDrawer archived={archived} columns={columnNames} id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} ownership={ownership} />
     </main>
   );
 }
