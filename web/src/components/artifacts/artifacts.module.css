@@ -119,14 +119,18 @@
 
 .select {
   height: 28px;
-  padding: 0 8px;
+  padding: 0 28px 0 8px;
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-sm);
   background: var(--h-bg-input);
   color: var(--h-text);
   font-family: var(--h-font-mono);
   font-size: 12px;
-  max-width: 240px;
+  max-width: min(240px, 100%);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fileStrip {

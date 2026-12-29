@@ -1989,6 +1989,23 @@ button.toolButton:hover:not(:disabled),
   }
 }
 
+@container hermes-composer (max-width: 280px) {
+  .box {
+    padding: 12px 12px 8px;
+  }
+
+  .toolbar {
+    gap: 4px;
+    align-items: flex-end;
+  }
+
+  .leftTools {
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 4px;
+  }
+}
+
 @container hermes-composer (max-width: 760px) {
   .sessionWorkspace > .workspaceFullName {
     display: none;

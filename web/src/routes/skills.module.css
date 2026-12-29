@@ -1042,10 +1042,25 @@
 }
 
 @container section-body (max-width: 820px) {
-  .split { grid-template-columns: 1fr; grid-template-rows: minmax(0, 280px) minmax(0, 1fr); }
-  .listSide { border-right: 0; border-bottom: 1px solid var(--h-line-soft); }
+  .split {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    align-content: start;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .listSide {
+    border-right: 0;
+    border-bottom: 1px solid var(--h-line-soft);
+    overflow: visible;
+  }
   .listTools { padding: 12px 0; }
-  .skillsList { padding: 8px 0 12px; }
+  .skillsList {
+    min-height: 280px;
+    max-height: 400px;
+    padding: 8px 0 12px;
+  }
+  .detail { overflow: visible; }
   .detailHead { padding: 16px 0; }
   .detailBody { padding: 16px 0 48px; }
 }

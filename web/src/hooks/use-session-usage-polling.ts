@@ -6,7 +6,11 @@ import { SessionUsageResult } from "@hermes/protocol";
 import { getGatewayClient } from "@/lib/gateway-client";
 import { resolveGatewayEventOwner } from "@/lib/gateway-runtime-route";
 import { extractRouteFromUsage } from "@/lib/session-route";
-import { currentRouteObservationSeq, recordSessionRouteAtom } from "@/stores/session-route";
+import {
+  currentRouteObservationSeq,
+  readSessionRouteFromStore,
+  recordSessionRouteAtom,
+} from "@/stores/session-route";
 
 /**
  * Core (P-103) answers `session.usage` for a runtime it already detached or
@@ -63,14 +67,26 @@ export function useSessionUsagePolling({
   // conversation under a new runtime id, which is read normally.
   const goneRuntimeIds = useRef(new Set<string>());
 
-  const setSessionUsage = useCallback((usage: SessionUsageResult, requestSeq?: number) => {
+  const setSessionUsage = useCallback((
+    usage: SessionUsageResult,
+    requestSeq?: number,
+    options?: { fromTurnComplete?: boolean },
+  ) => {
     if (usageNeedsResume(usage)) {
       const goneId = (usage as { session_id?: unknown }).session_id;
       if (typeof goneId === "string" && goneId) goneRuntimeIds.current.add(goneId);
       return;
     }
     const extracted = extractRouteFromUsage(usage);
-    if (extracted) {
+    // `message.complete` carries the turn that just ended; without a wire RouteView, its
+    // flat `usage.model` can lag behind a mid-turn deferred switch already pushed via WS.
+    const existingLiveRoute = options?.fromTurnComplete
+      ? readSessionRouteFromStore(store, profile, [gatewaySessionId, restSessionId])
+      : null;
+    const preserveLiveRoute = Boolean(
+      options?.fromTurnComplete && !extracted?.fromWireRouteView && existingLiveRoute,
+    );
+    if (extracted && !preserveLiveRoute) {
       recordSessionRoute({
         profile,
         sessionIds: [gatewaySessionId, restSessionId],
@@ -80,22 +96,25 @@ export function useSessionUsagePolling({
         ...(requestSeq !== undefined ? { requestSeq } : {}),
       });
     }
+    const storedUsage = preserveLiveRoute
+      ? { ...usage, model: undefined, provider: undefined }
+      : usage;
     if (sessionKey) setLatest((previous) => {
       // A cold session.stats reply can carry routing but no measurement yet.
       // A new compaction invalidates measurements from the prior context.
       const prior = previous?.key === sessionKey ? previous.usage : undefined;
-      if (requestSeq !== undefined && !usage.context_used && prior?.context_used &&
-          (usage.compressions ?? 0) <= (prior.compressions ?? 0)) {
+      if (requestSeq !== undefined && !storedUsage.context_used && prior?.context_used &&
+          (storedUsage.compressions ?? 0) <= (prior.compressions ?? 0)) {
         return { key: sessionKey, requestSeq, usage: {
-          ...usage,
+          ...storedUsage,
           context_used: prior.context_used,
-          context_max: usage.context_max || prior.context_max,
-          compressions: usage.compressions ?? prior.compressions,
+          context_max: storedUsage.context_max || prior.context_max,
+          compressions: storedUsage.compressions ?? prior.compressions,
         } };
       }
-      return { key: sessionKey, usage, requestSeq };
+      return { key: sessionKey, usage: storedUsage, requestSeq };
     });
-  }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey]);
+  }, [gatewaySessionId, profile, recordSessionRoute, restSessionId, sessionKey, store]);
   const sessionUsage = latest && latest.key === sessionKey ? latest.usage : null;
   const usageRequestSeq = latest && latest.key === sessionKey ? latest.requestSeq : undefined;
 
@@ -147,8 +166,14 @@ export function useSessionUsagePolling({
           ? (event.payload as Record<string, unknown>)
           : {};
       const parsed = SessionUsageResult.safeParse(payload.usage);
+      const hasPendingSwitch = Boolean(
+        readSessionRouteFromStore(store, profile, [gatewaySessionId, restSessionId])?.route.pending,
+      );
       if (parsed.success) {
-        setSessionUsage(parsed.data);
+        setSessionUsage(parsed.data, undefined, { fromTurnComplete: true });
+        if (hasPendingSwitch && !parsed.data.route) {
+          void readUsage(gatewaySessionId).catch(() => {});
+        }
       } else {
         void readUsage(gatewaySessionId).catch(() => {});
       }

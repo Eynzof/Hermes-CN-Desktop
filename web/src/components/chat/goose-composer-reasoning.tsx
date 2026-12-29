@@ -171,7 +171,7 @@ export function ComposerModelButton({
       data-active={modelOpen ? "true" : undefined}
       data-has-model={activeModel ? "true" : undefined}
       data-moa={isMoa ? "true" : undefined}
-      title={accessible.title}
+      title={modelOpen ? undefined : accessible.title}
       aria-label={accessible.ariaLabel}
       aria-haspopup="dialog"
       aria-expanded={modelOpen}
@@ -199,7 +199,7 @@ export function ComposerModelButton({
           <span
             className={s.modelReasoning}
             data-active={reasoningActive ? "true" : undefined}
-            title={reasoningTitle}
+            title={modelOpen ? undefined : reasoningTitle}
           >
             {reasoningHint}
           </span>

@@ -323,7 +323,6 @@ function AgentRow({
             type="button"
             className={sidebar.rowMore}
             aria-label={`${agent.label} 的操作`}
-            title="智能体操作"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >

@@ -36,7 +36,6 @@ export function NewChatProfilePicker({ profiles, launchProfile, value, onChange,
           data-state={open ? "open" : undefined}
           disabled={disabled}
           aria-label={`新对话发给档案 ${value}，点击更换`}
-          title={`新对话发给档案 ${profileDisplay.format(value)}。不会切换当前档案，也不会重启内核。`}
         >
           <span className={s.label}>档案</span>
           <span className={s.name}>{currentInfo.label}</span>

@@ -46,6 +46,7 @@ interface HealthItem {
   value: string;
   sub?: string;
   detail?: string;
+  detailNode?: ReactNode;
   mono?: boolean;
   title?: string;
   actionTo?: string;
@@ -243,7 +244,9 @@ function HealthItemCard({ item, onNavigate }: { item: HealthItem; onNavigate: (t
       </div>
       <div className={s.itemValue} data-mono={item.mono ? "true" : undefined}>{item.value}</div>
       {item.sub && <div className={s.itemSub}>{item.sub}</div>}
-      {item.detail && <p className={s.itemDetail}>{item.detail}</p>}
+      {(item.detailNode || item.detail) && (
+        <p className={s.itemDetail}>{item.detailNode ?? item.detail}</p>
+      )}
       {item.actionTo && (
         <span className={s.itemAction}>
           {item.actionLabel ?? "去处理"}
@@ -372,6 +375,18 @@ export function HealthGrid({ variant = "compact" }: HealthGridProps) {
         detail: status?.config_path || status?.env_path
           ? `配置：${status?.config_path ?? "—"}；环境变量：${status?.env_path ?? "—"}`
           : "当前档案的配置、对话和环境变量都保存在这里。",
+        detailNode: status?.config_path || status?.env_path ? (
+          <>
+            <span className={s.detailPathRow}>
+              <span className={s.detailPathKey}>配置：</span>
+              <span className={s.detailPathValue}>{status?.config_path ?? "—"}</span>
+            </span>
+            <span className={s.detailPathRow}>
+              <span className={s.detailPathKey}>环境变量：</span>
+              <span className={s.detailPathValue}>{status?.env_path ?? "—"}</span>
+            </span>
+          </>
+        ) : undefined,
         mono: true,
       },
       {

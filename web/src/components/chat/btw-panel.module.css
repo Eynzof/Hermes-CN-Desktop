@@ -1,4 +1,5 @@
 .collapsedBar {
+  pointer-events: auto;
   display: flex;
   justify-content: flex-end;
   margin-bottom: 8px;
@@ -27,6 +28,7 @@
 }
 
 .panel {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   max-height: 280px;

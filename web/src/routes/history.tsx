@@ -955,7 +955,7 @@ export function HistoryRoute() {
                     <span>标题</span>
                     <span>来源</span>
                     <span>模型</span>
-                    <span>工作区</span>
+                    <span className={s.colWorkspace}>工作区</span>
                     <span>更新</span>
                     <span />
                   </div>

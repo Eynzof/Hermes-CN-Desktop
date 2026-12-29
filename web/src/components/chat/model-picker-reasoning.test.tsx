@@ -166,10 +166,11 @@ describe("GooseComposer integrated reasoning depth inside model picker", () => {
     const onSelect = vi.fn();
     const { rerender } = render(<ReasoningEffortMenu value={null} onSelect={onSelect} />);
 
-    const trigger = screen.getByRole("button", { name: /思考/ });
+    const trigger = screen.getByRole("button", { name: "思考强度：默认" });
     expect(trigger.textContent).toContain("默认");
     expect(trigger.textContent).not.toContain("默认·中");
-    expect(trigger.getAttribute("title")).toBe("思考强度：默认");
+    expect(trigger.getAttribute("aria-label")).toBe("思考强度：默认");
+    expect(trigger.hasAttribute("title")).toBe(false);
     expect(trigger.getAttribute("data-active")).toBeNull();
 
     fireEvent.click(trigger);
@@ -182,7 +183,8 @@ describe("GooseComposer integrated reasoning depth inside model picker", () => {
 
     rerender(<ReasoningEffortMenu value="medium" onSelect={onSelect} />);
     expect(trigger.textContent).toContain("中");
-    expect(trigger.getAttribute("title")).toBe("思考强度：中");
+    expect(trigger.getAttribute("aria-label")).toBe("思考强度：中");
+    expect(trigger.hasAttribute("title")).toBe(false);
     expect(trigger.getAttribute("data-active")).toBe("true");
     const mediumItem = within(screen.getByRole("menu", { name: "思考强度" })).getByRole("menuitemradio", { name: "中" });
     expect(mediumItem.getAttribute("aria-checked")).toBe("true");

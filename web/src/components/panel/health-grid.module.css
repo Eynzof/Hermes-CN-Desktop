@@ -320,10 +320,27 @@
   color: var(--h-text-2);
   font-size: 12px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.detailPathRow {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detailPathKey {
+  white-space: nowrap;
+}
+
+.detailPathValue {
+  font-family: var(--h-font-mono, ui-monospace, "SF Mono", monospace);
+  font-size: 11px;
 }
 
 .itemAction {
