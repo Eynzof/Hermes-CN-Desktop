@@ -101,8 +101,8 @@ export const appSidebarVisibleAtom = atom(
   (get) => get(appSidebarVisibleBaseAtom),
   (_get, set, next: boolean) => {
     const visible = next === true;
+    if (writeUiValue(APP_SIDEBAR_VISIBLE_KEY, visible) === false) return;
     set(appSidebarVisibleBaseAtom, visible);
-    writeUiValue(APP_SIDEBAR_VISIBLE_KEY, visible);
   },
 );
 
@@ -202,8 +202,8 @@ export const conversationWidthModeAtom = atom(
   (get) => get(conversationWidthModeBaseAtom),
   (_get, set, next: ConversationWidthMode) => {
     const value = normalizeConversationWidthMode(next);
+    if (writeUiValue(CONVERSATION_WIDTH_KEY, value) === false) return;
     set(conversationWidthModeBaseAtom, value);
-    writeUiValue(CONVERSATION_WIDTH_KEY, value);
   },
 );
 
@@ -215,8 +215,8 @@ export const conversationFontSizeAtom = atom(
   (get) => get(conversationFontSizeBaseAtom),
   (_get, set, next: ConversationFontSizeMode) => {
     const value = normalizeConversationFontSizeMode(next);
+    if (writeUiValue(CONVERSATION_FONT_SIZE_KEY, value) === false) return;
     set(conversationFontSizeBaseAtom, value);
-    writeUiValue(CONVERSATION_FONT_SIZE_KEY, value);
   },
 );
 
@@ -228,8 +228,8 @@ export const blobMotionModeAtom = atom(
   (get) => get(blobMotionModeBaseAtom),
   (_get, set, next: BlobMotionMode) => {
     const value = normalizeBlobMotionMode(next);
+    if (writeUiValue(BLOB_MOTION_MODE_KEY, value) === false) return;
     set(blobMotionModeBaseAtom, value);
-    writeUiValue(BLOB_MOTION_MODE_KEY, value);
     applyBlobMotionMode(value);
   },
 );
@@ -249,7 +249,13 @@ function readActiveProfileValue(): string {
     const webappProfile = getWebappActiveProfile();
     if (webappProfile) return webappProfile;
   }
-  return readUiValue("hermes.active-profile", "default");
+  const stored = readUiValue<string | undefined>("hermes.active-profile", undefined);
+  if (typeof stored === "string" && stored.trim()) return stored;
+  if (typeof window !== "undefined") {
+    const runtimeProfile = window.__HERMES_RUNTIME__?.currentProfile?.trim();
+    if (runtimeProfile) return runtimeProfile;
+  }
+  return "default";
 }
 
 const activeProfileBaseAtom = persistedUiBaseAtom<string>(
@@ -259,8 +265,8 @@ const activeProfileBaseAtom = persistedUiBaseAtom<string>(
 export const activeProfileAtom = atom(
   (get) => get(activeProfileBaseAtom),
   (_get, set, next: string) => {
+    if (writeUiValue("hermes.active-profile", next) === false) return;
     set(activeProfileBaseAtom, next);
-    writeUiValue("hermes.active-profile", next);
   },
 );
 
@@ -278,12 +284,9 @@ export const assistantDisplayNameAtom = atom(
   (get) => get(assistantDisplayNameBaseAtom),
   (_get, set, next: string) => {
     const value = normalizeAssistantDisplayName(next);
+    const persisted = value === DEFAULT_ASSISTANT_DISPLAY_NAME ? "" : value;
+    if (writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, persisted) === false) return;
     set(assistantDisplayNameBaseAtom, value);
-    if (value === DEFAULT_ASSISTANT_DISPLAY_NAME) {
-      writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, "");
-    } else {
-      writeUiValue(ASSISTANT_DISPLAY_NAME_KEY, value);
-    }
   },
 );
 
@@ -295,8 +298,8 @@ export const assistantAvatarDataUrlAtom = atom(
   (get) => get(assistantAvatarDataUrlBaseAtom),
   (_get, set, next: string) => {
     const value = normalizeAssistantAvatarDataUrl(next);
+    if (writeUiValue(ASSISTANT_AVATAR_KEY, value) === false) return;
     set(assistantAvatarDataUrlBaseAtom, value);
-    writeUiValue(ASSISTANT_AVATAR_KEY, value);
   },
 );
 
@@ -320,8 +323,8 @@ const showReasoningBaseAtom = persistedUiBaseAtom<boolean>(
 export const showReasoningAtom = atom(
   (get) => get(showReasoningBaseAtom),
   (_get, set, next: boolean) => {
+    if (writeUiValue("hermes.show-reasoning", next) === false) return;
     set(showReasoningBaseAtom, next);
-    writeUiValue("hermes.show-reasoning", next);
   },
 );
 
@@ -333,8 +336,8 @@ export const discreteWheelSmoothAtom = atom(
   (get) => get(discreteWheelSmoothBaseAtom),
   (_get, set, next: boolean) => {
     const enabled = next === true;
+    if (writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, enabled) === false) return;
     set(discreteWheelSmoothBaseAtom, enabled);
-    writeUiValue(DISCRETE_WHEEL_SMOOTH_KEY, enabled);
   },
 );
 
@@ -383,8 +386,8 @@ export const composerSubmitShortcutAtom = atom(
   (get) => get(composerSubmitShortcutBaseAtom),
   (_get, set, next: ComposerSubmitShortcut) => {
     const value = normalizeComposerSubmitShortcut(next);
+    if (writeUiValue(COMPOSER_SUBMIT_SHORTCUT_KEY, value) === false) return;
     set(composerSubmitShortcutBaseAtom, value);
-    writeUiValue(COMPOSER_SUBMIT_SHORTCUT_KEY, value);
   },
 );
 
@@ -407,8 +410,8 @@ function makeNotifyFlagAtom(key: string) {
   return atom(
     (get) => get(baseAtom),
     (_get, set, next: boolean) => {
+      if (writeUiValue(key, next === true) === false) return;
       set(baseAtom, next === true);
-      writeUiValue(key, next === true);
     },
   );
 }
@@ -499,12 +502,10 @@ export function hydratePersistedUiAtoms(store: ReturnType<typeof import("jotai/v
     applyBlobMotionMode(store.get(blobMotionModeBaseAtom));
   }
 
-  // 3. Active profile
-  const profile = readUiValue<string | undefined>("hermes.active-profile", undefined);
-  if (profile !== undefined && typeof profile === "string") {
-    if (store.get(activeProfileBaseAtom) !== profile) {
-      store.set(activeProfileBaseAtom as any, profile);
-    }
+  // 3. Active profile (use readActiveProfileValue so normalized authoritative owner wins, R6 P0-1)
+  const profile = readActiveProfileValue();
+  if (store.get(activeProfileBaseAtom) !== profile) {
+    store.set(activeProfileBaseAtom as any, profile);
   }
 
   // 4. Assistant display name

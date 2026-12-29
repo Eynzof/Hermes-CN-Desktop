@@ -38,12 +38,22 @@ export type AuxiliaryTaskId =
   | "web_extract"
   | "title_generation"
   | "approval"
+  | "review"
   | "mcp"
+  | "voice_chat"
+  | "memory_query_rewrite"
+  | "tts_audio_tags"
   | "skills_hub"
   | "triage_specifier"
   | "kanban_decomposer"
   | "profile_describer"
-  | "curator";
+  | "goal_judge"
+  | "group_router"
+  | "curator"
+  | "monitor"
+  | "background_review";
+
+export type AuxiliaryTaskCategory = "common" | "collaboration" | "automation";
 
 export interface AuxiliaryTaskDefinition {
   id: AuxiliaryTaskId;
@@ -52,6 +62,11 @@ export interface AuxiliaryTaskDefinition {
   description: string;
   defaultTimeout: number;
   group: "common" | "advanced";
+  category?: AuxiliaryTaskCategory;
+  supportsTimeout?: boolean;
+  supportsExtraBody?: boolean;
+  supportsApiMode?: boolean;
+  supportsEnabledToggle?: boolean;
 }
 
 export interface AuxiliaryTaskForm {
@@ -62,6 +77,8 @@ export interface AuxiliaryTaskForm {
   apiKey: string;
   downloadTimeout: string;
   extraBody: string;
+  apiMode?: string;
+  enabled?: boolean;
 }
 
 export interface LocalProviderPreset {
@@ -92,6 +109,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责看图：分析图片附件和浏览器截图。主模型不支持图片时尤其需要。",
     defaultTimeout: 120,
     group: "common",
+    category: "common",
   },
   {
     id: "compression",
@@ -100,8 +118,9 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责在对话太长时压缩和总结上下文，建议选便宜、上下文长的模型。",
     defaultTimeout: 120,
     group: "common",
+    category: "common",
   },
-  // Core (hermes_cli/config_defaults.py) no longer uses aux LLM for web_extract or skills_hub.
+  // Core (hermes_cli/config_defaults.py) no longer uses aux LLM for web_extract, session_search, or skills_hub.
   {
     id: "title_generation",
     name: "标题生成",
@@ -109,6 +128,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责给新对话起标题，用又快又便宜的小模型就够了。",
     defaultTimeout: 30,
     group: "common",
+    category: "common",
   },
   {
     id: "approval",
@@ -117,6 +137,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "智能审批时负责判断命令的风险，要求稳定，不需要大模型。",
     defaultTimeout: 30,
     group: "common",
+    category: "common",
   },
   {
     id: "mcp",
@@ -125,6 +146,46 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责挑选要用的 MCP 工具，适合响应快的模型。",
     defaultTimeout: 30,
     group: "common",
+    category: "common",
+  },
+  {
+    id: "review",
+    name: "代码与会话审查",
+    shortName: "审查",
+    description: "负责 /review 异步审查子代理，默认沿用主模型；可单独指定模型与接口协议。",
+    defaultTimeout: 120,
+    group: "common",
+    category: "common",
+    supportsTimeout: false,
+    supportsExtraBody: false,
+    supportsApiMode: true,
+  },
+  {
+    id: "voice_chat",
+    name: "语音对话",
+    shortName: "语音",
+    description: "负责语音模式下的实时口语回复，建议选延迟低的模型。",
+    defaultTimeout: 120,
+    group: "common",
+    category: "common",
+  },
+  {
+    id: "group_router",
+    name: "群聊自动路由",
+    shortName: "群聊",
+    description: "群聊自动路由模式下决定由哪位成员回复，适合快速、低成本模型。",
+    defaultTimeout: 20,
+    group: "advanced",
+    category: "collaboration",
+  },
+  {
+    id: "goal_judge",
+    name: "目标评估",
+    shortName: "目标",
+    description: "负责 /goal 目标达成判定与契约草拟的 JSON 评估调用。",
+    defaultTimeout: 60,
+    group: "advanced",
+    category: "collaboration",
   },
   {
     id: "triage_specifier",
@@ -133,6 +194,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "把看板里的一句话需求扩写成可执行的详细说明。",
     defaultTimeout: 120,
     group: "advanced",
+    category: "collaboration",
   },
   {
     id: "kanban_decomposer",
@@ -141,6 +203,7 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "把看板任务拆成若干子任务，并分派到合适的档案。",
     defaultTimeout: 180,
     group: "advanced",
+    category: "collaboration",
   },
   {
     id: "profile_describer",
@@ -149,6 +212,17 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "自动为档案生成一段简短的能力描述。",
     defaultTimeout: 60,
     group: "advanced",
+    category: "collaboration",
+  },
+  {
+    id: "background_review",
+    name: "后台复盘自改进",
+    shortName: "复盘",
+    description: "回合结束后在后台自动提炼长期记忆或修补技能；可单独开关或路由到低成本模型。",
+    defaultTimeout: 120,
+    group: "advanced",
+    category: "automation",
+    supportsEnabledToggle: true,
   },
   {
     id: "curator",
@@ -157,6 +231,34 @@ export const AUXILIARY_TASKS: AuxiliaryTaskDefinition[] = [
     description: "负责审查技能的使用情况，可能需要几分钟。",
     defaultTimeout: 600,
     group: "advanced",
+    category: "automation",
+  },
+  {
+    id: "monitor",
+    name: "重要消息监控评分",
+    shortName: "监控",
+    description: "为监控邮件/消息打 0–10 重要性评分，高频调用适合小模型。",
+    defaultTimeout: 60,
+    group: "advanced",
+    category: "automation",
+  },
+  {
+    id: "memory_query_rewrite",
+    name: "记忆检索改写",
+    shortName: "检索",
+    description: "检索外置记忆前改写查询词以提升召回，追求极快响应。",
+    defaultTimeout: 8,
+    group: "advanced",
+    category: "automation",
+  },
+  {
+    id: "tts_audio_tags",
+    name: "语音标签改写",
+    shortName: "标签",
+    description: "为 Gemini TTS 朗读稿件插入停顿与情感标签。",
+    defaultTimeout: 30,
+    group: "advanced",
+    category: "automation",
   },
 ];
 

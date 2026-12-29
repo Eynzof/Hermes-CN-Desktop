@@ -3,6 +3,7 @@ import { fetchJSON, postJSON, putJSON, raceAbort } from "@/lib/transport";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
+import { isProfileAuthorityLocked } from "@/lib/ui-store";
 import type { MemoryInfo, MemoryMutationResult } from "@/lib/runtime";
 import {
   MemoryProviderConfigMutationResponse,
@@ -17,6 +18,23 @@ import {
 export const VISIBLE_MEMORY_PROVIDERS = ["openviking", "hindsight"] as const;
 export type VisibleMemoryProvider = (typeof VISIBLE_MEMORY_PROVIDERS)[number];
 export const DEFAULT_MEMORY_CHAR_LIMIT = 2200;
+export const DEFAULT_USER_CHAR_LIMIT = 1375;
+export const MIN_MEMORY_CHAR_LIMIT = 1;
+export const MAX_MEMORY_CHAR_LIMIT = 8000;
+export const MIN_USER_CHAR_LIMIT = 1;
+export const MAX_USER_CHAR_LIMIT = 100_000;
+
+export interface MemoryCharLimitsPatch {
+  memoryCharLimit?: number;
+  userCharLimit?: number;
+}
+
+export type SetMemoryProviderInput =
+  | string
+  | {
+      provider: string;
+      profile?: string;
+    };
 
 export interface MemoryProviderOption extends MemoryProviderListItem {
   name: VisibleMemoryProvider;
@@ -70,10 +88,38 @@ export async function saveMemoryProviderConfig(
 }
 
 export function memoryCharLimitConfigPayload(limit: number) {
-  if (!Number.isInteger(limit) || limit < 1) {
-    throw new Error("MEMORY.md 上限必须是正整数");
+  if (!Number.isInteger(limit) || limit < MIN_MEMORY_CHAR_LIMIT || limit > MAX_MEMORY_CHAR_LIMIT) {
+    throw new Error(`MEMORY.md 上限必须是 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数`);
   }
   return { config: { memory: { memory_char_limit: limit } } };
+}
+
+export function memoryCharLimitsConfigPayload(input: MemoryCharLimitsPatch) {
+  const memory: Record<string, number> = {};
+  if (input.memoryCharLimit !== undefined) {
+    if (
+      !Number.isInteger(input.memoryCharLimit) ||
+      input.memoryCharLimit < MIN_MEMORY_CHAR_LIMIT ||
+      input.memoryCharLimit > MAX_MEMORY_CHAR_LIMIT
+    ) {
+      throw new Error(`MEMORY.md 上限必须是 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数`);
+    }
+    memory.memory_char_limit = input.memoryCharLimit;
+  }
+  if (input.userCharLimit !== undefined) {
+    if (
+      !Number.isInteger(input.userCharLimit) ||
+      input.userCharLimit < MIN_USER_CHAR_LIMIT ||
+      input.userCharLimit > MAX_USER_CHAR_LIMIT
+    ) {
+      throw new Error(`USER.md 上限必须是 ${MIN_USER_CHAR_LIMIT}–${MAX_USER_CHAR_LIMIT} 之间的整数`);
+    }
+    memory.user_char_limit = input.userCharLimit;
+  }
+  if (Object.keys(memory).length === 0) {
+    throw new Error("没有需要保存的容量上限变更");
+  }
+  return { config: { memory } };
 }
 
 export async function saveMemoryCharLimit(limit: number, profile?: string) {
@@ -84,12 +130,40 @@ export async function saveMemoryCharLimit(limit: number, profile?: string) {
   );
 }
 
+export async function saveMemoryCharLimits(
+  input: MemoryCharLimitsPatch,
+  profile?: string,
+) {
+  return putJSON(
+    withProfileQuery("/api/config", profile),
+    memoryCharLimitsConfigPayload(input),
+    MutationOkResponse,
+  );
+}
+
 function ensureMemoryBridge() {
   const api = window.hermesDesktop;
   if (!api?.readMemory) {
     throw new Error("记忆页需要在 Hermes 桌面端中打开，浏览器预览无法读写本地记忆文件。");
   }
   return api;
+}
+
+function assertMemoryProfileWriteAllowed() {
+  if (isProfileAuthorityLocked()) {
+    throw new Error("档案状态尚未同步完成或本地界面存储未就绪，已拒绝写入记忆，请刷新后重试。");
+  }
+}
+
+function buildMemoryMutationGuard(profile: string): {
+  expectedProfile?: string;
+  expectedProfileGeneration?: number;
+} {
+  const gen = typeof window !== "undefined" ? window.__HERMES_RUNTIME__?.profileGeneration : undefined;
+  return {
+    expectedProfile: profile,
+    ...(typeof gen === "number" ? { expectedProfileGeneration: gen } : {}),
+  };
 }
 
 const RemoteMemorySummary = MemoryProvidersResponse.pick({
@@ -124,9 +198,11 @@ export function useMemory() {
 
 export function useAddMemoryEntry() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: async (content: string): Promise<MemoryMutationResult> => {
-      const result = await ensureMemoryBridge().addMemoryEntry!(content);
+      assertMemoryProfileWriteAllowed();
+      const result = await ensureMemoryBridge().addMemoryEntry!(content, buildMemoryMutationGuard(profile));
       if (!result.success) throw new Error(result.error || "添加记忆失败");
       return result;
     },
@@ -136,10 +212,12 @@ export function useAddMemoryEntry() {
 
 export function useUpdateMemoryEntry() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: async ({ index, content }: { index: number; content: string }): Promise<MemoryMutationResult> => {
+      assertMemoryProfileWriteAllowed();
       if (!content.trim()) throw new Error("记忆内容不能为空");
-      const result = await ensureMemoryBridge().updateMemoryEntry!(index, content);
+      const result = await ensureMemoryBridge().updateMemoryEntry!(index, content, buildMemoryMutationGuard(profile));
       if (!result.success) throw new Error(result.error || "更新记忆失败");
       return result;
     },
@@ -149,9 +227,11 @@ export function useUpdateMemoryEntry() {
 
 export function useRemoveMemoryEntry() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: async (index: number): Promise<boolean> => {
-      const removed = await ensureMemoryBridge().removeMemoryEntry!(index);
+      assertMemoryProfileWriteAllowed();
+      const removed = await ensureMemoryBridge().removeMemoryEntry!(index, buildMemoryMutationGuard(profile));
       if (!removed) throw new Error("没有找到这条记忆，可能已被删除，请刷新重试。");
       return removed;
     },
@@ -161,9 +241,11 @@ export function useRemoveMemoryEntry() {
 
 export function useSaveUserProfile() {
   const qc = useQueryClient();
+  const profile = useActiveProfileName();
   return useMutation({
     mutationFn: async (content: string): Promise<MemoryMutationResult> => {
-      const result = await ensureMemoryBridge().writeUserProfile!(content);
+      assertMemoryProfileWriteAllowed();
+      const result = await ensureMemoryBridge().writeUserProfile!(content, buildMemoryMutationGuard(profile));
       if (!result.success) throw new Error(result.error || "保存用户画像失败");
       return result;
     },
@@ -171,11 +253,31 @@ export function useSaveUserProfile() {
   });
 }
 
-export function useSaveMemoryCharLimit() {
+export function useSaveMemoryCharLimit(profileOverride?: string | null) {
   const qc = useQueryClient();
-  const profile = useActiveProfileName();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
   return useMutation({
-    mutationFn: (limit: number) => saveMemoryCharLimit(limit, profile),
+    mutationFn: (limit: number) => {
+      assertMemoryProfileWriteAllowed();
+      return saveMemoryCharLimit(limit, profile);
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["config", profile] });
+      qc.invalidateQueries({ queryKey: ["memory", profile] });
+    },
+  });
+}
+
+export function useSaveMemoryCharLimits(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const profile = profileOverride?.trim() || active;
+  return useMutation({
+    mutationFn: (input: MemoryCharLimitsPatch) => {
+      assertMemoryProfileWriteAllowed();
+      return saveMemoryCharLimits(input, profile);
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["config", profile] });
       qc.invalidateQueries({ queryKey: ["memory", profile] });
@@ -234,8 +336,10 @@ export function useSaveMemoryProviderConfig() {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   return useMutation({
-    mutationFn: ({ provider, values }: { provider: VisibleMemoryProvider; values: Record<string, unknown> }) =>
-      saveMemoryProviderConfig(provider, values, profile),
+    mutationFn: ({ provider, values }: { provider: VisibleMemoryProvider; values: Record<string, unknown> }) => {
+      assertMemoryProfileWriteAllowed();
+      return saveMemoryProviderConfig(provider, values, profile);
+    },
     onSuccess: (_result, input) => {
       qc.invalidateQueries({ queryKey: ["memory-provider-config", profile, input.provider] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile, input.provider] });
@@ -248,11 +352,14 @@ export function useSetupMemoryProvider() {
   const qc = useQueryClient();
   const profile = useActiveProfileName();
   return useMutation({
-    mutationFn: (provider: VisibleMemoryProvider) => postJSON(
-      withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/setup`, profile),
-      { values: {} },
-      MemoryProviderSetupResponse,
-    ),
+    mutationFn: (provider: VisibleMemoryProvider) => {
+      assertMemoryProfileWriteAllowed();
+      return postJSON(
+        withProfileQuery(`/api/memory/providers/${encodeURIComponent(provider)}/setup`, profile),
+        { values: {} },
+        MemoryProviderSetupResponse,
+      );
+    },
     onSuccess: (_result, provider) => {
       qc.invalidateQueries({ queryKey: ["memory-provider-config", profile, provider] });
       qc.invalidateQueries({ queryKey: ["memory-provider-status", profile, provider] });
@@ -261,16 +368,38 @@ export function useSetupMemoryProvider() {
   });
 }
 
-export function useSetMemoryProvider() {
+export async function setMemoryProvider(provider: string, profile?: string) {
+  return putJSON(
+    withProfileQuery("/api/memory/provider", profile),
+    { provider },
+    MutationOkResponse,
+  );
+}
+
+export function useSetMemoryProvider(profileOverride?: string | null) {
   const qc = useQueryClient();
-  const profile = useActiveProfileName();
+  const active = useActiveProfileName();
+  const defaultProfile = profileOverride?.trim() || active;
   return useMutation({
-    mutationFn: (provider: string) =>
-      putJSON(withProfileQuery("/api/memory/provider", profile), { provider }, MutationOkResponse),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["memory-providers", profile] });
-      qc.invalidateQueries({ queryKey: ["memory-provider-status", profile] });
-      qc.invalidateQueries({ queryKey: ["config"] });
+    mutationFn: (input: SetMemoryProviderInput) => {
+      assertMemoryProfileWriteAllowed();
+      const provider = typeof input === "string" ? input : input.provider;
+      const targetProfile =
+        typeof input === "string"
+          ? defaultProfile
+          : (input.profile?.trim() || defaultProfile);
+      return setMemoryProvider(provider, targetProfile);
+    },
+    onSuccess: (_result, input) => {
+      const targetProfile =
+        typeof input === "string"
+          ? defaultProfile
+          : (input.profile?.trim() || defaultProfile);
+      qc.invalidateQueries({ queryKey: ["memory-providers", targetProfile] });
+      qc.invalidateQueries({ queryKey: ["memory-provider-status", targetProfile] });
+      qc.invalidateQueries({ queryKey: ["memory-provider-config", targetProfile] });
+      qc.invalidateQueries({ queryKey: ["memory", targetProfile] });
+      qc.invalidateQueries({ queryKey: ["config", targetProfile] });
     },
   });
 }

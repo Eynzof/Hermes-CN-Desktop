@@ -99,7 +99,48 @@ let nextToken = 1;
 let activeEntries: ActiveTransitionEntry[] = [];
 let errorState: TransitionErrorState | null = null;
 let currentSnapshot: RuntimeTransitionSnapshot = IDLE_SNAPSHOT;
+let minLockedProfileGeneration: number | undefined;
 const listeners = new Set<() => void>();
+const runtimeAuthorityListeners = new Set<() => void>();
+const resultReconcileTokens = new WeakMap<object, number>();
+
+/** Subscribe to authoritative runtime profile/generation updates (R9 P0). */
+export function subscribeRuntimeAuthorityChanges(listener: () => void): () => void {
+  runtimeAuthorityListeners.add(listener);
+  return () => { runtimeAuthorityListeners.delete(listener); };
+}
+
+function notifyRuntimeAuthorityChanged(): void {
+  runtimeAuthorityListeners.forEach((listener) => listener());
+}
+
+/** Attach an operation-scoped reconciliation lock token without mutating the receipt object (R8 P1). */
+export function attachProfileReconciliationLockToken(target: object, token: number): void {
+  resultReconcileTokens.set(target, token);
+}
+
+/** Claim and detach the bridge-acquired reconciliation lock token for a receipt, if any (R8 P1). */
+export function claimProfileReconciliationLockToken(target: unknown): number | null {
+  if (!target || typeof target !== "object") return null;
+  const token = resultReconcileTokens.get(target);
+  if (token === undefined) return null;
+  resultReconcileTokens.delete(target);
+  return token;
+}
+
+/** Synchronized by `ui-store.ts` whenever a reconciliation lock or unresolved authority state updates (R8 P0). */
+export function setReconciliationMinProfileGeneration(minGen: number | undefined): void {
+  minLockedProfileGeneration = minGen;
+}
+
+/** True when a committed transition lock requires a higher native `profileGeneration` than `profileGeneration` (R8 P0). */
+export function isProfileGenerationSupersededByLock(profileGeneration?: number): boolean {
+  return (
+    typeof minLockedProfileGeneration === "number" &&
+    typeof profileGeneration === "number" &&
+    profileGeneration < minLockedProfileGeneration
+  );
+}
 
 function notify(): void {
   listeners.forEach((listener) => listener());
@@ -364,13 +405,25 @@ export function applyRuntimeConfigUpdate(
   active: NonNullable<Window["__HERMES_RUNTIME__"]>,
   config: Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>,
   options?: { settleTransition?: boolean },
-): void {
+): boolean {
+  if (
+    typeof active.profileGeneration === "number" &&
+    typeof config.profileGeneration === "number" &&
+    config.profileGeneration < active.profileGeneration
+  ) {
+    return false;
+  }
+  const prevProfile = active.currentProfile;
+  const prevGen = active.profileGeneration;
   Object.assign(active, config);
   active.backendRestarting = config.backendRestarting === true;
+  if (active.currentProfile !== prevProfile || active.profileGeneration !== prevGen) {
+    notifyRuntimeAuthorityChanged();
+  }
   if (config.backendReady) {
     active.backendRecoveryReason = undefined;
     active.backendRecoveryDetail = undefined;
-    return;
+    return true;
   }
   if (
     config.backendReady === false &&
@@ -385,6 +438,7 @@ export function applyRuntimeConfigUpdate(
         desired === "running" ? "managed-backend-unreachable" : "managed-runtime-offline";
     }
   }
+  return true;
 }
 
 export function __resetRuntimeTransitionForTests(): void {
@@ -393,6 +447,7 @@ export function __resetRuntimeTransitionForTests(): void {
   }
   activeEntries = [];
   errorState = null;
+  minLockedProfileGeneration = undefined;
   currentSnapshot = IDLE_SNAPSHOT;
   notify();
 }

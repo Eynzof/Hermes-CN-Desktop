@@ -16,6 +16,8 @@ pub struct RuntimeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_version: Option<String>,
     pub current_profile: String,
+    /// Monotonic profile epoch in `AppState` for rejecting stale renderer results (R5 P0).
+    pub profile_generation: u64,
     /// "managed", "local" or "remote".
     pub connection_mode: String,
     /// Whether REST/Gateway requests can currently reach a configured backend.
@@ -154,6 +156,7 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         session_token: credentials.session_token,
         kernel_version,
         current_profile: inner.current_profile.clone(),
+        profile_generation: inner.profile_generation,
         connection_mode: inner.connection_mode.as_str().to_string(),
         backend_ready: inner.dashboard_handle.is_some() && !inner.api_base_url.trim().is_empty(),
         backend_restarting,

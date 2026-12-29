@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "jotai";
 import { Alert, Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
@@ -9,11 +9,17 @@ import {
   AUXILIARY_TASK_BY_ID,
   auxiliaryFormFromConfig,
   buildAuxiliarySlotPatch,
+  fetchProfileConfigDirect,
   getAuxiliaryModelOptions,
   getAuxiliarySlot,
+  hasAuxiliaryRouteChanged,
   hasNonEmptyExtraBody,
   hasRemovedExtraBodyKeys,
+  isAuxiliaryProfileBusy,
+  isEffectiveAuxiliaryRouteSettled,
   isLikelyVisionCapable,
+  runSerializedAuxiliaryMutation,
+  subscribeAuxiliaryProfileBusy,
 } from "@/lib/auxiliary-config";
 import { getProfileSwitchGeneration, isCurrentProfileGeneration } from "@/lib/session-profile";
 import { activeProfileAtom } from "@/stores/ui";
@@ -59,9 +65,15 @@ function AuxiliarySlotEditorInner({
     (startGen: number) => mountedRef.current && isSameProfileScope(startGen),
     [isSameProfileScope],
   );
-  const { data: config } = useConfig(true, profile);
+  const { data: config, refetch: refetchConfig } = useConfig(true, profile);
   const patchConfig = usePatchConfig(profile);
   const { catalog } = useProviderCatalog();
+  const profileBusy = useSyncExternalStore(
+    useCallback((listener) => subscribeAuxiliaryProfileBusy(profile, listener), [profile]),
+    useCallback(() => isAuxiliaryProfileBusy(profile), [profile]),
+    () => false,
+  );
+  const mutating = patchConfig.isPending || profileBusy;
 
   const allProviders = useMemo(() => {
     const custom = customProviderPresetsFromConfig(config, catalog.providers);
@@ -69,19 +81,28 @@ function AuxiliarySlotEditorInner({
   }, [catalog.providers, config]);
 
   const savedForm = useMemo(() => auxiliaryFormFromConfig(config, taskId), [config, taskId]);
+  const savedFormKey = useMemo(() => JSON.stringify(savedForm), [savedForm]);
+  const prevSavedFormKeyRef = useRef(savedFormKey);
   const [form, setForm] = useState<AuxiliaryTaskForm>(savedForm);
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  // Sync form from server config without clearing the saved confirmation banner on post-save refetch.
+  // Sync form from server config only when the persisted value changes AND the
+  // user has no unsaved local draft (R3 P2). Comparing against prevSavedFormKeyRef
+  // also prevents post-save snap-back while the refetch is still in flight.
   useEffect(() => {
+    if (dirty || savedFormKey === prevSavedFormKeyRef.current) return;
+    prevSavedFormKeyRef.current = savedFormKey;
     setForm(savedForm);
-  }, [savedForm]);
+  }, [dirty, savedForm, savedFormKey]);
 
   const def = AUXILIARY_TASK_BY_ID[taskId];
+  const supportsTimeout = def.supportsTimeout !== false;
+  const supportsExtraBody = def.supportsExtraBody !== false;
   const existingSlot = getAuxiliarySlot(config, taskId);
   const hasInlineKey = Boolean(existingSlot.api_key);
-  const hasExtraBody = hasNonEmptyExtraBody(existingSlot.extra_body);
+  const hasExtraBody = supportsExtraBody && hasNonEmptyExtraBody(existingSlot.extra_body);
   const isAuto = form.provider === "auto";
   const canReset = !isAuto || hasInlineKey || Boolean(existingSlot.base_url) || hasExtraBody;
   const modelOptions = getAuxiliaryModelOptions(form.provider, allProviders, form.model);
@@ -89,6 +110,7 @@ function AuxiliarySlotEditorInner({
     taskId === "vision" && !isAuto && !isLikelyVisionCapable(form.provider, form.model, allProviders);
 
   const update = (patch: Partial<AuxiliaryTaskForm>) => {
+    setDirty(true);
     setSaved(false);
     setError("");
     setForm((prev) => ({ ...prev, ...patch }));
@@ -103,44 +125,120 @@ function AuxiliarySlotEditorInner({
       return;
     }
     const startGen = getProfileSwitchGeneration();
+    const boundProfile = profile;
     const nextProvider = form.provider.trim() || "auto";
-    const baseSlot: Record<string, unknown> = nextProvider === "auto"
-      ? {
-          ...patch.auxiliary[taskId],
-          provider: "auto",
-          model: "",
-          base_url: "",
-          api_key: "",
-          extra_body: {},
-        }
-      : patch.auxiliary[taskId];
-    const nextExtraBody = (baseSlot.extra_body && typeof baseSlot.extra_body === "object" && !Array.isArray(baseSlot.extra_body))
-      ? (baseSlot.extra_body as Record<string, unknown>)
-      : {};
-    const hasRemovedKeys = hasRemovedExtraBodyKeys(existingSlot.extra_body, nextExtraBody);
-    const hasPreservedExtraKeys = Object.keys(nextExtraBody).length > 0;
-    if (hasRemovedKeys && hasPreservedExtraKeys) {
-      setError("当前内核暂不支持原地删除 extra_body 中的部分字段（避免中断导致保留字段丢失）。请先点击「改回自动」或清空 extra_body 保存后，再重新填入需要保留的 JSON 字段。");
-      return;
-    }
-    const needsFullClear = hasRemovedKeys && !hasPreservedExtraKeys;
+    const nextBaseUrl = nextProvider === "auto" ? "" : form.baseUrl.trim();
+    const desiredApiMode = def.supportsApiMode ? (form.apiMode ?? "").trim() : "";
+    let settledBaseUrl = nextBaseUrl;
+
     try {
-      if (needsFullClear) {
-        await patchConfig.mutateAsync({
-          auxiliary: { [taskId]: { ...baseSlot, extra_body: "" } },
-        });
-        if (!isSameProfileScope(startGen)) return;
-        await patchConfig.mutateAsync({
-          auxiliary: { [taskId]: { extra_body: {} } },
-        });
-      } else {
-        await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
-      }
+      await runSerializedAuxiliaryMutation(boundProfile, [taskId], async (ctx) => {
+        const latestConfig = await fetchProfileConfigDirect(boundProfile);
+        const currentExistingSlot = getAuxiliarySlot(latestConfig, taskId);
+        const freshBuilt = buildAuxiliarySlotPatch(latestConfig, taskId, form);
+        if (freshBuilt.error || !freshBuilt.patch) {
+          throw new Error(freshBuilt.error ?? "参数校验失败");
+        }
+        const baseSlot: Record<string, unknown> = nextProvider === "auto"
+          ? {
+              ...freshBuilt.patch.auxiliary[taskId],
+              provider: "auto",
+              model: "",
+              base_url: "",
+              api_key: "",
+              ...(supportsExtraBody ? { extra_body: {} } : {}),
+            }
+          : freshBuilt.patch.auxiliary[taskId];
+        const nextExtraBody =
+          supportsExtraBody &&
+          baseSlot.extra_body &&
+          typeof baseSlot.extra_body === "object" &&
+          !Array.isArray(baseSlot.extra_body)
+            ? (baseSlot.extra_body as Record<string, unknown>)
+            : {};
+        const hasRemovedKeys =
+          supportsExtraBody && hasRemovedExtraBodyKeys(currentExistingSlot.extra_body, nextExtraBody);
+        const hasPreservedExtraKeys = Object.keys(nextExtraBody).length > 0;
+        if (hasRemovedKeys && hasPreservedExtraKeys) {
+          throw new Error(
+            "当前内核暂不支持原地删除 extra_body 中的部分字段（避免中断导致保留字段丢失）。请先点击「改回自动」或清空 extra_body 保存后，再重新填入需要保留的 JSON 字段。",
+          );
+        }
+        const needsFullClear = hasRemovedKeys && !hasPreservedExtraKeys;
+        const oldProviderNorm =
+          typeof currentExistingSlot.provider === "string"
+            ? currentExistingSlot.provider.trim().toLowerCase()
+            : "";
+        const newProviderNorm = nextProvider.trim().toLowerCase();
+        const providerChanged =
+          (oldProviderNorm === "auto" ? "" : oldProviderNorm) !==
+          (newProviderNorm === "auto" ? "" : newProviderNorm);
+        const needsApiModeReapply = Boolean(
+          desiredApiMode && hasAuxiliaryRouteChanged(currentExistingSlot, nextProvider, nextBaseUrl),
+        );
+
+        if (needsFullClear) {
+          await patchConfig.mutateAsync({
+            auxiliary: { [taskId]: { ...baseSlot, extra_body: "" } },
+          });
+        } else {
+          await patchConfig.mutateAsync({ auxiliary: { [taskId]: baseSlot } });
+        }
+
+        // Complete Step 2 using an independent profile-bound GET that cannot be canceled by
+        // profile switching (R4 P1-1), handles Core-stripped carried base_url (R4 P1-2), and
+        // refuses to overwrite a newer concurrent client's non-empty api_mode (R4 P1-3).
+        if (needsFullClear || needsApiModeReapply) {
+          if (!ctx.isLatest(taskId)) return;
+          const followUp: Record<string, unknown> = {};
+          if (needsFullClear) followUp.extra_body = {};
+          if (needsApiModeReapply) {
+            const postStep1 = await fetchProfileConfigDirect(boundProfile);
+            const liveSlot = getAuxiliarySlot(postStep1, taskId);
+            const liveApiMode = typeof liveSlot.api_mode === "string" ? liveSlot.api_mode.trim() : "";
+            settledBaseUrl = typeof liveSlot.base_url === "string" ? liveSlot.base_url : "";
+            if (!isEffectiveAuxiliaryRouteSettled(liveSlot, nextProvider, nextBaseUrl, providerChanged)) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位在保存期间已被其他客户端修改（当前服务商：${String(liveSlot.provider || "auto")}，协议：${liveApiMode || "自动"}），已保留最新配置并刷新。`,
+              );
+            }
+            if (liveApiMode && liveApiMode !== desiredApiMode) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位接口协议在保存期间已被其他客户端更新为 ${liveApiMode}，未用旧值 ${desiredApiMode} 覆盖，请确认最新配置。`,
+              );
+            }
+            if (!liveApiMode) {
+              followUp.api_mode = desiredApiMode;
+            }
+          }
+          if (Object.keys(followUp).length > 0) {
+            await patchConfig.mutateAsync({ auxiliary: { [taskId]: followUp } });
+          }
+        }
+
+        // Independent authoritative readback check (R3 P1-3 / R4 P1-1).
+        if (desiredApiMode) {
+          const readback = await fetchProfileConfigDirect(boundProfile);
+          const readbackSlot = getAuxiliarySlot(readback, taskId);
+          settledBaseUrl = typeof readbackSlot.base_url === "string" ? readbackSlot.base_url : settledBaseUrl;
+          const persistedMode = String(readbackSlot.api_mode ?? "").trim();
+          if (persistedMode !== desiredApiMode) {
+            throw new Error(
+              `接口协议（api_mode）保存未生效：期望 ${desiredApiMode}，实际回读为 ${persistedMode || "空"}。`,
+            );
+          }
+        }
+      });
+
       if (!isScopeActive(startGen)) return;
+      setDirty(false);
       setForm((prev) => ({
         ...prev,
         apiKey: "",
-        ...(nextProvider === "auto" ? { baseUrl: "", model: "", extraBody: "" } : {}),
+        baseUrl: nextProvider === "auto" ? "" : settledBaseUrl,
+        ...(nextProvider === "auto" ? { model: "", extraBody: "" } : {}),
       }));
       setSaved(true);
       onSaved?.();
@@ -154,22 +252,83 @@ function AuxiliarySlotEditorInner({
     setError("");
     setSaved(false);
     const startGen = getProfileSwitchGeneration();
-    const resetSlot = {
-      provider: "auto",
-      model: "",
-      base_url: "",
-      api_key: "",
-      extra_body: hasExtraBody ? "" : {},
-      timeout: null,
-      ...(taskId === "vision" ? { download_timeout: null } : {}),
-    };
+    const boundProfile = profile;
     try {
-      await patchConfig.mutateAsync({ auxiliary: { [taskId]: resetSlot } });
-      if (!isSameProfileScope(startGen)) return;
-      if (hasExtraBody) {
-        await patchConfig.mutateAsync({ auxiliary: { [taskId]: { extra_body: {} } } });
-      }
+      await runSerializedAuxiliaryMutation(boundProfile, [taskId], async (ctx) => {
+        const latestConfig = await fetchProfileConfigDirect(boundProfile);
+        const currentExistingSlot = getAuxiliarySlot(latestConfig, taskId);
+        const currentHasExtraBody =
+          supportsExtraBody && hasNonEmptyExtraBody(currentExistingSlot.extra_body);
+        const existingApiMode =
+          def.supportsApiMode && typeof currentExistingSlot.api_mode === "string"
+            ? currentExistingSlot.api_mode.trim()
+            : "";
+        const needsApiModeReapply = Boolean(
+          existingApiMode && hasAuxiliaryRouteChanged(currentExistingSlot, "auto", ""),
+        );
+        // Preserve slot-specific fields like review.api_mode and background_review.enabled
+        // by omitting them from the deep-merge reset payload.
+        const resetSlot: Record<string, unknown> = {
+          provider: "auto",
+          model: "",
+          base_url: "",
+          api_key: "",
+          ...(supportsExtraBody ? { extra_body: currentHasExtraBody ? "" : {} } : {}),
+          ...(supportsTimeout ? { timeout: null } : {}),
+          ...(taskId === "vision" ? { download_timeout: null } : {}),
+        };
+        await patchConfig.mutateAsync({ auxiliary: { [taskId]: resetSlot } });
+        if (currentHasExtraBody || needsApiModeReapply) {
+          if (!ctx.isLatest(taskId)) return;
+          const followUp: Record<string, unknown> = {};
+          if (currentHasExtraBody) followUp.extra_body = {};
+          if (needsApiModeReapply) {
+            const postStep1 = await fetchProfileConfigDirect(boundProfile);
+            const liveSlot = getAuxiliarySlot(postStep1, taskId);
+            const liveApiMode = typeof liveSlot.api_mode === "string" ? liveSlot.api_mode.trim() : "";
+            if (!isEffectiveAuxiliaryRouteSettled(liveSlot, "auto", "", true)) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `该槽位在重置期间已被其他客户端修改（当前服务商：${String(liveSlot.provider || "auto")}，协议：${liveApiMode || "自动"}），已保留最新配置并刷新。`,
+              );
+            }
+            if (liveApiMode && liveApiMode !== existingApiMode) {
+              if (isScopeActive(startGen)) void refetchConfig?.();
+              throw new Error(
+                `重置期间接口协议已被其他客户端更新为 ${liveApiMode}，未用旧值 ${existingApiMode} 覆盖，请确认最新配置。`,
+              );
+            }
+            if (!liveApiMode) {
+              followUp.api_mode = existingApiMode;
+            }
+          }
+          if (Object.keys(followUp).length > 0) {
+            await patchConfig.mutateAsync({ auxiliary: { [taskId]: followUp } });
+          }
+        }
+        if (existingApiMode) {
+          const readback = await fetchProfileConfigDirect(boundProfile);
+          const persistedMode = String(getAuxiliarySlot(readback, taskId).api_mode ?? "").trim();
+          if (persistedMode !== existingApiMode) {
+            throw new Error(
+              `重置后接口协议（api_mode）未保留：期望 ${existingApiMode}，实际回读为 ${persistedMode || "空"}。`,
+            );
+          }
+        }
+      });
+
       if (!isScopeActive(startGen)) return;
+      setForm((prev) => ({
+        ...prev,
+        provider: "auto",
+        model: "",
+        baseUrl: "",
+        apiKey: "",
+        timeout: "",
+        downloadTimeout: "",
+        extraBody: "",
+      }));
+      setDirty(false);
       setSaved(true);
       onSaved?.();
     } catch (err) {
@@ -180,6 +339,29 @@ function AuxiliarySlotEditorInner({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {def.supportsEnabledToggle ? (
+        <div className={s.row}>
+          <div className={s.rowText}>
+            <div className={s.rowLabel}>
+              <span>自动后台复盘</span>
+              <code className={s.mono}>auxiliary.{taskId}.enabled</code>
+            </div>
+            <div className={s.rowSub}>
+              关闭后不再在回合结束时自动派发后台复盘（手动 /refine 仍可用）。
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="自动后台复盘"
+            aria-checked={form.enabled !== false}
+            className={s.toggle}
+            data-on={form.enabled !== false ? "true" : undefined}
+            onClick={() => update({ enabled: !(form.enabled !== false) })}
+          />
+        </div>
+      ) : null}
+
       <div className={s.formGrid3}>
         <Field label="服务商">
           <Select
@@ -191,6 +373,9 @@ function AuxiliarySlotEditorInner({
               update({
                 provider: nextProvider,
                 model: nextProvider === "auto" ? "" : preset?.defaultModel ?? "",
+                // Clear inherited custom base_url when switching providers so an old provider's
+                // custom endpoint is never carried onto the new provider (R4 P1-2).
+                ...(nextProvider !== form.provider ? { baseUrl: "" } : {}),
               });
             }}
           >
@@ -217,14 +402,29 @@ function AuxiliarySlotEditorInner({
           )}
         </Field>
 
-        <Field label={`超时（秒，默认 ${def.defaultTimeout}）`}>
-          <Input
-            aria-label={`${def.name}超时`}
-            value={form.timeout}
-            placeholder={String(def.defaultTimeout)}
-            onChange={(event) => update({ timeout: event.target.value })}
-          />
-        </Field>
+        {def.supportsApiMode ? (
+          <Field label="接口协议（api_mode）">
+            <Select
+              aria-label={`${def.name}接口协议`}
+              value={form.apiMode ?? ""}
+              onChange={(event) => update({ apiMode: event.target.value })}
+            >
+              <option value="">自动（跟随服务商）</option>
+              <option value="chat_completions">OpenAI Chat Completions</option>
+              <option value="anthropic_messages">Anthropic Messages</option>
+              <option value="codex_responses">OpenAI Responses</option>
+            </Select>
+          </Field>
+        ) : supportsTimeout ? (
+          <Field label={`超时（秒，默认 ${def.defaultTimeout}）`}>
+            <Input
+              aria-label={`${def.name}超时`}
+              value={form.timeout}
+              placeholder={String(def.defaultTimeout)}
+              onChange={(event) => update({ timeout: event.target.value })}
+            />
+          </Field>
+        ) : null}
       </div>
 
       {showVisionWarn ? (
@@ -237,7 +437,11 @@ function AuxiliarySlotEditorInner({
 
       <details className={s.collapse}>
         <summary className={s.collapseSummary}>
-          <span>高级设置（自定义 Base URL / 内联 API Key{taskId === "vision" ? " / 图片下载超时" : ""} / extra_body）</span>
+          <span>
+            高级设置（自定义 Base URL / 内联 API Key
+            {taskId === "vision" ? " / 图片下载超时" : ""}
+            {supportsExtraBody ? " / extra_body" : ""}）
+          </span>
           <span>展开</span>
         </summary>
         <div className={s.collapseBody}>
@@ -267,14 +471,16 @@ function AuxiliarySlotEditorInner({
               </Field>
             ) : null}
           </div>
-          <Field label="extra_body（JSON 对象，可选）">
-            <Textarea
-              rows={3}
-              value={form.extraBody}
-              placeholder='例如 {"temperature": 0.1}'
-              onChange={(event) => update({ extraBody: event.target.value })}
-            />
-          </Field>
+          {supportsExtraBody ? (
+            <Field label="extra_body（JSON 对象，可选）">
+              <Textarea
+                rows={3}
+                value={form.extraBody}
+                placeholder='例如 {"temperature": 0.1}'
+                onChange={(event) => update({ extraBody: event.target.value })}
+              />
+            </Field>
+          ) : null}
         </div>
       </details>
 
@@ -287,6 +493,7 @@ function AuxiliarySlotEditorInner({
           variant="solid"
           tone="accent"
           loading={patchConfig.isPending}
+          disabled={mutating}
           onClick={() => void handleSave()}
         >
           {saveLabel}
@@ -295,7 +502,7 @@ function AuxiliarySlotEditorInner({
           <Button
             type="button"
             variant="outline"
-            disabled={patchConfig.isPending}
+            disabled={mutating}
             onClick={() => void handleReset()}
           >
             改回自动

@@ -69,18 +69,27 @@ fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResu
     Ok(target.to_string_lossy().into_owned())
 }
 
-fn ui_store_homes(state: &State<'_, AppState>) -> AppResult<(String, Option<String>)> {
+fn ui_store_snapshot_context(state: &AppState) -> AppResult<(String, Option<String>, String, u64)> {
     let inner = state.inner.lock()?;
     let base = (!inner.hermes_home_base.trim().is_empty()).then(|| inner.hermes_home_base.clone());
-    Ok((inner.hermes_home.clone(), base))
+    Ok((
+        inner.hermes_home.clone(),
+        base,
+        inner.current_profile.clone(),
+        inner.profile_generation,
+    ))
 }
 
 #[tauri::command]
 pub async fn ui_store_snapshot(state: State<'_, AppState>) -> AppResult<UiStoreSnapshot> {
-    let (home, home_base) = ui_store_homes(&state)?;
+    let (home, home_base, profile, profile_generation) = ui_store_snapshot_context(&state)?;
     let prefs_path = ui_store::global_telemetry_prefs_path();
     run_blocking(move || {
-        ui_store::snapshot_with_global_prefs(&home, home_base.as_deref(), &prefs_path)
+        let mut snap =
+            ui_store::snapshot_with_global_prefs(&home, home_base.as_deref(), &prefs_path)?;
+        snap.profile = Some(profile);
+        snap.profile_generation = Some(profile_generation);
+        Ok(snap)
     })
     .await
 }
@@ -206,5 +215,28 @@ mod tests {
         // Invalid/traversal or nonexistent profile -> rejected.
         assert!(resolve_kv_home(&state, Some("../escape")).is_err());
         assert!(resolve_kv_home(&state, Some("ghost")).is_err());
+    }
+
+    #[test]
+    fn ui_store_snapshot_context_captures_authoritative_profile_and_generation() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_string_lossy().to_string();
+        let beta = dir.path().join("profiles").join("beta");
+        std::fs::create_dir_all(&beta).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home_base = base.clone();
+            inner.hermes_home = beta.to_string_lossy().to_string();
+            inner.current_profile = "beta".to_string();
+            inner.profile_generation = 10;
+        }
+
+        let (home, home_base, profile, gen) = ui_store_snapshot_context(&state).unwrap();
+        assert_eq!(home, beta.to_string_lossy());
+        assert_eq!(home_base.as_deref(), Some(base.as_str()));
+        assert_eq!(profile, "beta");
+        assert_eq!(gen, 10);
     }
 }

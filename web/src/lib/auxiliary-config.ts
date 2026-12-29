@@ -1,4 +1,7 @@
+import { ConfigResponse } from "@hermes/protocol";
 import type { ProviderPreset } from "@/lib/provider-catalog";
+import { withProfileQuery } from "@/lib/session-profile";
+import { fetchJSON } from "@/lib/transport";
 import {
   AUXILIARY_TASKS,
   type AuxiliaryTaskDefinition,
@@ -66,6 +69,267 @@ export function hasNonEmptyExtraBody(value: unknown): boolean {
   );
 }
 
+function normalizeAuxRouteProvider(value: unknown): string {
+  const provider = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return provider === "auto" ? "" : provider;
+}
+
+/**
+ * Exact mirror of Core `hermes_cli/route_identity.py::normalize_route_base_url`
+ * using raw `urlsplit`-equivalent parsing (NO browser `new URL()` IDNA/punycode
+ * or shorthand IPv4 rewriting, R4 P2-2): lowercases ONLY scheme and raw host
+ * address (preserving Unicode host labels, IPv6 brackets/zone, userinfo, query,
+ * and case-sensitive path), strips default ports (http:80 / https:443), and
+ * strips one trailing `/` from path only when there is no `?` query delimiter.
+ */
+export function normalizeRouteBaseUrl(value: unknown): string {
+  const raw = typeof value === "string" ? value : "";
+  if (!raw) return "";
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) <= 0x20) return raw;
+  }
+  const hashIndex = raw.indexOf("#");
+  const beforeFragment = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
+  const qIndex = beforeFragment.indexOf("?");
+  const hadQueryDelimiter = qIndex >= 0;
+  const withoutQuery = hadQueryDelimiter ? beforeFragment.slice(0, qIndex) : beforeFragment;
+  const rawQuery = hadQueryDelimiter ? beforeFragment.slice(qIndex + 1) : "";
+
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(withoutQuery);
+  if (!schemeMatch) return raw;
+  const scheme = schemeMatch[1].toLowerCase();
+  const rest = withoutQuery.slice(schemeMatch[0].length);
+  const slashIndex = rest.indexOf("/");
+  const netloc = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
+  let path = slashIndex >= 0 ? rest.slice(slashIndex) : "";
+  if (!netloc) return raw;
+
+  const atIndex = netloc.lastIndexOf("@");
+  const userinfo = atIndex >= 0 ? netloc.slice(0, atIndex) : null;
+  const routeHost = atIndex >= 0 ? netloc.slice(atIndex + 1) : netloc;
+  if (!routeHost) return raw;
+
+  let rawHostname: string;
+  let portStr = "";
+  if (routeHost.startsWith("[")) {
+    const closeBracket = routeHost.indexOf("]");
+    if (closeBracket < 0) return raw;
+    rawHostname = routeHost.slice(1, closeBracket);
+    const afterBracket = routeHost.slice(closeBracket + 1);
+    if (afterBracket) {
+      if (!afterBracket.startsWith(":")) return raw;
+      portStr = afterBracket.slice(1);
+    }
+  } else {
+    const colonIndex = routeHost.lastIndexOf(":");
+    if (colonIndex >= 0) {
+      if (routeHost.indexOf(":") !== colonIndex) return raw;
+      rawHostname = routeHost.slice(0, colonIndex);
+      portStr = routeHost.slice(colonIndex + 1);
+    } else {
+      rawHostname = routeHost;
+    }
+  }
+  if (!rawHostname) return raw;
+
+  let port: number | null = null;
+  if (portStr !== "") {
+    if (!/^\d+$/.test(portStr)) return raw;
+    const parsedPort = Number(portStr);
+    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) return raw;
+    port = parsedPort;
+  }
+
+  let host: string;
+  const pctIndex = rawHostname.indexOf("%");
+  if (pctIndex >= 0) {
+    host = `${rawHostname.slice(0, pctIndex).toLowerCase()}%${rawHostname.slice(pctIndex + 1)}`;
+  } else {
+    host = rawHostname.toLowerCase();
+  }
+  if (routeHost.startsWith("[") || host.includes(":")) {
+    host = `[${host}]`;
+  }
+  if (port !== null && !((scheme === "http" && port === 80) || (scheme === "https" && port === 443))) {
+    host = `${host}:${port}`;
+  }
+  if (userinfo !== null) {
+    host = `${userinfo}@${host}`;
+  }
+  if (path.endsWith("/") && !hadQueryDelimiter) {
+    path = path.slice(0, -1);
+  }
+  const querySuffix = rawQuery ? `?${rawQuery}` : hadQueryDelimiter ? "?" : "";
+  return `${scheme}://${host}${path}${querySuffix}`;
+}
+
+/**
+ * Mirrors Core `config_route_guard.py::_route_of` so callers know when a provider/base_url
+ * change will trigger `drop_carried_route_state` (which strips `api_mode` alongside stale keys).
+ */
+export function hasAuxiliaryRouteChanged(
+  existingSlot: Record<string, unknown>,
+  nextProvider: string,
+  nextBaseUrl: string,
+): boolean {
+  const oldUrl = normalizeRouteBaseUrl(
+    typeof existingSlot.base_url === "string" ? existingSlot.base_url.trim() : "",
+  );
+  const newUrl = normalizeRouteBaseUrl(nextBaseUrl.trim());
+  return (
+    normalizeAuxRouteProvider(existingSlot.provider) !== normalizeAuxRouteProvider(nextProvider) ||
+    oldUrl !== newUrl
+  );
+}
+
+/**
+ * Check whether the post-PUT1 slot persisted by Core is still on our intended route
+ * (allowing for Core `drop_carried_route_state` stripping an unowned carried `base_url`
+ * to `""` when provider changed — R4 P1-2).
+ */
+export function isEffectiveAuxiliaryRouteSettled(
+  liveSlot: Record<string, unknown>,
+  expectedProvider: string,
+  submittedBaseUrl: string,
+  providerChanged: boolean,
+): boolean {
+  const liveProvider = normalizeAuxRouteProvider(liveSlot.provider);
+  const targetProvider = normalizeAuxRouteProvider(expectedProvider);
+  if (liveProvider !== targetProvider) return false;
+  const liveUrl = normalizeRouteBaseUrl(
+    typeof liveSlot.base_url === "string" ? liveSlot.base_url.trim() : "",
+  );
+  const targetUrl = normalizeRouteBaseUrl(submittedBaseUrl.trim());
+  if (liveUrl === targetUrl) return true;
+  // Core drops a carried base_url the new provider does not own (`config_route_guard.py:65-69`).
+  return providerChanged && liveUrl === "";
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+  const msg = "message" in error ? String((error as { message?: unknown }).message) : "";
+  return name === "AbortError" || /abort|cancel/i.test(msg);
+}
+
+/**
+ * Independent, profile-bound `GET /api/config?profile=<boundProfile>` that is NOT attached
+ * to TanStack Query's cancelable query signal — switching profiles mid-mutation can never
+ * abort Step 2 route verification or readback (R4 P1-1). Retries once on transient abort
+ * and never falls back to stale cache data.
+ */
+export async function fetchProfileConfigDirect(profile: string): Promise<Record<string, any>> {
+  const url = withProfileQuery("/api/config", profile);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fetchJSON(url, {}, ConfigResponse);
+    } catch (error) {
+      lastError = error;
+      if (!isAbortLikeError(error) || attempt === 1) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
+const slotLocks = new Map<string, Promise<void>>();
+const slotRevisions = new Map<string, number>();
+const profileBusyCounts = new Map<string, number>();
+const busyListeners = new Map<string, Set<() => void>>();
+
+function notifyAuxiliaryProfileBusy(profile: string): void {
+  busyListeners.get(profile)?.forEach((listener) => listener());
+}
+
+export function isAuxiliaryProfileBusy(profile: string): boolean {
+  return (profileBusyCounts.get(profile) ?? 0) > 0;
+}
+
+export function subscribeAuxiliaryProfileBusy(profile: string, listener: () => void): () => void {
+  let set = busyListeners.get(profile);
+  if (!set) {
+    set = new Set();
+    busyListeners.set(profile, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = busyListeners.get(profile);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) busyListeners.delete(profile);
+  };
+}
+
+export interface AuxiliaryMutationContext {
+  isLatest(taskId: AuxiliaryTaskId): boolean;
+}
+
+/**
+ * Serialize batch resets and single-slot edits per `(profile, slot)` in canonical
+ * lock order so overlapping multi-step PUTs (route change + `api_mode` / `extra_body`
+ * follow-up) never interleave or overwrite a newer save (R3 P1-2).
+ */
+export async function runSerializedAuxiliaryMutation<T>(
+  profile: string,
+  taskIds: readonly AuxiliaryTaskId[],
+  fn: (ctx: AuxiliaryMutationContext) => Promise<T>,
+): Promise<T> {
+  const uniqueSorted = Array.from(new Set(taskIds)).sort();
+  const keys = uniqueSorted.map((id) => `${profile}:${id}`);
+  profileBusyCounts.set(profile, (profileBusyCounts.get(profile) ?? 0) + 1);
+  notifyAuxiliaryProfileBusy(profile);
+
+  const releases: Array<() => void> = [];
+  const waitList: Promise<void>[] = [];
+  try {
+    // Phase 1 (synchronous, zero awaits): reserve every lock in canonical order atomically
+    // so a single-slot edit started in the same tick cannot jump ahead of a multi-slot batch reset.
+    for (const key of keys) {
+      const prev = slotLocks.get(key) ?? Promise.resolve();
+      let release!: () => void;
+      const next = new Promise<void>((resolve) => { release = resolve; });
+      const chained = prev.then(() => next);
+      slotLocks.set(key, chained);
+      releases.push(() => {
+        release();
+        if (slotLocks.get(key) === chained) {
+          slotLocks.delete(key);
+        }
+      });
+      waitList.push(prev);
+    }
+    // Phase 2: await all predecessor promises before executing the serialized body.
+    for (const prev of waitList) {
+      await prev;
+    }
+
+    const myRevisions = new Map<AuxiliaryTaskId, number>();
+    for (const id of uniqueSorted) {
+      const key = `${profile}:${id}`;
+      const nextRev = (slotRevisions.get(key) ?? 0) + 1;
+      slotRevisions.set(key, nextRev);
+      myRevisions.set(id, nextRev);
+    }
+
+    return await fn({
+      isLatest: (id) => slotRevisions.get(`${profile}:${id}`) === myRevisions.get(id),
+    });
+  } finally {
+    for (let i = releases.length - 1; i >= 0; i -= 1) {
+      releases[i]?.();
+    }
+    const remaining = Math.max(0, (profileBusyCounts.get(profile) ?? 1) - 1);
+    if (remaining === 0) {
+      profileBusyCounts.delete(profile);
+    } else {
+      profileBusyCounts.set(profile, remaining);
+    }
+    notifyAuxiliaryProfileBusy(profile);
+  }
+}
+
 /**
  * Core's `PUT /api/config` recursively `_deep_merge`s dicts and rejects `unset` outside
  * `personalities` / `agent.personalities`. Detect when any previously persisted nested key in
@@ -104,6 +368,8 @@ export function auxiliaryFormFromConfig(
     apiKey: "",
     downloadTimeout: slot.download_timeout != null ? String(slot.download_timeout) : "",
     extraBody,
+    apiMode: typeof slot.api_mode === "string" ? slot.api_mode.trim() : "",
+    enabled: slot.enabled !== false,
   };
 }
 
@@ -115,23 +381,32 @@ export function buildAuxiliarySlotPatch(
   task: AuxiliaryTaskId,
   form: AuxiliaryTaskForm,
 ): { patch?: Record<string, any>; error?: string } {
+  const def = AUXILIARY_TASK_BY_ID[task];
+  const supportsTimeout = def?.supportsTimeout !== false;
+  const supportsExtraBody = def?.supportsExtraBody !== false;
   const existing = getAuxiliarySlot(config, task);
+  // Never echo cached credential fields back from GET — Core `_deep_merge` preserves
+  // them on same-route updates and `drop_carried_route_state` clears them on route
+  // changes; echoing them lets a stale form resurrect cleared keys (R3 P1-2).
+  const { api_key: _ak, api: _api, key_env: _ke, api_key_env: _ake, ...nonSecretExisting } = existing;
   const nextSlot: Record<string, any> = {
-    ...existing,
+    ...nonSecretExisting,
     provider: form.provider.trim() || "auto",
     model: form.provider === "auto" ? "" : form.model.trim(),
     base_url: form.baseUrl.trim(),
   };
 
-  const timeoutRaw = form.timeout.trim();
-  if (timeoutRaw) {
-    const parsed = Number(timeoutRaw);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return { error: "超时时间必须是大于 0 的数字（秒）。" };
+  if (supportsTimeout) {
+    const timeoutRaw = form.timeout.trim();
+    if (timeoutRaw) {
+      const parsed = Number(timeoutRaw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        return { error: "超时时间必须是大于 0 的数字（秒）。" };
+      }
+      nextSlot.timeout = parsed;
+    } else {
+      nextSlot.timeout = null;
     }
-    nextSlot.timeout = parsed;
-  } else {
-    nextSlot.timeout = null;
   }
 
   if (task === "vision") {
@@ -147,23 +422,33 @@ export function buildAuxiliarySlotPatch(
     }
   }
 
+  if (def?.supportsApiMode && form.apiMode !== undefined) {
+    nextSlot.api_mode = form.apiMode.trim();
+  }
+
+  if (def?.supportsEnabledToggle && typeof form.enabled === "boolean") {
+    nextSlot.enabled = form.enabled;
+  }
+
   if (form.apiKey.trim()) {
     nextSlot.api_key = form.apiKey.trim();
   }
 
-  const extraRaw = form.extraBody.trim();
-  if (extraRaw) {
-    try {
-      const parsed = JSON.parse(extraRaw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { error: "extra_body 必须是 JSON 对象。" };
+  if (supportsExtraBody) {
+    const extraRaw = form.extraBody.trim();
+    if (extraRaw) {
+      try {
+        const parsed = JSON.parse(extraRaw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { error: "extra_body 必须是 JSON 对象。" };
+        }
+        nextSlot.extra_body = parsed;
+      } catch {
+        return { error: "extra_body 不是合法的 JSON。" };
       }
-      nextSlot.extra_body = parsed;
-    } catch {
-      return { error: "extra_body 不是合法的 JSON。" };
+    } else if ("extra_body" in existing) {
+      nextSlot.extra_body = {};
     }
-  } else if ("extra_body" in existing) {
-    nextSlot.extra_body = {};
   }
 
   return {
@@ -176,7 +461,8 @@ export function buildAuxiliarySlotPatch(
 }
 
 /**
- * 重置辅助模型页自有的 8 项后台任务为自动，严禁覆盖已迁出的 vision / web_extract / compression。
+ * 重置辅助模型页自有的后台任务为自动，严禁覆盖已迁出的 vision / web_extract / compression，
+ * 且保留 review.api_mode、background_review.enabled 等槽位专属字段。
  */
 export function buildOwnedAuxiliaryResetPatch(): Record<string, any> {
   const auxiliary: Record<string, any> = {};
@@ -185,7 +471,7 @@ export function buildOwnedAuxiliaryResetPatch(): Record<string, any> {
       provider: "auto",
       model: "",
       base_url: "",
-      timeout: null,
+      ...(task.supportsTimeout !== false ? { timeout: null } : {}),
     };
   }
   return { auxiliary };
@@ -220,6 +506,9 @@ export function describeAuxiliarySlot(
   task: AuxiliaryTaskId,
 ): string {
   const slot = getAuxiliarySlot(config, task);
+  if (AUXILIARY_TASK_BY_ID[task]?.supportsEnabledToggle && slot.enabled === false) {
+    return "已关闭";
+  }
   const provider = typeof slot.provider === "string" && slot.provider.trim() ? slot.provider.trim() : "auto";
   if (provider === "auto") return "自动";
   const model = typeof slot.model === "string" && slot.model.trim() ? slot.model.trim() : "";

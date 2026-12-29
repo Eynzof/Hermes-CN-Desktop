@@ -1,22 +1,31 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Button } from "@hermes/shared-ui";
 import {
-  DEFAULT_MEMORY_CHAR_LIMIT,
+  MAX_MEMORY_CHAR_LIMIT,
+  MIN_MEMORY_CHAR_LIMIT,
   useSaveMemoryCharLimit,
 } from "@/hooks/use-memory";
+import { isProfileAuthorityLocked, subscribeUiStore } from "@/lib/ui-store";
 import s from "./memory-limit-control.module.css";
 
 export interface MemoryLimitControlProps {
   currentLimit: number;
   used: number;
+  profile?: string;
+  onSaved?: (nextLimit: number) => void;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function MemoryLimitControl({ currentLimit, used }: MemoryLimitControlProps) {
-  const saveLimit = useSaveMemoryCharLimit();
+export function MemoryLimitControl({ currentLimit, used, profile, onSaved }: MemoryLimitControlProps) {
+  const authorityLocked = useSyncExternalStore(
+    subscribeUiStore,
+    isProfileAuthorityLocked,
+    () => false,
+  );
+  const saveLimit = useSaveMemoryCharLimit(profile);
   const [draft, setDraft] = useState(String(currentLimit));
   const [saved, setSaved] = useState(false);
 
@@ -31,18 +40,26 @@ export function MemoryLimitControl({ currentLimit, used }: MemoryLimitControlPro
   }, [saved]);
 
   const limit = Number(draft);
-  const invalid = !Number.isInteger(limit) || limit < 1;
+  const invalid =
+    !Number.isInteger(limit) ||
+    limit < MIN_MEMORY_CHAR_LIMIT ||
+    limit > MAX_MEMORY_CHAR_LIMIT;
   const unchanged = limit === currentLimit;
   const helper = useMemo(() => {
-    if (invalid) return "请输入正整数。";
+    if (invalid) return `请输入 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 之间的整数。`;
     if (limit < used) return "新上限比现有内容还短。已有内容不会被删掉，但要先精简，才能写入新记忆。";
-    return `至少 1 个字符，修改后从新对话开始生效。`;
+    return `范围 ${MIN_MEMORY_CHAR_LIMIT}–${MAX_MEMORY_CHAR_LIMIT} 字符，修改后从新对话开始生效。`;
   }, [invalid, limit, used]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (invalid || unchanged) return;
-    saveLimit.mutate(limit, { onSuccess: () => setSaved(true) });
+    if (invalid || unchanged || authorityLocked) return;
+    saveLimit.mutate(limit, {
+      onSuccess: () => {
+        setSaved(true);
+        onSaved?.(limit);
+      },
+    });
   };
 
   return (
@@ -57,10 +74,12 @@ export function MemoryLimitControl({ currentLimit, used }: MemoryLimitControlPro
           <input
             id="memory-char-limit"
             type="number"
-            min={1}
+            min={MIN_MEMORY_CHAR_LIMIT}
+            max={MAX_MEMORY_CHAR_LIMIT}
             step={1}
             inputMode="numeric"
             value={draft}
+            disabled={authorityLocked || saveLimit.isPending}
             aria-invalid={invalid}
             onChange={(event) => setDraft(event.target.value)}
           />
@@ -71,7 +90,7 @@ export function MemoryLimitControl({ currentLimit, used }: MemoryLimitControlPro
           variant="outline"
           size="sm"
           loading={saveLimit.isPending}
-          disabled={invalid || unchanged}
+          disabled={invalid || unchanged || authorityLocked}
         >
           {saved ? "已保存" : "保存上限"}
         </Button>

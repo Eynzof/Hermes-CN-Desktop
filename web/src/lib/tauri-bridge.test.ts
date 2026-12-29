@@ -371,6 +371,231 @@ describe("isTauriDevMode", () => {
     await expect(window.hermesDesktop!.importProfileBackup!()).resolves.toBe(result);
   });
 
+  it("forwards preserveCronEnabled and skips gateway URL refresh on unified-gateway soft switch", async () => {
+    await installTauriBridge();
+    window.__HERMES_RUNTIME__!.nativeGateway = true;
+    const result = {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      softSwitched: true,
+      pausedCronJobs: 2,
+    };
+    mockInvoke.mockClear();
+    mockInvoke.mockImplementation(async (command) => {
+      if (command === "backup_import_profile") return result;
+      return {};
+    });
+
+    const returned = await window.hermesDesktop!.importProfileBackup!({ preserveCronEnabled: true });
+    expect(returned).toBe(result);
+    expect(mockInvoke).toHaveBeenCalledWith("backup_import_profile", {
+      input: { preserveCronEnabled: true },
+    });
+    expect(mockInvoke).not.toHaveBeenCalledWith("refresh_gateway_url");
+    expect(mockInvoke).not.toHaveBeenCalledWith("refresh_gateway_url", undefined);
+  });
+
+  it("refuses stale get_runtime_config snapshot delivered after a newer beta switch during backup fallback refresh (R5 P0)", async () => {
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+
+    let releaseStaleConfig!: (value: unknown) => void;
+    const staleImportResult = {
+      ok: true,
+      canceled: false,
+      targetProfileName: "restored-work",
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      importedEntries: ["config.yaml"],
+      fileCount: 1,
+      totalBytes: 64,
+      warnings: [],
+      profileGeneration: 9,
+    };
+
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") return Promise.resolve(staleImportResult);
+      if (command === "refresh_gateway_url") {
+        return Promise.resolve({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+      }
+      if (command === "get_runtime_config") {
+        return new Promise((resolve) => { releaseStaleConfig = resolve; });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseStaleConfig).toBeTypeOf("function");
+
+    // Before the held get_runtime_config(restored-work, gen=9) delivers, beta switch commits at gen=10.
+    window.__HERMES_RUNTIME__!.currentProfile = "beta";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 10;
+
+    releaseStaleConfig({
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    });
+
+    await pendingImport;
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+    expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
+    expect(window.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps beta when refresh_gateway_url is held during fallback restore and releases after beta switch completes (R5 P0)", async () => {
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+
+    let releaseRefresh!: (value: unknown) => void;
+    let currentRuntime = {
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    };
+
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") {
+        return Promise.resolve({
+          ok: true,
+          canceled: false,
+          targetProfileName: "restored-work",
+          apiBaseUrl: "http://127.0.0.1:49152",
+          gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+          importedEntries: ["config.yaml"],
+          fileCount: 1,
+          totalBytes: 64,
+          warnings: [],
+          profileGeneration: 9,
+        });
+      }
+      if (command === "refresh_gateway_url") {
+        return new Promise((resolve) => { releaseRefresh = resolve; });
+      }
+      if (command === "get_runtime_config") {
+        return Promise.resolve({ ...currentRuntime });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseRefresh).toBeTypeOf("function");
+
+    // Beta switch completes while refresh_gateway_url is held.
+    currentRuntime = {
+      ...currentRuntime,
+      currentProfile: "beta",
+      profileGeneration: 10,
+    };
+    window.__HERMES_RUNTIME__!.currentProfile = "beta";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 10;
+
+    releaseRefresh({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+    const returned = await pendingImport;
+    expect(returned.profileGeneration).toBe(9);
+    expect(window.__HERMES_RUNTIME__?.currentProfile).toBe("beta");
+    expect((window.__HERMES_RUNTIME__ as any)?.profileGeneration).toBe(10);
+  });
+
+  it("engages reconciliation lock and invalidates memory cache before awaiting refresh_gateway_url and get_runtime_config on fallback restore (R8 P1)", async () => {
+    const { isProfileAuthorityLocked, isUiStoreReady, reloadUiStoreForProfile } = await import("./ui-store");
+    const { queryClient } = await import("./query-client");
+    queryClient.clear();
+    queryClient.setQueryData(["memory", "alpha"], { memory: { entries: ["alpha-entry"], charLimit: 2200 }, user: { content: "", charLimit: 1375 } });
+
+    await installTauriBridge();
+    window.dispatchEvent = vi.fn();
+    window.__HERMES_RUNTIME__!.currentProfile = "alpha";
+    (window.__HERMES_RUNTIME__ as any).profileGeneration = 8;
+    window.__HERMES_RUNTIME__!.backendReady = true;
+
+    let releaseRefresh!: (value: unknown) => void;
+    let releaseConfig!: (value: unknown) => void;
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "backup_import_profile") {
+        return Promise.resolve({
+          ok: true,
+          canceled: false,
+          targetProfileName: "restored-work",
+          apiBaseUrl: "http://127.0.0.1:49152",
+          gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+          importedEntries: ["config.yaml"],
+          fileCount: 1,
+          totalBytes: 64,
+          warnings: [],
+          softSwitched: false,
+          profileGeneration: 9,
+        });
+      }
+      if (command === "refresh_gateway_url") {
+        return new Promise((resolve) => { releaseRefresh = resolve; });
+      }
+      if (command === "get_runtime_config") {
+        return new Promise((resolve) => { releaseConfig = resolve; });
+      }
+      if (command === "ui_store_snapshot") {
+        return Promise.resolve({
+          kv: { "hermes.active-profile": "restored-work" },
+          profile: "restored-work",
+          profileGeneration: 9,
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const pendingImport = window.hermesDesktop!.importProfileBackup!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseRefresh).toBeTypeOf("function");
+
+    // Held on refresh_gateway_url: store MUST already be locked and ["memory"] invalidated!
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+    expect(queryClient.getQueryState(["memory", "alpha"])?.isInvalidated).toBe(true);
+
+    // Release refresh_gateway_url, still held on get_runtime_config: MUST remain locked!
+    releaseRefresh({ gatewayUrl: "ws://127.0.0.1:49152/api/ws" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releaseConfig).toBeTypeOf("function");
+    expect(isProfileAuthorityLocked()).toBe(true);
+    expect(isUiStoreReady()).toBe(false);
+
+    // Release get_runtime_config: bridge resolves while lock carries over until hydration completes.
+    releaseConfig({
+      apiBaseUrl: "http://127.0.0.1:49152",
+      gatewayUrl: "ws://127.0.0.1:49152/api/ws",
+      currentProfile: "restored-work",
+      profileGeneration: 9,
+      backendReady: true,
+      connectionMode: "managed",
+    });
+    const returned = await pendingImport;
+    expect(returned.ok).toBe(true);
+    expect(isProfileAuthorityLocked()).toBe(true);
+
+    // Hydrating restored-work@9 cleanly unlocks the store.
+    const loaded = await reloadUiStoreForProfile({
+      expectedProfile: "restored-work",
+      expectedNativeGeneration: 9,
+    });
+    expect(loaded).toMatchObject({ ok: true, profile: "restored-work", profileGeneration: 9 });
+    expect(isProfileAuthorityLocked()).toBe(false);
+    expect(isUiStoreReady()).toBe(true);
+    queryClient.clear();
+  });
+
   it("mounts the renderer without waiting when the managed runtime is intentionally offline", async () => {
     (globalThis as any).window.__TAURI_INTERNALS__ = {};
     mockInvoke.mockImplementation((command: string) => {

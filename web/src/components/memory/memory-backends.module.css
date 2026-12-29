@@ -65,6 +65,14 @@
   align-items: flex-end;
 }
 
+.summaryActions,
+.detailHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .backendIntro {
   margin: 0;
   padding: 12px 16px 0;

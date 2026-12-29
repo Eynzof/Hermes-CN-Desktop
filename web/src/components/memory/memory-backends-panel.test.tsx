@@ -1,6 +1,7 @@
 import ReactDOMServer from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
 
 const setupResult = { ok: true, provider: "hindsight", results: [{ status: "restart_required" }] };
 
@@ -50,7 +51,7 @@ import { MemoryBackendsPanel } from "./memory-backends-panel";
 describe("MemoryBackendsPanel", () => {
   it("shows the restart notice on the provider that was installed", () => {
     const page = (view: "hindsight" | "openviking") => ReactDOMServer.renderToStaticMarkup(
-      <MemoryRouter><MemoryBackendsPanel view={view} /></MemoryRouter>,
+      <ConfirmProvider><MemoryRouter><MemoryBackendsPanel view={view} /></MemoryRouter></ConfirmProvider>,
     );
     expect(page("hindsight")).toContain("重启 Hermes 后生效");
     expect(page("openviking")).not.toContain("重启 Hermes 后生效");
@@ -58,7 +59,7 @@ describe("MemoryBackendsPanel", () => {
 
   it("renders the two supported backends as links on the config page", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
-      <MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter>,
+      <ConfirmProvider><MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter></ConfirmProvider>,
     );
 
     expect(html).toContain("OpenViking");
@@ -72,7 +73,7 @@ describe("MemoryBackendsPanel", () => {
 
   it("renders provider controls only on the provider page", () => {
     const html = ReactDOMServer.renderToStaticMarkup(
-      <MemoryRouter><MemoryBackendsPanel view="openviking" /></MemoryRouter>,
+      <ConfirmProvider><MemoryRouter><MemoryBackendsPanel view="openviking" /></MemoryRouter></ConfirmProvider>,
     );
 
     expect(html).toContain("OpenViking 控制台");
@@ -84,7 +85,7 @@ describe("MemoryBackendsPanel", () => {
     supportMock.providers = ["openviking"];
     try {
       const html = ReactDOMServer.renderToStaticMarkup(
-        <MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter>,
+        <ConfirmProvider><MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter></ConfirmProvider>,
       );
       expect(html).toContain("OpenViking");
       expect(html).not.toContain("Hindsight");

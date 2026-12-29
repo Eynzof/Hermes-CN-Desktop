@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -18,6 +20,19 @@ const BACKUP_KIND: &str = "hermes-profile-backup";
 const MAX_BACKUP_ZIP_FILES: usize = 50_000;
 const MAX_BACKUP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_BACKUP_MANIFEST_BYTES: u64 = 1024 * 1024;
+const SKIP_MISSED_ON_RESUME: &str = "skip_missed_on_resume";
+const RESTORED_CRON_PAUSED_REASON: &str =
+    "备份恢复副本默认暂停，避免与原档案重复执行；可在定时任务页按需恢复";
+/// Exact Core profile identity markers (`hermes_constants.py::_PROFILE_IDENTITY_MARKERS`).
+const CORE_PROFILE_IDENTITY_MARKERS: &[&str] = &[
+    "config.yaml",
+    ".env",
+    "SOUL.md",
+    "profile.yaml",
+    "auth.json",
+    "state.db",
+];
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 #[allow(dead_code)]
 const SECRET_FILES: &[&str] = &[".env", "auth.json", ".anthropic_oauth.json"];
 
@@ -86,6 +101,13 @@ pub struct BackupExportResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportInput {
+    #[serde(default)]
+    pub preserve_cron_enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupImportResult {
@@ -111,6 +133,16 @@ pub struct BackupImportResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovered_previous_profile: Option<bool>,
+    #[serde(default)]
+    pub paused_cron_jobs: usize,
+    /// True when switched in-place on a multiplexed unified Managed Gateway
+    /// without restarting the backend process or interrupting other profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_switched: Option<bool>,
+    /// Authoritative monotonic `AppState.profile_generation` committed by this
+    /// restore so delayed results can never supersede a newer profile switch (R5 P0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 fn unix_timestamp() -> u64 {
@@ -118,6 +150,316 @@ fn unix_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Gregorian calendar conversion adapted from Howard Hinnant's `civil_from_days`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}
+
+fn utc_iso8601_now() -> String {
+    let secs = unix_timestamp() as i64;
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
+}
+
+/// Python truthiness semantics matching Core `cron/jobs.py` (`bool(job.get(...))`).
+fn json_is_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Array(arr) => !arr.is_empty(),
+        serde_json::Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Mirrors Core `cron/jobs.py::is_terminal_job` and `_is_recoverable_error_job`
+/// using exact string comparison (NO `.trim()`): `"completed "` (trailing space),
+/// `"failed"`, `"cancelled"`, and `"expired"` are NOT terminal in Core and will
+/// still be scheduled by `get_due_jobs()` when enabled.
+fn is_terminal_cron_job(job: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let state = job.get("state").and_then(|v| v.as_str());
+    if state == Some("completed") {
+        return true;
+    }
+    if state == Some("error") {
+        let kind = job
+            .get("schedule")
+            .and_then(|v| v.as_object())
+            .and_then(|s| s.get("kind"))
+            .and_then(|v| v.as_str());
+        return !matches!(kind, Some("cron") | Some("interval"));
+    }
+    false
+}
+
+/// Pause one active, non-terminal cron job record in place using Core
+/// `cron/jobs.py` (`pause_job(..., skip_missed=True)` & `_self_disable_half_paused`)
+/// semantics: `enabled=false`, `state="paused"`, `paused_at`, `paused_reason`,
+/// `skip_missed_on_resume=true`, `next_run_at=null`, and remove `pending_slot`.
+/// Contradictory `enabled: true` records that already carry truthy `paused_at` /
+/// `paused_reason` keep their original values (Core `cron/jobs.py:2955-2959`).
+fn pause_cron_job_record(
+    job: &mut serde_json::Map<String, serde_json::Value>,
+    paused_at: &str,
+) -> bool {
+    let enabled = job.get("enabled").map(json_is_truthy).unwrap_or(true);
+    if !enabled || is_terminal_cron_job(job) {
+        return false;
+    }
+    let has_paused_at = job.get("paused_at").is_some_and(json_is_truthy);
+    let has_paused_reason = job.get("paused_reason").is_some_and(json_is_truthy);
+    job.insert("enabled".to_string(), serde_json::Value::Bool(false));
+    job.insert(
+        "state".to_string(),
+        serde_json::Value::String("paused".to_string()),
+    );
+    if !has_paused_at {
+        job.insert(
+            "paused_at".to_string(),
+            serde_json::Value::String(paused_at.to_string()),
+        );
+    }
+    if !has_paused_reason {
+        job.insert(
+            "paused_reason".to_string(),
+            serde_json::Value::String(RESTORED_CRON_PAUSED_REASON.to_string()),
+        );
+    }
+    job.insert(
+        SKIP_MISSED_ON_RESUME.to_string(),
+        serde_json::Value::Bool(true),
+    );
+    job.insert("next_run_at".to_string(), serde_json::Value::Null);
+    job.remove("pending_slot");
+    true
+}
+
+/// Escape unescaped ASCII control characters (`0x00..=0x1f`) inside JSON string
+/// literals to mirror Python `json.loads(raw, strict=False)` in Core
+/// `cron/jobs.py::_parse_jobs_file`.
+fn escape_raw_json_control_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                out.push(ch);
+                escaped = true;
+            } else if ch == '"' {
+                out.push(ch);
+                in_string = false;
+            } else if (ch as u32) < 0x20 {
+                match ch {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    '\u{0008}' => out.push_str("\\b"),
+                    '\u{000c}' => out.push_str("\\f"),
+                    other => out.push_str(&format!("\\u{:04x}", other as u32)),
+                }
+            } else {
+                out.push(ch);
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Tolerant parser matching Core `cron/jobs.py::_parse_jobs_file`: strips UTF-8
+/// BOM (`utf-8-sig`) and retries with raw control chars escaped (`strict=False`).
+fn parse_cron_jobs_tolerant(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    match serde_json::from_str::<serde_json::Value>(stripped) {
+        Ok(doc) => Ok(doc),
+        Err(_) => {
+            serde_json::from_str::<serde_json::Value>(&escape_raw_json_control_chars(stripped))
+        }
+    }
+}
+
+/// Atomically replace `cron/jobs.json` via a sibling tempfile so read-only
+/// (`0400`) files in the backup are still cleanly rewritten and never bypassed.
+fn atomic_replace_cron_jobs_file(jobs_path: &Path, serialized: &str) -> AppResult<()> {
+    let cron_dir = jobs_path.parent().ok_or_else(|| {
+        AppError::FileError(format!(
+            "无效的 cron/jobs.json 路径：{}",
+            jobs_path.display()
+        ))
+    })?;
+    let existing_perms = fs::metadata(jobs_path).ok().map(|meta| meta.permissions());
+
+    #[cfg(unix)]
+    let saved_dir_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(cron_dir)?.permissions().mode() & 0o777;
+        if mode & 0o200 == 0 {
+            fs::set_permissions(cron_dir, fs::Permissions::from_mode(mode | 0o700))?;
+            Some(mode)
+        } else {
+            None
+        }
+    };
+
+    let write_res: AppResult<()> = (|| {
+        let mut tmp = NamedTempFile::new_in(cron_dir)?;
+        tmp.write_all(serialized.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        #[cfg(unix)]
+        if let Some(perms) = existing_perms.clone() {
+            let _ = tmp.as_file().set_permissions(perms);
+        }
+        #[cfg(windows)]
+        if let Some(mut perms) = existing_perms.clone() {
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(jobs_path, perms);
+            }
+        }
+        tmp.persist(jobs_path).map_err(|err| {
+            AppError::FileError(format!("原子写入 cron/jobs.json 失败：{}", err.error))
+        })?;
+        #[cfg(windows)]
+        if let Some(perms) = existing_perms {
+            let _ = fs::set_permissions(jobs_path, perms);
+        }
+        Ok(())
+    })();
+
+    #[cfg(unix)]
+    if let Some(mode) = saved_dir_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(cron_dir, fs::Permissions::from_mode(mode));
+    }
+
+    write_res
+}
+
+/// Prepare `staging/cron/jobs.json` BEFORE publishing the restored profile so a
+/// live unified gateway ticker can never race and fire duplicate jobs.
+/// Fail-closed: if `cron/jobs.json` exists under default pause mode and cannot
+/// be parsed or atomically persisted, return `Err` to abort publishing.
+fn prepare_staging_cron_jobs(staging: &Path, preserve_cron_enabled: bool) -> AppResult<usize> {
+    if preserve_cron_enabled {
+        return Ok(0);
+    }
+    let jobs_path = staging.join("cron").join("jobs.json");
+    match fs::symlink_metadata(&jobs_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(AppError::FileError(
+                    "备份中的 cron/jobs.json 不是普通文件，无法安全暂停定时任务，已中止恢复。"
+                        .to_string(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => {
+            return Err(AppError::FileError(format!(
+                "无法检查备份中的 cron/jobs.json（{err}），已中止恢复以避免未暂停任务执行。"
+            )));
+        }
+    }
+
+    let bytes = fs::read(&jobs_path).map_err(|err| {
+        AppError::FileError(format!(
+            "无法读取备份中的 cron/jobs.json（{err}），已中止恢复以避免未暂停任务执行。"
+        ))
+    })?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        AppError::FileError(format!(
+            "备份中的 cron/jobs.json 不是有效 UTF-8（{err}），已中止恢复以避免未暂停任务执行。"
+        ))
+    })?;
+    let mut doc = parse_cron_jobs_tolerant(&raw).map_err(|err| {
+        AppError::FileError(format!(
+            "备份中的 cron/jobs.json 无法解析（{err}），已中止恢复以避免未暂停任务执行。"
+        ))
+    })?;
+
+    let paused_at = utc_iso8601_now();
+    let mut paused_count = 0usize;
+    match &mut doc {
+        serde_json::Value::Object(root) => match root.get_mut("jobs") {
+            Some(serde_json::Value::Array(jobs)) => {
+                for entry in jobs.iter_mut() {
+                    if let Some(map) = entry.as_object_mut() {
+                        if pause_cron_job_record(map, &paused_at) {
+                            paused_count += 1;
+                        }
+                    }
+                }
+            }
+            Some(serde_json::Value::Object(jobs_map)) => {
+                for entry in jobs_map.values_mut() {
+                    if let Some(map) = entry.as_object_mut() {
+                        if pause_cron_job_record(map, &paused_at) {
+                            paused_count += 1;
+                        }
+                    }
+                }
+            }
+            None => return Ok(0),
+            _ => {
+                return Err(AppError::FileError(
+                    "备份中的 cron/jobs.json 格式不受支持，已中止恢复以避免未暂停任务执行。"
+                        .to_string(),
+                ));
+            }
+        },
+        serde_json::Value::Array(jobs) => {
+            for entry in jobs.iter_mut() {
+                if let Some(map) = entry.as_object_mut() {
+                    if pause_cron_job_record(map, &paused_at) {
+                        paused_count += 1;
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(AppError::FileError(
+                "备份中的 cron/jobs.json 格式不受支持，已中止恢复以避免未暂停任务执行。"
+                    .to_string(),
+            ));
+        }
+    }
+
+    if paused_count == 0 {
+        return Ok(0);
+    }
+
+    let serialized = serde_json::to_string_pretty(&doc).map_err(|err| {
+        AppError::FileError(format!(
+            "序列化暂停后的 cron/jobs.json 失败（{err}），已中止恢复。"
+        ))
+    })?;
+    atomic_replace_cron_jobs_file(&jobs_path, &serialized)?;
+    Ok(paused_count)
 }
 
 fn suggested_backup_file_name(profile: &str) -> String {
@@ -844,39 +1186,31 @@ fn write_active_profile_sticky(base: &Path, profile: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> AppResult<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        let meta = fs::symlink_metadata(&src_path)?;
-        if meta.file_type().is_symlink() {
-            return Err(AppError::FileError(format!(
-                "恢复 staging 中出现符号链接：{}",
-                src_path.display()
-            )));
-        }
-        if meta.is_dir() {
-            copy_dir_all(&src_path, &dst_path)?;
-        } else if meta.is_file() {
-            if let Some(parent) = dst_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&src_path, &dst_path)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode() & 0o777;
-                let _ = fs::set_permissions(&dst_path, fs::Permissions::from_mode(mode));
-            }
-        }
-    }
-    Ok(())
+/// Hidden staging directory under `target.parent()` (same filesystem as `target`)
+/// so publishing is always a single atomic `rename` and Core ignores the dot-prefixed
+/// directory while staging is in progress (P1-5).
+fn backup_staging_dir_for_target(target: &Path) -> AppResult<PathBuf> {
+    let parent = target.parent().ok_or_else(|| {
+        AppError::FileError(format!("目标 profile 路径缺少父目录：{}", target.display()))
+    })?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("restored");
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(
+        ".{name}.backup-staging-{}-{}-{seq}",
+        unix_timestamp(),
+        std::process::id()
+    )))
 }
 
-fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<()> {
-    if target.exists() {
+/// Publish `staging` into `target` via a single atomic `rename` on the same
+/// filesystem (never copying into a visible target path). Post-commit tombstone
+/// cleanup errors are returned as an `Ok(Some(warning))` rather than falsely
+/// failing an already-committed profile publish (P1-5).
+fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<String>> {
+    if target.exists() || fs::symlink_metadata(target).is_ok() {
         return Err(AppError::FileError(format!(
             "目标 profile 已存在：{}",
             target.display()
@@ -885,22 +1219,30 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    if fs::rename(staging, target).is_err() {
-        if let Err(err) = copy_dir_all(staging, target) {
-            let _ = fs::remove_dir_all(target);
-            return Err(err);
-        }
-        fs::remove_dir_all(staging)?;
-    }
+    fs::rename(staging, target).map_err(|err| {
+        AppError::FileError(format!(
+            "原子发布恢复档案失败（{} -> {}）：{}",
+            staging.display(),
+            target.display(),
+            err
+        ))
+    })?;
     if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
         let marker = parent.join(".deleted").join(name);
-        match fs::remove_file(marker) {
+        match fs::remove_file(&marker) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Ok(Some(format!(
+                    "档案已发布至 {}，但清理旧删除标记 {} 失败：{}",
+                    target.display(),
+                    marker.display(),
+                    error
+                )));
+            }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn harden_secret_permissions(_target: &Path) {
@@ -1012,30 +1354,414 @@ pub async fn backup_export_profile(
     }
 }
 
+#[derive(Debug, Clone)]
+struct SoftSwitchRestoreOutcome {
+    ok: bool,
+    api_base_url: Option<String>,
+    gateway_url: Option<String>,
+    profile_generation: Option<u64>,
+    warning: Option<String>,
+    error: Option<String>,
+}
+
+/// Mirrors Core `hermes_constants.py::named_profile_has_identity`: a directory
+/// under `profiles/` is served by Core only if it carries at least one identity
+/// marker file or symlink.
+fn profile_has_core_identity(profile_home: &Path) -> bool {
+    if !profile_home.is_dir() {
+        return false;
+    }
+    CORE_PROFILE_IDENTITY_MARKERS.iter().any(|marker| {
+        let path = profile_home.join(marker);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => meta.file_type().is_symlink() || meta.is_file(),
+            Err(_) => false,
+        }
+    })
+}
+
+fn profile_is_tombstoned(target_home: &Path) -> bool {
+    let (Some(parent), Some(name)) = (target_home.parent(), target_home.file_name()) else {
+        return false;
+    };
+    fs::symlink_metadata(parent.join(".deleted").join(name)).is_ok()
+}
+
+fn check_unified_managed_gateway_locked(
+    inner: &crate::state::AppStateInner,
+    base: &Path,
+) -> Result<(), String> {
+    if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+        return Err(
+            "备份已恢复为新 profile，但当前已不在内置托管模式，已跳过自动切换。".to_string(),
+        );
+    }
+    let Some(handle) = inner.dashboard_handle.as_ref() else {
+        return Err(
+            "备份已恢复为新 profile，但内置网关当前未运行，请启动内核后手动切换。".to_string(),
+        );
+    };
+    if !handle.is_managed() {
+        return Err(
+            "备份已恢复为新 profile，但当前桌面端并非该本机网关的托管者，已跳过自动切换。"
+                .to_string(),
+        );
+    }
+    let Some(native) = inner.native_gateway.as_ref() else {
+        return Err(
+            "备份已恢复为新 profile，但统一托管网关原生客户端未就绪，无法执行原地软切换。"
+                .to_string(),
+        );
+    };
+    if let Some(meta) = handle.managed_gateway.as_ref() {
+        if !std::sync::Arc::ptr_eq(&meta.native_client, native) {
+            return Err(
+                "备份已恢复为新 profile，但托管网关句柄与活跃原生客户端实例不一致，已跳过自动切换。"
+                    .to_string(),
+            );
+        }
+        if !same_path(&meta.gateway_home, base) {
+            return Err(
+                "备份已恢复为新 profile，但当前托管网关的 HERMES_HOME 根目录已变更，已跳过自动切换。"
+                    .to_string(),
+            );
+        }
+    }
+    if inner.hermes_home_base.trim().is_empty()
+        || !same_path(Path::new(&inner.hermes_home_base), base)
+    {
+        return Err(
+            "备份已恢复为新 profile，但当前托管网关的 HERMES_HOME 根目录已变更，已跳过自动切换。"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RestoreSwitchPlan {
+    UnifiedSoftSwitch,
+    ManagedRestartFallback,
+    Refuse(String),
+}
+
+fn plan_restore_switch_locked(
+    inner: &crate::state::AppStateInner,
+    base: &Path,
+) -> RestoreSwitchPlan {
+    if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+        return RestoreSwitchPlan::Refuse(
+            "备份已恢复为新 profile，但当前已不在内置托管模式，已跳过自动切换。".to_string(),
+        );
+    }
+    if inner.hermes_home_base.trim().is_empty()
+        || !same_path(Path::new(&inner.hermes_home_base), base)
+    {
+        return RestoreSwitchPlan::Refuse(
+            "备份已恢复为新 profile，但当前 HERMES_HOME 根目录已变更，已跳过自动切换。".to_string(),
+        );
+    }
+    let Some(handle) = inner.dashboard_handle.as_ref() else {
+        return RestoreSwitchPlan::ManagedRestartFallback;
+    };
+    if !handle.is_managed() {
+        return RestoreSwitchPlan::Refuse(
+            "备份已恢复为新 profile，但当前桌面端并非该本机内核的托管者，已跳过自动切换。"
+                .to_string(),
+        );
+    }
+    if inner.native_gateway.is_some() {
+        match check_unified_managed_gateway_locked(inner, base) {
+            Ok(()) => RestoreSwitchPlan::UnifiedSoftSwitch,
+            Err(reason) => RestoreSwitchPlan::Refuse(reason),
+        }
+    } else {
+        RestoreSwitchPlan::ManagedRestartFallback
+    }
+}
+
+#[cfg(test)]
+fn is_unified_managed_gateway(state: &AppState) -> AppResult<bool> {
+    let inner = state.inner.lock()?;
+    let base = Path::new(&inner.hermes_home_base);
+    Ok(check_unified_managed_gateway_locked(&inner, base).is_ok())
+}
+
+fn validate_restored_profile_servable(
+    base: &Path,
+    target_profile: &str,
+    target_home: &Path,
+) -> Result<(), String> {
+    let expected_home = profile_hermes_home(base, target_profile);
+    if !same_path(target_home, &expected_home) {
+        return Err(
+            "备份已恢复，但目标目录与当前 HERMES_HOME 档案路径不一致，已跳过自动切换。".to_string(),
+        );
+    }
+    if profile_is_tombstoned(target_home) {
+        return Err(
+            "备份已恢复到磁盘，但旧删除标记仍存在（Core 将视其为已删除档案），已跳过自动切换并保留当前档案。"
+                .to_string(),
+        );
+    }
+    if !profile_has_core_identity(target_home) {
+        return Err(
+            "备份已恢复到磁盘，但缺少 Core 档案识别文件（config.yaml / .env / SOUL.md / profile.yaml / auth.json / state.db），已跳过自动切换并保留当前档案。"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn soft_switch_restored_profile(
+    state: &AppState,
+    base: &Path,
+    target_profile: &str,
+    target_home: &Path,
+) -> AppResult<SoftSwitchRestoreOutcome> {
+    if let Err(reason) = validate_restored_profile_servable(base, target_profile, target_home) {
+        return Ok(SoftSwitchRestoreOutcome {
+            ok: false,
+            api_base_url: None,
+            gateway_url: None,
+            profile_generation: None,
+            warning: None,
+            error: Some(reason),
+        });
+    }
+    let target_home_str = target_home.to_string_lossy().to_string();
+    let sandbox_offline = crate::ui_store::artifact_sandbox_offline(&target_home_str);
+    let mut inner = state.inner.lock()?;
+    if let Err(reason) = check_unified_managed_gateway_locked(&inner, base) {
+        return Ok(SoftSwitchRestoreOutcome {
+            ok: false,
+            api_base_url: None,
+            gateway_url: None,
+            profile_generation: None,
+            warning: None,
+            error: Some(reason),
+        });
+    }
+    let sticky_warning = write_active_profile_sticky(base, target_profile)
+        .err()
+        .map(|err| format!("已恢复并切换，但写入 active_profile 失败：{err}"));
+    inner.profile_generation = inner
+        .profile_generation
+        .checked_add(1)
+        .expect("exhausted profile generations");
+    let committed_gen = inner.profile_generation;
+    inner.current_profile = target_profile.to_string();
+    inner.hermes_home = target_home_str;
+    restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
+    let outcome = SoftSwitchRestoreOutcome {
+        ok: true,
+        api_base_url: Some(inner.api_base_url.clone()),
+        gateway_url: Some(inner.gateway_url.clone()),
+        profile_generation: Some(committed_gen),
+        warning: sticky_warning,
+        error: None,
+    };
+    drop(inner);
+    crate::gateway_telemetry::trigger_wake("profile");
+    Ok(outcome)
+}
+
 fn commit_restored_profile_state(
     state: &AppState,
     target_profile: &str,
     target_home: &str,
-) -> AppResult<()> {
+) -> AppResult<u64> {
     let sandbox_offline = crate::ui_store::artifact_sandbox_offline(target_home);
     let mut inner = state.inner.lock()?;
     inner.invalidate_backend();
+    inner.profile_generation = inner
+        .profile_generation
+        .checked_add(1)
+        .expect("exhausted profile generations");
+    let committed_gen = inner.profile_generation;
     inner.current_profile = target_profile.to_string();
     inner.hermes_home = target_home.to_string();
     restart::apply_profile_runtime_flags(&mut inner, sandbox_offline);
+    Ok(committed_gen)
+}
+
+/// Normalize cloned `desktop-ui.sqlite` inside `staging` BEFORE atomic rename
+/// publication so a restored profile never retains the source profile's
+/// `hermes.active-profile` key on cold start or refresh (R6 P0-1).
+fn sanitize_staging_ui_store(staging: &Path, target_profile: &str) -> Option<String> {
+    let db_path = staging.join("desktop-ui.sqlite");
+    let meta = match fs::symlink_metadata(&db_path) {
+        Ok(meta) => meta,
+        Err(_) => return None,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o200 == 0 {
+            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(mode | 0o600));
+        }
+    }
+    let staging_str = staging.to_string_lossy().to_string();
+    let input = crate::ui_store::UiStoreSetKvInput {
+        key: "hermes.active-profile".to_string(),
+        value: serde_json::Value::String(target_profile.to_string()),
+        profile: None,
+    };
+    if let Err(err) = crate::ui_store::set_kv(&staging_str, input) {
+        return Some(format!(
+            "备份已恢复，但清洗克隆界面存储中的 active-profile 失败：{err}"
+        ));
+    }
+    crate::ui_store::checkpoint_wal(&staging_str);
+    None
+}
+
+#[derive(Debug, Clone)]
+struct ManagedImportContext {
+    base: PathBuf,
+    previous_profile: String,
+    previous_home: PathBuf,
+    backend_generation: u64,
+    profile_generation: u64,
+}
+
+/// Capture managed connection ownership, root path, backend generation, and
+/// profile generation BEFORE opening the async file picker so neither a
+/// `Managed -> Local/Remote` switch nor an active-profile switch during picking
+/// or extraction can publish/override the user's newer selection (R3 P0, R6 P0-2).
+fn capture_managed_import_context(state: &AppState) -> AppResult<ManagedImportContext> {
+    let inner = state.inner.lock()?;
+    crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
+    if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
+        return Err(AppError::NotReady);
+    }
+    if inner
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| !h.is_managed())
+    {
+        return Err(AppError::FileError(
+            "当前连接的是外部附着网关，不支持本机托管 Profile 备份恢复。".to_string(),
+        ));
+    }
+    let base = PathBuf::from(&inner.hermes_home_base);
+    if let Some(meta) = inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.as_ref())
+    {
+        if !same_path(&meta.gateway_home, &base) {
+            return Err(AppError::FileError(
+                "当前托管网关的 HERMES_HOME 根目录不一致，无法执行本机 Profile 备份恢复。"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(ManagedImportContext {
+        base,
+        previous_profile: inner.current_profile.clone(),
+        previous_home: PathBuf::from(&inner.hermes_home),
+        backend_generation: inner.backend_generation,
+        profile_generation: inner.profile_generation,
+    })
+}
+
+/// Re-verify under the state lock that the desktop is STILL connected to the
+/// exact same managed root, backend generation, and profile generation captured
+/// before the picker.
+fn verify_managed_import_context_locked(
+    inner: &crate::state::AppStateInner,
+    ctx: &ManagedImportContext,
+) -> Result<(), String> {
+    if inner.connection_mode != crate::connection::ConnectionMode::Managed {
+        return Err(
+            "恢复期间连接模式已离开内置托管模式，已中止导入且未向当前连接目录写入任何文件。"
+                .to_string(),
+        );
+    }
+    if inner
+        .dashboard_handle
+        .as_ref()
+        .is_some_and(|h| !h.is_managed())
+    {
+        return Err("恢复期间当前连接已变为外部附着网关，已中止导入且未写入任何文件。".to_string());
+    }
+    if inner.hermes_home_base.trim().is_empty()
+        || !same_path(Path::new(&inner.hermes_home_base), &ctx.base)
+    {
+        return Err(
+            "恢复期间托管根目录（HERMES_HOME）已变更，已中止导入且未写入任何文件。".to_string(),
+        );
+    }
+    if inner.backend_generation != ctx.backend_generation {
+        return Err("恢复期间后端连接已切换或重建，已中止导入以避免写入错误目录。".to_string());
+    }
+    if inner.profile_generation != ctx.profile_generation {
+        return Err("恢复期间已切换档案，已取消恢复并清理暂存目录，保留当前所选档案。".to_string());
+    }
+    if let Some(meta) = inner
+        .dashboard_handle
+        .as_ref()
+        .and_then(|h| h.managed_gateway.as_ref())
+    {
+        if !same_path(&meta.gateway_home, &ctx.base) {
+            return Err(
+                "当前托管网关的 HERMES_HOME 根目录与捕获的托管目录不一致，已中止导入。".to_string(),
+            );
+        }
+    }
     Ok(())
+}
+
+/// Removes the temporary hidden staging directory on drop unless explicitly
+/// disarmed after atomic rename publication (`install_staging_profile`),
+/// preventing secret leakage when `LifecycleLock::acquire()` or any earlier
+/// step fails (R4 P2-1).
+struct StagingCleanupGuard(Option<PathBuf>);
+
+impl StagingCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn backup_import_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    input: Option<BackupImportInput>,
 ) -> Result<BackupImportResult, AppError> {
-    {
-        let inner = state.inner.lock()?;
-        crate::connection::require_managed_mode(inner.connection_mode, "本机 Profile 备份恢复")?;
-    }
-    let Some(zip_path) = choose_backup_zip(app).await? else {
+    run_backup_import_profile(&state, input, move || choose_backup_zip(app)).await
+}
+
+async fn run_backup_import_profile<F, Fut>(
+    state: &AppState,
+    input: Option<BackupImportInput>,
+    pick_zip: F,
+) -> Result<BackupImportResult, AppError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = AppResult<Option<PathBuf>>>,
+{
+    let ctx = capture_managed_import_context(state)?;
+    let preserve_cron_enabled = input.map(|v| v.preserve_cron_enabled).unwrap_or(false);
+    let Some(zip_path) = pick_zip().await? else {
         return Ok(BackupImportResult {
             ok: false,
             canceled: true,
@@ -1043,17 +1769,24 @@ pub async fn backup_import_profile(
         });
     };
 
-    let (base, previous_profile, previous_home) = {
+    // Checkpoint 1 (immediately after file picker returns, BEFORE any staging/writes):
+    // abort if connection mode, managed root, or backend generation changed while picking.
+    {
         let inner = state.inner.lock()?;
-        if inner.hermes_home_base.trim().is_empty() || inner.hermes_home.trim().is_empty() {
-            return Err(AppError::NotReady);
+        if let Err(reason) = verify_managed_import_context_locked(&inner, &ctx) {
+            return Ok(BackupImportResult {
+                ok: false,
+                canceled: false,
+                backup_path: Some(zip_path.to_string_lossy().to_string()),
+                error: Some(reason),
+                ..Default::default()
+            });
         }
-        (
-            PathBuf::from(&inner.hermes_home_base),
-            inner.current_profile.clone(),
-            PathBuf::from(&inner.hermes_home),
-        )
-    };
+    }
+
+    let base = ctx.base.clone();
+    let previous_profile = ctx.previous_profile.clone();
+    let previous_home = ctx.previous_home.clone();
 
     let manifest = match read_backup_manifest(&zip_path) {
         Ok(manifest) => manifest,
@@ -1070,24 +1803,34 @@ pub async fn backup_import_profile(
     let preferred = restored_profile_preference(&manifest.source_profile_name);
     let target_profile = unique_profile_name(&base, &preferred);
     let target_home = profile_hermes_home(&base, &target_profile);
-    let staging_parent = base.join(".backup-import-staging");
-    let staging = staging_parent.join(format!("{}-{}", target_profile, unix_timestamp()));
+    let staging = backup_staging_dir_for_target(&target_home)?;
+    let mut staging_guard = StagingCleanupGuard::new(staging.clone());
     let zip_for_extract = zip_path.clone();
     let staging_for_extract = staging.clone();
+    let target_profile_for_extract = target_profile.clone();
 
     let extract_result = tokio::task::spawn_blocking(move || {
         if staging_for_extract.exists() {
             fs::remove_dir_all(&staging_for_extract)?;
         }
-        extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract)
+        let (manifest, mut stats) =
+            extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract)?;
+        let paused_cron_jobs =
+            prepare_staging_cron_jobs(&staging_for_extract, preserve_cron_enabled)?;
+        if let Some(warn) =
+            sanitize_staging_ui_store(&staging_for_extract, &target_profile_for_extract)
+        {
+            stats.warnings.push(warn);
+        }
+        harden_secret_permissions(&staging_for_extract);
+        Ok::<_, AppError>((manifest, stats, paused_cron_jobs))
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
 
-    let (_manifest, stats) = match extract_result {
+    let (_manifest, mut stats, paused_cron_jobs) = match extract_result {
         Ok(result) => result,
         Err(err) => {
-            let _ = fs::remove_dir_all(&staging);
             return Ok(BackupImportResult {
                 ok: false,
                 canceled: false,
@@ -1101,45 +1844,76 @@ pub async fn backup_import_profile(
     };
 
     let imported_entries = stats.top_level_entries.clone();
-    let Some(_restart_guard) = restart::RestartGuard::try_begin(&state)? else {
-        let _ = fs::remove_dir_all(&staging);
+    let Some(_restart_guard) = restart::RestartGuard::try_begin(state)? else {
         return Err(AppError::ProfileSwitchInFlight);
     };
     let lock = crate::process::lifecycle::LifecycleLock::acquire().await?;
-    if let Err(err) = restart::stop_current_dashboard(&state, &lock).await {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
-    if let Err(err) = install_staging_profile(&staging, &target_home) {
-        let _ = fs::remove_dir_all(&staging);
-        super::runtime_manager::resume_current(&state, &lock).await?;
-        return Ok(BackupImportResult {
-            ok: false,
-            canceled: false,
-            target_profile_name: Some(target_profile),
-            hermes_home: Some(target_home.to_string_lossy().to_string()),
-            backup_path: Some(zip_path.to_string_lossy().to_string()),
-            imported_entries,
-            file_count: stats.file_count,
-            total_bytes: stats.total_bytes,
-            warnings: stats.warnings,
-            error: Some(err.to_string()),
-            ..Default::default()
-        });
-    }
-    harden_secret_permissions(&target_home);
 
-    let target_home_string = target_home.to_string_lossy().to_string();
-    let previous_home_string = previous_home.to_string_lossy().to_string();
-    let respawn =
-        restart::resume_locked(&state, &lock, &target_home_string, &previous_home_string).await;
+    // Checkpoint 2 (after acquiring RestartGuard + LifecycleLock, BEFORE stop/rename publish):
+    // abort and discard staging if ownership, root, or backend generation changed during extract.
+    let switch_plan = {
+        let inner = state.inner.lock()?;
+        if let Err(reason) = verify_managed_import_context_locked(&inner, &ctx) {
+            return Ok(BackupImportResult {
+                ok: false,
+                canceled: false,
+                target_profile_name: Some(target_profile),
+                hermes_home: Some(target_home.to_string_lossy().to_string()),
+                backup_path: Some(zip_path.to_string_lossy().to_string()),
+                imported_entries,
+                file_count: stats.file_count,
+                total_bytes: stats.total_bytes,
+                warnings: stats.warnings,
+                error: Some(reason),
+                paused_cron_jobs,
+                ..Default::default()
+            });
+        }
+        plan_restore_switch_locked(&inner, &base)
+    };
+
+    if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
+        restart::stop_current_dashboard(state, &lock).await?;
+    }
+
+    match install_staging_profile(&staging, &target_home) {
+        Ok(Some(tombstone_warning)) => {
+            staging_guard.disarm();
+            stats.warnings.push(tombstone_warning);
+        }
+        Ok(None) => {
+            staging_guard.disarm();
+        }
+        Err(err) => {
+            drop(staging_guard);
+            if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
+                super::runtime_manager::resume_current(state, &lock).await?;
+            }
+            return Ok(BackupImportResult {
+                ok: false,
+                canceled: false,
+                target_profile_name: Some(target_profile),
+                hermes_home: Some(target_home.to_string_lossy().to_string()),
+                backup_path: Some(zip_path.to_string_lossy().to_string()),
+                imported_entries,
+                file_count: stats.file_count,
+                total_bytes: stats.total_bytes,
+                warnings: stats.warnings,
+                error: Some(err.to_string()),
+                paused_cron_jobs,
+                ..Default::default()
+            });
+        }
+    }
 
     let base_result = |ok: bool,
                        api_base_url: Option<String>,
                        gateway_url: Option<String>,
                        session_token: Option<String>,
                        error: Option<String>,
-                       recovered_previous_profile: Option<bool>| {
+                       recovered_previous_profile: Option<bool>,
+                       soft_switched: Option<bool>,
+                       profile_generation: Option<u64>| {
         BackupImportResult {
             ok,
             canceled: false,
@@ -1155,8 +1929,90 @@ pub async fn backup_import_profile(
             warnings: stats.warnings.clone(),
             error,
             recovered_previous_profile,
+            paused_cron_jobs,
+            soft_switched,
+            profile_generation,
         }
     };
+
+    if let Err(reason) = validate_restored_profile_servable(&base, &target_profile, &target_home) {
+        if matches!(switch_plan, RestoreSwitchPlan::ManagedRestartFallback) {
+            super::runtime_manager::resume_current(state, &lock).await?;
+        }
+        return Ok(base_result(
+            false,
+            None,
+            None,
+            None,
+            Some(reason),
+            None,
+            None,
+            None,
+        ));
+    }
+
+    match switch_plan {
+        RestoreSwitchPlan::Refuse(reason) => {
+            return Ok(base_result(
+                false,
+                None,
+                None,
+                None,
+                Some(reason),
+                None,
+                None,
+                None,
+            ));
+        }
+        RestoreSwitchPlan::UnifiedSoftSwitch => {
+            let outcome =
+                soft_switch_restored_profile(state, &base, &target_profile, &target_home)?;
+            if outcome.ok {
+                let mut result = base_result(
+                    true,
+                    outcome.api_base_url,
+                    outcome.gateway_url,
+                    None,
+                    None,
+                    None,
+                    Some(true),
+                    outcome.profile_generation,
+                );
+                if let Some(warning) = outcome.warning {
+                    result.warnings.push(warning);
+                }
+                return Ok(result);
+            }
+            let still_managed = state
+                .inner
+                .lock()
+                .map(|inner| {
+                    inner.connection_mode == crate::connection::ConnectionMode::Managed
+                        && !inner.hermes_home_base.trim().is_empty()
+                        && same_path(Path::new(&inner.hermes_home_base), &base)
+                })
+                .unwrap_or(false);
+            if !still_managed {
+                return Ok(base_result(
+                    false,
+                    None,
+                    None,
+                    None,
+                    outcome.error,
+                    None,
+                    None,
+                    None,
+                ));
+            }
+            restart::stop_current_dashboard(state, &lock).await?;
+        }
+        RestoreSwitchPlan::ManagedRestartFallback => {}
+    }
+
+    let target_home_string = target_home.to_string_lossy().to_string();
+    let previous_home_string = previous_home.to_string_lossy().to_string();
+    let respawn =
+        restart::resume_locked(state, &lock, &target_home_string, &previous_home_string).await;
 
     match respawn {
         Ok(respawn) => match respawn.outcome {
@@ -1165,7 +2021,8 @@ pub async fn backup_import_profile(
                     write_active_profile_sticky(&base, &target_profile).err().map(|err| {
                         format!("已恢复并切换，但写入 active_profile 失败：{}", err)
                     });
-                commit_restored_profile_state(&state, &target_profile, &target_home_string)?;
+                let committed_gen =
+                    commit_restored_profile_state(state, &target_profile, &target_home_string)?;
                 let mut result = base_result(
                     true,
                     respawn.api_base_url,
@@ -1173,23 +2030,30 @@ pub async fn backup_import_profile(
                     respawn.session_token,
                     None,
                     None,
+                    None,
+                    Some(committed_gen),
                 );
                 if let Some(warning) = sticky_warning {
                     result.warnings.push(warning);
                 }
                 Ok(result)
             }
-            RespawnOutcome::Recovered { error } => Ok(base_result(
-                false,
-                respawn.api_base_url,
-                respawn.gateway_url,
-                respawn.session_token,
-                Some(format!(
-                    "备份已恢复为 profile {}，但启动失败：{}。已恢复到原 profile {}。",
-                    target_profile, error, previous_profile
-                )),
-                Some(true),
-            )),
+            RespawnOutcome::Recovered { error } => {
+                let recovered_gen = state.inner.lock().ok().map(|i| i.profile_generation);
+                Ok(base_result(
+                    false,
+                    respawn.api_base_url,
+                    respawn.gateway_url,
+                    respawn.session_token,
+                    Some(format!(
+                        "备份已恢复为 profile {}，但启动失败：{}。已恢复到原 profile {}。",
+                        target_profile, error, previous_profile
+                    )),
+                    Some(true),
+                    None,
+                    recovered_gen,
+                ))
+            }
             RespawnOutcome::Down {
                 error,
                 recovery_error,
@@ -1203,6 +2067,8 @@ pub async fn backup_import_profile(
                     target_profile, error, previous_profile, recovery_error
                 )),
                 Some(false),
+                None,
+                None,
             )),
         },
         Err(err) => Ok(base_result(
@@ -1212,6 +2078,8 @@ pub async fn backup_import_profile(
             None,
             Some(format!("备份已恢复，但托管网关重启失败：{}", err)),
             Some(false),
+            None,
+            None,
         )),
     }
 }
@@ -1743,5 +2611,695 @@ mod tests {
             assert!(!inner.yolo_mode);
             assert!(!sandbox.pure_offline());
         }
+    }
+
+    #[test]
+    fn prepare_staging_cron_jobs_pauses_active_non_terminal_jobs_with_core_skip_missed_fields() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let jobs_path = staging.join("cron/jobs.json");
+        let fixture = serde_json::json!({
+            "version": 2,
+            "jobs": [
+                {
+                    "id": "job-enabled-cron",
+                    "name": "daily",
+                    "enabled": true,
+                    "state": "scheduled",
+                    "schedule": { "kind": "cron", "expr": "0 9 * * *" },
+                    "next_run_at": "2026-12-20T09:00:00+00:00",
+                    "pending_slot": "2026-12-20T09:00:00+00:00"
+                },
+                {
+                    "id": "job-implicit-enabled",
+                    "name": "hourly",
+                    "state": "scheduled",
+                    "schedule": { "kind": "interval", "every_seconds": 3600 },
+                    "next_run_at": "2026-12-20T10:00:00+00:00"
+                },
+                {
+                    "id": "job-already-paused",
+                    "name": "paused-before",
+                    "enabled": false,
+                    "state": "paused",
+                    "paused_at": "2026-12-01T00:00:00+00:00",
+                    "paused_reason": "manual pause"
+                },
+                {
+                    "id": "job-completed-terminal",
+                    "name": "done-once",
+                    "enabled": true,
+                    "state": "completed",
+                    "schedule": { "kind": "once", "run_at": "2026-12-01T00:00:00+00:00" }
+                },
+                {
+                    "id": "job-error-terminal-once",
+                    "name": "err-once",
+                    "enabled": true,
+                    "state": "error",
+                    "schedule": { "kind": "once", "run_at": "2026-12-01T00:00:00+00:00" }
+                },
+                {
+                    "id": "job-error-recoverable-cron",
+                    "name": "err-cron",
+                    "enabled": true,
+                    "state": "error",
+                    "schedule": { "kind": "cron", "expr": "0 8 * * *" },
+                    "pending_slot": "2026-12-20T08:00:00+00:00"
+                }
+            ]
+        });
+        write(&jobs_path, &serde_json::to_string_pretty(&fixture).unwrap());
+
+        let paused_count = prepare_staging_cron_jobs(&staging, false).unwrap();
+        assert_eq!(paused_count, 3);
+
+        let updated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&jobs_path).unwrap()).unwrap();
+        assert_eq!(updated["version"], 2);
+        let jobs = updated["jobs"].as_array().unwrap();
+
+        for idx in [0, 1, 5] {
+            let job = &jobs[idx];
+            assert_eq!(job["enabled"], false);
+            assert_eq!(job["state"], "paused");
+            assert_eq!(job["skip_missed_on_resume"], true);
+            assert!(job["paused_at"]
+                .as_str()
+                .is_some_and(|ts| ts.contains('T') && ts.ends_with("+00:00")));
+            assert!(job["paused_reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty()));
+            assert!(job["next_run_at"].is_null());
+            assert!(job.get("pending_slot").is_none());
+        }
+
+        // Already paused job must keep its original metadata untouched.
+        assert_eq!(jobs[2]["enabled"], false);
+        assert_eq!(jobs[2]["state"], "paused");
+        assert_eq!(jobs[2]["paused_at"], "2026-12-01T00:00:00+00:00");
+        assert_eq!(jobs[2]["paused_reason"], "manual pause");
+        assert!(jobs[2].get("skip_missed_on_resume").is_none());
+
+        // Terminal jobs must remain untouched.
+        assert_eq!(jobs[3]["state"], "completed");
+        assert!(jobs[3].get("skip_missed_on_resume").is_none());
+        assert_eq!(jobs[4]["state"], "error");
+        assert!(jobs[4].get("skip_missed_on_resume").is_none());
+    }
+
+    #[test]
+    fn prepare_staging_cron_jobs_preserves_jobs_when_disaster_recovery_opt_in() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let jobs_path = staging.join("cron/jobs.json");
+        let original = r#"{"jobs":[{"id":"j1","enabled":true,"state":"scheduled","next_run_at":"2026-12-20T09:00:00+00:00"}]}"#;
+        write(&jobs_path, original);
+
+        let paused_count = prepare_staging_cron_jobs(&staging, true).unwrap();
+        assert_eq!(paused_count, 0);
+        assert_eq!(fs::read_to_string(&jobs_path).unwrap(), original);
+    }
+
+    #[test]
+    fn prepare_staging_cron_jobs_handles_missing_corrupt_and_bare_list_files() {
+        let tmp = TempDir::new().unwrap();
+        let empty_staging = tmp.path().join("empty");
+        fs::create_dir_all(&empty_staging).unwrap();
+        assert_eq!(prepare_staging_cron_jobs(&empty_staging, false).unwrap(), 0);
+        assert!(!empty_staging.join("cron").exists());
+
+        // P0-1 fail-closed: corrupt/unparseable cron/jobs.json MUST return Err to abort publish!
+        let corrupt_staging = tmp.path().join("corrupt");
+        let corrupt_path = corrupt_staging.join("cron/jobs.json");
+        write(&corrupt_path, "{not valid json");
+        let err = prepare_staging_cron_jobs(&corrupt_staging, false).unwrap_err();
+        assert!(err.to_string().contains("无法解析"));
+        assert_eq!(
+            fs::read_to_string(&corrupt_path).unwrap(),
+            "{not valid json"
+        );
+
+        let bare_list_staging = tmp.path().join("bare-list");
+        let bare_list_path = bare_list_staging.join("cron/jobs.json");
+        write(
+            &bare_list_path,
+            r#"[{"id":"j1","enabled":true,"state":"scheduled","pending_slot":"2026-12-20T09:00:00+00:00"}]"#,
+        );
+        let list_count = prepare_staging_cron_jobs(&bare_list_staging, false).unwrap();
+        assert_eq!(list_count, 1);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&bare_list_path).unwrap()).unwrap();
+        assert_eq!(parsed[0]["enabled"], false);
+        assert_eq!(parsed[0]["state"], "paused");
+        assert_eq!(parsed[0]["skip_missed_on_resume"], true);
+        assert!(parsed[0].get("pending_slot").is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn soft_switch_restored_profile_switches_in_place_on_unified_gateway() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let restored_home = base.join("profiles/restored-work");
+        write(&restored_home.join("config.yaml"), "model: test\n");
+        let restored_home_str = restored_home.to_string_lossy().to_string();
+
+        crate::ui_store::set_yolo_mode(&restored_home_str, true).unwrap();
+        crate::ui_store::set_artifact_sandbox_offline(&restored_home_str, true).unwrap();
+
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        let sandbox = crate::preview_sandbox::PreviewSandboxHandle::dummy_for_tests(false);
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = base.to_string_lossy().to_string();
+            inner.hermes_home_base = base.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            inner.yolo_mode = true;
+            inner.preview_sandbox = Some(sandbox.clone());
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+
+        assert!(is_unified_managed_gateway(&state).unwrap());
+        let outcome =
+            soft_switch_restored_profile(&state, base, "restored-work", &restored_home).unwrap();
+        assert!(outcome.ok);
+        assert_eq!(
+            outcome.api_base_url.as_deref(),
+            Some("http://127.0.0.1:49152")
+        );
+        assert_eq!(
+            outcome.gateway_url.as_deref(),
+            Some("ws://127.0.0.1:49152/api/ws")
+        );
+        assert_eq!(outcome.warning, None);
+        assert_eq!(
+            fs::read_to_string(active_profile_sticky_path(base))
+                .unwrap()
+                .trim(),
+            "restored-work"
+        );
+
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "restored-work");
+        assert_eq!(inner.hermes_home, restored_home_str);
+        assert!(
+            !inner.yolo_mode,
+            "unified gateway must keep yolo_mode false"
+        );
+        assert!(
+            inner.dashboard_handle.is_some(),
+            "gateway handle must stay live"
+        );
+        assert!(
+            inner.native_gateway.is_some(),
+            "native gateway must stay live"
+        );
+        assert!(
+            sandbox.pure_offline(),
+            "preview sandbox must sync to restored profile"
+        );
+    }
+
+    #[test]
+    fn is_unified_managed_gateway_falls_back_when_native_gateway_absent() {
+        let state = AppState::new();
+        assert!(!is_unified_managed_gateway(&state).unwrap());
+    }
+
+    #[test]
+    fn p0_1_and_p2_bom_raw_control_chars_readonly_and_exact_states_pause_reliably() {
+        let tmp = TempDir::new().unwrap();
+        let staging = tmp.path().join("staging");
+        let jobs_path = staging.join("cron/jobs.json");
+        // UTF-8 BOM + raw newline inside prompt + trailing-space "completed " + failed/cancelled/expired + contradictory enabled+paused.
+        let raw_with_bom_and_ctrl = "\u{feff}{\n  \"jobs\": [\n    {\"id\": \"j-trail\", \"enabled\": true, \"state\": \"completed \", \"prompt\": \"line1\nline2\", \"schedule\": {\"kind\": \"once\"}},\n    {\"id\": \"j-failed\", \"enabled\": true, \"state\": \"failed\", \"schedule\": {\"kind\": \"cron\", \"expr\": \"* * * * *\"}},\n    {\"id\": \"j-cancelled\", \"enabled\": true, \"state\": \"cancelled\", \"schedule\": {\"kind\": \"interval\", \"every_seconds\": 60}},\n    {\"id\": \"j-expired\", \"enabled\": true, \"state\": \"expired\", \"schedule\": {\"kind\": \"once\"}},\n    {\"id\": \"j-contra\", \"enabled\": true, \"state\": \"scheduled\", \"paused_at\": \"2026-12-01T00:00:00+00:00\", \"paused_reason\": \"operator-hold\", \"schedule\": {\"kind\": \"cron\", \"expr\": \"0 9 * * *\"}},\n    {\"id\": \"j-done\", \"enabled\": true, \"state\": \"completed\", \"schedule\": {\"kind\": \"once\"}}\n  ]\n}";
+        write(&jobs_path, raw_with_bom_and_ctrl);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&jobs_path, fs::Permissions::from_mode(0o400)).unwrap();
+        }
+
+        let paused_count = prepare_staging_cron_jobs(&staging, false)
+            .expect("BOM + raw control chars + 0400 must pause cleanly");
+        assert_eq!(
+            paused_count, 5,
+            "all non-terminal enabled jobs must be paused"
+        );
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&jobs_path).unwrap()).unwrap();
+        let jobs = parsed["jobs"].as_array().unwrap();
+        for (idx, job) in jobs.iter().enumerate().take(5) {
+            assert_eq!(job["enabled"], false, "job {idx} must be disabled");
+            assert_eq!(job["state"], "paused", "job {idx} must be paused");
+            assert_eq!(job["skip_missed_on_resume"], true);
+        }
+        // P2: contradictory enabled+paused record must preserve existing paused_at & paused_reason.
+        assert_eq!(jobs[4]["paused_at"], "2026-12-01T00:00:00+00:00");
+        assert_eq!(jobs[4]["paused_reason"], "operator-hold");
+        // Exact "completed" terminal job remains untouched.
+        assert_eq!(jobs[5]["state"], "completed");
+        assert_eq!(jobs[5]["enabled"], true);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn p1_4_soft_switch_rejects_unowned_local_gateway_and_bare_cron_backup() {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let restored_with_cfg = base.join("profiles/restored-valid");
+        write(&restored_with_cfg.join("config.yaml"), "model: test\n");
+
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+
+        // 1. Unowned local_gateway handle must NEVER qualify for unified managed soft switch.
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Local;
+            inner.hermes_home = base.to_string_lossy().to_string();
+            inner.hermes_home_base = base.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local_gateway(
+                "http://127.0.0.1:49152".to_string(),
+            ));
+            inner.native_gateway = Some(native.clone());
+        }
+        assert!(!is_unified_managed_gateway(&state).unwrap());
+        let outcome =
+            soft_switch_restored_profile(&state, base, "restored-valid", &restored_with_cfg)
+                .unwrap();
+        assert!(
+            !outcome.ok,
+            "must refuse soft switch on unowned local gateway"
+        );
+        assert!(!active_profile_sticky_path(base).exists());
+        assert_eq!(state.inner.lock().unwrap().current_profile, "default");
+
+        // 2. Bare cron-only backup (no Core identity marker) must be refused even on managed gateway.
+        let bare_cron_home = base.join("profiles/restored-bare-cron");
+        write(&bare_cron_home.join("cron/jobs.json"), r#"{"jobs":[]}"#);
+        let owned_state = AppState::new();
+        {
+            let mut inner = owned_state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = base.to_string_lossy().to_string();
+            inner.hermes_home_base = base.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+        let bare_outcome =
+            soft_switch_restored_profile(&owned_state, base, "restored-bare-cron", &bare_cron_home)
+                .unwrap();
+        assert!(
+            !bare_outcome.ok,
+            "must refuse soft switch when restored dir has no Core identity marker"
+        );
+        assert!(!active_profile_sticky_path(base).exists());
+        assert_eq!(owned_state.inner.lock().unwrap().current_profile, "default");
+
+        // 3. Mismatched hermes_home_base must be refused inside the lock even when handle is managed.
+        let other_base = tmp.path().join("other-base");
+        fs::create_dir_all(&other_base).unwrap();
+        {
+            let mut inner = owned_state.inner.lock().unwrap();
+            inner.hermes_home_base = other_base.to_string_lossy().to_string();
+        }
+        let mismatch_outcome =
+            soft_switch_restored_profile(&owned_state, base, "restored-valid", &restored_with_cfg)
+                .unwrap();
+        assert!(!mismatch_outcome.ok);
+        assert!(!active_profile_sticky_path(base).exists());
+        assert_eq!(owned_state.inner.lock().unwrap().current_profile, "default");
+    }
+
+    #[test]
+    fn p1_5_same_parent_atomic_staging_and_post_commit_tombstone_warning() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("profiles/restored-atomic");
+        let staging = backup_staging_dir_for_target(&target).unwrap();
+        // Staging must be a hidden dot-prefixed sibling in the same parent dir as target.
+        assert_eq!(staging.parent(), target.parent());
+        assert!(staging
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.')));
+
+        write(&staging.join("config.yaml"), "model: atomic\n");
+        // Make profiles/.deleted/restored-atomic a non-empty directory so remove_file fails post-commit.
+        let tombstone_dir = tmp.path().join("profiles/.deleted/restored-atomic/blocker");
+        write(&tombstone_dir, "keep");
+
+        let warning = install_staging_profile(&staging, &target)
+            .expect("committed atomic rename must not fail on post-commit tombstone cleanup");
+        assert!(target.join("config.yaml").is_file());
+        assert!(!staging.exists());
+        assert!(warning.is_some_and(|msg| msg.contains("清理旧删除标记")));
+        // And validate_restored_profile_servable refuses switching into a still-tombstoned profile!
+        assert!(
+            validate_restored_profile_servable(tmp.path(), "restored-atomic", &target).is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r3_p0_picker_mode_switch_to_local_never_writes_secrets_to_local_home() {
+        let tmp = TempDir::new().unwrap();
+        let source_home = tmp.path().join("source");
+        let managed_home = tmp.path().join("managed");
+        let local_home = tmp.path().join("local-attached");
+        let zip_path = tmp.path().join("backup.zip");
+        fs::create_dir_all(&managed_home).unwrap();
+        fs::create_dir_all(&local_home).unwrap();
+        write(&source_home.join("config.yaml"), "model: secret-model\n");
+        write(&source_home.join(".env"), "API_KEY=dummy-placeholder\n");
+        export_profile_backup_to_path(&source_home, "work", &zip_path).unwrap();
+
+        let state = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+
+        let state_ref = &state;
+        let local_home_clone = local_home.clone();
+        let zip_clone = zip_path.clone();
+        let result = run_backup_import_profile(state_ref, None, move || {
+            // Simulate Managed -> Local switch (connection.rs:1004-1020) while picker is open.
+            let mut inner = state_ref.inner.lock().unwrap();
+            inner.invalidate_backend();
+            inner.connection_mode = crate::connection::ConnectionMode::Local;
+            inner.hermes_home = local_home_clone.to_string_lossy().to_string();
+            inner.hermes_home_base = local_home_clone.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            inner.native_gateway = None;
+            inner.dashboard_handle = Some(crate::state::DashboardHandle::local(
+                "http://127.0.0.1:9120".to_string(),
+                Some("local-token".to_string()),
+            ));
+            drop(inner);
+            async move { Ok(Some(zip_clone)) }
+        })
+        .await
+        .unwrap();
+
+        assert!(
+            !result.ok,
+            "import must abort when switched to Local during picker"
+        );
+        assert!(
+            !local_home.join("profiles").exists(),
+            "must NEVER publish .env or config.yaml into the attached Local home"
+        );
+        assert!(
+            !managed_home.join("profiles").exists(),
+            "must NOT leave published or staging files in managed home after abort"
+        );
+        assert!(!active_profile_sticky_path(&local_home).exists());
+        assert!(!active_profile_sticky_path(&managed_home).exists());
+
+        // Also verify Checkpoint 2: verify_managed_import_context_locked rejects root/generation drift.
+        let mut drifted = AppState::new();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+        }
+        let ctx = capture_managed_import_context(&drifted).unwrap();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            assert!(verify_managed_import_context_locked(&inner, &ctx).is_ok());
+            // Drift 1: backend_generation bumped (e.g. Managed -> Local -> Managed).
+            inner.invalidate_backend();
+            assert!(verify_managed_import_context_locked(&inner, &ctx).is_err());
+        }
+        // Drift 2: hermes_home_base changed.
+        drifted = AppState::new();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+        }
+        let ctx2 = capture_managed_import_context(&drifted).unwrap();
+        {
+            let mut inner = drifted.inner.lock().unwrap();
+            inner.hermes_home_base = local_home.to_string_lossy().to_string();
+            assert!(verify_managed_import_context_locked(&inner, &ctx2).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r4_p2_1_lifecycle_lock_failure_discards_hidden_staging_dir() {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
+                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
+                }
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let source_home = tmp.path().join("source");
+        let managed_home = tmp.path().join("hermes-home");
+        let zip_path = tmp.path().join("backup.zip");
+        fs::create_dir_all(&managed_home).unwrap();
+        write(&source_home.join("config.yaml"), "model: secret-model\n");
+        write(&source_home.join(".env"), "API_KEY=dummy-secret\n");
+        export_profile_backup_to_path(&source_home, "work", &zip_path).unwrap();
+
+        // Force LifecycleLock::acquire() to fail by placing a directory at lifecycle.lock.
+        fs::create_dir_all(tmp.path().join("gateway-runtime/host-state/lifecycle.lock")).unwrap();
+
+        let state = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = managed_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "default".to_string();
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+
+        let zip_clone = zip_path.clone();
+        let err =
+            run_backup_import_profile(&state, None, move || async move { Ok(Some(zip_clone)) })
+                .await
+                .expect_err("LifecycleLock directory blocker must fail import");
+        assert!(matches!(err, AppError::RuntimeUnavailable(_)));
+
+        // Staging dir containing .env and config.yaml must be completely cleaned up!
+        let profiles_dir = managed_home.join("profiles");
+        let entries: Vec<_> = if profiles_dir.exists() {
+            fs::read_dir(&profiles_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .collect()
+        } else {
+            vec![]
+        };
+        assert!(
+            entries.is_empty(),
+            "hidden staging dir with secrets must be discarded when LifecycleLock::acquire fails, found: {:?}",
+            entries.iter().map(|e| e.path()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn r5_p0_commit_restored_profile_state_advances_profile_generation() {
+        let tmp = TempDir::new().unwrap();
+        let target_home = tmp.path().join("profiles/restored-work");
+        fs::create_dir_all(&target_home).unwrap();
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.current_profile = "alpha".to_string();
+            inner.profile_generation = 8;
+        }
+
+        commit_restored_profile_state(&state, "restored-work", &target_home.to_string_lossy())
+            .unwrap();
+
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.current_profile, "restored-work");
+        assert_eq!(
+            inner.profile_generation, 9,
+            "restart-fallback commit must monotonically advance profile_generation"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn r6_p0_1_and_p0_2_sanitizes_cloned_ui_store_active_profile_and_aborts_when_profile_switched_during_import(
+    ) {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, v),
+                    None => std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV),
+                }
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let _env_guard = EnvGuard(std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV));
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
+
+        let managed_home = tmp.path().join("hermes-home");
+        let work_home = managed_home.join("profiles/work");
+        let beta_home = managed_home.join("profiles/beta");
+        let alpha_home = managed_home.join("profiles/alpha");
+        let zip_path = tmp.path().join("work-backup.zip");
+        fs::create_dir_all(&work_home).unwrap();
+        fs::create_dir_all(&beta_home).unwrap();
+        fs::create_dir_all(&alpha_home).unwrap();
+        write(&work_home.join("config.yaml"), "model: work-model\n");
+        write(&work_home.join(".env"), "API_KEY=dummy\n");
+        crate::ui_store::set_kv(
+            &work_home.to_string_lossy(),
+            crate::ui_store::UiStoreSetKvInput {
+                key: "hermes.active-profile".to_string(),
+                value: serde_json::json!("work"),
+                profile: None,
+            },
+        )
+        .unwrap();
+        crate::ui_store::set_kv(
+            &work_home.to_string_lossy(),
+            crate::ui_store::UiStoreSetKvInput {
+                key: "theme".to_string(),
+                value: serde_json::json!("dark"),
+                profile: None,
+            },
+        )
+        .unwrap();
+        export_profile_backup_to_path(&work_home, "work", &zip_path).unwrap();
+
+        // Part A (R6 P0-2): switching alpha -> beta (advancing profile_generation without changing
+        // backend_generation) while import is in flight must abort import & discard staging.
+        let state_abort = AppState::new();
+        let native = crate::state::test_native_client("http://127.0.0.1:49152");
+        {
+            let mut inner = state_abort.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = alpha_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "alpha".to_string();
+            inner.backend_generation = 25;
+            inner.profile_generation = 8;
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native.clone());
+        }
+
+        let state_ref = &state_abort;
+        let zip_clone = zip_path.clone();
+        let aborted = run_backup_import_profile(state_ref, None, move || async move {
+            // Simulate user soft-switching to `beta` while import is pending (same backend_generation!).
+            crate::commands::profiles::switch_active_profile(state_ref, "beta").unwrap();
+            Ok(Some(zip_clone))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !aborted.ok,
+            "import must abort when profile_generation advanced during import"
+        );
+        assert!(
+            !managed_home.join("profiles/restored-work").exists(),
+            "aborted import must not publish restored-work"
+        );
+        {
+            let inner = state_abort.inner.lock().unwrap();
+            assert_eq!(inner.current_profile, "beta");
+            assert_eq!(inner.profile_generation, 9);
+        }
+
+        // Part B (R6 P0-1): normal restore must rewrite cloned desktop-ui.sqlite's
+        // `hermes.active-profile` from "work" to "restored-work" before publication.
+        let state_ok = AppState::new();
+        {
+            let mut inner = state_ok.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.api_base_url = "http://127.0.0.1:49152".to_string();
+            inner.gateway_url = "ws://127.0.0.1:49152/api/ws".to_string();
+            inner.hermes_home = alpha_home.to_string_lossy().to_string();
+            inner.hermes_home_base = managed_home.to_string_lossy().to_string();
+            inner.current_profile = "alpha".to_string();
+            inner.backend_generation = 25;
+            inner.profile_generation = 8;
+            let mut handle =
+                crate::state::DashboardHandle::local_gateway("http://127.0.0.1:49152".to_string());
+            handle.ownership = crate::state::BackendOwnership::ManagedDetached;
+            inner.dashboard_handle = Some(handle);
+            inner.native_gateway = Some(native);
+        }
+        let zip_clone2 = zip_path.clone();
+        let restored =
+            run_backup_import_profile(&state_ok, None, move || async move { Ok(Some(zip_clone2)) })
+                .await
+                .unwrap();
+        assert!(
+            restored.ok,
+            "normal import should succeed: {:?}",
+            restored.error
+        );
+        let target_home = managed_home.join("profiles/restored-work");
+        let snap = crate::ui_store::snapshot(&target_home.to_string_lossy()).unwrap();
+        assert_eq!(
+            snap.kv.get("hermes.active-profile"),
+            Some(&serde_json::json!("restored-work")),
+            "restored desktop-ui.sqlite must not retain source profile's 'work' active-profile key"
+        );
+        assert_eq!(snap.kv.get("theme"), Some(&serde_json::json!("dark")));
     }
 }

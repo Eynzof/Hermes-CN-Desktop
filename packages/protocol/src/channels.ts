@@ -755,6 +755,8 @@ export interface SwitchProfileResult {
   recoveredPreviousProfile?: boolean;
   /** True when switched in-place on a multiplexed unified Managed Gateway without restart. */
   softSwitched?: boolean;
+  /** Authoritative monotonic AppState.profile_generation committed by this switch (R5 P0). */
+  profileGeneration?: number;
 }
 
 // "YOLO mode" maps to the backend HERMES_YOLO_MODE=1 env var (equivalent to the
@@ -827,6 +829,10 @@ export interface BackupExportResult {
   error?: string;
 }
 
+export interface BackupImportInput {
+  preserveCronEnabled?: boolean;
+}
+
 export interface BackupImportResult {
   ok: boolean;
   canceled: boolean;
@@ -842,6 +848,10 @@ export interface BackupImportResult {
   warnings: string[];
   error?: string;
   recoveredPreviousProfile?: boolean;
+  pausedCronJobs?: number;
+  softSwitched?: boolean;
+  /** Authoritative monotonic AppState.profile_generation committed by this restore (R5 P0). */
+  profileGeneration?: number;
 }
 
 export interface YoloModeStatus {

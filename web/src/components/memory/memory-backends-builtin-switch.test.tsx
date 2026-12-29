@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "@/lib/use-confirm";
 
 const mocks = vi.hoisted(() => ({
   active: "hindsight",
@@ -36,7 +37,7 @@ vi.mock("@/hooks/use-memory-provider-support", () => ({
 import { MemoryBackendsPanel } from "./memory-backends-panel";
 
 function renderConfig() {
-  return render(<MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter>);
+  return render(<ConfirmProvider><MemoryRouter><MemoryBackendsPanel view="config" /></MemoryRouter></ConfirmProvider>);
 }
 
 afterEach(() => {

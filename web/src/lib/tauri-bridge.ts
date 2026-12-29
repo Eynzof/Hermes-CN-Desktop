@@ -23,6 +23,7 @@ import type {
   ApplyConnectionResult,
   ArtifactSandboxInfo,
   BackupExportResult,
+  BackupImportInput,
   BackupImportResult,
   ConfigMigrationImportInput,
   ConfigMigrationImportResult,
@@ -503,6 +504,10 @@ const tauriBridge = {
     return window.__HERMES_RUNTIME__;
   },
 
+  fetchRuntimeConfig() {
+    return invokeCommand<Partial<NonNullable<Window["__HERMES_RUNTIME__"]>>>("get_runtime_config");
+  },
+
   async refreshGatewayUrl(): Promise<{ gatewayUrl: string; sessionToken?: string }> {
     return refreshGatewayUrlWithTransition();
   },
@@ -534,8 +539,8 @@ const tauriBridge = {
     return inv("backup_export_profile");
   },
 
-  async importProfileBackup(): Promise<BackupImportResult> {
-    return importProfileBackupWithTransition();
+  async importProfileBackup(input?: BackupImportInput): Promise<BackupImportResult> {
+    return importProfileBackupWithTransition(input);
   },
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
@@ -682,20 +687,20 @@ const tauriBridge = {
     return invokeCommand("read_memory");
   },
 
-  async addMemoryEntry(content: string) {
-    return invokeCommand("add_memory_entry", { content });
+  async addMemoryEntry(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("add_memory_entry", { content, ...guard });
   },
 
-  async updateMemoryEntry(index: number, content: string) {
-    return invokeCommand("update_memory_entry", { index, content });
+  async updateMemoryEntry(index: number, content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("update_memory_entry", { index, content, ...guard });
   },
 
-  async removeMemoryEntry(index: number) {
-    return invokeCommand("remove_memory_entry", { index });
+  async removeMemoryEntry(index: number, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("remove_memory_entry", { index, ...guard });
   },
 
-  async writeUserProfile(content: string) {
-    return invokeCommand("write_user_profile", { content });
+  async writeUserProfile(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }) {
+    return invokeCommand("write_user_profile", { content, ...guard });
   },
 
   async soulStoreRead(input: { profile: string; name: string }): Promise<string | null> {
@@ -1091,6 +1096,7 @@ export async function installTauriBridge(): Promise<void> {
     sessionToken?: string;
     kernelVersion?: string;
     currentProfile: string;
+    profileGeneration?: number;
     connectionMode?: "managed" | "local" | "remote";
     portable?: boolean;
     nativeGateway?: boolean;
@@ -1184,6 +1190,7 @@ export async function installTauriBridge(): Promise<void> {
     sessionToken: config.sessionToken,
     kernelVersion: config.kernelVersion,
     currentProfile: config.currentProfile,
+    profileGeneration: config.profileGeneration,
     connectionMode,
     portable: config.portable ?? false,
     nativeGateway: config.nativeGateway ?? false,

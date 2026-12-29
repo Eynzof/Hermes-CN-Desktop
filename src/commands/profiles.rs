@@ -34,6 +34,9 @@ pub struct SwitchProfileResult {
     /// without restarting the backend process or disconnecting `/api/ws`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soft_switched: Option<bool>,
+    /// Authoritative monotonic `AppState.profile_generation` committed by this switch (R5 P0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 impl SwitchProfileResult {
@@ -46,6 +49,7 @@ impl SwitchProfileResult {
             hermes_home: Some(inner.hermes_home.clone()),
             error: None,
             soft_switched: Some(true),
+            profile_generation: Some(inner.profile_generation),
         }
     }
 }
@@ -305,6 +309,7 @@ mod tests {
         assert!(res.ok);
         assert_eq!(res.soft_switched, Some(true));
         assert_eq!(res.profile_name.as_deref(), Some("work"));
+        assert_eq!(res.profile_generation, Some(1));
         assert_eq!(res.api_base_url.as_deref(), Some("http://127.0.0.1:49152"));
         assert_eq!(read_active_profile_sticky(base), "work");
 

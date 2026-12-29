@@ -1,7 +1,16 @@
 import type { HermesMessageMetadata } from "@hermes/protocol";
+import {
+  isProfileGenerationSupersededByLock,
+  setReconciliationMinProfileGeneration,
+  subscribeRuntimeAuthorityChanges,
+} from "./runtime-transition";
 
 export interface UiStoreSnapshot {
   kv: Record<string, unknown>;
+  /** Authoritative profile owner stamped by Rust `AppState` (R5 P0). */
+  profile?: string;
+  /** Authoritative monotonic `profile_generation` stamped by Rust `AppState` (R5 P0). */
+  profileGeneration?: number;
 }
 
 export interface UiTurnStats {
@@ -54,11 +63,50 @@ const listeners = new Set<Listener>();
 const keyListeners = new Map<string, Set<Listener>>();
 /** 每次（重新）加载存储加一：切换档案后存储换成了新档案的那份，缓存了旧内容的模块据此重读。 */
 let generation = 0;
+/** 每次发起 init/reload 单调递增，用于丢弃晚于新切档到达的过期 uiStoreSnapshot（P0-3）。 */
+let loadSeq = 0;
+type UiStoreState = "uninitialized" | "loading" | "ready" | "failed";
+
 let storeProfile: string | undefined;
+let storeProfileGeneration: number | undefined;
+let loadingProfile: string | undefined;
+let loadingProfileGeneration: number | undefined;
 let kvCache: Record<string, unknown> = {};
 let initialized = false;
 let storeReadable = false;
-let initPromise: Promise<void> | null = null;
+let storeState: UiStoreState = "uninitialized";
+let profileAuthorityUnresolved = false;
+let unresolvedMinGeneration: number | undefined;
+let nextReconcileLockToken = 1;
+interface ActiveReconcileLock {
+  token: number;
+  minGeneration?: number;
+  expectedProfile?: string;
+}
+let activeReconcileLock: ActiveReconcileLock | null = null;
+let initPromise: Promise<UiStoreLoadResult> | null = null;
+
+export type UiStoreLoadResult =
+  | { ok: true; profile?: string; profileGeneration?: number }
+  | {
+      ok: false;
+      reason: "stale" | "snapshot-error" | "invalid-snapshot";
+      error?: string;
+    };
+
+export interface LoadUiStoreOptions {
+  /** 期望写入的档案名；若 snapshot 返回时运行时已切至其他档案则丢弃。 */
+  expectedProfile?: string;
+  /** 期望匹配的原生 profile_generation；若与 snapshot 或最新运行时不一致则丢弃（R5 P0）。 */
+  expectedNativeGeneration?: number;
+  /** 调用方提供的代次守卫；返回 true 时丢弃该次 snapshot。 */
+  isStale?: () => boolean;
+  /**
+   * 载入目标档案快照后、触发 notify() 前强制覆写的 KV 字段（例如备份恢复后强制将
+   * `hermes.active-profile` 覆写为新恢复档案名，防止克隆自源档案的旧值回跳 UI，R4 P0）。
+   */
+  kvOverrides?: Record<string, unknown>;
+}
 
 interface DebouncedEntry {
   op: "set" | "remove";
@@ -112,8 +160,78 @@ function currentRuntimeProfile(): string | undefined {
   return name || undefined;
 }
 
+function currentRuntimeProfileGeneration(): number | undefined {
+  if (typeof window === "undefined") return undefined;
+  const gen = window.__HERMES_RUNTIME__?.profileGeneration;
+  return typeof gen === "number" ? gen : undefined;
+}
+
 function activeStoreProfile(): string | undefined {
   return storeProfile ?? currentRuntimeProfile();
+}
+
+function isHydratedStoreMismatchedWithRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  const rt = window.__HERMES_RUNTIME__;
+  if (!rt || rt.platform !== "tauri" || rt.connectionMode !== "managed") return false;
+  const liveProfile = rt.currentProfile?.trim() || undefined;
+  const liveGen = typeof rt.profileGeneration === "number" ? rt.profileGeneration : undefined;
+  if (typeof liveGen === "number" && (typeof storeProfileGeneration !== "number" || storeProfileGeneration < liveGen)) {
+    return true;
+  }
+  if (liveProfile && storeProfile && storeProfile !== liveProfile) return true;
+  return false;
+}
+
+function isReconciliationLocked(): boolean {
+  return profileAuthorityUnresolved || activeReconcileLock !== null;
+}
+
+export function getUiStoreProfileSyncState(
+  targetProfile?: string,
+  targetGen?: number,
+): "synced" | "hydrating" | "failed" | "stale" {
+  const normalized = targetProfile?.trim() || undefined;
+  if (
+    storeState === "ready" &&
+    initialized &&
+    storeReadable &&
+    !isHydratedStoreMismatchedWithRuntime() &&
+    (!normalized || storeProfile === normalized) &&
+    (typeof targetGen !== "number" || (typeof storeProfileGeneration === "number" && storeProfileGeneration >= targetGen))
+  ) {
+    return "synced";
+  }
+  if (
+    storeState === "loading" &&
+    initPromise !== null &&
+    (!normalized || loadingProfile === normalized) &&
+    (typeof targetGen !== "number" || loadingProfileGeneration === targetGen)
+  ) {
+    return "hydrating";
+  }
+  if (storeState === "failed" && !profileAuthorityUnresolved && (!normalized || storeProfile === normalized)) {
+    return "failed";
+  }
+  return "stale";
+}
+
+function effectiveMinNativeGeneration(): number | undefined {
+  const lockGen = activeReconcileLock?.minGeneration;
+  const unresolvedGen = profileAuthorityUnresolved ? unresolvedMinGeneration : undefined;
+  if (typeof lockGen === "number" && typeof unresolvedGen === "number") return Math.max(lockGen, unresolvedGen);
+  return lockGen ?? unresolvedGen;
+}
+
+function syncLockMinGeneration(): void {
+  setReconciliationMinProfileGeneration(effectiveMinNativeGeneration());
+}
+
+function canMutateUiStore(): boolean {
+  if (isReconciliationLocked() || isHydratedStoreMismatchedWithRuntime()) return false;
+  if (storeState === "ready") return true;
+  if (storeState === "loading" || storeState === "failed") return false;
+  return typeof bridge()?.uiStoreSnapshot !== "function";
 }
 
 function commitPersistedKey(
@@ -123,6 +241,11 @@ function commitPersistedKey(
   ownerProfile?: string,
   isCurrentGeneration = true,
 ): void {
+  // Fail-closed: refuse new current-generation persistence unless store is writable;
+  // pre-switch debounced flushes bound to an earlier accepted generation stay allowed (R6 P2).
+  if (isCurrentGeneration && !canMutateUiStore()) {
+    return;
+  }
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
@@ -172,30 +295,88 @@ function ensureUnloadFlush(): void {
   window.addEventListener("beforeunload", flushDebouncedUiWrites);
 }
 
-export async function initUiStore(): Promise<void> {
-  if (initialized) return;
-  if (initPromise) return initPromise;
-  initPromise = (async () => {
+function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadResult> {
+  if (!options && initialized) {
+    return Promise.resolve(
+      storeReadable && !profileAuthorityUnresolved
+        ? { ok: true, profile: storeProfile }
+        : { ok: false, reason: "invalid-snapshot" },
+    );
+  }
+  if (!options && initPromise) return initPromise;
+  const seq = ++loadSeq;
+  storeState = "loading";
+  const expectedProfile = options?.expectedProfile?.trim() || currentRuntimeProfile();
+  const explicitNativeGen =
+    typeof options?.expectedNativeGeneration === "number"
+      ? options.expectedNativeGeneration
+      : undefined;
+  loadingProfile = expectedProfile;
+  loadingProfileGeneration = explicitNativeGen ?? currentRuntimeProfileGeneration();
+  const isSuperseded = (snapshotProfile?: string, snapshotGen?: number) => {
+    if (seq !== loadSeq || options?.isStale?.()) return true;
+    const liveProfile = currentRuntimeProfile();
+    const liveNativeGen = currentRuntimeProfileGeneration();
+    const minLockedGen = effectiveMinNativeGeneration();
+    if (expectedProfile && liveProfile && liveProfile !== expectedProfile) return true;
+    if (expectedProfile && snapshotProfile && snapshotProfile !== expectedProfile) return true;
+    if (typeof explicitNativeGen === "number" && typeof liveNativeGen === "number" && liveNativeGen > explicitNativeGen) return true;
+    if (typeof explicitNativeGen === "number" && typeof snapshotGen === "number" && snapshotGen !== explicitNativeGen) return true;
+    if (typeof snapshotGen === "number" && typeof liveNativeGen === "number" && snapshotGen < liveNativeGen) return true;
+    if (typeof minLockedGen === "number") {
+      if (typeof explicitNativeGen === "number" && explicitNativeGen < minLockedGen) return true;
+      if (typeof snapshotGen === "number" && snapshotGen < minLockedGen) return true;
+      if (typeof explicitNativeGen !== "number" && typeof snapshotGen !== "number" && typeof bridge()?.uiStoreSnapshot === "function") return true;
+    }
+    if (
+      activeReconcileLock?.expectedProfile &&
+      typeof activeReconcileLock.minGeneration === "number" &&
+      (snapshotGen === activeReconcileLock.minGeneration ||
+        (snapshotGen === undefined && explicitNativeGen === activeReconcileLock.minGeneration))
+    ) {
+      const candidateProfile = snapshotProfile ?? expectedProfile;
+      if (candidateProfile && candidateProfile !== activeReconcileLock.expectedProfile) return true;
+    }
+    return false;
+  };
+  let run: Promise<UiStoreLoadResult> | null = null;
+  run = (async (): Promise<UiStoreLoadResult> => {
+    let nextKv: Record<string, unknown> = {};
     let readable = false;
+    let snapshotProfile: string | undefined;
+    let snapshotGen: number | undefined;
+    let failureReason: "snapshot-error" | "invalid-snapshot" = "invalid-snapshot";
+    let failureError: string | undefined;
     try {
       const native = bridge();
       if (typeof native?.uiStoreSnapshot === "function") {
         const snapshot = await native.uiStoreSnapshot();
+        if (snapshot && typeof snapshot === "object") {
+          snapshotProfile =
+            typeof snapshot.profile === "string" && snapshot.profile.trim()
+              ? snapshot.profile.trim()
+              : undefined;
+          snapshotGen =
+            typeof snapshot.profileGeneration === "number"
+              ? snapshot.profileGeneration
+              : undefined;
+        }
         if (
           snapshot &&
           typeof snapshot.kv === "object" &&
           snapshot.kv !== null &&
           !Array.isArray(snapshot.kv)
         ) {
-          kvCache = snapshot.kv;
+          nextKv = snapshot.kv;
           readable = true;
         } else {
-          kvCache = {};
+          nextKv = {};
           readable = false;
+          failureReason = "invalid-snapshot";
         }
       } else {
         // Web mode (or partial test stub without uiStoreSnapshot): load from localStorage backup.
-        kvCache = {};
+        nextKv = {};
         try {
           const backup = localStorage.getItem(UI_STORE_BACKUP_KEY);
           if (backup === null || backup === "") {
@@ -203,46 +384,190 @@ export async function initUiStore(): Promise<void> {
           } else {
             const parsed = JSON.parse(backup);
             if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-              kvCache = parsed as Record<string, unknown>;
+              nextKv = parsed as Record<string, unknown>;
               readable = true;
             } else {
               readable = false;
+              failureReason = "invalid-snapshot";
             }
           }
-        } catch {
+        } catch (error) {
           // Corrupted or unreadable backup — keep fail-closed readable=false.
-          kvCache = {};
+          nextKv = {};
           readable = false;
+          failureReason = "snapshot-error";
+          failureError = error instanceof Error ? error.message : String(error);
         }
       }
-    } catch {
-      kvCache = {};
+    } catch (error) {
+      nextKv = {};
       readable = false;
-    } finally {
-      storeReadable = readable;
+      failureReason = "snapshot-error";
+      failureError = error instanceof Error ? error.message : String(error);
+    }
+    if (isSuperseded(snapshotProfile, snapshotGen)) {
+      if (initPromise === run) initPromise = null;
+      if (seq === loadSeq) {
+        loadingProfile = undefined;
+        loadingProfileGeneration = undefined;
+        if (!isUiStoreReady()) {
+          storeReadable = false;
+          storeState = "failed";
+          storeProfileGeneration = undefined;
+        }
+      }
+      return { ok: false, reason: "stale" };
+    }
+    if (!readable) {
+      kvCache = {};
+      storeReadable = false;
       initialized = true;
-      storeProfile = currentRuntimeProfile();
+      storeState = "failed";
+      loadingProfile = undefined;
+      loadingProfileGeneration = undefined;
+      activeReconcileLock = null;
+      syncLockMinGeneration();
+      storeProfile = snapshotProfile ?? expectedProfile ?? currentRuntimeProfile();
+      storeProfileGeneration = undefined;
       generation += 1;
       installGlobalUiStoreBridge();
       notify();
+      return { ok: false, reason: failureReason, error: failureError };
     }
+    const managedDesktop =
+      typeof window !== "undefined" &&
+      window.__HERMES_RUNTIME__?.platform === "tauri" &&
+      window.__HERMES_RUNTIME__?.connectionMode === "managed";
+    const authoritativeOwner =
+      snapshotProfile ?? (managedDesktop ? currentRuntimeProfile() : undefined);
+    if (authoritativeOwner) nextKv = { ...nextKv, "hermes.active-profile": authoritativeOwner };
+    if (options?.kvOverrides) nextKv = { ...nextKv, ...clone(options.kvOverrides) };
+    kvCache = nextKv;
+    storeReadable = true;
+    initialized = true;
+    storeState = "ready";
+    loadingProfile = undefined;
+    loadingProfileGeneration = undefined;
+    profileAuthorityUnresolved = false;
+    unresolvedMinGeneration = undefined;
+    activeReconcileLock = null;
+    syncLockMinGeneration();
+    storeProfile = authoritativeOwner ?? expectedProfile ?? currentRuntimeProfile();
+    storeProfileGeneration = snapshotGen ?? explicitNativeGen ?? currentRuntimeProfileGeneration();
+    generation += 1;
+    installGlobalUiStoreBridge();
+    notify();
+    return { ok: true, profile: storeProfile, profileGeneration: snapshotGen };
   })();
-  return initPromise;
+  initPromise = run;
+  return run;
 }
 
-export async function reloadUiStore(): Promise<void> {
-  // Flush any pending debounced writes under their captured originating profile
-  // before wiping/reloading `kvCache` for the newly active profile (#2).
+export async function initUiStore(options?: LoadUiStoreOptions): Promise<void> {
+  await loadUiStoreInternal(options);
+}
+
+export async function reloadUiStoreForProfile(
+  options?: LoadUiStoreOptions,
+): Promise<UiStoreLoadResult> {
+  const liveGen = currentRuntimeProfileGeneration();
+  const explicitGen =
+    typeof options?.expectedNativeGeneration === "number"
+      ? options.expectedNativeGeneration
+      : undefined;
+  if (
+    options?.isStale?.() ||
+    isProfileGenerationSupersededByLock(explicitGen) ||
+    (typeof explicitGen === "number" && typeof liveGen === "number" && explicitGen < liveGen)
+  ) {
+    return { ok: false, reason: "stale" };
+  }
   flushDebouncedUiWrites();
   initPromise = null;
   initialized = false;
   storeReadable = false;
-  await initUiStore();
+  storeState = "loading";
+  const pending = loadUiStoreInternal(options);
+  notify();
+  return pending;
 }
 
-/** Whether the UI store finished loading cleanly from disk/storage (false before init or after read error). */
+export async function reloadUiStore(options?: LoadUiStoreOptions): Promise<void> {
+  await reloadUiStoreForProfile(options);
+}
+
+export function beginProfileReconciliationLock(expectedNativeGen?: number, expectedProfile?: string): number | null {
+  const liveGen = currentRuntimeProfileGeneration();
+  if (
+    (typeof expectedNativeGen === "number" && typeof liveGen === "number" && liveGen > expectedNativeGen) ||
+    isProfileGenerationSupersededByLock(expectedNativeGen)
+  ) {
+    return null;
+  }
+  loadSeq += 1;
+  initPromise = null;
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
+  const token = nextReconcileLockToken++;
+  activeReconcileLock = { token, minGeneration: expectedNativeGen, expectedProfile: expectedProfile?.trim() || undefined };
+  syncLockMinGeneration();
+  notify();
+  return token;
+}
+
+/** Release the reconciliation lock ONLY if `token` still owns it (R7 P1-1/P1-2). */
+export function releaseProfileReconciliationLock(token: number | null): void {
+  if (token === null || activeReconcileLock?.token !== token) return;
+  activeReconcileLock = null;
+  syncLockMinGeneration();
+  notify();
+}
+
+export function failProfileReconciliationLock(token: number | null, expectedNativeGen?: number): boolean {
+  if (token === null) return false;
+  const liveGen = currentRuntimeProfileGeneration();
+  if (typeof expectedNativeGen === "number" && typeof liveGen === "number" && liveGen > expectedNativeGen) {
+    releaseProfileReconciliationLock(token);
+    return false;
+  }
+  if (activeReconcileLock?.token !== token) return false;
+  invalidateUiStoreForReconciliation(expectedNativeGen ?? activeReconcileLock.minGeneration);
+  return true;
+}
+
+/** Fail-closed lock when committed native transition reconciliation fails after retries (R6 P1, R8 P0). */
+export function invalidateUiStoreForReconciliation(minNativeGen?: number): void {
+  debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
+  debouncedWrites.clear();
+  initPromise = null;
+  loadSeq += 1;
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
+  storeProfileGeneration = undefined;
+  kvCache = {};
+  initialized = true;
+  storeReadable = false;
+  storeState = "failed";
+  profileAuthorityUnresolved = true;
+  if (typeof minNativeGen === "number") {
+    unresolvedMinGeneration =
+      unresolvedMinGeneration === undefined
+        ? minNativeGen
+        : Math.max(unresolvedMinGeneration, minNativeGen);
+  }
+  activeReconcileLock = null;
+  syncLockMinGeneration();
+  generation += 1;
+  installGlobalUiStoreBridge();
+  notify();
+}
+
+export function isProfileAuthorityLocked(): boolean {
+  return isReconciliationLocked() || storeState === "loading" || storeState === "failed" || isHydratedStoreMismatchedWithRuntime();
+}
+
 export function isUiStoreReady(): boolean {
-  return initialized && storeReadable;
+  return storeState === "ready" && initialized && storeReadable && !isReconciliationLocked() && !isHydratedStoreMismatchedWithRuntime();
 }
 
 export function readUiValue<T>(key: string, fallback: T): T {
@@ -277,14 +602,23 @@ export async function flushUiStore(): Promise<void> {
   }
 }
 
-export function writeUiValue(key: string, value: unknown): void {
+export function writeUiValue(key: string, value: unknown): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected write for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   kvCache[key] = clone(value);
   notify(key);
   commitPersistedKey(key, "set", value, activeStoreProfile(), true);
+  return true;
 }
 
-export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): void {
+export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected debounced write for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   kvCache[key] = clone(value);
   notify(key);
@@ -296,16 +630,26 @@ export function writeUiValueDebounced(key: string, value: unknown, delayMs = 250
     commitPersistedKey(key, "set", value, ownerProfile, generation === ownerGeneration);
   }, delayMs);
   debouncedWrites.set(key, { op: "set", value, ownerGeneration, ownerProfile, timer });
+  return true;
 }
 
-export function removeUiValue(key: string): void {
+export function removeUiValue(key: string): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected remove for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   delete kvCache[key];
   notify(key);
   commitPersistedKey(key, "remove", undefined, activeStoreProfile(), true);
+  return true;
 }
 
-export function removeUiValueDebounced(key: string, delayMs = 250): void {
+export function removeUiValueDebounced(key: string, delayMs = 250): boolean {
+  if (!canMutateUiStore()) {
+    console.warn(`[ui-store] Rejected debounced remove for "${key}" while store state is "${storeState}"`);
+    return false;
+  }
   cancelDebouncedKey(key);
   const existed = key in kvCache;
   delete kvCache[key];
@@ -318,6 +662,7 @@ export function removeUiValueDebounced(key: string, delayMs = 250): void {
     commitPersistedKey(key, "remove", undefined, ownerProfile, generation === ownerGeneration);
   }, delayMs);
   debouncedWrites.set(key, { op: "remove", ownerGeneration, ownerProfile, timer });
+  return true;
 }
 
 export function uiStoreGeneration(): number {
@@ -356,8 +701,17 @@ export function __resetUiStoreForTests(
   kvCache = clone(seed);
   initialized = options.initialized ?? true;
   storeReadable = options.readable ?? initialized;
+  storeState = !initialized ? "uninitialized" : storeReadable ? "ready" : "failed";
+  profileAuthorityUnresolved = false;
+  unresolvedMinGeneration = undefined;
+  activeReconcileLock = null;
+  syncLockMinGeneration();
   storeProfile = currentRuntimeProfile();
+  storeProfileGeneration = currentRuntimeProfileGeneration();
+  loadingProfile = undefined;
+  loadingProfileGeneration = undefined;
   generation += 1;
+  loadSeq += 1;
   initPromise = null;
   installGlobalUiStoreBridge();
   notify();
@@ -419,4 +773,7 @@ function installGlobalUiStoreBridge(): void {
   };
 }
 
+subscribeRuntimeAuthorityChanges(() => {
+  notify();
+});
 installGlobalUiStoreBridge();
