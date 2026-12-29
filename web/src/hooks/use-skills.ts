@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { ensureBackendCompatible, getVersionCheckState } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -19,6 +20,13 @@ import {
   releaseSkillSaveSlot,
   resolveOwnedSkillSaveSlot,
 } from "@/lib/skill-save-guard";
+import {
+  assertLiveSkillTargetConsistent,
+  consumeSkillVerifyContext,
+  SkillTargetConflictError,
+  verifySkillMutationTargetSync,
+  type SkillMutationVerifyContext,
+} from "@/lib/skill-target-verify";
 import { parseSkillHttpError } from "@/components/skills/skill-errors";
 import {
   BundledSkillsStatus,
@@ -64,12 +72,14 @@ export interface LockSkillInput {
   name: string;
   locked: boolean;
   profile?: string;
+  verifyContext?: SkillMutationVerifyContext;
 }
 
 export interface UpdateSkillContentInput {
   name: string;
   content: string;
   profile?: string;
+  verifyContext?: SkillMutationVerifyContext;
 }
 
 // Per-QueryClient last request start timestamps (includes mounts, manual refetches,
@@ -271,16 +281,116 @@ export function useToggleSkill(profileOverride?: string | null) {
   });
 }
 
+async function runGuardedSkillPut<T>(
+  qc: QueryClient,
+  verifyContext: SkillMutationVerifyContext | undefined,
+  path: string,
+  body: unknown,
+  parser: { parse(value: unknown): T },
+): Promise<T> {
+  if (!verifyContext) {
+    return putJSON(path, body, parser);
+  }
+
+  // Wait out any pending /api/version check BEFORE validating so /api/version
+  // network latency never creates a post-verification race window (R5 P0).
+  await ensureBackendCompatible();
+  assertLiveSkillTargetConsistent({ ...verifyContext, queryClient: qc });
+
+  // Guard the microtask yield inside transport.fetchJSON's own `await ensureBackendCompatible()`:
+  // abort immediately via AbortController if skills/markdown caches enter `fetching` or drift,
+  // or if the runtime backend changes before fetchViaElectron invokes window.hermesDesktop.request.
+  const controller = new AbortController();
+  let abortConflict: SkillTargetConflictError | null = null;
+  let cleaned = false;
+
+  const checkOrAbort = () => {
+    if (cleaned || controller.signal.aborted) return;
+    const res = verifySkillMutationTargetSync({ ...verifyContext, queryClient: qc });
+    if (!res.ok) {
+      abortConflict = new SkillTargetConflictError(res.reason, res.message, res.shouldRefetch);
+      controller.abort(abortConflict);
+    }
+  };
+
+  const unsubCache = qc.getQueryCache().subscribe((event) => {
+    const qk = event.query.queryKey;
+    if (
+      (qk[0] === "skills" && qk[1] === verifyContext.targetProfile) ||
+      (qk[0] === "skill-markdown" &&
+        qk[1] === verifyContext.targetProfile &&
+        qk[2] === verifyContext.skillName)
+    ) {
+      checkOrAbort();
+    }
+  });
+  const onRuntimeChanged = () => checkOrAbort();
+  if (typeof window !== "undefined") {
+    window.addEventListener("hermes-runtime-changed", onRuntimeChanged);
+  }
+
+  const cleanupListeners = () => {
+    if (cleaned) return;
+    cleaned = true;
+    unsubCache();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("hermes-runtime-changed", onRuntimeChanged);
+    }
+  };
+
+  try {
+    checkOrAbort();
+    if (abortConflict) throw abortConflict;
+
+    const req = fetchJSON(
+      path,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      },
+      parser,
+    );
+
+    // Disarm listeners right after fetchJSON's internal `await ensureBackendCompatible()`
+    // microtask has resumed and dispatched the PUT, so later unrelated focus refreshes
+    // while Core is writing the file never spuriously abort a legitimate in-flight PUT.
+    queueMicrotask(() => {
+      if (cleaned) return;
+      const kind = getVersionCheckState().kind;
+      if (kind !== "ok" && kind !== "deferred") {
+        void ensureBackendCompatible().then(
+          () => queueMicrotask(cleanupListeners),
+          () => cleanupListeners(),
+        );
+        return;
+      }
+      cleanupListeners();
+    });
+
+    return await req;
+  } catch (err) {
+    if (abortConflict) throw abortConflict;
+    throw err;
+  } finally {
+    cleanupListeners();
+  }
+}
+
 /** 锁定/解锁技能以防助手自动改写（Core cn.16：`PUT /api/skills/lock`）。 */
 export function useLockSkill(profileOverride?: string | null) {
   const qc = useQueryClient();
   const active = useActiveProfileName();
   const eff = profileOverride || active;
   return useMutation<SkillLockResponse, Error, LockSkillInput>({
-    mutationFn: ({ name, locked, profile }) => {
+    mutationFn: async (input) => {
+      const { name, locked, profile } = input;
+      const verifyContext = input.verifyContext ?? consumeSkillVerifyContext(input);
       const targetProfile = profile || eff;
       const wired = wireProfile(targetProfile);
-      return putJSON(
+      return runGuardedSkillPut(
+        qc,
+        verifyContext,
         withProfileQuery("/api/skills/lock", targetProfile),
         wired ? { name, locked, profile: wired } : { name, locked },
         SkillLockResponse,
@@ -302,6 +412,7 @@ export function useUpdateSkillContent(profileOverride?: string | null) {
     mutationFn: async (input) => {
       const { name, content, profile } = input;
       const saveToken = consumeSkillSaveToken(input);
+      const verifyContext = input.verifyContext ?? consumeSkillVerifyContext(input);
       const targetProfile = profile || eff;
       let ownedLocally = false;
       let slotKey: string;
@@ -330,7 +441,9 @@ export function useUpdateSkillContent(profileOverride?: string | null) {
       const wired = wireProfile(targetProfile);
       const startConnectionKey = currentCoreConnectionKey();
       try {
-        const result = await putJSON(
+        const result = await runGuardedSkillPut(
+          qc,
+          verifyContext,
           withProfileQuery("/api/skills/content", targetProfile),
           wired ? { name, content, profile: wired } : { name, content },
           SkillWriteResponse,

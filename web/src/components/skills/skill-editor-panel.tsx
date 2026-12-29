@@ -17,7 +17,13 @@ import {
   useIsSkillSaveInFlight,
   useSkillSaveUnverified404Record,
 } from "@/lib/skill-save-guard";
-import { hasSkillPathHints, verifySkillMutationTargetSync } from "@/lib/skill-target-verify";
+import {
+  attachSkillVerifyContext,
+  hasSkillPathHints,
+  SkillTargetConflictError,
+  verifySkillMutationTargetSync,
+  type SkillMutationVerifyContext,
+} from "@/lib/skill-target-verify";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import {
   clearParkedSkillDraft,
@@ -236,6 +242,32 @@ export function SkillEditorPanel({
     const startSoftGen = getProfileSwitchGeneration();
     const startConnKey = currentCoreConnectionKey();
 
+    // Fast synchronous pre-check before issuing network preflight (catches active fetching/drift immediately).
+    const preCheck = verifySkillMutationTargetSync({
+      mode: "save",
+      queryClient,
+      targetProfile,
+      skillName: targetSkill,
+      initialSkill: skill,
+      fallbackLiveSkill: skill,
+      fallbackListError: listStaleOrFailed,
+      fallbackListFetching: listFetching,
+      fallbackTargetMissing: targetMissing,
+      fallbackTargetReadOnly: targetReadOnly,
+      capturedPath,
+      loadedContentPath: latestContentPath,
+      freshPath: null,
+      startConnectionKey: startConnKey,
+      wasInitiallyEditable: !targetReadOnly,
+    });
+    if (!preCheck.ok) {
+      setSaveError(preCheck.message);
+      if (preCheck.shouldRefetch) {
+        onRefetchSkills?.();
+      }
+      return;
+    }
+
     const slot = acquireSkillSaveSlot(targetProfile, targetSkill);
     if (!slot) {
       setSaveError("该技能上一次保存尚未完成，请等待完成后再保存。");
@@ -277,14 +309,14 @@ export function SkillEditorPanel({
         return;
       }
 
-      const verification = verifySkillMutationTargetSync({
+      const verifyContext: SkillMutationVerifyContext = {
         mode: "save",
-        queryClient,
         targetProfile,
         skillName: targetSkill,
         initialSkill: skill,
         fallbackLiveSkill: latest.skill,
         fallbackListError: latest.listStaleOrFailed,
+        fallbackListFetching: latest.listFetching,
         fallbackTargetMissing: latest.targetMissing,
         fallbackTargetReadOnly: latest.targetReadOnly,
         capturedPath: latest.capturedPath,
@@ -292,6 +324,10 @@ export function SkillEditorPanel({
         freshPath,
         startConnectionKey: startConnKey,
         wasInitiallyEditable: !targetReadOnly,
+      };
+      const verification = verifySkillMutationTargetSync({
+        ...verifyContext,
+        queryClient,
       });
       if (!verification.ok) {
         setSaveError(verification.message);
@@ -312,13 +348,16 @@ export function SkillEditorPanel({
 
       putStarted = true;
       await updateContent.mutateAsync(
-        attachSkillSaveToken(
-          {
-            name: targetSkill,
-            content: draft,
-            profile: targetProfile,
-          },
-          slot.token,
+        attachSkillVerifyContext(
+          attachSkillSaveToken(
+            {
+              name: targetSkill,
+              content: draft,
+              profile: targetProfile,
+            },
+            slot.token,
+          ),
+          verifyContext,
         ),
       );
 
@@ -341,10 +380,21 @@ export function SkillEditorPanel({
         onSaved(`已保存「${displayName}」的 SKILL.md。`);
       }
     } catch (err) {
+      if (err instanceof SkillTargetConflictError) {
+        if (mountedRef.current && identityRef.current === startIdentity) {
+          setSaveError(err.message);
+          if (err.shouldRefetch) {
+            onRefetchSkills?.();
+          }
+        }
+        return;
+      }
       const { status } = parseSkillHttpError(err);
-      // Persist 404 guard before any UI liveness check so switch-away mid-PUT or preflight 404s
-      // never lose protection (idempotent with useUpdateSkillContent's mutation-layer recording).
-      if ((putStarted || !controller.signal.aborted) && status === 404) {
+      // When PUT ran with a real QueryClient, useUpdateSkillContent already recorded the 404
+      // guard and issued a single exact invalidateQueries (avoiding duplicate/aborted GETs, R5 P2).
+      // Only record & invalidate here for preflight GET 404s or mocked tests without QueryClient.
+      const mutationHandled404 = putStarted && Boolean(queryClient);
+      if ((putStarted || !controller.signal.aborted) && status === 404 && !mutationHandled404) {
         const qs = queryClient?.getQueryState<SkillInfo[]>(["skills", targetProfile]);
         markSkillSaveUnverified404ByKey(
           slot.key,
@@ -366,11 +416,7 @@ export function SkillEditorPanel({
       }
       const formatted = formatSkillContentSaveError(targetSkill, err);
       setSaveError(formatted.message);
-      if (
-        (formatted.shouldRefetch || status === 404) &&
-        (!queryClient ||
-          queryClient.getQueryState(["skills", targetProfile])?.fetchStatus !== "fetching")
-      ) {
+      if ((formatted.shouldRefetch || status === 404) && !queryClient) {
         onRefetchSkills?.();
       }
     } finally {

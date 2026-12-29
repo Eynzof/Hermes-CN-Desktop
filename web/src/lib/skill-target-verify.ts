@@ -15,6 +15,8 @@ import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
 
 export type SkillTargetVerifyFailureReason =
   | "connection_changed"
+  | "list_fetching"
+  | "content_fetching"
   | "list_error"
   | "missing"
   | "read_only"
@@ -38,6 +40,7 @@ export interface VerifySkillTargetSyncOptions {
   initialSkill: SkillInfo;
   fallbackLiveSkill?: SkillInfo | null;
   fallbackListError?: boolean;
+  fallbackListFetching?: boolean;
   fallbackTargetMissing?: boolean;
   fallbackTargetReadOnly?: boolean;
   capturedPath?: string | null;
@@ -47,6 +50,42 @@ export interface VerifySkillTargetSyncOptions {
   startCapabilityKey?: string;
   wasInitiallyEditable: boolean;
   essential?: ReadonlySet<string>;
+}
+
+export type SkillMutationVerifyContext = Omit<VerifySkillTargetSyncOptions, "queryClient">;
+
+export class SkillTargetConflictError extends Error {
+  readonly reason: SkillTargetVerifyFailureReason;
+  readonly shouldRefetch: boolean;
+
+  constructor(
+    reason: SkillTargetVerifyFailureReason,
+    message: string,
+    shouldRefetch: boolean,
+  ) {
+    super(message);
+    this.name = "SkillTargetConflictError";
+    this.reason = reason;
+    this.shouldRefetch = shouldRefetch;
+  }
+}
+
+const verifyContextByInput = new WeakMap<object, SkillMutationVerifyContext>();
+
+export function attachSkillVerifyContext<T extends object>(
+  input: T,
+  ctx: SkillMutationVerifyContext,
+): T {
+  verifyContextByInput.set(input, ctx);
+  return input;
+}
+
+export function consumeSkillVerifyContext(
+  input: object,
+): SkillMutationVerifyContext | undefined {
+  const ctx = verifyContextByInput.get(input);
+  if (ctx) verifyContextByInput.delete(input);
+  return ctx;
 }
 
 function buildEffectiveEssential(
@@ -114,8 +153,8 @@ export function hasSkillPathHints(
 /**
  * Pure synchronous pre-mutation verification directly against `QueryClient`
  * caches and `window.__HERMES_RUNTIME__` — zero reliance on React render-cycle
- * refs, closing the race window between `qc.refetchQueries(...)` / `setQueryData(...)`
- * / runtime switch and React's next commit.
+ * refs, closing the race window across `qc.refetchQueries`, `setQueryData`,
+ * in-flight fetches (`fetchStatus === "fetching"`), and runtime switches.
  */
 export function verifySkillMutationTargetSync(
   opts: VerifySkillTargetSyncOptions,
@@ -128,6 +167,7 @@ export function verifySkillMutationTargetSync(
     initialSkill,
     fallbackLiveSkill,
     fallbackListError = false,
+    fallbackListFetching = false,
     fallbackTargetMissing = false,
     fallbackTargetReadOnly = false,
     capturedPath,
@@ -155,8 +195,38 @@ export function verifySkillMutationTargetSync(
     };
   }
 
-  // 2. Synchronous QueryClient `["skills", targetProfile]` state & list lookup.
+  // 2. Synchronous QueryClient `["skills", targetProfile]` and `["skill-markdown", ...]` state check.
+  //    Never allow a mutation while either list or markdown is actively fetching (R5 P0).
   const skillsState = queryClient?.getQueryState<SkillInfo[]>(["skills", targetProfile]);
+  if (skillsState?.fetchStatus === "fetching" || (!skillsState && fallbackListFetching)) {
+    return {
+      ok: false,
+      reason: "list_fetching",
+      message:
+        mode === "save"
+          ? "技能列表正在刷新中，已暂缓保存，请等待刷新完成后重试。"
+          : "技能列表正在刷新中，已暂缓锁定操作，请等待刷新完成后重试。",
+      shouldRefetch: false,
+    };
+  }
+
+  const markdownState = queryClient?.getQueryState<SkillContentResponse>([
+    "skill-markdown",
+    targetProfile,
+    skillName,
+  ]);
+  if (markdownState?.fetchStatus === "fetching") {
+    return {
+      ok: false,
+      reason: "content_fetching",
+      message:
+        mode === "save"
+          ? "技能内容正在刷新中，已暂缓保存，请等待刷新完成后重试。"
+          : "技能内容正在刷新中，已暂缓锁定操作，请等待刷新完成后重试。",
+      shouldRefetch: false,
+    };
+  }
+
   const listErrored = skillsState ? skillsState.status === "error" : fallbackListError;
   if (listErrored) {
     return {
@@ -207,7 +277,6 @@ export function verifySkillMutationTargetSync(
       const verifiedByQc = Boolean(
         skillsState &&
           skillsState.status === "success" &&
-          skillsState.fetchStatus !== "fetching" &&
           Array.isArray(skillsState.data) &&
           (skillsState.dataUpdatedAt > unverified404.dataUpdatedAt ||
             (unverified404.dataUpdateCount !== null &&
@@ -245,15 +314,9 @@ export function verifySkillMutationTargetSync(
   //    QueryClient cached `["skill-markdown", targetProfile, skillName]`, loaded path, and fresh GET path.
   const effectiveCapturedPath =
     capturedPath ?? getParkedSkillDraft(targetProfile, skillName)?.capturedPath ?? null;
-  const cachedMarkdown = queryClient?.getQueryData<SkillContentResponse>([
-    "skill-markdown",
-    targetProfile,
-    skillName,
-  ]);
+  const cachedMarkdown = markdownState?.data;
   const cachedMarkdownPath =
     cachedMarkdown && cachedMarkdown.name === skillName ? (cachedMarkdown.path || null) : null;
-  // Prefer QueryClient's live cached markdown path over the React-render prop snapshot
-  // (falling back to loadedContentPath only when QueryClient has no entry, e.g. mocked tests).
   const effectiveMarkdownPath = cachedMarkdownPath ?? loadedContentPath ?? null;
 
   const initialPath = initialSkill.skill_file || initialSkill.source_path || null;
@@ -281,4 +344,14 @@ export function verifySkillMutationTargetSync(
   }
 
   return { ok: true, liveSkill };
+}
+
+export function assertLiveSkillTargetConsistent(
+  opts: VerifySkillTargetSyncOptions,
+): SkillInfo {
+  const result = verifySkillMutationTargetSync(opts);
+  if (!result.ok) {
+    throw new SkillTargetConflictError(result.reason, result.message, result.shouldRefetch);
+  }
+  return result.liveSkill;
 }

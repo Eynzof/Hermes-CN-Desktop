@@ -21,7 +21,16 @@ const profileState = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/transport", () => ({
-  fetchJSON: transportMocks.fetchJSON,
+  fetchJSON: (path: string, init?: RequestInit, parser?: unknown) => {
+    if (init?.method === "PUT") {
+      if (init.signal?.aborted) {
+        return Promise.reject(new DOMException("操作已取消。", "AbortError"));
+      }
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
+      return transportMocks.putJSON(path, body, parser);
+    }
+    return transportMocks.fetchJSON(path, init, parser);
+  },
   postJSON: transportMocks.postJSON,
   putJSON: transportMocks.putJSON,
   deleteJSON: transportMocks.deleteJSON,
@@ -220,8 +229,11 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
 
     const { qc } = renderWithQueryClient();
 
-    // Case 1: Legitimate lock on originally bundled skill MUST succeed.
-    await waitFor(() => expect(screen.getByRole("button", { name: /锁定防改写/ })).toBeTruthy());
+    // Case 1: Legitimate lock on originally bundled skill MUST succeed once initial markdown settles.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /锁定防改写/ })).toBeTruthy();
+      expect(qc.getQueryState(["skill-markdown", "default", "maps"])?.fetchStatus).toBe("idle");
+    });
     fireEvent.click(screen.getByRole("button", { name: /锁定防改写/ }));
     await waitFor(() => expect(transportMocks.putJSON).toHaveBeenCalledTimes(1));
     expect(transportMocks.putJSON).toHaveBeenCalledWith(

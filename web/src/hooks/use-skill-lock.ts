@@ -6,9 +6,12 @@ import { getProfileSwitchGeneration } from "@/lib/session-profile";
 import { isSkillLockable } from "@/lib/skill-origin";
 import { currentCoreCapabilityKey, currentCoreConnectionKey } from "@/lib/skill-save-guard";
 import {
+  attachSkillVerifyContext,
   hasSkillPathHints,
   isSkillEditableFromCache,
+  SkillTargetConflictError,
   verifySkillMutationTargetSync,
+  type SkillMutationVerifyContext,
 } from "@/lib/skill-target-verify";
 import {
   formatSkillLockError,
@@ -231,9 +234,8 @@ export function useSkillLockController({
       const fallbackLiveSkill = latest.skills
         ? latest.skills.find((entry) => entry.name === sk.name) ?? null
         : sk;
-      const verification = verifySkillMutationTargetSync({
+      const verifyContext: SkillMutationVerifyContext = {
         mode: "lock",
-        queryClient,
         targetProfile: owner,
         skillName: sk.name,
         initialSkill: sk,
@@ -246,6 +248,10 @@ export function useSkillLockController({
         startConnectionKey: startConnKey,
         startCapabilityKey: startCapKey,
         wasInitiallyEditable,
+      };
+      const verification = verifySkillMutationTargetSync({
+        ...verifyContext,
+        queryClient,
       });
       if (!verification.ok) {
         recordError(
@@ -259,13 +265,33 @@ export function useSkillLockController({
         return;
       }
 
-      await lockSkill.mutateAsync({
-        name: sk.name,
-        locked: nextLocked,
-        profile: owner,
-      });
+      await lockSkill.mutateAsync(
+        attachSkillVerifyContext(
+          {
+            name: sk.name,
+            locked: nextLocked,
+            profile: owner,
+          },
+          verifyContext,
+        ),
+      );
     } catch (err) {
       if (!mountedRef.current) return;
+      if (err instanceof SkillTargetConflictError) {
+        recordError(
+          "skill",
+          err.message,
+          err.reason === "connection_changed" ? currentCoreCapabilityKey() : startCapKey,
+        );
+        if (
+          err.shouldRefetch &&
+          managedProfileRef.current === owner &&
+          scopeGenerationRef.current === startGen
+        ) {
+          void refetch();
+        }
+        return;
+      }
       const { message, unsupported, shouldRefetch } = formatSkillLockError(sk.name, nextLocked, err);
       if (unsupported) {
         setUnsupportedConnections((prev) => {
