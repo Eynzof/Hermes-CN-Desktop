@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { SkillInfo } from "@hermes/protocol";
 import { fetchSkillContentFresh, useLockSkill } from "@/hooks/use-skills";
+import { getProfileSwitchGeneration } from "@/lib/session-profile";
 import { detectSkillPathConflict, isSkillLockable } from "@/lib/skill-origin";
 import { currentCoreCapabilityKey } from "@/lib/skill-save-guard";
+import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
 import {
   formatSkillLockError,
   isUnsupportedLockEndpointError,
@@ -13,6 +15,8 @@ export interface UseSkillLockControllerOptions {
   scope: string | null;
   managedProfileName: string;
   selectedSkillName: string | null;
+  skills?: readonly SkillInfo[];
+  listStaleOrFailed?: boolean;
   refetch: () => Promise<unknown> | void;
 }
 
@@ -29,6 +33,8 @@ export function useSkillLockController({
   scope,
   managedProfileName,
   selectedSkillName,
+  skills,
+  listStaleOrFailed = false,
   refetch,
 }: UseSkillLockControllerOptions) {
   const lockSkill = useLockSkill(scope);
@@ -52,6 +58,21 @@ export function useSkillLockController({
     managedProfileRef.current = managedProfileName;
     scopeGenerationRef.current += 1;
   }
+
+  const latestRef = useRef({
+    skills,
+    managedProfileName,
+    connectionKey,
+    listStaleOrFailed,
+    scopeGeneration: scopeGenerationRef.current,
+  });
+  latestRef.current = {
+    skills,
+    managedProfileName,
+    connectionKey,
+    listStaleOrFailed,
+    scopeGeneration: scopeGenerationRef.current,
+  };
 
   const [pendingLockKeys, setPendingLockKeys] = useState<ReadonlySet<string>>(() => new Set());
   const pendingLockKeysRef = useRef<Set<string>>(new Set());
@@ -103,6 +124,7 @@ export function useSkillLockController({
 
     const nextLocked = !Boolean(sk.locked);
     const startGen = scopeGenerationRef.current;
+    const startSoftGen = getProfileSwitchGeneration();
 
     const recordError = (entryScope: "skill" | "connection", message: string) => {
       setLockErrors((prev) => [
@@ -134,23 +156,54 @@ export function useSkillLockController({
     verifyControllersRef.current.add(controller);
 
     try {
-      // P0 live pre-lock verification: whenever any canonical path exists (list, loaded, or captured),
-      // verify live GET /api/skills/content and FAIL CLOSED on any mismatch or verification error
-      // (including 405 / network errors — never fall through to PUT /api/skills/lock).
+      // P0 live pre-lock verification + post-await re-verification against latest list/profile state (R3 P0).
       if (sk.skill_file || sk.source_path || capturedEditPath || loadedContentPath) {
         try {
           const fresh = await fetchSkillContentFresh(sk.name, owner, controller.signal);
-          if (!mountedRef.current || controller.signal.aborted) return;
+          const latest = latestRef.current;
+          if (
+            !mountedRef.current ||
+            controller.signal.aborted ||
+            latest.managedProfileName !== owner ||
+            latest.scopeGeneration !== startGen ||
+            getProfileSwitchGeneration() !== startSoftGen ||
+            latest.connectionKey !== startConn
+          ) {
+            return;
+          }
+          if (latest.listStaleOrFailed) {
+            recordError("skill", "校验期间技能列表刷新失败，已中止锁定操作，请刷新列表后重试。");
+            return;
+          }
+          const liveSkill = latest.skills
+            ? latest.skills.find((entry) => entry.name === sk.name) ?? null
+            : sk;
+          if (!liveSkill) {
+            recordError("skill", `校验期间技能「${sk.name}」已不在当前档案列表中，已中止锁定操作。`);
+            void refetch();
+            return;
+          }
+          const liveCapturedPath =
+            capturedEditPath ?? getParkedSkillDraft(owner, sk.name)?.capturedPath ?? null;
           const liveConflict =
-            detectSkillPathConflict(sk, fresh.path, capturedEditPath) ??
+            detectSkillPathConflict(liveSkill, fresh.path, liveCapturedPath) ??
+            detectSkillPathConflict(sk, fresh.path, liveCapturedPath) ??
+            detectSkillPathConflict(
+              liveSkill,
+              sk.skill_file || sk.source_path,
+              liveCapturedPath,
+            ) ??
             (loadedContentPath
-              ? detectSkillPathConflict({ skill_file: loadedContentPath }, fresh.path, capturedEditPath)
+              ? detectSkillPathConflict(liveSkill, loadedContentPath, liveCapturedPath) ??
+                detectSkillPathConflict(
+                  { skill_file: loadedContentPath },
+                  fresh.path,
+                  liveCapturedPath,
+                )
               : null);
           if (liveConflict) {
             recordError("skill", liveConflict);
-            if (managedProfileRef.current === owner && scopeGenerationRef.current === startGen) {
-              void refetch();
-            }
+            void refetch();
             return;
           }
         } catch (verifyErr) {

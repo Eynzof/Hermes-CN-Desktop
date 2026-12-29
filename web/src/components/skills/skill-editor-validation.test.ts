@@ -47,6 +47,24 @@ describe("validateSkillMarkdownDraft", () => {
     });
   });
 
+  it("handles Unicode whitespace (NBSP \\u00A0 / ideographic \\u3000) on opening/closing fences just like Core Python strip() (R3 P1-2)", () => {
+    const nbspCloseOff = "--- # frontmatter\nname: off\ndescription: x\n---\u00A0\nbody";
+    const res1 = validateSkillMarkdownDraft(nbspCloseOff);
+    expect(res1.blockingError).toBeTruthy();
+    expect(res1.blockingError).toContain("name");
+
+    const nbspBothOff = "---\u00A0\nname: off\ndescription: x\n---\u3000\nbody";
+    const res2 = validateSkillMarkdownDraft(nbspBothOff);
+    expect(res2.blockingError).toBeTruthy();
+    expect(res2.blockingError).toContain("name");
+
+    const nbspValid = "---\u00A0\nname: my-skill\ndescription: Valid.\n---\u00A0\n# Body\n";
+    expect(validateSkillMarkdownDraft(nbspValid)).toEqual({
+      blockingError: null,
+      warnings: [],
+    });
+  });
+
   it("treats PyYAML 1.1 non-octal 08/09 scalars as valid strings and compares exact raw names without trimming trailing spaces (R2 P2-2)", () => {
     for (const validPyYamlStr of ["08", "09", "089", "-08", "+09"]) {
       const doc = `---\nname: ${validPyYamlStr}\ndescription: Valid.\n---\n# Body\n`;

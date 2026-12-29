@@ -20,10 +20,20 @@ interface FrontmatterSplit {
   body: string;
 }
 
+// Matches Python `str.strip()` / `re.compile(r'\n---\s*\n')` Unicode whitespace
+// (including NBSP `\u00A0`, ideographic space `\u3000`, control separators `\u001C-\u001F`, NEL `\u0085`).
+const PY_STRIP_EDGE_RE =
+  /^[\s\u001c-\u001f\u0085\ufeff]+|[\s\u001c-\u001f\u0085\ufeff]+$/gu;
+
+function pyStrip(text: string): string {
+  return text.replace(PY_STRIP_EDGE_RE, "");
+}
+
 /**
  * Aligns with Core `tools/skill_manager_tool.py::_validate_frontmatter`:
  * strips optional UTF-8 BOM, checks leading `---` (preserving inline comments
- * like `--- # frontmatter`), and locates the closing `---` line.
+ * like `--- # frontmatter` and Unicode whitespace), and locates the closing
+ * `---` line matching Python `strip()` / `\s*` Unicode whitespace semantics.
  */
 function splitFrontmatter(content: string): FrontmatterSplit {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
@@ -31,16 +41,36 @@ function splitFrontmatter(content: string): FrontmatterSplit {
     return { hasFrontmatter: false, closed: false, frontmatterText: "", body: normalized };
   }
   const afterOpen = normalized.slice(3);
-  const closing = afterOpen.match(/\r?\n---[ \t]*(?:\r?\n|$)/);
-  if (!closing || closing.index === undefined) {
+  const firstNewline = afterOpen.indexOf("\n");
+  if (firstNewline === -1) {
     return { hasFrontmatter: true, closed: false, frontmatterText: afterOpen, body: "" };
   }
-  return {
-    hasFrontmatter: true,
-    closed: true,
-    frontmatterText: afterOpen.slice(0, closing.index),
-    body: afterOpen.slice(closing.index + closing[0].length),
-  };
+
+  const rawFirstLine = afterOpen.slice(0, firstNewline);
+  const cleanFirstLine = pyStrip(rawFirstLine) === "" ? "" : rawFirstLine;
+
+  let cursor = firstNewline + 1;
+  while (cursor <= afterOpen.length) {
+    const nextNewline = afterOpen.indexOf("\n", cursor);
+    const lineEnd = nextNewline === -1 ? afterOpen.length : nextNewline;
+    const rawLine = afterOpen.slice(cursor, lineEnd);
+    const lineNoCr = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (lineNoCr.startsWith("---") && pyStrip(lineNoCr.slice(3)) === "") {
+      const middle = afterOpen.slice(firstNewline, cursor);
+      const frontmatterText = `${cleanFirstLine}${middle}`;
+      const body = nextNewline === -1 ? "" : afterOpen.slice(nextNewline + 1);
+      return {
+        hasFrontmatter: true,
+        closed: true,
+        frontmatterText,
+        body,
+      };
+    }
+    if (nextNewline === -1) break;
+    cursor = nextNewline + 1;
+  }
+
+  return { hasFrontmatter: true, closed: false, frontmatterText: afterOpen, body: "" };
 }
 
 // In PyYAML 1.1, plain leading-zero digit tokens containing 8 or 9 (e.g. `08`, `09`, `089`, `-08`)

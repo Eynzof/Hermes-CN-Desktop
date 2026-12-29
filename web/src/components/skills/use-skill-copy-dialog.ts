@@ -16,14 +16,16 @@ export function suggestedSkillCopyName(source: string, existing: readonly string
 
 export interface UseSkillCopyDialogOptions {
   scope: string | null;
+  effectiveProfile: string;
   skills: readonly SkillInfo[] | undefined;
   builtin: readonly SkillInfo[];
   refetch: () => Promise<unknown> | void;
-  onCopied: (name: string, copiedScope: string | null) => void;
+  onCopied: (name: string, copiedEffectiveProfile: string) => void;
 }
 
 export function useSkillCopyDialog({
   scope,
+  effectiveProfile,
   skills,
   builtin,
   refetch,
@@ -36,12 +38,19 @@ export function useSkillCopyDialog({
   const [validationError, setValidationError] = useState("");
 
   const mountedRef = useRef(true);
-  const scopeRef = useRef(scope);
+  const effectiveProfileRef = useRef(effectiveProfile);
   const sessionGenRef = useRef(0);
-  if (scopeRef.current !== scope) {
-    scopeRef.current = scope;
+  if (effectiveProfileRef.current !== effectiveProfile) {
+    effectiveProfileRef.current = effectiveProfile;
     sessionGenRef.current += 1;
   }
+
+  useEffect(() => {
+    setOpen(false);
+    setValidationError("");
+    copyBuiltinSkill.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveProfile]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -99,7 +108,7 @@ export function useSkillCopyDialog({
       return;
     }
     const startGen = sessionGenRef.current;
-    const startScope = scope;
+    const startEffectiveProfile = effectiveProfile;
     setValidationError("");
     try {
       await copyBuiltinSkill.mutateAsync({
@@ -107,12 +116,23 @@ export function useSkillCopyDialog({
         name,
         category: source.category,
       });
+      if (
+        !mountedRef.current ||
+        sessionGenRef.current !== startGen ||
+        effectiveProfileRef.current !== startEffectiveProfile
+      ) {
+        return;
+      }
       await refetch();
-      if (!mountedRef.current || sessionGenRef.current !== startGen || scopeRef.current !== startScope) {
+      if (
+        !mountedRef.current ||
+        sessionGenRef.current !== startGen ||
+        effectiveProfileRef.current !== startEffectiveProfile
+      ) {
         return;
       }
       setOpen(false);
-      onCopied(name, startScope);
+      onCopied(name, startEffectiveProfile);
     } catch {
       // Mutation state renders the backend's validated error inside CopySkillDialog.
     }

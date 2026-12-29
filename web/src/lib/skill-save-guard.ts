@@ -40,6 +40,7 @@ interface ActiveSaveSlot {
 
 const activeSaveSlots = new Map<string, ActiveSaveSlot>();
 const latestSeqByKey = new Map<string, number>();
+const unverified404RecordedAt = new Map<string, number>();
 const ownedTokensByInput = new WeakMap<object, symbol>();
 const listeners = new Set<() => void>();
 
@@ -128,8 +129,47 @@ export function useIsSkillSaveInFlight(profile: string, skillName: string): bool
   );
 }
 
+/**
+ * Records that saving `(profile, skillName)` returned 404 at the given
+ * `recordedDataUpdatedAt` baseline. Persists across component unmounts and
+ * profile switches until a newer list refresh completes cleanly.
+ */
+export function markSkillSaveUnverified404(
+  profile: string,
+  skillName: string,
+  recordedDataUpdatedAt: number,
+): void {
+  const key = skillSaveSlotKey(profile, skillName);
+  unverified404RecordedAt.set(key, recordedDataUpdatedAt);
+  notify();
+}
+
+export function clearSkillSaveUnverified404(profile: string, skillName: string): void {
+  const key = skillSaveSlotKey(profile, skillName);
+  if (unverified404RecordedAt.delete(key)) {
+    notify();
+  }
+}
+
+export function isSkillSaveUnverified404(profile: string, skillName: string): boolean {
+  return unverified404RecordedAt.has(skillSaveSlotKey(profile, skillName));
+}
+
+export function useSkillSaveUnverified404RecordedAt(
+  profile: string,
+  skillName: string,
+): number | null {
+  const key = skillSaveSlotKey(profile, skillName);
+  return useSyncExternalStore(
+    subscribe,
+    () => unverified404RecordedAt.get(key) ?? null,
+    () => null,
+  );
+}
+
 export function __resetSkillSaveGuardForTests(): void {
   activeSaveSlots.clear();
   latestSeqByKey.clear();
+  unverified404RecordedAt.clear();
   notify();
 }

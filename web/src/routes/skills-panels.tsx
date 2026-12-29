@@ -207,6 +207,7 @@ export interface SkillDetailProps {
   editingSeed?: EditingSkillTarget | null;
   targetMissing?: boolean;
   listStaleOrFailed?: boolean;
+  listFetching?: boolean;
   listDataUpdatedAt?: number;
   deletable?: boolean;
   deleteBlockReason?: string | null;
@@ -230,6 +231,7 @@ export function SkillDetail({
   editingSeed = null,
   targetMissing = false,
   listStaleOrFailed = false,
+  listFetching = false,
   listDataUpdatedAt = 0,
   deletable = false,
   deleteBlockReason = null,
@@ -578,6 +580,7 @@ export function SkillDetail({
               targetMissing={targetMissing}
               targetReadOnly={targetReadOnly}
               listStaleOrFailed={listStaleOrFailed}
+              listFetching={listFetching}
               listDataUpdatedAt={listDataUpdatedAt}
               restoredFromPark={editingSeed.restoredFromPark}
               onDirtyChange={onEditorDirtyChange ?? (() => {})}

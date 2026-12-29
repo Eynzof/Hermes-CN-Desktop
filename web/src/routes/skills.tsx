@@ -177,6 +177,8 @@ export function SkillsRoute() {
   const selectedFromQuery = searchParams.get("skill");
 
   const managedProfileName = scope || active;
+  const managedProfileRef = useRef(managedProfileName);
+  managedProfileRef.current = managedProfileName;
   const {
     handleToggleSkill,
     isSkillTogglePending,
@@ -247,11 +249,12 @@ export function SkillsRoute() {
 
   const copyDialog = useSkillCopyDialog({
     scope,
+    effectiveProfile: managedProfileName,
     skills,
     builtin,
     refetch,
-    onCopied: (name, copiedScope) => {
-      if (copiedScope !== scope) return;
+    onCopied: (name, copiedProfile) => {
+      if (copiedProfile !== managedProfileRef.current) return;
       if (editorDirtyRef.current) {
         setUserActionMessage({
           tone: "ok",
@@ -409,6 +412,8 @@ export function SkillsRoute() {
     scope,
     managedProfileName,
     selectedSkillName: selected?.name ?? null,
+    skills: effectiveSkills,
+    listStaleOrFailed: isError,
     refetch,
   });
 
@@ -739,6 +744,7 @@ export function SkillsRoute() {
               editingSeed={activeEditingTarget?.skill.name === selected.name ? activeEditingTarget : null}
               targetMissing={editingTargetMissing && activeEditingTarget?.skill.name === selected.name}
               listStaleOrFailed={isError}
+              listFetching={isFetching}
               listDataUpdatedAt={dataUpdatedAt ?? 0}
               deletable={tab === "user" && !editingTargetMissing && isSkillDeletable(selected, essential)}
               deleteBlockReason={tab === "user" ? skillDeleteBlockReason(selected, essential) : null}
