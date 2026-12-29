@@ -23,7 +23,8 @@
 .catalogScroll {
   max-height: 540px;
   overflow-y: auto;
-  padding-right: var(--h-space-1);
+  overflow-x: hidden;
+  padding: 4px var(--h-space-2) 4px 4px;
   display: flex;
   flex-direction: column;
   gap: var(--h-space-4);

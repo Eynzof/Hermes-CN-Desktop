@@ -7,17 +7,6 @@
   overflow: hidden;
 }
 
-.headerStat {
-  font-size: 12px;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-variant-numeric: tabular-nums;
-}
-
-.headerStatValue {
-  color: var(--h-text);
-}
-
 .filters {
   width: 100%;
   box-sizing: border-box;
@@ -54,6 +43,7 @@
   height: 24px;
   padding: 0 12px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--h-text-2);
   border: 0;
   border-radius: var(--h-radius-xs);
@@ -250,6 +240,7 @@
 .popBody {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px 0;
 }
 
@@ -383,6 +374,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px var(--h-page-content-gutter-x) 32px;
 }
 
@@ -658,14 +650,14 @@
 }
 
 .sourceChip[data-tone="tui"] {
-  color: color-mix(in srgb, #22c55e 45%, var(--h-text));
-  background: color-mix(in srgb, #22c55e 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-green-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-green-500) 16%, transparent);
   font-family: var(--h-font-mono);
 }
 
 .sourceChip[data-tone="web"] {
-  color: color-mix(in srgb, #5a89ff 45%, var(--h-text));
-  background: color-mix(in srgb, #5a89ff 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-600) 14%, transparent);
 }
 
 .sourceChip[data-tone="mobile"] {
@@ -674,53 +666,53 @@
 }
 
 .sourceChip[data-tone="dashboard"] {
-  color: color-mix(in srgb, #f0a040 45%, var(--h-text));
-  background: color-mix(in srgb, #f0a040 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-amber-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-amber-500) 16%, transparent);
 }
 
 .sourceChip[data-tone="wechat"] {
-  color: color-mix(in srgb, #07c160 45%, var(--h-text));
-  background: color-mix(in srgb, #07c160 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-green-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-green-600) 16%, transparent);
 }
 
 .sourceChip[data-tone="feishu"] {
-  color: color-mix(in srgb, #3370ff 45%, var(--h-text));
-  background: color-mix(in srgb, #3370ff 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-600) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-600) 14%, transparent);
 }
 
 .sourceChip[data-tone="tg"] {
-  color: color-mix(in srgb, #229ed9 45%, var(--h-text));
-  background: color-mix(in srgb, #229ed9 16%, transparent);
+  color: color-mix(in srgb, var(--h-color-sky-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-sky-500) 16%, transparent);
 }
 
 .sourceChip[data-tone="slack"] {
-  color: color-mix(in srgb, #6b3fa0 45%, var(--h-text));
-  background: color-mix(in srgb, #6b3fa0 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-plum-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-plum-500) 14%, transparent);
 }
 
 .sourceChip[data-tone="discord"] {
-  color: color-mix(in srgb, #5865f2 45%, var(--h-text));
-  background: color-mix(in srgb, #5865f2 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-700) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-700) 14%, transparent);
 }
 
 .sourceChip[data-tone="whatsapp"] {
-  color: color-mix(in srgb, #25d366 45%, var(--h-text));
-  background: color-mix(in srgb, #25d366 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-green-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-green-500) 14%, transparent);
 }
 
 .sourceChip[data-tone="dingtalk"] {
-  color: color-mix(in srgb, #1d6cd0 45%, var(--h-text));
-  background: color-mix(in srgb, #1d6cd0 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-500) 14%, transparent);
 }
 
 .sourceChip[data-tone="wecom"] {
-  color: color-mix(in srgb, #267ef0 45%, var(--h-text));
-  background: color-mix(in srgb, #267ef0 14%, transparent);
+  color: color-mix(in srgb, var(--h-color-blue-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-blue-500) 14%, transparent);
 }
 
 .sourceChip[data-tone="qq"] {
-  color: color-mix(in srgb, #eb1923 45%, var(--h-text));
-  background: color-mix(in srgb, #eb1923 12%, transparent);
+  color: color-mix(in srgb, var(--h-color-red-500) 45%, var(--h-text));
+  background: color-mix(in srgb, var(--h-color-red-500) 12%, transparent);
 }
 
 .sourceChip[data-tone="custom"] {

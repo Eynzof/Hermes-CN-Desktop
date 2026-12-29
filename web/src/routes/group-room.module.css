@@ -147,24 +147,25 @@
 
 .collabToggleBtn {
   height: 36px;
-  padding: 0 12px;
+  min-width: 36px;
+  padding: 0;
   border: 1px solid var(--h-line);
   border-radius: 10px;
   background: color-mix(in srgb, var(--h-bg-elevated) 95%, transparent);
   box-shadow: var(--h-shadow-rest);
   color: var(--h-text-2);
-  font-family: var(--h-font-ui);
-  font-size: 12px;
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 4px;
   cursor: pointer;
   flex-shrink: 0;
-  white-space: nowrap;
   -webkit-app-region: no-drag;
   transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+}
+
+.collabToggleBtn[data-has-badge="true"] {
+  padding: 0 8px;
 }
 
 .collabToggleBtn:hover {

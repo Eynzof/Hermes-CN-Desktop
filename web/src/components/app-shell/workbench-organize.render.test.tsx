@@ -144,9 +144,13 @@ describe("侧栏未归类分割线、折叠胶囊与一键整理闭环 (H153)", 
     fireEvent.click(screen.getByTestId("uncategorized-new-chat-btn"));
     expect(screen.getByTestId("loc").textContent).toBe("/");
 
-    // Clicking chevron expands back
-    fireEvent.click(screen.getByTestId("uncategorized-chevron-btn"));
+    // Clicking chevron expands back (P0-3: uses unified CollapsibleChevron)
+    const chevronBtn = screen.getByTestId("uncategorized-chevron-btn");
+    const chevronIcon = chevronBtn.querySelector('[data-collapsible-chevron="true"]');
+    expect(chevronIcon?.getAttribute("data-open")).toBe("false");
+    fireEvent.click(chevronBtn);
     expect(screen.getByTestId("uncategorized-divider").getAttribute("data-collapsed")).toBe("false");
+    expect(chevronIcon?.getAttribute("data-open")).toBe("true");
     expect(screen.getByTitle("Codex 6.3 Astra 降质核验")).toBeTruthy();
   });
 

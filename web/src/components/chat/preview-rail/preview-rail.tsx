@@ -58,6 +58,11 @@ const TerminalTab = lazy(() =>
 );
 import { PanelResizeHandle, usePanelWidth } from "../panel-resize";
 import { runtime } from "@/lib/runtime";
+import {
+  hasBlockingOverlay,
+  isEditableTarget,
+  registerGlobalShortcut,
+} from "@/lib/shortcut-registry";
 import shellStyles from "./preview-rail-shell.module.css";
 import s from "./preview-rail.module.css";
 
@@ -90,16 +95,25 @@ interface PreviewRailProps {
 
 const DEFAULT_RAIL_WIDTH = 480;
 const WIDE_RAIL_TARGET = 920;
+const MIN_CHAT_COLUMN_WIDTH = 360;
+const MIN_CLAMPED_RAIL_WIDTH = 240;
+
+export function clampRailWidth(desiredWidth: number, hostWidth?: number): number {
+  if (typeof hostWidth !== "number" || !Number.isFinite(hostWidth) || hostWidth <= 0) {
+    return desiredWidth;
+  }
+  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, hostWidth - MIN_CHAT_COLUMN_WIDTH);
+  return Math.min(desiredWidth, maxAllowed);
+}
 
 function safeWideRailWidth(hostWidth?: number): number {
+  if (typeof hostWidth === "number" && Number.isFinite(hostWidth) && hostWidth > 0) {
+    return clampRailWidth(WIDE_RAIL_TARGET, hostWidth);
+  }
   const containerWidth =
-    hostWidth && hostWidth > 0
-      ? hostWidth
-      : typeof window !== "undefined"
-        ? window.innerWidth
-        : WIDE_RAIL_TARGET;
-  const minChatWidth = containerWidth >= 1260 ? 360 : containerWidth >= 1000 ? 300 : 260;
-  const maxAllowed = Math.max(DEFAULT_RAIL_WIDTH, containerWidth - minChatWidth);
+    typeof window !== "undefined" ? window.innerWidth : WIDE_RAIL_TARGET;
+  const minChatWidth = containerWidth >= 1260 ? MIN_CHAT_COLUMN_WIDTH : containerWidth >= 1000 ? 300 : 260;
+  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, containerWidth - minChatWidth);
   return Math.min(WIDE_RAIL_TARGET, maxAllowed);
 }
 
@@ -127,6 +141,7 @@ export function PreviewRail({
   open,
   active,
   onSelect,
+  onClose,
   traceTab,
   subagentTab,
   findTab,
@@ -141,8 +156,9 @@ export function PreviewRail({
 
   const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
   const [isWide, setIsWide] = useState(false);
+  const [hostWidth, setHostWidth] = useState<number | undefined>(undefined);
   const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
-  const targetWidth = isWide ? wideWidth : draggedWidth;
+  const targetWidth = clampRailWidth(isWide ? wideWidth : draggedWidth, hostWidth);
 
   const [motionState, setMotionState] = useState(() =>
     createInitialRailMotionState({
@@ -213,10 +229,15 @@ export function PreviewRail({
   };
 
   useEffect(() => {
-    if (!isWide || typeof window === "undefined") return;
+    if (!isOpen || typeof window === "undefined") return;
     const sync = () => {
       const parentWidth = shellRef.current?.parentElement?.clientWidth;
-      setWideWidth(safeWideRailWidth(parentWidth));
+      if (parentWidth && parentWidth > 0) {
+        setHostWidth(parentWidth);
+      }
+      if (isWide) {
+        setWideWidth(safeWideRailWidth(parentWidth));
+      }
     };
     sync();
     window.addEventListener("resize", sync);
@@ -228,7 +249,26 @@ export function PreviewRail({
       window.removeEventListener("resize", sync);
       ro?.disconnect();
     };
-  }, [isWide]);
+  }, [isOpen, isWide]);
+
+  useEffect(() => {
+    if (!isOpen || !onClose) return;
+    return registerGlobalShortcut({
+      id: "preview-rail.escape",
+      priority: 10,
+      allowInEditable: false,
+      handler: (event) => {
+        if (event.key !== "Escape") return;
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented) return;
+        if (isEditableTarget(document.activeElement)) return;
+        if (hasBlockingOverlay()) return;
+        event.preventDefault();
+        onClose();
+        return true;
+      },
+    });
+  }, [isOpen, onClose]);
 
   // Safety fallback when transitionend is suppressed (background tab, jsdom, or zero-delta).
   useEffect(() => {

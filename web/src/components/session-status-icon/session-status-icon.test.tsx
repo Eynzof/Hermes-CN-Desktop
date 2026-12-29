@@ -118,4 +118,23 @@ describe("SessionStatusIcon", () => {
     expect(iconCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);
     expect(iconCss).toContain("animation: none;");
   });
+
+  it("UI-11: disables spin animation by default when decorative=true while keeping live running icons animated", () => {
+    const { container, rerender } = render(<SessionStatusIcon status="running" decorative />);
+    const decorativeSlot = container.firstElementChild as HTMLElement;
+    const decorativeSvg = decorativeSlot.querySelector("svg")!;
+    expect(decorativeSlot.getAttribute("data-animated")).toBe("false");
+    expect(decorativeSvg.getAttribute("class") ?? "").not.toContain("runningGlyph");
+
+    rerender(<SessionStatusIcon status="running" />);
+    const liveSlot = container.firstElementChild as HTMLElement;
+    const liveSvg = liveSlot.querySelector("svg")!;
+    expect(liveSlot.getAttribute("data-animated")).toBe("true");
+    expect(liveSvg.getAttribute("class") ?? "").toContain("runningGlyph");
+
+    rerender(<SessionStatusIcon status="running" decorative animated />);
+    const forcedSlot = container.firstElementChild as HTMLElement;
+    expect(forcedSlot.getAttribute("data-animated")).toBe("true");
+    expect(forcedSlot.querySelector("svg")?.getAttribute("class") ?? "").toContain("runningGlyph");
+  });
 });

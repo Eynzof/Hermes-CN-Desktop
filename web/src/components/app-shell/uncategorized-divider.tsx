@@ -1,11 +1,10 @@
 import {
   AiSkillsIcon,
-  CtrlChevronDownIcon,
-  CtrlChevronRightIcon,
   CtrlCloseIcon,
   CtrlPlusIcon,
   SysWarnIcon,
 } from "@hermes/icons";
+import { CollapsibleChevron } from "@/components/ui/collapsible";
 import s from "./uncategorized-divider.module.css";
 
 export interface UncategorizedDividerProps {
@@ -146,11 +145,7 @@ export function UncategorizedDivider({
           title={collapseLabel}
           onClick={onToggleCollapsed}
         >
-          {collapsed ? (
-            <CtrlChevronRightIcon size={12} aria-hidden="true" />
-          ) : (
-            <CtrlChevronDownIcon size={12} aria-hidden="true" />
-          )}
+          <CollapsibleChevron open={!collapsed} size={12} />
         </button>
       </div>
     </div>

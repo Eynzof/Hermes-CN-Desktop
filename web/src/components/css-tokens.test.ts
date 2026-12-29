@@ -19,3 +19,35 @@ it.each([
   expect(rule).toContain(`${property}: var(${token});`);
   expect(definitions).toContain(`${token}:`);
 });
+
+it("P1-4/P1-5/P2-10/UI-02/03/07/10/14: enforces desktop visual/token contracts", () => {
+  const semantic = css(`${shared}/tokens/semantic.css`);
+  expect(semantic).not.toContain('data-theme="dracula"');
+  expect(semantic).not.toContain('data-theme="catppuccin-mocha"');
+
+  for (const mod of [
+    "../routes/history",
+    "../routes/project-detail",
+    "../routes/settings-webapp-access",
+    "../routes/console",
+  ]) {
+    expect(css(`${mod}.module.css`)).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  }
+
+  const railCss = css("chat/preview-rail/preview-rail.module.css");
+  expect(railCss.split(".wideToggle {")[1]?.split("}")[0]).toContain("background: var(--h-bg-elevated);");
+  expect(railCss.split(".iconBtn {")[1]?.split("}")[0]).toContain("background: var(--h-bg-elevated);");
+
+  const detailCss = css("../routes/detail.module.css");
+  expect(detailCss.split(".composerBackdrop {")[1]?.split("}")[0]).toContain("mask-image:");
+
+  expect(css("../routes/im-onboarding.module.css")).toContain("@media (max-width: 1232px)");
+  expect(css("settings/settings-moa-panel.module.css")).toContain("@container section-body (max-width: 820px)");
+
+  const hubCss = css("settings/capability-hub.module.css");
+  expect(hubCss.split(".row {")[1]?.split("}")[0]).toContain("padding: var(--h-space-3) 0;");
+  expect(hubCss.split(".choiceGrid {")[1]?.split("}")[0]).toContain("minmax(320px, 1fr)");
+
+  const topBarCss = css("top-bar/top-bar.module.css");
+  expect(topBarCss.split(".sub {")[1]?.split("}")[0]).toContain("max-width: none;");
+});

@@ -81,6 +81,7 @@
   min-width: 52px;
   padding: 8px 12px;
   background: transparent;
+  font-weight: 500;
 }
 
 .periods button:hover,
@@ -92,7 +93,7 @@
   color: var(--h-text);
   background: var(--h-bg-thumb);
   box-shadow: var(--h-shadow-thumb);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .refreshButton {

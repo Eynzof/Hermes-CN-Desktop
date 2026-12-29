@@ -283,7 +283,7 @@ describe("H177/H180 advanced IA routing, splits, and backward compatibility", ()
     expect(screen.getByTestId("loc").textContent).toBe("/updates?advanced=1");
     expect(screen.getByRole("heading", { name: "软件更新" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "关于" })).toBeNull();
-    expect(screen.getByText("高级更新选项").closest("details")?.open).toBe(true);
+    expect(screen.getByTestId("updates-advanced-toggle").getAttribute("aria-expanded")).toBe("true");
 
     cleanup();
     renderWithRoutes("/logs?file=errors&level=ERROR&lines=200");

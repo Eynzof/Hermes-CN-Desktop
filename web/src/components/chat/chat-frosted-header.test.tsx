@@ -72,6 +72,9 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
     expect(cluster.contains(globalCapsule)).toBe(true);
     expect(cluster.contains(moreBtn)).toBe(true);
     expect(cluster.contains(previewBtn)).toBe(true);
+    // P0-2: Popover trigger must not carry colliding native HTML title
+    expect(moreBtn.getAttribute("title")).toBeNull();
+    expect(moreBtn.getAttribute("aria-label")).toBe("会话选项");
 
     // Verify exact DOM order left-to-right: globalCapsule -> moreBtn -> previewBtn
     expect(

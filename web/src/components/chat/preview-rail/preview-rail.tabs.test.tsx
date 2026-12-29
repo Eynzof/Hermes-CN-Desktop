@@ -11,7 +11,7 @@ import { MessageTimeline } from "../message-timeline";
 import { SubagentChatContext } from "../subagent-panel";
 import { CliDelegationCard } from "../cli-delegation-card";
 import { ToolActivity } from "../tool-trace";
-import { PreviewRail } from "./preview-rail";
+import { clampRailWidth, PreviewRail } from "./preview-rail";
 
 afterEach(() => {
   cleanup();
@@ -205,5 +205,68 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     fireEvent.pointerUp(window);
     expect(panel.getAttribute("data-resizing")).toBeNull();
     expect(handle.getAttribute("data-resizing")).toBeNull();
+  });
+
+  it("UI-01 & P0-1: clamps rail width to keep chat column >= 360px and closes on Escape while respecting IME, editable inputs, and modals", () => {
+    // 1120px viewport with 412px sidebar -> 708px workArea -> rail clamps to 348px so chat stays >= 360px
+    expect(clampRailWidth(480, 708)).toBe(348);
+    expect(clampRailWidth(480, 1028)).toBe(480);
+    expect(clampRailWidth(920, 1028)).toBe(668);
+    expect(clampRailWidth(480, 0)).toBe(480);
+
+    const onClose = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <input aria-label="外层输入框" />
+            <PreviewRail
+              sessionId="sess-esc"
+              workspaceRoot=""
+              open
+              active="subagents"
+              onSelect={vi.fn()}
+              onClose={onClose}
+              subagentTab={{
+                gatewaySessionId: "gw-1",
+                subagents: [],
+                cliDelegations: [],
+                activeCount: 0,
+              }}
+            />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 1. IME composition Escape must NOT close rail
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }),
+    );
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true, cancelable: true }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 2. Editable input focus must NOT close rail
+    const input = screen.getByLabelText("外层输入框");
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    input.blur();
+
+    // 3. Open modal dialog must claim Escape first
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.remove();
+
+    // 4. Plain Escape outside inputs/modals closes PreviewRail
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

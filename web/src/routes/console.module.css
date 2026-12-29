@@ -149,7 +149,7 @@
   height: 0;
   overflow: hidden;
   box-sizing: border-box;
-  background: #080807;
+  background: var(--h-color-bg-terminal);
   padding: 12px;
 }
 
@@ -161,7 +161,7 @@
 }
 
 .terminalSurface :global(.xterm-viewport) {
-  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+  scrollbar-color: var(--h-scrollbar-thumb) transparent;
 }
 
 .terminalSurface :global(.xterm-screen),

@@ -326,7 +326,7 @@
 .segmentBtn[data-active="true"] {
   background: var(--h-bg-thumb);
   color: var(--h-text);
-  font-weight: 600;
+  font-weight: 500;
   box-shadow: var(--h-shadow-thumb);
 }
 
@@ -543,7 +543,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-top: 12px;
+  padding-top: 20px;
   border-top: 1px solid var(--h-line-soft);
 }
 

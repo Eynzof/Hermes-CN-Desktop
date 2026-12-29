@@ -385,7 +385,7 @@ export function BrowserSettingsRoute() {
                   <Button
                     type="button"
                     variant="outline"
-                    size="sm"
+                    size="md"
                     disabled={patchConfig.isPending || effectiveCdp === savedCdpUrl}
                     onClick={() =>
                       void patchBrowserField("cdp_url", effectiveCdp.trim()).then(() => setCdpDraft(null))

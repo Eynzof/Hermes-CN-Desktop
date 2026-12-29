@@ -56,13 +56,22 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--h-space-4);
-  padding-top: var(--h-space-3);
+  padding: var(--h-space-3) 0;
   border-top: 1px solid var(--h-line-soft);
 }
 
 .row:first-child {
   border-top: 0;
   padding-top: 0;
+}
+
+.row:last-child {
+  padding-bottom: 0;
+}
+
+.card > .row,
+.collapseBody > .row {
+  padding-bottom: 0;
 }
 
 .rowText {
@@ -96,7 +105,7 @@
 
 .choiceGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: var(--h-space-2);
 }
 
@@ -315,6 +324,7 @@
 .scrollBox {
   max-height: 320px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: var(--h-space-3);
   border: 1px solid var(--h-line);
   border-radius: var(--h-radius-md);
@@ -404,6 +414,7 @@
   white-space: pre-wrap;
   max-height: 180px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .filterPills {
@@ -509,7 +520,7 @@
 
 .envRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--h-space-3);
   padding: var(--h-space-3) 0;
@@ -520,6 +531,15 @@
 .envRow:first-child {
   border-top: 0;
   padding-top: 0;
+}
+
+.envRow:last-child {
+  padding-bottom: 0;
+}
+
+.envRowExtra {
+  flex: 1 0 100%;
+  min-width: 0;
 }
 
 .envRowMeta {
