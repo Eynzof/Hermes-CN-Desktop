@@ -223,6 +223,23 @@ pub(crate) fn require_committed_policy() -> AppResult<()> {
     StoredControl::load(&control_path())?.require_committed()
 }
 
+/// A recovery marker takes precedence even over a stale Running value.
+pub(crate) fn control_for_start() -> AppResult<DesktopControlState> {
+    let stored = StoredControl::load(&control_path())?;
+    stored.require_committed()?;
+    if stored.recovery.is_some() {
+        return Err(AppError::RuntimeUnavailable("内核已停止".into()));
+    }
+    Ok(stored.state)
+}
+
+/// A user may switch back after an ordinary stop or uninstall. Do not
+/// change the saved intent until the managed connection has been adopted.
+pub(crate) fn require_explicit_switch_allowed() -> AppResult<()> {
+    control_for_start()?;
+    crate::process::managed_env::check_current_policy()
+}
+
 pub(crate) fn control_snapshot() -> AppResult<(DesktopControlState, bool)> {
     let stored = StoredControl::load(&control_path())?;
     Ok((stored.state, stored.recovery == Some(Recovery::Stopping)))

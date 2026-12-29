@@ -1041,6 +1041,7 @@ pub(crate) async fn apply_managed(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
 ) -> Result<ApplyConnectionResult, AppError> {
+    crate::desktop_control::require_explicit_switch_allowed()?;
     let (already_managed, api_base_url, gateway_url, session_token) = {
         let inner = state.inner.lock()?;
         (
@@ -1091,7 +1092,7 @@ pub(crate) async fn apply_managed(
     detach_current_backend(state).await?;
     let resource_dir = app.path().resource_dir().ok();
 
-    let backend = match crate::bootstrap::acquire_managed_backend(
+    let backend = match crate::bootstrap::acquire_managed_backend_for_switch(
         app,
         &hermes_home,
         resource_dir,

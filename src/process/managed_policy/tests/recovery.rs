@@ -1,5 +1,55 @@
 use super::*;
+use crate::bootstrap::acquire_or_attach_for_switch;
 use crate::desktop_control::GuideState;
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_allows_preparation_only_for_ordinary_offline_intent() {
+    let f = Fixture::new();
+    let prepared = || async {
+        acquire_or_attach_for_switch(None, false, || async { Err("prepared".into()) })
+            .await
+            .err()
+            .as_deref()
+            == Some("prepared")
+    };
+    for intent in [
+        ManagedRuntimeDesiredState::Stopped,
+        ManagedRuntimeDesiredState::Uninstalled,
+    ] {
+        desktop_control::set_managed_runtime_desired_state(intent).unwrap();
+        assert!(prepared().await, "{intent:?}");
+        assert_eq!(
+            desktop_control::read().managed_runtime_desired_state,
+            intent
+        );
+    }
+    f.stop(false).await.unwrap();
+    assert!(!prepared().await);
+    desktop_control::begin_recovery().unwrap();
+    assert!(!prepared().await);
+    desktop_control::confirm_recovery_stop(true).unwrap();
+    assert!(!prepared().await);
+    desktop_control::commit_policy().unwrap();
+    fs::remove_dir(&f.first).unwrap();
+    assert!(!prepared().await);
+}
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_and_boot_reject_recovery_even_with_stale_running_intent() {
+    let _f = Fixture::new();
+    // Model an inconsistent control file with an old Running value.
+    desktop_control::commit_policy().unwrap();
+    desktop_control::confirm_recovery_stop(false).unwrap();
+    let forbidden = || async { panic!("recovery marker must override Running") };
+    assert!(crate::bootstrap::acquire_or_attach(None, false, forbidden)
+        .await
+        .is_err());
+    assert!(acquire_or_attach_for_switch(None, false, forbidden)
+        .await
+        .is_err());
+}
 
 #[tokio::test]
 #[serial]

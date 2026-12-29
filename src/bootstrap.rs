@@ -102,6 +102,21 @@ async fn install_bundled_runtime_for_bootstrap(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum LaunchGate {
+    AutomaticBoot,
+    ExplicitSwitch,
+}
+
+impl LaunchGate {
+    fn check(self) -> Result<(), AppError> {
+        match self {
+            Self::AutomaticBoot => require_boot_intent(),
+            Self::ExplicitSwitch => crate::desktop_control::require_explicit_switch_allowed(),
+        }
+    }
+}
+
 /// Attach first, otherwise install and start a compatible managed Gateway.
 pub async fn acquire_managed_backend(
     app: &tauri::AppHandle,
@@ -109,6 +124,39 @@ pub async fn acquire_managed_backend(
     resource_dir: Option<PathBuf>,
     install_bundled: bool,
 ) -> Result<crate::process::managed_gateway::ManagedBackend, String> {
+    acquire_backend(
+        LaunchGate::AutomaticBoot,
+        app,
+        hermes_home,
+        resource_dir,
+        install_bundled,
+    )
+    .await
+}
+
+pub(crate) async fn acquire_managed_backend_for_switch(
+    app: &tauri::AppHandle,
+    hermes_home: &str,
+    resource_dir: Option<PathBuf>,
+    install_bundled: bool,
+) -> Result<ManagedBackend, String> {
+    acquire_backend(
+        LaunchGate::ExplicitSwitch,
+        app,
+        hermes_home,
+        resource_dir,
+        install_bundled,
+    )
+    .await
+}
+
+async fn acquire_backend(
+    gate: LaunchGate,
+    app: &tauri::AppHandle,
+    hermes_home: &str,
+    resource_dir: Option<PathBuf>,
+    install_bundled: bool,
+) -> Result<ManagedBackend, String> {
     emit_runtime_status(app, "checking-env", "正在检查本机环境...");
     // Resolve the user's real PATH (login shell / registry) before anything
     // spawns, so the backend and its MCP descendants inherit it.
@@ -126,7 +174,7 @@ pub async fn acquire_managed_backend(
     }
     log::info!("Bootstrap: runtime directories are writable");
 
-    acquire_or_attach(resource_dir.as_deref(), install_bundled, || async {
+    acquire_or_attach_with_gate(gate, resource_dir.as_deref(), install_bundled, || async {
         if install_bundled {
             install_bundled_runtime_for_bootstrap(app, resource_dir.as_deref()).await?;
         }
@@ -172,9 +220,34 @@ pub async fn acquire_managed_backend(
     })
 }
 
+#[cfg(test)]
+pub(crate) async fn acquire_or_attach<Fut>(
+    resources: Option<&Path>,
+    install: bool,
+    prepare: impl FnOnce() -> Fut,
+) -> Result<ManagedBackend, String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    acquire_or_attach_with_gate(LaunchGate::AutomaticBoot, resources, install, prepare).await
+}
+
+#[cfg(test)]
+pub(crate) async fn acquire_or_attach_for_switch<Fut>(
+    resources: Option<&Path>,
+    install: bool,
+    prepare: impl FnOnce() -> Fut,
+) -> Result<ManagedBackend, String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    acquire_or_attach_with_gate(LaunchGate::ExplicitSwitch, resources, install, prepare).await
+}
+
 /// Keep the entire cold-boot preparation (including bundled install) behind
 /// the probe. A relaunch attaching to Core must never enter the mutation path.
-pub(crate) async fn acquire_or_attach<F, Fut>(
+async fn acquire_or_attach_with_gate<F, Fut>(
+    gate: LaunchGate,
     resources: Option<&Path>,
     install: bool,
     prepare: F,
@@ -186,7 +259,7 @@ where
     let lock = crate::process::lifecycle::LifecycleLock::acquire()
         .await
         .map_err(|e| e.to_string())?;
-    require_boot_intent().map_err(|e| e.to_string())?;
+    gate.check().map_err(|e| e.to_string())?;
     let _ = tauri::async_runtime::spawn_blocking(runtime::cleanup_staging_dirs).await;
     // The same reservation covers attach, candidate checks and installation.
     let preparing = LaunchEnv::acquire().map_err(|e| e.to_string())?;
@@ -195,20 +268,25 @@ where
             .await
             .map_err(|e| e.to_string())?
     {
+        gate.check().map_err(|e| e.to_string())?;
         return Ok(live);
     }
     preparing.policy.check().map_err(|e| e.to_string())?;
+    gate.check().map_err(|e| e.to_string())?;
     prepare().await?;
-    require_boot_intent().map_err(|e| e.to_string())?;
+    gate.check().map_err(|e| e.to_string())?;
     let env = preparing.after_install().map_err(|e| e.to_string())?;
-    crate::process::managed_gateway::ensure_with(&lock, &env, Ok)
-        .await
-        .map_err(|e| e.to_string())
+    crate::process::managed_gateway::ensure_with(&lock, &env, |backend| {
+        gate.check()?;
+        Ok(backend)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn require_boot_intent() -> Result<(), AppError> {
-    let (control, unresolved) = crate::desktop_control::control_snapshot()?;
-    if unresolved || !crate::desktop_control::should_start_managed_runtime(&control) {
+    let control = crate::desktop_control::control_for_start()?;
+    if !crate::desktop_control::should_start_managed_runtime(&control) {
         return Err(AppError::RuntimeUnavailable("内核已停止".into()));
     }
     Ok(())

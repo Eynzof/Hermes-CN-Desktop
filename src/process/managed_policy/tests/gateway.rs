@@ -1,4 +1,5 @@
 use super::*;
+use crate::bootstrap::acquire_or_attach_for_switch;
 use crate::process::gateway_control::{REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -464,6 +465,109 @@ async fn audit_race_inherited_policy() {
         .lines()
         .all(|line| line == expected.as_deref().unwrap_or("")));
     f.stop(true).await.unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_from_ordinary_stop() {
+    switch_from_offline(ManagedRuntimeDesiredState::Stopped).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_from_uninstalled() {
+    switch_from_offline(ManagedRuntimeDesiredState::Uninstalled).await;
+}
+
+async fn switch_from_offline(intent: ManagedRuntimeDesiredState) {
+    let f = Fixture::new();
+    drop(managed_env::TestReset);
+    desktop_control::set_managed_runtime_desired_state(intent).unwrap();
+    if intent == ManagedRuntimeDesiredState::Stopped {
+        install(&f, URL);
+    }
+    assert!(crate::bootstrap::acquire_or_attach(None, true, || async {
+        panic!("an offline desktop cannot start automatically")
+    })
+    .await
+    .is_err());
+    assert!(!f.base.join("launcher").exists());
+    let backend = acquire_or_attach_for_switch(None, true, || async {
+        if intent == ManagedRuntimeDesiredState::Uninstalled {
+            install(&f, URL);
+        }
+        Ok(())
+    })
+    .await
+    .expect("a manual switch may prepare and start an ordinary offline runtime");
+    let peer = backend.handle.managed_gateway.unwrap().peer;
+    assert!(peer.verify());
+    assert_eq!(peer.pid, launcher(&f));
+    assert_eq!(
+        desktop_control::read().managed_runtime_desired_state,
+        intent
+    );
+    let attached = acquire_or_attach_for_switch(None, false, || async {
+        panic!("a live owner must be reused")
+    })
+    .await
+    .unwrap();
+    assert_eq!(attached.handle.attached_pid, Some(peer.pid));
+    f.stop(false).await.unwrap();
+    assert!(peer.exited());
+}
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_never_launches_during_recovery_or_with_missing_policy() {
+    let f = Fixture::new();
+    let cli = install(&f, URL);
+    let denied = || async {
+        assert!(acquire_or_attach_for_switch(None, false, || async {
+            panic!("blocked switch reached preparation")
+        })
+        .await
+        .is_err());
+        assert!(!cli.with_extension("probes").exists());
+        assert!(!f.base.join("launcher").exists());
+    };
+    f.stop(false).await.unwrap();
+    denied().await;
+    desktop_control::begin_recovery().unwrap();
+    denied().await;
+    desktop_control::confirm_recovery_stop(true).unwrap();
+    denied().await;
+    desktop_control::commit_policy().unwrap();
+    fs::remove_dir(&f.first).unwrap();
+    denied().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn explicit_switch_rechecks_recovery_and_policy_after_preparation() {
+    let f = Fixture::new();
+    let cli = install(&f, URL);
+    desktop_control::require_explicit_switch_allowed().unwrap();
+    let stopped = acquire_or_attach_for_switch(None, false, || async {
+        desktop_control::begin_recovery().unwrap();
+        desktop_control::confirm_recovery_stop(false).unwrap();
+        Ok(())
+    })
+    .await;
+    assert!(stopped.is_err());
+    assert!(desktop_control::require_explicit_switch_allowed().is_err());
+
+    desktop_control::commit_policy().unwrap();
+    desktop_control::require_explicit_switch_allowed().unwrap();
+    let missing = acquire_or_attach_for_switch(None, false, || async {
+        fs::remove_dir(&f.first).unwrap();
+        Ok(())
+    })
+    .await;
+    assert!(missing.is_err());
+    assert!(desktop_control::require_explicit_switch_allowed().is_err());
+    assert!(!cli.with_extension("probes").exists());
+    assert!(!f.base.join("launcher").exists());
 }
 
 #[tokio::test]
