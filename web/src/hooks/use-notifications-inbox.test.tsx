@@ -280,7 +280,12 @@ describe("useNotificationsInbox", () => {
     expect(result.current.urgentItems).toHaveLength(6);
   });
 
-  it("fetches official announcements conditionally via explicit override URL and exposes active critical banner until dismissed", async () => {
+  it("fetches official announcements conditionally via explicit override URL in legacy mode (no remote-config manifest) and exposes active critical banner until dismissed", async () => {
+    __setRemoteConfigIdentityOverrideForTests({
+      communityFeaturesEnabled: true,
+      remoteConfigManifestUrl: "",
+      remoteConfigCanaryManifestUrl: "",
+    });
     const store = createStore();
     mockFetchExternalProbe.mockResolvedValueOnce({
       status: 200,
@@ -391,6 +396,49 @@ describe("useNotificationsInbox", () => {
     expect(enterpriseHook.result.current.announcements).toHaveLength(0);
     expect(enterpriseHook.result.current.activeCriticalBanner).toBeNull();
     expect(mockFetchExternalProbe).not.toHaveBeenCalled();
+  });
+
+  it("blocks unsigned critical banner escalation on legacy announcementsUrl override when remote-config verification is enabled (P2-11)", async () => {
+    const store = createStore();
+    mockFetchExternalProbe.mockResolvedValueOnce({
+      status: 200,
+      headers: { ETag: '"unsigned-crit-1"' },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: "2026-12-30T00:00:00Z",
+        items: [
+          {
+            id: "crit-unsigned-legacy-2026",
+            revision: 1,
+            severity: "critical",
+            category: "security",
+            pinned: true,
+            title: "未验签的旧通道紧急公告",
+            summary: "启用统一远程配置验签后不得绕过验签弹出紧急顶栏。",
+            publishedAt: "2026-12-30T00:00:00Z",
+            expiresAt: "2027-01-30T00:00:00Z",
+          },
+        ],
+      }),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useNotificationsInbox({
+          initialDelayMs: 0,
+          announcementsUrl: "https://desktop.hermesagent.org.cn/announcements.json",
+        }),
+      {
+        wrapper: createWrapper(store),
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.announcements).toHaveLength(1);
+    });
+    // Announcement stays visible in Tab 2, but critical top banner MUST stay suppressed!
+    expect(result.current.activeCriticalBanner).toBeNull();
+    expect(result.current.badge.urgentCount).toBe(0);
   });
 
   it("preserves cross-profile ?profile=default via sessionRoute, resolves ownerProfile fallback, filters foreign connection keys, and separates inboxItemCount (P1-5, P1-6, P2-5)", async () => {

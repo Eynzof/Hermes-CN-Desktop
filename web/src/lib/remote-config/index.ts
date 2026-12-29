@@ -14,10 +14,12 @@ export {
   DEFAULT_POLL_JITTER_MS,
   RECOVERY_COOLDOWN_MS,
   __resetRemoteConfigClientForTests,
+  hydrateVerifiedRemoteConfigFromLkg,
   refreshRemoteConfig,
   resolveRemoteConfigChannel,
   resolveRemoteConfigManifestUrl,
   startRemoteConfigPoller,
+  verifyLkgCacheTrust,
   type RefreshRemoteConfigOptions,
   type RefreshRemoteConfigResult,
   type RemoteConfigChannel,
@@ -30,6 +32,7 @@ export {
   type RemoteConfigIdentity,
 } from "./identity";
 export {
+  UNVERIFIED_LKG_TRUST,
   buildBundledRemoteConfigState,
   buildStateFromLkgCache,
   getRemoteConfigState,
@@ -44,8 +47,11 @@ export {
   setRemoteConfigState,
   subscribeRemoteConfigState,
   type RemoteConfigState,
+  type VerifiedLkgTrust,
 } from "./store";
 export {
+  base64ToBytes,
+  bytesToBase64,
   sha256HexBytes,
   verifyManifestWithRust,
   verifyModuleRawBytes,

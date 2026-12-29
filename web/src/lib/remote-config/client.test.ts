@@ -10,8 +10,11 @@ import { debugBus } from "@/lib/debug-bus";
 import {
   __resetRemoteConfigClientForTests,
   __setRemoteConfigIdentityOverrideForTests,
+  bytesToBase64,
   clearRemoteConfigLkgCache,
   getRemoteConfigState,
+  hydrateVerifiedRemoteConfigFromLkg,
+  readRemoteConfigLkgCache,
   refreshRemoteConfig,
   rehydrateRemoteConfigStoreFromLkg,
   sha256HexBytes,
@@ -375,11 +378,12 @@ describe("unified remote-config client", () => {
     expect(state.announcements.items).toHaveLength(0);
   });
 
-  it("enforces Tier 1 fail-closed while degrading Tier 2 gracefully when key is unconfigured", async () => {
+  it("enforces Tier 1 fail-closed while degrading Tier 2 gracefully ONLY when manifest is unsigned AND key is explicitly unconfigured (P0-2)", async () => {
     const fixture = await buildSignedTestFixture({
       extraRemoteProvider: true,
       includeVoiceApplyPreset: true,
       criticalAnnouncement: true,
+      includeSignature: false,
     });
     wireProbeResponses(fixture, {
       verifyResult: {
@@ -407,23 +411,317 @@ describe("unified remote-config client", () => {
     expect(state.recommendations.placements.some((p) => p.id === "rec-web-remote-2026")).toBe(true);
   });
 
-  it("rejects child module with tampered bytes / SHA-256 mismatch before parsing", async () => {
-    const fixture = await buildSignedTestFixture({ extraRemoteProvider: true });
+  it("fails closed on ALL signature verification failure modes (signed+unconfigured, bridge missing, IPC throw, unsigned+configured) with ZERO child fetches (P0-2)", async () => {
+    const signedFixture = await buildSignedTestFixture({ includeSignature: true });
+    const unsignedFixture = await buildSignedTestFixture({ includeSignature: false });
+
+    // 1. Signed manifest + verifier reports configured: false -> MUST REJECT!
+    wireProbeResponses(signedFixture, {
+      verifyResult: { verified: false, configured: false, reason: "remote_config_public_key_not_configured" },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+
+    // 2. Signed manifest + bridge missing -> MUST REJECT!
+    mockExternalRequest.mockClear();
+    wireProbeResponses(signedFixture);
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+
+    // 3. Unsigned manifest + bridge missing -> MUST REJECT!
+    mockExternalRequest.mockClear();
+    wireProbeResponses(unsignedFixture);
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+
+    // 4. Signed manifest + IPC throws -> MUST REJECT!
+    mockExternalRequest.mockClear();
+    wireProbeResponses(signedFixture);
+    (window as any).hermesDesktop.verifyRemoteConfigManifest = vi
+      .fn()
+      .mockRejectedValue(new Error("ipc_failed"));
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+
+    // 5. Unsigned manifest + IPC throws -> MUST REJECT!
+    mockExternalRequest.mockClear();
+    wireProbeResponses(unsignedFixture);
+    (window as any).hermesDesktop.verifyRemoteConfigManifest = vi
+      .fn()
+      .mockRejectedValue(new Error("ipc_failed"));
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+
+    // 6. Unsigned manifest + verifier reports configured: true -> MUST REJECT!
+    mockExternalRequest.mockClear();
+    wireProbeResponses(unsignedFixture, {
+      verifyResult: { verified: false, configured: true, reason: "missing_signature" },
+    });
+    expect(await refreshRemoteConfig()).toMatchObject({ status: "error" });
+    expect(mockExternalRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects child module with tampered bytes / SHA-256 mismatch, downgrades Tier 1, and does NOT falsely report providers updated (P0-1, P2-13)", async () => {
+    const fixture = await buildSignedTestFixture({
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
     wireProbeResponses(fixture, {
       tamperModule: "providers",
       verifyResult: { verified: true, configured: true },
     });
 
-    const res = await refreshRemoteConfig();
+    const res = await refreshRemoteConfig({ force: true });
     expect(res.status).toBe("updated");
     if (res.status === "updated") {
+      expect(res.verified).toBe(false);
       expect(res.fetchedModules).not.toContain("providers");
       expect(res.fetchedModules).toContain("about");
     }
     const state = getRemoteConfigState();
-    // Tampered providers rejected; built-in floor preserved
+    // Tampered providers rejected AND partial failure MUST downgrade Tier 1!
+    expect(state.manifestVerified).toBe(false);
+    expect(state.announcementsVerified).toBe(false);
+    expect(state.recommendationsVerified).toBe(false);
     expect(state.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    // P2-13: must NOT report "服务商预设已更新到 ..." when providers download failed!
+    expect(state.providerStatusMessage).not.toContain("已更新");
+    expect(state.providerStatusMessage).toContain("失败");
     expect(state.about.brand.title).toBe("Hermes Agent 远端关于标题");
+  });
+
+  it("binds Tier 1 strictly to verified manifest + rehashed wire bytes across cold hydration, 304, cache reuse, and unverified downgrade (P0-1)", async () => {
+    const signedFixture = await buildSignedTestFixture({
+      revision: "2026.12.31.1",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+    });
+    wireProbeResponses(signedFixture, {
+      etag: '"signed-v1"',
+      verifyResult: { verified: true, configured: true },
+    });
+    const first = await refreshRemoteConfig();
+    expect(first).toMatchObject({ status: "updated", verified: true });
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
+    expect(telemetryProvider("new-relay-cn")).toBe("new-relay-cn");
+
+    // 1. Cold-start synchronous hydration NEVER trusts raw localStorage booleans for Tier 1!
+    const cold = rehydrateRemoteConfigStoreFromLkg();
+    expect(cold.manifestVerified).toBe(false);
+    expect(cold.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(cold.announcementsVerified).toBe(false);
+    expect(cold.recommendationsVerified).toBe(false);
+
+    // 2. Async offline hydration re-verifies signature + all 6 rawBase64 hashes and restores Tier 1 cleanly!
+    expect(await hydrateVerifiedRemoteConfigFromLkg()).toBe(true);
+    expect(getRemoteConfigState().manifestVerified).toBe(true);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(true);
+    expect(telemetryProvider("new-relay-cn")).toBe("new-relay-cn");
+
+    // 3. Tamper cached providers.rawBase64 in localStorage, then hit 304 -> MUST downgrade to Tier 2!
+    const cached = readRemoteConfigLkgCache()!;
+    cached.modules.providers!.rawBase64 = bytesToBase64(new TextEncoder().encode('{"tampered":true}'));
+    writeRemoteConfigLkgCache(cached);
+
+    const on304 = await refreshRemoteConfig();
+    expect(on304).toMatchObject({ status: "not-modified", verified: false });
+    expect(getRemoteConfigState().manifestVerified).toBe(false);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(getRemoteConfigState().announcementsVerified).toBe(false);
+    expect(getRemoteConfigState().recommendationsVerified).toBe(false);
+
+    // 4. Subsequent unverified unsigned 200 manifest after previously verified LKG -> downgrades cleanly!
+    await refreshRemoteConfig({ force: true }); // restore verified state from server
+    expect(getRemoteConfigState().manifestVerified).toBe(true);
+
+    const unsignedNext = await buildSignedTestFixture({
+      revision: "2026.12.31.2",
+      extraRemoteProvider: true,
+      includeVoiceApplyPreset: true,
+      criticalAnnouncement: true,
+      includeSignature: false,
+    });
+    wireProbeResponses(unsignedNext, {
+      etag: '"unsigned-v2"',
+      verifyResult: { verified: false, configured: false },
+    });
+    const downgraded = await refreshRemoteConfig();
+    expect(downgraded).toMatchObject({ status: "updated", verified: false });
+    expect(getRemoteConfigState().manifestVerified).toBe(false);
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+    expect(telemetryProvider("new-relay-cn")).toBe("other");
+    expect(getRemoteConfigState().announcementsVerified).toBe(false);
+    expect(getRemoteConfigState().recommendationsVerified).toBe(false);
+  });
+
+  it("verifies raw wire bytes BEFORE UTF-8 decoding so a UTF-8 BOM cannot bypass byte length or SHA-256 checks (P1-4)", async () => {
+    const fixture = await buildSignedTestFixture({ extraRemoteProvider: true });
+    const providersBytes = new TextEncoder().encode(fixture.moduleBodies.providers!);
+    // Prepend 3-byte UTF-8 BOM (0xEF 0xBB 0xBF) to wire bytes while presenting BOM-stripped text in `body`
+    const bomBytes = new Uint8Array(3 + providersBytes.byteLength);
+    bomBytes.set([0xef, 0xbb, 0xbf], 0);
+    bomBytes.set(providersBytes, 3);
+    const bomBase64 = bytesToBase64(bomBytes);
+    const bomSha = await sha256HexBytes(bomBytes);
+
+    const manifestUrl = "https://desktop.hermesagent.org.cn/config/v1/manifest.json";
+    mockExternalRequest.mockImplementation(async (input: { path: string }) => {
+      if (input.path === manifestUrl) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: { ETag: '"bom-test"' },
+          body: JSON.stringify(fixture.manifest),
+        };
+      }
+      if (input.path.includes("/config/v1/providers.json?v=")) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          body: fixture.moduleBodies.providers!,
+          rawBytesLen: bomBytes.byteLength,
+          rawSha256: bomSha,
+          rawBodyBase64: bomBase64,
+        };
+      }
+      for (const [name, body] of Object.entries(fixture.moduleBodies)) {
+        if (input.path.includes(`/config/v1/${name}.json?v=`)) {
+          return { ok: true, status: 200, statusText: "OK", headers: {}, body };
+        }
+      }
+      return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
+    });
+    (window as any).hermesDesktop = {
+      externalRequest: mockExternalRequest,
+      verifyRemoteConfigManifest: vi.fn().mockResolvedValue({ verified: true, configured: true }),
+    };
+
+    const res = await refreshRemoteConfig({ force: true });
+    expect(res.status).toBe("updated");
+    if (res.status === "updated") {
+      expect(res.verified).toBe(false);
+      expect(res.fetchedModules).not.toContain("providers");
+    }
+    expect(getRemoteConfigState().providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+
+    // Also verify browser fetch fallback (`arrayBuffer()`) rejects UTF-8 BOM BEFORE UTF-8 decoding
+    const { fetchExternalConditionalJSON } = await import("@/lib/transport");
+    const prevDesktop = (window as any).hermesDesktop;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      status: 200,
+      headers: new Headers({ ETag: '"browser-bom"' }),
+      arrayBuffer: async () => bomBytes.buffer.slice(bomBytes.byteOffset, bomBytes.byteOffset + bomBytes.byteLength),
+    } as unknown as Response);
+    try {
+      delete (window as any).hermesDesktop;
+      const expected = (fixture.manifest.modules as any).providers;
+      await expect(
+        fetchExternalConditionalJSON("https://desktop.hermesagent.org.cn/config/v1/providers.json", {
+          verifyRaw: async (rawBytes) => {
+            expect(rawBytes.byteLength).toBe(bomBytes.byteLength);
+            expect(rawBytes[0]).toBe(0xef);
+            if (rawBytes.byteLength !== expected.bytes) {
+              throw new Error("bom_length_mismatch");
+            }
+          },
+        }),
+      ).rejects.toThrow("bom_length_mismatch");
+    } finally {
+      fetchSpy.mockRestore();
+      (window as any).hermesDesktop = prevDesktop;
+    }
+  });
+
+  it("rejects undated about.json anti-rollback, unsupported providers schemaVersion, and isolates corrupt cached entries without throwing (P1-7, P1-8)", async () => {
+    // 1. Undated about.json MUST NOT inherit BUNDLED_ABOUT_CONFIG.updatedAt to overwrite bundled copy (P1-7)
+    const fixture = await buildSignedTestFixture();
+    const undatedAbout = {
+      schemaVersion: 1,
+      brand: { title: "无 updatedAt 的旧关于页" },
+    };
+    const undatedAboutBody = JSON.stringify(undatedAbout);
+    const undatedAboutBytes = new TextEncoder().encode(undatedAboutBody);
+    fixture.moduleBodies.about = undatedAboutBody;
+    (fixture.manifest.modules as any).about = {
+      path: "/config/v1/about.json",
+      version: "2026.12.31.1",
+      sha256: await sha256HexBytes(undatedAboutBytes),
+      bytes: undatedAboutBytes.byteLength,
+      signedRequired: false,
+    };
+
+    // 2. Unsupported providers schemaVersion: 3 MUST be rejected (P1-8)
+    const v3Providers = {
+      schemaVersion: 3,
+      version: "2026.12.31.1",
+      updatedAt: "2026-12-31T04:00:00Z",
+      providers: BUILTIN_PROVIDER_CATALOG.providers.slice(0, 1),
+    };
+    const v3Body = JSON.stringify(v3Providers);
+    const v3Bytes = new TextEncoder().encode(v3Body);
+    fixture.moduleBodies.providers = v3Body;
+    (fixture.manifest.modules as any).providers = {
+      path: "/config/v1/providers.json",
+      version: "2026.12.31.1",
+      sha256: await sha256HexBytes(v3Bytes),
+      bytes: v3Bytes.byteLength,
+      signedRequired: true,
+    };
+
+    wireProbeResponses(fixture, { verifyResult: { verified: true, configured: true } });
+    const res = await refreshRemoteConfig();
+    expect(res.status).toBe("updated");
+    if (res.status === "updated") {
+      expect(res.fetchedModules).not.toContain("providers");
+    }
+    expect(getRemoteConfigState().about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
+
+    // 3. Corrupt LKG cache entries (placements: [null], numeric community image) are discarded safely without throwing (P1-8)
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "stable",
+      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      fetchedAt: Date.now(),
+      revision: "2026.12.31.9",
+      manifestVerified: true,
+      modules: {
+        recommendations: {
+          sha256: "a".repeat(64),
+          version: "2026.12.31.9",
+          bytes: 50,
+          verified: true,
+          data: {
+            schemaVersion: 1,
+            updatedAt: "2026-12-31T04:00:00Z",
+            placements: [null, { broken: true }],
+          },
+        },
+        community: {
+          sha256: "b".repeat(64),
+          version: "2026.12.31.9",
+          bytes: 50,
+          verified: true,
+          data: {
+            updatedAt: "2026-12-31",
+            groupsPageUrl: "https://hermesagent.org.cn/groups",
+            channels: [{ id: "wechat", label: "微信", note: "扫码", image: 12345 }],
+          },
+        },
+      },
+    });
+
+    expect(() => rehydrateRemoteConfigStoreFromLkg()).not.toThrow();
+    const safeState = getRemoteConfigState();
+    expect(safeState.recommendations).toEqual(BUNDLED_RECOMMENDATIONS_FEED);
+    expect(safeState.community).toEqual(BUNDLED_COMMUNITY_FEED);
   });
 
   it("preserves LKG cache offline and blocks rollback against newer bundled snapshots", async () => {
@@ -516,6 +814,10 @@ describe("unified remote-config client", () => {
       }
       return { ok: false, status: 404, statusText: "Not Found", headers: {}, body: "" };
     });
+    (window as any).hermesDesktop = {
+      externalRequest: mockExternalRequest,
+      verifyRemoteConfigManifest: vi.fn().mockResolvedValue({ verified: true, configured: true }),
+    };
 
     const stop = startRemoteConfigPoller({ initialDelayMs: 100 });
     await vi.advanceTimersByTimeAsync(150);

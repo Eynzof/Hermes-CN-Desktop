@@ -4,7 +4,7 @@ import type {
   RemotePlacementItem,
   RemoteRecommendationsFeed,
 } from "@hermes/protocol";
-import { compareSemVer, parseSemVer } from "./announcements-feed";
+import { compareSemVer, matchesTargetPlatform, parseSemVer } from "./announcements-feed";
 import { isCommunityFeaturesEnabled } from "./remote-config/identity";
 import { readUiValue, subscribeUiKey, writeUiValue } from "./ui-store";
 
@@ -262,11 +262,7 @@ function matchesPlatform(
   targets: readonly string[] | undefined,
   clientPlatform?: string | null,
 ): boolean {
-  if (!targets || targets.length === 0) return true;
-  const normalized = clientPlatform?.trim().toLowerCase();
-  if (!normalized) return false;
-  const osOnly = normalized.split("-")[0];
-  return targets.some((target) => target === normalized || target === osOnly);
+  return matchesTargetPlatform(targets, clientPlatform);
 }
 
 /**

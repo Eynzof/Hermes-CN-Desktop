@@ -549,9 +549,11 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
       ? unifiedAnnouncements.feed
       : (cachedAnnouncements?.feed ?? EMPTY_ANNOUNCEMENTS_FEED);
 
-  // Tier 1 Fail-Closed: in unified remote-config mode, `critical` top banner
-  // escalation is ONLY activated when the manifest Ed25519 signature was verified.
-  const criticalBannerAllowed = !useUnifiedRemoteConfig || unifiedAnnouncements.verified;
+  // Tier 1 Fail-Closed: when remote-config verification is enabled (`unifiedManifestUrl`),
+  // NEVER allow unsigned `critical` banners to escalate even on a legacy URL override path.
+  const criticalBannerAllowed = useUnifiedRemoteConfig
+    ? unifiedAnnouncements.verified
+    : !unifiedManifestUrl;
   const refreshingAnnouncements = useUnifiedRemoteConfig
     ? unifiedAnnouncements.refreshing
     : refreshingLegacyAnnouncements;
@@ -697,7 +699,9 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
   // ── Badge summary (noise-reduced: urgent count vs low-noise dot) ───────
   const badge: NotificationInboxBadgeSummary = useMemo(() => {
     const highSeverityAnnouncements = unreadAnnouncements.filter(
-      (item) => item.severity === "critical" || item.severity === "warning",
+      (item) =>
+        (item.severity === "critical" && criticalBannerAllowed) ||
+        item.severity === "warning",
     ).length;
     const infoAnnouncements = unreadAnnouncements.length - highSeverityAnnouncements;
     const urgentCount = urgentItems.length + highSeverityAnnouncements;
@@ -713,7 +717,7 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
       badgeMode,
       hasCriticalBanner: activeCriticalBanner !== null,
     };
-  }, [activeCriticalBanner, recentItems.length, unreadAnnouncements, updateBrief, urgentItems.length]);
+  }, [activeCriticalBanner, criticalBannerAllowed, recentItems.length, unreadAnnouncements, updateBrief, urgentItems.length]);
 
   return {
     urgentItems,

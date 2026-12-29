@@ -1,5 +1,10 @@
 import { atom } from "jotai";
-import type { RemoteRecommendationsFeed } from "@hermes/protocol";
+import {
+  RemoteProvidersV2Schema,
+  RemoteRecommendationsFeedSchema,
+  type RemoteConfigModuleName,
+  type RemoteRecommendationsFeed,
+} from "@hermes/protocol";
 import { BUNDLED_ABOUT_CONFIG, parseAboutConfig, type AboutConfig } from "@/lib/about-config";
 import {
   EMPTY_ANNOUNCEMENTS_FEED,
@@ -14,6 +19,7 @@ import {
 import { BUNDLED_COMMUNITY_FEED, type CommunityFeed } from "@/lib/community-feed";
 import {
   BUILTIN_PROVIDER_CATALOG,
+  BUILTIN_PROVIDER_CATALOG_VERSION,
   mergeProviderCatalog,
   normalizeRemoteProviderCatalogPayload,
   type ProviderCatalog,
@@ -30,6 +36,25 @@ import {
   type RemoteConfigLkgCache,
 } from "./cache";
 import { isCommunityFeaturesEnabled } from "./identity";
+
+/**
+ * Cryptographically established Tier 1 trust for a specific hydration pass.
+ * NEVER read blindly from `localStorage` booleans: cold-start synchronous hydration
+ * always defaults to Tier 2 (`manifestVerified: false`, empty `verifiedModules`), and
+ * Tier 1 is ONLY granted after Rust Ed25519 manifest verification + raw module byte
+ * SHA-256 verification succeed in `client.ts`.
+ */
+export interface VerifiedLkgTrust {
+  manifestVerified: boolean;
+  verifiedModules: ReadonlySet<RemoteConfigModuleName>;
+  /** Optional re-parsed data derived directly from verified raw module bytes. */
+  verifiedData?: Partial<Record<RemoteConfigModuleName, unknown>>;
+}
+
+export const UNVERIFIED_LKG_TRUST: VerifiedLkgTrust = {
+  manifestVerified: false,
+  verifiedModules: new Set(),
+};
 
 export interface RemoteConfigState {
   channel: "stable" | "canary";
@@ -67,21 +92,25 @@ function withBundledCommunityImages(feed: CommunityFeed): CommunityFeed {
   };
 }
 
-function isStoredCommunityFeed(raw: unknown): raw is CommunityFeed {
+export function isStoredCommunityFeed(raw: unknown): raw is CommunityFeed {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  const feed = raw as CommunityFeed;
-  return (
-    typeof feed.groupsPageUrl === "string" &&
-    Array.isArray(feed.channels) &&
-    feed.channels.length > 0 &&
-    feed.channels.every(
-      (ch) =>
-        typeof ch?.id === "string" &&
-        typeof ch.label === "string" &&
-        typeof ch.note === "string" &&
-        (ch.image === undefined || ch.image.startsWith("data:image/")),
-    )
-  );
+  const feed = raw as Record<string, unknown>;
+  if (typeof feed.groupsPageUrl !== "string" || !Array.isArray(feed.channels) || feed.channels.length === 0) {
+    return false;
+  }
+  if (feed.updatedAt !== undefined && typeof feed.updatedAt !== "string") {
+    return false;
+  }
+  return feed.channels.every((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const ch = entry as Record<string, unknown>;
+    return (
+      typeof ch.id === "string" &&
+      typeof ch.label === "string" &&
+      typeof ch.note === "string" &&
+      (ch.image === undefined || (typeof ch.image === "string" && ch.image.startsWith("data:image/")))
+    );
+  });
 }
 
 function syncRemoteTelemetryIds(catalog: ProviderCatalog, verified: boolean): void {
@@ -123,88 +152,138 @@ export function buildBundledRemoteConfigState(): RemoteConfigState {
 /**
  * Hydrates runtime state from a persisted LKG cache while strictly enforcing:
  * - Enterprise / Pure brand isolation (`communityFeaturesEnabled === false` -> bundled only)
- * - Anti-rollback against newer bundled snapshots after a Desktop upgrade
- * - Tier 1 Fail-Closed gate for new remote providers, critical banners, and `apply_preset`
+ * - Strict per-module schema validation with corrupt-entry isolation (never throws)
+ * - Complete anti-rollback against newer bundled snapshots after a Desktop upgrade
+ * - Tier 1 Fail-Closed gate bound exclusively to `trust` (NEVER trusting raw localStorage booleans!)
  */
-export function buildStateFromLkgCache(lkg: RemoteConfigLkgCache | null): RemoteConfigState {
+export function buildStateFromLkgCache(
+  lkg: RemoteConfigLkgCache | null,
+  trust: VerifiedLkgTrust = UNVERIFIED_LKG_TRUST,
+): RemoteConfigState {
   const base = buildBundledRemoteConfigState();
   if (!isCommunityFeaturesEnabled() || !lkg) {
     return base;
   }
 
+  const manifestVerified = trust.manifestVerified === true;
+  const isModuleVerified = (name: RemoteConfigModuleName): boolean =>
+    manifestVerified && trust.verifiedModules.has(name);
+  const readModulePayload = (name: RemoteConfigModuleName): unknown => {
+    if (isModuleVerified(name) && trust.verifiedData && Object.hasOwn(trust.verifiedData, name)) {
+      return trust.verifiedData[name];
+    }
+    return lkg.modules[name]?.data;
+  };
+
   let providers = base.providers;
-  const providersMod = lkg.modules.providers;
-  if (providersMod) {
-    const verified = providersMod.verified === true;
-    const normalized = normalizeRemoteProviderCatalogPayload(providersMod.data, {
-      allowNewRemoteProviders: verified,
-    });
-    if (normalized) {
-      providers = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, normalized, {
-        allowNewRemoteProviders: verified,
-      });
-      syncRemoteTelemetryIds(providers, verified);
+  const providersVerified = isModuleVerified("providers");
+  if (lkg.modules.providers) {
+    try {
+      const parsedProviders = RemoteProvidersV2Schema.safeParse(readModulePayload("providers"));
+      if (
+        parsedProviders.success &&
+        isRemoteNotOlderThanBundled(parsedProviders.data.version, BUILTIN_PROVIDER_CATALOG_VERSION)
+      ) {
+        const normalized = normalizeRemoteProviderCatalogPayload(parsedProviders.data, {
+          allowNewRemoteProviders: providersVerified,
+        });
+        if (normalized) {
+          providers = mergeProviderCatalog(BUILTIN_PROVIDER_CATALOG, normalized, {
+            allowNewRemoteProviders: providersVerified,
+            rejectOlderCatalog: true,
+          });
+        }
+      }
+    } catch {
+      providers = base.providers;
     }
   }
+  syncRemoteTelemetryIds(providers, providersVerified);
 
   let about = base.about;
-  const aboutMod = lkg.modules.about;
-  if (aboutMod) {
-    const parsed = parseAboutConfig(aboutMod.data);
-    if (parsed && isRemoteNotOlderThanBundled(parsed.updatedAt, BUNDLED_ABOUT_CONFIG.updatedAt)) {
-      about = parsed;
+  if (lkg.modules.about) {
+    try {
+      const parsed = parseAboutConfig(readModulePayload("about"));
+      if (parsed && isRemoteNotOlderThanBundled(parsed.updatedAt, BUNDLED_ABOUT_CONFIG.updatedAt)) {
+        about = parsed;
+      }
+    } catch {
+      about = base.about;
     }
   }
 
   let changelog = base.changelog;
-  const changelogMod = lkg.modules.changelog;
-  if (changelogMod) {
-    const parsed = parseChangelogFeed(changelogMod.data);
-    if (
-      parsed &&
-      isRemoteNotOlderThanBundled(parsed.updatedAt, BUNDLED_CHANGELOG_FEED.updatedAt)
-    ) {
-      changelog = parsed;
+  if (lkg.modules.changelog) {
+    try {
+      const parsed = parseChangelogFeed(readModulePayload("changelog"));
+      if (
+        parsed &&
+        isRemoteNotOlderThanBundled(parsed.updatedAt, BUNDLED_CHANGELOG_FEED.updatedAt)
+      ) {
+        changelog = parsed;
+      }
+    } catch {
+      changelog = base.changelog;
     }
   }
 
   let community = base.community;
-  const communityMod = lkg.modules.community;
-  if (communityMod && isStoredCommunityFeed(communityMod.data)) {
-    if (isRemoteNotOlderThanBundled(communityMod.data.updatedAt, BUNDLED_COMMUNITY_FEED.updatedAt)) {
-      community = withBundledCommunityImages(communityMod.data);
+  if (lkg.modules.community) {
+    try {
+      const rawCommunity = readModulePayload("community");
+      if (
+        isStoredCommunityFeed(rawCommunity) &&
+        isRemoteNotOlderThanBundled(rawCommunity.updatedAt, BUNDLED_COMMUNITY_FEED.updatedAt)
+      ) {
+        community = withBundledCommunityImages(rawCommunity);
+      }
+    } catch {
+      community = base.community;
     }
   }
 
   let announcements = base.announcements;
   let announcementsLoaded = false;
   let announcementsVerified = false;
-  const announcementsMod = lkg.modules.announcements;
-  if (announcementsMod) {
-    const parsed = parseAnnouncementsFeed(announcementsMod.data);
-    if (parsed) {
-      announcements = parsed;
-      announcementsLoaded = true;
-      announcementsVerified = announcementsMod.verified === true;
+  if (lkg.modules.announcements) {
+    try {
+      const parsed = parseAnnouncementsFeed(readModulePayload("announcements"));
+      if (parsed) {
+        announcements = parsed;
+        announcementsLoaded = true;
+        announcementsVerified = isModuleVerified("announcements");
+      }
+    } catch {
+      announcements = base.announcements;
+      announcementsLoaded = false;
+      announcementsVerified = false;
     }
   }
 
   let recommendations = base.recommendations;
   let recommendationsVerified = false;
-  const recMod = lkg.modules.recommendations;
-  if (recMod && recMod.data && typeof recMod.data === "object") {
-    const rawRec = recMod.data as RemoteRecommendationsFeed;
-    if (
-      rawRec.schemaVersion === 1 &&
-      Array.isArray(rawRec.placements) &&
-      isRemoteNotOlderThanBundled(rawRec.updatedAt, BUNDLED_RECOMMENDATIONS_FEED.updatedAt)
-    ) {
-      const verified = recMod.verified === true;
-      recommendations = {
-        ...rawRec,
-        placements: filterRecommendationsByVerification(rawRec.placements, verified),
-      };
-      recommendationsVerified = verified;
+  if (lkg.modules.recommendations) {
+    try {
+      const parsedRec = RemoteRecommendationsFeedSchema.safeParse(
+        readModulePayload("recommendations"),
+      );
+      if (
+        parsedRec.success &&
+        isRemoteNotOlderThanBundled(
+          parsedRec.data.updatedAt,
+          BUNDLED_RECOMMENDATIONS_FEED.updatedAt,
+        )
+      ) {
+        const verified = isModuleVerified("recommendations");
+        recommendations = {
+          ...parsedRec.data,
+          placements: filterRecommendationsByVerification(parsedRec.data.placements, verified),
+        };
+        recommendationsVerified = verified;
+      }
+    } catch {
+      recommendations = base.recommendations;
+      recommendationsVerified = false;
     }
   }
 
@@ -212,7 +291,7 @@ export function buildStateFromLkgCache(lkg: RemoteConfigLkgCache | null): Remote
     ...base,
     channel: lkg.channel,
     revision: lkg.revision ?? null,
-    manifestVerified: lkg.manifestVerified,
+    manifestVerified,
     announcementsLoaded,
     announcementsVerified,
     recommendationsVerified,

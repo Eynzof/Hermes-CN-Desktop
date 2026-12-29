@@ -40,6 +40,27 @@ function checkedUrl(value, field) {
   return url;
 }
 
+export function isCommunityPromosDisabled(env = process.env) {
+  const raw = env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS?.trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/**
+ * Single unified community isolation predicate shared by Rust (`build.rs` -> `APP_IDENTITY`)
+ * and Vite (`webIdentity`): returns true when this build must NOT connect to community
+ * remote-config or render community promo surfaces (custom bundle ID, non-official site/UI
+ * origin, or explicit `HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS=1`).
+ */
+export function isCommunityBuildIsolated(identity, env = process.env) {
+  if (isCommunityPromosDisabled(env)) return true;
+  if (identity.app_identifier !== community.app_identifier) return true;
+  const site = (identity.site_base_url || "").replace(/\/+$/, "");
+  if (site !== community.site_base_url) return true;
+  const uiBase = (identity.ui_base_url || "").replace(/\/+$/, "");
+  if (uiBase !== community.ui_base_url) return true;
+  return false;
+}
+
 export function resolveAppIdentity(env = process.env) {
   const input = {};
   for (const field of Object.keys(community)) {
@@ -100,6 +121,14 @@ export function resolveAppIdentity(env = process.env) {
   for (const field of updateFields) {
     identity[field] = input[field] ?? (separate ? "" : community[field]);
   }
+  // Unified pure/isolated build guard: explicit pure/disable-promos builds
+  // always clear `remote_config_public_key_pem`, and isolated builds (custom
+  // bundle ID or non-official site/UI origin) clear any inherited community key.
+  if (isCommunityPromosDisabled(env)) {
+    identity.remote_config_public_key_pem = "";
+  } else if (isCommunityBuildIsolated(identity, env) && !input.remote_config_public_key_pem) {
+    identity.remote_config_public_key_pem = "";
+  }
   for (const field of urlFields) {
     if (identity[field]) checkedUrl(identity[field], field);
   }
@@ -131,23 +160,22 @@ export function resolveAppIdentity(env = process.env) {
 // must never implicitly redirect usage reports to the new host.
 export function webIdentity(identity, env = process.env) {
   const site = identity.site_base_url.replace(/\/+$/, "");
-  const isOfficialSite =
-    identity.app_identifier === community.app_identifier && site === community.site_base_url;
-  const disableCommunityPromos =
-    env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS === "1" ||
-    env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS?.toLowerCase() === "true";
-  const communityFeaturesEnabled = isOfficialSite && !disableCommunityPromos;
+  const promosDisabled = isCommunityPromosDisabled(env);
+  const isolated = isCommunityBuildIsolated(identity, env);
+  const communityFeaturesEnabled = !isolated;
+  const exposeSiteConfigUrls =
+    !promosDisabled && Boolean(site) && (!isolated || site !== community.site_base_url);
   return {
     releaseManifestUrl: identity.release_manifest_url,
     runtimeBaseUrl: identity.runtime_base_url,
     downloadUrl: identity.download_url,
     controlHosts: identity.control_hosts.split(",").filter(Boolean),
     windowsOrigin: `http://${identity.ui_scheme}.localhost`,
-    aboutUrl: site && site + "/config/about.json",
-    changelogUrl: site && site + "/config/changelog.json",
-    providerCatalogUrl: site && site + "/api/provider-catalog.json",
+    aboutUrl: exposeSiteConfigUrls ? site + "/config/about.json" : "",
+    changelogUrl: exposeSiteConfigUrls ? site + "/config/changelog.json" : "",
+    providerCatalogUrl: exposeSiteConfigUrls ? site + "/api/provider-catalog.json" : "",
     communityFeedUrl: communityFeaturesEnabled ? "https://hermesagent.org.cn/api/community.json" : "",
-    telemetryUrl: isOfficialSite ? site + "/api/telemetry" : "",
+    telemetryUrl: communityFeaturesEnabled ? site + "/api/telemetry" : "",
     remoteConfigManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.json" : "",
     remoteConfigCanaryManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.canary.json" : "",
     communityFeaturesEnabled,

@@ -76,12 +76,35 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(site.remoteConfigCanaryManifestUrl, "");
   assert.equal(site.communityFeaturesEnabled, false);
 
-  // Pure build flag disables community features & remote config URLs even on official identifier.
-  const pure = webIdentity(community, { HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS: "1" });
+  // Pure build flag disables community features, ALL community URLs, and Rust remote-config key
+  // using the same unified isolation predicate across Rust and Vite (P1-6).
+  const pureEnv = {
+    HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS: "1",
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  };
+  const pureIdentity = resolveAppIdentity(pureEnv);
+  assert.equal(pureIdentity.remote_config_public_key_pem, "");
+  const pure = webIdentity(pureIdentity, pureEnv);
   assert.equal(pure.communityFeaturesEnabled, false);
   assert.equal(pure.remoteConfigManifestUrl, "");
   assert.equal(pure.remoteConfigCanaryManifestUrl, "");
   assert.equal(pure.communityFeedUrl, "");
+  assert.equal(pure.aboutUrl, "");
+  assert.equal(pure.changelogUrl, "");
+  assert.equal(pure.providerCatalogUrl, "");
+  assert.equal(pure.telemetryUrl, "");
+
+  // Non-official ui_base_url isolates BOTH Rust remote_config_public_key_pem AND Vite community URLs
+  // even when site_base_url still points at the official host.
+  const mixedUiEnv = {
+    HERMES_DESKTOP_SITE_BASE_URL: community.site_base_url,
+    HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui",
+  };
+  const mixedUiIdentity = resolveAppIdentity(mixedUiEnv);
+  assert.equal(mixedUiIdentity.remote_config_public_key_pem, "");
+  const mixedUiWeb = webIdentity(mixedUiIdentity, mixedUiEnv);
+  assert.equal(mixedUiWeb.communityFeaturesEnabled, false);
+  assert.doesNotMatch(JSON.stringify(mixedUiWeb), /hermesagent\.org\.cn/);
 });
 
 test("explicit build choices reach their own channels and OS integrations", () => {

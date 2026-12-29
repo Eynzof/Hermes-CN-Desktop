@@ -103,6 +103,15 @@ pub struct ApiRequestResult {
     pub status_text: String,
     pub headers: HashMap<String, String>,
     pub body: String,
+    /// Exact raw wire byte length before any UTF-8/BOM decoding (populated on `external_request`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_bytes_len: Option<usize>,
+    /// Lowercase hex SHA-256 over the exact raw wire bytes (populated on `external_request`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+    /// Base64 of exact raw wire bytes (populated on `external_request` up to 2 MiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_body_base64: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -130,6 +139,9 @@ fn json_result(status: u16, status_text: &str, body: serde_json::Value) -> ApiRe
         status_text: status_text.to_string(),
         headers,
         body: serde_json::to_string(&body).unwrap_or_default(),
+        raw_bytes_len: None,
+        raw_sha256: None,
+        raw_body_base64: None,
     }
 }
 
@@ -939,6 +951,9 @@ async fn api_request_impl_inner(
         status_text,
         headers: res_headers,
         body,
+        raw_bytes_len: None,
+        raw_sha256: None,
+        raw_body_base64: None,
     })
 }
 
@@ -1548,6 +1563,10 @@ async fn external_request_impl_with_client(
 
     match result {
         Ok(res) => {
+            use base64::Engine;
+            use sha2::{Digest, Sha256};
+
+            const MAX_RAW_BASE64_BYTES: usize = 2 * 1024 * 1024;
             let status = res.status().as_u16();
             let status_text = res.status().canonical_reason().unwrap_or("").to_string();
             let headers: HashMap<String, String> = res
@@ -1555,13 +1574,29 @@ async fn external_request_impl_with_client(
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                 .collect();
-            let body = res.text().await.unwrap_or_default();
+            let raw_bytes = res.bytes().await.unwrap_or_default();
+            let raw_bytes_len = raw_bytes.len();
+            let digest = Sha256::digest(&raw_bytes);
+            let mut raw_sha256 = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write;
+                let _ = write!(&mut raw_sha256, "{byte:02x}");
+            }
+            let raw_body_base64 = if raw_bytes_len <= MAX_RAW_BASE64_BYTES {
+                Some(base64::engine::general_purpose::STANDARD.encode(&raw_bytes))
+            } else {
+                None
+            };
+            let body = String::from_utf8_lossy(&raw_bytes).into_owned();
             Ok(ApiRequestResult {
                 ok: (200..300).contains(&status),
                 status,
                 status_text,
                 headers,
                 body,
+                raw_bytes_len: Some(raw_bytes_len),
+                raw_sha256: Some(raw_sha256),
+                raw_body_base64,
             })
         }
         Err(e) => {
@@ -1580,6 +1615,9 @@ async fn external_request_impl_with_client(
                 } else {
                     e.to_string()
                 },
+                raw_bytes_len: None,
+                raw_sha256: None,
+                raw_body_base64: None,
             })
         }
     }
@@ -1673,6 +1711,9 @@ async fn upload_with_client(
         status_text,
         headers,
         body,
+        raw_bytes_len: None,
+        raw_sha256: None,
+        raw_body_base64: None,
     })
 }
 
@@ -2235,5 +2276,61 @@ mod native_retry_tests {
     #[tokio::test]
     async fn stale_generation_cannot_rediscover_or_replay() {
         assert!(exercise("GET", StaleOwner, true, 200).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn external_request_hashes_exact_raw_wire_bytes_including_utf8_bom() {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+
+        let server = MockServer::start().await;
+        let json = br#"{"schemaVersion":1,"ok":true}"#;
+        let mut bom_payload = vec![0xEF, 0xBB, 0xBF];
+        bom_payload.extend_from_slice(json);
+
+        let expected_sha = {
+            let digest = Sha256::digest(&bom_payload);
+            let mut hex = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            hex
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/bom.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(bom_payload.clone(), "application/json"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let target = url::Url::parse(&format!("{}/bom.json", server.uri())).unwrap();
+        let res = external_request_impl(
+            ApiRequestInput {
+                path: target.to_string(),
+                method: Some("GET".to_string()),
+                headers: None,
+                body: None,
+            },
+            target,
+        )
+        .await
+        .expect("external_request_impl ok");
+
+        assert_eq!(res.status, 200);
+        assert_eq!(res.raw_bytes_len, Some(bom_payload.len()));
+        assert_eq!(res.raw_bytes_len, Some(json.len() + 3));
+        assert_eq!(res.raw_sha256.as_deref(), Some(expected_sha.as_str()));
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(
+                res.raw_body_base64
+                    .as_deref()
+                    .expect("raw_body_base64 present"),
+            )
+            .expect("valid base64");
+        assert_eq!(decoded, bom_payload);
     }
 }

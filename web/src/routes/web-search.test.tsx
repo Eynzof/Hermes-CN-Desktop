@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolsetProviderRow } from "@hermes/protocol";
+import {
+  __resetRemoteConfigClientForTests,
+  __setRemoteConfigIdentityOverrideForTests,
+  getRemoteConfigState,
+  setRemoteConfigState,
+} from "@/lib/remote-config";
 import { pickActiveRowForStep, WebSearchRoute } from "./web-search";
 
 const mocks = vi.hoisted(() => ({
+  selectProviderMutateAsync: vi.fn(),
   webToolset: {
     name: "web",
     has_category: true,
@@ -50,16 +58,29 @@ vi.mock("@/hooks/use-context-inventory", () => ({
 }));
 vi.mock("@/hooks/use-toolset-config", () => ({
   useToolsetConfig: () => ({ data: mocks.webToolset, isLoading: false, isError: false, refetch: vi.fn() }),
-  useSelectToolsetProvider: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useSelectToolsetProvider: () => ({ mutateAsync: mocks.selectProviderMutateAsync, isPending: false }),
 }));
 
 beforeEach(() => {
-  window.__HERMES_RUNTIME__ = { platform: "tauri", backendReady: true, currentProfile: "default" };
+  localStorage.clear();
+  __setRemoteConfigIdentityOverrideForTests(null);
+  __resetRemoteConfigClientForTests();
+  mocks.selectProviderMutateAsync.mockReset();
+  mocks.selectProviderMutateAsync.mockResolvedValue({ ok: true });
+  window.__HERMES_RUNTIME__ = {
+    platform: "tauri",
+    backendReady: true,
+    currentProfile: "default",
+    platformArch: "darwin-arm64",
+  };
 });
 
 afterEach(() => {
   cleanup();
+  __setRemoteConfigIdentityOverrideForTests(null);
+  __resetRemoteConfigClientForTests();
   delete window.__HERMES_RUNTIME__;
+  localStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -80,5 +101,71 @@ describe("WebSearchRoute auto/keyless readiness & deprecated web_extract removal
     expect(screen.getByText("搜索：就绪 · 正文：就绪")).toBeTruthy();
     expect(screen.getAllByText("Exa (Free)（自动）")).toHaveLength(2);
     expect(screen.queryByText(/auxiliary\.web_extract/)).toBeNull();
+  });
+
+  it("stages web_toolset recommendation as draft-only and NEVER auto-saves until user explicitly confirms (P1-5)", async () => {
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      manifestVerified: true,
+      recommendationsVerified: true,
+      recommendations: {
+        schemaVersion: 1,
+        updatedAt: "2026-12-30T04:00:00Z",
+        placements: [
+          {
+            id: "rec-web-firecrawl-preset",
+            revision: 1,
+            slot: "web_search.top",
+            capabilityCategory: "web_search",
+            vendorId: "firecrawl",
+            title: "推荐使用 Firecrawl",
+            summary: "支持完整搜索与网页抓取。",
+            primaryAction: {
+              type: "apply_preset",
+              label: "一键选用 Firecrawl",
+              preset: {
+                kind: "web_toolset",
+                providerName: "firecrawl",
+                capability: "search",
+              },
+            },
+            conditions: {
+              platforms: ["darwin-arm64", "win32-x64"],
+            },
+            priority: 120,
+            dismissible: true,
+            publishedAt: "2026-12-30T04:00:00Z",
+            expiresAt: "2027-06-30T00:00:00Z",
+          },
+        ],
+      },
+    });
+
+    render(
+      <JotaiProvider store={createStore()}>
+        <MemoryRouter>
+          <WebSearchRoute />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    // Clicking apply_preset MUST NOT call PUT /api/tools/toolsets/web/provider immediately!
+    fireEvent.click(screen.getByText("一键选用 Firecrawl"));
+    expect(mocks.selectProviderMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByTestId("web-preset-draft-banner")).toBeTruthy();
+
+    // Cancel clears draft without writing anything
+    fireEvent.click(screen.getByTestId("web-preset-cancel"));
+    expect(screen.queryByTestId("web-preset-draft-banner")).toBeNull();
+    expect(mocks.selectProviderMutateAsync).not.toHaveBeenCalled();
+
+    // Explicit confirm commits the staged preset
+    fireEvent.click(screen.getByText("一键选用 Firecrawl"));
+    fireEvent.click(screen.getByTestId("web-preset-confirm"));
+    expect(mocks.selectProviderMutateAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.selectProviderMutateAsync).toHaveBeenCalledWith({
+      provider: "Firecrawl",
+      capability: "search",
+    });
   });
 });

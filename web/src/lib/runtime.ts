@@ -90,6 +90,12 @@ export interface ElectronApiRequestResult {
   statusText: string;
   headers: Record<string, string>;
   body: string;
+  /** Exact raw wire response byte length before UTF-8 decoding (from Rust external_request). */
+  rawBytesLen?: number;
+  /** Lowercase hex SHA-256 of raw wire response bytes (from Rust external_request). */
+  rawSha256?: string;
+  /** Base64-encoded exact raw wire response bytes (from Rust external_request, up to 2 MiB). */
+  rawBodyBase64?: string;
 }
 
 export interface ElectronFilePickerResult {
@@ -405,6 +411,12 @@ declare global {
       browserCompanion?: boolean;
       /** Connected to a canonical session-authority Gateway (`hermes-gateway-v1`) using native tickets. */
       nativeGateway?: boolean;
+      /** Host OS normalized for remote config targeting (`darwin`, `win32`, `linux`). */
+      hostPlatform?: string;
+      /** Host CPU architecture normalized for remote config targeting (`arm64`, `x64`). */
+      hostArch?: string;
+      /** Combined platform+arch target (`darwin-arm64`, `darwin-x64`, `win32-x64`, `linux-x64`). */
+      platformArch?: string;
     };
     hermesDesktop?: HermesDesktopBackgroundBridge & {
       windowType: "electron" | "tauri";

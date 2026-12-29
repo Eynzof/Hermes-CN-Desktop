@@ -408,12 +408,28 @@ export function parseAnnouncementsFeed(raw: unknown): AnnouncementsFeed | null {
   };
 }
 
-/** Map host OS + optional arch to targeting platform string (`darwin-arm64`, `win32`, etc.). */
+/** Map host OS + optional arch to targeting platform string (`darwin-arm64`, `win32-x64`, `darwin`, etc.). */
 export function detectClientAnnouncementPlatform(
   runtimePlatform?: string | null,
   runtimeArch?: string | null,
 ): string {
+  if (!runtimePlatform && !runtimeArch && typeof window !== "undefined") {
+    const exact = window.__HERMES_RUNTIME__?.platformArch?.trim().toLowerCase();
+    if (exact && VALID_PLATFORMS.has(exact)) {
+      return exact;
+    }
+    const rtPlatform = window.__HERMES_RUNTIME__?.hostPlatform;
+    const rtArch = window.__HERMES_RUNTIME__?.hostArch;
+    if (rtPlatform || rtArch) {
+      return detectClientAnnouncementPlatform(rtPlatform, rtArch);
+    }
+  }
+
   const rawOs = runtimePlatform?.trim().toLowerCase();
+  if (rawOs && rawOs.includes("-") && VALID_PLATFORMS.has(rawOs) && !runtimeArch) {
+    return rawOs;
+  }
+
   const os =
     rawOs === "darwin" || rawOs === "macos"
       ? "darwin"
@@ -433,12 +449,34 @@ export function detectClientAnnouncementPlatform(
   return os;
 }
 
-function matchesPlatform(targets: readonly string[] | undefined, clientPlatform?: string | null): boolean {
+/**
+ * Matches target platform tags (e.g. `["darwin-arm64", "win32-x64"]` or `["darwin"]`)
+ * against the client's platform identifier:
+ * - When exact arch is known (`darwin-arm64`): matches exact `"darwin-arm64"` OR OS-wide `"darwin"`
+ *   (rejects mismatched arch like `"darwin-x64"`).
+ * - When only OS is known (`darwin`, e.g. browser fallback without arch): matches `"darwin"`
+ *   OR any `"darwin-*"` arch target.
+ */
+export function matchesTargetPlatform(
+  targets: readonly string[] | undefined,
+  clientPlatform?: string | null,
+): boolean {
   if (!targets || targets.length === 0) return true;
   const normalized = clientPlatform?.trim().toLowerCase();
   if (!normalized) return false;
-  const osOnly = normalized.split("-")[0];
-  return targets.some((target) => target === normalized || target === osOnly);
+  const hasArch = normalized.includes("-");
+  const osOnly = normalized.split("-")[0]!;
+  return targets.some((rawTarget) => {
+    const target = rawTarget.trim().toLowerCase();
+    if (!target) return false;
+    if (target === normalized || target === osOnly) return true;
+    if (!hasArch && target.startsWith(`${osOnly}-`)) return true;
+    return false;
+  });
+}
+
+function matchesPlatform(targets: readonly string[] | undefined, clientPlatform?: string | null): boolean {
+  return matchesTargetPlatform(targets, clientPlatform);
 }
 
 function matchesVersionRange(

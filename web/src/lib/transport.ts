@@ -285,13 +285,24 @@ export interface ExternalConditionalJSONOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   maxBytes?: number;
-  /** Optional raw-bytes verifier executed BEFORE JSON.parse (e.g. SHA-256 + byte length verification). */
-  verifyRaw?: (rawBytes: Uint8Array, rawText: string) => Promise<void> | void;
+  /**
+   * Optional raw-bytes verifier executed BEFORE UTF-8 decoding and JSON.parse
+   * (e.g. exact SHA-256 + byte length verification over wire bytes).
+   */
+  verifyRaw?: (rawBytes: Uint8Array, rawSha256Hint?: string) => Promise<void> | void;
 }
 
 export type ExternalConditionalJSONResult<T> =
   | { status: 304; etag?: string }
-  | { status: 200; data: T; rawBody: string; bytes: number; etag?: string };
+  | {
+      status: 200;
+      data: T;
+      rawBody: string;
+      rawBytes: Uint8Array;
+      rawBase64: string;
+      bytes: number;
+      etag?: string;
+    };
 
 function readHeaderCaseInsensitive(
   headers: Record<string, string> | undefined,
@@ -305,9 +316,19 @@ function readHeaderCaseInsensitive(
   return undefined;
 }
 
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 /**
  * Conditional external JSON fetch (`If-None-Match` -> `304 Not Modified`) built on
- * `fetchExternalProbe` / Rust `external_request`. Returns `{ status: 304, etag }` cleanly
+ * Rust `external_request` or browser `fetch(..., arrayBuffer())`.
+ * Reads exact raw wire bytes BEFORE UTF-8 decoding (`ignoreBOM: true`, `fatal: true`),
  * and NEVER logs errors or 304 responses to `debugBus`.
  */
 export async function fetchExternalConditionalJSON<T>(
@@ -315,44 +336,85 @@ export async function fetchExternalConditionalJSON<T>(
   options?: ExternalConditionalJSONOptions,
   parser?: Parser<T>,
 ): Promise<ExternalConditionalJSONResult<T>> {
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-    ...(options?.headers ?? {}),
-  };
-  if (options?.etag?.trim()) {
-    headers["If-None-Match"] = options.etag.trim();
+  const signal = options?.signal;
+  throwIfAborted(signal);
+  const headers: Record<string, string> = { Accept: "application/json", ...(options?.headers ?? {}) };
+  if (options?.etag?.trim()) headers["If-None-Match"] = options.etag.trim();
+
+  let status: number;
+  let responseHeaders: Record<string, string>;
+  let rawBytes: Uint8Array | null = null;
+  let rawSha256Hint: string | undefined;
+
+  const externalRequest = window.hermesDesktop?.externalRequest;
+  if (externalRequest) {
+    const result = await raceAbort(
+      externalRequest({ path: url, method: "GET", headers, body: null }),
+      signal,
+    );
+    throwIfAborted(signal);
+    status = result.status;
+    responseHeaders = result.headers;
+    rawSha256Hint = result.rawSha256;
+
+    if (status >= 200 && status < 300) {
+      if (typeof result.rawBodyBase64 === "string") {
+        rawBytes = new Uint8Array(base64ToArrayBuffer(result.rawBodyBase64));
+        if (typeof result.rawBytesLen === "number" && result.rawBytesLen !== rawBytes.byteLength) {
+          throw new Error(`Raw byte length mismatch (${rawBytes.byteLength} !== ${result.rawBytesLen})`);
+        }
+      } else if (typeof result.rawBytesLen === "number") {
+        if (options?.maxBytes !== undefined && result.rawBytesLen > options.maxBytes) {
+          throw new Error(`Payload exceeds limit (${result.rawBytesLen} > ${options.maxBytes} bytes)`);
+        }
+        if (options?.verifyRaw) throw new Error("Raw response bytes unavailable for integrity verification");
+        rawBytes = new TextEncoder().encode(result.body ?? "");
+      } else {
+        rawBytes = new TextEncoder().encode(result.body ?? "");
+      }
+    }
+  } else {
+    const browserRes = await fetchExternalBrowser(
+      url,
+      {
+        method: "GET",
+        headers,
+        signal,
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+      },
+      async (response) => ({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        rawBytes: response.status === 304 ? new Uint8Array(0) : new Uint8Array(await response.arrayBuffer()),
+      }),
+    );
+    status = browserRes.status;
+    responseHeaders = browserRes.headers;
+    rawBytes = browserRes.rawBytes;
   }
 
-  const response = await fetchExternalProbe(url, {
-    method: "GET",
-    headers,
-    signal: options?.signal,
-  });
-  const nextEtag = readHeaderCaseInsensitive(response.headers, "etag") ?? options?.etag;
+  const nextEtag = readHeaderCaseInsensitive(responseHeaders, "etag") ?? options?.etag;
+  if (status === 304) return { status: 304, etag: nextEtag };
+  if (status < 200 || status >= 300 || !rawBytes) throw new Error(`HTTP ${status}`);
 
-  if (response.status === 304) {
-    return { status: 304, etag: nextEtag };
-  }
-
-  if (response.status < 200 || response.status >= 300) {
-    throw new Error(`HTTP ${response.status}`);
-  }
-
-  const rawBody = response.body ?? "";
-  const rawBytes = new TextEncoder().encode(rawBody);
   if (options?.maxBytes !== undefined && rawBytes.byteLength > options.maxBytes) {
     throw new Error(`Payload exceeds limit (${rawBytes.byteLength} > ${options.maxBytes} bytes)`);
   }
-  if (options?.verifyRaw) {
-    await options.verifyRaw(rawBytes, rawBody);
-  }
+  if (options?.verifyRaw) await options.verifyRaw(rawBytes, rawSha256Hint);
 
+  // Decode strictly AFTER raw byte length + SHA-256 checks (`ignoreBOM: true` keeps UTF-8 BOM visible).
+  const rawBody = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes);
   const parsed = rawBody ? JSON.parse(rawBody) : null;
   const data = parser ? parser.parse(parsed) : (parsed as T);
   return {
     status: 200,
     data,
     rawBody,
+    rawBytes,
+    rawBase64: encodeBytesToBase64(rawBytes),
     bytes: rawBytes.byteLength,
     etag: nextEtag,
   };

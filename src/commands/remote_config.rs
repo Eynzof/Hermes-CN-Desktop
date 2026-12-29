@@ -161,28 +161,37 @@ pub fn build_canonical_manifest_payload(
 
 /// Extracts one or more SPKI Ed25519 public key PEM blocks from a configured
 /// key bundle string to support zero-downtime key rotation.
-pub fn extract_public_key_pems(raw: &str) -> Vec<String> {
+///
+/// Strictly rejects stray non-whitespace text or unterminated PEM blocks so
+/// malformed key configuration fails closed rather than silently ignoring junk.
+pub fn extract_public_key_pems(raw: &str) -> Result<Vec<String>, String> {
     let normalized = raw.trim().replace("\\n", "\n");
     if normalized.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let mut blocks = Vec::new();
     let mut rest = normalized.as_str();
-    while let Some(start) = rest.find(PEM_BEGIN_MARKER) {
-        let from_begin = &rest[start..];
-        let Some(end_offset) = from_begin.find(PEM_END_MARKER) else {
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
             break;
+        }
+        if !rest.starts_with(PEM_BEGIN_MARKER) {
+            return Err("invalid_public_key_pem_bundle:unexpected_text".to_string());
+        }
+        let Some(end_offset) = rest.find(PEM_END_MARKER) else {
+            return Err("invalid_public_key_pem_bundle:unterminated_block".to_string());
         };
         let end = end_offset + PEM_END_MARKER.len();
-        blocks.push(from_begin[..end].trim().to_string());
-        rest = &from_begin[end..];
+        blocks.push(rest[..end].trim().to_string());
+        rest = &rest[end..];
     }
 
     if blocks.is_empty() {
-        blocks.push(normalized);
+        return Err("invalid_public_key_pem_bundle:empty".to_string());
     }
-    blocks
+    Ok(blocks)
 }
 
 /// Verifies a remote config manifest against a configured public key PEM bundle
@@ -191,14 +200,23 @@ pub fn verify_remote_config_manifest_with_key(
     input: &VerifyRemoteConfigManifestInput,
     public_key_pem_bundle: &str,
 ) -> VerifyRemoteConfigManifestResult {
-    let pems = extract_public_key_pems(public_key_pem_bundle);
-    if pems.is_empty() {
-        return VerifyRemoteConfigManifestResult {
-            verified: false,
-            configured: false,
-            reason: Some("remote_config_public_key_not_configured".to_string()),
-        };
-    }
+    let pems = match extract_public_key_pems(public_key_pem_bundle) {
+        Ok(blocks) if blocks.is_empty() => {
+            return VerifyRemoteConfigManifestResult {
+                verified: false,
+                configured: false,
+                reason: Some("remote_config_public_key_not_configured".to_string()),
+            };
+        }
+        Ok(blocks) => blocks,
+        Err(reason) => {
+            return VerifyRemoteConfigManifestResult {
+                verified: false,
+                configured: true,
+                reason: Some(reason),
+            };
+        }
+    };
 
     let Some(sig) = input.signature.as_ref() else {
         return VerifyRemoteConfigManifestResult {
@@ -505,5 +523,37 @@ mod tests {
                 reason: None,
             }
         );
+    }
+
+    #[test]
+    fn rejects_stray_text_or_unterminated_pem_blocks_fail_closed() {
+        let (key, pem) = keypair(41);
+        let mut manifest = sample_manifest();
+        sign_manifest(&key, &mut manifest);
+
+        let stray_prefix = format!("STRAY_GARBAGE\n{pem}");
+        let res_prefix = verify_remote_config_manifest_with_key(&manifest, &stray_prefix);
+        assert_eq!(res_prefix.configured, true);
+        assert_eq!(res_prefix.verified, false);
+        assert!(res_prefix
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("unexpected_text"));
+
+        let stray_suffix = format!("{pem}\nTRAILING_JUNK");
+        let res_suffix = verify_remote_config_manifest_with_key(&manifest, &stray_suffix);
+        assert_eq!(res_suffix.configured, true);
+        assert_eq!(res_suffix.verified, false);
+
+        let unterminated = format!("{pem}\n-----BEGIN PUBLIC KEY-----\nAAAA");
+        let res_unterm = verify_remote_config_manifest_with_key(&manifest, &unterminated);
+        assert_eq!(res_unterm.configured, true);
+        assert_eq!(res_unterm.verified, false);
+        assert!(res_unterm
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("unterminated_block"));
     }
 }

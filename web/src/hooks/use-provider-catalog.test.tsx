@@ -6,6 +6,7 @@ import {
   BUILTIN_PROVIDER_CATALOG_VERSION,
   mergeProviderCatalog,
   modelLifecycleNotice,
+  providerHasSavedConfigEntry,
   sortProvidersForModelsPage,
   type ProviderPreset,
 } from "@/lib/provider-catalog";
@@ -108,28 +109,47 @@ describe("useProviderCatalog (unified remote-config store)", () => {
     expect(mockExternalRequest).not.toHaveBeenCalled();
   });
 
-  it("keeps the newer built-in version and models when remote catalog is older", async () => {
+  it("keeps the ENTIRE newer built-in catalog (labels, group, links, notices, no restored providers) when remote catalog is older (P1-7)", async () => {
     const anthropic = BUILTIN_PROVIDER_CATALOG.providers.find((provider) => provider.id === "anthropic")!;
     await mockManifestWithProviders({
       schemaVersion: 2,
       version: "2026.12.03.1",
       updatedAt: "2026-12-03T04:00:00Z",
-      featuredOrder: [],
-      hiddenProviderIds: [],
-      modelNotices: {},
+      featuredOrder: ["anthropic"],
+      hiddenProviderIds: ["deepseek"],
+      modelNotices: {
+        anthropic: {
+          "claude-opus-5-6": { level: "warning", message: "过期旧提示" },
+        },
+      },
       providers: [
         {
           id: anthropic.id,
-          name: anthropic.name,
+          name: "过期的旧标签名称",
           vendor: anthropic.vendor,
           region: anthropic.region,
-          group: "official",
+          group: "relay",
           baseUrl: anthropic.baseUrl,
           apiMode: anthropic.apiMode,
           transport: anthropic.transport,
           apiKeyLabel: anthropic.apiKeyLabel,
+          docsUrl: "https://old.example/docs",
+          deprecationNotice: "旧版本废弃文案",
           defaultModel: "claude-opus-4-8",
           models: [{ id: "claude-opus-4-8" }],
+        },
+        {
+          id: "retired-old-relay",
+          name: "已下线旧中转站",
+          vendor: "OldRelay",
+          region: "cn",
+          group: "relay",
+          baseUrl: "https://old-relay.example/v1",
+          apiMode: "chat_completions",
+          transport: "openai_chat",
+          apiKeyLabel: "HERMES_REMOTE_OLD_RELAY_API_KEY",
+          defaultModel: "old-model",
+          models: [{ id: "old-model" }],
         },
       ],
     });
@@ -140,9 +160,17 @@ describe("useProviderCatalog (unified remote-config store)", () => {
     });
 
     expect(result.current.catalog.version).toBe(BUILTIN_PROVIDER_CATALOG_VERSION);
-    expect(result.current.message).toBe(`服务商预设已更新到 ${BUILTIN_PROVIDER_CATALOG_VERSION}`);
+    expect(result.current.message).toBe(`当前内置服务商预设已是更新版本（${BUILTIN_PROVIDER_CATALOG_VERSION}）`);
     const mergedAnthropic = result.current.catalog.providers.find((p) => p.id === "anthropic");
+    expect(mergedAnthropic?.name).toBe(anthropic.name);
+    expect(mergedAnthropic?.group).toBe(anthropic.group);
+    expect(mergedAnthropic?.docsUrl).toBe(anthropic.docsUrl);
+    expect(mergedAnthropic?.deprecationNotice).toBeUndefined();
     expect(mergedAnthropic?.defaultModel).toBe("claude-opus-5-6");
+    // Must not restore retired remote providers or apply older hidden/featured/notices!
+    expect(result.current.catalog.providers.some((p) => p.id === "retired-old-relay")).toBe(false);
+    expect(result.current.hiddenProviderIds).toEqual([]);
+    expect(result.current.modelNotices).toEqual({});
   });
 
   it("exposes dynamic group, featuredOrder, hiddenProviderIds (keeping configured), and modelNotices", async () => {
@@ -253,6 +281,27 @@ describe("useProviderCatalog (unified remote-config store)", () => {
     const kept = configuredVisible.find((p) => p.id === "sensenova");
     expect(kept).toBeTruthy();
     expect(kept?.deprecationNotice).toBe("该服务商即将下线，建议迁移。");
+
+    // P1-9: A saved inactive keyless provider entry in config.yaml (custom base_url/model, no API key)
+    // MUST also remain visible even when its ID is in hiddenProviderIds!
+    const keylessConfig = {
+      providers: {
+        sensenova: {
+          base_url: "http://127.0.0.1:8080/v1",
+          model: "local-sensenova",
+        },
+      },
+    };
+    expect(providerHasSavedConfigEntry(keylessConfig, "sensenova")).toBe(true);
+    expect(providerHasSavedConfigEntry({}, "sensenova")).toBe(false);
+    const keylessVisible = filterVisibleCatalogProviders(
+      result.current.catalog.providers,
+      result.current.hiddenProviderIds,
+      keylessConfig,
+      {},
+      "deepseek",
+    );
+    expect(keylessVisible.some((p) => p.id === "sensenova")).toBe(true);
   });
 
   it("clears built-in promotion when remote explicitly sets promotion: null", () => {

@@ -170,7 +170,7 @@ export function isSameOriginProviderAssetUrl(raw: string): boolean {
   const parsed = new URL(raw);
   if (hasEncodedPathTraversal(parsed.pathname)) return false;
   return (
-    parsed.hostname.toLowerCase() === "desktop.hermesagent.org.cn" &&
+    parsed.origin === "https://desktop.hermesagent.org.cn" &&
     parsed.pathname.startsWith("/assets/") &&
     !parsed.pathname.includes("..")
   );

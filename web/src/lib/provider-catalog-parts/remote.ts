@@ -22,6 +22,11 @@ export interface MergeProviderCatalogOptions {
    * passes `manifestVerified`.
    */
   allowNewRemoteProviders?: boolean;
+  /**
+   * Complete anti-rollback: when `true` and `remote.version` is older than `base.version`,
+   * keep `base` completely unchanged (labels, group, links, notices, and provider list).
+   */
+  rejectOlderCatalog?: boolean;
 }
 
 export function isPromotionActive(
@@ -101,18 +106,24 @@ export function mergeProviderCatalog(
   options?: MergeProviderCatalogOptions,
 ): ProviderCatalog {
   const allowNewRemoteProviders = options?.allowNewRemoteProviders ?? true;
-  // 旧网站目录仍可更新推广信息，不能把新版客户端的内置型号换回旧清单。
+  // 旧网站目录不能把新版客户端的内置型号、分组、链接或已下线服务商换回旧清单。
   const datedVersion = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
   const olderModels = datedVersion.test(base.version) && datedVersion.test(remote.version)
     && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
+  if (olderModels && options?.rejectOlderCatalog) {
+    return base;
+  }
   const byId = new Map(base.providers.map((provider) => [provider.id, provider]));
   for (const provider of normalizeProviders(remote.providers, base, allowNewRemoteProviders)) {
     const builtin = byId.get(provider.id);
-    if (builtin && olderModels) {
+    if (olderModels) {
+      // Never restore retired/non-builtin providers or overwrite newer bundled
+      // metadata (group, links, notices, models) from an older remote catalog.
+      if (!builtin) continue;
       byId.set(provider.id, {
-        ...provider,
-        models: builtin.models,
-        defaultModel: builtin.defaultModel,
+        ...builtin,
+        name: provider.name,
+        ...(provider.promotion ? { promotion: provider.promotion } : {}),
       });
     } else {
       byId.set(provider.id, provider);

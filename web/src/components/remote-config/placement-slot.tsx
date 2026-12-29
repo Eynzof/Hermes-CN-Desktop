@@ -31,6 +31,8 @@ export interface PlacementSlotProps {
   configured?: boolean;
   /** Optional Core version override (defaults to `window.__HERMES_RUNTIME__.kernelVersion`). */
   coreVersion?: string | null;
+  /** Optional platform+arch override (defaults to `detectClientAnnouncementPlatform()`). */
+  platform?: string | null;
   /** Safe draft-only handler for `apply_preset` actions (NEVER auto-submits or writes `.env`). */
   onApplyPreset?: (preset: RemotePlacementPreset, item: RemotePlacementItem) => void;
   /** Optional custom route navigator. */
@@ -80,6 +82,7 @@ function PlacementSlotInner({
   slot,
   configured = false,
   coreVersion,
+  platform: platformOverride,
   onApplyPreset,
   onNavigate,
   variant = "card",
@@ -96,7 +99,10 @@ function PlacementSlotInner({
         ? window.__HERMES_RUNTIME__?.kernelVersion ?? null
         : null;
 
-  const platform = useMemo(() => detectClientAnnouncementPlatform(), []);
+  const platform = useMemo(
+    () => (platformOverride !== undefined ? platformOverride : detectClientAnnouncementPlatform()),
+    [platformOverride],
+  );
   const channel = useMemo(() => resolveRemoteConfigChannel(), []);
 
   const item = useMemo(

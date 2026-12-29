@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  desktopRuntimeProvider,
+  providerHasSavedConfigEntry,
   providerHasSavedCredentials,
   type EnvVarPreviewMap,
   type ProviderGroup,
@@ -95,8 +97,16 @@ export function filterVisibleCatalogProviders(
   const hiddenSet = new Set(hiddenProviderIds);
   return providers.filter((provider) => {
     if (!hiddenSet.has(provider.id)) return true;
-    if (currentProviderId === provider.id) return true;
-    return providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider);
+    if (
+      currentProviderId === provider.id ||
+      currentProviderId === desktopRuntimeProvider(provider.id)
+    ) {
+      return true;
+    }
+    return (
+      providerHasSavedCredentials(config, provider.id, resolvedEnvVars, provider) ||
+      providerHasSavedConfigEntry(config, provider.id)
+    );
   });
 }
 

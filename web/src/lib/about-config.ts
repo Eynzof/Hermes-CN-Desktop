@@ -312,7 +312,7 @@ export function parseAboutConfig(raw: unknown): AboutConfig | null {
 
   return {
     schemaVersion: 1,
-    updatedAt: readText(raw.updatedAt, 40) ?? base.updatedAt,
+    updatedAt: readText(raw.updatedAt, 40),
     brand: {
       title: readText(brandRaw?.title, 80) ?? base.brand.title,
       summary: readText(brandRaw?.summary, 200),

@@ -286,4 +286,146 @@ describe("PlacementSlot & recommendations controls", () => {
     });
     expect(areCommunityRecommendationsVisible(false)).toBe(false);
   });
+
+  it("renders all 4 Landing recommendations targeting darwin-arm64/x64/win32-x64/linux-x64 on darwin-arm64, supports OS-only fallback, and isolates mismatched arch (P1-3)", async () => {
+    const { detectClientAnnouncementPlatform, matchesTargetPlatform } = await import(
+      "@/lib/announcements-feed"
+    );
+    const landingPlatforms = ["darwin-arm64", "darwin-x64", "win32-x64", "linux-x64"] as const;
+
+    const prevRuntime = window.__HERMES_RUNTIME__;
+    window.__HERMES_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      hostPlatform: "darwin",
+      hostArch: "arm64",
+      platformArch: "darwin-arm64",
+    };
+
+    try {
+      expect(detectClientAnnouncementPlatform()).toBe("darwin-arm64");
+      expect(matchesTargetPlatform(landingPlatforms, "darwin-arm64")).toBe(true);
+      expect(matchesTargetPlatform(landingPlatforms, "darwin")).toBe(true);
+      expect(matchesTargetPlatform(["darwin-x64"], "darwin-arm64")).toBe(false);
+      expect(matchesTargetPlatform(["darwin"], "darwin-arm64")).toBe(true);
+      expect(matchesTargetPlatform(["win32-x64"], "darwin")).toBe(false);
+
+      const fourLandingCards: RemotePlacementItem[] = [
+        {
+          id: "rec-web-agentkey-landing",
+          revision: 1,
+          slot: "web_search.top",
+          capabilityCategory: "web_search",
+          vendorId: "agentkey",
+          title: "AgentKey Landing",
+          summary: "网页搜索伙伴卡片",
+          primaryAction: { type: "external_link", label: "前往", url: "https://agentkey.app/@eynzof" },
+          conditions: { platforms: [...landingPlatforms] },
+          priority: 100,
+          dismissible: true,
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-06-30T00:00:00Z",
+        },
+        {
+          id: "rec-models-transit-landing",
+          revision: 1,
+          slot: "models.header_banner",
+          capabilityCategory: "provider_featured",
+          vendorId: "transit-guide",
+          title: "中转站实测 Landing",
+          summary: "服务商对比卡片",
+          primaryAction: { type: "external_link", label: "查看", url: "https://hermesagent.org.cn/transit" },
+          conditions: { platforms: [...landingPlatforms] },
+          priority: 90,
+          dismissible: true,
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-06-30T00:00:00Z",
+        },
+        {
+          id: "rec-voice-stt-landing",
+          revision: 1,
+          slot: "voice.stt",
+          capabilityCategory: "voice_stt",
+          vendorId: "groq",
+          title: "Groq STT Landing",
+          summary: "语音识别推荐",
+          primaryAction: {
+            type: "apply_preset",
+            label: "选用 Groq",
+            preset: { kind: "voice_stt", provider: "groq" },
+          },
+          conditions: { platforms: [...landingPlatforms] },
+          priority: 90,
+          dismissible: true,
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-06-30T00:00:00Z",
+        },
+        {
+          id: "rec-voice-tts-landing",
+          revision: 1,
+          slot: "voice.tts",
+          capabilityCategory: "voice_tts",
+          vendorId: "minimax",
+          title: "MiniMax TTS Landing",
+          summary: "语音合成推荐",
+          primaryAction: {
+            type: "apply_preset",
+            label: "选用 MiniMax",
+            preset: { kind: "voice_tts", provider: "minimax" },
+          },
+          conditions: { platforms: [...landingPlatforms] },
+          priority: 90,
+          dismissible: true,
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-06-30T00:00:00Z",
+        },
+        {
+          id: "rec-intel-only-slot",
+          revision: 1,
+          slot: "browser.cloud",
+          capabilityCategory: "browser",
+          vendorId: "intel-tool",
+          title: "仅限 Intel Mac 卡片",
+          summary: "darwin-arm64 不应命中",
+          primaryAction: { type: "external_link", label: "查看", url: "https://example.com/" },
+          conditions: { platforms: ["darwin-x64"] },
+          priority: 90,
+          dismissible: true,
+          publishedAt: "2026-12-30T04:00:00Z",
+          expiresAt: "2027-06-30T00:00:00Z",
+        },
+      ];
+
+      setRemoteConfigState({
+        ...getRemoteConfigState(),
+        manifestVerified: true,
+        recommendationsVerified: true,
+        recommendations: {
+          schemaVersion: 1,
+          updatedAt: "2026-12-30T04:00:00Z",
+          placements: fourLandingCards,
+        },
+      });
+
+      const onApply = vi.fn();
+      withStore(
+        <>
+          <PlacementSlot slot="web_search.top" />
+          <PlacementSlot slot="models.header_banner" variant="compact" />
+          <PlacementSlot slot="voice.stt" onApplyPreset={onApply} />
+          <PlacementSlot slot="voice.tts" onApplyPreset={onApply} />
+          <PlacementSlot slot="browser.cloud" />
+        </>,
+      );
+
+      expect(screen.getByText("AgentKey Landing")).toBeTruthy();
+      expect(screen.getByText("中转站实测 Landing")).toBeTruthy();
+      expect(screen.getByText("Groq STT Landing")).toBeTruthy();
+      expect(screen.getByText("MiniMax TTS Landing")).toBeTruthy();
+      // Intel-only card MUST NOT render on darwin-arm64!
+      expect(screen.queryByText("仅限 Intel Mac 卡片")).toBeNull();
+    } finally {
+      if (prevRuntime === undefined) delete window.__HERMES_RUNTIME__;
+      else window.__HERMES_RUNTIME__ = prevRuntime;
+    }
+  });
 });

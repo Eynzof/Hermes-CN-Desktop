@@ -6,6 +6,8 @@ export interface CachedRemoteModuleEntry {
   sha256: string;
   version: string;
   bytes: number;
+  /** Exact wire bytes in base64 so cache hits & 304/startup hydration can re-verify SHA-256. */
+  rawBase64?: string;
   verified: boolean;
   data: unknown;
 }
@@ -133,6 +135,9 @@ export function readRemoteConfigLkgCache(
             sha256: entry.sha256,
             version: entry.version,
             bytes: entry.bytes,
+            ...(typeof entry.rawBase64 === "string" && entry.rawBase64.length > 0
+              ? { rawBase64: entry.rawBase64 }
+              : {}),
             verified: entry.verified === true,
             data: entry.data,
           };

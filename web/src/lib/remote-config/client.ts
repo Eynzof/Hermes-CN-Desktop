@@ -16,11 +16,15 @@ import {
   parseCommunityFeed,
   type CommunityFeed,
 } from "@/lib/community-feed";
-import { normalizeRemoteProviderCatalogPayload } from "@/lib/provider-catalog";
+import {
+  BUILTIN_PROVIDER_CATALOG_VERSION,
+  normalizeRemoteProviderCatalogPayload,
+} from "@/lib/provider-catalog";
 import { downloadExternalImageFile, fetchExternalConditionalJSON } from "@/lib/transport";
 import { readUiValue } from "@/lib/ui-store";
 import {
   compareVersionStamps,
+  isRemoteNotOlderThanBundled,
   readRemoteConfigLkgCache,
   writeRemoteConfigLkgCache,
   type CachedRemoteModuleEntry,
@@ -30,9 +34,17 @@ import { getRemoteConfigIdentity } from "./identity";
 import {
   buildBundledRemoteConfigState,
   buildStateFromLkgCache,
+  isStoredCommunityFeed,
   setRemoteConfigState,
+  UNVERIFIED_LKG_TRUST,
+  type VerifiedLkgTrust,
 } from "./store";
-import { verifyManifestWithRust, verifyModuleRawBytes } from "./verify";
+import {
+  base64ToBytes,
+  decodeStrictUtf8,
+  verifyManifestWithRust,
+  verifyModuleRawBytes,
+} from "./verify";
 
 export const DEFAULT_INITIAL_DELAY_MS = 10_000;
 export const DEFAULT_POLL_INTERVAL_MS = 30 * 60_000;
@@ -111,6 +123,33 @@ function readBlobAsDataUrl(file: Blob): Promise<string> {
   });
 }
 
+function mergeVerifiedCommunityWithCachedImages(
+  rawJson: unknown,
+  cachedData: unknown,
+): CommunityFeed | null {
+  const parsed = parseCommunityFeed(rawJson);
+  if (!parsed) return null;
+  const cachedImages = new Map<string, string>();
+  if (isStoredCommunityFeed(cachedData)) {
+    for (const ch of cachedData.channels) {
+      if (ch.image?.startsWith("data:image/")) {
+        cachedImages.set(ch.id, ch.image);
+      }
+    }
+  }
+  const bundled = new Map(BUNDLED_COMMUNITY_FEED.channels.map((ch) => [ch.id, ch.image]));
+  return {
+    updatedAt: parsed.updatedAt,
+    groupsPageUrl: parsed.groupsPageUrl,
+    channels: parsed.channels.map(({ imageUrl: _imageUrl, ...channel }) => ({
+      ...channel,
+      image:
+        cachedImages.get(channel.id) ??
+        (bundled.get(channel.id)?.startsWith("data:image/") ? bundled.get(channel.id) : undefined),
+    })),
+  };
+}
+
 async function resolveCommunityPayloadForCache(raw: unknown): Promise<CommunityFeed | null> {
   const parsed = parseCommunityFeed(raw);
   if (!parsed) return null;
@@ -146,24 +185,21 @@ async function resolveCommunityPayloadForCache(raw: unknown): Promise<CommunityF
   };
 }
 
-async function parseAndValidateModulePayload(
+function validateParsedModuleSync(
   name: RemoteConfigModuleName,
   raw: unknown,
   verified: boolean,
-): Promise<unknown | null> {
+  cachedData?: unknown,
+): unknown | null {
   switch (name) {
     case "providers": {
+      // Strictly require schemaVersion === 2; reject unsupported future/legacy schemas.
       const v2 = RemoteProvidersV2Schema.safeParse(raw);
-      if (v2.success) {
-        return normalizeRemoteProviderCatalogPayload(v2.data, {
-          allowNewRemoteProviders: verified,
-        })
-          ? v2.data
-          : null;
-      }
-      // Accept v1-compatible fallback shape if providers[] is valid.
-      return normalizeRemoteProviderCatalogPayload(raw, { allowNewRemoteProviders: verified })
-        ? raw
+      if (!v2.success) return null;
+      return normalizeRemoteProviderCatalogPayload(v2.data, {
+        allowNewRemoteProviders: verified,
+      })
+        ? v2.data
         : null;
     }
     case "recommendations": {
@@ -183,9 +219,108 @@ async function parseAndValidateModulePayload(
       return parsed ? raw : null;
     }
     case "community": {
-      return await resolveCommunityPayloadForCache(raw);
+      return mergeVerifiedCommunityWithCachedImages(raw, cachedData);
     }
   }
+}
+
+async function parseAndValidateModulePayload(
+  name: RemoteConfigModuleName,
+  raw: unknown,
+  verified: boolean,
+): Promise<unknown | null> {
+  if (name === "community") {
+    return await resolveCommunityPayloadForCache(raw);
+  }
+  return validateParsedModuleSync(name, raw, verified);
+}
+
+/**
+ * Re-verifies a single cached module entry's raw wire bytes against a manifest module digest
+ * and strictly re-parses it from those verified bytes (never trusting `cached.data` directly).
+ */
+async function reverifyCachedModuleBytes(
+  name: RemoteConfigModuleName,
+  cachedMod: CachedRemoteModuleEntry | undefined,
+  modMeta: RemoteConfigManifest["modules"][RemoteConfigModuleName],
+  manifestVerified: boolean,
+): Promise<{ data: unknown; rawBase64: string } | null> {
+  if (
+    !cachedMod ||
+    cachedMod.sha256 !== modMeta.sha256 ||
+    cachedMod.bytes !== modMeta.bytes ||
+    typeof cachedMod.rawBase64 !== "string" ||
+    cachedMod.rawBase64.length === 0
+  ) {
+    return null;
+  }
+  try {
+    const rawBytes = base64ToBytes(cachedMod.rawBase64);
+    const check = await verifyModuleRawBytes(rawBytes, modMeta);
+    if (!check.ok) return null;
+    const rawJson = JSON.parse(decodeStrictUtf8(rawBytes));
+    const validated = validateParsedModuleSync(name, rawJson, manifestVerified, cachedMod.data);
+    if (validated === null) return null;
+    return { data: validated, rawBase64: cachedMod.rawBase64 };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cryptographically re-verifies a cached LKG snapshot against:
+ * 1. Expected `(channel, manifestUrl)`
+ * 2. Rust Ed25519 signature verification over `lkg.manifest`
+ * 3. Exact wire byte length + SHA-256 + strict schema parse for EVERY module's `rawBase64`
+ *
+ * Returns Tier 1 trust ONLY if all checks succeed; otherwise returns `UNVERIFIED_LKG_TRUST`
+ * so Tier 1 cleanly fails closed (stripping new remote providers, revoking telemetry IDs,
+ * and suppressing critical banners & `apply_preset`).
+ */
+export async function verifyLkgCacheTrust(
+  lkg: RemoteConfigLkgCache | null,
+  expectedChannel: RemoteConfigChannel,
+  expectedManifestUrl: string,
+): Promise<VerifiedLkgTrust> {
+  if (!lkg || !expectedManifestUrl) return UNVERIFIED_LKG_TRUST;
+  if (lkg.channel !== expectedChannel || lkg.manifestUrl !== expectedManifestUrl || !lkg.manifest) {
+    return UNVERIFIED_LKG_TRUST;
+  }
+
+  const parsedManifest = RemoteConfigManifestSchema.safeParse(lkg.manifest);
+  if (!parsedManifest.success) return UNVERIFIED_LKG_TRUST;
+  const manifest = parsedManifest.data;
+  if (manifest.channel !== expectedChannel || manifest.minClientSchemaVersion > 1) {
+    return UNVERIFIED_LKG_TRUST;
+  }
+
+  const verification = await verifyManifestWithRust(manifest);
+  if (verification.action !== "accept" || !verification.verified) {
+    return UNVERIFIED_LKG_TRUST;
+  }
+
+  const verifiedModules = new Set<RemoteConfigModuleName>();
+  const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
+
+  for (const name of REMOTE_CONFIG_MODULE_NAMES) {
+    const reverified = await reverifyCachedModuleBytes(
+      name,
+      lkg.modules[name],
+      manifest.modules[name],
+      true,
+    );
+    if (!reverified) {
+      return UNVERIFIED_LKG_TRUST;
+    }
+    verifiedModules.add(name);
+    verifiedData[name] = reverified.data;
+  }
+
+  return {
+    manifestVerified: true,
+    verifiedModules,
+    verifiedData,
+  };
 }
 
 function buildModuleFetchUrl(manifestUrl: string, modulePath: string, sha256: string): string {
@@ -222,13 +357,35 @@ async function runRefresh(
       lastSuccessAt = now;
       lastFailed = false;
       if (sameChannelLkg) {
+        // Re-verify manifest signature AND rehash every cached module's raw wire bytes
+        // before granting Tier 1 trust on 304 (prevents localStorage tampering escalation).
+        const trust = await verifyLkgCacheTrust(sameChannelLkg, channel, manifestUrl);
+        const refreshedModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
+        for (const name of REMOTE_CONFIG_MODULE_NAMES) {
+          const mod = sameChannelLkg.modules[name];
+          if (!mod) continue;
+          const modVerified = trust.manifestVerified && trust.verifiedModules.has(name);
+          refreshedModules[name] = {
+            ...mod,
+            verified: modVerified,
+            ...(modVerified && trust.verifiedData && Object.hasOwn(trust.verifiedData, name)
+              ? { data: trust.verifiedData[name] }
+              : {}),
+          };
+        }
         const updatedLkg: RemoteConfigLkgCache = {
           ...sameChannelLkg,
-          etag: manifestResponse.etag ?? sameChannelLkg.etag,
+          // If cached LKG claimed verification but failed re-verification, drop ETag so next poll recovers cleanly.
+          etag:
+            sameChannelLkg.manifestVerified && !trust.manifestVerified
+              ? undefined
+              : (manifestResponse.etag ?? sameChannelLkg.etag),
           fetchedAt: now,
+          manifestVerified: trust.manifestVerified,
+          modules: refreshedModules,
         };
         writeRemoteConfigLkgCache(updatedLkg);
-        const hydrated = buildStateFromLkgCache(updatedLkg);
+        const hydrated = buildStateFromLkgCache(updatedLkg, trust);
         setRemoteConfigState({
           ...hydrated,
           refreshing: false,
@@ -236,17 +393,21 @@ async function runRefresh(
             ? `服务商预设已是最新（${hydrated.providers.version}）`
             : hydrated.providerStatusMessage,
         });
-      } else {
-        setRemoteConfigState((prev) => ({
-          ...prev,
-          refreshing: false,
-          lastFetchedAt: now,
-        }));
+        return {
+          status: "not-modified",
+          revision: updatedLkg.revision ?? null,
+          verified: trust.manifestVerified,
+        };
       }
+      setRemoteConfigState((prev) => ({
+        ...prev,
+        refreshing: false,
+        lastFetchedAt: now,
+      }));
       return {
         status: "not-modified",
-        revision: sameChannelLkg?.revision ?? null,
-        verified: sameChannelLkg?.manifestVerified ?? false,
+        revision: null,
+        verified: false,
       };
     }
 
@@ -270,8 +431,9 @@ async function runRefresh(
       throw new Error("manifest_revision_rollback");
     }
 
-    // Ed25519 signature verification via Rust.
-    // If key is configured and signature is missing or invalid -> REJECT ENTIRE MANIFEST!
+    // Fail-closed Ed25519 signature verification via Rust.
+    // Rejects entire manifest (0 child fetches!) if bridge is unavailable, IPC fails,
+    // signature is invalid/missing with configured key, or signature is present without a key.
     const verification = await verifyManifestWithRust(manifest);
     if (verification.action === "reject") {
       throw new Error(`manifest_signature_rejected:${verification.reason}`);
@@ -282,23 +444,37 @@ async function runRefresh(
       ...(sameChannelLkg?.modules ?? {}),
     };
     const fetchedModules: RemoteConfigModuleName[] = [];
+    const verifiedModules = new Set<RemoteConfigModuleName>();
+    const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
     let anyModuleFailed = false;
+    let providersFailed = false;
+    let providersUpdated = false;
+    let providersRolledBack = false;
 
     for (const name of REMOTE_CONFIG_MODULE_NAMES) {
       const modMeta = manifest.modules[name];
       const cachedMod = sameChannelLkg?.modules[name];
 
-      // Reuse unchanged module bytes from LKG cache without issuing a network request.
-      if (
-        cachedMod &&
-        cachedMod.sha256 === modMeta.sha256 &&
-        cachedMod.bytes === modMeta.bytes
-      ) {
+      // Reuse unchanged module bytes ONLY after re-hashing cached wire bytes against manifest digest.
+      const reverifiedCache = await reverifyCachedModuleBytes(
+        name,
+        cachedMod,
+        modMeta,
+        manifestVerified,
+      );
+      if (reverifiedCache) {
         nextModules[name] = {
-          ...cachedMod,
+          sha256: modMeta.sha256,
           version: modMeta.version,
+          bytes: modMeta.bytes,
+          rawBase64: reverifiedCache.rawBase64,
           verified: manifestVerified,
+          data: reverifiedCache.data,
         };
+        if (manifestVerified) {
+          verifiedModules.add(name);
+          verifiedData[name] = reverifiedCache.data;
+        }
         continue;
       }
 
@@ -307,8 +483,8 @@ async function runRefresh(
         const modRes = await fetchExternalConditionalJSON<unknown>(modUrl, {
           maxBytes: REMOTE_CONFIG_SIZE_LIMITS[name],
           signal: options.signal,
-          verifyRaw: async (rawBytes) => {
-            const check = await verifyModuleRawBytes(rawBytes, modMeta);
+          verifyRaw: async (rawBytes, rawSha256Hint) => {
+            const check = await verifyModuleRawBytes(rawBytes, modMeta, rawSha256Hint);
             if (!check.ok) {
               throw new Error(`module_${name}_integrity_failed:${check.reason}`);
             }
@@ -316,26 +492,64 @@ async function runRefresh(
         });
         if (modRes.status !== 200) {
           anyModuleFailed = true;
+          if (name === "providers") providersFailed = true;
           continue;
         }
         const validated = await parseAndValidateModulePayload(name, modRes.data, manifestVerified);
         if (validated === null) {
           anyModuleFailed = true;
+          if (name === "providers") providersFailed = true;
           continue;
         }
         nextModules[name] = {
           sha256: modMeta.sha256,
           version: modMeta.version,
           bytes: modMeta.bytes,
+          rawBase64: modRes.rawBase64,
           verified: manifestVerified,
           data: validated,
         };
+        if (manifestVerified) {
+          verifiedModules.add(name);
+          verifiedData[name] = validated;
+        }
         fetchedModules.push(name);
+        if (name === "providers") {
+          providersUpdated = true;
+          const v2 = RemoteProvidersV2Schema.safeParse(validated);
+          if (
+            v2.success &&
+            !isRemoteNotOlderThanBundled(v2.data.version, BUILTIN_PROVIDER_CATALOG_VERSION)
+          ) {
+            providersRolledBack = true;
+          }
+        }
       } catch {
-        // Keep previous LKG or bundled baseline for the failed module.
+        // Keep previous LKG or bundled baseline for the failed module (always downgraded to Tier 2).
         anyModuleFailed = true;
+        if (name === "providers") providersFailed = true;
       }
     }
+
+    // Strict P0-1 invariant: Tier 1 is ONLY activated when manifest signature passed AND
+    // EVERY module in the manifest passed wire-byte verification + strict schema validation.
+    const effectiveManifestVerified =
+      manifestVerified &&
+      !anyModuleFailed &&
+      verifiedModules.size === REMOTE_CONFIG_MODULE_NAMES.length;
+
+    for (const name of REMOTE_CONFIG_MODULE_NAMES) {
+      if (nextModules[name]) {
+        nextModules[name] = {
+          ...nextModules[name]!,
+          verified: effectiveManifestVerified,
+        };
+      }
+    }
+
+    const effectiveTrust: VerifiedLkgTrust = effectiveManifestVerified
+      ? { manifestVerified: true, verifiedModules, verifiedData }
+      : UNVERIFIED_LKG_TRUST;
 
     const nextLkg: RemoteConfigLkgCache = {
       schemaVersion: 1,
@@ -346,27 +560,41 @@ async function runRefresh(
       fetchedAt: now,
       revision: manifest.revision,
       manifest,
-      manifestVerified,
+      manifestVerified: effectiveManifestVerified,
       modules: nextModules,
     };
     writeRemoteConfigLkgCache(nextLkg);
 
-    const nextState = buildStateFromLkgCache(nextLkg);
+    const nextState = buildStateFromLkgCache(nextLkg, effectiveTrust);
     lastSuccessAt = now;
     lastFailed = anyModuleFailed;
+
+    let providerStatusMessage = nextState.providerStatusMessage;
+    if (options.force) {
+      if (providersFailed) {
+        providerStatusMessage = "远程服务商预设刷新失败，已保留当前可用预设";
+      } else if (providersUpdated && providersRolledBack) {
+        providerStatusMessage = `当前内置服务商预设已是更新版本（${nextState.providers.version}）`;
+      } else if (providersUpdated) {
+        providerStatusMessage = `服务商预设已更新到 ${nextState.providers.version}`;
+      } else if (anyModuleFailed) {
+        providerStatusMessage = "部分远程配置刷新失败，服务商预设保持当前版本";
+      } else {
+        providerStatusMessage = `服务商预设已是最新（${nextState.providers.version}）`;
+      }
+    }
+
     setRemoteConfigState({
       ...nextState,
       refreshing: false,
       lastError: anyModuleFailed ? "部分远程配置模块拉取失败，已保留可用缓存" : null,
-      providerStatusMessage: options.force
-        ? `服务商预设已更新到 ${nextState.providers.version}`
-        : nextState.providerStatusMessage,
+      providerStatusMessage,
     });
 
     return {
       status: "updated",
       revision: manifest.revision,
-      verified: manifestVerified,
+      verified: effectiveManifestVerified,
       fetchedModules,
     };
   } catch (error) {
@@ -380,6 +608,33 @@ async function runRefresh(
     }));
     return { status: "error", reason };
   }
+}
+
+/**
+ * Asynchronously re-verifies any cached LKG snapshot against Rust Ed25519 + module
+ * wire-byte hashes and promotes Tier 1 only when fully verified (safe offline startup).
+ */
+export async function hydrateVerifiedRemoteConfigFromLkg(
+  options?: { channel?: RemoteConfigChannel; manifestUrl?: string },
+): Promise<boolean> {
+  const { channel, url: manifestUrl } = resolveRemoteConfigManifestUrl(options);
+  if (!manifestUrl) {
+    setRemoteConfigState(buildBundledRemoteConfigState());
+    return false;
+  }
+  const lkg = readRemoteConfigLkgCache();
+  if (!lkg || lkg.channel !== channel || lkg.manifestUrl !== manifestUrl) {
+    return false;
+  }
+  const trust = await verifyLkgCacheTrust(lkg, channel, manifestUrl);
+  const nextState = buildStateFromLkgCache(lkg, trust);
+  setRemoteConfigState((prev) => ({
+    ...nextState,
+    refreshing: prev.refreshing,
+    lastError: prev.lastError,
+    providerStatusMessage: prev.providerStatusMessage,
+  }));
+  return trust.manifestVerified;
 }
 
 /**
@@ -472,6 +727,9 @@ export function startRemoteConfigPoller(options: RemoteConfigPollerOptions = {})
     const onOnline = () => maybeRecover("online");
 
     if (url) {
+      // Asynchronously verify cached LKG signature + module wire hashes so signed offline
+      // restarts can activate Tier 1 without trusting raw localStorage booleans.
+      void hydrateVerifiedRemoteConfigFromLkg();
       scheduleNext(initialDelayMs);
       unsubVisibility = subscribeAppVisibility((visible) => {
         if (visible) maybeRecover("visibility");

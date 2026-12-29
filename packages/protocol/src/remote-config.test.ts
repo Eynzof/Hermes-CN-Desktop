@@ -188,10 +188,14 @@ describe("remote-config protocol schemas", () => {
     badIcon.providers[0]!.iconUrl = "https://evil.example/assets/providers/deepseek.png";
     expect(RemoteProvidersV2Schema.safeParse(badIcon).success).toBe(false);
 
-    // Path traversal iconUrl rejected
+    // Path traversal & non-default port iconUrl rejected (P2-12)
     expect(isSameOriginProviderAssetUrl("https://desktop.hermesagent.org.cn/assets/../secret.png")).toBe(false);
     expect(isSameOriginProviderAssetUrl("https://desktop.hermesagent.org.cn/assets/%2e%2e/secret.png")).toBe(false);
+    expect(isSameOriginProviderAssetUrl("https://desktop.hermesagent.org.cn:9443/assets/providers/new.png")).toBe(false);
     expect(isSameOriginProviderAssetUrl("https://desktop.hermesagent.org.cn/assets/providers/new.png")).toBe(true);
+    const badPortIcon = structuredClone(validProviders);
+    badPortIcon.providers[0]!.iconUrl = "https://desktop.hermesagent.org.cn:9443/assets/providers/deepseek.png";
+    expect(RemoteProvidersV2Schema.safeParse(badPortIcon).success).toBe(false);
 
     // Public URL checks
     expect(isPublicHttpsUrl("https://api.example.com/v1")).toBe(true);

@@ -22,6 +22,7 @@ fn compile_identity() {
             "HERMES_UI_UPDATE_BASE_URL_DEFAULT".into(),
             "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT".into(),
             "HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT".into(),
+            "HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS".into(),
         ])
     {
         println!("cargo:rerun-if-env-changed={name}");

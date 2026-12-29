@@ -32,6 +32,7 @@ export {
   needsStepfunPaygRepair,
   parseContextWindowInput,
   providerApiKeyLabels,
+  providerHasSavedConfigEntry,
   providerHasSavedCredentials,
   resolveSelectedProvider,
   shouldPromoteProviderOnSave,
