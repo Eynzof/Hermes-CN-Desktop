@@ -10,6 +10,7 @@ import {
   isPaused,
   lastStatusBadge,
   promptPreview,
+  relativeTime,
   statusLabel,
   statusTone,
   text,
@@ -52,8 +53,12 @@ export function CronJobRow({
   const profile = cronJobProfile(job);
   const deliver = deliveryLabel(text(job.deliver));
   const summary = stripMarkdownPreview(promptPreview(job), 120);
-  const nextRun = formatTime(job.next_run_at ?? job.next_run);
+  const nextRunRaw = job.next_run_at ?? job.next_run;
+  const nextRun = formatTime(nextRunRaw);
+  const nextCountdown = !paused && nextRunRaw != null && nextRunRaw !== "" ? relativeTime(nextRunRaw) : "";
   const lastBadge = lastStatusBadge(job);
+  const lastText = lastBadge ? `上次${lastBadge.label}` : "未运行";
+  const nextSub = nextCountdown && nextCountdown !== "—" ? `${nextCountdown} · ${lastText}` : lastText;
   const dotTone = active ? "live" : statusTone(job);
   const badgeTone = active
     ? "live"
@@ -109,9 +114,7 @@ export function CronJobRow({
       <button type="button" className={s.rowCellButton} onClick={onOpenDetail}>
         <span className={s.cellLabel}>下次运行</span>
         <span className={s.cellValue}>{nextRun}</span>
-        <span className={s.cellSub}>
-          {lastBadge ? `上次${lastBadge.label}` : "未运行"}
-        </span>
+        <span className={s.cellSub}>{nextSub}</span>
       </button>
 
       <div className={s.rowActions}>

@@ -57,4 +57,42 @@ describe("Cron Core contracts", () => {
       capabilities: { attachments: true }, channel_kind: "group" }];
     expect(CronDeliveryTargetsResponse.parse({ targets })).toEqual({ targets });
   });
+
+  it("parses timezone, grace_minutes, tri-state catch_up, and missed execution outcome", () => {
+    const job = {
+      id: "j-policy",
+      enabled: true,
+      schedule: { kind: "interval", minutes: 30, display: "every 30m" },
+      timezone: "Asia/Shanghai",
+      grace_minutes: 0,
+      catch_up: false,
+      latest_execution: { id: "m1", status: "missed", error: "missed ×3 (skipped, catch-up off; next run 2026-12-30T09:00:00+08:00)" },
+    };
+    expect(CronJob.parse(job)).toMatchObject(job);
+    expect(CronJob.parse({ id: "j-catchup", enabled: true, catch_up: true }).catch_up).toBe(true);
+    expect(CronJob.parse({ id: "j-inherit", enabled: true, catch_up: null }).catch_up).toBeNull();
+    expect(CronJob.parse({ id: "j-absent", enabled: true }).catch_up).toBeUndefined();
+    expect(CronJob.safeParse({ id: "j-bad", enabled: true, catch_up: "false" }).success).toBe(false);
+    expect(CronJob.safeParse({ id: "j-bad-grace", enabled: true, grace_minutes: "15" }).success).toBe(false);
+    expect(CronJob.parse({ id: "j-once", enabled: true, schedule: { kind: "once", run_at: "2026-12-30T09:00:00+08:00" } }))
+      .toMatchObject({ schedule: { kind: "once", run_at: "2026-12-30T09:00:00+08:00" } });
+    const missedRuns = {
+      limit: 30,
+      runs: [
+        {
+          id: "cron_output:j-policy:exec:0",
+          source: "cron_output",
+          title: "MISSED · missed ×2 (collapsed into one catch-up run)",
+          preview: "missed ×2 (collapsed into one catch-up run)",
+          started_at: 1730449900,
+          ended_at: 1730449900,
+          is_active: false,
+          execution_outcome: { status: "missed", delivery_outcome: null },
+        },
+      ],
+    };
+    expect(CronCoreRunsResponse.parse(missedRuns)).toMatchObject({
+      runs: [{ execution_outcome: { status: "missed" } }],
+    });
+  });
 });

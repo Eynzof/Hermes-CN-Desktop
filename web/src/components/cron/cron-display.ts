@@ -1,5 +1,6 @@
 import type { CronCoreRun, CronJob } from "@hermes/protocol";
 import { inactiveCronExecution, type CronHistoryRun } from "@/hooks/use-cron";
+import { formatWeekdayList } from "./cron-schedule-preview";
 
 export type CronStatusFilter = "all" | "active" | "paused" | "error" | "completed";
 export type CronStatusTone = "ok" | "warn" | "err" | "neutral" | "live";
@@ -203,6 +204,10 @@ function humanizeCronExpr(raw: string): string {
   if (domPart === "*") {
     const weekday = parseIntInRange(dowPart, 0, 7);
     if (weekday !== null) return `每周${WEEKDAY_LABELS[weekday]} ${hhmm}`;
+    if (/^[0-7](?:,[0-7])+$/.test(dowPart)) {
+      const days = dowPart.split(",").map(Number);
+      return `${formatWeekdayList(days)} ${hhmm}`;
+    }
   }
   if (dowPart === "*") {
     const day = parseIntInRange(domPart, 1, 31);
@@ -286,9 +291,83 @@ export function lastStatusBadge(job: CronJob): { label: string; tone: "success" 
   if (status === "ok" || status === "completed" || status === "success") return { label: "成功", tone: "success" };
   if (status === "blocked_config" || status === "blocked") return { label: "被拦截", tone: "danger" };
   if (status === "cancelled") return { label: "已取消", tone: "warning" };
+  if (status === "missed") return { label: "已错过", tone: "warning" };
   if (status === "delivery_failed") return { label: "投递失败", tone: "danger" };
   if (status === "error" || status === "failed") return { label: "失败", tone: "danger" };
   return { label: status, tone: "neutral" };
+}
+
+export function catchUpLabel(job: Pick<CronJob, "catch_up" | "grace_minutes" | "schedule">): string {
+  if (job.catch_up === true) return "离线错过时补跑一次";
+  if (job.catch_up === false) return "跳过错过的执行";
+  const kind = typeof job.schedule === "object" && job.schedule ? job.schedule.kind : undefined;
+  if (kind === "once") return "跟随默认（单次任务逾期跳过）";
+  if (typeof job.grace_minutes === "number") return `跟随默认（超过 ${job.grace_minutes} 分钟跳过）`;
+  return "跟随默认（周期任务合并补跑一次，单次任务跳过）";
+}
+
+export interface MissedRunInfo {
+  count: number;
+  capped: boolean;
+  action: "skipped" | "collapsed" | "expired" | "other";
+  badgeLabel: string;
+  actionLabel: string;
+  explanation: string;
+  rawDetail: string;
+}
+
+const MISSED_LEDGER_RE = /^missed\s*[×x]\s*(\d+)\s*(?:\(([^)]*)\))?/i;
+const MISSED_NEXT_RUN_RE = /next run\s+([^\s;)]+)/i;
+const MISSED_CAP_RE = /counting stopped at\s+(\d+)/i;
+
+export function parseMissedRun(rawText: string | null | undefined): MissedRunInfo | null {
+  const input = text(rawText);
+  if (!input) return null;
+  const match = input.match(MISSED_LEDGER_RE);
+  if (!match) return null;
+  const count = Number(match[1]);
+  if (!Number.isInteger(count) || count < 1) return null;
+  const detail = (match[2] ?? "").trim();
+  const cappedMatch = detail.match(MISSED_CAP_RE) ?? input.match(MISSED_CAP_RE);
+  const capped = Boolean(cappedMatch);
+  const countLabel = `${count}${capped ? "+" : ""}`;
+  const badgeLabel = `错过 ×${countLabel}`;
+
+  if (/collapsed into one catch-up/i.test(detail)) {
+    const explanation = capped
+      ? `离线期间至少错过 ${count} 次，已合并为一次补跑。`
+      : `离线期间错过 ${count} 次，已合并为一次补跑。`;
+    return { count, capped, action: "collapsed", badgeLabel, actionLabel: "已合并补跑", explanation, rawDetail: input };
+  }
+  if (/one-shot past its grace/i.test(detail)) {
+    return {
+      count,
+      capped,
+      action: "expired",
+      badgeLabel,
+      actionLabel: "已跳过",
+      explanation: "单次任务已过宽限时间，已跳过未补跑。",
+      rawDetail: input,
+    };
+  }
+  if (/skipped/i.test(detail)) {
+    const nextMatch = detail.match(MISSED_NEXT_RUN_RE);
+    const nextFormatted = nextMatch ? formatTime(nextMatch[1]) : "";
+    const nextSuffix = nextFormatted && nextFormatted !== "—" ? `，下次执行 ${nextFormatted}` : "";
+    const explanation = capped
+      ? `离线期间至少错过 ${count} 次，已跳过${nextSuffix}。`
+      : `离线期间错过 ${count} 次，已跳过${nextSuffix}。`;
+    return { count, capped, action: "skipped", badgeLabel, actionLabel: "已跳过", explanation, rawDetail: input };
+  }
+  return {
+    count,
+    capped,
+    action: "other",
+    badgeLabel,
+    actionLabel: "未执行",
+    explanation: detail ? `离线期间错过 ${countLabel} 次（${detail}）。` : `离线期间错过 ${countLabel} 次。`,
+    rawDetail: input,
+  };
 }
 
 export function matchesStatus(job: CronJob, filter: CronStatusFilter): boolean {
@@ -371,7 +450,13 @@ function coreVerdict(run: CronCoreRun): keyof typeof verdicts {
   }
 }
 
-export function describeRun(run: CronHistoryRun, job: CronJob | null) {
+export function describeRun(run: CronHistoryRun, job: CronJob | null): {
+  label: string;
+  tone: CronStatusTone;
+  title: string;
+  preview: string;
+  missed?: MissedRunInfo;
+} {
   if (run.kind === "disk") {
     const [label, tone] = verdicts[run.status];
     return { label, tone, title: run.summary, preview: "" };
@@ -382,11 +467,27 @@ export function describeRun(run: CronHistoryRun, job: CronJob | null) {
   const delivery = (settled ?? run.execution_outcome)?.delivery_outcome;
   const extra = delivery && deliveryLabels.get(delivery);
   const raw = run.title?.trim() ?? "";
-  const title = run.source === "cron_output" || status === "cancelled" ? raw.replace(outputPrefix, "") : raw;
+  const strippedTitle = run.source === "cron_output" || status === "cancelled" || status === "missed"
+    ? raw.replace(outputPrefix, "")
+    : raw;
+  const preview = run.preview?.trim() ?? "";
+  const missed = status === "missed"
+    ? (parseMissedRun(strippedTitle) ?? parseMissedRun(preview) ?? undefined)
+    : undefined;
+  if (missed) {
+    const missedLabel = `${missed.badgeLabel} · ${missed.actionLabel}`;
+    return {
+      label: extra ? `${missedLabel} · ${extra}` : missedLabel,
+      tone: delivery === "failed" ? "err" as const : "warn",
+      title: missed.explanation,
+      preview,
+      missed,
+    };
+  }
   return {
     label: extra ? `${result} · ${extra}` : result,
     tone: delivery === "failed" ? "err" as const : tone,
-    title: title || run.preview?.trim() || "暂无摘要",
-    preview: run.preview?.trim() ?? "",
+    title: strippedTitle || preview || "暂无摘要",
+    preview,
   };
 }

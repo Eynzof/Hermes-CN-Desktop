@@ -33,8 +33,8 @@ import {
 } from "@/hooks/use-cron";
 import { cronJobKey } from "@/lib/cron-results";
 import {
-  SCHEDULE_PRESETS,
   canScheduleCronJob,
+  catchUpLabel,
   formatTime,
   humanizeSchedule,
   isContinuityEnabled,
@@ -45,6 +45,8 @@ import {
   text,
   titleOf,
 } from "./cron-display";
+import { CronScheduleBuilder } from "./cron-schedule-builder";
+import { formatTimezoneLabel, resolveActiveTimezone, type CronCatchUpChoice } from "./cron-schedule-preview";
 import { deliveryLabel, DeliveryTarget } from "./delivery-target";
 import { RunHistory } from "./run-history";
 import s from "@/routes/cron.module.css";
@@ -65,6 +67,8 @@ export interface CronFormState {
   deliver: string;
   continuity: boolean;
   monitorUrl: string;
+  timezone: string;
+  catchUp: CronCatchUpChoice;
 }
 
 export interface CronCancelView {
@@ -404,6 +408,18 @@ function DrawerDetailView({
                     {isContinuityEnabled(job) ? "延续上次运行" : "每次独立执行"}
                   </span>
                 </div>
+                <div className={s.settingRow}>
+                  <span className={s.settingLabel}>任务时区</span>
+                  <span className={s.settingValue}>
+                    {text(job.timezone)
+                      ? formatTimezoneLabel(text(job.timezone))
+                      : `跟随档案默认（${formatTimezoneLabel(resolveActiveTimezone(null))}）`}
+                  </span>
+                </div>
+                <div className={s.settingRow}>
+                  <span className={s.settingLabel}>错过执行</span>
+                  <span className={s.settingValue}>{catchUpLabel(job)}</span>
+                </div>
                 {job.monitor_url ? (
                   <div className={s.settingRow}>
                     <span className={s.settingLabel}>变化监控</span>
@@ -471,7 +487,6 @@ function DrawerFormView({
   const editing = Boolean(editingJob);
   const monitoringDisabled = Boolean(editingJob?.no_agent || editingJob?.monitor_script);
   const profileOptions = [...new Set([...profiles, form.profile || activeProfile])];
-  const schedulePreview = form.schedule.trim() ? humanizeSchedule(form.schedule) : null;
 
   return (
     <>
@@ -524,7 +539,7 @@ function DrawerFormView({
             value={form.deliver}
             onChange={(deliver) => onFormChange({ deliver })}
           />
-          <label className={s.field}>
+          <label className={`${s.field} ${s.fieldFull}`}>
             <span className={s.fieldLabel}>名称（可选）</span>
             <Input
               aria-label="名称（可选）"
@@ -533,33 +548,14 @@ function DrawerFormView({
               placeholder="例如：每日 SEO 巡检"
             />
           </label>
-          <div className={s.field}>
-            <label htmlFor="cron-schedule-input" className={s.fieldLabel}>运行计划</label>
-            <Input
-              id="cron-schedule-input"
-              aria-label="运行计划"
-              value={form.schedule}
-              onChange={(event) => onFormChange({ schedule: event.target.value })}
-              placeholder="0 9 * * *"
+          <div className={`${s.field} ${s.fieldFull}`}>
+            <CronScheduleBuilder
+              key={editingJob ? cronJobKey(editingJob) : "new"}
+              schedule={form.schedule}
+              timezone={form.timezone}
+              onScheduleChange={(schedule) => onFormChange({ schedule })}
+              onTimezoneChange={(timezone) => onFormChange({ timezone })}
             />
-            {schedulePreview ? (
-              <small className={s.schedulePreview}>
-                解析预览：{schedulePreview.label}
-              </small>
-            ) : null}
-            <div className={s.presetRow}>
-              {SCHEDULE_PRESETS.map((preset) => (
-                <button
-                  key={preset.expr}
-                  type="button"
-                  className={s.presetChip}
-                  data-active={form.schedule.trim() === preset.expr ? "true" : undefined}
-                  onClick={() => onFormChange({ schedule: preset.expr })}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
           </div>
 
           <label className={`${s.field} ${s.fieldFull}`}>
@@ -573,7 +569,7 @@ function DrawerFormView({
             />
           </label>
 
-          <label className={`${s.field} ${s.fieldFull}`}>
+          <label className={s.field}>
             <span className={s.fieldLabel}>运行记忆</span>
             <Select
               aria-label="运行记忆"
@@ -584,6 +580,20 @@ function DrawerFormView({
               <option value="on">延续上次运行</option>
             </Select>
             <small className={s.fieldHint}>参考上次执行结果，适合持续跟进。</small>
+          </label>
+
+          <label className={s.field}>
+            <span className={s.fieldLabel}>错过执行策略</span>
+            <Select
+              aria-label="错过执行策略"
+              value={form.catchUp}
+              onChange={(event) => onFormChange({ catchUp: event.target.value as CronCatchUpChoice })}
+            >
+              <option value="default">跟随默认（周期任务合并补跑一次，单次任务跳过）</option>
+              <option value="true">离线错过时补跑一次</option>
+              <option value="false">跳过错过的执行</option>
+            </Select>
+            <small className={s.fieldHint}>休眠或重启导致错过计划时，恢复后按此策略处理。</small>
           </label>
 
           <label className={`${s.field} ${s.fieldFull}`}>

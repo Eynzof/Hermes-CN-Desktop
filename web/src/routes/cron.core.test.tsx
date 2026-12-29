@@ -865,3 +865,85 @@ describe("Cron delivery targets", () => {
     },
   );
 });
+
+describe("H249 schedule builder, catch_up policy, and missed ×N history", () => {
+  it("opens an existing weekly job in visual mode, tracks catch_up/timezone dirty state, and saves tri-state null reset", async () => {
+    job = {
+      ...job,
+      schedule: "0 9 * * 1-5",
+      timezone: "Asia/Shanghai",
+      catch_up: true,
+    };
+    api.put.mockResolvedValue({ ...job, timezone: null, catch_up: null });
+    setup();
+    await openJob();
+    expect(drawer().getByText("离线错过时补跑一次")).toBeTruthy();
+    expect(drawer().getByText("Asia/Shanghai (GMT+8)")).toBeTruthy();
+
+    fireEvent.click(drawerButton("编辑"));
+    await screen.findByRole("dialog", { name: "编辑定时任务" });
+    expect(within(drawer().getByRole("radiogroup", { name: "运行频率" }))
+      .getByRole("radio", { name: "每周" }).getAttribute("aria-checked")).toBe("true");
+    expect((drawer().getByLabelText("错过执行策略") as HTMLSelectElement).value).toBe("true");
+    expect((drawer().getByLabelText("任务时区") as HTMLSelectElement).value).toBe("Asia/Shanghai");
+
+    // Changing only catch_up triggers the unsaved dirty-state guard on close.
+    fireEvent.change(drawer().getByLabelText("错过执行策略"), { target: { value: "default" } });
+    fireEvent.click(drawerButton("关闭抽屉"));
+    const discard = await screen.findByRole("dialog", { name: "放弃未保存的修改" });
+    fireEvent.click(within(discard).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "放弃未保存的修改" })).toBeNull());
+
+    // Clearing timezone back to default also submits explicit null.
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "" } });
+    fireEvent.click(drawerButton("保存修改"));
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith("/api/cron/jobs/j%231?profile=work", {
+      updates: expect.objectContaining({ timezone: null, catch_up: null }),
+    }));
+  });
+
+  it("sends catch_up=false and timezone on create and renders missed ×N ledger rows calmly", async () => {
+    api.post.mockResolvedValue({
+      ...job,
+      id: "new-h249",
+      profile: "default",
+      timezone: "Asia/Tokyo",
+      catch_up: false,
+    });
+    history = () => ({
+      limit: 30,
+      runs: [
+        {
+          id: "cron_output:j#1:exec:0",
+          source: "cron_output",
+          title: "MISSED · missed ×3 (skipped, catch-up off; next run 2026-12-30T09:00:00+08:00)",
+          preview: "missed ×3 (skipped, catch-up off; next run 2026-12-30T09:00:00+08:00)",
+          started_at: 1767050000,
+          ended_at: 1767050000,
+          is_active: false,
+        },
+      ],
+    });
+    setup();
+    await openJob();
+    await switchToRunsTab();
+    const historyPanel = within(drawer().getByLabelText("运行历史记录"));
+    await historyPanel.findByText("错过 ×3");
+    expect(historyPanel.getByText("已跳过")).toBeTruthy();
+    expect(historyPanel.getByText("调度漏跑记录")).toBeTruthy();
+    fireEvent.click(drawerButton("关闭抽屉"));
+
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    await screen.findByRole("dialog", { name: "新建定时任务" });
+    fireEvent.click(within(drawer().getByRole("radiogroup", { name: "运行频率" })).getByRole("radio", { name: "每天" }));
+    fireEvent.change(drawer().getByLabelText("任务时区"), { target: { value: "Asia/Tokyo" } });
+    fireEvent.change(drawer().getByLabelText("错过执行策略"), { target: { value: "false" } });
+    fireEvent.change(drawer().getByLabelText("任务内容"), { target: { value: "每日汇报" } });
+    fireEvent.click(drawerButton("创建任务"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/cron/jobs?profile=default", expect.objectContaining({
+      schedule: "0 9 * * *",
+      timezone: "Asia/Tokyo",
+      catch_up: false,
+    })));
+  });
+});
