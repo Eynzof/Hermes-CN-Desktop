@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
 import {
   isSkillDeletable,
+  isSkillEditable,
+  isSkillLockable,
   isUserSkill,
   resolveSkillOrigin,
   skillDeleteBlockReason,
   skillDirectory,
+  skillEditBlockReason,
 } from "./skill-origin";
 
 function skill(overrides: Partial<SkillInfo>): SkillInfo {
@@ -147,5 +150,30 @@ describe("skill origin", () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it("gates in-page editing to user/hub/external skills while keeping locked user skills manually editable", () => {
+    expect(isSkillEditable(skill({ provenance: "agent" }))).toBe(true);
+    expect(isSkillEditable(skill({ provenance: "hub" }))).toBe(true);
+    expect(isSkillEditable(skill({ provenance: "external" }))).toBe(true);
+    // Anti-agent-overwrite lock still allows manual user edits!
+    expect(isSkillEditable(skill({ provenance: "agent", locked: true }))).toBe(true);
+    expect(isSkillEditable(skill({ provenance: "agent", pinned: true }))).toBe(true);
+    expect(isSkillEditable(skill({ origin: "user" }))).toBe(true);
+
+    // Built-in & required core skills stay read-only in-page
+    expect(isSkillEditable(skill({ provenance: "bundled" }))).toBe(false);
+    expect(skillEditBlockReason(skill({ provenance: "bundled" }))).toContain("只读");
+    expect(isSkillEditable(skill({ origin: "builtin" }))).toBe(false);
+    expect(isSkillEditable(skill({ provenance: "agent", required: true }))).toBe(false);
+    expect(isSkillEditable(skill({ name: "hermes-agent", provenance: "agent" }))).toBe(false);
+  });
+
+  it("allows lock toggle for skills matching Core PUT /api/skills/lock semantics", () => {
+    expect(isSkillLockable(skill({ provenance: "agent" }))).toBe(true);
+    expect(isSkillLockable(skill({ provenance: "hub" }))).toBe(true);
+    expect(isSkillLockable(skill({ provenance: "external" }))).toBe(true);
+    expect(isSkillLockable(skill({ provenance: "bundled" }))).toBe(true);
+    expect(isSkillLockable(skill({ name: "   " }))).toBe(false);
   });
 });

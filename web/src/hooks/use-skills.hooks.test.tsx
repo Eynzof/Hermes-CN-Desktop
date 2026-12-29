@@ -30,8 +30,10 @@ import {
   SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
   useDeleteSkill,
   useInstallOfficialSkill,
+  useLockSkill,
   useOfficialOfflineSkills,
   useSkills,
+  useUpdateSkillContent,
 } from "./use-skills";
 
 function createWrapper() {
@@ -403,5 +405,116 @@ describe("useSkills window-focus refresh (#770)", () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+});
+
+describe("useLockSkill & useUpdateSkillContent", () => {
+  it("PUTs /api/skills/lock with profile scoping and invalidates only the owning profile's skills cache", async () => {
+    transportMocks.putJSON
+      .mockResolvedValueOnce({ ok: true, name: "my-skill", locked: true })
+      .mockResolvedValueOnce({ ok: true, name: "my-skill", locked: false });
+
+    const { qc, wrapper } = createWrapper();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    // Default profile
+    const defaultHook = renderHook(() => useLockSkill(), { wrapper });
+    await act(async () => {
+      await defaultHook.result.current.mutateAsync({ name: "my-skill", locked: true });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenNthCalledWith(
+      1,
+      "/api/skills/lock",
+      { name: "my-skill", locked: true },
+      expect.anything(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+
+    // Managed secondary profile "work"
+    invalidateSpy.mockClear();
+    const workHook = renderHook(() => useLockSkill("work"), { wrapper });
+    await act(async () => {
+      await workHook.result.current.mutateAsync({ name: "my-skill", locked: false });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenNthCalledWith(
+      2,
+      "/api/skills/lock?profile=work",
+      { name: "my-skill", locked: false, profile: "work" },
+      expect.anything(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
+  });
+
+  it("PUTs /api/skills/content with profile isolation and refreshes only owning profile's skills and markdown caches", async () => {
+    const newContent = "---\nname: my-skill\ndescription: Updated desc.\n---\n# Updated\n";
+    transportMocks.putJSON.mockResolvedValueOnce({
+      success: true,
+      message: "Skill 'my-skill' updated (full rewrite).",
+      path: "/tmp/.hermes/profiles/work/skills/my-skill",
+    });
+
+    const { qc, wrapper } = createWrapper();
+    qc.setQueryData(["skill-markdown", "default", "my-skill"], {
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Default.\n---\n# Default\n",
+      path: "/tmp/.hermes/skills/my-skill/SKILL.md",
+    });
+    qc.setQueryData(["skill-markdown", "work", "my-skill"], {
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Old work.\n---\n# Old work\n",
+      path: "/tmp/.hermes/profiles/work/skills/my-skill/SKILL.md",
+    });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    const { result } = renderHook(() => useUpdateSkillContent("work"), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        name: "my-skill",
+        content: newContent,
+        profile: "work",
+      });
+    });
+
+    expect(transportMocks.putJSON).toHaveBeenCalledWith(
+      "/api/skills/content?profile=work",
+      { name: "my-skill", content: newContent, profile: "work" },
+      expect.anything(),
+    );
+
+    // Work cache updated + invalidated; default cache untouched!
+    expect(qc.getQueryData(["skill-markdown", "work", "my-skill"])).toEqual({
+      name: "my-skill",
+      content: newContent,
+      path: "/tmp/.hermes/profiles/work/skills/my-skill/SKILL.md",
+    });
+    expect(qc.getQueryData(["skill-markdown", "default", "my-skill"])).toEqual({
+      name: "my-skill",
+      content: "---\nname: my-skill\ndescription: Default.\n---\n# Default\n",
+      path: "/tmp/.hermes/skills/my-skill/SKILL.md",
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skills", "work"],
+      exact: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["skill-markdown", "work", "my-skill"],
+      exact: true,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["skills", "default"],
+      exact: true,
+    });
   });
 });

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   formatOfficialSkillInstallError,
+  formatSkillContentSaveError,
   formatSkillDeleteError,
+  formatSkillLockError,
+  isUnsupportedLockEndpointError,
   parseSkillHttpError,
 } from "./skill-errors";
 
@@ -54,6 +57,72 @@ describe("skill-errors formatting", () => {
     expect(formatSkillDeleteError("demo", new Error('HTTP 409: {"detail":"Skill is pinned"}'))).toEqual({
       message: expect.stringContaining("Skill is pinned"),
       shouldRefetch: false,
+    });
+  });
+
+  it("formats PUT /api/skills/lock errors with graceful older-Core 404/405 degradation", () => {
+    expect(isUnsupportedLockEndpointError(new Error('HTTP 404: {"detail":"Not Found"}'))).toBe(true);
+    expect(isUnsupportedLockEndpointError(new Error("HTTP 405: Method Not Allowed"))).toBe(true);
+    expect(isUnsupportedLockEndpointError(new Error("HTTP 501: Not Implemented"))).toBe(true);
+    expect(isUnsupportedLockEndpointError(new Error('HTTP 404: {"detail":"Skill \'demo\' not found."}'))).toBe(false);
+
+    expect(formatSkillLockError("demo", true, new Error('HTTP 404: {"detail":"Not Found"}'))).toEqual({
+      message: expect.stringContaining("不支持"),
+      unsupported: true,
+      shouldRefetch: false,
+    });
+    expect(formatSkillLockError("demo", false, new Error("HTTP 405: Method Not Allowed"))).toEqual({
+      message: expect.stringContaining("不支持"),
+      unsupported: true,
+      shouldRefetch: false,
+    });
+    expect(
+      formatSkillLockError("demo", true, new Error('HTTP 404: {"detail":"Skill \'demo\' not found."}')),
+    ).toEqual({
+      message: expect.stringContaining("已不存在"),
+      unsupported: false,
+      shouldRefetch: true,
+    });
+    expect(
+      formatSkillLockError("demo", true, new Error('HTTP 500: {"detail":"usage.json damaged"}')),
+    ).toEqual({
+      message: expect.stringContaining("usage.json damaged"),
+      unsupported: false,
+      shouldRefetch: false,
+    });
+  });
+
+  it("formats PUT /api/skills/content errors across 400 validation, 404 missing, 405 unsupported, and 500 write failure", () => {
+    expect(
+      formatSkillContentSaveError(
+        "demo",
+        new Error('HTTP 400: {"detail":"Frontmatter must include \'description\' field."}'),
+      ),
+    ).toEqual({
+      message: expect.stringContaining("Frontmatter must include 'description' field."),
+      shouldRefetch: false,
+      unsupported: false,
+    });
+    expect(
+      formatSkillContentSaveError("demo", new Error('HTTP 404: {"detail":"Skill \'demo\' not found."}')),
+    ).toEqual({
+      message: expect.stringContaining("已不存在"),
+      shouldRefetch: true,
+      unsupported: false,
+    });
+    expect(
+      formatSkillContentSaveError("demo", new Error("HTTP 405: Method Not Allowed")),
+    ).toEqual({
+      message: expect.stringContaining("不支持"),
+      shouldRefetch: false,
+      unsupported: true,
+    });
+    expect(
+      formatSkillContentSaveError("demo", new Error('HTTP 500: {"detail":"disk full"}')),
+    ).toEqual({
+      message: expect.stringContaining("disk full"),
+      shouldRefetch: false,
+      unsupported: false,
     });
   });
 });

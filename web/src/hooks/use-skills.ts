@@ -16,6 +16,7 @@ import {
   OfficialSkillsCatalogResponse,
   SkillContentResponse,
   SkillDeleteResponse,
+  SkillLockResponse,
   SkillWriteResponse,
   SkillsHubSearchResponse,
   SkillsResponse,
@@ -44,6 +45,18 @@ export interface InstallOfficialSkillInput {
 
 export interface DeleteSkillInput {
   name: string;
+  profile?: string;
+}
+
+export interface LockSkillInput {
+  name: string;
+  locked: boolean;
+  profile?: string;
+}
+
+export interface UpdateSkillContentInput {
+  name: string;
+  content: string;
   profile?: string;
 }
 
@@ -225,6 +238,61 @@ export function useToggleSkill(profileOverride?: string | null) {
     onSuccess: () => {
       invalidateCommandsCatalogCache();
       return qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+  });
+}
+
+/** 锁定/解锁技能以防助手自动改写（Core cn.16：`PUT /api/skills/lock`）。 */
+export function useLockSkill(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
+  return useMutation<SkillLockResponse, Error, LockSkillInput>({
+    mutationFn: ({ name, locked, profile }) => {
+      const targetProfile = profile || eff;
+      const wired = wireProfile(targetProfile);
+      return putJSON(
+        withProfileQuery("/api/skills/lock", targetProfile),
+        wired ? { name, locked, profile: wired } : { name, locked },
+        SkillLockResponse,
+      );
+    },
+    onSuccess: (_result, input) => {
+      const targetProfile = input.profile || eff;
+      return qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true });
+    },
+  });
+}
+
+/** 页内保存 SKILL.md 原文（Core cn.16：`PUT /api/skills/content`）。 */
+export function useUpdateSkillContent(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = profileOverride || active;
+  return useMutation<SkillWriteResponse, Error, UpdateSkillContentInput>({
+    mutationFn: ({ name, content, profile }) => {
+      const targetProfile = profile || eff;
+      const wired = wireProfile(targetProfile);
+      return putJSON(
+        withProfileQuery("/api/skills/content", targetProfile),
+        wired ? { name, content, profile: wired } : { name, content },
+        SkillWriteResponse,
+      );
+    },
+    onSuccess: (_result, input) => {
+      const targetProfile = input.profile || eff;
+      qc.setQueryData<SkillContentResponse | undefined>(
+        ["skill-markdown", targetProfile, input.name],
+        (prev) => (prev ? { ...prev, name: input.name, content: input.content } : prev),
+      );
+      invalidateCommandsCatalogForProfile(targetProfile);
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: ["skills", targetProfile], exact: true }),
+        qc.invalidateQueries({
+          queryKey: ["skill-markdown", targetProfile, input.name],
+          exact: true,
+        }),
+      ]);
     },
   });
 }
