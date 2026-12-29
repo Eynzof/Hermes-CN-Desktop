@@ -82,6 +82,7 @@ export class CanonicalSessionEngine {
   private writeTail?: Promise<void>;
   private dispatch?: () => void;
   private readonly capabilityIds = new Set<string>();
+  private readonly replyListeners = new Map<string, (result: unknown) => void>();
   private nextId = 0;
   private late = new EventTarget();
   serverRequestsSupported: boolean | null = null;
@@ -170,6 +171,11 @@ export class CanonicalSessionEngine {
     if (frame.id != null && !frame.method) {
       const id = String(frame.id);
       if (this.capabilityIds.delete(id)) this.serverRequestsSupported = !frame.error;
+      const onReply = this.replyListeners.get(id);
+      if (onReply) {
+        this.replyListeners.delete(id);
+        if (!frame.error && "result" in frame) onReply(frame.result);
+      }
       if (!frame.error && "result" in frame) this.late.dispatchEvent(new Event(id));
     }
   }
@@ -220,7 +226,12 @@ export class CanonicalSessionEngine {
   }
 
   request<T>(method: string, params: Frame, timeout?: number,
-    observer?: { beforeSend(): void; onDispatched(): void; lateReceipt?: { signal: AbortSignal; acknowledge(): void } }) {
+    observer?: {
+      beforeSend(): void;
+      onDispatched(): void;
+      onReply?: (result: unknown) => void;
+      lateReceipt?: { signal: AbortSignal; acknowledge(): void };
+    }) {
     try {
       observer?.beforeSend();
     } catch (error) {
@@ -229,9 +240,11 @@ export class CanonicalSessionEngine {
     }
     this.dispatch = observer && (() => observer.onDispatched());
     const id = "w" + (this.nextId + 1);
+    if (observer?.onReply) this.replyListeners.set(id, observer.onReply);
     const reply = this.channel.request<T>(method, params, timeout);
     this.dispatch = undefined;
     return reply.catch(error => {
+      this.replyListeners.delete(id);
       if (error instanceof Error && error.message.startsWith("request timed out")) {
         const receipt = observer?.lateReceipt;
         if (receipt && !receipt.signal.aborted) {
@@ -617,5 +630,6 @@ export class CanonicalSessionEngine {
     this.pending.clear();
     this.scoped.clear();
     this.open.clear();
+    this.replyListeners.clear();
   }
 }

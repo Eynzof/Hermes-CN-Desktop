@@ -318,4 +318,216 @@ describe("gateway-activity-watch (H200 Batch 4 sessions.watch / sessions.activit
     expect(calls.filter((c) => c.method === "sessions.watch").length).toBeGreaterThanOrEqual(2);
     dispose();
   });
+
+  it("P0-2: discards stale pre-ACK frames on same-socket re-subscribe so old high seq cannot poison new watch seq 1..N", async () => {
+    const store = getDefaultStore();
+    const qc = makeQueryClient(["default"]);
+
+    // 1) Initial watch established and reaches seq 50 (with gap resync or sequential advance)
+    let watchAttempt = 0;
+    let resolveSecondWatch!: (v: unknown) => void;
+    const secondWatchDeferred = new Promise((res) => {
+      resolveSecondWatch = res;
+    });
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.watch") {
+        watchAttempt += 1;
+        if (watchAttempt === 1) return { watching: true, seq: 0 };
+        return secondWatchDeferred;
+      }
+      if (method === "session.active_list") {
+        return { sessions: [] };
+      }
+      return {};
+    }) as unknown as GatewayRequestFn;
+
+    await startActivityWatch(store, qc, { requestFn: request });
+    // Advance initial watch seq to 1
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 1, items: [{ target_session_id: "old-1", state: "running" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+
+    // 2) Same-socket wake re-subscribe starts (watchAttempt === 2, still waiting for sessions.watch ACK)
+    const resubscribePromise = startActivityWatch(store, qc, { requestFn: request });
+    await Promise.resolve();
+
+    // Old watch had an in-flight seq: 51 frame arriving BEFORE new sessions.watch ACK!
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 51, items: [{ target_session_id: "stale-old", state: "running" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+
+    // New sessions.watch ACKs with seq: 0 and baseline completes
+    resolveSecondWatch({ watching: true, seq: 0 });
+    await resubscribePromise;
+
+    // Stale pre-ACK frame MUST NOT have been applied or poisoned lastSeq
+    const keyStale = scopedSessionKey({ id: "stale-old", profile: "default" });
+    expect(store.get(gatewayActiveSessionsAtom)[keyStale]).toBeUndefined();
+
+    // New watch emits seq: 1 — MUST be accepted immediately!
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 1, items: [{ target_session_id: "fresh-1", state: "running" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+    const keyFresh = scopedSessionKey({ id: "fresh-1", profile: "default" });
+    expect(store.get(gatewayActiveSessionsAtom)[keyFresh]).toBe("running");
+
+    // 3) TauriLinkSocket multi-frame batch: [old seq=51, sync onReply(seq=0), new seq=1]
+    //    all delivered synchronously BEFORE await request("sessions.watch") resumes!
+    let resolveThirdWatch!: (v: unknown) => void;
+    let thirdOnReply: ((res: unknown) => void) | undefined;
+    const batchReq = vi.fn(
+      async (
+        method: string,
+        _params?: Record<string, unknown>,
+        options?: number | { dispatch?: { onReply?: (r: unknown) => void } },
+      ) => {
+        if (method === "sessions.watch") {
+          thirdOnReply = typeof options === "object" ? options.dispatch?.onReply : undefined;
+          return new Promise((res) => {
+            resolveThirdWatch = res;
+          });
+        }
+        if (method === "session.active_list") return { sessions: [] };
+        return {};
+      },
+    ) as unknown as GatewayRequestFn;
+
+    const batchPromise = startActivityWatch(store, qc, { requestFn: batchReq });
+    await Promise.resolve();
+    expect(thirdOnReply).toBeTypeOf("function");
+
+    // Frame 1 (old watch before ACK) -> discarded
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 51, items: [{ target_session_id: "batch-old", state: "running" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: batchReq },
+    );
+    // Frame 2 (synchronous RPC reply) -> flips subscribing -> hydrating
+    thirdOnReply?.({ watching: true, seq: 0 });
+    resolveThirdWatch({ watching: true, seq: 0 });
+    // Frame 3 (new watch seq=1 in the SAME poll batch before microtask) -> captured in buffered!
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 1, items: [{ target_session_id: "batch-new", state: "needs_human" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: batchReq },
+    );
+
+    await batchPromise;
+    expect(store.get(gatewayActiveSessionsAtom)[scopedSessionKey({ id: "batch-old", profile: "default" })]).toBeUndefined();
+    expect(store.get(gatewayActiveSessionsAtom)[scopedSessionKey({ id: "batch-new", profile: "default" })]).toBe("needs_human");
+  });
+
+  it("P0-2: resyncBaselineAfterGap re-subscribes cleanly so subsequent new-watch seq 1 is accepted", async () => {
+    const store = getDefaultStore();
+    const qc = makeQueryClient(["default"]);
+    let watchCalls = 0;
+    let activeListCalls = 0;
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.watch") {
+        watchCalls += 1;
+        return { watching: true, seq: 0 };
+      }
+      if (method === "session.active_list") {
+        activeListCalls += 1;
+        return { sessions: [] };
+      }
+      return {};
+    }) as unknown as GatewayRequestFn;
+
+    await startActivityWatch(store, qc, { requestFn: request });
+    expect(watchCalls).toBe(1);
+    expect(activeListCalls).toBe(1);
+
+    // Jump directly from seq 0 -> seq 50 triggers gap recovery (re-subscribe + baseline resync!)
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 50, items: [{ target_session_id: "s-jump", state: "running" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+    await vi.waitFor(() => {
+      expect(watchCalls).toBeGreaterThanOrEqual(2);
+      expect(activeListCalls).toBeGreaterThanOrEqual(2);
+    });
+    // Yield a macrotask so startActivityWatch finishes transitioning hydrating -> active
+    await new Promise((r) => setTimeout(r, 0));
+
+    // After gap re-subscribe, new watch starts at seq 1 and MUST be accepted!
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: { profile: "default", seq: 1, items: [{ target_session_id: "s-after-gap", state: "needs_human" }] },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+    const keyAfter = scopedSessionKey({ id: "s-after-gap", profile: "default" });
+    expect(store.get(gatewayActiveSessionsAtom)[keyAfter]).toBe("needs_human");
+  });
+
+  it("Minor #6: detached activity from secondary profile never leaks onto unlabelled (default) mounted runtime", async () => {
+    const store = getDefaultStore();
+    const qc = makeQueryClient(["default", "research"]);
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.watch") return { watching: true, seq: 0 };
+      if (method === "session.active_list") return { sessions: [] };
+      return {};
+    }) as unknown as GatewayRequestFn;
+
+    // Runtime mounted on default profile WITHOUT explicit ownerProfile set
+    store.set(chatRuntimeBySessionAtom, {
+      "shared-im": {
+        ...createEmptyChatRuntime(),
+        ownerProfile: undefined,
+        sessionSurfaceMode: "live_im",
+      },
+    });
+
+    await startActivityWatch(store, qc, { requestFn: request });
+    handleSessionsActivityEvent(
+      {
+        type: "sessions.activity",
+        payload: {
+          profile: "research",
+          seq: 1,
+          items: [{ target_session_id: "shared-im", state: "detached" }],
+        },
+      } as GatewayEvent,
+      store,
+      qc,
+      { requestFn: request },
+    );
+
+    expect(store.get(chatRuntimeBySessionAtom)["shared-im"]?.sessionSurfaceMode).toBe("live_im");
+  });
 });

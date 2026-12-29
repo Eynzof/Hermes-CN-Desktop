@@ -7,6 +7,7 @@ import {
   type HomeChannelActionFeedback,
 } from "@/components/chat/detail-home-channel-action";
 import { ImSurfaceDock } from "@/components/chat/im-surface-dock";
+import type { TimelineMessageActionsProps } from "@/components/chat/message-timeline";
 import { useForkLocalSession } from "@/hooks/use-fork-local-session";
 import { useSessionConversationExport } from "@/hooks/use-session-conversation-export";
 import { detachLiveImObserverSession } from "@/lib/gateway-activity-watch";
@@ -42,6 +43,7 @@ export interface UseDetailH232ControlsResult {
     onExport: (format: "markdown" | "json") => void;
   };
   imSurfaceDock: ReactNode;
+  guardTimelineActions: (actions: TimelineMessageActionsProps) => TimelineMessageActionsProps;
 }
 
 /**
@@ -101,16 +103,34 @@ export function useDetailH232Controls({
   // Leave the Core IM observer fanout when navigating away from a `live_im` session
   // (plain `session.detach` without `end_reason`), so Core's `desktop_viewing(live)`
   // turns false and future background IM messages properly set unread.
-  const surfaceModeRef = useRef<SessionSurfaceMode>(surfaceMode);
-  surfaceModeRef.current = surfaceMode;
+  // Track committed surface state strictly inside effects keyed by (ownerProfile, sessionId)
+  // so render-phase state for the next route never overwrites the previous cleanup's snapshot.
+  const committedSurfaceByKeyRef = useRef<
+    Map<string, { mode: SessionSurfaceMode; detachId: string }>
+  >(new Map());
+  const sessionSurfaceKey = `${ownerProfile}\0${sessionId?.trim() ?? ""}`;
+  const detachTargetId = runtimeSessionId?.trim() || sessionId?.trim() || "";
+
   useEffect(() => {
     const targetId = sessionId?.trim();
     if (!targetId) return;
+    const key = sessionSurfaceKey;
     return () => {
-      if (surfaceModeRef.current !== "live_im") return;
-      detachLiveImObserverSession(targetId, ownerProfile);
+      const committed = committedSurfaceByKeyRef.current.get(key);
+      committedSurfaceByKeyRef.current.delete(key);
+      if (committed?.mode !== "live_im") return;
+      detachLiveImObserverSession(committed.detachId || targetId, ownerProfile);
     };
-  }, [ownerProfile, sessionId]);
+  }, [ownerProfile, sessionId, sessionSurfaceKey]);
+
+  useEffect(() => {
+    const targetId = sessionId?.trim();
+    if (!targetId) return;
+    committedSurfaceByKeyRef.current.set(sessionSurfaceKey, {
+      mode: surfaceMode,
+      detachId: detachTargetId || targetId,
+    });
+  }, [detachTargetId, sessionId, sessionSurfaceKey, surfaceMode]);
 
   const noticeTargetId = runtimeSessionId ?? sessionId ?? "";
 
@@ -192,9 +212,25 @@ export function useDetailH232Controls({
       />
     ) : null;
 
+  const composerLocked = surfaceMode === "live_im" || surfaceMode === "read_only";
+  const guardTimelineActions = useCallback(
+    (actions: TimelineMessageActionsProps): TimelineMessageActionsProps => {
+      if (!composerLocked) return actions;
+      return {
+        ...actions,
+        capabilities: { edit: false, regenerate: false, fork: false, rewind: false },
+        onEditResend: undefined,
+        onRegenerate: undefined,
+        onFork: undefined,
+        onRewind: undefined,
+      };
+    },
+    [composerLocked],
+  );
+
   return {
     surfaceMode,
-    composerLocked: surfaceMode === "live_im" || surfaceMode === "read_only",
+    composerLocked,
     sourceIdentity,
     homeChannelAction,
     sessionExport: {
@@ -202,5 +238,6 @@ export function useDetailH232Controls({
       onExport: (format) => void conversationExport.exportFormat(format),
     },
     imSurfaceDock,
+    guardTimelineActions,
   };
 }

@@ -33,7 +33,41 @@ const CORE_HOME_PLATFORM_ALIASES: Record<string, string> = {
   qq: "qqbot",
   tg: "telegram",
 };
+const NON_MESSAGING_HOME_SURFACES = new Set([
+  "acp",
+  "tool",
+  "oneshot",
+  "relay",
+  "subagent",
+  "local",
+  "gui",
+  "cli",
+  "web",
+  "webapp",
+  "desktop",
+  "gateway",
+  "cron",
+  "api",
+]);
 const VALID_PLATFORM_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const MAX_HOME_CHANNEL_NAME_LEN = 256;
+
+/**
+ * Sanitizes a fallback Home channel display name against Core's `HomeSelection`
+ * Pydantic validator (rejects `${`, control chars/newlines, or >256 chars with 422).
+ * Returns `null` when invalid so the caller omits `name` and Core fills the default.
+ */
+function sanitizeHomeChannelName(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  if (raw.includes("${")) return null;
+  const cleaned = raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, MAX_HOME_CHANNEL_NAME_LEN);
+}
 
 export interface HomeChannelActionFeedback {
   tone: "ok" | "info" | "warn" | "error";
@@ -56,8 +90,9 @@ export interface DetailHomeChannelActionProps {
  */
 export function normalizeHomeChannelPlatform(source?: string | null): string | null {
   const raw = typeof source === "string" ? source.trim().toLowerCase() : "";
-  if (!raw || !isImSession({ source: raw })) return null;
+  if (!raw || NON_MESSAGING_HOME_SURFACES.has(raw) || !isImSession({ source: raw })) return null;
   const normalized = CORE_HOME_PLATFORM_ALIASES[raw] ?? raw;
+  if (NON_MESSAGING_HOME_SURFACES.has(normalized)) return null;
   return VALID_PLATFORM_RE.test(normalized) ? normalized : null;
 }
 
@@ -103,17 +138,16 @@ function resolveSessionHomeTarget(
     return {
       chatId: matched.chat_id,
       threadId: matched.thread_id ?? null,
-      name: matched.name?.trim() || sessionTitle?.trim() || null,
+      name: sanitizeHomeChannelName(matched.name) ?? sanitizeHomeChannelName(sessionTitle),
       candidate: matched,
     };
   }
 
   if (directChatId) {
     const fallbackName =
-      sessionData?.display_name?.trim() ||
-      sessionSummary?.display_name?.trim() ||
-      sessionTitle?.trim() ||
-      null;
+      sanitizeHomeChannelName(sessionData?.display_name) ??
+      sanitizeHomeChannelName(sessionSummary?.display_name) ??
+      sanitizeHomeChannelName(sessionTitle);
     return {
       chatId: directChatId,
       threadId: directThreadId,
@@ -247,7 +281,7 @@ export function DetailHomeChannelAction({
       setLocalError(parsed.message);
       onFeedback?.({ tone: "error", text: parsed.message });
     }
-  }, [onFeedback, ownerProfile, platform, setHomeChannel, target]);
+  }, [onFeedback, ownerProfile, platform, sessionKey, setHomeChannel, target]);
 
   // Degrade silently on non-IM sessions, loading, old Core cn.16 (404/405), or unresolved target.
   if (!enabled || channelsQuery.unsupported || !platformRow || !target) {

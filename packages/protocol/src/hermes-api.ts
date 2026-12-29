@@ -485,6 +485,8 @@ export const HermesMessageMetadata = z
     costUsd: z.number().nullable().optional(),
     costStatus: z.string().optional(),
     persistedId: z.union([z.string(), z.number()]).optional(),
+    /** H200 Batch 4: 整轮落库的所有 SQLite row IDs（含中间工具助手行与多条用户行），供 REST 刷新按轮折叠合并。 */
+    persistedRowIds: z.array(z.number()).optional(),
     /** Core 的稳定消息 id（P0-2 起事件与落库行都带）；有就按它对齐。 */
     messageId: z.string().optional(),
     /** Core 的回合 id（turn_id）。 */

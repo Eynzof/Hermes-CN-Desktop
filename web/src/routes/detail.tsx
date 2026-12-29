@@ -1246,7 +1246,8 @@ export function DetailRoute() {
               globalYolo: sessionYolo.globalYolo,
               busy: sessionYolo.busy,
               unsupported: sessionYolo.unsupported,
-              onToggle: (next) => void sessionYolo.toggle(next),
+              disabled: h232.composerLocked,
+              onToggle: (next) => { if (!h232.composerLocked) void sessionYolo.toggle(next); },
               onOpenGlobalSettings: () => navigate("/common#approval-mode"),
             }}
             conversationWidthMode={conversationWidthMode}
@@ -1291,9 +1292,9 @@ export function DetailRoute() {
                       progressModel: runtimeIsBusy ? model || undefined : undefined,
                       autoTts,
                       ownerProfile,
-                      onRetryError: runtimeIsBusy ? undefined : retryLastPrompt,
+                      onRetryError: runtimeIsBusy || h232.composerLocked ? undefined : retryLastPrompt,
                       findExternal: find.timelineFindExternal,
-                      messageActions: timelineMessageActions,
+                      messageActions: h232.guardTimelineActions(timelineMessageActions),
                       emptyState:
                         chatAgent && isChiefOfStaffAgent(chatAgent) ? (
                           <ChiefOfStaffWelcome agent={chatAgent} onSelectPrompt={prefillComposerText} />
@@ -1330,7 +1331,7 @@ export function DetailRoute() {
               {routeMismatchRecovery.paused && (
                 <PausedDeliveryBanner notice={routeMismatchRecovery.paused} onDismiss={routeMismatchRecovery.clearPaused} />
               )}
-              <QueuePanel
+              {!h232.composerLocked && <QueuePanel
                 entries={sendQueue.queuedPrompts}
                 busy={runtimeIsBusy}
                 editingId={null}
@@ -1341,7 +1342,7 @@ export function DetailRoute() {
                 onSendNow={sendQueue.onQueueSendNow}
                 onEdit={sendQueue.onQueueEdit}
                 onDelete={sendQueue.onQueueDelete}
-              />
+              />}
               {stop?.waiting && <div className={s.stopStatus} role="status">正在停止…</div>}
               {h232.imSurfaceDock}
               {!h232.composerLocked && <GooseComposer

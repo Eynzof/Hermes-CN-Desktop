@@ -7,7 +7,7 @@ import {
   type SessionsActivityItem,
 } from "@hermes/protocol";
 import { captureConnectionFence, isConnectionFenceValid } from "@/lib/connection-fence";
-import { getGatewayClient } from "@/lib/gateway-client";
+import { getGatewayClient, type GatewayRequestOptions } from "@/lib/gateway-client";
 import { currentConnectionScope, parseScopedSessionKey, scopedSessionKey } from "@/lib/session-key";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { explicitProfile, wireProfile } from "@/lib/session-profile";
@@ -42,7 +42,7 @@ export const gatewaySessionSurfaceModeAtom = atom<Record<string, SessionSurfaceM
 export type GatewayRequestFn = <T = unknown>(
   method: string,
   params?: Record<string, unknown>,
-  options?: number | { timeoutMs?: number },
+  options?: number | GatewayRequestOptions,
 ) => Promise<T>;
 
 export function defaultGatewayRequest(): GatewayRequestFn | null {
@@ -209,7 +209,7 @@ export function applySessionActivityItems(
     for (const [rtId, rt] of Object.entries(runtimes)) {
       const persistent = resolvePersistentSessionId(rtId);
       if (!detachedSet.has(rtId) && (!persistent || !detachedSet.has(persistent))) continue;
-      if (rt.ownerProfile && explicitProfile(rt.ownerProfile) !== profile) continue;
+      if (explicitProfile(rt.ownerProfile) !== profile) continue;
       if (rt.sessionSurfaceMode === "detached") continue;
       updatedRuntimes ??= { ...runtimes };
       updatedRuntimes[rtId] = {

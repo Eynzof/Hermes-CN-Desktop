@@ -42,6 +42,7 @@ export interface ChatFrostedHeaderProps {
     globalYolo: boolean;
     busy: boolean;
     unsupported: boolean;
+    disabled?: boolean;
     onToggle: (next: boolean) => void;
     onOpenGlobalSettings: () => void;
   };
@@ -106,6 +107,7 @@ export function ChatFrostedHeader({
                 globalYolo={sessionYolo.globalYolo}
                 busy={sessionYolo.busy}
                 unsupported={sessionYolo.unsupported}
+                disabled={sessionYolo.disabled}
                 onToggle={sessionYolo.onToggle}
                 onOpenGlobalSettings={() => {
                   setMenuOpen(false);
@@ -243,11 +245,13 @@ export function ChatFrostedHeader({
                   ? "session-yolo-global-badge"
                   : "session-yolo-active-pill"
               }
-              disabled={sessionYolo.busy}
+              disabled={sessionYolo.busy || (!sessionYolo.globalYolo && Boolean(sessionYolo.disabled))}
               title={
                 sessionYolo.globalYolo
                   ? "全局审批模式已开启完全权限（YOLO）· 点击前往设置调整"
-                  : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
+                  : sessionYolo.disabled
+                    ? "当前为只读镜像会话，暂不支持切换审批模式"
+                    : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
               }
               aria-label={
                 sessionYolo.globalYolo
@@ -257,7 +261,7 @@ export function ChatFrostedHeader({
               onClick={() => {
                 if (sessionYolo.globalYolo) {
                   sessionYolo.onOpenGlobalSettings();
-                } else {
+                } else if (!sessionYolo.disabled) {
                   sessionYolo.onToggle(false);
                 }
               }}

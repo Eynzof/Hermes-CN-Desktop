@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "jotai";
-import type { SessionSummary, StatusResponse } from "@hermes/protocol";
+import type { ProfileSummary, SessionSummary, StatusResponse } from "@hermes/protocol";
 import type { Agent } from "@/lib/bots/roster";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { ensureActivityWatchIfConnected } from "@/lib/gateway-activity-watch";
@@ -77,7 +77,30 @@ export function useWorkbenchSessionFilters({
     enabled: false,
   });
   useEffect(() => {
+    const readProfilesKey = () => {
+      const cached = queryClient.getQueryData<ProfileSummary[]>(["profiles"]);
+      if (!Array.isArray(cached)) return "";
+      return cached
+        .map((p) => p?.name?.trim())
+        .filter((name): name is string => Boolean(name))
+        .sort()
+        .join("\0");
+    };
+    let lastProfilesKey = readProfilesKey();
     ensureActivityWatchIfConnected(store, queryClient);
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.query.queryKey.length === 1 &&
+        event.query.queryKey[0] === "profiles"
+      ) {
+        const nextProfilesKey = readProfilesKey();
+        if (nextProfilesKey !== lastProfilesKey) {
+          lastProfilesKey = nextProfilesKey;
+          ensureActivityWatchIfConnected(store, queryClient);
+        }
+      }
+    });
   }, [activeProfile, queryClient, store]);
 
   const [sessionTypeFilter, setSessionTypeFilter] =

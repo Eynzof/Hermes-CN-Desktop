@@ -330,4 +330,158 @@ describe("H200 Batch 4 live IM observer mirroring & active_turn reconciliation",
     expect(delivered[0]?.payload).toMatchObject({ attempt: 1, segment: 0, offset: 0, text: "abcd" });
     expect(delivered[1]?.payload).toMatchObject({ attempt: 2, segment: 0, offset: 0, text: "retry" });
   });
+
+  it("P0-3: multi-step IM turn with tool calls preserves ALL receipt.row_ids & user_row_ids so REST reload never splits or reorders", () => {
+    let rt = createEmptyChatRuntime();
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "message.start",
+        session_id: "im-tool",
+        admission_id: "adm-tool",
+        turn_id: "turn-tool-1",
+        session_seq: 1,
+        payload: {
+          turn_id: "turn-tool-1",
+          display_text: "查一下天气",
+          display_truncated: false,
+        },
+      } as GatewayEvent,
+      1_000,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "tool.start",
+        session_id: "im-tool",
+        turn_id: "turn-tool-1",
+        session_seq: 2,
+        payload: { tool_id: "tc-weather", tool_name: "weather_lookup" },
+      } as GatewayEvent,
+      1_100,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "tool.complete",
+        session_id: "im-tool",
+        turn_id: "turn-tool-1",
+        session_seq: 3,
+        payload: { tool_id: "tc-weather", tool_name: "weather_lookup", output: "晴 22°C" },
+      } as GatewayEvent,
+      1_200,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "message.delta",
+        session_id: "im-tool",
+        turn_id: "turn-tool-1",
+        session_seq: 4,
+        payload: { turn_id: "turn-tool-1", attempt: 1, segment: 1, offset: 0, text: "今天天气晴朗，22°C。" },
+      } as GatewayEvent,
+      1_300,
+    );
+    rt = reduceGatewayEvent(
+      rt,
+      {
+        type: "message.complete",
+        session_id: "im-tool",
+        admission_id: "adm-tool",
+        turn_id: "turn-tool-1",
+        session_seq: 5,
+        payload: {
+          status: "complete",
+          text: "今天天气晴朗，22°C。",
+          persisted_turn: {
+            row_ids: [101, 102, 103, 104],
+            complete: true,
+            user_row_id: 101,
+            user_row_ids: [101],
+            final_assistant_row_id: 104,
+            submission_id: "sub-tool-1",
+          },
+        },
+      } as GatewayEvent,
+      1_400,
+    );
+
+    // Core IM state.db rows carry turn_id = None (no gatewayTurnId), split into
+    // User(101), ToolAssistant(102) + ToolResult(103 -> adapted onto 102), FinalAssistant(104).
+    const stored: HermesUIMessage[] = [
+      {
+        id: "stored-101",
+        sessionId: "im-tool",
+        role: "user",
+        createdAt: 1_000,
+        status: "complete",
+        parts: [{ type: "text", text: "查一下天气" }],
+        metadata: { persistedId: 101 },
+      },
+      {
+        id: "stored-102",
+        sessionId: "im-tool",
+        role: "assistant",
+        createdAt: 1_100,
+        status: "complete",
+        parts: [
+          {
+            type: "tool",
+            toolCallId: "tc-weather",
+            name: "weather_lookup",
+            state: "done",
+            output: "晴 22°C",
+          },
+        ],
+        metadata: { persistedId: 102 },
+      },
+      {
+        id: "stored-104",
+        sessionId: "im-tool",
+        role: "assistant",
+        createdAt: 1_400,
+        status: "complete",
+        parts: [{ type: "text", text: "今天天气晴朗，22°C。" }],
+        metadata: { persistedId: 104 },
+      },
+    ];
+
+    const merged = mergeHermesUIMessages(stored, rt.messages);
+    // MUST fold into exactly 1 user + 1 assistant with [tool, text] in chronological order!
+    expect(merged.map((m) => m.role)).toEqual(["user", "assistant"]);
+    const assistantParts = merged[1]!.parts;
+    const toolIdx = assistantParts.findIndex((p) => p.type === "tool");
+    const textIdx = assistantParts.findIndex((p) => p.type === "text" && p.text.includes("今天天气晴朗"));
+    expect(toolIdx).toBeGreaterThanOrEqual(0);
+    expect(textIdx).toBeGreaterThan(toolIdx);
+  });
+
+  it("Minor #5: joinRunningTurn appends ellipsis when pending IM display_truncated is true", () => {
+    const rt = reduceGatewayEvent(
+      createEmptyChatRuntime(),
+      {
+        type: "session.info",
+        session_id: "im-trunc",
+        payload: {
+          running: true,
+          execution_generation: 1,
+          session_surface_mode: "live_im",
+          pending: [
+            {
+              admission_id: "adm-trunc",
+              input_id: "in-trunc",
+              status: "started",
+              display_text: "很长的IM消息",
+              display_truncated: true,
+              text: "很长的IM消息",
+            },
+          ],
+        },
+      } as GatewayEvent,
+      2_000,
+    );
+    const userMsg = rt.messages.find((m) => m.role === "user");
+    const textPart = userMsg?.parts.find((p) => p.type === "text");
+    expect(textPart && textPart.type === "text" ? textPart.text : "").toBe("很长的IM消息…");
+  });
 });

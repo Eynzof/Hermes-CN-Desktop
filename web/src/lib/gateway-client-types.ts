@@ -8,6 +8,8 @@ export interface GatewayDispatchObserver {
   /** Checked at the socket write, including after a reconnect finishes. */
   beforeSend(): void;
   onDispatched(): void;
+  /** Invoked synchronously in handleFrame when the JSON-RPC result arrives (before subsequent batched frames). */
+  onReply?: (result: unknown) => void;
   lateReceipt?: { signal: AbortSignal; acknowledge(): void };
 }
 

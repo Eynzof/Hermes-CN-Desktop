@@ -413,16 +413,28 @@ export function applyPersistedTurnReceipt(
     typeof receipt.submission_id === "string" && receipt.submission_id.trim()
       ? receipt.submission_id.trim()
       : undefined;
-  const userRowId =
-    Array.isArray(receipt.user_row_ids) && typeof receipt.user_row_ids[0] === "number"
-      ? receipt.user_row_ids[0]
-      : typeof receipt.user_row_id === "number"
-        ? receipt.user_row_id
-        : undefined;
+  const userRowIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(receipt.user_row_ids) ? receipt.user_row_ids : []),
+        ...(typeof receipt.user_row_id === "number" ? [receipt.user_row_id] : []),
+      ].filter((id): id is number => typeof id === "number" && Number.isFinite(id)),
+    ),
+  );
+  const userRowId = userRowIds[0];
   const finalAssistantRowId =
     typeof receipt.final_assistant_row_id === "number" ? receipt.final_assistant_row_id : undefined;
+  const allRowIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(receipt.row_ids) ? receipt.row_ids : []),
+        ...userRowIds,
+        ...(finalAssistantRowId !== undefined ? [finalAssistantRowId] : []),
+      ].filter((id): id is number => typeof id === "number" && Number.isFinite(id)),
+    ),
+  );
 
-  if (userRowId === undefined && finalAssistantRowId === undefined && !submissionId) {
+  if (allRowIds.length === 0 && !submissionId) {
     return runtime;
   }
 
@@ -431,7 +443,7 @@ export function applyPersistedTurnReceipt(
     assistantIdx >= 0 ? runtime.messages[assistantIdx]?.metadata?.gatewayTurnId : undefined;
 
   let targetUserIdx = -1;
-  if (userRowId !== undefined || submissionId) {
+  if (userRowId !== undefined || submissionId || allRowIds.length > 0) {
     targetUserIdx = runtime.messages.findIndex(
       (m) =>
         m.role === "user" &&
@@ -444,26 +456,36 @@ export function applyPersistedTurnReceipt(
     }
   }
 
+  const mergeRowIds = (prev: readonly number[] | undefined, incoming: readonly number[]): number[] =>
+    Array.from(new Set([...(prev ?? []), ...incoming]));
+
   let changed = false;
   const messages = runtime.messages.map((message, index) => {
-    if (index === assistantIdx && finalAssistantRowId !== undefined) {
+    if (index === assistantIdx && (finalAssistantRowId !== undefined || allRowIds.length > 0)) {
       changed = true;
       return {
         ...message,
         metadata: {
           ...message.metadata,
-          persistedId: finalAssistantRowId,
+          ...(finalAssistantRowId !== undefined ? { persistedId: finalAssistantRowId } : {}),
+          ...(allRowIds.length > 0
+            ? { persistedRowIds: mergeRowIds(message.metadata?.persistedRowIds, allRowIds) }
+            : {}),
           ...(admissionId && !message.metadata?.admissionId ? { admissionId } : {}),
         },
       };
     }
-    if (index === targetUserIdx && (userRowId !== undefined || submissionId)) {
+    if (index === targetUserIdx && (userRowId !== undefined || submissionId || (assistantIdx === -1 && allRowIds.length > 0))) {
       changed = true;
+      const userAttachedRowIds = assistantIdx === -1 ? allRowIds : userRowIds;
       return {
         ...message,
         metadata: {
           ...message.metadata,
           ...(userRowId !== undefined ? { persistedId: userRowId } : {}),
+          ...(userAttachedRowIds.length > 0
+            ? { persistedRowIds: mergeRowIds(message.metadata?.persistedRowIds, userAttachedRowIds) }
+            : {}),
           ...(submissionId && !message.metadata?.clientMessageId ? { clientMessageId: submissionId } : {}),
         },
       };

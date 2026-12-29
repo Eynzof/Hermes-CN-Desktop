@@ -95,7 +95,7 @@ function isUnsupportedWatchError(error: unknown): boolean {
   );
 }
 
-type WatchLifecycle = "idle" | "hydrating" | "active" | "unsupported";
+type WatchLifecycle = "idle" | "subscribing" | "hydrating" | "active" | "unsupported";
 
 interface ActivityWatchControllerState {
   generation: number;
@@ -126,6 +126,7 @@ const watchState: ActivityWatchControllerState = {
 export interface ActivityWatchOptions {
   requestFn?: GatewayRequestFn;
   profiles?: readonly string[];
+  preferredScope?: "all" | "single";
 }
 
 function invalidateSessionCachesForActivity(
@@ -182,38 +183,23 @@ async function resyncBaselineAfterGap(
   }
   watchState.resyncInFlight = true;
   watchState.lastGapResyncAt = now;
-  watchState.lifecycle = "hydrating";
-  watchState.buffered = [];
-  watchState.overflowed = false;
-  const reqFence = captureConnectionFence();
-  const profiles = options?.profiles ?? resolveKnownProfileNames(queryClient, store);
+  const preferredScope = watchState.scope;
   try {
-    await refreshActiveSessionsForProfiles(store, profiles, options?.requestFn);
-    if (
-      watchState.generation !== gen ||
-      !isConnectionFenceValid(reqFence, { checkAttachmentGen: true })
-    ) {
-      return;
-    }
-    watchState.lifecycle = "active";
-    const pending = watchState.buffered.splice(0);
-    for (const payload of pending) {
-      applyPayloadAndCheckGap(payload, store, queryClient);
-    }
+    await startActivityWatch(store, queryClient, {
+      ...options,
+      preferredScope,
+    });
   } finally {
-    if (watchState.generation === gen) {
-      watchState.resyncInFlight = false;
-      if (watchState.lifecycle === "hydrating") {
-        watchState.lifecycle = "active";
-      }
-    }
+    watchState.resyncInFlight = false;
   }
 }
 
 /**
- * Subscribe to real-time `sessions.activity` via `sessions.watch`, buffer events
- * arriving during startup/reconnect, establish per-profile baselines with
- * `session.active_list`, and drain buffered transitions in strict sequence order.
+ * Subscribe to real-time `sessions.activity` via `sessions.watch`, discard any
+ * stale in-flight frames from a prior watch before the new ACK arrives (including
+ * within a single `TauriLinkSocket` multi-frame poll batch), establish per-profile
+ * baselines with `session.active_list`, and drain post-ACK buffered transitions in
+ * strict sequence order.
  *
  * Silently falls back to `sessions.watch({})` for single-profile credentials and
  * degrades cleanly to `session.active_list` polling on older Core (`cn.16`).
@@ -230,50 +216,89 @@ export async function startActivityWatch(
   const gen = ++watchState.generation;
   const connection = reqFence.connectionScope || currentConnectionScope();
   const profiles = options?.profiles ?? resolveKnownProfileNames(queryClient, store);
+  const initialScope: "all" | "single" = options?.preferredScope ?? "all";
 
-  watchState.lifecycle = "hydrating";
-  watchState.scope = "all";
+  // Enter "subscribing" BEFORE sending sessions.watch so in-flight frames from any
+  // previous subscription on the same socket cannot enter `buffered` or poison `lastSeq`.
+  watchState.lifecycle = "subscribing";
+  watchState.scope = initialScope;
   watchState.connection = connection;
   watchState.lastSeq = 0;
   watchState.buffered = [];
   watchState.overflowed = false;
-  watchState.resyncInFlight = false;
   watchState.hydratedProfiles = new Set();
 
   const isStillCurrent = () =>
     watchState.generation === gen &&
     isConnectionFenceValid(reqFence, { checkAttachmentGen: true });
 
-  let watchResult: { watching: boolean; seq?: number | null } | null = null;
-  try {
-    const raw = await request("sessions.watch", buildSessionsWatchParams({ profiles: "all" }), 10_000);
-    if (!isStillCurrent()) return;
+  const adoptWatchAck = (raw: unknown, scope: "all" | "single"): { watching: boolean; seq?: number | null } | null => {
     const parsed = SessionsWatchResult.safeParse(raw);
-    if (parsed.success && parsed.data.watching) {
-      watchResult = parsed.data;
+    if (!parsed.success || !parsed.data.watching) return null;
+    if (watchState.lifecycle === "subscribing") {
+      watchState.scope = scope;
+      watchState.lifecycle = "hydrating";
+      watchState.lastSeq =
+        typeof parsed.data.seq === "number" && parsed.data.seq >= 0 ? parsed.data.seq : 0;
     }
-  } catch (error) {
-    if (!isStillCurrent()) return;
-    if (isPermissionDeniedError(error)) {
-      // Single-profile token (non-host scope): retry with implicit active profile `{}`.
-      try {
-        const rawSingle = await request("sessions.watch", buildSessionsWatchParams({}), 10_000);
-        if (!isStillCurrent()) return;
-        const parsedSingle = SessionsWatchResult.safeParse(rawSingle);
-        if (parsedSingle.success && parsedSingle.data.watching) {
-          watchState.scope = "single";
-          watchResult = parsedSingle.data;
+    return parsed.data;
+  };
+
+  const sendWatch = (selector: SessionsWatchSelector, scope: "all" | "single") =>
+    request("sessions.watch", buildSessionsWatchParams(selector), {
+      timeoutMs: 10_000,
+      dispatch: {
+        beforeSend: () => {},
+        onDispatched: () => {},
+        // Synchronous wire boundary: flips "subscribing" -> "hydrating" right between
+        // the sessions.watch reply frame and any subsequent seq=1 frame in the same poll batch.
+        onReply: (raw) => {
+          if (!isStillCurrent()) return;
+          adoptWatchAck(raw, scope);
+        },
+      },
+    });
+
+  let watchResult: { watching: boolean; seq?: number | null } | null = null;
+  if (initialScope === "all") {
+    try {
+      const raw = await sendWatch({ profiles: "all" }, "all");
+      if (!isStillCurrent()) return;
+      watchResult = adoptWatchAck(raw, "all");
+    } catch (error) {
+      if (!isStillCurrent()) return;
+      if (isPermissionDeniedError(error)) {
+        // Single-profile token (non-host scope): retry with implicit active profile `{}`.
+        watchState.lifecycle = "subscribing";
+        watchState.buffered = [];
+        watchState.overflowed = false;
+        try {
+          const rawSingle = await sendWatch({}, "single");
+          if (!isStillCurrent()) return;
+          watchResult = adoptWatchAck(rawSingle, "single");
+        } catch (singleError) {
+          if (!isStillCurrent()) return;
+          if (!isUnsupportedWatchError(singleError)) {
+            watchState.lifecycle = "idle";
+            return;
+          }
         }
-      } catch (singleError) {
-        if (!isStillCurrent()) return;
-        if (!isUnsupportedWatchError(singleError)) {
-          watchState.lifecycle = "idle";
-          return;
-        }
+      } else if (!isUnsupportedWatchError(error)) {
+        watchState.lifecycle = "idle";
+        return;
       }
-    } else if (!isUnsupportedWatchError(error)) {
-      watchState.lifecycle = "idle";
-      return;
+    }
+  } else {
+    try {
+      const rawSingle = await sendWatch({}, "single");
+      if (!isStillCurrent()) return;
+      watchResult = adoptWatchAck(rawSingle, "single");
+    } catch (singleError) {
+      if (!isStillCurrent()) return;
+      if (!isUnsupportedWatchError(singleError)) {
+        watchState.lifecycle = "idle";
+        return;
+      }
     }
   }
 
@@ -287,9 +312,7 @@ export async function startActivityWatch(
     return;
   }
 
-  watchState.lastSeq = typeof watchResult.seq === "number" && watchResult.seq >= 0 ? watchResult.seq : 0;
-
-  // Establish per-profile baseline while buffering any concurrent sessions.activity frames.
+  // Establish per-profile baseline while buffering any concurrent post-ACK sessions.activity frames.
   await refreshActiveSessionsForProfiles(store, profiles, request);
   if (!isStillCurrent()) return;
 
@@ -312,8 +335,9 @@ export async function startActivityWatch(
 
 /**
  * Consume an inbound `sessions.activity` gateway event (no top-level `session_id`).
- * Buffers during baseline hydration, applies transitions in order, and triggers a
- * baseline resync when a sequence gap is observed.
+ * Discards stale pre-ACK frames while subscribing, buffers post-ACK frames during
+ * baseline hydration, applies transitions in order, and triggers clean re-subscription
+ * when a sequence gap is observed.
  */
 export function handleSessionsActivityEvent(
   event: GatewayEvent,
@@ -322,7 +346,11 @@ export function handleSessionsActivityEvent(
   options?: ActivityWatchOptions,
 ): boolean {
   if (event.type !== "sessions.activity") return false;
-  if (watchState.lifecycle === "idle" || watchState.lifecycle === "unsupported") {
+  if (
+    watchState.lifecycle === "idle" ||
+    watchState.lifecycle === "subscribing" ||
+    watchState.lifecycle === "unsupported"
+  ) {
     return false;
   }
   const parsed = SessionsActivityPayload.safeParse(event.payload);
@@ -354,7 +382,9 @@ export async function stopActivityWatch(
   options?: { sendUnwatch?: boolean; clearStore?: boolean; requestFn?: GatewayRequestFn },
 ): Promise<void> {
   const wasSubscribed =
-    watchState.lifecycle === "active" || watchState.lifecycle === "hydrating";
+    watchState.lifecycle === "active" ||
+    watchState.lifecycle === "hydrating" ||
+    watchState.lifecycle === "subscribing";
   watchState.generation += 1;
   watchState.lifecycle = "idle";
   watchState.lastSeq = 0;

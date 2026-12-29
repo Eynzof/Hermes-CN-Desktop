@@ -218,4 +218,69 @@ describe("H200 Batch 4 canonical wire contract (null omission & fork_local)", ()
     expect(engine.serverRequestsSupported).toBe(true);
     engine.detach(new Error("done"));
   });
+
+  it("P0-2: CanonicalSessionEngine invokes observer.onReply synchronously between batched frames (TauriLinkSocket poll)", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const order: string[] = [];
+    const bindings = new SessionBindings();
+    const engine = new CanonicalSessionEngine(bindings, new Map(), {
+      send: (text) => {
+        sent.push(JSON.parse(text));
+      },
+      event: (frame) => {
+        order.push(`event:${frame.type}:seq=${(frame.payload as { seq?: number })?.seq}`);
+      },
+      ready: vi.fn(),
+      restored: vi.fn(),
+      failed: vi.fn(),
+      request: () => false,
+      redial: vi.fn(),
+    });
+
+    const pending = engine.request(
+      "sessions.watch",
+      { profiles: "all" },
+      10_000,
+      {
+        beforeSend: () => {},
+        onDispatched: () => {},
+        onReply: (result: unknown) => {
+          order.push(`reply:seq=${(result as { seq?: number })?.seq}`);
+        },
+      } as unknown as Parameters<CanonicalSessionEngine["request"]>[3],
+    );
+    const watchReq = sent.find((f) => f.method === "sessions.watch");
+    expect(watchReq).toBeDefined();
+
+    // Simulate a single TauriLinkSocket poll batch delivering [old seq=51, watch reply, new seq=1] synchronously!
+    engine.handleFrame(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "sessions.activity", payload: { profile: "default", seq: 51, items: [] } },
+      }),
+    );
+    engine.handleFrame(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: watchReq!.id,
+        result: { watching: true, seq: 0 },
+      }),
+    );
+    engine.handleFrame(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event",
+        params: { type: "sessions.activity", payload: { profile: "default", seq: 1, items: [] } },
+      }),
+    );
+
+    await pending;
+    expect(order).toEqual([
+      "event:sessions.activity:seq=51",
+      "reply:seq=0",
+      "event:sessions.activity:seq=1",
+    ]);
+    engine.detach(new Error("done"));
+  });
 });

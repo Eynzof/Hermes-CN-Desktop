@@ -48,10 +48,9 @@ export function useSessionConversationExport({
   const exportFormat = useCallback(
     async (format: ConversationExportFormat) => {
       const cleanId = sessionId?.trim();
-      if (!cleanId || busyFormat !== null) return;
+      if (!cleanId || busyFormat !== null || abortRef.current !== null) return;
 
       const controller = new AbortController();
-      abortRef.current?.abort();
       abortRef.current = controller;
       setBusyFormat(format);
 
@@ -82,9 +81,9 @@ export function useSessionConversationExport({
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
-        }
-        if (mountedRef.current) {
-          setBusyFormat(null);
+          if (mountedRef.current) {
+            setBusyFormat(null);
+          }
         }
       }
     },

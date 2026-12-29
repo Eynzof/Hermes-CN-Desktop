@@ -83,20 +83,81 @@ export function buildConversationExportFileName(
   return `${stem}${ext}`;
 }
 
+const TS_TYPE_VALUE_RE =
+  /^(?:string|number|boolean|unknown|any|null|undefined|never|void|object|bigint|symbol|true|false)(?:\[\])?$/i;
+
 /**
- * Strips known authentication headers, Bearer tokens, and OpenAI/Anthropic-style
- * secret key prefixes from exported text so credentials are never leaked.
+ * Strips known authentication headers (`Authorization`, `Cookie`, `Set-Cookie`,
+ * `X-Hermes-*`), Bearer tokens, OpenAI/Anthropic-style secret key prefixes, and
+ * secret assignments from exported text without damaging TypeScript type signatures.
  */
 export function redactExportText(input: string): string {
   return input
-    .replace(/(X-Hermes-(?:Gateway-Ticket|Session-Token)\s*:\s*)[^\s\r\n,;]+/gi, "$1[REDACTED]")
-    .replace(/(Authorization\s*:\s*Bearer\s+)[^\s\r\n,;]+/gi, "$1[REDACTED]")
+    .replace(/(X-Hermes-(?:Gateway-Ticket|Session-Token)\s*:\s*)[^\s\r\n,;}"']+/gi, "$1[REDACTED]")
+    .replace(/(^|[\r\n])((?:Set-)?Cookie\s*:\s*)([^\r\n]+)/gim, "$1$2[REDACTED]")
+    .replace(/(?<![A-Za-z0-9_-])((?:Set-)?Cookie\s*:\s*)(?=[A-Za-z0-9_.-]+=)([^\r\n"'}]+)/gi, "$1[REDACTED]")
+    .replace(
+      /(Authorization\s*:\s*(?:(?:Bearer|Basic|Token|Digest|ApiKey|OAuth)\s+)?)([^\s\r\n,;}"']+)/gi,
+      "$1[REDACTED]",
+    )
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/g, "$1[REDACTED]")
     .replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]")
     .replace(
-      /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|gateway[_-]?ticket|secret|password)\s*["']?\s*[:=]\s*["']?)([^\s"',}\r\n]{6,})/gi,
-      "$1[REDACTED]",
+      /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|gateway[_-]?ticket|client[_-]?secret|private[_-]?key|secret|password|passwd)\??\s*["']?\s*[:=]\s*)(["']?)([^\s"',}\r\n]{6,})/gi,
+      (full, prefix: string, quote: string, rawValue: string) => {
+        if (!quote) {
+          const trailing = /[;,]$/.exec(rawValue)?.[0] ?? "";
+          const bare = trailing ? rawValue.slice(0, -trailing.length) : rawValue;
+          if (!bare || TS_TYPE_VALUE_RE.test(bare)) {
+            return full;
+          }
+          return `${prefix}[REDACTED]${trailing}`;
+        }
+        return `${prefix}${quote}[REDACTED]`;
+      },
     );
+}
+
+/**
+ * Closes any unbalanced CommonMark fenced code block (``` or ~~~) in a message
+ * body so a malformed message cannot swallow subsequent Markdown turn headings.
+ */
+function closeUnbalancedCodeFences(text: string): string {
+  let openChar: "`" | "~" | null = null;
+  let openLen = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!openChar) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1]!;
+        const rest = openMatch[2] ?? "";
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (fence[0] === "`" && rest.includes("`")) continue;
+        openChar = fence[0] as "`" | "~";
+        openLen = fence.length;
+      }
+    } else {
+      const closeMatch = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (closeMatch && closeMatch[1]![0] === openChar && closeMatch[1]!.length >= openLen) {
+        openChar = null;
+        openLen = 0;
+      }
+    }
+  }
+  if (!openChar) return text;
+  return `${text.trimEnd()}\n${openChar.repeat(openLen)}`;
+}
+
+function formatBlockquoteLines(prefix: string, body: string): string {
+  const balanced = closeUnbalancedCodeFences(body);
+  const lines = balanced.split(/\r?\n/);
+  return lines
+    .map((line, index) => (index === 0 ? `> ${prefix}${line}` : `> ${line}`))
+    .join("\n");
+}
+
+function sanitizeSingleLine(raw: string): string {
+  return raw.replace(/[\r\n]+/g, " ").trim();
 }
 
 function redactUnknownValue(value: unknown, depth = 0): unknown {
@@ -137,7 +198,8 @@ function summarizeToolOutput(raw: unknown): string | undefined {
 function formatTimestamp(msOrSec: number | null | undefined): string | null {
   if (typeof msOrSec !== "number" || !Number.isFinite(msOrSec) || msOrSec <= 0) return null;
   const ms = msOrSec > 100_000_000_000 ? msOrSec : msOrSec * 1000;
-  return new Date(ms).toISOString();
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function extractMessageTextAndTools(message: HermesUIMessage): {
@@ -164,10 +226,10 @@ function extractMessageTextAndTools(message: HermesUIMessage): {
   for (const part of message.parts as HermesMessagePart[]) {
     if (part.type === "text" || part.type === "notice") {
       const cleaned = redactExportText(part.text).trim();
-      if (cleaned) textChunks.push(cleaned);
+      if (cleaned) textChunks.push(closeUnbalancedCodeFences(cleaned));
     } else if (part.type === "steer") {
       const cleaned = redactExportText(part.text).trim();
-      if (cleaned) textChunks.push(`> 补充指令：${cleaned}`);
+      if (cleaned) textChunks.push(formatBlockquoteLines("补充指令：", cleaned));
     } else if (part.type === "image") {
       const label = part.alt || part.name || part.title || "图片";
       images.push(label);
@@ -289,14 +351,15 @@ export function formatSessionMarkdown(input: FormatSessionExportInput): string {
   const model = input.session?.model?.trim() || "未记录";
   const provider = input.session?.provider?.trim();
   const modelLine = provider ? `${model} (${provider})` : model;
+  const safeTitle = sanitizeSingleLine(redactExportText(input.title)) || "未命名对话";
   const lines: string[] = [
-    `# ${redactExportText(input.title.trim() || "未命名对话")}`,
+    `# ${safeTitle}`,
     "",
     `- 导出时间：${exportedAt}`,
-    `- 所属档案：${profile}`,
-    `- 会话 ID：\`${input.sessionId}\``,
+    `- 所属档案：${sanitizeSingleLine(profile)}`,
+    `- 会话 ID：\`${sanitizeSingleLine(input.sessionId)}\``,
     `- 来源渠道：${sourceMeta.label}`,
-    `- 模型：${modelLine}`,
+    `- 模型：${sanitizeSingleLine(modelLine)}`,
     `- 消息数：${input.messages.length}${input.truncated ? "（已达到单次导出上限，部分更早历史未包含）" : ""}`,
     "",
     "---",
@@ -329,7 +392,7 @@ export function formatSessionMarkdown(input: FormatSessionExportInput): string {
           tool.status === "error" ? "失败" : tool.status === "running" ? "执行中" : "完成";
         lines.push(`> 工具调用：\`${tool.name}\`（${statusLabel}）`);
         if (tool.error) {
-          lines.push(`> 错误：${tool.error}`);
+          lines.push(formatBlockquoteLines("错误：", tool.error));
         } else if (tool.summary) {
           lines.push(`> 摘要：${tool.summary.replace(/\r?\n/g, " ")}`);
         }
@@ -399,7 +462,8 @@ function downloadTextInBrowser(fileName: string, content: string, mimeType: stri
   anchor.href = url;
   anchor.download = fileName;
   anchor.click();
-  URL.revokeObjectURL(url);
+  // Defer revocation so Safari / WKWebView can finish initiating the download.
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
   return blob.size;
 }
 
