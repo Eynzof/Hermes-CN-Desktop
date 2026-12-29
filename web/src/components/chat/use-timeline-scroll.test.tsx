@@ -551,4 +551,34 @@ describe("useTimelineScroll bottom inset resilience", () => {
     });
     expect(metrics.getScrollTop()).toBe(1150);
   });
+
+  it("mirrors streaming state onto data-timeline-streaming and cleans up on completion or unmount", () => {
+    const { getByTestId, rerender, unmount } = render(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "streaming", text: "live" }}
+        onHandle={() => {}}
+      />,
+    );
+    const viewport = getByTestId("viewport");
+    expect(viewport.dataset.timelineStreaming).toBe("true");
+
+    rerender(
+      <ScrollHarness
+        latest={{ id: "m1", role: "assistant", createdAt: 1, status: "complete", text: "done" }}
+        onHandle={() => {}}
+      />,
+    );
+    expect(viewport.dataset.timelineStreaming).toBeUndefined();
+
+    rerender(
+      <ScrollHarness
+        latest={{ id: "m2", role: "assistant", createdAt: 2, status: "streaming", text: "again" }}
+        onHandle={() => {}}
+      />,
+    );
+    expect(viewport.dataset.timelineStreaming).toBe("true");
+
+    unmount();
+    expect(viewport.dataset.timelineStreaming).toBeUndefined();
+  });
 });

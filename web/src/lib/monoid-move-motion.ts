@@ -26,6 +26,7 @@ export const COME_BACK_K = 9.240887628168;
 
 /** Distance-scaled symmetric duration snapped to 50ms whole-frame steps in [200, 500]. */
 export function moveMs(distancePx: number): number {
+  if (distancePx === Number.POSITIVE_INFINITY) return MOVE_MOST_MS;
   const d = Number.isFinite(distancePx) && distancePx > 0 ? distancePx : 0;
   const snapped =
     Math.round((200 + 7.5 * Math.sqrt(d)) / MOVE_WHOLE_FRAMES_MS) * MOVE_WHOLE_FRAMES_MS;
@@ -34,6 +35,7 @@ export function moveMs(distancePx: number): number {
 
 /** Normalized critically damped Move curve f(t) in [0, 1] from rest (zero overshoot). */
 export function moveAt(t: number): number {
+  if (!Number.isFinite(t)) return t === Number.POSITIVE_INFINITY ? 1 : 0;
   if (t <= 0) return 0;
   if (t >= 1) return 1;
   const x = MOVE_K * t;

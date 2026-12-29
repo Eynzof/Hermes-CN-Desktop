@@ -30,6 +30,16 @@ export type CollapsibleMode = "reveal" | "fold";
 export type CollapsibleState = "closed" | "opening" | "open" | "closing";
 
 const timelineAnimatingCounts = new WeakMap<HTMLElement, number>();
+const activeAnchorByScroll = new WeakMap<HTMLElement, EngineState>();
+const REDUCED_MOTION_TIMELINE_RELEASE_MS = 50;
+const SCROLL_YIELD_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+function isEditableOrButtonTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as HTMLElement).tagName !== "string") return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName;
+  return tag === "BUTTON" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
 
 interface EngineState {
   initialized: boolean;
@@ -204,7 +214,7 @@ function scheduleTimelineRelease(engine: EngineState, useRaf: boolean): void {
     engine.releaseTimerId = window.setTimeout(() => {
       engine.releaseTimerId = 0;
       releaseTimelineNow(engine);
-    }, 0);
+    }, REDUCED_MOTION_TIMELINE_RELEASE_MS);
   } else {
     releaseTimelineNow(engine);
   }
@@ -213,6 +223,9 @@ function scheduleTimelineRelease(engine: EngineState, useRaf: boolean): void {
 function detachAnchor(engine: EngineState): void {
   engine.detachScrollListeners?.();
   engine.detachScrollListeners = null;
+  if (engine.anchorScrollEl && activeAnchorByScroll.get(engine.anchorScrollEl) === engine) {
+    activeAnchorByScroll.delete(engine.anchorScrollEl);
+  }
   engine.anchorScrollEl = null;
   engine.anchorTop = null;
   engine.userScrolled = false;
@@ -222,7 +235,13 @@ function captureAnchor(engine: EngineState, anchorEl: HTMLElement | null, el: HT
   detachAnchor(engine);
   if (!anchorEl) return;
   const scrollEl = findScrollContainer(anchorEl) ?? findScrollContainer(el);
-  if (!scrollEl) return;
+  if (!scrollEl || scrollEl.dataset.timelineStreaming === "true") return;
+
+  // Single-owner handoff (mirrors Invar press_stays.pion) so concurrent disclosures never fight scrollTop.
+  const prevOwner = activeAnchorByScroll.get(scrollEl);
+  if (prevOwner && prevOwner !== engine) detachAnchor(prevOwner);
+  activeAnchorByScroll.set(scrollEl, engine);
+
   engine.anchorScrollEl = scrollEl;
   engine.anchorTop = anchorEl.getBoundingClientRect().top;
   engine.userScrolled = false;
@@ -238,18 +257,30 @@ function captureAnchor(engine: EngineState, anchorEl: HTMLElement | null, el: HT
       if (event.clientX >= rect.left + scrollEl.clientWidth) engine.userScrolled = true;
     }
   };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!SCROLL_YIELD_KEYS.has(event.key)) return;
+    if (event.key === " " && isEditableOrButtonTarget(event.target)) return;
+    engine.userScrolled = true;
+  };
   scrollEl.addEventListener("wheel", markUserScrolled, { passive: true });
   scrollEl.addEventListener("touchstart", markUserScrolled, { passive: true });
   scrollEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+  window.addEventListener("keydown", onKeyDown, { passive: true });
   engine.detachScrollListeners = () => {
     scrollEl.removeEventListener("wheel", markUserScrolled);
     scrollEl.removeEventListener("touchstart", markUserScrolled);
     scrollEl.removeEventListener("pointerdown", onPointerDown);
+    window.removeEventListener("keydown", onKeyDown);
   };
 }
 
 function compensateAnchor(engine: EngineState, anchorEl: HTMLElement | null): void {
   if (engine.userScrolled || engine.anchorTop === null || !engine.anchorScrollEl || !anchorEl) return;
+  if (engine.anchorScrollEl.dataset.timelineStreaming === "true") {
+    detachAnchor(engine);
+    return;
+  }
+  if (activeAnchorByScroll.get(engine.anchorScrollEl) !== engine) return;
   const drift = anchorEl.getBoundingClientRect().top - engine.anchorTop;
   if (Math.abs(drift) > 0.5) engine.anchorScrollEl.scrollTop += drift;
 }
@@ -457,8 +488,11 @@ export function Collapsible({
       const renderedH = measureNaturalHeight(el, mode);
       from = renderedH > 0.5 ? renderedH : fullH;
       if (fullH < from) fullH = from;
+    } else if (isPartial) {
+      const renderedH = el.style.height === "auto" ? measureNaturalHeight(el, mode) : 0;
+      from = renderedH > 0.5 ? renderedH : fullH > 0 ? Math.min(collapsedHeightPx, fullH) : collapsedHeightPx;
     } else {
-      from = isPartial ? (fullH > 0 ? Math.min(collapsedHeightPx, fullH) : collapsedHeightPx) : 0;
+      from = 0;
     }
 
     stopActiveMotion(engine);
@@ -602,6 +636,28 @@ export function Collapsible({
 
     engine.rafId = window.requestAnimationFrame(tick);
   }, [open, mode, collapsedHeightPx, isPartial]);
+
+  // Keep resting closed partial-fold height and soft-cut synced when container width changes
+  // (e.g., toggling PreviewRail or resizing the window).
+  useEffect(() => {
+    if (!isPartial || open || !mounted || typeof ResizeObserver === "undefined") return;
+    const el = containerRef.current;
+    const innerEl = innerRef.current;
+    const engine = engineRef.current;
+    if (!el || !innerEl || !engine) return;
+
+    const syncPartialClosed = () => {
+      if (engine.phase !== "closed") return;
+      const nextH = measureNaturalHeight(innerEl, mode);
+      if (nextH === engine.fullHeightPx) return;
+      engine.fullHeightPx = nextH;
+      applyPartialClosedDom(el, engine, mode, collapsedHeightPx);
+    };
+
+    const ro = new ResizeObserver(syncPartialClosed);
+    try { ro.observe(innerEl, { box: "border-box" }); } catch { ro.observe(innerEl); }
+    return () => { ro.disconnect(); };
+  }, [collapsedHeightPx, isPartial, mode, mounted, open]);
 
   useEffect(() => {
     const engine = engineRef.current;

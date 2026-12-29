@@ -59,6 +59,12 @@ describe("monoid-move-motion analytical spring", () => {
     expect(moveMs(1344)).toBe(450);
     expect(moveMs(1345)).toBe(500);
     expect(moveMs(100_000)).toBe(500);
+    expect(moveMs(Number.POSITIVE_INFINITY)).toBe(500);
+    expect(moveMs(Number.NEGATIVE_INFINITY)).toBe(200);
+    expect(moveMs(Number.NaN)).toBe(200);
+    expect(moveAt(Number.NaN)).toBe(0);
+    expect(moveAt(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(moveAt(Number.NEGATIVE_INFINITY)).toBe(0);
   });
 
   it("evaluates moveAt(t) at canonical Invar checkpoints with monotonicity and zero overshoot", () => {

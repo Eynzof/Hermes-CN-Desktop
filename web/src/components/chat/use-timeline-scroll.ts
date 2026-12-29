@@ -35,10 +35,27 @@ export function useTimelineScroll(
   const lastTop = useRef(0);
   const lastAppliedTopRef = useRef<number | null>(null);
   const navigationTarget = useRef<number | null>(null);
-  const isStreamingRef = useRef(latest?.status === "streaming");
-  isStreamingRef.current = latest?.status === "streaming";
+  const isStreaming = latest?.status === "streaming";
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
   const smoothRafRef = useRef<number | null>(null);
   const smoothLastTsRef = useRef(0);
+
+  // Mirror streaming status onto `[data-part="timeline-scroll"]` so `Collapsible`'s
+  // `press_stays` anchor immediately yields to streaming auto-follow instead of pulling
+  // `scrollTop` back up and tripping `movedUpFromApplied` into `reading` mode.
+  useLayout(() => {
+    const el = viewport.current;
+    if (!el) return;
+    if (isStreaming && !suspended) {
+      el.dataset.timelineStreaming = "true";
+    } else {
+      delete el.dataset.timelineStreaming;
+    }
+    return () => {
+      delete el.dataset.timelineStreaming;
+    };
+  }, [isStreaming, suspended, viewport]);
 
   const cancelSmoothFollow = useCallback(() => {
     if (smoothRafRef.current !== null && typeof window !== "undefined") {
