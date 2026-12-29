@@ -36,7 +36,7 @@ export const CORE_RESERVED_SLASH_TOKENS: ReadonlySet<string> = new Set([
   "skills", "skin", "start", "status", "statusbar", "steer", "stop",
   "suggestions", "swarm", "timestamps", "title", "tools", "toolsets", "topic",
   "undo", "update", "usage", "verbose", "version", "voice", "wake", "whoami",
-  "worktree", "yolo",
+  "worktree", "yolo", "zerg",
   // Aliases
   "bp", "compact", "compose", "ctx", "exit", "fork", "learning",
   "memory-graph", "q", "reset", "s", "sb", "short", "suggest", "sw", "tasks",

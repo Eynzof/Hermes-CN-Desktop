@@ -188,6 +188,23 @@ export const CORE_SLASH_COMMANDS_ZH: Readonly<Record<string, CoreCommandMetaZh>>
     kind: "backend",
     priority: 17,
   },
+  swarm: {
+    displayName: "蜂群模式",
+    description: "开启或关闭蜂群并发委派模式，或直接下发单轮蜂群任务",
+    category: "对话",
+    kind: "backend",
+    aliases: ["sw"],
+    argsHint: "[on|off|zerg|<任务>]",
+    priority: 17.5,
+  },
+  zerg: {
+    displayName: "狂暴蜂群",
+    description: "开启高并发多波次编队模式（Token 消耗较高），或下发单轮狂暴任务",
+    category: "对话",
+    kind: "backend",
+    argsHint: "[on|off|<任务>]",
+    priority: 17.6,
+  },
   memory: {
     displayName: "记忆管理",
     description: "查看、检索或管理长期记忆；输入 /memory pending 审查待审记忆 Diff",

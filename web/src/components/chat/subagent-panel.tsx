@@ -28,6 +28,8 @@ import {
   type SubagentStatus,
   type SubagentStreamEntry,
 } from "@/stores/subagents";
+import { SwarmModeBar, subagentSwarmStyles } from "./subagent-swarm-bar";
+import type { SessionSwarmModeController } from "./use-session-swarm-mode";
 import { PanelResizeHandle, usePanelWidth } from "./panel-resize";
 import {
   CliDelegationDetails,
@@ -121,7 +123,10 @@ export function useSubagentChat(): SubagentChatContextValue | null {
   return useContext(SubagentChatContext);
 }
 
-const SubagentControlContext = createContext<Pick<ReturnType<typeof useSubagentControl>, "stop"> | null>(null);
+const SubagentControlContext = createContext<Pick<
+  ReturnType<typeof useSubagentControl>,
+  "stop" | "stopAll"
+> | null>(null);
 
 function SubagentFooter({
   id,
@@ -521,6 +526,8 @@ export interface SubagentPanelContentProps {
   onClearFinished?: () => void;
   /** Legacy standalone SubagentPanel renders its own header clear button. */
   showToolbarClear?: boolean;
+  /** Optional low-weight Swarm / Zerg mode switcher tucked inside the tab. */
+  swarmMode?: SessionSwarmModeController;
 }
 
 export function SubagentPanelContent({
@@ -529,9 +536,13 @@ export function SubagentPanelContent({
   cliDelegations = [],
   onClearFinished,
   showToolbarClear = true,
+  swarmMode,
 }: SubagentPanelContentProps) {
-  const { stop } = useSubagentControl(sessionId);
-  const controls = useMemo(() => (sessionId ? { stop } : null), [sessionId, stop]);
+  const { stop, stopAll } = useSubagentControl(sessionId);
+  const controls = useMemo(
+    () => (sessionId ? { stop, stopAll } : null),
+    [sessionId, stop, stopAll],
+  );
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
   const { attention, completed, ordered } = useMemo(() => triageSubagentRoots(tree), [tree]);
@@ -549,6 +560,20 @@ export function SubagentPanelContent({
   const finishedCount =
     flat.filter((nd) => nd.status !== "running" && nd.status !== "queued").length +
     cliDelegations.filter((entry) => entry.status !== "running").length;
+  const runningControllableIds = useMemo(
+    () =>
+      flat
+        .filter((nd) => nd.status === "running" && !nd.id.startsWith("delegate-tool:"))
+        .map((nd) => nd.id),
+    [flat],
+  );
+
+  const [stopAllPending, setStopAllPending] = useState(false);
+  const [stopAllNotice, setStopAllNotice] = useState("");
+  useEffect(() => {
+    setStopAllPending(false);
+    setStopAllNotice("");
+  }, [sessionId]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingScrollIdRef = useRef<string | null>(null);
@@ -593,121 +618,171 @@ export function SubagentPanelContent({
     [expandedId, orderedIds, overflowCompleted],
   );
 
+  const completedCount =
+    flat.filter((nd) => nd.status === "completed").length +
+    cliDelegations.filter((entry) => entry.status === "completed").length;
   const failed =
     flat.filter((nd) => nd.status === "failed" || nd.status === "interrupted").length +
     cliDelegations.filter(
       (entry) => entry.status === "failed" || entry.status === "killed" || entry.status === "lost",
     ).length;
-  const tools = flat.reduce((sum, nd) => sum + (nd.toolCount ?? 0), 0);
   const tokens =
     flat.reduce((sum, nd) => sum + (nd.inputTokens ?? 0) + (nd.outputTokens ?? 0), 0) +
     cliDelegations.reduce((sum, entry) => sum + cliTokenTotal(entry), 0);
 
   const summary = [
-    `${flat.length + cliDelegations.length} 个子 Agent`,
-    active > 0 ? `${active} 运行中` : "",
-    failed > 0 ? `${failed} 失败` : "",
-    tools > 0 ? `${tools} 次调用` : "",
+    active > 0 ? `运行中 ${active}` : "",
+    completedCount > 0 ? `已完成 ${completedCount}` : "",
+    failed > 0 ? `失败 ${failed}` : "",
     tokens > 0 ? `${formatTokens(tokens)} tok` : "",
   ].filter(Boolean);
+  const summaryText =
+    summary.length > 0 ? summary.join(" · ") : `${flat.length + cliDelegations.length} 个子 Agent`;
 
   const canClear = showToolbarClear && Boolean(onClearFinished) && finishedCount > 0;
+  const canStopAll = Boolean(controls?.stopAll) && runningControllableIds.length > 0;
   const hasItems = flat.length > 0 || cliDelegations.length > 0;
+
+  const handleStopAll = async () => {
+    if (!controls?.stopAll || stopAllPending || runningControllableIds.length === 0) return;
+    setStopAllPending(true);
+    setStopAllNotice("");
+    try {
+      const result = await controls.stopAll(runningControllableIds);
+      setStopAllNotice(
+        result.interrupted > 0
+          ? `已请求停止 ${result.interrupted} 个子任务…`
+          : "没有可停止的运行中子任务。",
+      );
+    } catch (error) {
+      setStopAllNotice(humanizeGatewayError(error));
+    } finally {
+      setStopAllPending(false);
+    }
+  };
 
   return (
     <SubagentControlContext.Provider value={controls}>
-      {!hasItems ? (
-        <div className={s.empty} data-testid="preview-rail-subagents-empty">
-          <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
-          <p className={s.emptyTitle}>还没有子 Agent</p>
-          <p className={s.emptyDesc}>
-            当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex、DeepSeek Harness、Gemini CLI 等外部编程 Agent 时，
-            这里会实时显示它们的层级、状态和输出。
-          </p>
-        </div>
-      ) : (
-        <div className={s.embedded} data-testid="preview-rail-subagents-tab" data-aggregate-tone={aggregateTone}>
-          {flat.length > 0 || canClear ? (
-            <div className={s.summaryBar} data-aggregate-tone={aggregateTone}>
-              <div className={s.summaryLead}>
-                <SubagentToneBadge tone={aggregateTone} />
-                <p className={s.summaryText}>{summary.join(" · ")}</p>
+      <div
+        className={s.embedded}
+        data-testid={hasItems ? "preview-rail-subagents-tab" : undefined}
+        data-aggregate-tone={hasItems ? aggregateTone : undefined}
+      >
+        {swarmMode ? <SwarmModeBar swarmMode={swarmMode} /> : null}
+        {!hasItems ? (
+          <div className={s.empty} data-testid="preview-rail-subagents-empty">
+            <NavAgentIcon size={28} className={s.emptyIcon} aria-hidden />
+            <p className={s.emptyTitle}>还没有子 Agent</p>
+            <p className={s.emptyDesc}>
+              当这个对话派出子 Agent（委派或并行任务），或调用 Claude Code、Codex、DeepSeek Harness、Gemini CLI 等外部编程 Agent 时，
+              这里会实时显示它们的层级、状态和输出。
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className={subagentSwarmStyles.summaryWrap} data-aggregate-tone={aggregateTone}>
+              <div className={subagentSwarmStyles.summaryRow}>
+                <div className={s.summaryLead}>
+                  <SubagentToneBadge tone={aggregateTone} />
+                  <p className={s.summaryText}>{summaryText}</p>
+                </div>
+                {canStopAll || canClear ? (
+                  <div className={subagentSwarmStyles.summaryActions}>
+                    {canStopAll ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        tone="danger"
+                        disabled={stopAllPending}
+                        aria-label={stopAllPending ? "正在停止全部子任务…" : "全部停止"}
+                        onClick={() => void handleStopAll()}
+                      >
+                        {stopAllPending ? "停止中…" : "全部停止"}
+                      </Button>
+                    ) : null}
+                    {canClear ? (
+                      <button
+                        className={s.clearFinished}
+                        type="button"
+                        onClick={onClearFinished}
+                        title="移除已结束的子 Agent 和委派记录"
+                      >
+                        清空已结束
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              {canClear ? (
-                <button
-                  className={s.clearFinished}
-                  type="button"
-                  onClick={onClearFinished}
-                  title="移除已结束的子 Agent 和委派记录"
-                >
-                  清空已结束
-                </button>
+              {stopAllNotice ? (
+                <p className={subagentSwarmStyles.summaryNotice} role="status">
+                  {stopAllNotice}
+                </p>
               ) : null}
             </div>
-          ) : null}
-          <div ref={scrollRef} className={s.scroll}>
-            {cliDelegations.length > 0 ? (
-              <section className={s.group}>
-                <p className={s.groupLabel}>
-                  外部编程 Agent · {cliDelegations.length} 个
-                  {activeCliDelegationCount(cliDelegations) > 0 ? (
-                    <span className={s.groupActive}>
-                      {" "}
-                      · {activeCliDelegationCount(cliDelegations)} 运行中
-                    </span>
-                  ) : null}
-                </p>
-                <div className={s.groupBody}>
-                  {cliDelegations.map((entry) => (
-                    <CliDelegationRow key={entry.id} entry={entry} now={now} />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {attentionGroups.map((group) => (
-              <DelegationGroup key={group.id} group={group} now={now} inspection={inspection} />
-            ))}
-            {visibleCompleted.length > 0 ? (
-              <section className={s.group} data-testid="subagent-completed-visible">
-                <div className={s.groupBody}>
-                  {visibleCompleted.map((node) => (
-                    <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
-                  ))}
-                </div>
-              </section>
-            ) : null}
-            {overflowCompleted.length > 0 ? (
-              <section className={s.group} data-testid="subagent-completed-fold">
-                <button
-                  type="button"
-                  className={s.completedToggle}
-                  data-testid="subagent-completed-toggle"
-                  aria-expanded={completedOpen}
-                  onClick={() => setCompletedOpen((value) => !value)}
-                >
-                  <CollapsibleChevron open={completedOpen} size={12} speed="fast" />
-                  <span>
-                    {hasAttention
-                      ? completedOpen
-                        ? `收起已完成（${overflowCompleted.length}）`
-                        : `已完成（${overflowCompleted.length}）`
-                      : completedOpen
-                        ? `收起其余 ${overflowCompleted.length} 条`
-                        : `展开其余 ${overflowCompleted.length} 条`}
-                  </span>
-                </button>
-                <Collapsible open={completedOpen} speed="fast">
+            <div ref={scrollRef} className={s.scroll}>
+              {cliDelegations.length > 0 ? (
+                <section className={s.group}>
+                  <p className={s.groupLabel}>
+                    外部编程 Agent · {cliDelegations.length} 个
+                    {activeCliDelegationCount(cliDelegations) > 0 ? (
+                      <span className={s.groupActive}>
+                        {" "}
+                        · {activeCliDelegationCount(cliDelegations)} 运行中
+                      </span>
+                    ) : null}
+                  </p>
                   <div className={s.groupBody}>
-                    {overflowCompleted.map((node) => (
+                    {cliDelegations.map((entry) => (
+                      <CliDelegationRow key={entry.id} entry={entry} now={now} />
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+              {attentionGroups.map((group) => (
+                <DelegationGroup key={group.id} group={group} now={now} inspection={inspection} />
+              ))}
+              {visibleCompleted.length > 0 ? (
+                <section className={s.group} data-testid="subagent-completed-visible">
+                  <div className={s.groupBody}>
+                    {visibleCompleted.map((node) => (
                       <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
                     ))}
                   </div>
-                </Collapsible>
-              </section>
-            ) : null}
-          </div>
-        </div>
-      )}
+                </section>
+              ) : null}
+              {overflowCompleted.length > 0 ? (
+                <section className={s.group} data-testid="subagent-completed-fold">
+                  <button
+                    type="button"
+                    className={s.completedToggle}
+                    data-testid="subagent-completed-toggle"
+                    aria-expanded={completedOpen}
+                    onClick={() => setCompletedOpen((value) => !value)}
+                  >
+                    <CollapsibleChevron open={completedOpen} size={12} speed="fast" />
+                    <span>
+                      {hasAttention
+                        ? completedOpen
+                          ? `收起已完成（${overflowCompleted.length}）`
+                          : `已完成（${overflowCompleted.length}）`
+                        : completedOpen
+                          ? `收起其余 ${overflowCompleted.length} 条`
+                          : `展开其余 ${overflowCompleted.length} 条`}
+                    </span>
+                  </button>
+                  <Collapsible open={completedOpen} speed="fast">
+                    <div className={s.groupBody}>
+                      {overflowCompleted.map((node) => (
+                        <SubagentRow key={node.id} node={node} depth={0} now={now} inspection={inspection} />
+                      ))}
+                    </div>
+                  </Collapsible>
+                </section>
+              ) : null}
+            </div>
+          </>
+        )}
+      </div>
     </SubagentControlContext.Provider>
   );
 }
@@ -718,12 +793,14 @@ export function SubagentPanel({
   cliDelegations = [],
   onClose,
   onClearFinished,
+  swarmMode,
 }: {
   sessionId?: string;
   subagents: SubagentProgress[];
   cliDelegations?: CliDelegationEntry[];
   onClose: () => void;
   onClearFinished?: () => void;
+  swarmMode?: SessionSwarmModeController;
 }) {
   const tree = useMemo(() => buildSubagentTree(subagents), [subagents]);
   const flat = useMemo(() => flattenSubagents(tree), [tree]);
@@ -773,6 +850,7 @@ export function SubagentPanel({
         cliDelegations={cliDelegations}
         onClearFinished={onClearFinished}
         showToolbarClear={false}
+        swarmMode={swarmMode}
       />
     </aside>
   );

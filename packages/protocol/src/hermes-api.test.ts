@@ -48,8 +48,11 @@ import {
   SessionInfo,
   SessionRegenerateResult,
   SessionResumeResult,
+  SessionSwarmMode,
+  SessionSwarmModeConfigResult,
   SessionUndoResult,
   SessionYoloConfigResult,
+  SubagentInterruptAllResult,
   SessionsResponse,
   SkillContentResponse,
   SkillsResponse,
@@ -1385,9 +1388,34 @@ describe("P0-4 pending memory & P0-2 approval/YOLO schemas (Core P-187)", () => 
 
     const resumed = SessionResumeResult.parse({
       session_id: "gw-1",
-      info: { yolo: true },
+      info: { yolo: true, swarm_mode: "swarm" },
     });
     expect(resumed.info?.yolo).toBe(true);
+    expect(resumed.info?.swarm_mode).toBe("swarm");
+
+    expect(SessionSwarmMode.parse("zerg")).toBe("zerg");
+    expect(
+      SessionSwarmModeConfigResult.parse({
+        key: "swarm_mode",
+        value: "zerg",
+        scope: "session",
+      }),
+    ).toEqual({
+      key: "swarm_mode",
+      value: "zerg",
+      scope: "session",
+    });
+    expect(
+      SubagentInterruptAllResult.parse({
+        interrupted: 2,
+        total: 3,
+        subagent_ids: ["sub-1", "sub-2"],
+      }),
+    ).toEqual({
+      interrupted: 2,
+      total: 3,
+      subagent_ids: ["sub-1", "sub-2"],
+    });
   });
 });
 

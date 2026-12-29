@@ -109,9 +109,24 @@ describe("buildSlashCatalog", () => {
         "model",
         "reasoning",
         "memory",
+        "swarm",
+        "zerg",
         "help",
       ]),
     );
+    expect(catalog.find((c) => c.token === "swarm")).toMatchObject({
+      displayName: "蜂群模式",
+      category: "对话",
+      kind: "backend",
+      argsHint: "[on|off|zerg|<任务>]",
+      aliases: expect.arrayContaining(["swarm", "sw"]),
+    });
+    expect(catalog.find((c) => c.token === "zerg")).toMatchObject({
+      displayName: "狂暴蜂群",
+      category: "对话",
+      kind: "backend",
+      argsHint: "[on|off|<任务>]",
+    });
   });
 
   it("hides session-only commands in new-chat composers", () => {

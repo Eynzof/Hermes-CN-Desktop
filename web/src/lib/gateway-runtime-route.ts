@@ -272,6 +272,7 @@ export function buildResumeSessionInfoPayload(
 ): { hasActiveTurn: boolean; payload: Record<string, unknown> } {
   const running = result.running === true;
   const yolo = result.info?.yolo ?? result.yolo;
+  const swarmMode = result.info?.swarm_mode ?? result.swarm_mode;
   const surfaceMode = result.session_surface_mode ?? result.info?.session_surface_mode;
   const hasActiveTurn = running || Boolean(result.active_turn) || activeAdmissions(result, owner).length > 0;
   return {
@@ -287,6 +288,9 @@ export function buildResumeSessionInfoPayload(
         execution_generation: result.execution_generation, authority_epoch: result.authority_epoch,
       } : {}),
       ...(typeof yolo === "boolean" ? { yolo } : {}),
+      ...(swarmMode === "off" || swarmMode === "swarm" || swarmMode === "zerg"
+        ? { swarm_mode: swarmMode }
+        : {}),
       ...(route ? {
         model: route.route.model, provider: route.route.provider,
         ...(route.fromWireRouteView ? { route: route.route } : {}),

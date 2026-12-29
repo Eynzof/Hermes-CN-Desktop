@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SessionSwarmMode } from "@hermes/protocol";
+import { GatewayRpcError } from "@/lib/gateway-client";
+import {
+  isSessionSwarmModeUnsupportedError,
+  useSessionSwarmMode,
+} from "./use-session-swarm-mode";
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("useSessionSwarmMode", () => {
+  it("defaults to off and updates via ensureGatewaySession + setSessionSwarmMode", async () => {
+    const ensureGatewaySession = vi.fn().mockResolvedValue("gw-created");
+    const setSessionSwarmMode = vi
+      .fn()
+      .mockResolvedValue({ key: "swarm_mode", value: "swarm", scope: "session" });
+
+    const { result, rerender } = renderHook(
+      ({ mode, sid }: { mode?: SessionSwarmMode; sid?: string }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: mode,
+          ownerProfile: "work",
+          ensureGatewaySession,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { mode: undefined as SessionSwarmMode | undefined, sid: undefined as string | undefined } },
+    );
+
+    expect(result.current.mode).toBe("off");
+    await act(async () => {
+      await result.current.setMode("swarm");
+    });
+
+    expect(ensureGatewaySession).toHaveBeenCalledTimes(1);
+    expect(setSessionSwarmMode).toHaveBeenCalledWith("gw-created", "swarm", {
+      scope: "session",
+      profile: "work",
+    });
+
+    rerender({ mode: "swarm", sid: "gw-created" });
+    expect(result.current.mode).toBe("swarm");
+    expect(result.current.busy).toBe(false);
+    expect(result.current.unsupported).toBe(false);
+  });
+
+  it("shows optimistic mode while in flight and reverts cleanly on unsupported Core error", async () => {
+    let rejectRpc!: (error: unknown) => void;
+    const setSessionSwarmMode = vi.fn(
+      () =>
+        new Promise<{ key: "swarm_mode"; value: SessionSwarmMode; scope: string }>((_resolve, reject) => {
+          rejectRpc = reject;
+        }),
+    );
+
+    const { result } = renderHook(() =>
+      useSessionSwarmMode({
+        runtimeSessionId: "gw-old",
+        runtimeSessionSwarmMode: "off",
+        ensureGatewaySession: async () => "gw-old",
+        gateway: { setSessionSwarmMode },
+      }),
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.setMode("zerg");
+    });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.mode).toBe("zerg");
+
+    await act(async () => {
+      rejectRpc(new GatewayRpcError(4002, "unknown config key: swarm_mode"));
+      await pending;
+    });
+
+    expect(result.current.busy).toBe(false);
+    expect(result.current.mode).toBe("off");
+    expect(result.current.unsupported).toBe(true);
+    expect(result.current.notice).toBe("当前内核暂不支持蜂群模式，升级内核后可用。");
+  });
+
+  it("surfaces transient errors without permanently marking the kernel unsupported and clears on session switch", async () => {
+    const setSessionSwarmMode = vi.fn().mockRejectedValue(new Error("network timeout"));
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string }) =>
+        useSessionSwarmMode({
+          runtimeSessionId: sid,
+          runtimeSessionSwarmMode: "off",
+          ensureGatewaySession: async () => sid,
+          gateway: { setSessionSwarmMode },
+        }),
+      { initialProps: { sid: "gw-1" } },
+    );
+
+    await act(async () => {
+      await result.current.setMode("swarm");
+    });
+
+    expect(result.current.unsupported).toBe(false);
+    expect(result.current.notice).toContain("切换蜂群模式失败");
+
+    rerender({ sid: "gw-2" });
+    expect(result.current.notice).toBeNull();
+  });
+
+  it("detects unsupported errors cleanly", () => {
+    expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(-32601, "Method not found"))).toBe(true);
+    expect(isSessionSwarmModeUnsupportedError(new GatewayRpcError(4002, "bad key"))).toBe(true);
+    expect(isSessionSwarmModeUnsupportedError(new Error("unknown config key: swarm_mode"))).toBe(true);
+    expect(isSessionSwarmModeUnsupportedError(new Error("network timeout"))).toBe(false);
+  });
+});

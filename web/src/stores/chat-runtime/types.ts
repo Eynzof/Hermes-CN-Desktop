@@ -6,6 +6,7 @@ import type {
   HermesUIMessage,
   RouteView,
   SessionSurfaceMode,
+  SessionSwarmMode,
 } from "@hermes/protocol";
 import type { CanonicalApprovalChoice } from "@hermes/gateway-client";
 
@@ -152,6 +153,8 @@ export interface ChatSessionRuntime {
   pendingSecrets?: PendingSecretPrompt[];
   /** P0-2: Per-session restart-free YOLO toggle synced via session.info / session.resume / config.set("yolo"). */
   sessionYolo?: boolean;
+  /** Per-session Swarm / Zerg orchestration mode synced via session.info / session.resume / config.set("swarm_mode"). */
+  sessionSwarmMode?: SessionSwarmMode;
   /** H192: Latest authoritative server route synced from session.info / session.updated / session.resume. */
   route?: RouteView;
   statusMessage: string;

@@ -1,0 +1,104 @@
+import { useCallback, useEffect, useState } from "react";
+import type { SessionSwarmMode } from "@hermes/protocol";
+import type { useGateway } from "@/hooks/use-gateway";
+import { GatewayRpcError } from "@/lib/gateway-client";
+import { humanizeGatewayError } from "@/lib/gateway-result";
+
+/** Detect older Core kernels that do not support per-session config.set("swarm_mode"). */
+export function isSessionSwarmModeUnsupportedError(error: unknown): boolean {
+  if (error instanceof GatewayRpcError && (error.code === -32601 || error.code === 4002)) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /method not found|-32601|unknown config key|not supported|unsupported/i.test(message);
+}
+
+export interface UseSessionSwarmModeOptions {
+  runtimeSessionId?: string;
+  runtimeSessionSwarmMode?: SessionSwarmMode;
+  ownerProfile?: string;
+  ensureGatewaySession: () => Promise<string>;
+  gateway: Partial<ReturnType<typeof useGateway>> | null | undefined;
+}
+
+export interface SessionSwarmModeController {
+  mode: SessionSwarmMode;
+  busy: boolean;
+  unsupported: boolean;
+  notice: string | null;
+  setMode: (nextMode: SessionSwarmMode) => Promise<void>;
+  dismissNotice: () => void;
+}
+
+const UNSUPPORTED_NOTICE = "当前内核暂不支持蜂群模式，升级内核后可用。";
+
+export function useSessionSwarmMode({
+  runtimeSessionId,
+  runtimeSessionSwarmMode,
+  ownerProfile,
+  ensureGatewaySession,
+  gateway,
+}: UseSessionSwarmModeOptions): SessionSwarmModeController {
+  const [busy, setBusy] = useState(false);
+  const [unsupported, setUnsupported] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [optimisticMode, setOptimisticMode] = useState<SessionSwarmMode | null>(null);
+
+  useEffect(() => {
+    setOptimisticMode(null);
+    setNotice((current) => (current === UNSUPPORTED_NOTICE ? current : null));
+  }, [runtimeSessionId]);
+
+  const mode: SessionSwarmMode = optimisticMode ?? runtimeSessionSwarmMode ?? "off";
+
+  const setMode = useCallback(
+    async (nextMode: SessionSwarmMode) => {
+      if (busy || unsupported || nextMode === mode) return;
+      const setSessionSwarmMode = gateway?.setSessionSwarmMode;
+      if (typeof setSessionSwarmMode !== "function") {
+        setUnsupported(true);
+        setNotice(UNSUPPORTED_NOTICE);
+        return;
+      }
+      setBusy(true);
+      setNotice(null);
+      setOptimisticMode(nextMode);
+      try {
+        const sid = runtimeSessionId ?? (await ensureGatewaySession());
+        await setSessionSwarmMode(sid, nextMode, { scope: "session", profile: ownerProfile });
+        setOptimisticMode(null);
+      } catch (error) {
+        setOptimisticMode(null);
+        if (isSessionSwarmModeUnsupportedError(error)) {
+          setUnsupported(true);
+          setNotice(UNSUPPORTED_NOTICE);
+        } else {
+          const msg = humanizeGatewayError(error);
+          setNotice(`切换蜂群模式失败：${msg || "请检查连接后重试"}`);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      busy,
+      ensureGatewaySession,
+      gateway?.setSessionSwarmMode,
+      mode,
+      ownerProfile,
+      runtimeSessionId,
+      unsupported,
+    ],
+  );
+
+  const dismissNotice = useCallback(() => setNotice(null), []);
+
+  return {
+    mode,
+    busy,
+    unsupported,
+    notice,
+    setMode,
+    dismissNotice,
+  };
+}
