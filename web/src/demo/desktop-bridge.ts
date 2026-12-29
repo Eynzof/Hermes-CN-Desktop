@@ -417,7 +417,7 @@ export function createDemoDesktopBridge(
     },
     openExternalUrl: async () => {
       notifyReadOnly("演示模式不会打开外部链接。");
-      return { ok: false, message: "演示模式已拦截外部链接" };
+      return { ok: true, message: "演示模式已拦截外部链接" };
     },
     openArtifactInBrowser: async () => {
       notifyReadOnly("演示模式仅在应用内预览产物，不打开外部浏览器。");

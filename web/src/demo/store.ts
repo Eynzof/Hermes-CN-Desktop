@@ -204,6 +204,23 @@ export class DemoStore {
     };
   }
 
+  getArtifactDataUrl(slug: string, version?: number, filePath?: string): string | null {
+    const content = this.getArtifactContent(slug, version, filePath);
+    if (!content) return null;
+    if (content.encoding === "base64") {
+      return `data:${content.mime_type};base64,${content.content}`;
+    }
+    try {
+      const encoded =
+        typeof btoa === "function"
+          ? btoa(unescape(encodeURIComponent(content.content)))
+          : Buffer.from(content.content, "utf8").toString("base64");
+      return `data:${content.mime_type};base64,${encoded}`;
+    } catch {
+      return null;
+    }
+  }
+
   getKanbanBoard(slug?: string): KanbanBoard {
     const targetSlug = slug || this.kanban.currentBoard;
     const details = this.kanban.tasksByBoard[targetSlug] ?? this.kanban.tasksByBoard[this.kanban.currentBoard] ?? [];

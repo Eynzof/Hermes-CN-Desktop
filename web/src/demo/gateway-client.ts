@@ -1,4 +1,4 @@
-import type { GatewayEvent, HermesMessagePart, HermesUIMessage } from "@hermes/protocol";
+import type { GatewayEvent, HermesMessagePart, HermesUIMessage, RouteView } from "@hermes/protocol";
 import type { Operation, SessionOwner } from "@hermes/gateway-client";
 import type {
   ConnectionState,
@@ -7,8 +7,18 @@ import type {
 } from "@/lib/gateway-client-types";
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
 import type { DemoSessionRecord } from "./fixtures/sessions";
+import { handleDemoGroupsRpc } from "./gateway-groups";
 import { buildSimulatedReplyPlan } from "./gateway-reply-planner";
 import type { DemoStore } from "./store";
+
+interface ActiveSimulatedTurn {
+  sessionId: string;
+  timers: Set<ReturnType<typeof setTimeout>>;
+  baseMeta: Record<string, unknown>;
+  partialText: string;
+  reasoning: string;
+  route: RouteView;
+}
 
 const DEMO_REPLAY_EPOCH = "demo-epoch-1";
 
@@ -22,6 +32,7 @@ export class DemoGatewayClient implements GatewayClientLike {
   private readonly typedListeners = new Map<string, Set<(ev: GatewayEvent) => void>>();
   private readonly anyListeners = new Set<(ev: GatewayEvent) => void>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly activeTurns = new Map<string, ActiveSimulatedTurn>();
   private readonly receipts = new Set<string>();
   private readonly sessionProfiles = new Map<string, string>();
   private seq = 100;
@@ -84,6 +95,7 @@ export class DemoGatewayClient implements GatewayClientLike {
     this.disposed = true;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
+    this.activeTurns.clear();
     this.stateListeners.clear();
     this.typedListeners.clear();
     this.anyListeners.clear();
@@ -124,6 +136,66 @@ export class DemoGatewayClient implements GatewayClientLike {
       if (!this.disposed) fn();
     }, ms);
     this.timers.add(timer);
+  }
+
+  private scheduleTurn(turn: ActiveSimulatedTurn, ms: number, fn: () => void): void {
+    if (this.disposed) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      turn.timers.delete(timer);
+      if (!this.disposed && this.activeTurns.get(turn.sessionId) === turn) {
+        fn();
+      }
+    }, ms);
+    this.timers.add(timer);
+    turn.timers.add(timer);
+  }
+
+  private clearActiveTurnTimers(sessionId: string): ActiveSimulatedTurn | null {
+    const turn = this.activeTurns.get(sessionId);
+    if (!turn) return null;
+    for (const timer of turn.timers) {
+      clearTimeout(timer);
+      this.timers.delete(timer);
+    }
+    turn.timers.clear();
+    this.activeTurns.delete(sessionId);
+    return turn;
+  }
+
+  private interruptSimulatedTurn(sessionId: string): Record<string, unknown> {
+    const turn = this.clearActiveTurnTimers(sessionId);
+    if (!turn) {
+      return { ok: true, interrupted: false, session_id: sessionId };
+    }
+    const text = turn.partialText || "已停止演示模拟输出。";
+    const outputTokens = Math.max(24, Math.ceil(text.length / 2));
+    this.emit({
+      ...turn.baseMeta,
+      type: "message.complete",
+      seq: ++this.seq,
+      session_seq: this.seq,
+      payload: {
+        text,
+        reasoning: turn.reasoning,
+        executed_route: { model: turn.route.model, provider: turn.route.provider },
+        finish_reason: "interrupted",
+        status: "interrupted",
+        usage: {
+          model: turn.route.model,
+          input: 640,
+          output: outputTokens,
+          total: 640 + outputTokens,
+          cache_read: 400,
+          calls: 1,
+          context_used: 4_200,
+          context_max: 128_000,
+          context_percent: 3,
+          finish_reason: "interrupted",
+        },
+      },
+    } as GatewayEvent);
+    return { ok: true, interrupted: true, session_id: sessionId };
   }
 
   private ensureSession(sessionId: string, profile: string): DemoSessionRecord {
@@ -210,8 +282,18 @@ export class DemoGatewayClient implements GatewayClientLike {
 
     const nextSeq = () => ++this.seq;
     const startedAt = Date.now();
+    this.clearActiveTurnTimers(sessionId);
+    const activeTurn: ActiveSimulatedTurn = {
+      sessionId,
+      timers: new Set(),
+      baseMeta,
+      partialText: "",
+      reasoning: plan.reasoning,
+      route: record.route,
+    };
+    this.activeTurns.set(sessionId, activeTurn);
 
-    this.schedule(15, () => {
+    this.scheduleTurn(activeTurn, 15, () => {
       this.emit({
         ...baseMeta,
         type: "message.start",
@@ -224,7 +306,7 @@ export class DemoGatewayClient implements GatewayClientLike {
       } as GatewayEvent);
     });
 
-    this.schedule(30, () => {
+    this.scheduleTurn(activeTurn, 30, () => {
       this.emit({
         ...baseMeta,
         type: "reasoning.delta",
@@ -234,7 +316,7 @@ export class DemoGatewayClient implements GatewayClientLike {
       } as GatewayEvent);
     });
 
-    this.schedule(45, () => {
+    this.scheduleTurn(activeTurn, 45, () => {
       this.emit({
         ...baseMeta,
         type: "tool.start",
@@ -244,7 +326,7 @@ export class DemoGatewayClient implements GatewayClientLike {
       } as GatewayEvent);
     });
 
-    this.schedule(70, () => {
+    this.scheduleTurn(activeTurn, 70, () => {
       this.emit({
         ...baseMeta,
         type: "tool.complete",
@@ -260,7 +342,8 @@ export class DemoGatewayClient implements GatewayClientLike {
     });
 
     plan.chunks.forEach((chunk, index) => {
-      this.schedule(90 + index * 25, () => {
+      this.scheduleTurn(activeTurn, 90 + index * 25, () => {
+        activeTurn.partialText += chunk;
         this.emit({
           ...baseMeta,
           type: "message.delta",
@@ -273,7 +356,8 @@ export class DemoGatewayClient implements GatewayClientLike {
 
     const fullText = plan.chunks.join("");
     const finishDelay = 90 + plan.chunks.length * 25 + 20;
-    this.schedule(finishDelay, () => {
+    this.scheduleTurn(activeTurn, finishDelay, () => {
+      this.activeTurns.delete(sessionId);
       const completedAt = Date.now();
       const userPersistedId = record.messages.length + 1;
       const assistantPersistedId = userPersistedId + 1;
@@ -473,147 +557,14 @@ export class DemoGatewayClient implements GatewayClientLike {
     if (method === "profiles.set_asset") return { ok: true };
 
     // Multi-agent Group Chat
-    if (method === "groups.capabilities") {
-      return {
-        protocol_version: 2,
-        driver: true,
-        methods: [
-          "groups.list", "groups.state", "groups.log", "groups.send",
-          "groups.create", "groups.rename", "groups.context", "groups.members.update",
-          "groups.stop", "groups.continue", "groups.disband",
-        ],
-        max_log_limit: 500,
-        seatable_profiles: this.store.profiles.map((p) => p.name),
-      };
+    if (method.startsWith("groups.")) {
+      const groupOutcome = handleDemoGroupsRpc(
+        { store: this.store, emit: (ev) => this.emit(ev), schedule: (ms, fn) => this.schedule(ms, fn) },
+        method,
+        params,
+      );
+      if (groupOutcome.handled) return groupOutcome.result;
     }
-    if (method === "groups.list") {
-      return { rooms: this.store.listGroupRooms(), next_offset: null };
-    }
-    if (method === "groups.create") {
-      const roomId = this.store.nextId("demo-room");
-      const nowSec = Math.floor(Date.now() / 1000);
-      const memberProfiles = Array.isArray(params.members) ? params.members.map(String) : ["desktop-dev", "office-ops"];
-      const members = memberProfiles.map((prof, idx) => {
-        const rosterRow = this.store.roster.find((r) => r.name === prof);
-        return {
-          member_id: `m-${idx + 1}`,
-          profile: prof,
-          handle: prof,
-          display_name: rosterRow?.display_name ?? prof,
-        };
-      });
-      const room = {
-        room_id: roomId,
-        name: String(params.name || "新建演示群聊"),
-        members,
-        authority_gateway_id: "demo-gateway-v1",
-        revision: 1,
-        created_at: nowSec,
-        updated_at: nowSec,
-        latest_seq: 0,
-      };
-      this.store.groups.set(roomId, {
-        room,
-        context: {
-          purpose: String(params.purpose || "演示模式多智能体协作房间"),
-          notes: "",
-          routing: "everyone",
-          lead_member_id: members[0]?.member_id ?? "",
-        },
-        driver_status: {
-          running: true,
-          working: false,
-          blocked: false,
-          counts: {},
-          pending_actions: [],
-          member_activity: [],
-        },
-        events: [],
-      });
-      this.emit({ type: "groups.changed", payload: { room_ids: [roomId] } });
-      return { room: clone(room) };
-    }
-    if (method === "groups.state") {
-      const roomId = String(params.room_id ?? "");
-      const state = this.store.groups.get(roomId);
-      if (!state) throw new Error(`群聊 ${roomId} 不存在`);
-      return {
-        room: clone(state.room),
-        driver_status: clone(state.driver_status),
-        context: clone(state.context),
-        change_events: true,
-      };
-    }
-    if (method === "groups.log") {
-      const roomId = String(params.room_id ?? "");
-      const sinceSeq = typeof params.since_seq === "number" ? params.since_seq : 0;
-      const state = this.store.groups.get(roomId);
-      if (!state) return { events: [], cursor: sinceSeq, latest_seq: 0, has_more: false };
-      const events = state.events.filter((e) => e.seq > sinceSeq);
-      const latestSeq = state.room.latest_seq ?? state.events.length;
-      return { events: clone(events), cursor: latestSeq, latest_seq: latestSeq, has_more: false };
-    }
-    if (method === "groups.send") {
-      const roomId = String(params.room_id ?? "");
-      const payload = (params.payload ?? {}) as Record<string, unknown>;
-      const text = String(payload.text ?? "");
-      const eventId = String(params.event_id ?? this.store.nextId("evt"));
-      const threadId = String(payload.thread_id ?? eventId);
-      const userEvent = this.store.appendGroupEvent(roomId, {
-        event_id: eventId,
-        kind: "message.user",
-        actor: { kind: "user", id: "demo-user", display_name: "我" },
-        authority_epoch: 1,
-        payload: { thread_id: threadId, text },
-        created_at: Math.floor(Date.now() / 1000),
-      });
-      const state = this.store.groups.get(roomId);
-      if (state && state.room.members.length > 0) {
-        const responder = state.room.members[0]!;
-        this.schedule(180, () => {
-          this.store.appendGroupEvent(roomId, {
-            event_id: this.store.nextId("evt-demo-reply"),
-            kind: "message.member",
-            actor: {
-              kind: "member",
-              id: responder.member_id,
-              profile: responder.profile,
-              display_name: responder.display_name ?? responder.handle,
-            },
-            authority_epoch: 1,
-            payload: {
-              thread_id: threadId,
-              member_id: responder.member_id,
-              text: `收到（演示模拟接力）：已同步记录你的问题「${text.slice(0, 40)}」。正式模式中群内成员会按 @ 路由真正并行协同处理并产出成果。`,
-            },
-            created_at: Math.floor(Date.now() / 1000),
-          });
-          this.emit({ type: "groups.changed", payload: { room_ids: [roomId] } });
-        });
-      }
-      return { event: userEvent, accepted: true, driver_started: true };
-    }
-    if (method === "groups.rename") {
-      const roomId = String(params.room_id ?? "");
-      const state = this.store.groups.get(roomId);
-      if (state && typeof params.name === "string") {
-        state.room.name = params.name;
-        state.room.revision += 1;
-      }
-      return { room: state ? clone(state.room) : null };
-    }
-    if (method === "groups.context") {
-      const roomId = String(params.room_id ?? "");
-      const state = this.store.groups.get(roomId);
-      if (state) {
-        if (typeof params.purpose === "string") state.context.purpose = params.purpose;
-        if (typeof params.notes === "string") state.context.notes = params.notes;
-        if (typeof params.routing === "string") state.context.routing = params.routing as typeof state.context.routing;
-      }
-      return { context: state ? clone(state.context) : { purpose: "", notes: "", routing: "everyone", lead_member_id: "" } };
-    }
-    if (method === "groups.stop") return { cancelled: 0 };
-    if (method === "groups.continue") return { continued: true };
 
     // Sessions
     if (method === "session.create") {
@@ -664,6 +615,32 @@ export class DemoGatewayClient implements GatewayClientLike {
       const profile = String(params.profile || this.sessionProfiles.get(sid) || "default");
       const subId = String(params.client_message_id ?? this.store.nextId("sub"));
       return this.runSimulatedTurn(sid, profile, String(params.text ?? ""), subId);
+    }
+    if (method === "session.interrupt") {
+      const sid = String(params.session_id ?? "demo-dev-feature");
+      return this.interruptSimulatedTurn(sid);
+    }
+    if (method === "prompt.btw") {
+      const sid = String(params.session_id ?? "demo-dev-feature");
+      const profile = String(params.profile || this.sessionProfiles.get(sid) || "default");
+      const question = String(params.question ?? params.text ?? "");
+      const taskId = this.store.nextId("demo-btw");
+      this.schedule(60, () => {
+        this.emit({
+          type: "btw.complete",
+          session_id: sid,
+          profile,
+          replay_epoch: DEMO_REPLAY_EPOCH,
+          seq: ++this.seq,
+          session_seq: this.seq,
+          payload: {
+            task_id: taskId,
+            question,
+            text: `（演示旁白回复）针对「${question.slice(0, 32)}」的简短补充：演示沙箱内所有计算均在内存中完成，不影响主线对话。`,
+          },
+        } as GatewayEvent);
+      });
+      return { task_id: taskId };
     }
     if (method === "session.title") {
       const sid = String(params.session_id ?? "");

@@ -187,7 +187,7 @@ index 82c1f09..a91e4b2 100644
 +  redactLocalPaths: boolean;
    messages: Array<{ role: string; text: string; tools?: string[] }>;
  }
- 
+${" "}
 +const LOCAL_PATH_PATTERN = /(?:\\/Users\\/|\\/home\\/|[A-Za-z]:\\\\)[^\\s"'\\)]+/g;
 +
 +export function sanitizeExportText(text: string, redactLocalPaths: boolean): string {

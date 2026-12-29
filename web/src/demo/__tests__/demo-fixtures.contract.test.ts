@@ -230,7 +230,7 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
 
     // Scenario 2: Office copywriting 3 versions + Meeting -> Kanban + Weekly HTML dashboard (zero CDN)
     const copyArtifact = await transport.fetchJSON<{ content: string }>(
-      "/api/artifacts/release-copy-pack/versions/1/content?path=release-copy.md",
+      "/api/artifacts/release-copy-pack/versions/1/content?path=doc.md",
     );
     expect(copyArtifact.content).toContain("官方公众号通告版");
     expect(copyArtifact.content).toContain("朋友圈 / 即刻短文案");
@@ -248,11 +248,51 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
     const allKanbanTasks = kanbanBoard.columns.flatMap((c) => c.tasks);
     expect(allKanbanTasks.length).toBeGreaterThanOrEqual(8);
 
-    // Artifact binary image file resolves cleanly via fetchMediaDataUrl
+    // Artifact binary image file resolves cleanly via fetchMediaDataUrl using real entry_file
     const posterUrl = await transport.fetchMediaDataUrl(
-      "/api/artifacts/launch-cover-poster/versions/1/files/poster.png",
+      "/api/artifacts/launch-cover-poster/versions/1/files/launch-cover-v1010.png",
     );
     expect(posterUrl.startsWith("data:image/png;base64,")).toBe(true);
+
+    // P1-4: Dashboard plugins hub, catalog & auto-update match Core cn.17 / H256 contract
+    const hub = await transport.fetchJSON<{
+      plugins: Array<Record<string, unknown>>;
+      orphan_dashboard_plugins: unknown[];
+      providers: unknown[];
+    }>("/api/dashboard/plugins/hub");
+    expect(hub.plugins.length).toBeGreaterThanOrEqual(4);
+    expect(hub.orphan_dashboard_plugins).toEqual([]);
+    expect(hub.providers.length).toBeGreaterThanOrEqual(2);
+    const kanbanPlugin = hub.plugins.find((p) => p.name === "kanban");
+    expect(kanbanPlugin).toMatchObject({
+      name: "kanban",
+      source: "bundled",
+      runtime_status: "enabled",
+      has_dashboard_manifest: true,
+      can_remove: false,
+      can_update_git: false,
+      auth_required: false,
+      user_hidden: false,
+    });
+    expect(kanbanPlugin?.dashboard_manifest).toBeTruthy();
+    expect(typeof kanbanPlugin?.path).toBe("string");
+
+    const catalog = await transport.fetchJSON<{
+      entries: unknown[];
+      removed: unknown[];
+      generated_at: string;
+    }>("/api/dashboard/plugins/catalog");
+    expect(catalog.entries.length).toBeGreaterThanOrEqual(4);
+    expect(catalog.removed).toEqual([]);
+    expect(catalog.generated_at).toBeTruthy();
+
+    const autoUpdate = await transport.fetchJSON<{
+      enabled: boolean;
+      status: string;
+      pending_updates: unknown[];
+    }>("/api/dashboard/plugins/auto-update");
+    expect(autoUpdate.enabled).toBe(true);
+    expect(autoUpdate.pending_updates).toEqual([]);
 
     // Scenario 3: Vision + Image Gen use safe PNG data URLs & honestly disclose no video generation
     expect(safeImageSrc(DEMO_REF_POSTER_DATA_URL)).toBe(DEMO_REF_POSTER_DATA_URL);

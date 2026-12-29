@@ -39,30 +39,12 @@ export function DemoModeBanner() {
     >
       <div className={s.lead}>
         <span className={s.pill}>演示模式</span>
-        {snapshot.notice ? (
-          <span className={s.noticeText} role="status" data-testid="demo-mode-notice">
-            {snapshot.notice.message}
-          </span>
-        ) : (
-          <span className={s.copy}>
-            数据仅在内存中模拟，不会修改你的真实配置或消耗模型额度
-          </span>
-        )}
+        <span className={s.copy}>
+          数据仅在内存中模拟，不会修改你的真实配置或消耗模型额度
+        </span>
       </div>
 
       <div className={s.actions}>
-        {snapshot.notice ? (
-          <button
-            type="button"
-            className={s.btn}
-            onClick={clearDemoNotice}
-            aria-label="关闭提示"
-          >
-            <CtrlCloseIcon size={12} aria-hidden="true" />
-            知道了
-          </button>
-        ) : null}
-
         <button
           type="button"
           className={s.btn}
@@ -103,6 +85,21 @@ export function DemoModeBanner() {
           退出演示
         </button>
       </div>
+
+      {snapshot.notice ? (
+        <div className={s.noticeRow} role="status" data-testid="demo-mode-notice">
+          <span className={s.noticeText}>{snapshot.notice.message}</span>
+          <button
+            type="button"
+            className={s.noticeDismiss}
+            onClick={clearDemoNotice}
+            aria-label="关闭提示"
+          >
+            <CtrlCloseIcon size={12} aria-hidden="true" />
+            知道了
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

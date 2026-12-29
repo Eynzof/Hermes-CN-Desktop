@@ -3,7 +3,12 @@ import { emitDemoNotice, type DemoParser, type DemoTransportHooks } from "./flag
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
 import { toMessagesResponse } from "./fixtures/sessions";
 import type { DemoKanbanEventBus } from "./kanban-events";
-import { handleArtifactRoute, handleCronRoute, handleKanbanRoute } from "./rest-domains";
+import {
+  handleArtifactRoute,
+  handleCronRoute,
+  handleDashboardPluginsRoute,
+  handleKanbanRoute,
+} from "./rest-domains";
 import type { DemoStore } from "./store";
 
 function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
@@ -49,15 +54,8 @@ export function createDemoTransportHooks(
     if (pathname === "/api/status") {
       return clone(store.status);
     }
-    if (pathname === "/api/dashboard/plugins/hub") {
-      return {
-        plugins: [
-          { id: "kanban", name: "任务看板", enabled: true, installed: true, version: "1.0.10" },
-          { id: "feishu-bridge", name: "飞书消息通道", enabled: true, installed: true, version: "1.0.10" },
-          { id: "weixin-bridge", name: "微信消息通道", enabled: true, installed: true, version: "1.0.10" },
-          { id: "weekly-digest", name: "周报与纪要助手", enabled: true, installed: true, version: "1.0.10" },
-        ],
-      };
+    if (pathname.startsWith("/api/dashboard/plugins/")) {
+      return handleDashboardPluginsRoute(pathname, method, body);
     }
 
     // Kanban plugin

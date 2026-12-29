@@ -31,6 +31,24 @@ function OfflinePage({ title, sub, children }: { title: string; sub: string; chi
   );
 }
 
+function DemoEntryAction({ label = "先进入演示模式体验" }: { label?: string }) {
+  return (
+    <Button
+      variant="outline"
+      data-testid="offline-enter-demo-btn"
+      onClick={() =>
+        void enterDemoMode({
+          returnPath: "/",
+          enteredFromGuide: false,
+          hadConfiguredModel: false,
+        })
+      }
+    >
+      {label}
+    </Button>
+  );
+}
+
 function ManagedStartupRecovery() {
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
@@ -58,6 +76,7 @@ function ManagedStartupRecovery() {
           <Button variant="solid" tone="accent" disabled={restarting} onClick={() => void restart()}>
             {restarting ? "正在启动内核…" : "重新启动内核"}
           </Button>
+          <DemoEntryAction />
           <Link to="/debug">查看诊断日志</Link>
         </div>
         {error && <p role="alert">{error}</p>}
@@ -82,7 +101,10 @@ function OfflineHome() {
           <ImNetworkIcon size={32} />
           <h2>地址没问题，需要重新登录</h2>
           <p>请重新登录或更新访问令牌。完成后，桌面端会检查对方的版本，然后进入工作台。</p>
-          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />重新登录</Button></div>
+          <div>
+            <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />重新登录</Button>
+            <DemoEntryAction />
+          </div>
         </div>
       </OfflinePage>
     );
@@ -95,7 +117,10 @@ function OfflineHome() {
           <SysOfflineIcon size={32} />
           <h2>对方没有响应</h2>
           <p>请检查那台 Hermes 是否在运行、网络是否通畅、地址是否正确。修好后到“连接”页重新测试。</p>
-          <div><Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />检查连接</Button></div>
+          <div>
+            <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}><ImNetworkIcon size={12} />检查连接</Button>
+            <DemoEntryAction />
+          </div>
         </div>
       </OfflinePage>
     );
@@ -113,6 +138,7 @@ function OfflineHome() {
           <div>
             <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/connection"; }}>检查连接</Button>
             <Button variant="outline" onClick={() => { window.location.hash = "#/updates"; }}>软件更新</Button>
+            <DemoEntryAction />
           </div>
         </div>
       </OfflinePage>
@@ -127,19 +153,7 @@ function OfflineHome() {
         <p>对话、模型、技能、MCP 等页面都需要连上 Hermes 才能使用，连上后会自动恢复。</p>
         <div>
           <Button variant="solid" tone="accent" onClick={() => { window.location.hash = "#/guide"; }}><NavGuideIcon size={12} />打开新手引导</Button>
-          <Button
-            variant="outline"
-            data-testid="offline-enter-demo-btn"
-            onClick={() =>
-              void enterDemoMode({
-                returnPath: "/",
-                enteredFromGuide: false,
-                hadConfiguredModel: false,
-              })
-            }
-          >
-            先逛逛演示模式
-          </Button>
+          <DemoEntryAction label="先逛逛演示模式" />
         </div>
       </div>
     </OfflinePage>

@@ -1,15 +1,18 @@
 .banner {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  padding: 4px calc(var(--h-floating-toolbar-w, 220px) + 16px) 4px 16px;
+  row-gap: 8px;
+  column-gap: 12px;
+  min-height: 48px;
+  padding: 8px calc(var(--h-floating-toolbar-w, 220px) + 24px) 8px 16px;
   border-bottom: 1px solid var(--h-accent-border);
   background: var(--h-accent-soft);
   color: var(--h-text);
   font-size: 12px;
   line-height: 1.4;
+  overflow-x: hidden;
 }
 
 .lead {
@@ -17,7 +20,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 240px;
 }
 
 .pill {
@@ -30,7 +33,7 @@
   background: var(--h-accent);
   color: var(--h-accent-contrast);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.01em;
 }
 
@@ -42,19 +45,11 @@
   color: var(--h-text-2);
 }
 
-.noticeText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--h-accent);
-  font-weight: 500;
-}
-
 .actions {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
@@ -85,10 +80,51 @@
   border-color: transparent;
   background: var(--h-accent);
   color: var(--h-accent-contrast);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .btnPrimary:hover {
   opacity: 0.92;
   background: var(--h-accent);
+}
+
+.noticeRow {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-accent-border);
+}
+
+.noticeText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-accent);
+  font-weight: 500;
+}
+
+.noticeDismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-accent-border);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.noticeDismiss:hover {
+  background: var(--h-fill-subtle);
 }

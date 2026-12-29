@@ -51,6 +51,7 @@ export interface DemoRuntimeHooks {
   transport: DemoTransportHooks;
   gatewayClient: GatewayClientLike;
   kanbanEvents: DemoKanbanEventsOpener;
+  resolveArtifactFileUrl?: (slug: string, version: number, path: string) => string;
 }
 
 export interface EnterDemoModeOptions {
@@ -196,6 +197,52 @@ export function getDemoGatewayClient(): GatewayClientLike | null {
 
 export function getDemoKanbanEventsOpener(): DemoKanbanEventsOpener | null {
   return snapshot.active ? activeHooks?.kanbanEvents ?? null : null;
+}
+
+/**
+ * Synchronous in-memory artifact file URL lookup used by `resolveArtifactFileUrl`.
+ * Returns `null` outside Demo Mode, or a `data:` URI (or empty string to fall back
+ * to `getArtifactContent`) inside Demo Mode so zero real HTTP requests escape.
+ */
+export function resolveDemoArtifactFileUrl(
+  slug: string,
+  version: number,
+  path: string,
+): string | null {
+  if (!snapshot.active) return null;
+  return activeHooks?.resolveArtifactFileUrl?.(slug, version, path) ?? "";
+}
+
+/** Strip `?demo=...` from both `window.location.search` and hash query strings. */
+export function stripDemoUrlParam(): void {
+  if (typeof window === "undefined" || typeof window.history?.replaceState !== "function") return;
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    if (url.searchParams.has("demo")) {
+      url.searchParams.delete("demo");
+      changed = true;
+    }
+    if (url.hash && url.hash.includes("demo=")) {
+      const qIdx = url.hash.indexOf("?");
+      if (qIdx >= 0) {
+        const hashPath = url.hash.slice(0, qIdx);
+        const hashParams = new URLSearchParams(url.hash.slice(qIdx + 1));
+        if (hashParams.has("demo")) {
+          hashParams.delete("demo");
+          const nextQs = hashParams.toString();
+          url.hash = nextQs ? `${hashPath}?${nextQs}` : hashPath;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      const next = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, "", next || "/");
+    }
+  } catch {
+    // Ignore restricted history environments.
+  }
 }
 
 /** Internal state updater used exclusively by lazy-loaded `demo/runtime.ts`. */

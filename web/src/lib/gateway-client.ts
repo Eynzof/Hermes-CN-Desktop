@@ -786,3 +786,4 @@ export function getGatewayClient(): GatewayClientLike {
 }
 export function forceExistingGatewayReconnect(reason = "runtime-restart"): void { if (!isDemoMode()) instance?.forceReconnect(reason); }
 export function closeExistingGateway(): void { if (!isDemoMode()) instance?.close(); }
+export function suspendLiveGatewayForDemo(): void { instance?.disableAutoReconnect(); instance?.close(); }

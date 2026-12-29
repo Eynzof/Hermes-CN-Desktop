@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,6 +14,7 @@ import {
 import { DemoModeBanner } from "@/demo/components/demo-mode-banner";
 import { DemoTourChip } from "@/demo/components/demo-tour-chip";
 import { StepWelcome } from "@/components/onboarding/step-welcome";
+import { OfflineShell } from "@/routes/offline-shell";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 
 const mockNavigate = vi.fn();
@@ -123,5 +127,56 @@ describe("Demo Mode UI chrome & entry points", () => {
     expect(demoBtn).toBeTruthy();
     fireEvent.click(demoBtn);
     expect(onEnterDemo).toHaveBeenCalledTimes(1);
+  });
+
+  it("P0-3, P0-4 & P1-5: tour chip is in-flow (no position:fixed), banner aligns toolbar clearance, and buttons lock font-weight:500", () => {
+    const tourCss = readFileSync(
+      resolve(__dirname, "../components/demo-tour-chip.module.css"),
+      "utf8",
+    );
+    const bannerCss = readFileSync(
+      resolve(__dirname, "../components/demo-mode-banner.module.css"),
+      "utf8",
+    );
+
+    // P0-3: never fixed bottom overlay
+    expect(tourCss).not.toMatch(/position\s*:\s*fixed/);
+    // P0-4: aligns ConnectionTargetNotice geometry & toolbar clearance
+    expect(bannerCss).toContain("min-height: 48px");
+    expect(bannerCss).toContain("calc(var(--h-floating-toolbar-w, 220px) + 24px)");
+    expect(bannerCss).toContain("overflow-x: hidden");
+    // P1-5: no 500 -> 600 font-weight jump on interactive buttons
+    expect(tourCss).not.toMatch(/font-weight\s*:\s*(600|700)/);
+    expect(bannerCss).not.toMatch(/font-weight\s*:\s*(600|700)/);
+  });
+
+  it("P2: OfflineShell renders demo mode entry button on managed-unreachable and external-backend recovery screens", () => {
+    const reasons = [
+      "managed-backend-unreachable",
+      "external-backend-auth-required",
+      "external-backend-unreachable",
+      "external-backend-incompatible",
+    ] as const;
+
+    for (const reason of reasons) {
+      (window as unknown as { __HERMES_RUNTIME__?: Record<string, unknown> }).__HERMES_RUNTIME__ = {
+        platform: "tauri",
+        managed: true,
+        backendReady: false,
+        backendRecoveryReason: reason,
+        dashboardApiBaseUrl: "http://127.0.0.1:9120",
+      };
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/"]}>
+            <OfflineShell />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(screen.getByTestId("offline-enter-demo-btn")).toBeTruthy();
+      cleanup();
+    }
+    delete (window as unknown as { __HERMES_RUNTIME__?: unknown }).__HERMES_RUNTIME__;
   });
 });

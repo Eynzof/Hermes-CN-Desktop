@@ -347,3 +347,174 @@ export function handleCronRoute(
   }
   return { ok: true };
 }
+
+export function handleDashboardPluginsRoute(
+  pathname: string,
+  method: string,
+  body: Record<string, unknown>,
+): unknown {
+  const nowIso = new Date().toISOString();
+  if (pathname === "/api/dashboard/plugins/hub") {
+    return {
+      plugins: [
+        {
+          id: "kanban",
+          name: "kanban",
+          title: "任务看板",
+          version: "1.0.10",
+          description: "多列任务看板与实时事件流插件，把会议纪要和发版事项可视化推进。",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: true,
+          dashboard_manifest: {
+            id: "kanban",
+            name: "kanban",
+            title: "任务看板",
+            route: "/kanban",
+            icon: "kanban",
+          },
+          path: "/demo/.hermes/plugins/kanban",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          user_hidden: false,
+          enabled: true,
+          installed: true,
+        },
+        {
+          id: "feishu-bridge",
+          name: "feishu-bridge",
+          title: "飞书消息通道",
+          version: "1.0.10",
+          description: "通过飞书机器人随时远程派活、接收日报与定时汇报。",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: true,
+          dashboard_manifest: {
+            id: "feishu-bridge",
+            name: "feishu-bridge",
+            title: "飞书接入",
+            route: "/im/feishu",
+            icon: "feishu",
+          },
+          path: "/demo/.hermes/plugins/feishu-bridge",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          user_hidden: false,
+          enabled: true,
+          installed: true,
+        },
+        {
+          id: "weixin-bridge",
+          name: "weixin-bridge",
+          title: "微信消息通道",
+          version: "1.0.10",
+          description: "扫码连上微信，合上电脑也能用手机遥控桌面工作台。",
+          source: "bundled",
+          runtime_status: "enabled",
+          has_dashboard_manifest: true,
+          dashboard_manifest: {
+            id: "weixin-bridge",
+            name: "weixin-bridge",
+            title: "微信接入",
+            route: "/im/weixin",
+            icon: "weixin",
+          },
+          path: "/demo/.hermes/plugins/weixin-bridge",
+          can_remove: false,
+          can_update_git: false,
+          auth_required: false,
+          user_hidden: false,
+          enabled: true,
+          installed: true,
+        },
+        {
+          id: "weekly-digest",
+          name: "weekly-digest",
+          title: "周报与纪要助手",
+          version: "1.0.10",
+          description: "每周自动汇总待办、例会纪要与看板进度，生成周报草稿与 SVG 看板。",
+          source: "community",
+          runtime_status: "enabled",
+          has_dashboard_manifest: false,
+          dashboard_manifest: null,
+          path: "/demo/.hermes/plugins/weekly-digest",
+          can_remove: true,
+          can_update_git: true,
+          auth_required: false,
+          user_hidden: false,
+          enabled: true,
+          installed: true,
+        },
+      ],
+      orphan_dashboard_plugins: [],
+      providers: [
+        { id: "bundled", name: "内置官方插件", enabled: true },
+        { id: "community", name: "中文社区扩展目录", enabled: true },
+      ],
+    };
+  }
+  if (pathname === "/api/dashboard/plugins/catalog") {
+    return {
+      entries: [
+        {
+          id: "kanban",
+          name: "kanban",
+          title: "任务看板",
+          description: "多列任务流转、负责人分配与实时进度追踪",
+          version: "1.0.10",
+          source: "bundled",
+          installed: true,
+          enabled: true,
+          category: "collaboration",
+        },
+        {
+          id: "weekly-digest",
+          name: "weekly-digest",
+          title: "周报与纪要助手",
+          description: "将会议纪要与日常任务汇总为周报草稿与可视化看板",
+          version: "1.0.10",
+          source: "community",
+          installed: true,
+          enabled: true,
+          category: "productivity",
+        },
+        {
+          id: "feishu-bridge",
+          name: "feishu-bridge",
+          title: "飞书消息通道",
+          description: "手机端飞书随时派发任务并接收定时汇报",
+          version: "1.0.10",
+          source: "bundled",
+          installed: true,
+          enabled: true,
+          category: "messaging",
+        },
+        {
+          id: "weixin-bridge",
+          name: "weixin-bridge",
+          title: "微信消息通道",
+          description: "扫码连接微信，出门在外远程遥控桌面工作台",
+          version: "1.0.10",
+          source: "bundled",
+          installed: true,
+          enabled: true,
+          category: "messaging",
+        },
+      ],
+      removed: [],
+      generated_at: nowIso,
+    };
+  }
+  if (pathname === "/api/dashboard/plugins/auto-update") {
+    const enabled = method === "PUT" || method === "POST" ? Boolean(body.enabled ?? true) : true;
+    return {
+      enabled,
+      status: "up_to_date",
+      last_checked_at: nowIso,
+      pending_updates: [],
+    };
+  }
+  return { ok: true };
+}

@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { activeArtifactSelectionAtom } from "@/hooks/use-artifacts";
+import { suspendLiveGatewayForDemo } from "@/lib/gateway-client";
 import { __resetOnboardingStateCacheForTests } from "@/lib/onboarding-state";
 import { setDemoQueryClient } from "@/lib/query-client";
 import { resetSoulStoresForTests } from "@/lib/soul-store";
@@ -32,6 +33,7 @@ import {
   getDemoNavigate,
   registerDemoRuntimeHooks,
   setDemoModeSnapshotInternal,
+  stripDemoUrlParam,
   type DemoEntryContext,
   type EnterDemoModeOptions,
   type ExitDemoModeOptions,
@@ -106,67 +108,111 @@ function resolveDefaultReturnPath(): string {
   return qs ? `${pathname}?${qs}` : pathname;
 }
 
+function rollbackDemoSandbox(partial: Partial<ActiveDemoInstance> | null): void {
+  clearDemoNotice();
+  partial?.disposeExtension?.();
+  partial?.gatewayClient?.close();
+  partial?.kanbanBus?.clear();
+  partial?.queryClient?.clear();
+  activeInstance = null;
+
+  const jotai = getDefaultStore();
+  uninstallDemoDesktopBridge();
+  uninstallDemoStorageSandbox();
+  resetSoulStoresForTests();
+  exitDemoUiStore(() => {
+    resetTransientJotaiAtoms();
+    __resetOnboardingStateCacheForTests();
+    hydratePersistedUiAtoms(jotai);
+    hydratePersistedChatAtoms(jotai);
+  });
+  __resetOnboardingStateCacheForTests();
+
+  registerDemoRuntimeHooks(null);
+  setDemoQueryClient(null);
+  setDemoModeSnapshotInternal({
+    active: false,
+    entering: false,
+    entryContext: null,
+    tourOpen: true,
+    activeProfile: "default",
+    notice: null,
+  });
+  dispatchRuntimeChanged();
+}
+
 function mountDemoInstance(entryContext: DemoEntryContext, resetEpoch: number): ActiveDemoInstance {
   const store = new DemoStore();
   const kanbanBus = new DemoKanbanEventBus();
   const gatewayClient = new DemoGatewayClient(store);
   const transport = createDemoTransportHooks(store, kanbanBus);
   const queryClient = createDemoQueryClient();
+  let disposeExtension: (() => void) | undefined;
 
-  installDemoDesktopBridge(store);
-  resetSoulStoresForTests();
-  enterDemoUiStore(store.uiStoreSeedKv, store.turnStats, "default");
-  __resetOnboardingStateCacheForTests();
+  try {
+    // Pause and close any live GatewayClient BEFORE switching hooks so the live
+    // socket never keeps reconnecting in the background while Demo Mode is active.
+    suspendLiveGatewayForDemo();
+    installDemoDesktopBridge(store);
+    resetSoulStoresForTests();
+    enterDemoUiStore(store.uiStoreSeedKv, store.turnStats, "default");
+    __resetOnboardingStateCacheForTests();
 
-  registerDemoRuntimeHooks({
-    transport,
-    gatewayClient,
-    kanbanEvents: kanbanBus.open,
-  });
-  setDemoQueryClient(queryClient);
+    registerDemoRuntimeHooks({
+      transport,
+      gatewayClient,
+      kanbanEvents: kanbanBus.open,
+      resolveArtifactFileUrl: (slug, version, path) =>
+        store.getArtifactDataUrl(slug, version, path) ?? "",
+    });
+    setDemoQueryClient(queryClient);
 
-  const disposeExtension = registerWorkbenchExtension({
-    id: "hermes-demo-mode",
-    bannerSlots: [
-      { id: "demo-mode-banner", render: () => createElement(DemoModeBanner) },
-      { id: "demo-tour-chip", render: () => createElement(DemoTourChip) },
-    ],
-  });
+    disposeExtension = registerWorkbenchExtension({
+      id: "hermes-demo-mode",
+      bannerSlots: [
+        { id: "demo-mode-banner", render: () => createElement(DemoModeBanner) },
+        { id: "demo-tour-chip", render: () => createElement(DemoTourChip) },
+      ],
+    });
 
-  const jotai = getDefaultStore();
-  resetTransientJotaiAtoms();
-  hydratePersistedUiAtoms(jotai);
-  hydratePersistedChatAtoms(jotai);
-  jotai.set(activeProfileAtom, "default");
-  jotai.set(activeSessionIdAtom, "demo-dev-feature");
-  jotai.set(gwSessionIdAtom, "demo-dev-feature");
-  jotai.set(activeArtifactSelectionAtom, {
-    slug: "desktop-export-preview",
-    profile: "default",
-    sessionId: "demo-dev-feature",
-    version: 2,
-    view: "preview",
-  });
+    const jotai = getDefaultStore();
+    resetTransientJotaiAtoms();
+    hydratePersistedUiAtoms(jotai);
+    hydratePersistedChatAtoms(jotai);
+    jotai.set(activeProfileAtom, "default");
+    jotai.set(activeSessionIdAtom, "demo-dev-feature");
+    jotai.set(gwSessionIdAtom, "demo-dev-feature");
+    jotai.set(activeArtifactSelectionAtom, {
+      slug: "desktop-export-preview",
+      profile: "default",
+      sessionId: "demo-dev-feature",
+      version: 2,
+      view: "preview",
+    });
 
-  setDemoModeSnapshotInternal({
-    active: true,
-    entering: false,
-    resetEpoch,
-    entryContext,
-    tourOpen: true,
-    activeProfile: "default",
-    notice: null,
-  });
+    setDemoModeSnapshotInternal({
+      active: true,
+      entering: false,
+      resetEpoch,
+      entryContext,
+      tourOpen: true,
+      activeProfile: "default",
+      notice: null,
+    });
 
-  dispatchRuntimeChanged();
+    dispatchRuntimeChanged();
 
-  return {
-    store,
-    gatewayClient,
-    kanbanBus,
-    queryClient,
-    disposeExtension,
-  };
+    return {
+      store,
+      gatewayClient,
+      kanbanBus,
+      queryClient,
+      disposeExtension,
+    };
+  } catch (error) {
+    rollbackDemoSandbox({ store, gatewayClient, kanbanBus, queryClient, disposeExtension });
+    throw error;
+  }
 }
 
 export async function enterDemoRuntime(options: EnterDemoModeOptions = {}): Promise<void> {
@@ -179,12 +225,19 @@ export async function enterDemoRuntime(options: EnterDemoModeOptions = {}): Prom
     hadConfiguredModel: options.hadConfiguredModel ?? true,
   };
 
-  installDemoStorageSandbox();
-  const nextEpoch = getDemoModeSnapshot().resetEpoch + 1;
-  activeInstance = mountDemoInstance(entryContext, nextEpoch);
+  try {
+    installDemoStorageSandbox();
+    const nextEpoch = getDemoModeSnapshot().resetEpoch + 1;
+    activeInstance = mountDemoInstance(entryContext, nextEpoch);
 
-  const navigate = options.navigate ?? getDemoNavigate();
-  navigate?.(options.initialRoute ?? DEMO_DEFAULT_LANDING_ROUTE, { replace: true });
+    const navigate = options.navigate ?? getDemoNavigate();
+    navigate?.(options.initialRoute ?? DEMO_DEFAULT_LANDING_ROUTE, { replace: true });
+  } catch (error) {
+    if (!activeInstance) {
+      rollbackDemoSandbox(null);
+    }
+    throw error;
+  }
 }
 
 export async function resetDemoRuntime(options: ResetDemoModeOptions = {}): Promise<void> {
@@ -217,16 +270,39 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
   const prev = activeInstance;
   activeInstance = null;
 
+  // 1. Strip `?demo=1` from window.location.search/hash (covers HashRouter in Tauri too)
+  //    and navigate AWAY from `/tasks/demo-*` BEFORE flipping `active: false` so the
+  //    remounting `<App key="live">` never fires `/api/sessions/demo-*` to the real backend.
   clearDemoNotice();
+  stripDemoUrlParam();
+  const navigate = options.navigate ?? getDemoNavigate();
+  navigate?.(targetPath, { replace: true });
+
+  // 2. Tear down demo extension/socket/bus while keeping hooks active until restoration completes.
   if (prev) {
     prev.disposeExtension();
     prev.gatewayClient.close();
     prev.kanbanBus.clear();
-    prev.queryClient.clear();
   }
 
+  // 3. Restore real bridge, storage, soul & ui-store (suppressing persistence while rehydrating).
+  uninstallDemoDesktopBridge();
+  uninstallDemoStorageSandbox();
+  resetSoulStoresForTests();
+
+  const jotai = getDefaultStore();
+  exitDemoUiStore(() => {
+    resetTransientJotaiAtoms();
+    __resetOnboardingStateCacheForTests();
+    hydratePersistedUiAtoms(jotai);
+    hydratePersistedChatAtoms(jotai);
+  });
+  __resetOnboardingStateCacheForTests();
+
+  // 4. Finally release demo hooks, clear demo QueryClient, and flip `active: false`.
   registerDemoRuntimeHooks(null);
   setDemoQueryClient(null);
+  prev?.queryClient.clear();
 
   setDemoModeSnapshotInternal({
     active: false,
@@ -237,22 +313,7 @@ export async function exitDemoRuntime(options: ExitDemoModeOptions = {}): Promis
     notice: null,
   });
 
-  const jotai = getDefaultStore();
-  exitDemoUiStore(() => {
-    resetTransientJotaiAtoms();
-    __resetOnboardingStateCacheForTests();
-    hydratePersistedUiAtoms(jotai);
-    hydratePersistedChatAtoms(jotai);
-  });
-  uninstallDemoDesktopBridge();
-  resetSoulStoresForTests();
-  uninstallDemoStorageSandbox();
-  __resetOnboardingStateCacheForTests();
-
   dispatchRuntimeChanged();
-
-  const navigate = options.navigate ?? getDemoNavigate();
-  navigate?.(targetPath, { replace: true });
 }
 
 /** Inspection helper for tests verifying live DemoStore mutations & resets. */

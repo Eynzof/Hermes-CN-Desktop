@@ -4,6 +4,7 @@ import { BrowserRouter, HashRouter } from "react-router-dom";
 import { Provider as JotaiProvider, getDefaultStore } from "jotai";
 import { DEFAULT_THEME_CONFIG, applyPlatformToDOM, applyThemeToDOM, normalizeThemeConfig, themeAtom, type ThemeConfig } from "@hermes/shared-ui";
 import { DemoModeRouterHost, DemoQueryClientProvider } from "./demo/demo-mode-root";
+import { hasDemoUrlParam } from "./demo/flag";
 import { applyHostOSToDOM, runtime } from "./lib/runtime";
 import { installAppVisibility } from "./lib/app-visibility";
 import { installDebugCapture } from "./lib/debug-install";
@@ -68,7 +69,9 @@ async function bootstrap() {
   const jotaiStore = getDefaultStore();
   jotaiStore.set(themeAtom, initialTheme);
 
-  await fetchDevToken();
+  if (!hasDemoUrlParam()) {
+    await fetchDevToken();
+  }
   // Pause every poll while the window is hidden (P0-6). Must run before any
   // query mounts so TanStack's refetchInterval follows it from the start.
   installAppVisibility();

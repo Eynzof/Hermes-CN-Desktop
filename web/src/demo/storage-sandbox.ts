@@ -110,12 +110,6 @@ export function uninstallDemoStorageSandbox(): void {
     try {
       if (entry.descriptor) {
         Object.defineProperty(entry.target, entry.key, entry.descriptor);
-      } else if (entry.fallbackValue !== undefined) {
-        Object.defineProperty(entry.target, entry.key, {
-          configurable: true,
-          writable: true,
-          value: entry.fallbackValue,
-        });
       } else {
         delete (entry.target as Record<string, unknown>)[entry.key];
       }

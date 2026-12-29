@@ -1,14 +1,29 @@
 // @vitest-environment jsdom
+import { createElement } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveArtifactFileUrl } from "@/components/artifacts/artifact-meta";
+import { DemoModeRouterHost } from "@/demo/demo-mode-root";
 import {
   __resetDemoFlagForTests,
   enterDemoMode,
   exitDemoMode,
+  hasDemoUrlParam,
   isDemoMode,
   resetDemoMode,
 } from "@/demo/flag";
 import { getActiveDemoStoreForTests } from "@/demo/runtime";
+import {
+  installDemoStorageSandbox,
+  uninstallDemoStorageSandbox,
+} from "@/demo/storage-sandbox";
+import { openExternalUrl } from "@/lib/external-links";
 import { getGatewayClient } from "@/lib/gateway-client";
+import {
+  __resetGatewayRuntimeForTests,
+  acquireGatewayRuntime,
+} from "@/lib/gateway-runtime";
 import { openKanbanEvents } from "@/lib/kanban/socket";
 import { getActiveQueryClient, liveQueryClient, queryClient } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
@@ -96,8 +111,11 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
   });
 
   afterEach(async () => {
+    cleanup();
+    __resetGatewayRuntimeForTests();
     await exitDemoMode().catch(() => undefined);
     __resetDemoFlagForTests();
+    window.history.replaceState(null, "", "/");
     globalThis.fetch = originalFetch;
     globalThis.WebSocket = originalWebSocket;
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop;
@@ -310,5 +328,149 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     expect(realBridge.terminalStart).not.toHaveBeenCalled();
     expect(realBridge.setGuideState).not.toHaveBeenCalled();
     expect(realBridge.setYoloMode).not.toHaveBeenCalled();
+  });
+
+  it("P0-1: cold-start /?demo=1 never mounts live <App /> before Demo Mode activates", async () => {
+    window.history.replaceState(null, "", "/?demo=1");
+    const renderedKeys: string[] = [];
+
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/?demo=1"] },
+        createElement(DemoModeRouterHost, {
+          renderApp: (remountKey: string) => {
+            renderedKeys.push(remountKey);
+            return createElement("div", { "data-testid": `app-${remountKey}` }, remountKey);
+          },
+        }),
+      ),
+    );
+
+    // First paint shows lightweight loading shell, never live <App />
+    expect(renderedKeys).not.toContain("live");
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("app-demo-1")).toBeTruthy();
+    });
+    expect(renderedKeys).not.toContain("live");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(wsSpy).not.toHaveBeenCalled();
+    expect(hasDemoUrlParam()).toBe(false);
+  });
+
+  it("P0-2 & P1-1: suspends live GatewayClient on enter, navigates away BEFORE flipping active:false, and clears window.location.search", async () => {
+    const liveClient = getGatewayClient();
+    const disableSpy = vi.spyOn(liveClient, "disableAutoReconnect");
+    const closeSpy = vi.spyOn(liveClient, "close");
+    const releaseLiveLease = acquireGatewayRuntime();
+
+    window.history.replaceState(null, "", "/?demo=1#/guide?demo=1");
+    await enterDemoMode({
+      returnPath: "/guide",
+      enteredFromGuide: true,
+      hadConfiguredModel: false,
+    });
+
+    // Live gateway was suspended and closed before entering Demo Mode
+    expect(disableSpy).toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalled();
+
+    // Unmounting live GatewayRuntime after Demo Mode entered still disables LIVE client (not DemoGatewayClient)
+    const demoClient = getGatewayClient();
+    const demoDisableSpy = vi.spyOn(demoClient, "disableAutoReconnect");
+    disableSpy.mockClear();
+    releaseLiveLease();
+    expect(disableSpy).toHaveBeenCalledTimes(1);
+    expect(demoDisableSpy).not.toHaveBeenCalled();
+
+    // Exiting navigates BEFORE flipping active:false so live <App /> never mounts on /tasks/demo-*
+    const demoActiveDuringNavigate: boolean[] = [];
+    const exitNavigate = vi.fn(() => {
+      demoActiveDuringNavigate.push(isDemoMode());
+    });
+    await exitDemoMode({ navigate: exitNavigate });
+
+    expect(exitNavigate).toHaveBeenCalledWith("/guide", { replace: true });
+    expect(demoActiveDuringNavigate).toEqual([true]);
+    expect(isDemoMode()).toBe(false);
+    expect(window.location.search).toBe("");
+    expect(window.location.hash).not.toContain("demo=");
+    expect(hasDemoUrlParam()).toBe(false);
+  });
+
+  it("P0-5: artifact file URLs resolve to inline data URIs and openExternalUrl blocks window.open fallback", async () => {
+    await enterDemoMode({ returnPath: "/", hadConfiguredModel: true });
+
+    const imgUrl = resolveArtifactFileUrl(null, {
+      slug: "launch-cover-poster",
+      version: 1,
+      path: "launch-cover-v1010.png",
+    });
+    expect(imgUrl.startsWith("data:image/png;base64,")).toBe(true);
+    expect(imgUrl).not.toContain("/api/artifacts/");
+
+    const nativeOpen = vi.fn();
+    const handled = await openExternalUrl("https://hermesagent.org.cn", { nativeOpen });
+    expect(handled).toBe(true);
+    expect(nativeOpen).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("P1-2 & P2: session.interrupt aborts simulated streaming immediately and prompt.btw emits btw.complete", async () => {
+    await enterDemoMode({ returnPath: "/", hadConfiguredModel: true });
+    const gw = getGatewayClient();
+
+    const events: Array<{ type: string; payload?: Record<string, unknown> }> = [];
+    const off = gw.onAny((ev) =>
+      events.push({ type: ev.type, payload: ev.payload as Record<string, unknown> | undefined }),
+    );
+
+    await gw.request("prompt.submit", {
+      session_id: "demo-dev-feature",
+      profile: "default",
+      text: "给我详细解释桌面端架构和完整实现步骤",
+    });
+    await vi.waitFor(() => expect(events.some((e) => e.type === "message.start")).toBe(true));
+
+    const res = await gw.request<{ ok: boolean; interrupted: boolean }>("session.interrupt", {
+      session_id: "demo-dev-feature",
+    });
+    expect(res).toMatchObject({ ok: true, interrupted: true });
+
+    const completes = events.filter((e) => e.type === "message.complete");
+    expect(completes).toHaveLength(1);
+    expect(completes[0]?.payload).toMatchObject({
+      finish_reason: "interrupted",
+      status: "interrupted",
+    });
+
+    // Ensure no further deltas or duplicate completions fire after interrupt
+    const countAfterInterrupt = events.length;
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    expect(events.length).toBe(countAfterInterrupt);
+
+    // P2: prompt.btw returns task_id and emits btw.complete
+    const btwRes = await gw.request<{ task_id: string }>("prompt.btw", {
+      session_id: "demo-dev-feature",
+      question: "顺便确认下支持哪些导出格式？",
+    });
+    expect(btwRes.task_id).toBeTruthy();
+    await vi.waitFor(() => expect(events.some((e) => e.type === "btw.complete")).toBe(true));
+    off();
+  });
+
+  it("P1-3: uninstallDemoStorageSandbox restores inherited Window.prototype storage without shadowing own property", () => {
+    const hadOwnLocalBefore = Object.prototype.hasOwnProperty.call(window, "localStorage");
+    const descBefore = Object.getOwnPropertyDescriptor(window, "localStorage");
+
+    installDemoStorageSandbox();
+    window.localStorage.setItem("ephemeral-proto-test", "1");
+    uninstallDemoStorageSandbox();
+
+    if (!hadOwnLocalBefore && !descBefore) {
+      expect(Object.prototype.hasOwnProperty.call(window, "localStorage")).toBe(false);
+    }
+    expect(window.localStorage.getItem("live-user-key")).toBe("live-value-intact");
+    expect(window.localStorage.getItem("ephemeral-proto-test")).toBeNull();
   });
 });

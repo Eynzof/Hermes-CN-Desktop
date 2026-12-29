@@ -1,21 +1,14 @@
 .dock {
-  position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  z-index: 60;
-  max-width: calc(100vw - 32px);
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-radius-lg);
-  background: color-mix(in srgb, var(--h-bg-pane) 94%, transparent);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--h-shadow-raised);
+  gap: 4px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
   color: var(--h-text);
   font-size: 12px;
+  overflow-x: hidden;
 }
 
 .row {
@@ -30,6 +23,8 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .stopBtn {
@@ -58,7 +53,7 @@
   background: var(--h-accent-soft);
   border-color: var(--h-accent-border);
   color: var(--h-accent);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .stopBtn[data-visited="true"] .stopIndex {
@@ -76,7 +71,7 @@
   background: var(--h-bg-soft);
   color: var(--h-text-3);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 500;
   flex: 0 0 auto;
 }
 
@@ -98,7 +93,7 @@
   background: var(--h-accent);
   color: var(--h-accent-contrast);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -126,7 +121,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
   padding-top: 4px;
   border-top: 1px solid var(--h-line-soft);
   color: var(--h-text-3);
@@ -136,7 +132,7 @@
 .quickLinks {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -146,6 +142,7 @@
   background: transparent;
   color: var(--h-text-2);
   font-size: 11px;
+  font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
