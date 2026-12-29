@@ -4,6 +4,7 @@ interface ImportMetaEnv {
   readonly VITE_HERMES_BUILD_COMMIT?: string;
   readonly VITE_HERMES_DESKTOP_VERSION?: string;
   readonly VITE_HERMES_DASHBOARD_ORIGIN?: string;
+  readonly VITE_HERMES_REMOTE_CONFIG_CHANNEL?: string;
 }
 
 declare const __DESKTOP_IDENTITY__: {
@@ -17,4 +18,7 @@ declare const __DESKTOP_IDENTITY__: {
   readonly providerCatalogUrl: string;
   readonly communityFeedUrl: string;
   readonly telemetryUrl: string;
+  readonly remoteConfigManifestUrl: string;
+  readonly remoteConfigCanaryManifestUrl: string;
+  readonly communityFeaturesEnabled: boolean;
 };

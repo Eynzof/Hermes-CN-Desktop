@@ -101,6 +101,33 @@ export interface DownloadExternalImageInput {
   url: string;
 }
 
+export interface VerifyRemoteConfigManifestModuleInput {
+  version: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface VerifyRemoteConfigManifestSignatureInput {
+  algorithm: string;
+  keyId: string;
+  value: string;
+}
+
+export interface VerifyRemoteConfigManifestInput {
+  schemaVersion: number;
+  channel: string;
+  revision: string;
+  publishedAt: string;
+  modules: Record<string, VerifyRemoteConfigManifestModuleInput>;
+  signature?: VerifyRemoteConfigManifestSignatureInput;
+}
+
+export interface VerifyRemoteConfigManifestResult {
+  verified: boolean;
+  configured: boolean;
+  reason?: string;
+}
+
 export interface DownloadedImageResult {
   finalUrl: string;
   filename: string;
@@ -385,6 +412,7 @@ declare global {
       fatalErrorAndExit?(input: { title: string; message: string }): Promise<never>;
       request(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
       externalRequest?(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
+      verifyRemoteConfigManifest?(input: VerifyRemoteConfigManifestInput): Promise<VerifyRemoteConfigManifestResult>;
       uploadFile?(input: FileUploadInput): Promise<ElectronApiRequestResult>;
       downloadExternalImage?(input: DownloadExternalImageInput): Promise<DownloadedImageResult>;
       readClipboardMedia?(): Promise<ClipboardMediaResult>;

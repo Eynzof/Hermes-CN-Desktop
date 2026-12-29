@@ -12,6 +12,13 @@ import {
   setNotificationDndPreset,
   setNotificationPrivacyMode,
 } from "@/lib/notification-dnd";
+import { parseAnnouncementsFeed } from "@/lib/announcements-feed";
+import {
+  __resetRemoteConfigClientForTests,
+  clearRemoteConfigLkgCache,
+  getRemoteConfigState,
+  setRemoteConfigState,
+} from "@/lib/remote-config";
 import { AdvancedRoute } from "@/routes/advanced";
 import { NotificationInboxHost } from "./notification-inbox-host";
 import { notificationInboxOpenAtom, notificationInboxTabAtom } from "./notifications-inbox-state";
@@ -93,6 +100,8 @@ function renderHost(store: ReturnType<typeof createStore>, initialRoute = "/") {
 
 beforeEach(() => {
   localStorage.clear();
+  clearRemoteConfigLkgCache();
+  __resetRemoteConfigClientForTests();
   __resetNotificationControlsForTests();
   mockSessions = [];
   mockPendingMemoryCount = 0;
@@ -107,6 +116,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __resetRemoteConfigClientForTests();
+  clearRemoteConfigLkgCache();
   localStorage.clear();
 });
 
@@ -202,40 +213,42 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
 
   it("renders critical top safety banner with 1-click jump & dismiss, and renders sanitized Tab 2 announcements", async () => {
     const store = createStore();
-    mockFetchExternalProbe.mockResolvedValueOnce({
-      status: 200,
-      headers: { ETag: '"ann-crit-1"' },
-      body: JSON.stringify({
-        schemaVersion: 1,
-        updatedAt: "2026-12-30T00:00:00Z",
-        items: [
-          {
-            id: "crit-hotfix-109",
-            revision: 1,
-            severity: "critical",
-            category: "security",
-            pinned: true,
-            title: "紧急修复：升级至 v1.0.9",
-            summary: "修复多档案切换时的配置覆盖风险。",
-            highlights: ["内核升级至 `1.0.3-cn.17`"],
-            action: { type: "route", label: "立即更新", target: "/updates" },
-            publishedAt: "2026-12-30T00:00:00Z",
-            expiresAt: "2027-02-01T00:00:00Z",
-          },
-          {
-            id: "release-brief-109",
-            revision: 1,
-            severity: "info",
-            category: "release",
-            title: "v1.0.9 版本简报 <script>alert(1)</script>",
-            summary: "新增统一通知中心与免打扰隐私保护。",
-            highlights: ["支持条件缓存 `If-None-Match`"],
-            action: { type: "external", label: "非法外链", target: "javascript:alert(1)" },
-            publishedAt: "2026-12-30T00:00:00Z",
-            expiresAt: "2027-02-01T00:00:00Z",
-          },
-        ],
-      }),
+    const feed = parseAnnouncementsFeed({
+      schemaVersion: 1,
+      updatedAt: "2026-12-30T00:00:00Z",
+      items: [
+        {
+          id: "crit-hotfix-109",
+          revision: 1,
+          severity: "critical",
+          category: "security",
+          pinned: true,
+          title: "紧急修复：升级至 v1.0.9",
+          summary: "修复多档案切换时的配置覆盖风险。",
+          highlights: ["内核升级至 `1.0.3-cn.17`"],
+          action: { type: "route", label: "立即更新", target: "/updates" },
+          publishedAt: "2026-12-30T00:00:00Z",
+          expiresAt: "2027-02-01T00:00:00Z",
+        },
+        {
+          id: "release-brief-109",
+          revision: 1,
+          severity: "info",
+          category: "release",
+          title: "v1.0.9 版本简报 <script>alert(1)</script>",
+          summary: "新增统一通知中心与免打扰隐私保护。",
+          highlights: ["支持条件缓存 `If-None-Match`"],
+          action: { type: "external", label: "非法外链", target: "javascript:alert(1)" },
+          publishedAt: "2026-12-30T00:00:00Z",
+          expiresAt: "2027-02-01T00:00:00Z",
+        },
+      ],
+    })!;
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      announcementsLoaded: true,
+      announcementsVerified: true,
+      announcements: feed,
     });
 
     renderHost(store);
@@ -349,24 +362,26 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
   it("redacts CriticalAnnouncementBanner under screen-share privacy mode (P0-2)", async () => {
     const store = createStore();
     setNotificationPrivacyMode(true);
-    mockFetchExternalProbe.mockResolvedValueOnce({
-      status: 200,
-      headers: { ETag: '"crit-priv-1"' },
-      body: JSON.stringify({
-        schemaVersion: 1,
-        items: [
-          {
-            id: "crit-secret-banner",
-            revision: 1,
-            severity: "critical",
-            category: "security",
-            title: "高危内部修复详情",
-            summary: "具体漏洞触发路径说明",
-            publishedAt: "2026-12-30T00:00:00Z",
-            expiresAt: "2027-02-01T00:00:00Z",
-          },
-        ],
-      }),
+    const feed = parseAnnouncementsFeed({
+      schemaVersion: 1,
+      items: [
+        {
+          id: "crit-secret-banner",
+          revision: 1,
+          severity: "critical",
+          category: "security",
+          title: "高危内部修复详情",
+          summary: "具体漏洞触发路径说明",
+          publishedAt: "2026-12-30T00:00:00Z",
+          expiresAt: "2027-02-01T00:00:00Z",
+        },
+      ],
+    })!;
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      announcementsLoaded: true,
+      announcementsVerified: true,
+      announcements: feed,
     });
 
     renderHost(store);
@@ -425,24 +440,26 @@ describe("Unified Notification Center & Monoid 1.13 UX", () => {
   it("auto-selects 系统公告 tab when opening drawer with unread critical announcement and empty inbox (P1-6), and blocks inner button Enter bubbling (P2-1)", async () => {
     const { toggleNotificationInboxAtom } = await import("./notifications-inbox-state");
     const store = createStore();
-    mockFetchExternalProbe.mockResolvedValueOnce({
-      status: 200,
-      headers: { ETag: '"crit-tab-1"' },
-      body: JSON.stringify({
-        schemaVersion: 1,
-        items: [
-          {
-            id: "crit-only-1",
-            revision: 1,
-            severity: "critical",
-            category: "bugfix",
-            title: "仅有一条紧急公告",
-            summary: "收件箱为空时点开应直接进系统公告",
-            publishedAt: "2026-12-30T00:00:00Z",
-            expiresAt: "2027-02-01T00:00:00Z",
-          },
-        ],
-      }),
+    const feed = parseAnnouncementsFeed({
+      schemaVersion: 1,
+      items: [
+        {
+          id: "crit-only-1",
+          revision: 1,
+          severity: "critical",
+          category: "bugfix",
+          title: "仅有一条紧急公告",
+          summary: "收件箱为空时点开应直接进系统公告",
+          publishedAt: "2026-12-30T00:00:00Z",
+          expiresAt: "2027-02-01T00:00:00Z",
+        },
+      ],
+    })!;
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      announcementsLoaded: true,
+      announcementsVerified: true,
+      announcements: feed,
     });
 
     renderHost(store);

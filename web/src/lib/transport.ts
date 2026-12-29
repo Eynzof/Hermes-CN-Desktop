@@ -280,6 +280,84 @@ export async function fetchExternalProbe(
   }));
 }
 
+export interface ExternalConditionalJSONOptions {
+  etag?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  maxBytes?: number;
+  /** Optional raw-bytes verifier executed BEFORE JSON.parse (e.g. SHA-256 + byte length verification). */
+  verifyRaw?: (rawBytes: Uint8Array, rawText: string) => Promise<void> | void;
+}
+
+export type ExternalConditionalJSONResult<T> =
+  | { status: 304; etag?: string }
+  | { status: 200; data: T; rawBody: string; bytes: number; etag?: string };
+
+function readHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Conditional external JSON fetch (`If-None-Match` -> `304 Not Modified`) built on
+ * `fetchExternalProbe` / Rust `external_request`. Returns `{ status: 304, etag }` cleanly
+ * and NEVER logs errors or 304 responses to `debugBus`.
+ */
+export async function fetchExternalConditionalJSON<T>(
+  url: string,
+  options?: ExternalConditionalJSONOptions,
+  parser?: Parser<T>,
+): Promise<ExternalConditionalJSONResult<T>> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(options?.headers ?? {}),
+  };
+  if (options?.etag?.trim()) {
+    headers["If-None-Match"] = options.etag.trim();
+  }
+
+  const response = await fetchExternalProbe(url, {
+    method: "GET",
+    headers,
+    signal: options?.signal,
+  });
+  const nextEtag = readHeaderCaseInsensitive(response.headers, "etag") ?? options?.etag;
+
+  if (response.status === 304) {
+    return { status: 304, etag: nextEtag };
+  }
+
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  const rawBody = response.body ?? "";
+  const rawBytes = new TextEncoder().encode(rawBody);
+  if (options?.maxBytes !== undefined && rawBytes.byteLength > options.maxBytes) {
+    throw new Error(`Payload exceeds limit (${rawBytes.byteLength} > ${options.maxBytes} bytes)`);
+  }
+  if (options?.verifyRaw) {
+    await options.verifyRaw(rawBytes, rawBody);
+  }
+
+  const parsed = rawBody ? JSON.parse(rawBody) : null;
+  const data = parser ? parser.parse(parsed) : (parsed as T);
+  return {
+    status: 200,
+    data,
+    rawBody,
+    bytes: rawBytes.byteLength,
+    etag: nextEtag,
+  };
+}
+
 function sanitizeTransportText(text: string, redactSecrets?: readonly string[]): string {
   if (!text || !redactSecrets?.length) return text;
   let sanitized = text;

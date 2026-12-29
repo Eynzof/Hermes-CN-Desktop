@@ -43,6 +43,8 @@ import {
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
 import { composerModifiedEnterLabel, type ComposerSubmitShortcut } from "@/lib/composer-submit-shortcut";
 import { TELEMETRY_PRIVACY_URL, TELEMETRY_SETTINGS_SUMMARY } from "@/lib/telemetry";
+import { hideCommunityRecommendationsAtom } from "@/lib/recommendations";
+import { isCommunityFeaturesEnabled } from "@/lib/remote-config";
 import { detectHostOS } from "@/lib/runtime";
 import { ArtifactSandboxOfflineSetting } from "@/components/artifacts/artifact-sandbox-setting";
 import s from "../settings.module.css";
@@ -273,6 +275,10 @@ export function GeneralSection({ showHeading = true }: SettingsSectionProps) {
 
 export function SecuritySection({ showHeading = true }: SettingsSectionProps) {
   const [telemetryEnabled, setTelemetryEnabled] = useAtom(telemetryEnabledAtom);
+  const [hideCommunityRecommendations, setHideCommunityRecommendations] = useAtom(
+    hideCommunityRecommendationsAtom,
+  );
+  const communityFeaturesEnabled = isCommunityFeaturesEnabled();
 
   return (
     <div className={s.commonStack}>
@@ -309,6 +315,19 @@ export function SecuritySection({ showHeading = true }: SettingsSectionProps) {
               />
             }
           />
+          {communityFeaturesEnabled ? (
+            <Row
+              label="显示社区服务商推荐"
+              sub="在模型、联网检索、语音等配置页展示可关闭的社区推荐与合作标识；关闭后同时隐藏测评横幅与服务商合作徽章，不影响已配置的服务商。"
+              right={
+                <RadioGroup
+                  value={hideCommunityRecommendations ? "off" : "on"}
+                  options={[{ value: "off", label: "关闭" }, { value: "on", label: "开启" }]}
+                  onChange={(v) => setHideCommunityRecommendations(v === "off")}
+                />
+              }
+            />
+          ) : null}
         </div>
       </section>
     </div>

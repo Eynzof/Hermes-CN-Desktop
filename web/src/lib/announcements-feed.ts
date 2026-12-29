@@ -8,6 +8,7 @@
 //   sanitizes all external URLs (`https://` only) and text (zero HTML injection).
 
 import { sanitizeHttpsUrl } from "./about-config";
+import { getRemoteConfigIdentity } from "./remote-config/identity";
 import { detectHostOS } from "./runtime";
 import { fetchExternalProbe } from "./transport";
 
@@ -24,6 +25,9 @@ const HTML_TAG_STRIP = /<[^>]*>/g;
 
 const SAFE_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   "/updates",
+  "/changelog",
+  "/models",
+  "/settings",
   "/notifications",
   "/background",
   "/common",
@@ -33,6 +37,10 @@ const SAFE_ROUTE_TARGETS: ReadonlySet<string> = new Set([
   "/health",
   "/logs",
   "/debug",
+  "/voice",
+  "/web",
+  "/mcp",
+  "/skills",
 ]);
 
 const VALID_PLATFORMS: ReadonlySet<string> = new Set([
@@ -168,8 +176,15 @@ export function resolveAnnouncementsFeedUrl(
     releaseManifestUrl: string;
     changelogUrl: string;
     aboutUrl: string;
+    communityFeaturesEnabled: boolean;
   }>,
 ): string {
+  if (identity) {
+    if (identity.communityFeaturesEnabled === false) return "";
+  } else if (!getRemoteConfigIdentity().communityFeaturesEnabled) {
+    return "";
+  }
+
   const source =
     identity ??
     (typeof __DESKTOP_IDENTITY__ !== "undefined" ? __DESKTOP_IDENTITY__ : undefined);
@@ -265,6 +280,8 @@ function parseAction(raw: unknown): AnnouncementAction | undefined {
 
 function normalizeSeverity(raw: unknown): AnnouncementSeverity | null {
   if (raw === "critical" || raw === "warning" || raw === "info") return raw;
+  // Landing config/v1/announcements.json allows severity "release"; map cleanly to info.
+  if (raw === "release") return "info";
   return null;
 }
 

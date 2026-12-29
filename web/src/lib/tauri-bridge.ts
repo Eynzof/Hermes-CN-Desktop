@@ -45,6 +45,8 @@ import type {
   UiStoreSnapshot,
   UiTurnStats,
   UiTurnStatsWindowQuery,
+  VerifyRemoteConfigManifestInput,
+  VerifyRemoteConfigManifestResult,
   WatchPreviewFileResult,
   WriteWorkspaceFileInput,
   WriteWorkspaceFileResult,
@@ -111,6 +113,12 @@ const tauriBridge = {
 
   async externalRequest(input: ApiRequestInput): Promise<ApiRequestResult> {
     return invokeCommand("external_request", { input });
+  },
+
+  async verifyRemoteConfigManifest(
+    input: VerifyRemoteConfigManifestInput,
+  ): Promise<VerifyRemoteConfigManifestResult> {
+    return invokeCommand("verify_remote_config_manifest", { input });
   },
 
   async uploadFile(input: FileUploadInput): Promise<ApiRequestResult> {

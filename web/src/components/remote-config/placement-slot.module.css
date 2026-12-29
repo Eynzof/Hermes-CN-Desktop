@@ -1,0 +1,140 @@
+.card {
+  position: relative;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-card-radius);
+  background: var(--h-bg-soft);
+  padding: var(--h-space-3) var(--h-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-2);
+  color: var(--h-text);
+}
+
+.card[data-variant="compact"] {
+  padding: var(--h-space-2) var(--h-space-3);
+  border-radius: var(--h-radius-md);
+}
+
+.body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--h-space-3);
+  flex-wrap: wrap;
+  padding-right: var(--h-space-6);
+}
+
+.main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--h-space-3);
+  min-width: 0;
+  flex: 1;
+}
+
+.meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-1);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--h-font-size-sm);
+  font-weight: 600;
+  color: var(--h-text);
+  line-height: var(--h-line-height-tight);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--h-space-2);
+  height: 20px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.domain {
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-3);
+  font-family: var(--h-font-mono);
+}
+
+.summary {
+  margin: 0;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-2);
+  line-height: var(--h-line-height-normal);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--h-space-2);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.dismissButton {
+  position: absolute;
+  top: var(--h-space-2);
+  right: var(--h-space-2);
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-text-3);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--h-radius-sm);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background var(--h-duration-fast), color var(--h-duration-fast), border-color var(--h-duration-fast);
+}
+
+.dismissButton:hover {
+  background: var(--h-bg-pane);
+  border-color: var(--h-line);
+  color: var(--h-text);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--h-space-2);
+}
+
+.hideAllButton {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--h-text-3);
+  font: inherit;
+  font-size: var(--h-font-size-xs);
+  cursor: pointer;
+  padding: 0;
+  text-decoration: none;
+  transition: color var(--h-duration-fast);
+}
+
+.hideAllButton:hover {
+  color: var(--h-text-2);
+  text-decoration: underline;
+}

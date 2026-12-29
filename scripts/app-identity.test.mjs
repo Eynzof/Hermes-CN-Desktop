@@ -6,7 +6,7 @@ import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
 const example = { HERMES_DESKTOP_APP_IDENTIFIER: "org.example.reader" };
 const sources = ["site_base_url", "shell_update_endpoint", "release_manifest_url", "runtime_base_url", "ui_base_url",
   "download_url", "control_hosts", "download_hosts", "update_repository", "updater_pubkey",
-  "runtime_public_key_pem", "ui_public_key_pem"];
+  "runtime_public_key_pem", "ui_public_key_pem", "remote_config_public_key_pem"];
 
 test("one identifier isolates every OS namespace, including dev and inherited overrides", () => {
   assert.deepEqual(resolveAppIdentity({}), community);
@@ -49,23 +49,39 @@ test("partial or legacy host overrides cannot reactivate an unrelated channel", 
 });
 
 test("the renderer sends no implicit requests to the Community distribution host", () => {
-  const standard = webIdentity(community);
+  const standard = webIdentity(community, {});
   assert.equal(standard.aboutUrl, "https://desktop.hermesagent.org.cn/config/about.json");
   assert.equal(standard.changelogUrl, "https://desktop.hermesagent.org.cn/config/changelog.json");
   assert.equal(standard.providerCatalogUrl, "https://desktop.hermesagent.org.cn/api/provider-catalog.json");
   assert.equal(standard.communityFeedUrl, "https://hermesagent.org.cn/api/community.json");
   assert.equal(standard.telemetryUrl, "https://desktop.hermesagent.org.cn/api/telemetry");
+  assert.equal(standard.remoteConfigManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.json");
+  assert.equal(standard.remoteConfigCanaryManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.canary.json");
+  assert.equal(standard.communityFeaturesEnabled, true);
   for (const env of [example, { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" }]) {
-    const web = webIdentity(resolveAppIdentity(env));
+    const web = webIdentity(resolveAppIdentity(env), {});
     assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn/);
     assert.equal(web.communityFeedUrl, "");
     assert.equal(web.telemetryUrl, "");
     assert.equal(web.changelogUrl, "");
+    assert.equal(web.remoteConfigManifestUrl, "");
+    assert.equal(web.remoteConfigCanaryManifestUrl, "");
+    assert.equal(web.communityFeaturesEnabled, false);
   }
-  const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }));
+  const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }), {});
   assert.equal(site.changelogUrl, "https://example.test/config/changelog.json");
   assert.equal(site.communityFeedUrl, "");
   assert.equal(site.telemetryUrl, "");
+  assert.equal(site.remoteConfigManifestUrl, "");
+  assert.equal(site.remoteConfigCanaryManifestUrl, "");
+  assert.equal(site.communityFeaturesEnabled, false);
+
+  // Pure build flag disables community features & remote config URLs even on official identifier.
+  const pure = webIdentity(community, { HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS: "1" });
+  assert.equal(pure.communityFeaturesEnabled, false);
+  assert.equal(pure.remoteConfigManifestUrl, "");
+  assert.equal(pure.remoteConfigCanaryManifestUrl, "");
+  assert.equal(pure.communityFeedUrl, "");
 });
 
 test("explicit build choices reach their own channels and OS integrations", () => {
@@ -84,6 +100,7 @@ test("explicit build choices reach their own channels and OS integrations", () =
     HERMES_DESKTOP_UPDATER_PUBKEY: "test-key",
     HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT: "test-runtime-key",
     HERMES_UI_UPDATE_PUBLIC_KEY_PEM_DEFAULT: "test-ui-key",
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "test-remote-config-key",
   });
   assert.equal(app.windows_mutex_prefix, "ReaderApp");
   assert.equal(app.keyring_service_prefix, "org.example.credentials");
@@ -98,6 +115,7 @@ test("explicit build choices reach their own channels and OS integrations", () =
   assert.equal(app.updater_pubkey, "test-key");
   assert.equal(app.runtime_public_key_pem, "test-runtime-key");
   assert.equal(app.ui_public_key_pem, "test-ui-key");
+  assert.equal(app.remote_config_public_key_pem, "test-remote-config-key");
 });
 
 test("reject colliding names and unsafe path, scheme and script substitutions", () => {
@@ -127,6 +145,7 @@ test("reject colliding names and unsafe path, scheme and script substitutions", 
     ["UPDATER_PUBKEY", "key\u0000bad"],
     ["RUNTIME_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\r\nAAAA\r\n-----END PUBLIC KEY-----"],
     ["UI_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
+    ["REMOTE_CONFIG_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
     ["UPDATE_REPOSITORY", "../.."],
     ["UPDATE_REPOSITORY", "./repo"],
     ["UPDATE_REPOSITORY", "org/.."],

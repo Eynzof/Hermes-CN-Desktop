@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import type { ToolsetProviderRow } from "@hermes/protocol";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
 import { CapabilityBrandIcon, resolveCapabilityBrand } from "@/components/settings/capability-brand-icon";
-import { AgentKeyPartnerCard, InlineEnvKeyCard } from "@/components/settings/toolset-shared";
+import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import { InlineEnvKeyCard } from "@/components/settings/toolset-shared";
 import { useConfig, usePatchConfig } from "@/hooks/use-config";
 import { useToggleToolset, useToolsets } from "@/hooks/use-context-inventory";
 import { useEnvVars } from "@/hooks/use-env";
@@ -241,7 +242,22 @@ export function WebSearchRoute() {
             </div>
           </section>
 
-          <AgentKeyPartnerCard />
+          <PlacementSlot
+            slot="web_search.top"
+            configured={searchReady && extractReady}
+            onApplyPreset={(preset) => {
+              if (preset.kind === "web_toolset") {
+                const target = providers.find(
+                  (row) =>
+                    row.web_backend?.toLowerCase() === preset.providerName.toLowerCase() ||
+                    row.name.toLowerCase() === preset.providerName.toLowerCase(),
+                );
+                if (target) {
+                  void handleSelect(target.name, preset.capability);
+                }
+              }
+            }}
+          />
 
           {needsNousNotice ? (
             <Alert

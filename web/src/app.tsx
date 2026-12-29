@@ -9,6 +9,7 @@ import { useBootstrapActiveProfile } from "@/hooks/use-profiles";
 import { readUiValue, removeUiValue } from "@/lib/ui-store";
 import { UPDATE_ROUTE_KEY } from "@/lib/software-update";
 import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
+import { startRemoteConfigPoller } from "@/lib/remote-config";
 import { PING_INTERVAL_MS, sendTelemetryPingIfDue, sendTokenUsageTelemetryIfDue } from "@/lib/telemetry";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
@@ -285,6 +286,7 @@ export function App() {
   useEffect(() => {
     hydrateTheme(readUiValue<Partial<ThemeConfig>>("hermes-theme", DEFAULT_THEME_CONFIG));
   }, [hydrateTheme]);
+  useEffect(() => startRemoteConfigPoller(), []);
   useEffect(() => {
     if (isFirstRunGuide) return;
     const check = () => {

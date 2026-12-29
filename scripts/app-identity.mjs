@@ -17,7 +17,13 @@ const legacy = {
 };
 const urlFields = ["site_base_url", "release_manifest_url", "runtime_base_url", "ui_base_url", "download_url", "shell_update_endpoint"];
 const sourceFields = [...urlFields, "control_hosts", "download_hosts", "update_repository"];
-const updateFields = [...sourceFields, "updater_pubkey", "runtime_public_key_pem", "ui_public_key_pem"];
+const updateFields = [
+  ...sourceFields,
+  "updater_pubkey",
+  "runtime_public_key_pem",
+  "ui_public_key_pem",
+  "remote_config_public_key_pem",
+];
 const digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 const CONTROL_CHARS = /[\x00-\x1f\x7f\u2028\u2029]/;
@@ -117,15 +123,20 @@ export function resolveAppIdentity(env = process.env) {
   check(!CONTROL_CHARS.test(identity.updater_pubkey), "updater_pubkey");
   check(!PEM_CONTROL_CHARS.test(identity.runtime_public_key_pem), "runtime_public_key_pem");
   check(!PEM_CONTROL_CHARS.test(identity.ui_public_key_pem), "ui_public_key_pem");
+  check(!PEM_CONTROL_CHARS.test(identity.remote_config_public_key_pem), "remote_config_public_key_pem");
   return identity;
 }
 
 // Only expose fields needed by the renderer. Changing the distribution site
 // must never implicitly redirect usage reports to the new host.
-export function webIdentity(identity) {
+export function webIdentity(identity, env = process.env) {
   const site = identity.site_base_url.replace(/\/+$/, "");
   const isOfficialSite =
     identity.app_identifier === community.app_identifier && site === community.site_base_url;
+  const disableCommunityPromos =
+    env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS === "1" ||
+    env?.HERMES_DESKTOP_DISABLE_COMMUNITY_PROMOS?.toLowerCase() === "true";
+  const communityFeaturesEnabled = isOfficialSite && !disableCommunityPromos;
   return {
     releaseManifestUrl: identity.release_manifest_url,
     runtimeBaseUrl: identity.runtime_base_url,
@@ -135,8 +146,11 @@ export function webIdentity(identity) {
     aboutUrl: site && site + "/config/about.json",
     changelogUrl: site && site + "/config/changelog.json",
     providerCatalogUrl: site && site + "/api/provider-catalog.json",
-    communityFeedUrl: isOfficialSite ? "https://hermesagent.org.cn/api/community.json" : "",
+    communityFeedUrl: communityFeaturesEnabled ? "https://hermesagent.org.cn/api/community.json" : "",
     telemetryUrl: isOfficialSite ? site + "/api/telemetry" : "",
+    remoteConfigManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.json" : "",
+    remoteConfigCanaryManifestUrl: communityFeaturesEnabled ? site + "/config/v1/manifest.canary.json" : "",
+    communityFeaturesEnabled,
   };
 }
 

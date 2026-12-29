@@ -45,12 +45,15 @@ import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { DESKTOP_VERSION } from "@/lib/build-info";
 import {
   BUNDLED_CHANGELOG_FEED,
-  fetchChangelogFeed,
   getChangelogReleases,
-  readCachedChangelogFeed,
-  writeCachedChangelogFeed,
-  type ChangelogFeed,
 } from "@/lib/changelog-feed";
+import {
+  isCommunityFeaturesEnabled,
+  refreshRemoteConfig,
+  remoteConfigAnnouncementsAtom,
+  remoteConfigChangelogAtom,
+  resolveRemoteConfigManifestUrl,
+} from "@/lib/remote-config";
 import { cronJobKey, cronResultStamp } from "@/lib/cron-results";
 import {
   readArchivedGroupIds,
@@ -74,19 +77,21 @@ import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { groupRoomsSnapshotAtom, groupRoomSummariesAtom } from "@/stores/group-chat-ui";
 import type { NotificationInboxBadgeSummary } from "@/components/notifications/notifications-inbox-state";
+import {
+  DISMISSED_ERRORS_STORAGE_KEY,
+  URGENT_PRIORITY,
+  displaySessionTitle,
+  readDismissedErrors,
+  sessionTimestampMs,
+  sourceBadgeLabel,
+  writeDismissedErrors,
+  type UrgentInboxKind,
+} from "./notifications-inbox-helpers";
 
-export const DISMISSED_ERRORS_STORAGE_KEY = "hermes.inbox-dismissed-errors.v1";
+export { DISMISSED_ERRORS_STORAGE_KEY, type UrgentInboxKind };
 const ANNOUNCEMENTS_POLL_MS = 20 * 60_000;
 const ANNOUNCEMENTS_STALE_MS = 5 * 60_000;
 const DEFAULT_INITIAL_DELAY_MS = 8_000;
-
-export type UrgentInboxKind =
-  | "approval"
-  | "secret"
-  | "clarify"
-  | "memory"
-  | "group"
-  | "remote_waiting";
 
 export type RecentInboxKind = "error" | "unread_chat" | "cron";
 
@@ -137,80 +142,6 @@ export interface UseNotificationsInboxOptions {
   loadChangelog?: boolean;
 }
 
-const URGENT_PRIORITY: Record<UrgentInboxKind, number> = {
-  approval: 6,
-  secret: 5,
-  clarify: 4,
-  memory: 3,
-  group: 2,
-  remote_waiting: 1,
-};
-
-function readDismissedErrors(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(DISMISSED_ERRORS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function writeDismissedErrors(map: Record<string, number>): void {
-  try {
-    const entries = Object.entries(map).slice(-200);
-    localStorage.setItem(DISMISSED_ERRORS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
-  } catch {
-    // Ignore storage quota errors.
-  }
-}
-
-function sessionTimestampMs(session: SessionSummary): number {
-  const sec = session.last_active ?? session.last_activity_at ?? session.ended_at ?? session.started_at ?? 0;
-  return sec > 100_000_000_000 ? sec : sec * 1000;
-}
-
-function sourceBadgeLabel(source: string | undefined): string {
-  const key = source?.trim().toLowerCase();
-  switch (key) {
-    case "feishu":
-      return "未读 · 飞书";
-    case "weixin":
-    case "wechat":
-      return "未读 · 微信";
-    case "wecom":
-      return "未读 · 企微";
-    case "dingtalk":
-      return "未读 · 钉钉";
-    case "qq":
-    case "qqbot":
-      return "未读 · QQ";
-    case "telegram":
-      return "未读 · Telegram";
-    case "slack":
-      return "未读 · Slack";
-    case "mobile":
-      return "未读 · 移动端";
-    default:
-      return "未读对话";
-  }
-}
-
-function displaySessionTitle(session: SessionSummary | undefined, fallbackId: string): string {
-  const title = session?.title?.trim();
-  if (title) return title;
-  const preview = stripMarkdownPreview(session?.preview ?? "", 40);
-  if (preview) return preview;
-  const short = (fallbackId ?? "").trim().slice(0, 8);
-  return short ? `对话 ${short}` : "当前对话";
-}
-
 export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}) {
   const queryClient = useQueryClient();
   const activeProfile = useActiveProfileName();
@@ -224,46 +155,31 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
   const { unseen: unseenCronJobs, markSeen: markCronSeen } = useUnseenCronJobs();
   const runtimeInfo = useRuntimeInfo().data;
   const softwareUpdate = useSoftwareUpdate();
-  const [changelogFeed, setChangelogFeed] = useState<ChangelogFeed>(
-    () => readCachedChangelogFeed() ?? BUNDLED_CHANGELOG_FEED,
-  );
-  const changelogFetchedRef = useRef(false);
-  const needsUpdateBrief =
-    showsUpdateIndicator(softwareUpdate.state) && softwareUpdate.state.phase !== "checking";
-  const shouldLoadChangelog = Boolean(options.loadChangelog || needsUpdateBrief);
-
-  useEffect(() => {
-    if (!shouldLoadChangelog || changelogFetchedRef.current) return;
-    changelogFetchedRef.current = true;
-    let alive = true;
-    void fetchChangelogFeed()
-      .then((fresh) => {
-        writeCachedChangelogFeed(fresh);
-        if (alive) setChangelogFeed(fresh);
-      })
-      .catch(() => {
-        // Keep bundled/cached release notes offline.
-      });
-    return () => {
-      alive = false;
-    };
-  }, [shouldLoadChangelog]);
+  const communityEnabled = isCommunityFeaturesEnabled();
+  const unifiedAnnouncements = useAtomValue(remoteConfigAnnouncementsAtom);
+  const changelogFeed = useAtomValue(remoteConfigChangelogAtom) ?? BUNDLED_CHANGELOG_FEED;
+  const hasExplicitAnnouncementsUrl = Boolean(options.announcementsUrl);
+  const unifiedManifestUrl = resolveRemoteConfigManifestUrl().url;
+  const useUnifiedRemoteConfig =
+    communityEnabled && !hasExplicitAnnouncementsUrl && Boolean(unifiedManifestUrl);
 
   const [archivedGroupIds, setArchivedGroupIds] = useState(readArchivedGroupIds);
   const [mutedGroupIds, setMutedGroupIds] = useState(readMutedGroupIds);
   const [dismissedErrors, setDismissedErrors] = useState<Record<string, number>>(readDismissedErrors);
   const [cachedAnnouncements, setCachedAnnouncements] = useState<CachedAnnouncementsFeed | null>(
-    readCachedAnnouncementsFeed,
+    () => (communityEnabled ? readCachedAnnouncementsFeed() : null),
   );
   const [announcementReadState, setAnnouncementReadState] = useState<AnnouncementReadState>(
     readAnnouncementReadState,
   );
-  const [refreshingAnnouncements, setRefreshingAnnouncements] = useState(false);
+  const [refreshingLegacyAnnouncements, setRefreshingLegacyAnnouncements] = useState(false);
 
   const cachedRef = useRef<CachedAnnouncementsFeed | null>(cachedAnnouncements);
   cachedRef.current = cachedAnnouncements;
   const inFlightRefreshRef = useRef<Promise<void> | null>(null);
-  const feedUrl = options.announcementsUrl ?? resolveAnnouncementsFeedUrl();
+  const feedUrl = communityEnabled
+    ? (options.announcementsUrl ?? resolveAnnouncementsFeedUrl())
+    : "";
   const initialDelayMs = options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS;
 
   useEffect(() => {
@@ -274,11 +190,16 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
   }, []);
 
   const refreshAnnouncements = useCallback(async () => {
+    if (!communityEnabled) return;
+    if (useUnifiedRemoteConfig) {
+      await refreshRemoteConfig({ force: true });
+      return;
+    }
     if (!feedUrl) return;
     if (inFlightRefreshRef.current) return inFlightRefreshRef.current;
 
     const run = (async () => {
-      setRefreshingAnnouncements(true);
+      setRefreshingLegacyAnnouncements(true);
       try {
         const result = await fetchAnnouncementsFeedConditional({
           url: feedUrl,
@@ -295,16 +216,36 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
           writeCachedAnnouncementsFeed(nextCache);
         }
       } finally {
-        setRefreshingAnnouncements(false);
+        setRefreshingLegacyAnnouncements(false);
         inFlightRefreshRef.current = null;
       }
     })();
 
     inFlightRefreshRef.current = run;
     return run;
-  }, [feedUrl]);
+  }, [communityEnabled, feedUrl, useUnifiedRemoteConfig]);
 
   useEffect(() => {
+    if (!communityEnabled) return;
+
+    // When backed by the unified remote-config engine, only trigger an initial
+    // fetch if a caller explicitly requests a short initialDelayMs (e.g. tests)
+    // and the unified store has not yet loaded; ongoing polling is owned by the
+    // App-level singleton `startRemoteConfigPoller()`.
+    if (useUnifiedRemoteConfig) {
+      if (options.initialDelayMs === undefined || unifiedAnnouncements.loaded) return;
+      let alive = true;
+      const timer = window.setTimeout(() => {
+        if (alive && isAppVisible()) {
+          void refreshRemoteConfig();
+        }
+      }, Math.max(0, options.initialDelayMs));
+      return () => {
+        alive = false;
+        window.clearTimeout(timer);
+      };
+    }
+
     if (!feedUrl) return;
     let alive = true;
     const maybeFetch = (force = false) => {
@@ -338,7 +279,15 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
       unsubVisibility();
       window.removeEventListener("online", onOnline);
     };
-  }, [feedUrl, initialDelayMs, refreshAnnouncements]);
+  }, [
+    communityEnabled,
+    feedUrl,
+    initialDelayMs,
+    options.initialDelayMs,
+    refreshAnnouncements,
+    unifiedAnnouncements.loaded,
+    useUnifiedRemoteConfig,
+  ]);
 
   const sessions = sessionsQuery.data?.sessions ?? [];
 
@@ -594,7 +543,23 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
     [runtimeInfo?.arch, runtimeInfo?.platform],
   );
 
-  const rawAnnouncements = cachedAnnouncements?.feed ?? EMPTY_ANNOUNCEMENTS_FEED;
+  const rawAnnouncements = !communityEnabled
+    ? EMPTY_ANNOUNCEMENTS_FEED
+    : useUnifiedRemoteConfig
+      ? unifiedAnnouncements.feed
+      : (cachedAnnouncements?.feed ?? EMPTY_ANNOUNCEMENTS_FEED);
+
+  // Tier 1 Fail-Closed: in unified remote-config mode, `critical` top banner
+  // escalation is ONLY activated when the manifest Ed25519 signature was verified.
+  const criticalBannerAllowed = !useUnifiedRemoteConfig || unifiedAnnouncements.verified;
+  const refreshingAnnouncements = useUnifiedRemoteConfig
+    ? unifiedAnnouncements.refreshing
+    : refreshingLegacyAnnouncements;
+  const lastFetchedAt = !communityEnabled
+    ? null
+    : useUnifiedRemoteConfig
+      ? unifiedAnnouncements.lastFetchedAt
+      : (cachedAnnouncements?.fetchedAt ?? null);
 
   const announcements = useMemo(
     () =>
@@ -626,11 +591,13 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
 
   const activeCriticalBanner: OfficialAnnouncement | null = useMemo(
     () =>
-      announcements.find(
-        (item) =>
-          item.severity === "critical" && !isCriticalBannerDismissed(item, announcementReadState),
-      ) ?? null,
-    [announcementReadState, announcements],
+      criticalBannerAllowed
+        ? (announcements.find(
+            (item) =>
+              item.severity === "critical" && !isCriticalBannerDismissed(item, announcementReadState),
+          ) ?? null)
+        : null,
+    [announcementReadState, announcements, criticalBannerAllowed],
   );
 
   const updateBrief: UpdateBriefCard | null = useMemo(() => {
@@ -758,7 +725,7 @@ export function useNotificationsInbox(options: UseNotificationsInboxOptions = {}
     updateBrief,
     badge,
     refreshingAnnouncements,
-    lastFetchedAt: cachedAnnouncements?.fetchedAt ?? null,
+    lastFetchedAt,
     markRecentItemRead,
     markAllRecentRead,
     markAnnouncementItemRead,

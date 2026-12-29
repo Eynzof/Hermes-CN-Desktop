@@ -1,3 +1,4 @@
+import { isSameOriginProviderAssetUrl } from "@hermes/protocol";
 import { BUILTIN_PROVIDER_CATALOG } from "./builtin";
 import { fetchExternalJSON } from "../transport";
 import {
@@ -6,30 +7,146 @@ import {
   type ProviderApiMode,
   type ProviderCatalog,
   type ProviderCatalogModel,
+  type ProviderGroup,
+  type ProviderModelNotice,
   type ProviderPreset,
   type ProviderPromotion,
   type ProviderTransport,
 } from "./types";
 
-export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCatalog): ProviderCatalog {
+export interface MergeProviderCatalogOptions {
+  /**
+   * Tier 1 Fail-Closed gate: brand-new remote providers (introducing a new `baseUrl`)
+   * are only activated when `true` (signed & Ed25519-verified manifest).
+   * Defaults to `true` for backward-compatible direct callers; unified remote-config
+   * passes `manifestVerified`.
+   */
+  allowNewRemoteProviders?: boolean;
+}
+
+export function isPromotionActive(
+  promotion: ProviderPromotion | null | undefined,
+  now = Date.now(),
+): promotion is ProviderPromotion {
+  if (!promotion || !isHttpsUrl(promotion.url)) return false;
+  if (promotion.expiresAt) {
+    const exp = Date.parse(promotion.expiresAt);
+    if (!Number.isFinite(exp) || exp <= now) return false;
+  }
+  return true;
+}
+
+function normalizeFeaturedOrder(raw: unknown, validIds: ReadonlySet<string>): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !validIds.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function normalizeHiddenProviderIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (!isPublicProviderId(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function normalizeModelNotices(
+  raw: unknown,
+): Record<string, Record<string, ProviderModelNotice>> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, Record<string, ProviderModelNotice>> = {};
+  for (const [providerId, modelMap] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isPublicProviderId(providerId) || !modelMap || typeof modelMap !== "object" || Array.isArray(modelMap)) {
+      continue;
+    }
+    const perModel: Record<string, ProviderModelNotice> = {};
+    for (const [modelId, noticeRaw] of Object.entries(modelMap as Record<string, unknown>)) {
+      if (!modelId.trim() || !noticeRaw || typeof noticeRaw !== "object" || Array.isArray(noticeRaw)) {
+        continue;
+      }
+      const n = noticeRaw as Record<string, unknown>;
+      const level = n.level === "info" || n.level === "warning" || n.level === "deprecated" ? n.level : null;
+      const message = typeof n.message === "string" ? n.message.trim().slice(0, 240) : "";
+      if (!level || !message) continue;
+      const replacementModelId =
+        typeof n.replacementModelId === "string" && n.replacementModelId.trim()
+          ? n.replacementModelId.trim().slice(0, 100)
+          : undefined;
+      perModel[modelId] = {
+        level,
+        message,
+        ...(replacementModelId ? { replacementModelId } : {}),
+      };
+    }
+    if (Object.keys(perModel).length > 0) {
+      out[providerId] = perModel;
+    }
+  }
+  return out;
+}
+
+export function mergeProviderCatalog(
+  base: ProviderCatalog,
+  remote: ProviderCatalog,
+  options?: MergeProviderCatalogOptions,
+): ProviderCatalog {
+  const allowNewRemoteProviders = options?.allowNewRemoteProviders ?? true;
   // 旧网站目录仍可更新推广信息，不能把新版客户端的内置型号换回旧清单。
   const datedVersion = /^\d{4}\.\d{2}\.\d{2}\.\d+$/;
   const olderModels = datedVersion.test(base.version) && datedVersion.test(remote.version)
     && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
   const byId = new Map(base.providers.map((provider) => [provider.id, provider]));
-  for (const provider of normalizeProviders(remote.providers, base)) {
+  for (const provider of normalizeProviders(remote.providers, base, allowNewRemoteProviders)) {
     const builtin = byId.get(provider.id);
-    byId.set(provider.id, builtin && olderModels
-      ? { ...provider, models: builtin.models, defaultModel: builtin.defaultModel }
-      : provider);
+    if (builtin && olderModels) {
+      byId.set(provider.id, {
+        ...provider,
+        models: builtin.models,
+        defaultModel: builtin.defaultModel,
+      });
+    } else {
+      byId.set(provider.id, provider);
+    }
   }
+  const mergedProviders = Array.from(byId.values());
+  const validIds = new Set(mergedProviders.map((p) => p.id));
+
+  const featuredOrder = !olderModels
+    ? (normalizeFeaturedOrder(remote.featuredOrder, validIds) ?? base.featuredOrder)
+    : base.featuredOrder;
+  const hiddenProviderIds = !olderModels
+    ? (normalizeHiddenProviderIds(remote.hiddenProviderIds) ?? base.hiddenProviderIds)
+    : base.hiddenProviderIds;
+  const remoteNotices = !olderModels ? normalizeModelNotices(remote.modelNotices) : undefined;
+  const modelNotices =
+    base.modelNotices || remoteNotices
+      ? {
+          ...(base.modelNotices ?? {}),
+          ...(remoteNotices ?? {}),
+        }
+      : undefined;
+
   return {
     version: olderModels ? base.version : (remote.version || base.version),
-    providers: Array.from(byId.values()),
+    providers: mergedProviders,
+    ...(featuredOrder ? { featuredOrder } : {}),
+    ...(hiddenProviderIds ? { hiddenProviderIds } : {}),
+    ...(modelNotices ? { modelNotices } : {}),
   };
 }
 
-const PROMOTION_BADGES = new Set(["partner", "prime"]);
+const PROMOTION_BADGES = new Set(["partner", "prime", "recommended"]);
+const PROVIDER_GROUPS = new Set<ProviderGroup>(["official", "plan", "relay"]);
 
 function isHttpsUrl(value: unknown): value is string {
   if (typeof value !== "string" || !/^https:\/\/[^/\\?#]/i.test(value) || /[\s\\]/.test(value)) return false;
@@ -88,7 +205,11 @@ const RESERVED_ENV_PREFIX = /^(?:HERMES(?!_REMOTE_)|FEISHU|LARK|TELEGRAM|DINGTAL
 
 // Both raw downloads and callers merging a pre-loaded catalog pass this boundary.
 // Only local presets can name aliases or claim an existing credential.
-function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCatalog): ProviderPreset[] {
+function normalizeProviders(
+  entries: Partial<ProviderPreset>[],
+  base: ProviderCatalog,
+  allowNewRemoteProviders = true,
+): ProviderPreset[] {
   const builtins = new Map(BUILTIN_PROVIDER_CATALOG.providers.map((p) => [p.id, p]));
   const reserved = new Set(CORE_ENV_KEYS);
   for (const p of [...BUILTIN_PROVIDER_CATALOG.providers, ...base.providers]) {
@@ -99,12 +220,14 @@ function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCa
   for (const entry of entries) {
     if (!isPublicProviderId(entry?.id)) continue;
     const builtin = builtins.get(entry.id);
+    if (!builtin && !allowNewRemoteProviders) continue;
     const key = entry.apiKeyLabel;
     if (!builtin && (!isPublicEndpoint(entry.baseUrl) || typeof key !== "string"
       || !REMOTE_ENV_KEY.test(key) || reserved.has(key) || RESERVED_ENV_PREFIX.test(key))) continue;
     const provider = normalizeRemoteProvider(entry);
     if (!provider) continue;
     if (!builtin) reserved.add(provider.apiKeyLabel);
+    const explicitClearPromo = entry.promotion === null;
     providers.set(provider.id, builtin ? {
       ...provider,
       baseUrl: builtin.baseUrl,
@@ -112,6 +235,7 @@ function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCa
       transport: builtin.transport,
       apiKeyLabel: builtin.apiKeyLabel,
       apiKeyAliases: builtin.apiKeyAliases,
+      ...(explicitClearPromo ? { promotion: undefined } : {}),
       supportsModelListing: isCodingPlanProvider(builtin.id)
         ? builtin.supportsModelListing
         : provider.supportsModelListing ?? builtin.supportsModelListing,
@@ -127,9 +251,22 @@ function normalizeRemotePromotion(promotion: unknown): ProviderPromotion | undef
   const badge = typeof record.badge === "string" && PROMOTION_BADGES.has(record.badge)
     ? record.badge as ProviderPromotion["badge"]
     : undefined;
+  const ctaLabel = typeof record.ctaLabel === "string" && record.ctaLabel.trim()
+    ? record.ctaLabel.trim().slice(0, 40)
+    : undefined;
+  const tagline = typeof record.tagline === "string" && record.tagline.trim()
+    ? record.tagline.trim().slice(0, 120)
+    : undefined;
+  const expiresAt =
+    typeof record.expiresAt === "string" && !Number.isNaN(Date.parse(record.expiresAt))
+      ? record.expiresAt.trim()
+      : undefined;
   return {
     url: record.url,
     ...(badge ? { badge } : {}),
+    ...(ctaLabel ? { ctaLabel } : {}),
+    ...(tagline ? { tagline } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
   };
 }
 
@@ -147,16 +284,29 @@ function normalizeRemoteProvider(provider: Partial<ProviderPreset> | undefined):
     provider.transport === "anthropic_messages" || provider.transport === "codex_responses"
       ? provider.transport
       : "openai_chat";
+  const group: ProviderGroup | undefined =
+    typeof provider.group === "string" && PROVIDER_GROUPS.has(provider.group as ProviderGroup)
+      ? (provider.group as ProviderGroup)
+      : undefined;
   const models = Array.isArray(provider.models) && provider.models.length > 0
     ? provider.models.filter((model): model is ProviderCatalogModel => typeof model?.id === "string" && !!model.id.trim())
     : [{ id: provider.defaultModel }];
   const promotion = normalizeRemotePromotion(provider.promotion);
+  const iconUrl =
+    typeof provider.iconUrl === "string" && isSameOriginProviderAssetUrl(provider.iconUrl)
+      ? provider.iconUrl
+      : undefined;
+  const deprecationNotice =
+    typeof provider.deprecationNotice === "string" && provider.deprecationNotice.trim()
+      ? provider.deprecationNotice.trim().slice(0, 240)
+      : undefined;
 
   return {
     id: provider.id,
     name: provider.name,
     vendor: typeof provider.vendor === "string" && provider.vendor ? provider.vendor : provider.name,
     region: provider.region === "global" ? "global" : "cn",
+    ...(group ? { group } : {}),
     baseUrl: provider.baseUrl,
     apiMode,
     transport,
@@ -164,10 +314,37 @@ function normalizeRemoteProvider(provider: Partial<ProviderPreset> | undefined):
     ...(isHttpsUrl(provider.docsUrl) ? { docsUrl: provider.docsUrl } : {}),
     ...(isHttpsUrl(provider.websiteUrl) ? { websiteUrl: provider.websiteUrl } : {}),
     ...(typeof provider.icon === "string" && provider.icon.trim() ? { icon: provider.icon.trim() } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
     ...(promotion ? { promotion } : {}),
+    ...(deprecationNotice ? { deprecationNotice } : {}),
     defaultModel: provider.defaultModel,
     models,
     supportsModelListing: typeof provider.supportsModelListing === "boolean" ? provider.supportsModelListing : undefined,
+  };
+}
+
+export function normalizeRemoteProviderCatalogPayload(
+  raw: unknown,
+  options?: MergeProviderCatalogOptions,
+): ProviderCatalog | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const data = raw as Partial<ProviderCatalog>;
+  if (!Array.isArray(data.providers)) return null;
+  const providers = normalizeProviders(
+    data.providers,
+    BUILTIN_PROVIDER_CATALOG,
+    options?.allowNewRemoteProviders ?? true,
+  );
+  const validIds = new Set(providers.map((p) => p.id));
+  const featuredOrder = normalizeFeaturedOrder(data.featuredOrder, validIds);
+  const hiddenProviderIds = normalizeHiddenProviderIds(data.hiddenProviderIds);
+  const modelNotices = normalizeModelNotices(data.modelNotices);
+  return {
+    version: typeof data.version === "string" ? data.version : "remote",
+    providers,
+    ...(featuredOrder ? { featuredOrder } : {}),
+    ...(hiddenProviderIds ? { hiddenProviderIds } : {}),
+    ...(modelNotices ? { modelNotices } : {}),
   };
 }
 
@@ -175,11 +352,9 @@ export async function fetchRemoteProviderCatalog(url: string): Promise<ProviderC
   const data = await fetchExternalJSON<Partial<ProviderCatalog>>(url, {
     headers: { Accept: "application/json" },
   });
-  if (!data || !Array.isArray(data.providers)) {
+  const normalized = normalizeRemoteProviderCatalogPayload(data, { allowNewRemoteProviders: true });
+  if (!normalized) {
     throw new Error("服务商目录响应格式无效。");
   }
-  return {
-    version: typeof data.version === "string" ? data.version : "remote",
-    providers: normalizeProviders(data.providers, BUILTIN_PROVIDER_CATALOG),
-  };
+  return normalized;
 }

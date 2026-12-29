@@ -9,6 +9,13 @@ import { chatRuntimeBySessionAtom, createEmptyChatRuntime } from "@/stores/chat"
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { groupRoomsSnapshotAtom, groupRoomSummariesAtom } from "@/stores/group-chat-ui";
 import { scopedSessionKey } from "@/lib/session-key";
+import {
+  __resetRemoteConfigClientForTests,
+  __setRemoteConfigIdentityOverrideForTests,
+  clearRemoteConfigLkgCache,
+  getRemoteConfigState,
+  setRemoteConfigState,
+} from "@/lib/remote-config";
 import { useNotificationsInbox } from "./use-notifications-inbox";
 
 const mockMarkSessionRead = vi.fn().mockResolvedValue(undefined);
@@ -74,6 +81,9 @@ function createWrapper(store: ReturnType<typeof createStore>) {
 
 beforeEach(() => {
   localStorage.clear();
+  clearRemoteConfigLkgCache();
+  __setRemoteConfigIdentityOverrideForTests(null);
+  __resetRemoteConfigClientForTests();
   mockSessions = [];
   mockUnseenCronJobs = [];
   mockPendingMemoryCount = 0;
@@ -89,6 +99,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __setRemoteConfigIdentityOverrideForTests(null);
+  __resetRemoteConfigClientForTests();
+  clearRemoteConfigLkgCache();
   localStorage.clear();
 });
 
@@ -267,7 +280,7 @@ describe("useNotificationsInbox", () => {
     expect(result.current.urgentItems).toHaveLength(6);
   });
 
-  it("fetches official announcements conditionally and exposes active critical banner until dismissed", async () => {
+  it("fetches official announcements conditionally via explicit override URL and exposes active critical banner until dismissed", async () => {
     const store = createStore();
     mockFetchExternalProbe.mockResolvedValueOnce({
       status: 200,
@@ -292,9 +305,16 @@ describe("useNotificationsInbox", () => {
       }),
     });
 
-    const { result } = renderHook(() => useNotificationsInbox({ initialDelayMs: 0 }), {
-      wrapper: createWrapper(store),
-    });
+    const { result } = renderHook(
+      () =>
+        useNotificationsInbox({
+          initialDelayMs: 0,
+          announcementsUrl: "https://desktop.hermesagent.org.cn/announcements.json",
+        }),
+      {
+        wrapper: createWrapper(store),
+      },
+    );
 
     await waitFor(() => {
       expect(result.current.announcements).toHaveLength(1);
@@ -315,6 +335,62 @@ describe("useNotificationsInbox", () => {
     expect(result.current.unreadAnnouncements).toHaveLength(0);
     expect(result.current.readAnnouncements).toHaveLength(1);
     expect(result.current.badge.badgeMode).toBe("none");
+  });
+
+  it("feeds H244 from unified remote-config store, gates critical banner on Ed25519 verification, and disables announcements on Enterprise/Pure builds", () => {
+    const store = createStore();
+    const critItem = {
+      id: "crit-unified-2026",
+      revision: 1,
+      severity: "critical" as const,
+      category: "security" as const,
+      pinned: true,
+      title: "统一引擎紧急告警",
+      summary: "仅在验签通过后允许升级为顶栏横幅。",
+      publishedAt: "2026-12-30T00:00:00Z",
+      expiresAt: "2027-01-30T00:00:00Z",
+    };
+
+    // 1. Unverified unified announcements -> item visible in Tab 2, but critical banner stays GATED OFF!
+    setRemoteConfigState({
+      ...getRemoteConfigState(),
+      announcementsLoaded: true,
+      announcementsVerified: false,
+      announcements: { schemaVersion: 1, items: [critItem] },
+    });
+
+    const { result, rerender } = renderHook(() => useNotificationsInbox(), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(result.current.announcements).toHaveLength(1);
+    expect(result.current.activeCriticalBanner).toBeNull();
+    expect(mockFetchExternalProbe).not.toHaveBeenCalled();
+
+    // 2. Verified unified announcements -> critical banner escalates cleanly!
+    act(() => {
+      setRemoteConfigState({
+        ...getRemoteConfigState(),
+        announcementsLoaded: true,
+        announcementsVerified: true,
+        announcements: { schemaVersion: 1, items: [critItem] },
+      });
+    });
+    rerender();
+    expect(result.current.activeCriticalBanner?.id).toBe("crit-unified-2026");
+
+    // 3. Enterprise / Pure build -> zero community announcements and zero fetches!
+    __setRemoteConfigIdentityOverrideForTests({
+      communityFeaturesEnabled: false,
+      remoteConfigManifestUrl: "",
+      remoteConfigCanaryManifestUrl: "",
+    });
+    const enterpriseHook = renderHook(() => useNotificationsInbox({ initialDelayMs: 0 }), {
+      wrapper: createWrapper(createStore()),
+    });
+    expect(enterpriseHook.result.current.announcements).toHaveLength(0);
+    expect(enterpriseHook.result.current.activeCriticalBanner).toBeNull();
+    expect(mockFetchExternalProbe).not.toHaveBeenCalled();
   });
 
   it("preserves cross-profile ?profile=default via sessionRoute, resolves ownerProfile fallback, filters foreign connection keys, and separates inboxItemCount (P1-5, P1-6, P2-5)", async () => {
