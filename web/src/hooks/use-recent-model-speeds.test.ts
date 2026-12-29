@@ -5,6 +5,7 @@ import {
   computeMedian,
   formatCompactTokPerSec,
   lookupModelSpeed,
+  recentModelSpeedsQueryKey,
 } from "./use-recent-model-speeds";
 
 function makeStat(
@@ -71,5 +72,41 @@ describe("use-recent-model-speeds aggregation", () => {
     expect(formatCompactTokPerSec(58.4)).toBe("58 tok/s");
     expect(formatCompactTokPerSec(58.6)).toBe("59 tok/s");
     expect(computeMedian([10, 20, 30, 40])).toBe(25);
+  });
+
+  it("falls back to 7d median when 24h has only 1 noisy sample, skips null timestamps, and scopes queryKey by profile (P1-3)", () => {
+    const rows: UiTurnStats[] = [
+      // 1 extreme outlier in 24h (500 tok/s) + 2 normal samples in 7d (40, 60 tok/s)
+      // Must NOT use the single 24h outlier; falls back to 7d median = median(40, 60, 500) = 60!
+      makeStat({ id: "o1", provider: "deepseek", model: "deepseek-v4", tokensOutput: 1000, durationMs: 2_000, completedAt: now - 1 * hour }),
+      makeStat({ id: "o2", provider: "deepseek", model: "deepseek-v4", tokensOutput: 80, durationMs: 2_000, completedAt: now - 2 * day }),
+      makeStat({ id: "o3", provider: "deepseek", model: "deepseek-v4", tokensOutput: 120, durationMs: 2_000, completedAt: now - 3 * day }),
+      // Missing timestamp rows (ts === null) must be skipped consistently with speed-buckets.ts
+      makeStat({ id: "n1", provider: "openai", model: "gpt-no-ts", tokensOutput: 100, durationMs: 2_000 }),
+      makeStat({ id: "n2", provider: "openai", model: "gpt-no-ts", tokensOutput: 120, durationMs: 2_000 }),
+    ];
+
+    const map = aggregateRecentModelSpeeds(rows, now);
+    const ds = lookupModelSpeed(map, "deepseek", "deepseek-v4");
+    expect(ds).toMatchObject({
+      medianTokPerSec: 60,
+      sampleCount: 3,
+      samples7d: 3,
+      window: "7d",
+    });
+    expect(lookupModelSpeed(map, "openai", "gpt-no-ts")).toBeUndefined();
+
+    expect(recentModelSpeedsQueryKey("work")).toEqual([
+      "ui-turn-stats",
+      "recent-model-speeds",
+      "work",
+      "7d",
+    ]);
+    expect(recentModelSpeedsQueryKey(undefined)).toEqual([
+      "ui-turn-stats",
+      "recent-model-speeds",
+      "default",
+      "7d",
+    ]);
   });
 });

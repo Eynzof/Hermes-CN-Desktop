@@ -10,7 +10,7 @@ describe("presentError", () => {
     ["Error code: 401 - invalid_api_key", "模型服务拒绝了 API Key", false],
     ["429 Too Many Requests", "请求太频繁，被模型服务限流了", true],
     ["Request timed out.", "模型响应超时", true],
-    ["This model's maximum context length is 128000 tokens", "对话超出了模型的上下文长度", true],
+    ["This model's maximum context length is 128000 tokens", "对话超出了模型的上下文长度", false],
     ["'claude-opus-5-5' is declared by multiple configured providers (custom:Micu, micu)", "这个模型在多个服务商下都有配置", false],
     ["503 Service Unavailable", "模型服务暂时不可用", true],
     ["连接已断开", "与内核的连接断开了", true],
@@ -157,18 +157,31 @@ describe("presentError", () => {
       secondaryAction: { kind: "navigate", to: "/models" },
     });
 
-    // Context length -> compress_session (/compress) primary
+    // Context length -> compress_session (/compress) primary + 新开对话 secondary (not blindly retryable)
     expect(presentError("maximum context length exceeded")).toMatchObject({
       signature: "context_length_exceeded",
-      retryable: true,
+      retryable: false,
       action: { kind: "compress_session", command: "/compress" },
+      secondaryAction: { kind: "navigate", to: "/new" },
     });
 
-    // 403 / region -> navigate /advanced diagnostics
+    // 403 / region / SSL / timeout / network -> navigate /connection (never /advanced legacy alias)
     expect(presentError("403 unsupported_country_region_territory")).toMatchObject({
       signature: "forbidden_region",
       retryable: false,
-      action: { kind: "navigate", to: "/advanced" },
+      action: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("SSL: CERTIFICATE_VERIFY_FAILED")).toMatchObject({
+      signature: "ssl_cert_error",
+      secondaryAction: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("Request timed out.")).toMatchObject({
+      signature: "request_timeout",
+      secondaryAction: { kind: "navigate", to: "/connection" },
+    });
+    expect(presentError("ECONNREFUSED 127.0.0.1:8080")).toMatchObject({
+      signature: "network_connection_failed",
+      secondaryAction: { kind: "navigate", to: "/connection" },
     });
 
     // 429 rate limit -> retryable + secondary fallback chain config

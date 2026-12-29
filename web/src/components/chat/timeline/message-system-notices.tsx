@@ -195,23 +195,31 @@ export function ErrorNotice({
   const [compressFeedback, setCompressFeedback] = useState("");
   const shown = presentError(text);
 
-  // Stale-action auto-settlement (H247 1.8):
-  // - Explicit `settled` or `isLatest` wins when provided.
-  // - In `MessageTimeline`, `onRetry` is passed ONLY to the latest turn-tail error and omitted
-  //   on historical errors after newer turns follow, so `onRetry === undefined` auto-settles
-  //   stale action buttons on older notices without touching `message-timeline.tsx`.
+  // Stale-action settlement (H247 1.8 / P1-1):
+  // - Only explicit `settled={true}` or `isLatest={false}` settles ALL action buttons
+  //   (including non-retry configuration/system CTAs).
+  // - When `settled`/`isLatest` is omitted (e.g. legacy caller omitting `onRetry`),
+  //   only the retry button depends on `onRetry`, so non-retry CTAs (检查 API Key,
+  //   查看账号订阅, 打开本地网络设置, 压缩上下文) are never accidentally hidden!
   const isSettled =
-    settled !== undefined ? settled : isLatest !== undefined ? !isLatest : onRetry === undefined;
+    settled !== undefined ? settled : isLatest !== undefined ? !isLatest : false;
 
   const showRetry = Boolean(!isSettled && onRetry && shown.retryable);
 
   // Enforce at most 1 solid primary button + 1 secondary text link.
+  // For `compress_session`, preserve its curated secondary exit (`新开对话`) instead
+  // of replacing it with a blind retry button.
   let primaryAction: ErrorPresentationAction | undefined;
   let secondaryAction: ErrorPresentationAction | undefined;
   if (!isSettled) {
     if (shown.action) {
       primaryAction = shown.action;
-      secondaryAction = showRetry ? { kind: "retry", label: "重试" } : shown.secondaryAction;
+      secondaryAction =
+        shown.action.kind === "compress_session"
+          ? shown.secondaryAction
+          : showRetry
+            ? { kind: "retry", label: "重试" }
+            : shown.secondaryAction;
     } else if (showRetry) {
       primaryAction = { kind: "retry", label: "重试" };
       secondaryAction = shown.secondaryAction;

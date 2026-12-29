@@ -39,6 +39,8 @@ describe("retry-wait state & reducer (H175)", () => {
       maxAttempts: 3,
       retryInS: 15,
       firstWaitStartedAt: baseNow,
+      attemptStartedAt: baseNow,
+      carriedFromEarlierAttempt: false,
       retryAtMs,
       canRetryNow: true,
       reasonLabel: "模型响应异常",
@@ -341,6 +343,41 @@ describe("retry-wait state & reducer (H175)", () => {
       expect(formatRetryWaitLabel(parsedCrossDay.state, 5_400, false, lateNightNow)).toBe(
         "请求触发限流，第 1/2 次重试 · 预计 12-30 01:00 恢复（约 1 小时 30 分钟后）",
       );
+      // Even 2 seconds later on attempt 1 (without retry_in_s, only reset_at_ms),
+      // carriedFromEarlierAttempt is false so it MUST NOT falsely append `已累计等待 0:02` (P1-5).
+      expect(parsedCrossDay.state.carriedFromEarlierAttempt).toBe(false);
+      expect(formatRetryWaitLabel(parsedCrossDay.state, 5_398, false, lateNightNow + 2_000)).not.toContain(
+        "已累计等待",
+      );
     }
+  });
+
+  it("preserves firstWaitStartedAt across legacy thinking_callback wait notices in reducer.ts (P1-5)", () => {
+    let rt = createEmptyChatRuntime(baseNow);
+    rt = reduceGatewayEvent(rt, ev("message.start", {}), baseNow);
+
+    // Attempt 1 via legacy thinking_callback wait notice
+    rt = reduceGatewayEvent(
+      rt,
+      ev("reasoning.delta", {
+        text: "⏳ waiting on provider — retrying in 15s (attempt 1/3)",
+      }),
+      baseNow,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(rt.retryWait?.carriedFromEarlierAttempt).toBe(false);
+
+    // Attempt 2 arrives 15s later via legacy thinking_callback wait notice — anchor preserved!
+    rt = reduceGatewayEvent(
+      rt,
+      ev("reasoning.delta", {
+        text: "⏳ waiting on provider — retrying in 30s (attempt 2/3)",
+      }),
+      baseNow + 15_000,
+    );
+    expect(rt.retryWait?.firstWaitStartedAt).toBe(baseNow);
+    expect(rt.retryWait?.attemptStartedAt).toBe(baseNow + 15_000);
+    expect(rt.retryWait?.carriedFromEarlierAttempt).toBe(true);
+    expect(formatRetryWaitLabel(rt.retryWait!, 25, false, baseNow + 20_000)).toContain("已累计等待 0:20");
   });
 });

@@ -113,4 +113,38 @@ describe("ErrorNotice — zero-dead-end actions, stale auto-settlement & ×N fol
     expect(screen.getAllByTestId("error-notice-actions")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
   });
+
+  it("keeps non-retry CTAs visible when onRetry is undefined unless explicitly settled, and preserves 新开对话 on context_length_exceeded (P1-1)", () => {
+    const { rerender } = render(
+      <MemoryRouter>
+        <ErrorNotice text="401 invalid_api_key" />
+      </MemoryRouter>,
+    );
+
+    // Without explicit settled/isLatest=false, non-retry CTA stays visible even when onRetry is undefined.
+    expect(screen.getByRole("button", { name: "检查 API Key" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "账号订阅" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+
+    // Context length keeps primary /compress + secondary 新开对话 even when onRetry is passed!
+    rerender(
+      <MemoryRouter>
+        <ErrorNotice
+          text="This model's maximum context length is 128000 tokens"
+          onRetry={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: "压缩上下文 (/compress)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新开对话" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+
+    // Explicit isLatest={false} settles and hides ALL actions cleanly.
+    rerender(
+      <MemoryRouter>
+        <ErrorNotice text="401 invalid_api_key" isLatest={false} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("error-notice-actions")).toBeNull();
+  });
 });

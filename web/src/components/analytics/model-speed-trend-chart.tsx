@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import type { UiTurnStats } from "@/lib/ui-store";
-import { formatCompactTokPerSec } from "@/hooks/use-recent-model-speeds";
 import {
   buildSpeedTrendSeries,
   extractSpeedModelOptions,
+  formatCompactTokPerSec,
   SPEED_TREND_WINDOWS,
   type SpeedBucketPoint,
   type SpeedTrendWindow,
@@ -63,7 +63,7 @@ export function ModelSpeedTrendChart({
   const [selectedModel, setSelectedModel] = useState<string>("all");
   const [hoveredBucketIndex, setHoveredBucketIndex] = useState<number | null>(null);
 
-  const effectiveNow = nowMs ?? Date.now();
+  const effectiveNow = useMemo(() => nowMs ?? Date.now(), [nowMs, turnStats, windowId]);
   const modelOptions = useMemo(
     () => extractSpeedModelOptions(turnStats, effectiveNow),
     [turnStats, effectiveNow],

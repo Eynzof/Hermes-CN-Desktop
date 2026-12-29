@@ -179,8 +179,9 @@ export function FallbackChainPanel({
   const rawConfigBlocked = !rawConfigReady || rawConfigRefreshing || !isSyncedToLatestRaw;
 
   const currentFingerprint = useMemo(() => fallbackChainFingerprint(items), [items]);
+  const chainDirty = rawConfigReady && currentFingerprint !== savedFingerprint;
   const waitThresholdDirty = rawConfigReady && waitThresholdSeconds !== savedWaitThresholdSeconds;
-  const isDirty = rawConfigReady && (currentFingerprint !== savedFingerprint || waitThresholdDirty);
+  const isDirty = rawConfigReady && (chainDirty || waitThresholdDirty);
 
   useEffect(() => {
     if (!rawConfigReady) {
@@ -239,6 +240,13 @@ export function FallbackChainPanel({
     () => items.some((item) => item.unsafeMigration),
     [items],
   );
+  const needsChainSave =
+    chainDirty || (!hasUnsafeMigration && (legacyPresent || hasStrippedInlineSecret));
+  const chainBlockedByUnsafe = hasUnsafeMigration && chainDirty;
+  const canSave =
+    !rawConfigBlocked &&
+    !chainBlockedByUnsafe &&
+    (needsChainSave || waitThresholdDirty);
 
   const isRawFreshForSave = () => {
     if (rawConfigProp !== undefined) return true;
@@ -361,17 +369,19 @@ export function FallbackChainPanel({
   };
 
   const handleSave = async () => {
-    if (rawConfigBlocked || !isRawFreshForSave()) return;
+    if (rawConfigBlocked || !isRawFreshForSave() || !canSave) return;
     setError("");
     setSavedNotice(false);
-    let patch: Record<string, unknown>;
-    try {
-      patch = buildFallbackChainPatch(resolvedRawConfig, items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return;
+    const patch: Record<string, unknown> = {};
+    if (needsChainSave) {
+      try {
+        Object.assign(patch, buildFallbackChainPatch(resolvedRawConfig, items));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
     }
-    if (waitThresholdSeconds !== savedWaitThresholdSeconds) {
+    if (waitThresholdDirty) {
       const existingFallback = isPlainRecord(resolvedRawConfig?.fallback)
         ? resolvedRawConfig.fallback
         : {};
@@ -380,6 +390,7 @@ export function FallbackChainPanel({
         min_switch_reset_seconds: waitThresholdSeconds,
       };
     }
+    if (Object.keys(patch).length === 0) return;
 
     setSaving(true);
     try {
@@ -673,11 +684,7 @@ export function FallbackChainPanel({
             label="保存回退链"
             busyLabel="保存中…"
             busy={saving}
-            disabled={
-              rawConfigBlocked ||
-              hasUnsafeMigration ||
-              (!isDirty && !legacyPresent && !hasStrippedInlineSecret)
-            }
+            disabled={!canSave}
             onClick={() => void handleSave()}
           />
           {isDirty && (

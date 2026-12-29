@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelOptionsResult, PendingRouteView } from "@hermes/protocol";
-import type { UiTurnStats } from "@/lib/ui-store";
+import { __resetUiStoreForTests, type UiTurnStats } from "@/lib/ui-store";
+import { chatRuntimeBySessionAtom, createEmptyChatRuntime, gwSessionIdAtom } from "@/stores/chat";
+import { classicModeAtom } from "@/stores/ui";
 import { ModelPickerPanel } from "./goose-composer-model-picker";
 
 const mockTurnStats: UiTurnStats[] = [];
@@ -39,6 +41,7 @@ const options: ModelOptionsResult = {
 
 beforeEach(() => {
   mockTurnStats.length = 0;
+  __resetUiStoreForTests({});
 });
 
 afterEach(() => {
@@ -49,30 +52,38 @@ afterEach(() => {
 function renderPicker(extra?: {
   pendingRoute?: PendingRouteView | null;
   sessionBusy?: boolean;
+  store?: ReturnType<typeof createStore>;
 }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const store = createStore();
-  return render(
-    <Provider store={store}>
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <ModelPickerPanel
-            modelSearch=""
-            onSearchChange={vi.fn()}
-            loading={false}
-            error=""
-            modelOptions={options}
-            selected={{ provider: "openai-codex", model: "gpt-6.3-astra" }}
-            pendingRoute={extra?.pendingRoute}
-            sessionBusy={extra?.sessionBusy}
-            switchingModel={false}
-            onSelectModel={vi.fn()}
-            onClose={vi.fn()}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>
-    </Provider>,
-  );
+  const store = extra?.store ?? createStore();
+  const onSelectModel = vi.fn();
+  const onClose = vi.fn();
+  return {
+    store,
+    onSelectModel,
+    onClose,
+    ...render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <ModelPickerPanel
+              modelSearch=""
+              onSearchChange={vi.fn()}
+              loading={false}
+              error=""
+              modelOptions={options}
+              selected={{ provider: "openai-codex", model: "gpt-6.3-astra" }}
+              pendingRoute={extra?.pendingRoute}
+              sessionBusy={extra?.sessionBusy}
+              switchingModel={false}
+              onSelectModel={onSelectModel}
+              onClose={onClose}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>,
+    ),
+  };
 }
 
 describe("ModelPickerPanel — measured tok/s badge & mid-turn hint (H247 0.4)", () => {
@@ -121,5 +132,32 @@ describe("ModelPickerPanel — measured tok/s badge & mid-turn hint (H247 0.4)",
     expect(screen.getByTestId("model-picker-midturn-hint").textContent).toContain(
       "当前回合继续运行，所选将于下一轮生效",
     );
+  });
+
+  it("does not misreport mid-turn hint from global background streaming when sessionBusy is unset (P1-4)", () => {
+    const store = createStore();
+    store.set(gwSessionIdAtom, "bg-other-session");
+    store.set(chatRuntimeBySessionAtom, {
+      "bg-other-session": {
+        ...createEmptyChatRuntime(1_000),
+        streamStatus: "streaming",
+      },
+    });
+
+    renderPicker({ store, pendingRoute: null });
+    expect(screen.queryByTestId("model-picker-midturn-hint")).toBeNull();
+  });
+
+  it("immediately applies and closes picker on model click when classicMode.instantModelPicker is enabled (P0-3)", () => {
+    const store = createStore();
+    store.set(classicModeAtom, { instantModelPicker: true });
+    const { onSelectModel, onClose } = renderPicker({ store });
+
+    expect(screen.getByText(/点选即生效并关闭/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
+    expect(onSelectModel).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "deepseek", model: "deepseek-chat" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

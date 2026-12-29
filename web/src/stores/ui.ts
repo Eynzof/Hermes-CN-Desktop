@@ -327,6 +327,15 @@ export const classicModeAtom = atom(
   },
 );
 
+function syncClassicModeDomFromUiStore(): void {
+  applyClassicModeToDOM(normalizeClassicMode(readUiValue(CLASSIC_MODE_KEY, DEFAULT_CLASSIC_MODE)));
+}
+
+// Keep root `data-classic-no-motion` synchronized across profile switches and store reloads
+// even when the Settings page has never been mounted (P0-3).
+subscribeUiKey(CLASSIC_MODE_KEY, syncClassicModeDomFromUiStore);
+syncClassicModeDomFromUiStore();
+
 // Active profile name. Persisted in the UI SQLite store so refresh keeps
 // the user's choice. "default" is the upstream's reserved name for the root
 // HERMES_HOME (~/.hermes), so we use it both as the literal default profile

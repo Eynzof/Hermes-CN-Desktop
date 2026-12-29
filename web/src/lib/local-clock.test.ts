@@ -34,7 +34,15 @@ describe("local-clock (H247 0.5)", () => {
     expect(parseTimestampMs("")).toBeNull();
     expect(parseTimestampMs("not-a-date")).toBeNull();
     expect(parseTimestampMs(0)).toBeNull();
+    expect(parseTimestampMs(Number.NaN)).toBeNull();
+    expect(parseTimestampMs(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(parseTimestampMs(Number.NEGATIVE_INFINITY)).toBeNull();
+    expect(parseTimestampMs(-1)).toBeNull();
+    expect(parseTimestampMs(-1_700_000_000_000)).toBeNull();
     expect(formatLocalResetTime("invalid")).toBeNull();
+    expect(formatLocalResetTime(Number.NaN)).toBeNull();
+    expect(formatLocalResetTime(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(formatLocalResetTime(-500)).toBeNull();
 
     expect(formatCumulativeWaitClock(0)).toBe("0:00");
     expect(formatCumulativeWaitClock(75_000)).toBe("1:15");

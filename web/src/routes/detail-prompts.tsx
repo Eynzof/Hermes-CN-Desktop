@@ -20,9 +20,9 @@ import {
   buildSettledClarificationDecision,
   buildSettledSecretDecision,
   recordSettledDecisionAtom,
+  selectSettledDecisions,
   settledDecisionsBySessionAtom,
 } from "@/stores/settled-decisions";
-import { activeSessionIdAtom } from "@/stores/ui";
 import s from "./detail.module.css";
 
 export function DetailPendingOverlays({
@@ -38,16 +38,17 @@ export function DetailPendingOverlays({
   ownerProfile: string;
   sessionId?: string | null;
 }) {
-  const activeSessionId = useAtomValue(activeSessionIdAtom);
+  // Never fall back to global `activeSessionIdAtom`: inactive Keep-Alive timeline
+  // panels without an explicit sessionId or pending card must not display another
+  // session's settled decisions (P1-2).
   const resolvedSessionId =
     sessionId ??
     pendingApproval?.sessionId ??
     pendingClarification?.sessionId ??
     pendingSecret?.sessionId ??
-    activeSessionId ??
     null;
   const settledBySession = useAtomValue(settledDecisionsBySessionAtom);
-  const settledDecisions = resolvedSessionId ? (settledBySession[resolvedSessionId] ?? []) : [];
+  const settledDecisions = selectSettledDecisions(settledBySession, ownerProfile, resolvedSessionId);
 
   if (!pendingApproval && !pendingSecret && !pendingClarification && settledDecisions.length === 0) {
     return null;
@@ -64,7 +65,13 @@ export function DetailPendingOverlays({
           profile={ownerProfile}
         />
       ) : null}
-      {pendingSecret ? <SecretPromptDialog key={pendingSecret.requestId} request={pendingSecret} /> : null}
+      {pendingSecret ? (
+        <SecretPromptDialog
+          key={`${ownerProfile}:${pendingSecret.requestId}`}
+          request={pendingSecret}
+          profile={ownerProfile}
+        />
+      ) : null}
       {pendingClarification ? (
         <ClarificationDialog
           key={JSON.stringify([ownerProfile, pendingClarification.sessionId, pendingClarification.requestId,
@@ -151,6 +158,8 @@ export function ClarificationDialog({ request, profile }: { request: PendingClar
           current.multiSelect,
           answer,
           batchItem?.qid,
+          Date.now(),
+          profile,
         ),
       );
       if (hasMore && batchItem) {
@@ -213,7 +222,13 @@ export function ClarificationDialog({ request, profile }: { request: PendingClar
 
 // sudo 密码 / 密钥输入。旧内核走 sudo.respond {password} / secret.respond {value}，
 // 新内核由 GatewayClient 按 request_id 改成服务端请求的 response 帧。空字符串 = 跳过。
-export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }) {
+export function SecretPromptDialog({
+  request,
+  profile,
+}: {
+  request: PendingSecretPrompt;
+  profile?: string | null;
+}) {
   const remove = useSetAtom(removeSecretPromptAtom);
   const recordSettledDecision = useSetAtom(recordSettledDecisionAtom);
   const [value, setValue] = useState("");
@@ -226,7 +241,7 @@ export function SecretPromptDialog({ request }: { request: PendingSecretPrompt }
     setError("");
     try {
       await requestSecretRespond(request.kind, request.requestId, answer);
-      recordSettledDecision(buildSettledSecretDecision(request, action));
+      recordSettledDecision(buildSettledSecretDecision(request, action, Date.now(), profile));
       setValue("");
       remove(request);
     } catch (err) {

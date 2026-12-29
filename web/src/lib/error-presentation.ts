@@ -117,7 +117,7 @@ const RULES: Rule[] = [
     title: "当前账号或所在地区无权访问该模型服务",
     hint: "请检查账号权限、模型白名单，或切换网络代理节点后重试。",
     retryable: false,
-    action: { kind: "navigate", label: "检查连接与诊断", to: "/advanced" },
+    action: { kind: "navigate", label: "检查连接与代理", to: "/connection" },
     secondaryAction: { kind: "navigate", label: "切换其他模型", to: "/models" },
   },
   {
@@ -126,7 +126,7 @@ const RULES: Rule[] = [
     title: "网络代理或 SSL 证书校验失败",
     hint: "请检查系统代理、VPN 或防火墙的 HTTPS 证书配置，调整后重试。",
     retryable: true,
-    secondaryAction: { kind: "navigate", label: "检查连接与诊断", to: "/advanced" },
+    secondaryAction: { kind: "navigate", label: "检查连接与代理", to: "/connection" },
   },
   {
     id: "unsupported_capability",
@@ -191,7 +191,7 @@ const RULES: Rule[] = [
     test: /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|上下文.*(超|过长|已满)/i,
     title: "对话超出了模型的上下文长度",
     hint: "可以用 /compress 压缩上下文后重试，或者新开一个会话。",
-    retryable: true,
+    retryable: false,
     action: { kind: "compress_session", label: "压缩上下文 (/compress)", command: "/compress" },
     secondaryAction: { kind: "navigate", label: "新开对话", to: "/new" },
   },
@@ -225,7 +225,7 @@ const RULES: Rule[] = [
     title: "模型响应超时",
     hint: "可以直接重试；如果反复超时，检查网络和代理，或换一个更快的模型。",
     retryable: true,
-    secondaryAction: { kind: "navigate", label: "检查连接与诊断", to: "/advanced" },
+    secondaryAction: { kind: "navigate", label: "检查连接与代理", to: "/connection" },
   },
   {
     id: "network_connection_failed",
@@ -233,7 +233,7 @@ const RULES: Rule[] = [
     title: "连不上模型服务",
     hint: "检查网络、代理设置和服务地址，然后重试。",
     retryable: true,
-    secondaryAction: { kind: "navigate", label: "检查连接与诊断", to: "/advanced" },
+    secondaryAction: { kind: "navigate", label: "检查连接与代理", to: "/connection" },
   },
   {
     id: "server_unavailable",

@@ -55,7 +55,7 @@ import {
   useRecentModelSpeeds,
 } from "@/hooks/use-recent-model-speeds";
 import { formatDurationMs } from "@/lib/format";
-import { activeGwStreamStatusAtom } from "@/stores/chat";
+import { classicModeAtom } from "@/stores/ui";
 import { Link, useInRouterContext } from "react-router-dom";
 import { useMoaConfig, useMoaSource } from "@/hooks/use-moa-config";
 import { conflictsWithLegacy } from "@/lib/moa-config-source";
@@ -225,10 +225,8 @@ function ModelPickerBody({
   const hasListings = Object.keys(listings).length > 0;
   const { data: config } = useConfig();
   const { data: recentModelSpeeds } = useRecentModelSpeeds();
-  const activeStreamStatus = useAtomValue(activeGwStreamStatusAtom);
-  const effectiveSessionBusy =
-    sessionBusy ?? (activeStreamStatus === "connecting" || activeStreamStatus === "streaming");
-  const showMidTurnHint = Boolean(pendingRoute) || effectiveSessionBusy;
+  const { instantModelPicker } = useAtomValue(classicModeAtom);
+  const showMidTurnHint = Boolean(pendingRoute) || Boolean(sessionBusy);
   const backend = backendScopeKey();
   const defaultModelModifier = detectHostOS() === "macos" ? "⌘" : "Ctrl";
   const listId = useId();
@@ -495,12 +493,19 @@ function ModelPickerBody({
           title={`单击切换当前对话的模型 · 按住 ${defaultModelModifier} 单击同时设为默认模型`}
           onClick={async (event) => {
             const acting = effective.data?.presets[candidate.model]?.aggregator;
-            if (isMoa && legacy && acting && confirmApi && !await confirmApi.confirm({
-              title: "使用内核当前的模型组合？",
-              body: `内核当前使用的汇总模型是 ${acting.provider} / ${acting.model}，和旧配置里的组合不一样。你可以返回重新设置组合，或换一个模型。`,
-              confirmLabel: "继续使用",
-              cancelLabel: "返回模型列表",
-            })) return;
+            if (
+              !instantModelPicker &&
+              isMoa &&
+              legacy &&
+              acting &&
+              confirmApi &&
+              !await confirmApi.confirm({
+                title: "使用内核当前的模型组合？",
+                body: `内核当前使用的汇总模型是 ${acting.provider} / ${acting.model}，和旧配置里的组合不一样。你可以返回重新设置组合，或换一个模型。`,
+                confirmLabel: "继续使用",
+                cancelLabel: "返回模型列表",
+              })
+            ) return;
             const selection = {
               model: candidate.model,
               provider: candidate.providerSlug,
@@ -512,6 +517,9 @@ function ModelPickerBody({
               onSelectAndSetDefault(selection);
             } else {
               onSelectModel(selection);
+            }
+            if (instantModelPicker) {
+              onClose?.();
             }
           }}
         >
@@ -759,7 +767,11 @@ function ModelPickerBody({
           )}
           {freeProblem && <span>{freeProblem}</span>}
         </div>
-        <span className={s.mpSwitchHint}>单击切换当前对话的模型 · {defaultModelModifier} 单击同时设为默认模型</span>
+        <span className={s.mpSwitchHint} data-instant-picker={instantModelPicker ? "true" : undefined}>
+          {instantModelPicker
+            ? `点选即生效并关闭 · ${defaultModelModifier} 单击同时设为默认模型`
+            : `单击切换当前对话的模型 · ${defaultModelModifier} 单击同时设为默认模型`}
+        </span>
       </div>
 
       {showMidTurnHint ? (

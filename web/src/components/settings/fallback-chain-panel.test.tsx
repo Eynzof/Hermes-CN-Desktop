@@ -50,14 +50,47 @@ describe("FallbackChainPanel — Prompt-Cache wait threshold (H247 0.5) & Stable
 
     fireEvent.click(saveBtn);
     await waitFor(() => {
+      // Decoupled save (P1-6): changing only wait threshold sends ONLY `fallback` without touching `fallback_providers`.
       expect(onSave).toHaveBeenCalledWith({
-        fallback_providers: [],
         fallback: {
           custom_flag: true,
           min_switch_reset_seconds: 60,
         },
       });
     });
+  });
+
+  it("allows saving min_switch_reset_seconds alone even when an untouched legacy row has unsafeMigration (P1-6)", async () => {
+    const { onSave } = renderPanel({
+      fallback_model: {
+        provider: "custom:relay",
+        model: "gpt-6.3-astra",
+        api_key: "sk-inline-legacy-secret",
+        extra_body: { temperature: 0.2 },
+      },
+      fallback: {
+        min_switch_reset_seconds: 0,
+      },
+    });
+
+    const saveBtn = screen.getByRole("button", { name: "保存回退链" });
+    // Initially disabled because unsafe legacy row cannot be auto-migrated
+    expect(saveBtn.hasAttribute("disabled")).toBe(true);
+
+    // Changing only wait threshold unlocks saving ONLY `fallback.min_switch_reset_seconds`
+    fireEvent.click(screen.getByRole("radio", { name: "120 秒" }));
+    expect(saveBtn.hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith({
+        fallback: {
+          min_switch_reset_seconds: 120,
+        },
+      });
+    });
+    expect(JSON.stringify(onSave.mock.calls[0])).not.toContain("fallback_providers");
+    expect(JSON.stringify(onSave.mock.calls[0])).not.toContain("sk-inline-legacy-secret");
   });
 
   it("shows custom badge when config has a non-preset positive threshold and uses StableActionButton width locking", () => {

@@ -30,6 +30,8 @@ export interface SettledDecisionDetail {
 
 export interface SettledDecision {
   id: string;
+  /** Profile scope owning this session (`default` when omitted). */
+  profile: string;
   sessionId: string;
   requestId: string;
   kind: SettledDecisionKind;
@@ -44,10 +46,35 @@ export interface SettledDecision {
   detail: SettledDecisionDetail;
 }
 
-export type SettledDecisionInput = Omit<SettledDecision, "id" | "settledAt"> & {
+export type SettledDecisionInput = Omit<SettledDecision, "id" | "settledAt" | "profile"> & {
   id?: string;
+  profile?: string | null;
   settledAt?: number;
 };
+
+export function normalizeSettledProfile(profile: string | null | undefined): string {
+  return profile?.trim() || "default";
+}
+
+/** Composite `${profile}:${sessionId}` storage key preventing multi-profile collisions. */
+export function settledDecisionsKey(
+  profile: string | null | undefined,
+  sessionId: string | null | undefined,
+): string | null {
+  const cleanSession = sessionId?.trim();
+  if (!cleanSession) return null;
+  return `${normalizeSettledProfile(profile)}:${cleanSession}`;
+}
+
+export function selectSettledDecisions(
+  bySession: Record<string, SettledDecision[]>,
+  profile: string | null | undefined,
+  sessionId: string | null | undefined,
+): SettledDecision[] {
+  const key = settledDecisionsKey(profile, sessionId);
+  if (!key) return [];
+  return bySession[key] ?? [];
+}
 
 function compactSnippet(text: string | undefined, maxChars = 72): string {
   const clean = (text ?? "").replace(/\s+/g, " ").trim();
@@ -60,7 +87,9 @@ export function buildSettledApprovalDecision(
   approval: PendingApproval,
   choice: CanonicalApprovalChoice,
   settledAt = Date.now(),
+  profile?: string | null,
 ): SettledDecision {
+  const normalizedProfile = normalizeSettledProfile(profile);
   const target = approval.fileDiff?.path
     ? approval.fileDiff.path
     : compactSnippet(approval.command, 64);
@@ -78,7 +107,8 @@ export function buildSettledApprovalDecision(
   const summary = target ? `${meta.prefix}：${target}` : meta.prefix;
 
   return {
-    id: `approval:${approval.sessionId}:${approval.requestId}`,
+    id: `approval:${normalizedProfile}:${approval.sessionId}:${approval.requestId}`,
+    profile: normalizedProfile,
     sessionId: approval.sessionId,
     requestId: approval.requestId,
     kind: "approval",
@@ -127,7 +157,9 @@ export function buildSettledClarificationDecision(
   answer: string,
   qid?: string,
   settledAt = Date.now(),
+  profile?: string | null,
 ): SettledDecision {
+  const normalizedProfile = normalizeSettledProfile(profile);
   const chosenOptions = parseChosenOptions(answer, choices, multiSelect);
   const displayAnswer =
     chosenOptions.length > 0
@@ -139,8 +171,9 @@ export function buildSettledClarificationDecision(
 
   return {
     id: qid
-      ? `clarify:${request.sessionId}:${request.requestId}:${qid}`
-      : `clarify:${request.sessionId}:${request.requestId}`,
+      ? `clarify:${normalizedProfile}:${request.sessionId}:${request.requestId}:${qid}`
+      : `clarify:${normalizedProfile}:${request.sessionId}:${request.requestId}`,
+    profile: normalizedProfile,
     sessionId: request.sessionId,
     requestId: request.requestId,
     kind: "clarification",
@@ -162,7 +195,9 @@ export function buildSettledSecretDecision(
   request: PendingSecretPrompt,
   action: "submit" | "skip",
   settledAt = Date.now(),
+  profile?: string | null,
 ): SettledDecision {
+  const normalizedProfile = normalizeSettledProfile(profile);
   const isSudo = request.kind === "sudo";
   const target = isSudo
     ? compactSnippet(request.command, 60)
@@ -183,7 +218,8 @@ export function buildSettledSecretDecision(
 
   // SECURITY: Never store raw password or secret values in settled decision history.
   return {
-    id: `secret:${request.sessionId}:${request.requestId}`,
+    id: `secret:${normalizedProfile}:${request.sessionId}:${request.requestId}`,
+    profile: normalizedProfile,
     sessionId: request.sessionId,
     requestId: request.requestId,
     kind: "secret",
@@ -201,38 +237,51 @@ export function buildSettledSecretDecision(
   };
 }
 
+/** Keyed by `${profile}:${sessionId}` (see `settledDecisionsKey`). */
 export const settledDecisionsBySessionAtom = atom<Record<string, SettledDecision[]>>({});
 
 export const recordSettledDecisionAtom = atom(
   null,
   (get, set, input: SettledDecisionInput) => {
+    const profile = normalizeSettledProfile(input.profile);
     const sessionId = input.sessionId?.trim();
-    if (!sessionId) return;
+    const key = settledDecisionsKey(profile, sessionId);
+    if (!key || !sessionId) return;
     const settledAt = input.settledAt ?? Date.now();
     const entry: SettledDecision = {
       ...input,
+      profile,
       sessionId,
       settledAt,
-      id: input.id ?? `${input.kind}:${sessionId}:${input.requestId}:${settledAt}`,
+      id: input.id ?? `${input.kind}:${key}:${input.requestId}:${settledAt}`,
     };
     const map = get(settledDecisionsBySessionAtom);
-    const existing = map[sessionId] ?? [];
+    const existing = map[key] ?? [];
     const deduped = existing.filter((item) => item.id !== entry.id);
     const nextList = [...deduped, entry].slice(-MAX_SETTLED_DECISIONS_PER_SESSION);
     set(settledDecisionsBySessionAtom, {
       ...map,
-      [sessionId]: nextList,
+      [key]: nextList,
     });
   },
 );
 
 export const clearSettledDecisionsForSessionAtom = atom(
   null,
-  (get, set, sessionId: string) => {
+  (
+    get,
+    set,
+    target: string | { sessionId: string; profile?: string | null },
+  ) => {
+    const key =
+      typeof target === "string"
+        ? settledDecisionsKey("default", target)
+        : settledDecisionsKey(target.profile, target.sessionId);
+    if (!key) return;
     const map = get(settledDecisionsBySessionAtom);
-    if (!(sessionId in map)) return;
+    if (!(key in map)) return;
     const next = { ...map };
-    delete next[sessionId];
+    delete next[key];
     set(settledDecisionsBySessionAtom, next);
   },
 );

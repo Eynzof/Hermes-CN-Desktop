@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UiTurnStats } from "@/lib/ui-store";
+import * as speedBuckets from "./speed-buckets";
 import { buildSpeedTrendSeries } from "./speed-buckets";
 import { ModelSpeedTrendChart } from "./model-speed-trend-chart";
 
@@ -88,5 +89,49 @@ describe("ModelSpeedTrendChart & speed-buckets (H247 0.4)", () => {
     // Switch back to 6h for deepseek-chat -> empty state
     fireEvent.click(screen.getByRole("radio", { name: "6h" }));
     expect(screen.getByTestId("speed-trend-empty").textContent).toContain("最近 6h 内暂无输出速度采样");
+  });
+
+  it("does not recompute series or drift buckets when hovering points without explicit nowMs (P0-2)", () => {
+    let clock = now;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const buildSpy = vi.spyOn(speedBuckets, "buildSpeedTrendSeries");
+    const rows: UiTurnStats[] = [
+      makeSample("h1", "openai-codex", "gpt-6.3-astra", 52, now - 3 * hour + 10 * minute),
+      makeSample("h2", "openai-codex", "gpt-6.3-astra", 74, now - 30 * minute),
+    ];
+
+    render(<ModelSpeedTrendChart turnStats={rows} />);
+    const buildsAfterMount = buildSpy.mock.calls.length;
+    const pointsBefore = screen.getAllByTestId("speed-trend-point");
+    const firstBucketBefore = pointsBefore[0]?.getAttribute("data-bucket-index");
+    const initialAria = pointsBefore[0]?.getAttribute("aria-label");
+
+    // Advance wall clock by 5 hours and hover over the first point
+    clock += 5 * hour;
+    fireEvent.mouseEnter(pointsBefore[0]!);
+
+    // Series must NOT be recomputed on hover and bucket index/range must stay anchored
+    expect(buildSpy.mock.calls.length).toBe(buildsAfterMount);
+    const pointsAfter = screen.getAllByTestId("speed-trend-point");
+    expect(pointsAfter).toHaveLength(2);
+    expect(pointsAfter[0]?.getAttribute("data-bucket-index")).toBe(firstBucketBefore);
+    expect(pointsAfter[0]?.getAttribute("aria-label")).toBe(initialAria);
+    expect(screen.getByTestId("speed-trend-inspector").textContent).toContain("52 tok/s");
+
+    buildSpy.mockRestore();
+    nowSpy.mockRestore();
+  });
+
+  it("includes end date in cross-day 7d bucket range labels (P2)", () => {
+    const crossDayNow = new Date(2026, 11, 29, 3, 0, 0).getTime();
+    const series = buildSpeedTrendSeries([], "7d", "all", crossDayNow);
+    // Buckets are 6h wide anchored at 03:00 -> 21:00..03:00 buckets cross midnight!
+    const crossMidnight = series.buckets.find((b) => {
+      const sDay = new Date(b.startMs).getDate();
+      const eDay = new Date(b.endMs).getDate();
+      return sDay !== eDay;
+    });
+    expect(crossMidnight).toBeTruthy();
+    expect(crossMidnight!.rangeLabel).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}–\d{2}-\d{2} \d{2}:\d{2}$/);
   });
 });

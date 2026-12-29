@@ -14,7 +14,7 @@ import {
   reduceGatewayEvent,
   type PendingApproval,
 } from "@/stores/chat";
-import { settledDecisionsBySessionAtom } from "@/stores/settled-decisions";
+import { selectSettledDecisions, settledDecisionsBySessionAtom } from "@/stores/settled-decisions";
 import {
   ApprovalCard,
   SessionYoloNoticeToast,
@@ -708,7 +708,7 @@ describe("ApprovalCard — settled decision recording (H247 1.7) & width-locked 
       <Provider store={store}>
         <QueryClientProvider client={qc}>
           <MemoryRouter>
-            <ApprovalCard approval={approval} onRespond={onRespond} />
+            <ApprovalCard approval={approval} profile="work" onRespond={onRespond} />
           </MemoryRouter>
         </QueryClientProvider>
       </Provider>,
@@ -722,12 +722,20 @@ describe("ApprovalCard — settled decision recording (H247 1.7) & width-locked 
       expect(onRespond).toHaveBeenCalledWith("approve");
     });
 
-    const settled = store.get(settledDecisionsBySessionAtom)["sess-settle"] ?? [];
-    expect(settled).toHaveLength(1);
-    expect(settled[0]).toMatchObject({
+    const settledWork = selectSettledDecisions(
+      store.get(settledDecisionsBySessionAtom),
+      "work",
+      "sess-settle",
+    );
+    expect(settledWork).toHaveLength(1);
+    expect(settledWork[0]).toMatchObject({
+      profile: "work",
       kind: "approval",
       tone: "approved",
       summary: "已允许本次执行：rm -rf ./cache",
     });
+    expect(
+      selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "default", "sess-settle"),
+    ).toHaveLength(0);
   });
 });

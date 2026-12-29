@@ -10,6 +10,10 @@ declare module "./types" {
   interface RetryWaitState {
     /** Epoch ms when the first wait in this consecutive retry chain began (never resets on attempt 2/3). */
     firstWaitStartedAt?: number;
+    /** Epoch ms when the current retry attempt's wait started. */
+    attemptStartedAt?: number;
+    /** True only when `firstWaitStartedAt` was carried over from an earlier retry attempt in the chain. */
+    carriedFromEarlierAttempt?: boolean;
     /** Optional provider-declared absolute reset epoch ms for long rate-limit windows. */
     resetAtMs?: number;
   }
@@ -72,7 +76,10 @@ export function parseRetryWaitPayload(
     return { action: "clear" };
   }
 
-  const firstWaitStartedAt = previous?.firstWaitStartedAt ?? now;
+  const carriedFromEarlierAttempt =
+    typeof previous?.firstWaitStartedAt === "number" && Number.isFinite(previous.firstWaitStartedAt);
+  const firstWaitStartedAt = carriedFromEarlierAttempt ? previous!.firstWaitStartedAt! : now;
+  const attemptStartedAt = now;
   const rawResetAt = payload.reset_at ?? payload.reset_at_ms ?? payload.resets_at;
   const parsedResetAtMs =
     typeof rawResetAt === "number" || typeof rawResetAt === "string" || rawResetAt instanceof Date
@@ -114,6 +121,8 @@ export function parseRetryWaitPayload(
         ...(structuredInS !== undefined ? { retryInS: structuredInS } : {}),
         ...(resetAtMs !== undefined ? { resetAtMs } : {}),
         firstWaitStartedAt,
+        attemptStartedAt,
+        carriedFromEarlierAttempt,
         retryAtMs,
         canRetryNow: payload.can_retry_now !== false,
         reasonLabel: deriveRetryReasonLabel(kindOrPhase, reason, text),
@@ -154,6 +163,8 @@ export function parseRetryWaitPayload(
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
       retryInS: parsedSeconds,
       firstWaitStartedAt,
+      attemptStartedAt,
+      carriedFromEarlierAttempt,
       retryAtMs: now + Math.round(parsedSeconds * 1000),
       canRetryNow: true,
       reasonLabel: deriveRetryReasonLabel(kindOrPhase, reason, trimmed),
@@ -225,15 +236,9 @@ export function formatRetryWaitLabel(
     baseLabel = `${lead}，${attemptSeq} · ${remainingSeconds} 秒后尝试`;
   }
 
-  // Append cumulative wait time once consecutive retry attempts have carried an earlier anchor.
-  const currentAttemptStartMs =
-    retryWait.retryInS !== undefined
-      ? retryWait.retryAtMs - Math.round(retryWait.retryInS * 1000)
-      : effectiveNowMs;
-  const carriedFromEarlierAttempt =
-    retryWait.firstWaitStartedAt !== undefined &&
-    retryWait.firstWaitStartedAt < currentAttemptStartMs - 1_000;
-  if (carriedFromEarlierAttempt) {
+  // Append cumulative wait time ONLY when this wait explicitly carried an anchor from
+  // a previous retry attempt (never on attempt 1, even when retry_in_s is absent and only reset_at exists).
+  if (retryWait.carriedFromEarlierAttempt && retryWait.firstWaitStartedAt !== undefined) {
     const cumulativeMs = retryWaitCumulativeElapsedMs(retryWait, effectiveNowMs);
     if (cumulativeMs >= 1_000) {
       return `${baseLabel} · 已累计等待 ${formatCumulativeWaitClock(cumulativeMs)}`;

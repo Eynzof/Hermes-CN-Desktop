@@ -2,7 +2,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { settledDecisionsBySessionAtom } from "@/stores/settled-decisions";
+import {
+  buildSettledApprovalDecision,
+  recordSettledDecisionAtom,
+  selectSettledDecisions,
+  settledDecisionsBySessionAtom,
+} from "@/stores/settled-decisions";
+import { activeSessionIdAtom } from "@/stores/ui";
 import { ClarificationDialog, DetailPendingOverlays, SecretPromptDialog } from "./detail-prompts";
 
 const { clarifyRespondMock, secretRespondMock } = vi.hoisted(() => ({
@@ -100,6 +106,7 @@ describe("DetailPendingOverlays — settled 1-line outcome rows & StableActionBu
     render(
       <Provider store={store}>
         <SecretPromptDialog
+          profile="work"
           request={{
             sessionId: "sess-sec",
             requestId: "sec-1",
@@ -119,10 +126,58 @@ describe("DetailPendingOverlays — settled 1-line outcome rows & StableActionBu
       expect(secretRespondMock).toHaveBeenCalledWith("secret", "sec-1", "super-secret-value-123");
     });
 
-    const settled = store.get(settledDecisionsBySessionAtom)["sess-sec"] ?? [];
+    const settled = selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "work", "sess-sec");
     expect(settled).toHaveLength(1);
     expect(settled[0]?.summary).toBe("已提交密钥：MY_API_TOKEN");
     expect(JSON.stringify(settled[0])).not.toContain("super-secret-value-123");
+    expect(selectSettledDecisions(store.get(settledDecisionsBySessionAtom), "default", "sess-sec")).toHaveLength(0);
+  });
+
+  it("isolates settled decisions across profiles and never falls back to global activeSessionIdAtom (P1-2)", () => {
+    const store = createStore();
+    store.set(activeSessionIdAtom, "active-s");
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "active-s", requestId: "r-a", command: "echo active-only" },
+        "once",
+        1_000,
+        "default",
+      ),
+    );
+    store.set(
+      recordSettledDecisionAtom,
+      buildSettledApprovalDecision(
+        { sessionId: "shared-s", requestId: "r-w", command: "echo work-only" },
+        "deny",
+        2_000,
+        "work",
+      ),
+    );
+
+    // Omitting sessionId & pending props must NOT read global activeSessionIdAtom
+    const { rerender } = render(
+      <Provider store={store}>
+        <DetailPendingOverlays ownerProfile="default" />
+      </Provider>,
+    );
+    expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+
+    // Same sessionId under another profile must NOT leak work profile's settled row
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays ownerProfile="default" sessionId="shared-s" />
+      </Provider>,
+    );
+    expect(screen.queryByTestId("decision-outcome-row")).toBeNull();
+
+    // Matching (work, shared-s) renders work's settled row
+    rerender(
+      <Provider store={store}>
+        <DetailPendingOverlays ownerProfile="work" sessionId="shared-s" />
+      </Provider>,
+    );
+    expect(screen.getByTestId("decision-outcome-row").textContent).toContain("echo work-only");
   });
 
   it("renders ClarificationDialog submit button with width-locked StableActionButton", () => {

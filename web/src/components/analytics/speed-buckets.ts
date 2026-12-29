@@ -1,9 +1,71 @@
 import type { UiTurnStats } from "@/lib/ui-store";
-import {
-  computeMedian,
-  extractTurnStatTimestampMs,
-  extractTurnStatTokPerSec,
-} from "@/hooks/use-recent-model-speeds";
+
+export function extractTurnStatTimestampMs(stat: UiTurnStats): number | null {
+  const candidates = [stat.completedAt, stat.createdAt, stat.startedAt];
+  for (const raw of candidates) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      return raw;
+    }
+  }
+  return null;
+}
+
+export function extractTurnStatTokPerSec(stat: UiTurnStats): number | null {
+  const directOutput =
+    typeof stat.tokensOutput === "number" && Number.isFinite(stat.tokensOutput) && stat.tokensOutput > 0
+      ? stat.tokensOutput
+      : 0;
+  const fallbackOutput =
+    directOutput > 0
+      ? directOutput
+      : typeof stat.tokensTotal === "number" &&
+          Number.isFinite(stat.tokensTotal) &&
+          typeof stat.tokensInput === "number" &&
+          Number.isFinite(stat.tokensInput)
+        ? Math.max(0, stat.tokensTotal - stat.tokensInput)
+        : 0;
+  if (fallbackOutput <= 0) return null;
+
+  let durationMs =
+    typeof stat.durationMs === "number" && Number.isFinite(stat.durationMs) && stat.durationMs > 0
+      ? stat.durationMs
+      : null;
+  if (
+    durationMs === null &&
+    typeof stat.completedAt === "number" &&
+    typeof stat.startedAt === "number" &&
+    Number.isFinite(stat.completedAt) &&
+    Number.isFinite(stat.startedAt) &&
+    stat.completedAt > stat.startedAt
+  ) {
+    durationMs = stat.completedAt - stat.startedAt;
+  }
+  if (!durationMs || durationMs <= 0) return null;
+
+  const tps = fallbackOutput / (durationMs / 1000);
+  return Number.isFinite(tps) && tps > 0 ? tps : null;
+}
+
+export function computeMedian(values: readonly number[]): number | null {
+  const sorted = values
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid] ?? null;
+  }
+  return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+}
+
+/**
+ * Compact speed label (`H247` / 0.4):
+ * `< 10` shows one decimal (`6.4 tok/s`), `>= 10` shows integer (`58 tok/s`).
+ */
+export function formatCompactTokPerSec(tokPerSec: number): string {
+  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return "";
+  return tokPerSec < 10 ? `${tokPerSec.toFixed(1)} tok/s` : `${Math.round(tokPerSec)} tok/s`;
+}
 
 export type SpeedTrendWindow = "6h" | "24h" | "7d";
 
@@ -84,14 +146,15 @@ function formatAxisTick(ms: number, window: SpeedTrendWindow): string {
   return `${month}-${day}`;
 }
 
-function formatBucketRange(startMs: number, endMs: number, window: SpeedTrendWindow): string {
+function formatBucketRange(startMs: number, endMs: number): string {
   const s = new Date(startMs);
   const e = new Date(endMs);
   const sTime = `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
   const eTime = `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
   const sDate = `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())}`;
-  if (window === "7d") {
-    return `${sDate} ${sTime}–${eTime}`;
+  const eDate = `${pad2(e.getMonth() + 1)}-${pad2(e.getDate())}`;
+  if (sDate !== eDate) {
+    return `${sDate} ${sTime}–${eDate} ${eTime}`;
   }
   return `${sDate} ${sTime}–${eTime}`;
 }
@@ -190,7 +253,7 @@ export function buildSpeedTrendSeries(
       startMs: bucketStart,
       endMs: bucketEnd,
       axisLabel: formatAxisTick(bucketStart, window),
-      rangeLabel: formatBucketRange(bucketStart, bucketEnd, window),
+      rangeLabel: formatBucketRange(bucketStart, bucketEnd),
       medianTokPerSec: values.length > 0 ? computeMedian(values) : null,
       sampleCount: values.length,
     };

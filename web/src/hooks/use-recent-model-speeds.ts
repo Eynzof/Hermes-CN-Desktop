@@ -1,5 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
+import { useActiveProfileName } from "@/hooks/use-profiles";
 import { getUiTurnStatsWindow, type UiTurnStats } from "@/lib/ui-store";
+import {
+  computeMedian,
+  extractTurnStatTimestampMs,
+  extractTurnStatTokPerSec,
+  formatCompactTokPerSec,
+} from "@/components/analytics/speed-buckets";
+
+export {
+  computeMedian,
+  extractTurnStatTimestampMs,
+  extractTurnStatTokPerSec,
+  formatCompactTokPerSec,
+};
 
 export const MODEL_SPEED_STALE_TIME_MS = 120_000;
 export const MODEL_SPEED_24H_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -20,77 +34,10 @@ export interface ModelSpeedSummary {
   window: "24h" | "7d";
 }
 
-export function extractTurnStatTimestampMs(stat: UiTurnStats): number | null {
-  const candidates = [stat.completedAt, stat.createdAt, stat.startedAt];
-  for (const raw of candidates) {
-    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-      return raw;
-    }
-  }
-  return null;
-}
-
-export function extractTurnStatTokPerSec(stat: UiTurnStats): number | null {
-  const directOutput =
-    typeof stat.tokensOutput === "number" && Number.isFinite(stat.tokensOutput) && stat.tokensOutput > 0
-      ? stat.tokensOutput
-      : 0;
-  const fallbackOutput =
-    directOutput > 0
-      ? directOutput
-      : typeof stat.tokensTotal === "number" &&
-          Number.isFinite(stat.tokensTotal) &&
-          typeof stat.tokensInput === "number" &&
-          Number.isFinite(stat.tokensInput)
-        ? Math.max(0, stat.tokensTotal - stat.tokensInput)
-        : 0;
-  if (fallbackOutput <= 0) return null;
-
-  let durationMs =
-    typeof stat.durationMs === "number" && Number.isFinite(stat.durationMs) && stat.durationMs > 0
-      ? stat.durationMs
-      : null;
-  if (
-    durationMs === null &&
-    typeof stat.completedAt === "number" &&
-    typeof stat.startedAt === "number" &&
-    Number.isFinite(stat.completedAt) &&
-    Number.isFinite(stat.startedAt) &&
-    stat.completedAt > stat.startedAt
-  ) {
-    durationMs = stat.completedAt - stat.startedAt;
-  }
-  if (!durationMs || durationMs <= 0) return null;
-
-  const tps = fallbackOutput / (durationMs / 1000);
-  return Number.isFinite(tps) && tps > 0 ? tps : null;
-}
-
-export function computeMedian(values: readonly number[]): number | null {
-  const sorted = values
-    .filter((value) => Number.isFinite(value))
-    .sort((a, b) => a - b);
-  if (sorted.length === 0) return null;
-  const mid = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) {
-    return sorted[mid] ?? null;
-  }
-  return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
-}
-
 export function normalizeModelSpeedKey(provider: string | undefined, model: string | undefined): string {
   const cleanProvider = (provider ?? "").trim().toLowerCase() || "unknown";
   const cleanModel = (model ?? "").trim();
   return `${cleanProvider}:${cleanModel}`;
-}
-
-/**
- * Compact speed label for model picker rows (`H247` / 0.4):
- * `< 10` shows one decimal (`6.4 tok/s`), `>= 10` shows integer (`58 tok/s`).
- */
-export function formatCompactTokPerSec(tokPerSec: number): string {
-  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return "";
-  return tokPerSec < 10 ? `${tokPerSec.toFixed(1)} tok/s` : `${Math.round(tokPerSec)} tok/s`;
 }
 
 /**
@@ -123,7 +70,7 @@ export function aggregateRecentModelSpeeds(
     const tps = extractTurnStatTokPerSec(row);
     if (tps === null) continue;
     const ts = extractTurnStatTimestampMs(row);
-    if (ts !== null && ts < cutoff7d) continue;
+    if (ts === null || ts < cutoff7d) continue;
 
     const provider = row.provider?.trim().toLowerCase() || "unknown";
     const key = `${provider}:${model}`;
@@ -141,7 +88,7 @@ export function aggregateRecentModelSpeeds(
     acc.tps7d.push(tps);
     if (ttft !== null) acc.ttft7d.push(ttft);
 
-    if (ts === null || ts >= cutoff24h) {
+    if (ts >= cutoff24h) {
       acc.tps24h.push(tps);
       if (ttft !== null) acc.ttft24h.push(ttft);
     }
@@ -150,7 +97,7 @@ export function aggregateRecentModelSpeeds(
   const out = new Map<string, ModelSpeedSummary>();
   for (const [key, acc] of byKey) {
     if (acc.tps7d.length < MODEL_SPEED_MIN_SAMPLES_7D) continue;
-    const use24h = acc.tps24h.length >= 1;
+    const use24h = acc.tps24h.length >= MODEL_SPEED_MIN_SAMPLES_7D;
     const tpsPool = use24h ? acc.tps24h : acc.tps7d;
     const ttftPool = use24h && acc.ttft24h.length > 0 ? acc.ttft24h : acc.ttft7d;
     const medianTokPerSec = computeMedian(tpsPool);
@@ -181,9 +128,14 @@ export function lookupModelSpeed(
   return undefined;
 }
 
+export function recentModelSpeedsQueryKey(profile: string | null | undefined) {
+  return ["ui-turn-stats", "recent-model-speeds", profile?.trim() || "default", "7d"] as const;
+}
+
 export function useRecentModelSpeeds(enabled = true) {
+  const profile = useActiveProfileName();
   return useQuery<Map<string, ModelSpeedSummary>>({
-    queryKey: ["ui-turn-stats", "recent-model-speeds", "7d"],
+    queryKey: recentModelSpeedsQueryKey(profile),
     queryFn: async () => {
       const nowMs = Date.now();
       const rows = await getUiTurnStatsWindow({

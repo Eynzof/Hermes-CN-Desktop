@@ -110,4 +110,44 @@ describe("useOptimisticPref", () => {
     expect(result.current.error).toBe(boom);
     expect(onError).toHaveBeenCalledWith(boom, true);
   });
+
+  it("ignores delayed intermediate echo after queue drain during rapid light -> dark -> system burst (P1-7)", async () => {
+    const reqDark = deferred<void>();
+    const reqSystem = deferred<void>();
+    const onCommit = vi.fn((next: string) => (next === "dark" ? reqDark.promise : reqSystem.promise));
+
+    const { result, rerender } = renderHook(
+      ({ value }) => useOptimisticPref({ value, onCommit, echoWindowMs: 3_000 }),
+      { initialProps: { value: "light" } },
+    );
+
+    let pDark!: Promise<boolean>;
+    let pSystem!: Promise<boolean>;
+    act(() => {
+      pDark = result.current.set("dark");
+      pSystem = result.current.set("system");
+    });
+    expect(result.current.value).toBe("system");
+
+    // Both HTTP/RPC commits resolve BEFORE server echoes arrive over WS/refetch.
+    await act(async () => {
+      reqDark.resolve();
+      reqSystem.resolve();
+      await Promise.all([pDark, pSystem]);
+    });
+    expect(result.current.inFlightCount).toBe(0);
+    expect(result.current.value).toBe("system");
+
+    // Delayed intermediate echo for "dark" arrives AFTER queue drained — MUST NOT bounce back to "dark"!
+    rerender({ value: "dark" });
+    expect(result.current.value).toBe("system");
+
+    // Final echo "system" arrives — settles cleanly.
+    rerender({ value: "system" });
+    expect(result.current.value).toBe("system");
+
+    // Subsequent unrelated external change from another window is accepted immediately.
+    rerender({ value: "high-contrast" });
+    expect(result.current.value).toBe("high-contrast");
+  });
 });

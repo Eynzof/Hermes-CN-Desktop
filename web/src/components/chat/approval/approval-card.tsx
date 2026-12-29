@@ -177,7 +177,7 @@ export function ApprovalCard({
           ? { ...params, ...(profile ? { profile } : {}), execution_generation: approval.executionGeneration }
           : ApprovalRespondParams.parse(params));
       }
-      recordSettledDecision(buildSettledApprovalDecision(approval, choice));
+      recordSettledDecision(buildSettledApprovalDecision(approval, choice, Date.now(), profile));
       dismiss();
     } catch (err) {
       const message = humanizeGatewayError(err);

@@ -61,4 +61,18 @@ describe("classicModeAtom persistence & DOM motion attribute sync", () => {
     expect(isClassicModeAllOn(store.get(classicModeAtom))).toBe(true);
     expect(document.documentElement.getAttribute("data-classic-no-motion")).toBe("true");
   });
+
+  it("synchronizes data-classic-no-motion on profile switch / ui-store reload even when Settings is never mounted (P0-3)", () => {
+    expect(document.documentElement.getAttribute("data-classic-no-motion")).toBeNull();
+
+    // Switching to a profile whose ui-store has disableMessageMotion=true fires ui-store notify()
+    __resetUiStoreForTests({
+      [CLASSIC_MODE_KEY]: { disableMessageMotion: true },
+    });
+    expect(document.documentElement.getAttribute("data-classic-no-motion")).toBe("true");
+
+    // Switching back to a profile with default classicMode clears data-classic-no-motion immediately
+    __resetUiStoreForTests({});
+    expect(document.documentElement.getAttribute("data-classic-no-motion")).toBeNull();
+  });
 });
