@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
+use crate::store_atomic::{JsonStore, Load};
 
 const UI_DB_FILE: &str = "desktop-ui.sqlite";
 const SCHEMA_VERSION: i64 = 1;
@@ -443,76 +444,52 @@ struct GlobalTelemetryPrefsFile {
     kv: HashMap<String, Value>,
 }
 
-enum GlobalPrefsRead {
-    Missing,
-    Loaded(HashMap<String, Value>),
-    Corrupt,
-}
+type GlobalPrefsStore = JsonStore<GlobalTelemetryPrefsFile>;
 
 fn global_prefs_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn read_global_telemetry_prefs(path: &Path) -> GlobalPrefsRead {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return GlobalPrefsRead::Missing;
-        }
-        Err(err) => {
-            log::warn!(
-                "Failed to read global telemetry prefs at {} (fail-closed): {err}",
-                path.display()
-            );
-            return GlobalPrefsRead::Corrupt;
-        }
-    };
-    match serde_json::from_str::<GlobalTelemetryPrefsFile>(&raw) {
-        Ok(parsed) if parsed.schema_version == GLOBAL_TELEMETRY_PREFS_SCHEMA_VERSION => {
-            let filtered = parsed
+fn global_prefs_store(path: &Path) -> GlobalPrefsStore {
+    JsonStore::new(path).with_validator(|prefs: &GlobalTelemetryPrefsFile| {
+        prefs.schema_version == GLOBAL_TELEMETRY_PREFS_SCHEMA_VERSION
+            && prefs
                 .kv
-                .into_iter()
-                .filter(|(k, _)| is_global_telemetry_key(k))
-                .collect();
-            GlobalPrefsRead::Loaded(filtered)
-        }
-        Ok(parsed) => {
-            log::warn!(
-                "Unsupported global telemetry prefs schema {} at {} (fail-closed)",
-                parsed.schema_version,
-                path.display()
-            );
-            GlobalPrefsRead::Corrupt
-        }
-        Err(err) => {
-            log::warn!(
-                "Failed to parse global telemetry prefs at {} (fail-closed): {err}",
-                path.display()
-            );
-            GlobalPrefsRead::Corrupt
+                .get(TELEMETRY_ENABLED_KEY)
+                .is_none_or(Value::is_boolean)
+    })
+}
+
+// None is first migration only. A surviving mirror with no primary means
+// reset: never resurrect a previous identifier from the mirror or SQLite.
+fn read_global_telemetry_prefs(
+    store: &mut GlobalPrefsStore,
+) -> AppResult<Option<HashMap<String, Value>>> {
+    match store.heal_with_repair(|prefs| {
+        // The mirror may predate an opt-out. Never restore consent, even
+        // transiently (another process could read the repaired primary).
+        prefs
+            .kv
+            .insert(TELEMETRY_ENABLED_KEY.into(), Value::Bool(false));
+    })? {
+        Load::Missing if !store.has_mirror()? => Ok(None),
+        Load::Missing => Ok(Some(HashMap::new())),
+        Load::Healthy(mut prefs) | Load::Restored(mut prefs) => {
+            prefs.kv.retain(|k, _| is_global_telemetry_key(k));
+            Ok(Some(prefs.kv))
         }
     }
 }
 
-fn write_global_telemetry_prefs(path: &Path, kv: &HashMap<String, Value>) -> AppResult<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::FileError(format!("no parent dir for {}", path.display())))?;
-    fs::create_dir_all(parent)?;
-    let payload = GlobalTelemetryPrefsFile {
+fn write_global_telemetry_prefs(
+    store: &mut GlobalPrefsStore,
+    kv: &HashMap<String, Value>,
+) -> AppResult<()> {
+    store.save_json_atomic_with_good(&GlobalTelemetryPrefsFile {
         schema_version: GLOBAL_TELEMETRY_PREFS_SCHEMA_VERSION,
         kv: kv.clone(),
-    };
-    let json = serde_json::to_string_pretty(&payload).map_err(json_err)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, format!("{json}\n"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(&tmp, path)?;
+    })?;
     Ok(())
 }
 
@@ -547,7 +524,7 @@ fn is_explicit_telemetry_off(value: Option<&Value>) -> bool {
 ///   silently re-enables telemetry.
 /// - When `prefs_path` exists but is unreadable/corrupt, fails closed by
 ///   forcing `hermes.telemetry-enabled = false`.
-/// - On first upgrade (when `prefs_path` is missing), migrates any legacy
+/// - On first upgrade (no primary or mirror), migrates any legacy
 ///   telemetry keys from the active and base profiles conservatively (any
 ///   explicit `false` wins).
 pub fn snapshot_with_global_prefs(
@@ -560,17 +537,19 @@ pub fn snapshot_with_global_prefs(
         .lock()
         .map_err(|_| AppError::StateLockPoisoned)?;
 
-    match read_global_telemetry_prefs(prefs_path) {
-        GlobalPrefsRead::Loaded(global_kv) => {
+    let mut store = global_prefs_store(prefs_path);
+    match read_global_telemetry_prefs(&mut store) {
+        Ok(Some(global_kv)) => {
             strip_global_telemetry_keys(&mut snap.kv);
             snap.kv.extend(global_kv);
         }
-        GlobalPrefsRead::Corrupt => {
+        Err(err) => {
+            log::warn!("Failed to read global telemetry prefs (fail-closed): {err}");
             strip_global_telemetry_keys(&mut snap.kv);
             snap.kv
                 .insert(TELEMETRY_ENABLED_KEY.to_string(), Value::Bool(false));
         }
-        GlobalPrefsRead::Missing => {
+        Ok(None) => {
             let active_legacy: HashMap<String, Value> = GLOBAL_TELEMETRY_KEYS
                 .iter()
                 .filter_map(|key| {
@@ -594,7 +573,7 @@ pub fn snapshot_with_global_prefs(
                 if any_off {
                     merged.insert(TELEMETRY_ENABLED_KEY.to_string(), Value::Bool(false));
                 }
-                if let Err(err) = write_global_telemetry_prefs(prefs_path, &merged) {
+                if let Err(err) = write_global_telemetry_prefs(&mut store, &merged) {
                     log::warn!(
                         "Failed to persist migrated global telemetry prefs to {}: {err}",
                         prefs_path.display()
@@ -624,17 +603,11 @@ pub fn set_kv_with_global_prefs(
     let _guard = global_prefs_lock()
         .lock()
         .map_err(|_| AppError::StateLockPoisoned)?;
-    let mut map = match read_global_telemetry_prefs(prefs_path) {
-        GlobalPrefsRead::Loaded(existing) => existing,
-        GlobalPrefsRead::Missing => extract_legacy_telemetry_kv(hermes_home),
-        GlobalPrefsRead::Corrupt => {
-            let mut safe = HashMap::new();
-            safe.insert(TELEMETRY_ENABLED_KEY.to_string(), Value::Bool(false));
-            safe
-        }
-    };
+    let mut store = global_prefs_store(prefs_path);
+    let mut map = read_global_telemetry_prefs(&mut store)?
+        .unwrap_or_else(|| extract_legacy_telemetry_kv(hermes_home));
     map.insert(key, input.value);
-    write_global_telemetry_prefs(prefs_path, &map)
+    write_global_telemetry_prefs(&mut store, &map)
 }
 
 /// Remove a UI KV entry, routing `GLOBAL_TELEMETRY_KEYS` into the cross-profile
@@ -652,22 +625,12 @@ pub fn remove_kv_with_global_prefs(
     let _guard = global_prefs_lock()
         .lock()
         .map_err(|_| AppError::StateLockPoisoned)?;
-    match read_global_telemetry_prefs(prefs_path) {
-        GlobalPrefsRead::Loaded(mut existing) => {
-            existing.remove(&key);
-            write_global_telemetry_prefs(prefs_path, &existing)?;
-        }
-        GlobalPrefsRead::Missing => {
-            let mut legacy = extract_legacy_telemetry_kv(hermes_home);
-            if legacy.remove(&key).is_some() && !legacy.is_empty() {
-                write_global_telemetry_prefs(prefs_path, &legacy)?;
-            }
-        }
-        GlobalPrefsRead::Corrupt => {
-            let mut safe = HashMap::new();
-            safe.insert(TELEMETRY_ENABLED_KEY.to_string(), Value::Bool(false));
-            write_global_telemetry_prefs(prefs_path, &safe)?;
-        }
+    let mut store = global_prefs_store(prefs_path);
+    let global = read_global_telemetry_prefs(&mut store)?;
+    let migrating = global.is_none();
+    let mut map = global.unwrap_or_else(|| extract_legacy_telemetry_kv(hermes_home));
+    if map.remove(&key).is_some() && !(migrating && map.is_empty()) {
+        write_global_telemetry_prefs(&mut store, &map)?;
     }
     if !hermes_home.trim().is_empty() && db_path(hermes_home).is_file() {
         let _ = remove_kv(hermes_home, UiStoreRemoveKvInput { key, profile: None });
@@ -1596,6 +1559,103 @@ mod tests {
             Some(&Value::Bool(false))
         );
         assert!(prefs_path.is_file());
+    }
+
+    #[test]
+    fn telemetry_repairs_a_corrupt_primary_without_reviving_consent_or_stale_sqlite() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let path = dir.path().join(GLOBAL_TELEMETRY_PREFS_FILE);
+        let mirror = path.with_extension("json.good");
+        let id = "hermes.telemetry-device-id";
+        let entry = |key: &str, value| UiStoreSetKvInput {
+            key: key.into(),
+            value,
+            profile: None,
+        };
+        set_kv(home, entry(id, Value::from("legacy"))).unwrap();
+        set_kv_with_global_prefs(home, &path, entry(id, Value::from("saved"))).unwrap();
+        set_kv_with_global_prefs(home, &path, entry(TELEMETRY_ENABLED_KEY, Value::Bool(true)))
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), fs::read(&mirror).unwrap());
+
+        fs::write(&path, "{").unwrap();
+        for _ in 0..2 {
+            let snap = snapshot_with_global_prefs(home, None, &path).unwrap();
+            assert_eq!(snap.kv[id], "saved");
+            assert_eq!(snap.kv[TELEMETRY_ENABLED_KEY], false);
+        }
+        assert_eq!(fs::read(&path).unwrap(), fs::read(&mirror).unwrap());
+        remove_kv_with_global_prefs(
+            home,
+            &path,
+            UiStoreRemoveKvInput {
+                key: id.into(),
+                profile: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), fs::read(&mirror).unwrap());
+        assert!(!snapshot_with_global_prefs(home, None, &path)
+            .unwrap()
+            .kv
+            .contains_key(id));
+
+        set_kv(home, entry(id, Value::from("legacy"))).unwrap();
+        fs::remove_file(&path).unwrap();
+        let reset = snapshot_with_global_prefs(home, None, &path).unwrap();
+        assert!(!reset.kv.contains_key(id));
+        assert!(!reset.kv.contains_key(TELEMETRY_ENABLED_KEY));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn telemetry_read_errors_and_unknown_versions_block_set_and_remove() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let path = dir.path().join(GLOBAL_TELEMETRY_PREFS_FILE);
+        let mirror = path.with_extension("json.good");
+        let key = TELEMETRY_ENABLED_KEY;
+        let enable = || UiStoreSetKvInput {
+            key: key.into(),
+            value: Value::Bool(true),
+            profile: None,
+        };
+        set_kv(home, enable()).unwrap();
+        let check_blocked = || {
+            let snap = snapshot_with_global_prefs(home, None, &path).unwrap();
+            assert_eq!(snap.kv[key], false);
+            assert!(set_kv_with_global_prefs(home, &path, enable()).is_err());
+            assert!(remove_kv_with_global_prefs(
+                home,
+                &path,
+                UiStoreRemoveKvInput {
+                    key: key.into(),
+                    profile: None
+                }
+            )
+            .is_err());
+            assert_eq!(kv_value(home, key).unwrap(), Some(Value::Bool(true)));
+        };
+        fs::write(&mirror, r#"{"schemaVersion":1,"kv":{}}"#).unwrap();
+        let good = fs::read(&mirror).unwrap();
+        fs::create_dir(&path).unwrap();
+        check_blocked();
+        fs::remove_dir(&path).unwrap();
+        for contents in [
+            r#"{"schemaVersion":2,"kv":{"future":"keep"}}"#,
+            r#"{"schemaVersion":1,"kv":{"hermes.telemetry-enabled":"unknown"}}"#,
+            "null",
+        ] {
+            fs::write(&path, contents).unwrap();
+            check_blocked();
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+            assert_eq!(fs::read(&mirror).unwrap(), good);
+        }
+        fs::write(&path, "{").unwrap();
+        fs::write(&mirror, r#"{"schemaVersion":2,"kv":{}}"#).unwrap();
+        check_blocked();
+        assert_eq!(fs::read(&path).unwrap(), b"{");
     }
 
     #[test]
