@@ -1090,4 +1090,270 @@ describe("FilesRenderer, LinkRenderer, and ArtifactRenderer unified action bar",
     expect(() => fireEvent.click(printBtn)).not.toThrow();
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("deduplicates outer and inner toolbars for pdf, page, and image artifacts inside ArtifactRenderer", async () => {
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      revealInFileManager: vi.fn().mockResolvedValue(undefined),
+      openArtifactInBrowser: vi.fn().mockResolvedValue(undefined),
+      saveArtifactExport: vi.fn().mockResolvedValue("/tmp/out.pdf"),
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("/content")) {
+        return {
+          slug: "page-1",
+          version: 1,
+          path: "index.html",
+          mime_type: "text/html",
+          size_bytes: 32,
+          encoding: "utf-8",
+          content: "<h1>Hello</h1>",
+          sha256: "p1",
+        };
+      }
+      return {};
+    });
+
+    const baseArtifact = {
+      source: "published" as const,
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 1024,
+      file_count: 1,
+      created_at: "2026-12-28T00:00:00Z",
+      updated_at: "2026-12-28T00:00:00Z",
+    };
+
+    // 1. PDF artifact inside ArtifactRenderer: single 另存为 / 在访达显示 / 在浏览器打开, NO duplicate 系统打开 or inner PDF toolbar.
+    const pdfArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "pdf-1",
+      title: "季度PDF报告",
+      kind: "pdf",
+      entry_file: "report.pdf",
+      file_path: "/tmp/report.pdf",
+      versions: [{ version: 1, label: null, entry_file: "report.pdf", file_count: 1, size_bytes: 1024, sha256: "pdf1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "report.pdf", mime_type: "application/pdf", size_bytes: 1024, sha256: "pdf1" }],
+    };
+
+    const { rerender, store, qc } = renderWithProviders(
+      <ArtifactRenderer artifact={pdfArtifact} profile="default" />,
+    );
+    await screen.findByTestId("artifact-pdf-iframe");
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /在浏览器打开/ })).toHaveLength(1);
+    });
+    expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "在访达显示" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /系统打开/ })).toBeNull();
+    expect(screen.queryByText(/PDF · Range 流式预览/)).toBeNull();
+
+    // 2. Page artifact inside ArtifactRenderer: single 在浏览器打开, NO duplicate 在浏览器中打开, keeps viewport switcher.
+    const pageArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "page-1",
+      title: "互动页面",
+      kind: "page",
+      entry_file: "index.html",
+      file_path: "/tmp/index.html",
+      versions: [{ version: 1, label: null, entry_file: "index.html", file_count: 1, size_bytes: 128, sha256: "p1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "index.html", mime_type: "text/html", size_bytes: 128, sha256: "p1" }],
+    };
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={pageArtifact} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await screen.findByTestId("artifact-page-iframe");
+    expect(screen.getAllByRole("button", { name: /在浏览器.*打开/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /桌面/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /移动端 390px/ })).toBeTruthy();
+
+    // 3. Image artifact inside ArtifactRenderer: single 另存为, keeps zoom & 全屏查看.
+    const imgArtifact: ArtifactDetail = {
+      ...baseArtifact,
+      slug: "img-1",
+      title: "架构示意图",
+      kind: "image",
+      entry_file: "diagram.png",
+      file_path: "/tmp/diagram.png",
+      versions: [{ version: 1, label: null, entry_file: "diagram.png", file_count: 1, size_bytes: 2048, sha256: "i1", created_at: "2026-12-28T00:00:00Z" }],
+      current_files: [{ path: "diagram.png", mime_type: "image/png", size_bytes: 2048, sha256: "i1" }],
+    };
+    rerender(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <ArtifactRenderer artifact={imgArtifact} profile="default" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+    await screen.findByRole("button", { name: /全屏查看/ });
+    expect(screen.getAllByRole("button", { name: "另存为" })).toHaveLength(1);
+  });
+
+  it("P2-4: opens the rendered HTML entry file (not a non-HTML sibling like style.css) when switching back to 预览 on a multi-file page", async () => {
+    const openBrowserMock = vi.fn().mockResolvedValue(undefined);
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      artifactSandboxInfo: vi.fn().mockResolvedValue(SAMPLE_SANDBOX),
+      openArtifactInBrowser: openBrowserMock,
+    };
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("path=style.css")) {
+        return {
+          slug: "multi-html",
+          version: 1,
+          path: "style.css",
+          mime_type: "text/css",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "body { color: red; }",
+          sha256: "css1",
+        };
+      }
+      return {
+        slug: "multi-html",
+        version: 1,
+        path: "doc.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Doc</h1>",
+        sha256: "html1",
+      };
+    });
+
+    const multiPage: ArtifactDetail = {
+      slug: "multi-html",
+      title: "多文件网页",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 48,
+      file_count: 2,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+      versions: [{ version: 1, label: null, entry_file: "doc.html", file_count: 2, size_bytes: 48, sha256: "v1", created_at: "2026-12-29T00:00:00Z" }],
+      current_files: [
+        { path: "doc.html", mime_type: "text/html", size_bytes: 32, sha256: "html1" },
+        { path: "style.css", mime_type: "text/css", size_bytes: 16, sha256: "css1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiPage} profile="default" />);
+    await screen.findByTestId("artifact-page-iframe");
+
+    // Pick style.css (switches to 源码), then switch back to 预览 tab.
+    fireEvent.click(screen.getByRole("button", { name: "style.css" }));
+    expect(screen.getByRole("tab", { name: /源码/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: /预览/ }));
+    const iframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(iframe.src).toContain("/doc.html");
+
+    const openBtns = screen.getAllByRole("button", { name: /在浏览器.*打开/ });
+    expect(openBtns).toHaveLength(1);
+    fireEvent.click(openBtns[0]!);
+    await waitFor(() => expect(openBrowserMock).toHaveBeenCalledTimes(1));
+    expect(openBrowserMock.mock.calls[0]?.[0]).toContain("/doc.html");
+    expect(openBrowserMock.mock.calls[0]?.[0]).not.toContain("/style.css");
+  });
+
+  it("P2-2: in non-sandbox / Gateway Webapp mode, switching back to 预览 after selecting style.css renders doc.html instead of raw CSS", async () => {
+    window.__HERMES_RUNTIME__ = { platform: "web", connectionMode: "local", backendReady: true };
+    delete window.hermesDesktop;
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.includes("path=style.css")) {
+        return {
+          slug: "webapp-html",
+          version: 1,
+          path: "style.css",
+          mime_type: "text/css",
+          size_bytes: 20,
+          encoding: "utf-8",
+          content: "body { color: red; }",
+          sha256: "css1",
+        };
+      }
+      return {
+        slug: "webapp-html",
+        version: 1,
+        path: "doc.html",
+        mime_type: "text/html",
+        size_bytes: 32,
+        encoding: "utf-8",
+        content: "<h1>Rendered HTML Entry</h1>",
+        sha256: "html1",
+      };
+    });
+
+    const multiPage: ArtifactDetail = {
+      slug: "webapp-html",
+      title: "Webapp 多文件页面",
+      kind: "page",
+      source: "published",
+      icon: null,
+      summary: null,
+      project: null,
+      session_id: null,
+      session_title: null,
+      profile: "default",
+      entry_file: "doc.html",
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 52,
+      file_count: 2,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+      versions: [{ version: 1, label: null, entry_file: "doc.html", file_count: 2, size_bytes: 52, sha256: "v1", created_at: "2026-12-29T00:00:00Z" }],
+      current_files: [
+        { path: "doc.html", mime_type: "text/html", size_bytes: 32, sha256: "html1" },
+        { path: "style.css", mime_type: "text/css", size_bytes: 20, sha256: "css1" },
+      ],
+    };
+
+    renderWithProviders(<ArtifactRenderer artifact={multiPage} profile="default" />);
+    const initialIframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(initialIframe.getAttribute("srcdoc")).toContain("Rendered HTML Entry");
+
+    // Select style.css (switches to 源码), then switch back to 预览 -> iframe MUST render doc.html, NOT CSS!
+    fireEvent.click(screen.getByRole("button", { name: "style.css" }));
+    expect(await screen.findByText(/body \{ color: red; \}/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /预览/ }));
+    const backIframe = (await screen.findByTestId("artifact-page-iframe")) as HTMLIFrameElement;
+    expect(backIframe.getAttribute("srcdoc")).toContain("Rendered HTML Entry");
+    expect(backIframe.getAttribute("srcdoc")).not.toContain("body { color: red; }");
+  });
 });

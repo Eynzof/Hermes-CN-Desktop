@@ -27,7 +27,7 @@ import { deleteJSON, fetchJSON, postJSON } from "@/lib/transport";
 import { ArtifactsLibrary } from "./artifacts-library";
 
 function renderLibrary(initialUrl = "/artifacts") {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialUrl]}>
@@ -902,5 +902,373 @@ describe("ArtifactsLibrary (/artifacts)", () => {
     await waitFor(() => {
       expect((screen.getByLabelText("切换产物版本") as HTMLSelectElement).value).toBe("3");
     });
+  });
+
+  it("paginates >100 artifacts via limit+offset Load More, resets on filter change without stale page bleed, and isolates pagination cache across profiles", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const makeBatch = (prefix: string, start: number, count: number, profile: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const n = start + idx + 1;
+        return {
+          slug: `${prefix}-item-${n}`,
+          title: `${prefix} 产物 #${n}`,
+          kind: "markdown" as const,
+          source: "published" as const,
+          icon: "doc",
+          summary: `第 ${n} 条摘要`,
+          project: prefix === "work" ? "work-proj" : "main-proj",
+          session_id: null,
+          session_title: null,
+          profile,
+          entry_file: `doc-${n}.md`,
+          file_path: null,
+          url: null,
+          language: null,
+          current_version: 1,
+          version_count: 1,
+          size_bytes: 128,
+          file_count: 1,
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+        };
+      });
+
+    const requestedPaths: string[] = [];
+    const deferredRef: { resolve: (() => void) | null } = { resolve: null };
+    let deferSecondPageOnce = false;
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-29",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const profile = url.searchParams.get("profile") ?? "default";
+        const source = url.searchParams.get("source");
+
+        if (profile === "work") {
+          const sliceCount = Math.max(0, Math.min(limit, 3 - offset));
+          return {
+            items: makeBatch("work", offset, sliceCount, "work"),
+            total: 3,
+            projects: ["work-proj"],
+            counts_by_kind: { markdown: 3 },
+            indexed_at: null,
+          };
+        }
+
+        if (source === "auto") {
+          return {
+            items: makeBatch("auto", 0, 2, "default"),
+            total: 2,
+            projects: ["main-proj"],
+            counts_by_kind: { markdown: 2 },
+            indexed_at: null,
+          };
+        }
+
+        const total = 125;
+        const sliceCount = Math.max(0, Math.min(limit, total - offset));
+        const response = {
+          items: makeBatch("def", offset, sliceCount, "default"),
+          total,
+          projects: ["main-proj"],
+          counts_by_kind: { markdown: total },
+          indexed_at: null,
+        };
+        if (deferSecondPageOnce && offset > 0) {
+          deferSecondPageOnce = false;
+          return new Promise((resolve) => {
+            deferredRef.resolve = () => resolve(response);
+          });
+        }
+        return response;
+      }
+      return {};
+    });
+
+    renderLibrary();
+
+    // Page 1: 50 items loaded out of 125, Load More visible.
+    expect(await screen.findByTestId("artifact-gallery-card-def-item-1")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-def-item-50")).toBeTruthy();
+    expect(screen.queryByTestId("artifact-gallery-card-def-item-51")).toBeNull();
+    expect(screen.getByTestId("artifacts-pagination-footer").textContent).toContain("50");
+    expect(screen.getByTestId("artifacts-pagination-footer").textContent).toContain("125");
+
+    // Page 2: Load More -> offset=50 -> 100 items loaded.
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-def-item-100")).toBeTruthy();
+    expect(screen.getByTestId("artifacts-pagination-footer").textContent).toContain("100");
+
+    // Page 3: Load More -> offset=100 -> breaks 100 limit and loads item #125!
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-def-item-125")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifacts-load-more-btn")).toBeNull();
+    });
+    expect(requestedPaths.some((p) => p.includes("offset=0") && p.includes("profile=default"))).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("offset=50") && p.includes("profile=default"))).toBe(true);
+    expect(requestedPaths.some((p) => p.includes("offset=100") && p.includes("profile=default"))).toBe(true);
+
+    // Filter switch resets offset=0 and never mixes stale results.
+    fireEvent.click(screen.getByRole("button", { name: "自动收纳" }));
+    expect(await screen.findByTestId("artifact-gallery-card-auto-item-1")).toBeTruthy();
+    expect(screen.queryByTestId("artifact-gallery-card-def-item-125")).toBeNull();
+    expect(requestedPaths.some((p) => p.includes("source=auto") && p.includes("offset=0"))).toBe(true);
+
+    // Switch to uncached "已发布" filter (starts at page 1 of 125), start deferred page 2,
+    // then switch profile to "work" BEFORE stale page 2 resolves.
+    fireEvent.click(screen.getByRole("button", { name: "已发布" }));
+    expect(await screen.findByTestId("artifact-gallery-card-def-item-50")).toBeTruthy();
+    deferSecondPageOnce = true;
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    await waitFor(() => expect(deferredRef.resolve).not.toBeNull());
+
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+
+    expect(await screen.findByTestId("artifact-gallery-card-work-item-1")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-work-item-3")).toBeTruthy();
+    expect(screen.queryByTestId("artifact-gallery-card-def-item-1")).toBeNull();
+    expect(requestedPaths.some((p) => p.includes("offset=0") && p.includes("profile=work"))).toBe(true);
+
+    deferredRef.resolve?.();
+    await waitFor(() => {
+      expect(screen.queryByTestId("artifact-gallery-card-def-item-51")).toBeNull();
+      expect(screen.getByTestId("artifact-gallery-card-work-item-3")).toBeTruthy();
+    });
+  });
+
+  it("surfaces Load More pagination error cleanly and retries without losing page 1", async () => {
+    let shouldFailSecondPage = true;
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-29",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        if (offset > 0 && shouldFailSecondPage) {
+          throw new Error("HTTP 503: temporary index busy");
+        }
+        return {
+          items: [
+            {
+              slug: offset === 0 ? "page1-a" : "page2-b",
+              title: offset === 0 ? "第一页产物" : "第二页产物",
+              kind: "markdown",
+              source: "published",
+              icon: "doc",
+              summary: "摘要",
+              project: null,
+              session_id: null,
+              session_title: null,
+              profile: "default",
+              entry_file: "doc.md",
+              file_path: null,
+              url: null,
+              language: null,
+              current_version: 1,
+              version_count: 1,
+              size_bytes: 64,
+              file_count: 1,
+              created_at: "2026-12-29T00:00:00Z",
+              updated_at: "2026-12-29T00:00:00Z",
+            },
+          ],
+          total: 2,
+          projects: [],
+          counts_by_kind: { markdown: 2 },
+          indexed_at: null,
+        };
+      }
+      return {};
+    });
+
+    renderLibrary();
+    expect(await screen.findByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByText(/加载更多失败.*temporary index busy/)).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
+
+    shouldFailSecondPage = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试加载更多" }));
+    expect(await screen.findByTestId("artifact-gallery-card-page2-b")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-page1-a")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("artifacts-load-more-btn")).toBeNull());
+  });
+
+  it("P1-2 & P2-5: disables Load More during post-delete refetch (preserves #101 & removes #65) and resets project filter synchronously on profile switch", async () => {
+    setExplicitProfileRouting(true);
+    getDefaultStore().set(activeProfileAtom, "default");
+
+    const allSlugs = Array.from({ length: 125 }, (_, idx) => `art-${idx + 1}`);
+    const makeSummary = (slug: string, project: string, profile: string) => ({
+      slug,
+      title: `产物 ${slug}`,
+      kind: "markdown" as const,
+      source: "published" as const,
+      icon: "doc",
+      summary: `摘要 ${slug}`,
+      project,
+      session_id: null,
+      session_title: null,
+      profile,
+      entry_file: `${slug}.md`,
+      file_path: null,
+      url: null,
+      language: null,
+      current_version: 1,
+      version_count: 1,
+      size_bytes: 64,
+      file_count: 1,
+      created_at: "2026-12-29T00:00:00Z",
+      updated_at: "2026-12-29T00:00:00Z",
+    });
+
+    let deleted65 = false;
+    let deferPostDeletePage0 = false;
+    const deferredPage0Ref: { resolve: (() => void) | null } = { resolve: null };
+    const requestedPaths: string[] = [];
+
+    vi.mocked(fetchJSON).mockImplementation(async (path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith("/api/status")) {
+        return {
+          version: "1.0.8",
+          release_date: "2026-12-29",
+          gateway_running: true,
+          gateway_state: "running",
+          gateway_exit_reason: null,
+          gateway_updated_at: null,
+          active_sessions: 0,
+          capabilities: { artifacts: true, report_export: false },
+        };
+      }
+      if (path.startsWith("/api/artifacts?")) {
+        const url = new URL(`http://local${path}`);
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const profile = url.searchParams.get("profile") ?? "default";
+
+        if (profile === "work") {
+          return {
+            items: [makeSummary("work-only", "proj-work", "work")],
+            total: 1,
+            projects: ["proj-work"],
+            counts_by_kind: { markdown: 1 },
+            indexed_at: null,
+          };
+        }
+
+        const currentSlugs = deleted65 ? allSlugs.filter((slug) => slug !== "art-65") : allSlugs;
+        const slice = currentSlugs.slice(offset, offset + limit);
+        const resp = {
+          items: slice.map((slug) => makeSummary(slug, "proj-a", "default")),
+          total: currentSlugs.length,
+          projects: ["proj-a"],
+          counts_by_kind: { markdown: currentSlugs.length },
+          indexed_at: null,
+        };
+        if (deferPostDeletePage0 && offset === 0) {
+          deferPostDeletePage0 = false;
+          return new Promise((resolve) => {
+            deferredPage0Ref.resolve = () => resolve(resp);
+          });
+        }
+        return resp;
+      }
+      if (path.startsWith("/api/artifacts/art-65/versions/1/content")) {
+        return {
+          slug: "art-65",
+          version: 1,
+          path: "art-65.md",
+          mime_type: "text/markdown",
+          size_bytes: 16,
+          encoding: "utf-8",
+          content: "# 65",
+          sha256: "s65",
+        };
+      }
+      if (path.startsWith("/api/artifacts/art-65")) {
+        return {
+          ...makeSummary("art-65", "proj-a", "default"),
+          versions: [{ version: 1, label: null, entry_file: "art-65.md", file_count: 1, size_bytes: 16, sha256: "s65", created_at: "2026-12-29T00:00:00Z" }],
+          current_files: [{ path: "art-65.md", mime_type: "text/markdown", size_bytes: 16, sha256: "s65" }],
+        };
+      }
+      return {};
+    });
+
+    vi.mocked(deleteJSON).mockImplementation(async () => {
+      deleted65 = true;
+      deferPostDeletePage0 = true;
+      return { deleted: true, slug: "art-65" } as never;
+    });
+
+    renderLibrary();
+    expect(await screen.findByTestId("artifact-gallery-card-art-50")).toBeTruthy();
+
+    // Load page 2 (items 51..100).
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+    expect(await screen.findByTestId("artifact-gallery-card-art-100")).toBeTruthy();
+
+    // Delete item #65 -> triggers post-delete refetch starting at offset=0 (held pending).
+    fireEvent.click(screen.getByTestId("artifact-gallery-card-art-65"));
+    fireEvent.click(await screen.findByRole("button", { name: "删除产物" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(deferredPage0Ref.resolve).not.toBeNull());
+
+    // P1-2: While refetch is in flight, Load More MUST be disabled so refetch is never cancelled!
+    const loadMoreDuringRefetch = screen.getByTestId("artifacts-load-more-btn") as HTMLButtonElement;
+    expect(loadMoreDuringRefetch.disabled).toBe(true);
+    fireEvent.click(loadMoreDuringRefetch);
+    expect(requestedPaths.some((p) => p.includes("offset=100"))).toBe(false);
+
+    // Let post-delete refetch finish, then load final page -> full 124-item set includes #101 & #125, excludes #65.
+    deferredPage0Ref.resolve?.();
+    await waitFor(() => expect(screen.queryByTestId("artifact-gallery-card-art-65")).toBeNull());
+    await waitFor(() => expect((screen.getByTestId("artifacts-load-more-btn") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("artifacts-load-more-btn"));
+
+    expect(await screen.findByTestId("artifact-gallery-card-art-125")).toBeTruthy();
+    expect(screen.getByTestId("artifact-gallery-card-art-101")).toBeTruthy();
+    expect(screen.queryByTestId("artifact-gallery-card-art-65")).toBeNull();
+
+    // P2-5: Select project filter on default, then switch to work -> first work request MUST NOT carry project=proj-a!
+    fireEvent.change(screen.getByLabelText("按项目筛选"), { target: { value: "proj-a" } });
+    await waitFor(() => expect(requestedPaths.some((p) => p.includes("project=proj-a") && p.includes("profile=default"))).toBe(true));
+
+    requestedPaths.length = 0;
+    getDefaultStore().set(activeProfileAtom, "work");
+    advanceProfileSwitchGeneration();
+    expect(await screen.findByTestId("artifact-gallery-card-work-only")).toBeTruthy();
+    expect(requestedPaths.some((p) => p.includes("profile=work") && p.includes("project=proj-a"))).toBe(false);
+    expect((screen.getByLabelText("按项目筛选") as HTMLSelectElement).value).toBe("");
   });
 });

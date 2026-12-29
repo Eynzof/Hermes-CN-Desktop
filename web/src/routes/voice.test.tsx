@@ -79,6 +79,8 @@ describe("VoiceSettingsView", () => {
     expect(html).toContain("需要 ELEVENLABS_API_KEY");
     expect(html).toContain("Rachel (premade)");
     expect(html).toContain("保存配置");
+    expect(html).toContain('data-testid="voice-clear-stt-key"');
+    expect(html).not.toContain('data-testid="voice-clear-tts-key"');
   });
 
   it("prefers schema-declared options over the hardcoded snapshot", () => {

@@ -7,30 +7,27 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChatArchiveIcon,
-  ChatAttachIcon,
   ChatCopyIcon,
   ChatDeleteIcon,
   ChatEditIcon,
   ChatMoreIcon,
   CtrlArrowUpIcon,
   CtrlCloseIcon,
-  DocUploadIcon,
   ImResetIcon,
   SysHelpIcon,
 } from "@hermes/icons";
-import { Button, CopyButton, LoadingState, Textarea } from "@hermes/shared-ui";
+import { Button, LoadingState, Textarea } from "@hermes/shared-ui";
 import { MarkdownText } from "@/components/chat/markdown-renderer";
-import { isRemoteConnection } from "@/lib/transport";
 import {
-  $boardSlug,
   addComment,
   boardKeyPrefix,
+  boardsKey,
   deleteTask,
   estimateTask,
   fetchLog,
   fetchProfiles,
   fetchTask,
-  KANBAN_ATTACHMENT_MAX_BYTES,
+  getBoardEpoch,
   logKey,
   patchTask,
   profilesKey,
@@ -40,22 +37,37 @@ import {
   uploadAttachment,
   useKanbanScope,
 } from "@/lib/kanban/api";
-import { ago, compactNumber, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
+import { ago, duration, errText, isAdminSummary, isLockedTarget, shortId } from "@/lib/kanban/format";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import { useConfirm } from "@/lib/use-confirm";
 import { useAtomValue } from "@/lib/kanban/store";
 import { columnLabel, K, lockedReason } from "@/lib/kanban/text";
 import { kanbanNotify } from "@/lib/kanban/toast";
 import {
   SEVERITY_TONE,
-  type Diagnostic,
-  type DiagnosticAction,
-  type KanbanAttachment,
-  type KanbanEvent,
   type KanbanTaskDetail,
-  type TaskEstimate,
   type WorkerLog,
 } from "@/lib/kanban/types";
+import {
+  useKanbanBoardOwnership,
+  type BoardOwnershipSnapshot,
+  type KanbanBoardOwnership,
+} from "./board-ownership";
+import {
+  $pendingTaskDeletes,
+  captureTaskIdentity,
+  isTaskDeleteLocked,
+  reconcileBoardCachesFromDetail,
+  releaseTaskDeleteLocks,
+  singleTaskDeleteConfirmSpec,
+  taskDeleteLockKey,
+  tryAcquireTaskDeleteLocks,
+  verifyTaskDetailBeforeDelete,
+} from "./delete-confirm";
+import { eventText } from "./event-text";
+export { eventText } from "./event-text";
 import { ModelOverrideField, overridePatch } from "./model-override";
+import { AttachmentsSection, Diagnostics, EstimateSection, WorkspaceValue } from "./task-drawer-sections";
 import {
   Avatar,
   Callout,
@@ -71,74 +83,6 @@ import {
 } from "./primitives";
 import { askCompletionNote, keptResult, needsCompletionNote, useDefaultAssignee } from "./hooks";
 import s from "./kanban.module.css";
-
-/** task_events 一行 → 给人看的一句话；不认识的种类退回“种类 + key=value”。 */
-export function eventText(event: KanbanEvent): { detail?: string; label: string } {
-  let p: Record<string, unknown> = {};
-  if (typeof event.payload === "string" && event.payload) {
-    try {
-      p = JSON.parse(event.payload) as Record<string, unknown>;
-    } catch {
-      return { label: event.kind.replace(/_/g, " "), detail: event.payload };
-    }
-  } else if (event.payload && typeof event.payload === "object") {
-    p = event.payload as Record<string, unknown>;
-  }
-  const str = (key: string): null | string => {
-    const value = p[key];
-    return typeof value === "string" && value ? value : null;
-  };
-  const col = (key: string) => {
-    const value = str(key);
-    return value ? columnLabel(value) : null;
-  };
-  switch (event.kind) {
-    case "created":
-      return { label: K.evtCreated(col("status") ?? "", str("assignee") ?? "") };
-    case "status": {
-      const reason = str("reason");
-      return {
-        label: K.evtMovedTo(col("status") ?? "?"),
-        detail: reason === "parent_reopened" ? K.evtParentReopened(str("parent") ?? "") : (reason ?? undefined),
-      };
-    }
-    case "assigned": {
-      const assignee = str("assignee");
-      return { label: assignee ? K.evtAssignedTo(assignee) : K.evtUnassigned };
-    }
-    case "commented":
-      return { label: K.evtCommentBy(str("author") ?? K.someone) };
-    case "claimed":
-      return { label: str("source_status") === "review" ? K.evtClaimedReview : K.evtClaimedWorker };
-    case "spawned":
-      return { label: K.evtWorkerStarted, detail: p.pid != null ? `pid ${String(p.pid)}` : undefined };
-    case "completed":
-      return { label: K.evtCompleted };
-    case "blocked":
-      return { label: K.evtBlocked, detail: str("reason") ?? undefined };
-    case "unblocked":
-      return { label: K.evtUnblocked(col("status") ?? "") };
-    case "reclaimed":
-      return { label: K.evtReclaimed, detail: str("reason") ?? undefined };
-    case "specified":
-      return { label: K.evtSpecified };
-    case "promoted":
-      return { label: K.evtPromoted };
-    case "scheduled":
-      return { label: K.evtScheduled, detail: str("reason") ?? undefined };
-    case "archived":
-      return { label: K.evtArchived };
-    case "reprioritized":
-      return { label: K.evtReprioritized(String(p.priority ?? "?")) };
-    default: {
-      const detail = Object.entries(p)
-        .filter(([, value]) => value != null && typeof value !== "object")
-        .map(([key, value]) => `${key}=${String(value)}`)
-        .join(" ");
-      return { label: event.kind.replace(/_/g, " "), detail: detail || undefined };
-    }
-  }
-}
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -162,64 +106,6 @@ function MetaRow({ children, label }: { children: ReactNode; label: string }) {
     <Section label={label}>
       <div className={s.metaValue}>{children}</div>
     </Section>
-  );
-}
-
-function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path: string }) {
-  return (
-    <div className={s.workspaceValue}>
-      <div className={s.workspaceText}>
-        {kind && kind !== "dir" ? <span className={s.chip}>{kind}</span> : null}
-        <span className={s.mono}>{path}</span>
-      </div>
-      <CopyButton text={path} variant="ghost" size="xs" aria-label="复制路径" copiedLabel="已复制">
-        复制
-      </CopyButton>
-    </div>
-  );
-}
-
-function Diagnostics({ items, onReclaim, onUnblock }: { items: Diagnostic[]; onReclaim: () => void; onUnblock: () => void }) {
-  const act = (action: DiagnosticAction) => {
-    if (action.kind === "reclaim") onReclaim();
-    else if (action.kind === "unblock") onUnblock();
-    else if (action.kind === "cli_hint") {
-      void copyText(String(action.payload?.command ?? action.label));
-      kanbanNotify({ kind: "info", message: K.commandCopied });
-    }
-  };
-  return (
-    <div className={s.stack}>
-      {items.map((diag) => {
-        const actions = diag.actions.filter(
-          (action) => action.kind === "reclaim" || action.kind === "unblock" || action.kind === "cli_hint",
-        );
-        return (
-          <Callout
-            key={`${diag.kind}-${diag.last_seen_at}`}
-            title={`${diag.title}${diag.count > 1 ? ` ×${diag.count}` : ""}`}
-            tone={SEVERITY_TONE[diag.severity]}
-          >
-            <p className={s.preWrap}>{diag.detail}</p>
-            {actions.length > 0 ? (
-              <div className={s.row}>
-                {actions.map((action) => (
-                  <Button
-                    key={`${action.kind}-${action.label}`}
-                    size="xs"
-                    variant={action.suggested ? "soft" : "outline"}
-                    onClick={() => act(action)}
-                    leadingIcon={action.kind === "cli_hint" ? <ChatCopyIcon size={12} /> : undefined}
-                  >
-                    {action.label}
-                  </Button>
-                ))}
-              </div>
-            ) : null}
-          </Callout>
-        );
-      })}
-    </div>
   );
 }
 
@@ -253,6 +139,11 @@ function AssigneeMenu({ current, onReassign }: { current: null | string | undefi
   );
 }
 
+interface RequeueContext {
+  snapshot: BoardOwnershipSnapshot;
+  taskId: string;
+}
+
 /**
  * 评论框。任务在运行时执行进程会轮询评论，几秒内把新备注并进当前回合；
  * “附带备注重新入队”则是发备注并收回，让任务带着备注从头再跑。
@@ -263,26 +154,36 @@ function CommentComposer({
   pending,
   running,
 }: {
-  onRequeue?: () => Promise<unknown>;
-  onSubmit: (body: string) => Promise<unknown>;
+  onRequeue?: (context: RequeueContext) => Promise<boolean>;
+  onSubmit: (body: string) => Promise<RequeueContext>;
   pending: boolean;
   running?: boolean;
 }) {
   const [body, setBody] = useState("");
-  const [postedNote, setPostedNote] = useState("");
+  const [posted, setPosted] = useState<{ context: RequeueContext; note: string } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const trimmed = body.trim();
-  const alreadyPosted = !!postedNote && postedNote === trimmed;
+  const alreadyPosted = Boolean(posted && posted.note === trimmed);
   const submit = async (requeue = false) => {
     if (!trimmed || pending || (alreadyPosted && !requeue)) return;
     try {
-      // Posting a note and reclaiming its task are separate writes. Retry only the missing one.
-      if (!alreadyPosted) await onSubmit(trimmed);
+      // Posting a note and reclaiming its task are separate writes. Carry the exact
+      // (taskId, boardSnapshot) captured before commenting through both steps and retries.
+      const context = alreadyPosted ? posted!.context : await onSubmit(trimmed);
+      if (!mountedRef.current) return;
       if (requeue && onRequeue) {
-        setPostedNote(trimmed);
-        await onRequeue();
+        setPosted({ context, note: trimmed });
+        const reclaimed = await onRequeue(context);
+        if (!mountedRef.current || !reclaimed) return;
       }
-      setPostedNote("");
-      setBody((current) => current === body ? "" : current);
+      setPosted(null);
+      setBody((current) => (current === body ? "" : current));
     } catch {
       // The mutation reports the error. Keep the draft available for retry.
     }
@@ -374,133 +275,6 @@ function DescriptionSection({ body, onSave }: { body: null | string | undefined;
   );
 }
 
-/**
- * 附件：上传到内核；本机内核时点文件名在 Finder / 资源管理器里选中它。不直接用系统
- * 程序打开：附件可能是智能体上传的可执行文件（.exe / .cmd / .command …）。
- */
-function AttachmentsSection({
-  attachments,
-  onUpload,
-  pending,
-}: {
-  attachments: KanbanAttachment[];
-  onUpload: (file: File) => void;
-  pending: boolean;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const canOpen = !isRemoteConnection() && typeof window.hermesDesktop?.revealKanbanAttachment === "function";
-  return (
-    <Section
-      label={K.attachments(attachments.length)}
-      action={
-        <>
-          <input
-            hidden
-            type="file"
-            ref={fileRef}
-            aria-label={K.uploadAttachment}
-            data-testid="kanban-attachment-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file) return;
-              if (file.size > KANBAN_ATTACHMENT_MAX_BYTES) {
-                kanbanNotify({
-                  kind: "warning",
-                  message: K.attachmentTooLarge(file.name, KANBAN_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
-                });
-                return;
-              }
-              onUpload(file);
-            }}
-          />
-          <button
-            type="button"
-            className={s.iconButton}
-            aria-label={K.uploadAttachment}
-            title={K.uploadAttachment}
-            disabled={pending}
-            onClick={() => fileRef.current?.click()}
-          >
-            <DocUploadIcon size={12} />
-          </button>
-        </>
-      }
-    >
-      {attachments.length > 0 ? (
-        <ul className={s.attachmentList}>
-          {attachments.map((attachment) => {
-            const path = attachment.stored_path?.trim();
-            return (
-              <li key={attachment.id}>
-                <button
-                  type="button"
-                  className={s.linkButton}
-                  title={canOpen ? K.revealAttachment(attachment.filename) : attachment.filename}
-                  disabled={!canOpen || !path}
-                  onClick={() => {
-                    if (path) {
-                      void window.hermesDesktop?.revealKanbanAttachment?.({ path }).catch((err) =>
-                        kanbanNotify({ kind: "error", message: errText(err) }),
-                      );
-                    }
-                  }}
-                >
-                  <ChatAttachIcon size={12} aria-hidden="true" />
-                  <span className={s.truncate}>{attachment.filename}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className={s.muted}>{K.noAttachments}</p>
-      )}
-    </Section>
-  );
-}
-
-/** 用辅助模型粗估 token 数和复杂度（从不估钱）。会调模型，所以要点了才发。 */
-function EstimateSection({ id }: { id: string }) {
-  const [result, setResult] = useState<null | TaskEstimate>(null);
-  const est = useMutation({
-    mutationFn: () => estimateTask(id),
-    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: (r) => {
-      if (r.ok) setResult(r);
-      else kanbanNotify({ kind: "warning", message: r.reason || K.couldNotEstimate });
-    },
-  });
-  useEffect(() => setResult(null), [id]);
-  return (
-    <Section label={K.estimate}>
-      {result?.ok ? (
-        <div className={s.stack}>
-          <div className={s.row}>
-            <span className={s.strongNumber}>
-              ~{compactNumber(result.est_tokens)} {K.tokUnit}
-            </span>
-            {result.complexity ? <span className={s.muted}>· {K.complexity[result.complexity] ?? result.complexity}</span> : null}
-            <Button size="xs" variant="ghost" loading={est.isPending} onClick={() => est.mutate()}>
-              {K.reEstimate}
-            </Button>
-          </div>
-          {result.rationale ? <p className={s.hint}>{result.rationale}</p> : null}
-        </div>
-      ) : (
-        <div className={s.row}>
-          <Button size="xs" variant="outline" loading={est.isPending} disabled={est.isPending} onClick={() => est.mutate()}>
-            {est.isPending ? K.estimating : K.estimateEffort}
-          </Button>
-          <span className={s.hint} title={K.estimateTipLong}>
-            {K.makesModelCall}
-          </span>
-        </div>
-      )}
-    </Section>
-  );
-}
-
 function LinkChips({ ids, linkTitles, onOpen }: { ids: string[]; linkTitles: Map<string, string>; onOpen: (id: string) => void }) {
   return (
     <div className={s.chips}>
@@ -530,8 +304,8 @@ function FeedTabs({
   commentPending: boolean;
   detail: KanbanTaskDetail;
   log: null | WorkerLog;
-  onComment: (body: string) => Promise<unknown>;
-  onRequeue: () => Promise<unknown>;
+  onComment: (body: string) => Promise<RequeueContext>;
+  onRequeue: (context: RequeueContext) => Promise<boolean>;
   running: boolean;
 }) {
   const [selectedTab, setTab] = useState<FeedTab>("comments");
@@ -640,89 +414,290 @@ function FeedTabs({
 }
 
 export function TaskDrawer({
+  archived = false,
+  boardSlug,
   columns,
   id,
   onClose,
   onOpen,
+  ownership,
 }: {
+  archived?: boolean;
+  boardSlug?: string;
   columns: string[];
   id: null | string;
   onClose: () => void;
   onOpen: (id: string) => void;
+  ownership?: KanbanBoardOwnership;
 }) {
   const qc = useQueryClient();
   const scope = useKanbanScope();
-  const slug = useAtomValue($boardSlug);
   const defaultAssignee = useDefaultAssignee();
+  const { confirm } = useConfirm();
+  const pendingTaskDeletes = useAtomValue($pendingTaskDeletes);
+  const boardOwnership = useKanbanBoardOwnership(boardSlug, ownership);
+  const effectiveBoardSlug = boardOwnership.boardSlug;
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const confirmingDeleteRef = useRef(false);
+  const archivedViewGenRef = useRef(0);
+  const prevArchivedRef = useRef(archived);
+  if (prevArchivedRef.current !== archived) {
+    prevArchivedRef.current = archived;
+    archivedViewGenRef.current += 1;
+  }
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底。
-  const { data: detail, error } = useQuery({
-    enabled: !!id,
-    queryFn: () => fetchTask(id!),
-    queryKey: taskKey(scope, slug, id ?? ""),
+  // 事件流负责即时失效，这里的间隔只是没有事件流时的兜底；归属看板未解析或已移除前不发请求。
+  const detailQuery = useQuery({
+    enabled: Boolean(id) && Boolean(effectiveBoardSlug) && boardOwnership.boardPresent,
+    queryFn: async () => {
+      const targetId = id!;
+      const targetBoard = effectiveBoardSlug;
+      const startEpoch = getBoardEpoch(targetBoard);
+      const data = await fetchTask(targetId, targetBoard);
+      if (getBoardEpoch(targetBoard) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      reconcileBoardCachesFromDetail(qc, scope, targetBoard, data);
+      return data;
+    },
+    queryKey: taskKey(scope, effectiveBoardSlug, id ?? ""),
     refetchInterval: 30_000,
   });
+  const detail = detailQuery.isPlaceholderData ? undefined : detailQuery.data;
+  const error = detailQuery.error;
   const task = detail?.task;
   const running = task?.status === "running";
   const { data: log } = useQuery({
-    enabled: !!id,
-    queryFn: () => fetchLog(id!),
-    queryKey: logKey(scope, slug, id ?? ""),
+    enabled: Boolean(id) && Boolean(effectiveBoardSlug) && boardOwnership.boardPresent,
+    queryFn: async () => {
+      const targetId = id!;
+      const targetBoard = effectiveBoardSlug;
+      const startEpoch = getBoardEpoch(targetBoard);
+      const data = await fetchLog(targetId, targetBoard);
+      if (getBoardEpoch(targetBoard) !== startEpoch) {
+        throw new Error("看板状态已更新，正在重新加载。");
+      }
+      return data;
+    },
+    queryKey: logKey(scope, effectiveBoardSlug, id ?? ""),
     refetchInterval: running ? 3_000 : 15_000,
   });
 
-  const invalidate = () => {
-    void qc.invalidateQueries({ queryKey: taskKey(scope, slug, id!) });
+  const invalidate = (targetBoardSlug = effectiveBoardSlug, targetId = id) => {
+    if (targetBoardSlug && targetId) {
+      void qc.invalidateQueries({ queryKey: taskKey(scope, targetBoardSlug, targetId) });
+    }
     void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
   };
 
-  // 乐观改状态；内核拒绝（工作流不允许）时回滚并提示。
+  const requireOwnership = (): BoardOwnershipSnapshot => {
+    const snapshot = boardOwnership.capture();
+    if (!snapshot) throw new Error("无法确认当前看板归属，操作已取消。");
+    return snapshot;
+  };
+
+  // 乐观改状态；内核拒绝（工作流不允许）时仅在同一看板代次且乐观值仍生效时回滚，全程按具体 boardSlug 隔离。
   const moveMut = useMutation({
-    mutationFn: ({ result, status }: { result?: string; status: string }) =>
-      patchTask(id!, result ? { result, status } : { status }),
-    onMutate: async ({ status }) => {
-      await qc.cancelQueries({ queryKey: taskKey(scope, slug, id!) });
-      const previous = qc.getQueryData<KanbanTaskDetail>(taskKey(scope, slug, id!));
-      if (previous) qc.setQueryData(taskKey(scope, slug, id!), { ...previous, task: { ...previous.task, status } });
-      return { previous };
+    mutationFn: ({
+      result,
+      snapshot,
+      status,
+      taskId,
+    }: {
+      result?: string;
+      snapshot: BoardOwnershipSnapshot;
+      status: string;
+      taskId: string;
+    }) => patchTask(taskId, result ? { result, status } : { status }, snapshot.boardSlug),
+    onMutate: async ({ snapshot, status, taskId }) => {
+      const targetBoardSlug = snapshot.boardSlug;
+      const key = taskKey(scope, targetBoardSlug, taskId);
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
+      await qc.cancelQueries({ queryKey: key });
+      if (getBoardEpoch(targetBoardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
+      const previous = qc.getQueryData<KanbanTaskDetail>(key);
+      if (!previous) {
+        return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
+      }
+      const applied = qc.setQueryData<KanbanTaskDetail>(key, { ...previous, task: { ...previous.task, status } });
+      return { applied: Boolean(applied), key, optimistic: applied, previous, snapshot };
     },
-    onError: (err, _status, context) => {
-      if (context?.previous) qc.setQueryData(taskKey(scope, slug, id!), context.previous);
+    onError: (err, _vars, context) => {
+      if (
+        context?.applied &&
+        context.previous &&
+        getBoardEpoch(context.snapshot.boardSlug) === context.snapshot.epoch &&
+        boardOwnership.isValid(context.snapshot) &&
+        qc.getQueryData<KanbanTaskDetail>(context.key) === context.optimistic
+      ) {
+        qc.setQueryData(context.key, context.previous);
+      }
       kanbanNotify({ kind: "error", message: errText(err) });
     },
-    onSettled: invalidate,
+    onSettled: (_data, _err, vars) => {
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !boardOwnership.isValid(vars.snapshot)) {
+        return;
+      }
+      invalidate(vars.snapshot.boardSlug, vars.taskId);
+    },
   });
 
-  const mutate = (fn: () => Promise<unknown>, onDone?: () => void) => () =>
-    fn().then(
+  const mutate = (fn: (targetBoardSlug: string) => Promise<unknown>, onDone?: () => void) => () => {
+    const snapshot = boardOwnership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
+      return Promise.resolve();
+    }
+    const targetId = currentIdRef.current;
+    return fn(snapshot.boardSlug).then(
       () => {
-        invalidate();
-        onDone?.();
+        invalidate(snapshot.boardSlug, targetId);
+        if (boardOwnership.isValid(snapshot)) onDone?.();
       },
       (err: unknown) => kanbanNotify({ kind: "error", message: errText(err) }),
     );
+  };
 
   const commentMut = useMutation({
-    mutationFn: (body: string) => addComment(id!, body),
+    mutationFn: async (body: string): Promise<RequeueContext> => {
+      const snapshot = requireOwnership();
+      const targetId = currentIdRef.current;
+      if (!targetId) throw new Error("任务不存在。");
+      await addComment(targetId, body, snapshot.boardSlug);
+      return { snapshot, taskId: targetId };
+    },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: invalidate,
+    onSuccess: ({ snapshot, taskId }) => invalidate(snapshot.boardSlug, taskId),
   });
 
-  // 运行中任务的“附带备注重新入队”：发备注，再收回，调度器带着备注重跑。
+  // 运行中任务的“附带备注重新入队”：复用发备注前捕获的同一 (taskId, snapshot)，
+  // 若发备注期间切板/失主/抽屉关闭则直接中止，绝不向新看板发 /reclaim。
   const requeueMut = useMutation({
-    mutationFn: (taskId: string) => reclaimTask(taskId),
+    mutationFn: async (context: RequeueContext) => {
+      if (
+        !mountedRef.current ||
+        !boardOwnership.isMounted() ||
+        currentIdRef.current !== context.taskId ||
+        !boardOwnership.isValid(context.snapshot)
+      ) {
+        throw new Error("当前看板状态已变化，已取消重新入队。");
+      }
+      await reclaimTask(context.taskId, context.snapshot.boardSlug);
+      return context;
+    },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: () => {
+    onSuccess: ({ snapshot, taskId }) => {
       kanbanNotify({ kind: "info", message: K.notePosted });
-      invalidate();
+      invalidate(snapshot.boardSlug, taskId);
     },
   });
 
   const uploadMut = useMutation({
-    mutationFn: (file: File) => uploadAttachment(id!, file),
+    mutationFn: async (file: File) => {
+      const snapshot = requireOwnership();
+      const targetId = currentIdRef.current;
+      if (!targetId) throw new Error("任务不存在。");
+      await uploadAttachment(targetId, file, snapshot.boardSlug);
+      return { snapshot, targetId };
+    },
     onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
-    onSuccess: invalidate,
+    onSuccess: ({ snapshot, targetId }) => invalidate(snapshot.boardSlug, targetId),
   });
+
+  const deleteMut = useMutation({
+    mutationFn: ({
+      snapshot,
+      taskId,
+    }: {
+      locks: string[];
+      snapshot: BoardOwnershipSnapshot;
+      taskId: string;
+    }) => deleteTask(taskId, snapshot.boardSlug),
+    onSuccess: (_data, vars) => {
+      if (getBoardEpoch(vars.snapshot.boardSlug) !== vars.snapshot.epoch || !boardOwnership.isValid(vars.snapshot)) {
+        return;
+      }
+      void qc.invalidateQueries({ queryKey: taskKey(scope, vars.snapshot.boardSlug, vars.taskId) });
+      void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
+      void qc.invalidateQueries({ queryKey: boardsKey(scope) });
+      if (currentIdRef.current === vars.taskId) {
+        onClose();
+      }
+    },
+    onError: (err) => kanbanNotify({ kind: "error", message: errText(err) }),
+    onSettled: (_data, _err, vars) => {
+      releaseTaskDeleteLocks(vars.locks);
+    },
+  });
+
+  const deleteLocked = Boolean(
+    task && effectiveBoardSlug && pendingTaskDeletes.has(taskDeleteLockKey(effectiveBoardSlug, task.id)),
+  );
+  const deletePending = deleteMut.isPending || deleteLocked;
+
+  const requestDelete = async () => {
+    if (!task || detailQuery.isPlaceholderData || deletePending || confirmingDeleteRef.current) return;
+    const targetId = task.id;
+    const snapshot = boardOwnership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
+      return;
+    }
+    const expected = captureTaskIdentity(task);
+    const confirmedArchived = archived;
+    const confirmedArchivedGen = archivedViewGenRef.current;
+    const isViewValid = () => archivedViewGenRef.current === confirmedArchivedGen;
+    if (isTaskDeleteLocked(snapshot.boardSlug, targetId)) return;
+    confirmingDeleteRef.current = true;
+    setConfirmingDelete(true);
+    try {
+      const ok = await confirm(singleTaskDeleteConfirmSpec(expected.title || task.id, task.status));
+      if (!ok || !mountedRef.current || !boardOwnership.isMounted() || currentIdRef.current !== targetId) return;
+      if (!isViewValid()) {
+        kanbanNotify({ kind: "info", message: "当前视图已切换，已取消删除。" });
+        return;
+      }
+      const verified = await verifyTaskDetailBeforeDelete({
+        archived: confirmedArchived,
+        expected,
+        isViewValid,
+        ownership: boardOwnership,
+        qc,
+        scope,
+        snapshot,
+      });
+      if (!mountedRef.current || currentIdRef.current !== targetId) return;
+      if (!verified.ok) {
+        if (verified.reason === "stale-owner") {
+          kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        } else if (verified.reason === "mismatch") {
+          kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
+        } else {
+          kanbanNotify({ kind: "error", message: `核验待删任务失败，已取消删除：${errText(verified.error)}` });
+        }
+        return;
+      }
+      const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, [targetId]);
+      if (!locks) return;
+      deleteMut.mutate({ taskId: targetId, snapshot, locks });
+    } finally {
+      confirmingDeleteRef.current = false;
+      if (mountedRef.current) setConfirmingDelete(false);
+    }
+  };
 
   if (!id) return null;
 
@@ -731,6 +706,11 @@ export function TaskDrawer({
 
   const move = async (status: string) => {
     if (!task || status === task.status) return;
+    const snapshot = boardOwnership.capture();
+    if (!snapshot) {
+      kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
+      return;
+    }
     if (isLockedTarget(status)) {
       kanbanNotify({ kind: "info", message: lockedReason(status) });
       return;
@@ -739,10 +719,10 @@ export function TaskDrawer({
     let result = status === "done" ? keptResult(task) : undefined;
     if (status === "done" && needsCompletionNote(task)) {
       const note = await askCompletionNote();
-      if (note === null) return;
+      if (note === null || getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) return;
       result = note;
     }
-    moveMut.mutate({ result, status });
+    moveMut.mutate({ result, snapshot, status, taskId: task.id });
   };
 
   const header = (
@@ -781,17 +761,30 @@ export function TaskDrawer({
               {K.copyTitle}
             </MenuItem>
             <MenuSeparator />
-            <MenuItem onSelect={mutate(() => patchTask(task.id, { status: "archived" }), onClose)}>
+            <MenuItem onSelect={mutate((targetBoard) => patchTask(task.id, { status: "archived" }, targetBoard), onClose)}>
               <ChatArchiveIcon size={12} aria-hidden="true" />
               {K.archive}
             </MenuItem>
-            <MenuItem danger onSelect={mutate(() => deleteTask(task.id), onClose)}>
+            <MenuItem
+              danger
+              disabled={deletePending || confirmingDelete}
+              onSelect={() => void requestDelete()}
+            >
               <ChatDeleteIcon size={12} aria-hidden="true" />
-              {K.delete}
+              {deletePending ? "删除中…" : K.delete}
             </MenuItem>
           </Menu>
         ) : null}
-        <button type="button" className={s.iconButton} aria-label={K.close} title={K.close} onClick={onClose}>
+        <button
+          type="button"
+          className={s.iconButton}
+          aria-label={K.close}
+          title={K.close}
+          disabled={confirmingDelete || deletePending}
+          onClick={() => {
+            if (!confirmingDelete && !deletePending) onClose();
+          }}
+        >
           <CtrlCloseIcon size={16} />
         </button>
       </div>
@@ -805,6 +798,7 @@ export function TaskDrawer({
       wide="xl"
       title={task ? task.title || task.id : shortId(id)}
       header={header}
+      preventClose={confirmingDelete || deletePending}
       testId="kanban-task-drawer"
     >
       <div className={s.drawerBody}>
@@ -826,10 +820,10 @@ export function TaskDrawer({
                 <Section label={K.diagnosticsN(task.diagnostics.length)}>
                   <Diagnostics
                     items={task.diagnostics}
-                    onReclaim={() => void mutate(() => reclaimTask(task.id))()}
+                    onReclaim={() => void mutate((targetBoard) => reclaimTask(task.id, targetBoard))()}
                     onUnblock={() =>
                       void mutate(
-                        () => patchTask(task.id, { status: "ready" }),
+                        (targetBoard) => patchTask(task.id, { status: "ready" }, targetBoard),
                         () => kanbanNotify({ kind: "success", message: K.unblockedMessage(shortId(task.id)) }),
                       )()
                     }
@@ -837,9 +831,13 @@ export function TaskDrawer({
                 </Section>
               ) : null}
               <DescriptionSection
-                key={`description:${task.id}`}
+                key={`description:${effectiveBoardSlug}:${boardOwnership.resetGen}:${task.id}`}
                 body={task.body}
-                onSave={(body) => patchTask(task.id, { body }).then(invalidate)}
+                onSave={async (body) => {
+                  const snapshot = requireOwnership();
+                  await patchTask(task.id, { body }, snapshot.boardSlug);
+                  invalidate(snapshot.boardSlug, task.id);
+                }}
               />
               {task.result ? (
                 <Section label={K.result}>
@@ -852,18 +850,33 @@ export function TaskDrawer({
                 </Section>
               ) : null}
               <FeedTabs
-                key={task.id}
+                key={`feed:${effectiveBoardSlug}:${boardOwnership.resetGen}:${task.id}`}
                 commentPending={commentMut.isPending || requeueMut.isPending}
                 detail={detail}
                 log={log ?? null}
                 onComment={commentMut.mutateAsync}
-                onRequeue={() => requeueMut.mutateAsync(task.id)}
+                onRequeue={async (context) => {
+                  if (
+                    !mountedRef.current ||
+                    !boardOwnership.isMounted() ||
+                    currentIdRef.current !== context.taskId ||
+                    !boardOwnership.isValid(context.snapshot)
+                  ) {
+                    kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消重新入队。" });
+                    return false;
+                  }
+                  await requeueMut.mutateAsync(context);
+                  return true;
+                }}
                 running={running}
               />
             </div>
             <aside className={s.drawerSide} aria-label="任务属性">
               <MetaRow label={K.assignee}>
-                <AssigneeMenu current={task.assignee} onReassign={(profile) => void mutate(() => reassignTask(task.id, profile))()} />
+                <AssigneeMenu
+                  current={task.assignee}
+                  onReassign={(profile) => void mutate((targetBoard) => reassignTask(task.id, profile, targetBoard))()}
+                />
               </MetaRow>
               {typeof task.priority === "number" ? (
                 <MetaRow label={K.metaPriority}>
@@ -898,7 +911,9 @@ export function TaskDrawer({
               ) : null}
               <MetaRow label={K.model}>
                 <ModelOverrideField
-                  onChange={(next) => void mutate(() => patchTask(task.id, overridePatch(next)))()}
+                  onChange={(next) =>
+                    void mutate((targetBoard) => patchTask(task.id, overridePatch(next), targetBoard))()
+                  }
                   value={{
                     effort: task.reasoning_effort ?? "",
                     model: task.model_override ?? "",
@@ -916,7 +931,15 @@ export function TaskDrawer({
               {task.created_by ? <MetaRow label={K.metaCreatedBy}>{task.created_by}</MetaRow> : null}
               {ago(task.created_at) ? <MetaRow label={K.metaCreated}>{ago(task.created_at)}</MetaRow> : null}
               {running && task.worker_pid ? <MetaRow label={K.metaWorkerPid}>{task.worker_pid}</MetaRow> : null}
-              <EstimateSection id={task.id} />
+              <EstimateSection
+                key={`estimate:${effectiveBoardSlug}:${boardOwnership.resetGen}:${task.id}`}
+                boardSlug={effectiveBoardSlug}
+                id={task.id}
+                onEstimate={async () => {
+                  const snapshot = requireOwnership();
+                  return estimateTask(task.id, snapshot.boardSlug);
+                }}
+              />
               {Array.isArray(detail.attachments) ? (
                 <AttachmentsSection
                   attachments={detail.attachments}

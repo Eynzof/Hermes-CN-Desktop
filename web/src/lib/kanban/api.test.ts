@@ -11,7 +11,10 @@ import {
   bindKanban,
   boardKey,
   boardsKey,
+  bulkTasks,
+  deleteTask,
   eventsSince,
+  invalidateBoardLifetime,
   movePinnedBoard,
   onEventsFrame,
   patchTask,
@@ -138,6 +141,65 @@ describe("看板数据层", () => {
       expect(calls.filter((c) => c.path === "/dispatch")).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(400);
       expect(calls.filter((c) => c.path === "/dispatch")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deleteTask 显式绑定 boardSlug，后续切板仍按原板发 DELETE 与 /dispatch", async () => {
+    vi.useFakeTimers();
+    try {
+      $boardSlug.set("");
+      const pending = (deleteTask as (id: string, board?: string) => Promise<unknown>)("t_1", "default");
+      $boardSlug.set("copy");
+      await pending;
+      expect(calls[0]).toEqual({ path: "/tasks/t_1?board=default", method: "DELETE", body: undefined });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calls.find((c) => c.path.startsWith("/dispatch"))).toEqual({
+        path: "/dispatch?board=default",
+        method: "POST",
+        body: {},
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("R4 P1-2：看板移除/重导入递增 boardEpoch 后，既抑制在途 PATCH 晚到触发的 /dispatch，也取消已排队的定时器，且新板写操作独立推动", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveInFlight!: () => void;
+      restore();
+      restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+        calls.push({ path, method: opts?.method, body: opts?.body });
+        if (path === "/tasks/t_old?board=copy" && opts?.method === "PATCH") {
+          return new Promise<T>((resolve) => {
+            resolveInFlight = () => resolve({} as T);
+          });
+        }
+        return {} as T;
+      });
+
+      // 1. 挂起中的 PATCH 在 boardEpoch 递增后才返回 -> 绝不发送延迟 /dispatch?board=copy
+      const inFlight = patchTask("t_old", { body: "B" }, "copy");
+      invalidateBoardLifetime("copy");
+      resolveInFlight();
+      await inFlight;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls.filter((c) => c.path.startsWith("/dispatch"))).toHaveLength(0);
+
+      // 2. 已返回并排队 400ms 的 /dispatch 定时器在触发前遇到看板移除 -> 立即取消不发送
+      await bulkTasks(["t_1"], { archive: true }, "copy");
+      expect(calls.find((c) => c.path === "/tasks/bulk?board=copy")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(200);
+      invalidateBoardLifetime("copy");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calls.filter((c) => c.path.startsWith("/dispatch"))).toHaveLength(0);
+
+      // 3. Replacement C 新生命周期的写操作正常触发 /dispatch?board=copy
+      await patchTask("t_new", { body: "C" }, "copy");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(calls.filter((c) => c.path === "/dispatch?board=copy")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

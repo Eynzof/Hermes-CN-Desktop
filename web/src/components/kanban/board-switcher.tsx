@@ -29,10 +29,12 @@ import {
   type BoardProjectChoice,
   boardsKey,
   createBoard,
+  evictBoardCaches,
   exportBoard,
   fetchAgentProjects,
   fetchBoards,
   importBoard,
+  invalidateBoardLifetime,
   kanbanConnectionScope,
   movePinnedBoard,
   projectFields,
@@ -441,6 +443,8 @@ export function BoardSwitcher() {
       // 事件流整个关着，直到选择换到别的看板：不在已归档的看板上重开一次。
       await withKanbanEventsPaused(async () => {
         const result = await archiveBoard(target.slug);
+        invalidateBoardLifetime(target.slug);
+        evictBoardCaches(qc, scope, target.slug);
         $boardSlug.set("");
         setBoardPinned(target.slug, false);
         kanbanNotify({ kind: "success", message: K.boardArchived(result.new_path) });
@@ -507,6 +511,8 @@ export function BoardSwitcher() {
     if (!archive?.trim()) return;
     try {
       const result = await importBoard(archive.trim());
+      invalidateBoardLifetime(result.board);
+      evictBoardCaches(qc, scope, result.board);
       kanbanNotify({ kind: "success", message: K.boardImported(result.name) });
       // slug 冲突会自动加后缀，部分任务可能被搁置：都要让人知道。
       if (result.renamed) kanbanNotify({ kind: "info", message: K.boardImportedAs(result.board) });

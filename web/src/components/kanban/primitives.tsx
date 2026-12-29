@@ -278,6 +278,7 @@ export function KanbanDialog({
   wide,
   hideTitle,
   header,
+  preventClose,
   testId,
 }: {
   open: boolean;
@@ -288,10 +289,11 @@ export function KanbanDialog({
   wide?: "md" | "lg" | "xl";
   hideTitle?: boolean;
   header?: ReactNode;
+  preventClose?: boolean;
   testId?: string;
 }) {
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog.Root open={open} onOpenChange={(next) => !next && !preventClose && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay />
         <Dialog.Content
@@ -299,9 +301,12 @@ export function KanbanDialog({
           data-width={wide ?? "md"}
           data-testid={testId}
           aria-describedby={undefined}
-          // 点看板提醒（关掉 / 打开看板）不算点到对话框外面，抽屉不跟着关。
+          // 点看板提醒（关掉 / 打开看板）或上层确认框打开时不关抽屉。
           onInteractOutside={(event) => {
-            if (isInsideKanbanToasts(event.target)) event.preventDefault();
+            if (preventClose || isInsideKanbanToasts(event.target)) event.preventDefault();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (preventClose) event.preventDefault();
           }}
         >
           {header}

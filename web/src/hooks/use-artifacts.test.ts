@@ -273,4 +273,15 @@ describe("artifact profile routing, category counts, and sandbox cache invalidat
 
     release();
   });
+
+  it("isolates infiniteList cache keys by profile and filter under artifactKeys.all", () => {
+    const defaultKey = artifactKeys.infiniteList("default", { limit: 50, kind: "markdown" });
+    const workKey = artifactKeys.infiniteList("work", { limit: 50, kind: "markdown" });
+    const searchKey = artifactKeys.infiniteList("default", { limit: 50, q: "report" });
+
+    expect(defaultKey.slice(0, 2)).toEqual(artifactKeys.lists());
+    expect(defaultKey[0]).toBe(artifactKeys.all[0]);
+    expect(defaultKey).not.toEqual(workKey);
+    expect(defaultKey).not.toEqual(searchKey);
+  });
 });
