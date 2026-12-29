@@ -9,6 +9,7 @@ import {
 import {
   currentCoreCapabilityKey,
   currentCoreConnectionKey,
+  currentCoreDispatchIdentity,
   getSkillSaveUnverified404Record,
 } from "@/lib/skill-save-guard";
 import { getParkedSkillDraft } from "@/components/skills/skill-draft-store";
@@ -48,6 +49,7 @@ export interface VerifySkillTargetSyncOptions {
   freshPath?: string | null;
   startConnectionKey: string;
   startCapabilityKey?: string;
+  startDispatchIdentity?: string;
   wasInitiallyEditable: boolean;
   essential?: ReadonlySet<string>;
 }
@@ -175,14 +177,17 @@ export function verifySkillMutationTargetSync(
     freshPath,
     startConnectionKey,
     startCapabilityKey,
+    startDispatchIdentity,
     wasInitiallyEditable,
     essential,
   } = opts;
 
-  // 1. Synchronous runtime backend connection check (no React re-render required).
+  // 1. Synchronous runtime backend connection & dispatch identity check (no React re-render or event required).
   const connChanged =
     currentCoreConnectionKey() !== startConnectionKey ||
-    (startCapabilityKey !== undefined && currentCoreCapabilityKey() !== startCapabilityKey);
+    (startCapabilityKey !== undefined && currentCoreCapabilityKey() !== startCapabilityKey) ||
+    (startDispatchIdentity !== undefined &&
+      currentCoreDispatchIdentity() !== startDispatchIdentity);
   if (connChanged) {
     return {
       ok: false,

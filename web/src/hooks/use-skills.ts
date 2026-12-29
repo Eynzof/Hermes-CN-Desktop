@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
-import { ensureBackendCompatible, getVersionCheckState } from "@/lib/version-check";
+import { ensureBackendCompatible } from "@/lib/version-check";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
@@ -293,27 +293,21 @@ async function runGuardedSkillPut<T>(
   }
 
   // Wait out any pending /api/version check BEFORE validating so /api/version
-  // network latency never creates a post-verification race window (R5 P0).
+  // network latency never creates a post-verification race window (R5/R6 P0).
   await ensureBackendCompatible();
   assertLiveSkillTargetConsistent({ ...verifyContext, queryClient: qc });
 
-  // Guard the microtask yield inside transport.fetchJSON's own `await ensureBackendCompatible()`:
-  // abort immediately via AbortController if skills/markdown caches enter `fetching` or drift,
-  // or if the runtime backend changes before fetchViaElectron invokes window.hermesDesktop.request.
-  const controller = new AbortController();
-  let abortConflict: SkillTargetConflictError | null = null;
+  // Guard the dispatch boundary inside transport.fetchJSON via an enumerable `init.signal`
+  // getter (both native `init?.signal` and browser `{ ...init }` read it synchronously right
+  // after `await ensureBackendCompatible()` and BEFORE calling IPC / `globalThis.fetch`).
+  // Disarms synchronously at dispatch time so later background refreshes never abort an
+  // already-dispatched in-flight PUT (R6 P0/P1/P2).
+  let armed = true;
+  let recordedConflict: SkillTargetConflictError | null = null;
   let cleaned = false;
 
-  const checkOrAbort = () => {
-    if (cleaned || controller.signal.aborted) return;
-    const res = verifySkillMutationTargetSync({ ...verifyContext, queryClient: qc });
-    if (!res.ok) {
-      abortConflict = new SkillTargetConflictError(res.reason, res.message, res.shouldRefetch);
-      controller.abort(abortConflict);
-    }
-  };
-
   const unsubCache = qc.getQueryCache().subscribe((event) => {
+    if (!armed || recordedConflict) return;
     const qk = event.query.queryKey;
     if (
       (qk[0] === "skills" && qk[1] === verifyContext.targetProfile) ||
@@ -321,57 +315,40 @@ async function runGuardedSkillPut<T>(
         qk[1] === verifyContext.targetProfile &&
         qk[2] === verifyContext.skillName)
     ) {
-      checkOrAbort();
+      const res = verifySkillMutationTargetSync({ ...verifyContext, queryClient: qc });
+      if (!res.ok) {
+        recordedConflict = new SkillTargetConflictError(res.reason, res.message, res.shouldRefetch);
+      }
     }
   });
-  const onRuntimeChanged = () => checkOrAbort();
-  if (typeof window !== "undefined") {
-    window.addEventListener("hermes-runtime-changed", onRuntimeChanged);
-  }
 
   const cleanupListeners = () => {
     if (cleaned) return;
     cleaned = true;
+    armed = false;
     unsubCache();
-    if (typeof window !== "undefined") {
-      window.removeEventListener("hermes-runtime-changed", onRuntimeChanged);
-    }
   };
 
-  try {
-    checkOrAbort();
-    if (abortConflict) throw abortConflict;
-
-    const req = fetchJSON(
-      path,
-      {
-        method: "PUT",
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      },
-      parser,
-    );
-
-    // Disarm listeners right after fetchJSON's internal `await ensureBackendCompatible()`
-    // microtask has resumed and dispatched the PUT, so later unrelated focus refreshes
-    // while Core is writing the file never spuriously abort a legitimate in-flight PUT.
-    queueMicrotask(() => {
-      if (cleaned) return;
-      const kind = getVersionCheckState().kind;
-      if (kind !== "ok" && kind !== "deferred") {
-        void ensureBackendCompatible().then(
-          () => queueMicrotask(cleanupListeners),
-          () => cleanupListeners(),
-        );
-        return;
+  const init: RequestInit = {
+    method: "PUT",
+    body: JSON.stringify(body),
+  };
+  Object.defineProperty(init, "signal", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (armed) {
+        armed = false;
+        cleanupListeners();
+        assertLiveSkillTargetConsistent({ ...verifyContext, queryClient: qc });
+        if (recordedConflict) throw recordedConflict;
       }
-      cleanupListeners();
-    });
+      return undefined;
+    },
+  });
 
-    return await req;
-  } catch (err) {
-    if (abortConflict) throw abortConflict;
-    throw err;
+  try {
+    return await fetchJSON(path, init, parser);
   } finally {
     cleanupListeners();
   }

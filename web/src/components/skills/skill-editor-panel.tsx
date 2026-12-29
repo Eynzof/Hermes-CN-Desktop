@@ -11,6 +11,7 @@ import {
   attachSkillSaveToken,
   clearSkillSaveUnverified404,
   currentCoreConnectionKey,
+  currentCoreDispatchIdentity,
   isLatestSkillSaveSeq,
   markSkillSaveUnverified404ByKey,
   releaseSkillSaveSlot,
@@ -241,6 +242,7 @@ export function SkillEditorPanel({
     const startIdentity = `${targetProfile}::${targetSkill}`;
     const startSoftGen = getProfileSwitchGeneration();
     const startConnKey = currentCoreConnectionKey();
+    const startDispatchIdentity = currentCoreDispatchIdentity();
 
     // Fast synchronous pre-check before issuing network preflight (catches active fetching/drift immediately).
     const preCheck = verifySkillMutationTargetSync({
@@ -258,6 +260,7 @@ export function SkillEditorPanel({
       loadedContentPath: latestContentPath,
       freshPath: null,
       startConnectionKey: startConnKey,
+      startDispatchIdentity,
       wasInitiallyEditable: !targetReadOnly,
     });
     if (!preCheck.ok) {
@@ -323,6 +326,7 @@ export function SkillEditorPanel({
         loadedContentPath: latest.latestContentPath,
         freshPath,
         startConnectionKey: startConnKey,
+        startDispatchIdentity,
         wasInitiallyEditable: !targetReadOnly,
       };
       const verification = verifySkillMutationTargetSync({

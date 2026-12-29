@@ -4,7 +4,11 @@ import type { SkillInfo } from "@hermes/protocol";
 import { fetchSkillContentFresh, useLockSkill } from "@/hooks/use-skills";
 import { getProfileSwitchGeneration } from "@/lib/session-profile";
 import { isSkillLockable } from "@/lib/skill-origin";
-import { currentCoreCapabilityKey, currentCoreConnectionKey } from "@/lib/skill-save-guard";
+import {
+  currentCoreCapabilityKey,
+  currentCoreConnectionKey,
+  currentCoreDispatchIdentity,
+} from "@/lib/skill-save-guard";
 import {
   attachSkillVerifyContext,
   hasSkillPathHints,
@@ -123,6 +127,7 @@ export function useSkillLockController({
     const owner = managedProfileName;
     const startCapKey = currentCoreCapabilityKey();
     const startConnKey = currentCoreConnectionKey();
+    const startDispatchIdentity = currentCoreDispatchIdentity();
     const key = lockKeyOf(startCapKey, owner, sk.name);
     if (
       unsupportedConnections.has(startCapKey) ||
@@ -169,6 +174,7 @@ export function useSkillLockController({
       freshPath: null,
       startConnectionKey: startConnKey,
       startCapabilityKey: startCapKey,
+      startDispatchIdentity,
       wasInitiallyEditable,
     });
     if (!preCheck.ok) {
@@ -247,6 +253,7 @@ export function useSkillLockController({
         freshPath,
         startConnectionKey: startConnKey,
         startCapabilityKey: startCapKey,
+        startDispatchIdentity,
         wasInitiallyEditable,
       };
       const verification = verifySkillMutationTargetSync({

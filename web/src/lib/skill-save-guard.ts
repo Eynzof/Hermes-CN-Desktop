@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { runtime } from "@/lib/runtime";
 
 function normalizeBaseUrl(raw: string | undefined | null): string {
   const trimmed = (raw ?? "").trim();
@@ -27,6 +28,20 @@ export function currentCoreCapabilityKey(): string {
   const rt = typeof window !== "undefined" ? window.__HERMES_RUNTIME__ : undefined;
   const version = (rt?.kernelVersion ?? "").trim();
   return `${currentCoreConnectionKey()}::${version}`;
+}
+
+/**
+ * Full dispatch-time runtime identity snapshot used strictly to verify GET ↔ PUT
+ * backend continuity (detects silent managed restarts / config migrations / backup
+ * restores that rotate `sessionToken` or `apiBaseUrl` without dispatching
+ * `hermes-runtime-changed`). Must NEVER be used for draft parking or save slots.
+ */
+export function currentCoreDispatchIdentity(): string {
+  const baseKey = currentCoreConnectionKey();
+  const platform = runtime.platform;
+  const apiUrl = typeof window === "undefined" ? "" : runtime.getApiUrl("");
+  const sessionToken = runtime.getSessionToken() ?? "";
+  return `${baseKey}::${platform}::${apiUrl}::${sessionToken}`;
 }
 
 export function skillSaveSlotKey(profile: string, skillName: string): string {
