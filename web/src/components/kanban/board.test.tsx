@@ -1058,5 +1058,207 @@ describe("看板页", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).toEqual([]);
   });
+
+  it("R6 P0：无 /boards 中间缺失帧的原地重导入（同 slug/ID/created_at）时，单条与批量删除前即时校验权威看板，冲突即中止 DELETE 并刷新为 C", async () => {
+    restore();
+    let serverTitle = "Copy B";
+    const deletedPaths: string[] = [];
+
+    const makeBoard = (title: string): KanbanBoard => ({
+      columns: [
+        { name: "triage", tasks: [] },
+        { name: "ready", tasks: [{ id: "t_same", title, status: "ready", assignee: "writer", created_at: 1_700_000_000 }] },
+        { name: "running", tasks: [] },
+        { name: "done", tasks: [] },
+      ],
+      tenants: [],
+      assignees: ["writer"],
+      latest_event_id: 1,
+      now: 0,
+    });
+
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "DELETE" && path.startsWith("/tasks/")) {
+        deletedPaths.push(path);
+        return {} as T;
+      }
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 1 },
+            { slug: "copy", name: "副本看板", total: 1 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) return makeBoard(serverTitle) as T;
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("copy");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const cardB = within(await screen.findByRole("region", { name: "就绪（1）" })).getByRole("button", { name: "Copy B" });
+
+    // 第二客户端原地替换 copy 为 Replacement C（同 slug、同 ID、同 created_at），前端 /boards 未见过缺失帧！
+    serverTitle = "Replacement C";
+
+    // 1. 卡片右键删除：弹窗读到旧缓存 Copy B -> 点确认后即时拉取权威 /board 发现已变为 Replacement C -> 必须中止 DELETE 并刷新 UI 为 C！
+    fireEvent.contextMenu(cardB);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const dlg1 = await screen.findByRole("dialog");
+    expect(dlg1.textContent).toContain("Copy B");
+    fireEvent.click(within(dlg1).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("button", { name: "Replacement C" });
+    expect(deletedPaths).toEqual([]);
+
+    // 2. 批量删除：选中 Replacement C，确认期间服务端原地替换为 Replacement D -> 点确认后即时校验必须中止 DELETE 并刷新 UI 为 D！
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Replacement C" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^选择/ }));
+    const bar = await screen.findByRole("toolbar", { name: "批量操作" });
+    fireEvent.click(within(bar).getByRole("button", { name: "删除" }));
+    const dlg2 = await screen.findByRole("dialog");
+    serverTitle = "Replacement D";
+    fireEvent.click(within(dlg2).getByRole("button", { name: /确认删除/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("button", { name: "Replacement D" });
+    expect(deletedPaths).toEqual([]);
+  });
+
+  it("R6 P1：旧板新建任务后挂起的 invalidateQueries 刷新结束时，绝不关闭或清空新切看板上已打开的新建草稿", async () => {
+    restore();
+    let holdDefaultRefresh = false;
+    let resolveDefaultRefresh: (() => void) | null = null;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "POST" && path.startsWith("/tasks")) {
+        return { task: { id: "t_a", title: "Default A", status: "triage" } } as T;
+      }
+      if (path === "/boards") {
+        return {
+          boards: [
+            { slug: "default", name: "默认看板", total: 1 },
+            { slug: "copy", name: "副本看板", total: 1 },
+          ],
+          current: "default",
+        } as T;
+      }
+      if (path.startsWith("/board")) {
+        if (holdDefaultRefresh && path.includes("board=default")) {
+          await new Promise<void>((resolve) => {
+            resolveDefaultRefresh = resolve;
+          });
+        }
+        return BOARD as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "标题" }), { target: { value: "Default A" } });
+    holdDefaultRefresh = true;
+    fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
+    await waitFor(() => expect(resolveDefaultRefresh).toBeTypeOf("function"));
+
+    // 切到 copy -> 旧弹窗重置关闭 -> 在 copy 打开新弹窗并输入草稿 B。
+    await act(async () => {
+      client.setQueryData(boardsKey("local"), {
+        boards: [
+          { slug: "default", name: "默认看板", total: 1 },
+          { slug: "copy", name: "副本看板", total: 1 },
+        ],
+        current: "copy",
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByRole("region", { name: "就绪（1）" });
+    fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
+    const copyInput = (await screen.findByRole("textbox", { name: "标题" })) as HTMLInputElement;
+    fireEvent.change(copyInput, { target: { value: "Copy Draft B" } });
+
+    // 放行旧板的挂起 board GET：绝不能关闭 copy 的新建弹窗或清空 Copy Draft B！
+    await act(async () => {
+      resolveDefaultRefresh!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "标题" }) as HTMLInputElement).value).toBe("Copy Draft B");
+  });
+
+  it("R6 P2：Core 409 拒绝 Move 时，即使后续重拉 GET 挂起，卡片也必须立即乐观回滚到原列", async () => {
+    restore();
+    let holdFollowupBoard = false;
+    restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { body?: unknown; method?: string }) => {
+      if (opts?.method === "PATCH" && path.startsWith("/tasks/t_ready1")) {
+        throw new Error("HTTP 409: parent task not done");
+      }
+      if (path === "/boards") {
+        return { boards: [{ slug: "default", name: "默认看板", total: 3 }], current: "default" } as T;
+      }
+      if (path.startsWith("/board")) {
+        if (holdFollowupBoard) return new Promise<T>(() => undefined);
+        return BOARD as T;
+      }
+      if (path === "/orchestration")
+        return { orchestrator_profile: "", default_assignee: "", auto_decompose: false, resolved_orchestrator_profile: "default", resolved_default_assignee: "default" } as T;
+      if (path === "/profiles") return { profiles: [{ name: "default", is_default: true, description: "", description_auto: false }] } as T;
+      return {} as T;
+    });
+
+    $kanbanToasts.set([]);
+    $boardSlug.set("");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConfirmProvider>
+            <KanbanBoardPage />
+          </ConfirmProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const readyRegion = await screen.findByRole("region", { name: "就绪（1）" });
+    const card = within(readyRegion).getByRole("button", { name: "整理周报" });
+    holdFollowupBoard = true;
+
+    fireEvent.contextMenu(card);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "移动到 分诊" }));
+
+    await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
+    const restoredReady = screen.getByRole("region", { name: "就绪（1）" });
+    expect(within(restoredReady).getByRole("button", { name: "整理周报" })).toBeTruthy();
+  });
 });
 

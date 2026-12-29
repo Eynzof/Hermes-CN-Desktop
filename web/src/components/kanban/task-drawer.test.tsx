@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
-import { __setKanbanRestForTests, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
+import { __setKanbanRestForTests, boardKey, boardsKey, logKey, taskKey } from "@/lib/kanban/api";
 import { $kanbanToasts } from "@/lib/kanban/toast";
 import { TaskDrawer } from "./task-drawer";
 
@@ -234,6 +234,29 @@ it("disables drawer close button during pending delete, isolates cache/draft by 
   const detailA = { ...detail("one", false), task: { ...detail("one", false).task, title: "Original A", body: "A 正文" } };
   const detailB = { ...detail("one", false), task: { ...detail("one", false).task, title: "Copy B", body: "B 正文" } };
   const detailTeam = { ...detail("one", false), task: { ...detail("one", false).task, title: "Team Old", body: "T 正文" } };
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method && opts.method !== "GET") {
+      if (path.startsWith("/dispatch")) return {} as T;
+      return write(path, opts.body);
+    }
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+          { slug: "team", name: "团队看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    if (path.includes("board=copy")) return detailB as T;
+    if (path.includes("board=team")) return detailTeam as T;
+    return detailA as T;
+  });
   client.setQueryData(taskKey("local", "default", "one"), detailA);
   client.setQueryData(taskKey("local", "copy", "one"), detailB);
   client.setQueryData(taskKey("local", "team", "one"), detailTeam);
@@ -562,4 +585,91 @@ it("R5 P0: delayed failed Move in TaskDrawer never rolls Copy B back over Replac
   fireEvent.click(within(delDlg).getByRole("button", { name: /确认删除/ }));
   await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
   expect(deletedPaths).toEqual([]);
+});
+
+it("R6 P0 / P2: drawer pre-delete authoritative read aborts on silent replacement and reconciles board cache; 409 rejected Move immediately rolls back status while GET is held", async () => {
+  let serverTitle = "Copy B";
+  let holdFollowupDetail = false;
+  let rejectMove = false;
+  const deletedPaths: string[] = [];
+  restore();
+  restore = __setKanbanRestForTests(async <T,>(path: string, opts?: { method?: string; body?: unknown }) => {
+    if (opts?.method === "PATCH" && path.startsWith("/tasks/one")) {
+      if (rejectMove) throw new Error("HTTP 409: parent task not done");
+      return {} as T;
+    }
+    if (opts?.method === "DELETE" && path.startsWith("/tasks/one")) {
+      deletedPaths.push(path);
+      return {} as T;
+    }
+    if (opts?.method && opts.method !== "GET") return {} as T;
+    if (path === "/boards") {
+      return {
+        boards: [
+          { slug: "default", name: "默认看板" },
+          { slug: "copy", name: "副本看板" },
+        ],
+        current: "default",
+      } as T;
+    }
+    if (path === "/orchestration") return { default_assignee: "" } as T;
+    if (path === "/profiles") return { profiles: [] } as T;
+    if (path.includes("/log")) return { exists: false, content: "" } as T;
+    if (holdFollowupDetail) return new Promise<T>(() => undefined);
+    return {
+      ...detail("one", false),
+      task: {
+        ...detail("one", false).task,
+        title: serverTitle,
+        status: "ready",
+        created_at: 1_700_000_000,
+      },
+    } as T;
+  });
+
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+  // 预置旧 board 缓存为 Copy B，验证 detail 拉到 C 后能反哺 board 缓存。
+  client.setQueryData(boardKey("local", "copy", false), {
+    columns: [{ name: "ready", tasks: [{ id: "one", title: "Copy B", status: "ready", created_at: 1_700_000_000 }] }],
+    tenants: [],
+    assignees: [],
+    latest_event_id: 1,
+    now: 0,
+  });
+
+  render(
+    <QueryClientProvider client={client}>
+      <ConfirmProvider>
+        <TaskDrawer columns={["triage", "ready", "done"]} id="one" boardSlug="copy" onOpen={() => {}} onClose={() => {}} />
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "Copy B" })).toBeTruthy();
+
+  // P2：Core 409 拒绝 Move 且挂起后续重拉 GET，抽屉状态按钮必须立即回滚为「就绪」（不停在「分诊」）。
+  rejectMove = true;
+  holdFollowupDetail = true;
+  fireEvent.click(screen.getByRole("button", { name: "状态：就绪" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "分诊" }));
+  await waitFor(() => expect($kanbanToasts.get().at(-1)?.kind).toBe("error"));
+  expect(screen.getByRole("button", { name: "状态：就绪" })).toBeTruthy();
+  rejectMove = false;
+  holdFollowupDetail = false;
+
+  // P0：无 /boards 缺失帧，服务端原地替换 copy 为 Replacement C（同 ID、同 created_at）->
+  // 用户点开确认框看到 Copy B 并点确认 -> 发出 DELETE 前即时拉取权威 /tasks/one?board=copy 发现是 C -> 必须中止 DELETE 并同步刷新抽屉与 board 缓存为 C！
+  serverTitle = "Replacement C";
+  fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  const delDlg = screen.getAllByRole("dialog").find((el) => el.getAttribute("data-testid") !== "kanban-task-drawer")!;
+  expect(delDlg.textContent).toContain("Copy B");
+  fireEvent.click(within(delDlg).getByRole("button", { name: /确认删除/ }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(deletedPaths).toEqual([]);
+  expect(await screen.findByRole("heading", { name: "Replacement C" })).toBeTruthy();
+  const updatedBoard = client.getQueryData<{ columns: Array<{ tasks: Array<{ id: string; title: string }> }> }>(
+    boardKey("local", "copy", false),
+  );
+  expect(updatedBoard?.columns[0].tasks[0].title).toBe("Replacement C");
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SysGaugeIcon } from "@hermes/icons";
 import { Button, Input, Select, Textarea } from "@hermes/shared-ui";
@@ -34,12 +34,14 @@ const WORKSPACE_KINDS = ["scratch", "worktree", "dir"] as const;
  */
 export function NewTaskDialog({
   onClose,
+  openId,
   openSnapshot,
   ownership,
   parents,
   target,
 }: {
-  onClose: () => void;
+  onClose: (closingOpenId?: number) => void;
+  openId: number | null;
   openSnapshot: BoardOwnershipSnapshot | null;
   ownership: KanbanBoardOwnership;
   parents: Array<{ id: string; title: string }>;
@@ -71,6 +73,15 @@ export function NewTaskDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<null | string>(null);
   const [estimate, setEstimate] = useState<null | TaskEstimate>(null);
+  const mountedRef = useRef(true);
+  const activeOpenIdRef = useRef<number | null>(target ? openId : null);
+  activeOpenIdRef.current = target ? openId : null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const estMut = useMutation({
     mutationFn: () => estimateNew(title.trim(), bodyText.trim()),
@@ -95,20 +106,25 @@ export function NewTaskDialog({
     setError(null);
     setBusy(false);
     setEstimate(null);
-  }, [target, openSnapshot?.boardSlug, openSnapshot?.gen, openSnapshot?.epoch, boardDefaultKind]);
+  }, [target, openId, openSnapshot?.boardSlug, openSnapshot?.gen, openSnapshot?.epoch, boardDefaultKind]);
 
   const submit = async () => {
     const trimmed = title.trim();
     if (!trimmed || !target || busy) return;
-    if (
-      !openSnapshot ||
-      !ownership.isValid(openSnapshot) ||
-      getBoardEpoch(openSnapshot.boardSlug) !== openSnapshot.epoch
-    ) {
+    const submitOpenId = openId;
+    const submitSnapshot = openSnapshot;
+    const stillOwnsDialog = () =>
+      mountedRef.current &&
+      activeOpenIdRef.current === submitOpenId &&
+      Boolean(submitSnapshot) &&
+      ownership.isValid(submitSnapshot!) &&
+      getBoardEpoch(submitSnapshot!.boardSlug) === submitSnapshot!.epoch;
+
+    if (!stillOwnsDialog()) {
       setError("当前看板状态已变化，操作已取消。");
       return;
     }
-    const targetBoard = openSnapshot.boardSlug;
+    const targetBoard = submitSnapshot!.boardSlug;
     setBusy(true);
     setError(null);
     try {
@@ -134,32 +150,29 @@ export function NewTaskDialog({
         },
         targetBoard,
       );
-      if (
-        task &&
-        task.status !== target &&
-        ownership.isValid(openSnapshot) &&
-        getBoardEpoch(targetBoard) === openSnapshot.epoch
-      ) {
+      if (task && task.status !== target && stillOwnsDialog()) {
         await patchTask(task.id, { status: target }, targetBoard);
       }
       // 调度器不在线之类的提醒：不是错误，但要让人知道。
       if (warning) kanbanNotify({ kind: "warning", message: warning });
-      if (ownership.isValid(openSnapshot) && getBoardEpoch(targetBoard) === openSnapshot.epoch) {
+      if (stillOwnsDialog()) {
         await qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) });
-        onClose();
-      } else {
-        setBusy(false);
+        if (stillOwnsDialog()) {
+          onClose(submitOpenId ?? undefined);
+        }
       }
     } catch (err) {
-      setError(errText(err));
-      setBusy(false);
+      if (stillOwnsDialog()) {
+        setError(errText(err));
+        setBusy(false);
+      }
     }
   };
 
   return (
     <KanbanDialog
       open={Boolean(target)}
-      onClose={onClose}
+      onClose={() => onClose(openId ?? undefined)}
       wide="lg"
       title={target ? K.newTaskIn(columnLabel(target)) : K.newTask}
       footer={
@@ -189,7 +202,7 @@ export function NewTaskDialog({
               </Button>
             )}
           </div>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={() => onClose(openId ?? undefined)}>
             {K.cancel}
           </Button>
           <Button variant="solid" tone="accent" disabled={!title.trim() || busy} onClick={() => void submit()}>

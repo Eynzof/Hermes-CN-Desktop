@@ -55,11 +55,14 @@ import {
 } from "./board-ownership";
 import {
   $pendingTaskDeletes,
+  captureTaskIdentity,
   isTaskDeleteLocked,
+  reconcileBoardCachesFromDetail,
   releaseTaskDeleteLocks,
   singleTaskDeleteConfirmSpec,
   taskDeleteLockKey,
   tryAcquireTaskDeleteLocks,
+  verifyTaskDetailBeforeDelete,
 } from "./delete-confirm";
 import { eventText } from "./event-text";
 export { eventText } from "./event-text";
@@ -455,6 +458,7 @@ export function TaskDrawer({
       if (getBoardEpoch(targetBoard) !== startEpoch) {
         throw new Error("看板状态已更新，正在重新加载。");
       }
+      reconcileBoardCachesFromDetail(qc, scope, targetBoard, data);
       return data;
     },
     queryKey: taskKey(scope, effectiveBoardSlug, id ?? ""),
@@ -520,9 +524,8 @@ export function TaskDrawer({
       if (!previous) {
         return { applied: false, key, optimistic: undefined as KanbanTaskDetail | undefined, previous: undefined as KanbanTaskDetail | undefined, snapshot };
       }
-      const optimistic: KanbanTaskDetail = { ...previous, task: { ...previous.task, status } };
-      qc.setQueryData(key, optimistic);
-      return { applied: true, key, optimistic, previous, snapshot };
+      const applied = qc.setQueryData<KanbanTaskDetail>(key, { ...previous, task: { ...previous.task, status } });
+      return { applied: Boolean(applied), key, optimistic: applied, previous, snapshot };
     },
     onError: (err, _vars, context) => {
       if (
@@ -645,26 +648,29 @@ export function TaskDrawer({
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
-    const confirmedTitle = task.title ?? "";
-    const confirmedCreatedAt = task.created_at;
+    const expected = captureTaskIdentity(task);
     if (isTaskDeleteLocked(snapshot.boardSlug, targetId)) return;
     confirmingDeleteRef.current = true;
     setConfirmingDelete(true);
     try {
-      const ok = await confirm(singleTaskDeleteConfirmSpec(confirmedTitle || task.id, task.status));
+      const ok = await confirm(singleTaskDeleteConfirmSpec(expected.title || task.id, task.status));
       if (!ok || !mountedRef.current || !boardOwnership.isMounted() || currentIdRef.current !== targetId) return;
-      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !boardOwnership.isValid(snapshot)) {
-        kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
-        return;
-      }
-      const latestDetail = qc.getQueryData<KanbanTaskDetail>(taskKey(scope, snapshot.boardSlug, targetId));
-      const latestTask = latestDetail?.task;
-      if (
-        !latestTask ||
-        (latestTask.title ?? "") !== confirmedTitle ||
-        latestTask.created_at !== confirmedCreatedAt
-      ) {
-        kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
+      const verified = await verifyTaskDetailBeforeDelete({
+        expected,
+        ownership: boardOwnership,
+        qc,
+        scope,
+        snapshot,
+      });
+      if (!mountedRef.current || currentIdRef.current !== targetId) return;
+      if (!verified.ok) {
+        if (verified.reason === "stale-owner") {
+          kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        } else if (verified.reason === "mismatch") {
+          kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
+        } else {
+          kanbanNotify({ kind: "error", message: `核验待删任务失败，已取消删除：${errText(verified.error)}` });
+        }
         return;
       }
       const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, [targetId]);

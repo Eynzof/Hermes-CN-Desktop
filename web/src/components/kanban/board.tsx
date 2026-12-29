@@ -61,11 +61,14 @@ import { BoardSwitcher } from "./board-switcher";
 import { useKanbanBoardOwnership, type BoardOwnershipSnapshot } from "./board-ownership";
 import {
   $pendingTaskDeletes,
+  captureTaskIdentity,
   isTaskDeleteLocked,
+  reconcileDetailCachesFromBoard,
   releaseTaskDeleteLocks,
   singleTaskDeleteConfirmSpec,
   taskDeleteLockKey,
   tryAcquireTaskDeleteLocks,
+  verifyBoardTasksBeforeDelete,
 } from "./delete-confirm";
 import {
   $completionRequest,
@@ -699,6 +702,7 @@ export function KanbanBoardPage() {
       if (startSlug && getBoardEpoch(startSlug) !== startEpoch) {
         throw new Error("看板状态已更新，正在重新加载。");
       }
+      if (startSlug) reconcileDetailCachesFromBoard(qc, scope, startSlug, data);
       return data;
     },
     queryKey: boardKey(scope, cacheSlug, archived),
@@ -708,7 +712,8 @@ export function KanbanBoardPage() {
   const error = boardQuery.error;
 
   const [openId, setOpenId] = useState<null | string>(null);
-  const [addDraft, setAddDraft] = useState<null | { lane: string; snapshot: BoardOwnershipSnapshot }>(null);
+  const addDraftSeqRef = useRef(0);
+  const [addDraft, setAddDraft] = useState<null | { lane: string; openId: number; snapshot: BoardOwnershipSnapshot }>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [tenant, setTenant] = useState("");
@@ -721,7 +726,8 @@ export function KanbanBoardPage() {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，操作已取消。" });
       return;
     }
-    setAddDraft({ lane, snapshot });
+    addDraftSeqRef.current += 1;
+    setAddDraft({ lane, openId: addDraftSeqRef.current, snapshot });
   };
 
   const prevResetGenRef = useRef(ownership.resetGen);
@@ -740,7 +746,8 @@ export function KanbanBoardPage() {
     if (requestedLane === null) return;
     const snapshot = ownership.capture();
     if (!snapshot) return;
-    setAddDraft({ lane: requestedLane, snapshot });
+    addDraftSeqRef.current += 1;
+    setAddDraft({ lane: requestedLane, openId: addDraftSeqRef.current, snapshot });
     $newTaskLane.set(null);
   }, [ownership, requestedLane]);
 
@@ -823,9 +830,8 @@ export function KanbanBoardPage() {
       if (!previous) {
         return { applied: false, key, optimistic: undefined as KanbanBoard | undefined, previous: undefined as KanbanBoard | undefined, snapshot };
       }
-      const optimistic = moveCard(previous, id, status);
-      qc.setQueryData(key, optimistic);
-      return { applied: true, key, optimistic, previous, snapshot };
+      const applied = qc.setQueryData<KanbanBoard>(key, moveCard(previous, id, status));
+      return { applied: Boolean(applied), key, optimistic: applied, previous, snapshot };
     },
     onError: (err, _vars, context) => {
       if (
@@ -907,26 +913,29 @@ export function KanbanBoardPage() {
       kanbanNotify({ kind: "error", message: "无法确认当前看板归属，已取消删除。" });
       return;
     }
-    const confirmedTitle = task.title ?? "";
-    const confirmedCreatedAt = task.created_at;
+    const expected = captureTaskIdentity(task);
     const lockKey = taskDeleteLockKey(snapshot.boardSlug, id);
     if (isTaskDeleteLocked(snapshot.boardSlug, id) || confirmingDeleteRef.current.has(lockKey)) return;
     confirmingDeleteRef.current.add(lockKey);
     try {
-      const ok = await confirm(singleTaskDeleteConfirmSpec(confirmedTitle || id, task.status));
+      const ok = await confirm(singleTaskDeleteConfirmSpec(expected.title || id, task.status));
       if (!ok || !ownership.isMounted()) return;
-      if (getBoardEpoch(snapshot.boardSlug) !== snapshot.epoch || !ownership.isValid(snapshot)) {
-        kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
-        return;
-      }
-      const latestBoard = qc.getQueryData<KanbanBoard>(boardKey(scope, snapshot.boardSlug, archived));
-      const latestTask = latestBoard?.columns.flatMap((col) => col.tasks).find((candidate) => candidate.id === id);
-      if (
-        !latestTask ||
-        (latestTask.title ?? "") !== confirmedTitle ||
-        latestTask.created_at !== confirmedCreatedAt
-      ) {
-        kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
+      const verified = await verifyBoardTasksBeforeDelete({
+        archived,
+        expected: [expected],
+        ownership,
+        qc,
+        scope,
+        snapshot,
+      });
+      if (!verified.ok) {
+        if (verified.reason === "stale-owner") {
+          kanbanNotify({ kind: "info", message: "当前看板状态已变化，已取消删除。" });
+        } else if (verified.reason === "mismatch") {
+          kanbanNotify({ kind: "info", message: "任务内容已更新，已取消删除，请重新确认。" });
+        } else {
+          kanbanNotify({ kind: "error", message: `核验待删任务失败，已取消删除：${errText(verified.error)}` });
+        }
         return;
       }
       const locks = tryAcquireTaskDeleteLocks(snapshot.boardSlug, [id]);
@@ -1083,6 +1092,7 @@ export function KanbanBoardPage() {
 
       {selected.size > 0 ? (
         <SelectionBar
+          archived={archived}
           columns={columnNames}
           onClear={() => setSelected(new Set())}
           onDeletedIds={(deletedIds, snapshot) => {
@@ -1102,7 +1112,12 @@ export function KanbanBoardPage() {
       ) : null}
 
       <NewTaskDialog
-        onClose={() => setAddDraft(null)}
+        onClose={(closingOpenId) =>
+          setAddDraft((prev) =>
+            closingOpenId === undefined || prev?.openId === closingOpenId ? null : prev,
+          )
+        }
+        openId={addDraft?.openId ?? null}
         openSnapshot={addDraft?.snapshot ?? null}
         ownership={ownership}
         parents={parentOptions}
