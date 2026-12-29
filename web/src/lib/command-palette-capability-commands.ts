@@ -1,5 +1,30 @@
 import type { CommandPaletteItem } from "./command-palette";
 
+export function buildDemoModeCommand(demoActive: boolean): CommandPaletteItem {
+  if (demoActive) {
+    return {
+      id: "command-demo-mode",
+      group: "commands",
+      label: "退出演示模式",
+      subtitle: "退出当前内存沙箱并返回真实工作台",
+      keywords: ["demo", "sandbox", "exit", "演示", "退出演示", "退出沙箱"],
+      icon: "demoExit",
+      action: { type: "action", actionId: "exit-demo-mode" },
+      priority: 9,
+    };
+  }
+  return {
+    id: "command-demo-mode",
+    group: "commands",
+    label: "进入演示模式",
+    subtitle: "在独立内存沙箱中体验研发、办公与多智能体完整场景",
+    keywords: ["demo", "sandbox", "preview", "演示", "演示模式", "体验", "沙箱", "示例", "样例"],
+    icon: "demo",
+    action: { type: "action", actionId: "enter-demo-mode" },
+    priority: 9,
+  };
+}
+
 export const CAPABILITY_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   {
     id: "command-capabilities",

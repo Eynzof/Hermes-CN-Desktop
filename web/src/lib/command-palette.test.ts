@@ -410,4 +410,36 @@ describe("command palette item building and filtering", () => {
 
     __resetSessionProfilesForTests();
   });
+
+  it("switches command-demo-mode between enter and exit states based on demoActive", () => {
+    const inactiveItems = buildCommandPaletteItems({});
+    const inactiveCmd = inactiveItems.find((item) => item.id === "command-demo-mode");
+    expect(inactiveCmd).toMatchObject({
+      id: "command-demo-mode",
+      group: "commands",
+      label: "进入演示模式",
+      subtitle: "在独立内存沙箱中体验研发、办公与多智能体完整场景",
+      keywords: ["demo", "sandbox", "preview", "演示", "演示模式", "体验", "沙箱", "示例", "样例"],
+      action: { type: "action", actionId: "enter-demo-mode" },
+    });
+    expect(groupLabels("演示", inactiveItems)).toContain("进入演示模式");
+    expect(groupLabels("沙箱", inactiveItems)).toContain("进入演示模式");
+    expect(groupLabels("demo", inactiveItems)).toContain("进入演示模式");
+
+    const activeItems = buildCommandPaletteItems({ demoActive: true });
+    expect(activeItems.filter((item) => item.id === "command-demo-mode")).toHaveLength(1);
+    const activeCmd = activeItems.find((item) => item.id === "command-demo-mode");
+    expect(activeCmd).toMatchObject({
+      id: "command-demo-mode",
+      group: "commands",
+      label: "退出演示模式",
+      subtitle: "退出当前内存沙箱并返回真实工作台",
+      keywords: ["demo", "sandbox", "exit", "演示", "退出演示", "退出沙箱"],
+      action: { type: "action", actionId: "exit-demo-mode" },
+    });
+    expect(groupLabels("演示", activeItems)).toContain("退出演示模式");
+    expect(groupLabels("演示", activeItems)).not.toContain("进入演示模式");
+    expect(groupLabels("sandbox", activeItems)).toContain("退出演示模式");
+    expect(groupLabels("退出沙箱", activeItems)).toContain("退出演示模式");
+  });
 });

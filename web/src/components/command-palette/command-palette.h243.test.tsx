@@ -5,6 +5,7 @@ import { getDefaultStore } from "jotai";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult, SessionSummary } from "@hermes/protocol";
+import { readRecentPaletteQueries } from "@/lib/command-palette-fts";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 
 beforeAll(() => {
@@ -29,7 +30,31 @@ const state = vi.hoisted(() => ({
   restartLocked: false,
   isAttached: false,
   hostOs: "macos" as "macos" | "windows" | "linux",
+  demoActive: false,
+  demoEntering: false,
+  enterDemoMode: vi.fn(async (_options?: unknown) => undefined),
+  exitDemoMode: vi.fn(async (_options?: unknown) => undefined),
 }));
+
+vi.mock("@/demo/flag", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/demo/flag")>();
+  return {
+    ...actual,
+    isDemoMode: () => state.demoActive,
+    useDemoModeSnapshot: () => ({
+      active: state.demoActive,
+      entering: state.demoEntering,
+      exitingTargetPath: null,
+      resetEpoch: 0,
+      entryContext: null,
+      tourOpen: true,
+      activeProfile: "default",
+      notice: null,
+    }),
+    enterDemoMode: (options?: unknown) => state.enterDemoMode(options),
+    exitDemoMode: (options?: unknown) => state.exitDemoMode(options),
+  };
+});
 
 vi.mock("@/hooks/use-sessions", () => ({
   useAllProfilesSessions: () => ({
@@ -122,6 +147,10 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
     state.restartLocked = false;
     state.isAttached = false;
     state.hostOs = "macos";
+    state.demoActive = false;
+    state.demoEntering = false;
+    state.enterDemoMode.mockClear();
+    state.exitDemoMode.mockClear();
     store.set(commandPaletteOpenAtom, true);
     store.set(activeSessionIdAtom, null);
   });
@@ -462,5 +491,59 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
     });
     expect(input.value).toBe("nihao");
     expect(store.get(commandPaletteOpenAtom)).toBe(true);
+  });
+
+  it("H257: searches 演示 and enters or exits Demo Mode while closing the palette", () => {
+    renderPalette("/projects?demo=1&tab=recent#list");
+    const input = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input, { target: { value: "演示" } });
+
+    const enterItem = screen.getByText("进入演示模式");
+    expect(document.body.textContent).toContain("在独立内存沙箱中体验研发、办公与多智能体完整场景");
+    expect(screen.queryByText("退出演示模式")).toBeNull();
+    fireEvent.click(enterItem);
+
+    expect(store.get(commandPaletteOpenAtom)).toBe(false);
+    expect(state.enterDemoMode).toHaveBeenCalledTimes(1);
+    expect(state.enterDemoMode).toHaveBeenCalledWith({
+      returnPath: "/projects?tab=recent#list",
+      navigate: expect.any(Function),
+    });
+
+    cleanup();
+    state.demoActive = true;
+    store.set(commandPaletteOpenAtom, true);
+
+    renderPalette("/tasks/demo-dev-feature?panel=artifacts");
+    const input2 = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input2, { target: { value: "演示" } });
+
+    const exitItem = screen.getByText("退出演示模式");
+    expect(document.body.textContent).toContain("退出当前内存沙箱并返回真实工作台");
+    expect(screen.queryByText("进入演示模式")).toBeNull();
+    fireEvent.click(exitItem);
+
+    expect(store.get(commandPaletteOpenAtom)).toBe(false);
+    expect(state.exitDemoMode).toHaveBeenCalledTimes(1);
+    expect(state.exitDemoMode).toHaveBeenCalledWith({
+      navigate: expect.any(Function),
+    });
+  });
+
+  it("H257: disables enter-demo-mode and blocks trigger, close, and recent query recording while entering is true", () => {
+    state.demoEntering = true;
+    renderPalette("/projects");
+    const input = screen.getByPlaceholderText(/搜索/);
+    fireEvent.change(input, { target: { value: "演示" } });
+
+    const enterOption = screen.getByText("进入演示模式").closest('[role="option"]') as HTMLElement;
+    expect(enterOption).toBeTruthy();
+    expect(enterOption.getAttribute("aria-disabled")).toBe("true");
+    expect(enterOption.hasAttribute("data-disabled")).toBe(true);
+
+    fireEvent.click(enterOption);
+    expect(state.enterDemoMode).not.toHaveBeenCalled();
+    expect(store.get(commandPaletteOpenAtom)).toBe(true);
+    expect(readRecentPaletteQueries()).toEqual([]);
   });
 });
