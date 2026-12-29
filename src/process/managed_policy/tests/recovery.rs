@@ -54,24 +54,40 @@ async fn explicit_switch_and_boot_reject_recovery_even_with_stale_running_intent
 #[tokio::test]
 #[serial]
 async fn synchronous_listener_can_reenter_after_all_guards_drop() {
-    let f = std::sync::Arc::new(Fixture::new());
-    let listener = f.clone();
-    let (sent, notified) = std::sync::mpsc::channel();
-    let mut change = Change::begin(&f.state).await.unwrap();
-    change.stop(None).await.unwrap();
-    change.notify.0 = Some(Box::new(move || {
-        let _guard = restart::RestartGuard::try_begin(&listener.state)
-            .unwrap()
+    for deferred in [false, true] {
+        let f = std::sync::Arc::new(Fixture::new());
+        let listener = f.clone();
+        let (sent, notified) = std::sync::mpsc::channel();
+        let mut change = Change::begin(&f.state).await.unwrap();
+        change.stop(None).await.unwrap();
+        change.notify.0 = Some(Box::new(move || {
+            let _guard = restart::RestartGuard::try_begin(&listener.state)
+                .unwrap()
+                .unwrap();
+            let _update = UpdateOperation::begin().unwrap();
+            let _policy = PolicyUpdate::begin().unwrap();
+            let file =
+                fs::File::open(runtime::managed_host_state_dir().join("lifecycle.lock")).unwrap();
+            fs2::FileExt::try_lock_exclusive(&file).unwrap();
+            drop((file, _policy, _update, _guard));
+            drop(listener);
+            sent.send(()).unwrap();
+        }));
+        let worker = deferred.then(|| change.lock.clone());
+        drop(change);
+        if worker.is_some() {
+            assert!(matches!(
+                notified.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ));
+        }
+        drop(worker);
+        // A blocking worker can still hold the last lifecycle lock clone.
+        // In that case gateway-notify dispatches as soon as the clone drops.
+        notified
+            .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let _update = UpdateOperation::begin().unwrap();
-        let _policy = PolicyUpdate::begin().unwrap();
-        let file =
-            fs::File::open(runtime::managed_host_state_dir().join("lifecycle.lock")).unwrap();
-        fs2::FileExt::try_lock_exclusive(&file).unwrap();
-        sent.send(()).unwrap();
-    }));
-    drop(change);
-    notified.try_recv().unwrap();
+    }
 }
 
 #[tokio::test]

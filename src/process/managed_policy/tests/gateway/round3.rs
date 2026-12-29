@@ -38,7 +38,7 @@ enum UpdateRoute {
 }
 
 // Exercise the real prepared-update verifier and extractor without a download.
-fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
+pub(super) fn signed_update(program: &str) -> runtime::RuntimeUpdateManifest {
     use base64::Engine;
     use ed25519_dalek::{pkcs8::EncodePublicKey, Signer, SigningKey};
     use std::io::Write;

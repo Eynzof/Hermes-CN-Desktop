@@ -174,6 +174,12 @@ async fn acquire_backend(
         Ok(path) => log::info!("Bootstrap: PATH resolved ({:?})", path.probe),
         Err(err) => log::warn!("Bootstrap: PATH resolution task failed: {}", err),
     }
+    let scope =
+        crate::process::managed_env::PolicySnapshot::capture().map_err(|e| e.to_string())?;
+    let hermes_home = scope
+        .isolated()
+        .and_then(|home| home.resolved.to_str())
+        .unwrap_or(hermes_home);
     if let Err(err) = environment::check_bootstrap_environment(hermes_home) {
         return Err(record_bootstrap_error(app, err));
     }
@@ -332,16 +338,18 @@ async fn publish_managed(
         .managed_gateway
         .as_ref()
         .ok_or(AppError::ProfileNotOwner)?;
-    if meta.gateway_home != lock.home
+    let root = env.policy.gateway_home();
+    if meta.gateway_home != root
         || meta.host_state_dir != lock.host
         || !std::sync::Arc::ptr_eq(&meta.native_client, &backend.native_gateway)
         || meta.policy != env.policy
-        || !matches!(lifecycle::probe(&lock.home).await?, lifecycle::Probe::Ready(owner)
+        || !matches!(lifecycle::probe(&root).await?, lifecycle::Probe::Ready(owner)
             if owner.peer == meta.peer && owner.endpoint.instance_id == meta.instance_id)
     {
         return Err(AppError::ProfileNotOwner);
     }
-    let base = lock.home.to_string_lossy();
+    meta.check_publication(&lock, &env)?;
+    let base = root.to_string_lossy();
     let switching = matches!(gate, LaunchGate::ExplicitSwitch);
     let mut inner = state.inner.lock()?;
     if !switching
@@ -349,7 +357,7 @@ async fn publish_managed(
     {
         return Err(AppError::ProfileSwitchInFlight);
     }
-    let profile = profiles::read_active_profile_sticky(&base);
+    let profile = env.policy.selected_profile(&base);
     if !crate::profile_name::is_valid_profile_name(&profile) {
         return Err(AppError::ProfileInvalidName(profile));
     }
@@ -361,7 +369,10 @@ async fn publish_managed(
     let offline = crate::ui_store::artifact_sandbox_offline(&home);
     let generation = inner
         .profile_generation
-        .checked_add(u64::from(inner.current_profile != profile))
+        .checked_add(u64::from(
+            inner.current_profile != profile
+                || (!inner.hermes_home_base.is_empty() && inner.hermes_home_base != base),
+        ))
         .ok_or(AppError::NotReady)?;
     inner
         .backend_generation

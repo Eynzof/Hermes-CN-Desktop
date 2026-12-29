@@ -395,7 +395,10 @@ pub async fn collect_environment_check(input: EnvironmentCheckInput) -> Environm
     } = blocking_res.unwrap_or_else(|_| {
         let runtime_root = runtime::runtime_root();
         let hermes_home = if input.hermes_home.trim().is_empty() {
-            runtime::hermes_home_dir().to_string_lossy().to_string()
+            crate::process::managed_env::fallback_home()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
         } else {
             input.hermes_home.clone()
         };
@@ -435,10 +438,30 @@ struct BlockingEnvironmentParts {
 fn collect_blocking_environment_parts(hermes_home_hint: String) -> BlockingEnvironmentParts {
     let runtime_root = runtime::runtime_root();
     let hermes_home = if hermes_home_hint.trim().is_empty() {
-        runtime::hermes_home_dir().to_string_lossy().to_string()
+        crate::process::managed_env::fallback_home()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string()
     } else {
         hermes_home_hint
     };
+
+    if hermes_home.is_empty() {
+        // Invalid isolated identity. Even an empty path would probe the cwd.
+        return BlockingEnvironmentParts {
+            runtime_root,
+            hermes_home,
+            core_and_runtime_items: vec![EnvironmentCheckItem::new(
+                "hermes-home",
+                EnvironmentCheckCategory::Core,
+                "HERMES_HOME",
+                EnvironmentCheckStatus::Error,
+                true,
+                "无法验证隔离档案目录",
+            )],
+            tool_and_path_items: Vec::new(),
+        };
+    }
 
     // Run filesystem/runtime checks and all 8 CLI version probes concurrently
     // via `std::thread::scope` so worst-case latency is bounded by the slowest

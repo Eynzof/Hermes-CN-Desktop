@@ -30,6 +30,51 @@ use crate::system_resume;
 use crate::tray;
 use crate::web_process;
 
+pub(crate) struct BootHome {
+    pub(crate) hermes_home_base: std::path::PathBuf,
+    base_str: String,
+    current_profile: String,
+    boot_home_str: String,
+}
+
+// Offline startup and the first seed pass must use the same selection.
+pub(crate) fn initialize_boot_home(state: &AppState) -> Result<BootHome, crate::error::AppError> {
+    let (hermes_home_base, mut current_profile) =
+        match crate::process::managed_env::isolated_home()? {
+            Some(home) => (home, "default".to_owned()),
+            None => {
+                let home = resolve_hermes_home();
+                let profile = read_active_profile_sticky(&home.to_string_lossy());
+                (home, profile)
+            }
+        };
+    let base_str = hermes_home_base.to_string_lossy().into_owned();
+    let mut boot_home = profile_hermes_home(&hermes_home_base, &current_profile);
+
+    if current_profile != "default" && !boot_home.exists() {
+        log::warn!(
+            "active_profile points to missing {}; falling back to default",
+            current_profile
+        );
+        current_profile = "default".to_string();
+        boot_home = hermes_home_base.clone();
+        let _ = fs::remove_file(hermes_home_base.join("active_profile"));
+    }
+
+    let boot_home_str = boot_home.to_string_lossy().to_string();
+
+    let mut inner = state.inner.lock()?;
+    inner.hermes_home = boot_home_str.clone();
+    inner.hermes_home_base = base_str.clone();
+    inner.current_profile = current_profile.clone();
+    Ok(BootHome {
+        hermes_home_base,
+        base_str,
+        current_profile,
+        boot_home_str,
+    })
+}
+
 fn desktop_builder<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
     app_state: AppState,
@@ -265,38 +310,9 @@ pub fn run_with_extensions(
                     .show(|_| {});
             }
 
-            // 1. Resolve HERMES_HOME
-            let hermes_home_base = resolve_hermes_home();
-            let base_str = hermes_home_base.to_string_lossy().to_string();
-
-            // 2. Read sticky active profile
-            let mut current_profile = read_active_profile_sticky(&base_str);
-            let mut boot_home = profile_hermes_home(&hermes_home_base, &current_profile);
-
-            if current_profile != "default" && !boot_home.exists() {
-                log::warn!(
-                    "active_profile points to missing {}; falling back to default",
-                    current_profile
-                );
-                current_profile = "default".to_string();
-                boot_home = hermes_home_base.clone();
-                let _ = fs::remove_file(hermes_home_base.join("active_profile"));
-            }
-
-            let boot_home_str = boot_home.to_string_lossy().to_string();
-
+            let BootHome { hermes_home_base, base_str, current_profile, boot_home_str } =
+                initialize_boot_home(&state)?;
             let async_bootstrap = std::env::var("HERMES_DESKTOP_SYNC_BOOTSTRAP").is_err();
-            // Seed AppState with the static fields the UI needs while it waits
-            // (HERMES_HOME, profile name). finalize_bootstrap fills in the rest
-            // once the native gateway is available. The
-            // bridge waits on the `runtime-status` "ready" event before mounting
-            // the React app. See web/src/lib/tauri-bridge.ts.
-            {
-                let mut inner = state.inner.lock().unwrap();
-                inner.hermes_home = boot_home_str.clone();
-                inner.hermes_home_base = base_str.clone();
-                inner.current_profile = current_profile.clone();
-            }
 
             // Activate macOS App Nap guard (default ON) and persisted power policy
             // immediately at startup so background timers are never throttled.

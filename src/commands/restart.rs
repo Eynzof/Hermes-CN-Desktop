@@ -64,7 +64,12 @@ pub(crate) async fn drain_detached(
     state: &AppState,
     lock: &LifecycleLock,
 ) -> Result<bool, AppError> {
+    let env = crate::process::managed_env::LaunchEnv::acquire()?;
     if let Some(meta) = owner_for_drain(state, lock).await? {
+        env.validate()?;
+        if meta.gateway_home != env.policy.gateway_home() || meta.host_state_dir != lock.host {
+            return Err(AppError::ProfileNotOwner);
+        }
         let was_alive = !meta.peer.exited();
         lifecycle::drain(lock, &meta, state.desktop.get()).await?;
         return Ok(was_alive);
@@ -208,10 +213,25 @@ pub(crate) async fn spawn_and_adopt_with(
     hermes_home: &str,
     env: &std::sync::Arc<crate::process::managed_env::LaunchEnv>,
 ) -> Result<(String, String), AppError> {
+    let isolated = env.policy.isolated();
+    let hermes_home = match isolated {
+        Some(home) => home.resolved.to_str().ok_or(AppError::ProfileNotOwner)?,
+        None => hermes_home,
+    };
     let urls = managed_gateway::ensure_with(lock, env, |backend| {
         let sandbox_offline = crate::ui_store::artifact_sandbox_offline(hermes_home);
         let mut inner = state.inner.lock()?;
         env.validate()?;
+        if isolated.is_some()
+            && (inner.hermes_home_base != hermes_home || inner.current_profile != "default")
+        {
+            inner.profile_generation = inner
+                .profile_generation
+                .checked_add(1)
+                .ok_or(AppError::NotReady)?;
+            inner.hermes_home_base = hermes_home.to_owned();
+            inner.current_profile = "default".into();
+        }
         Ok(adopt_backend(
             &mut inner,
             backend,

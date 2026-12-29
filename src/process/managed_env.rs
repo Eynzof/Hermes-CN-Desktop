@@ -1,10 +1,15 @@
 //! Environment shared by the managed gateway and its CLI helpers.
 
 mod directory;
+mod scope;
+
+pub use scope::{
+    current_managed_gateway_scope, replace_managed_gateway_scope, ManagedGatewayScope,
+};
 
 use super::runtime;
 use crate::error::AppError;
-use directory::DirectoryId;
+pub(super) use directory::DirectoryId;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -12,7 +17,7 @@ use std::sync::{Arc, RwLock};
 const KEY: &str = "HERMES_MANAGED_DIR";
 
 #[derive(Clone, PartialEq, Eq)]
-enum Registration {
+enum PolicyDir {
     Unconfigured,
     Deferred(PathBuf),
     Required(PathBuf, DirectoryId),
@@ -26,7 +31,7 @@ tokio::task_local! {
     pub(super) static TEST_MACHINE_DIR: PathBuf;
 }
 
-impl Registration {
+impl PolicyDir {
     fn path(&self) -> Option<&Path> {
         match self {
             Self::Deferred(path) | Self::Required(path, _) => Some(path),
@@ -52,7 +57,23 @@ impl Registration {
     }
 }
 
-static MANAGED_POLICY_DIR: RwLock<Registration> = RwLock::new(Registration::Unconfigured);
+// Never let a launch observe the policy from one registration and the
+// isolated home from another.
+#[derive(Clone, PartialEq, Eq)]
+struct Registration {
+    policy: PolicyDir,
+    isolated: Option<DirectoryId>,
+    // A machine override can shadow the supplied directory. In isolated
+    // mode, retain the actual choice between transactions as well.
+    pinned_policy: Option<DirectoryId>,
+}
+
+const INITIAL: Registration = Registration {
+    policy: PolicyDir::Unconfigured,
+    isolated: None,
+    pinned_policy: None,
+};
+static MANAGED_POLICY_DIR: RwLock<Registration> = RwLock::new(INITIAL);
 static POLICY_ACCESS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 fn registration() -> Registration {
@@ -60,6 +81,31 @@ fn registration() -> Registration {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+}
+
+pub(crate) fn fallback_home() -> Result<PathBuf, AppError> {
+    Ok(isolated_home()?.unwrap_or_else(runtime::hermes_home_dir))
+}
+
+/// Resolve only the registered home. An offline desktop may still need to
+/// repair its policy, but must never substitute the shared tree.
+pub(crate) fn isolated_home() -> Result<Option<PathBuf>, AppError> {
+    registered_home()
+        .map(|home| {
+            home.check_launch_home()?;
+            Ok(home.resolved)
+        })
+        .transpose()
+}
+
+// Disk-only helpers also serve external local connections. Restrict only
+// the registered single-profile tree when no AppState is available.
+pub(crate) fn is_isolated_base(base: &Path) -> bool {
+    registered_home().is_some_and(|id| id.resolved == base)
+}
+
+pub(super) fn registered_home() -> Option<DirectoryId> {
+    registration().isolated
 }
 
 pub(super) struct PolicyUpdate {
@@ -75,8 +121,27 @@ impl PolicyUpdate {
     }
 
     pub(super) fn replace(&self, dir: Option<PathBuf>) -> Result<Option<PathBuf>, AppError> {
-        let target = PolicySnapshot::prepare(dir)?;
-        self.install(&target)
+        if dir.is_some() {
+            return self.install(&PolicySnapshot::prepare(dir)?);
+        }
+        // Clearing a policy is also a recovery operation. Keep the original
+        // directory identity pinned even if it cannot currently be opened.
+        let mut slot = MANAGED_POLICY_DIR
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let cleared = PolicyDir::ExplicitlyCleared;
+        slot.pinned_policy = if slot.isolated.is_some() {
+            cleared
+                .effective()
+                .as_deref()
+                .map(DirectoryId::resolve)
+                .transpose()?
+        } else {
+            None
+        };
+        Ok(std::mem::replace(&mut slot.policy, cleared)
+            .path()
+            .map(Path::to_owned))
     }
 
     fn install(&self, target: &PolicySnapshot) -> Result<Option<PathBuf>, AppError> {
@@ -85,6 +150,7 @@ impl PolicyUpdate {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         Ok(std::mem::replace(&mut *slot, target.source.clone())
+            .policy
             .path()
             .map(Path::to_owned))
     }
@@ -110,10 +176,10 @@ pub fn set_managed_policy_dir(dir: PathBuf) -> Result<(), PathBuf> {
     let mut slot = MANAGED_POLICY_DIR
         .write()
         .unwrap_or_else(|e| e.into_inner());
-    if slot.path().is_some() {
+    if slot.isolated.is_some() || slot.policy.path().is_some() {
         return Err(dir);
     }
-    *slot = Registration::Deferred(dir);
+    slot.policy = PolicyDir::Deferred(dir);
     Ok(())
 }
 
@@ -129,7 +195,7 @@ pub fn replace_managed_policy_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf
 /// explicitly installed by [`replace_managed_policy_dir`] remains required even
 /// if later removed. Only an explicit replacement or clear drops that path.
 pub fn current_managed_policy_dir() -> Option<PathBuf> {
-    registration().effective()
+    registration().policy.effective()
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -141,23 +207,43 @@ pub(crate) struct PolicySnapshot {
 
 impl PolicySnapshot {
     pub(super) fn prepare(dir: Option<PathBuf>) -> Result<Self, AppError> {
-        let source = match dir {
-            Some(path) => {
-                let id = DirectoryId::required(&path)?;
-                Registration::Required(path, id)
-            }
-            None => Registration::ExplicitlyCleared,
-        };
-        Self::resolve(source)
+        Self::prepare_pair(registration().isolated, dir)
     }
 
-    pub(super) fn capture() -> Result<Self, AppError> {
+    fn prepare_pair(isolated: Option<DirectoryId>, dir: Option<PathBuf>) -> Result<Self, AppError> {
+        let policy = match dir {
+            Some(path) => {
+                let id = DirectoryId::required(&path)?;
+                PolicyDir::Required(path, id)
+            }
+            None => PolicyDir::ExplicitlyCleared,
+        };
+        let pinned_policy = if isolated.is_some() {
+            policy
+                .effective()
+                .as_deref()
+                .map(DirectoryId::resolve)
+                .transpose()?
+        } else {
+            None
+        };
+        Self::resolve(Registration {
+            policy,
+            isolated,
+            pinned_policy,
+        })
+    }
+
+    pub(crate) fn capture() -> Result<Self, AppError> {
         Self::resolve(registration())
     }
 
     fn resolve(source: Registration) -> Result<Self, AppError> {
-        let path = source.effective();
-        if let Registration::Required(dir, registered) = &source {
+        if let Some(home) = &source.isolated {
+            home.check_launch_home()?;
+        }
+        let path = source.policy.effective();
+        if let PolicyDir::Required(dir, registered) = &source.policy {
             if DirectoryId::required(dir)? != *registered {
                 return Err(changed());
             }
@@ -165,13 +251,16 @@ impl PolicySnapshot {
         // Keep the legacy one-shot path deferred. Explicit host transactions
         // also pin the effective build-time override, if one exists.
         let identity = if matches!(
-            source,
-            Registration::Required(..) | Registration::ExplicitlyCleared
+            source.policy,
+            PolicyDir::Required(..) | PolicyDir::ExplicitlyCleared
         ) {
             path.as_deref().map(DirectoryId::resolve).transpose()?
         } else {
             None
         };
+        if source.isolated.is_some() && source.pinned_policy != identity {
+            return Err(changed());
+        }
         Ok(Self {
             source,
             path,
@@ -199,8 +288,8 @@ impl PolicySnapshot {
 
     pub(super) fn explicit(&self) -> bool {
         matches!(
-            self.source,
-            Registration::Required(..) | Registration::ExplicitlyCleared
+            self.source.policy,
+            PolicyDir::Required(..) | PolicyDir::ExplicitlyCleared
         )
     }
 
@@ -271,7 +360,7 @@ impl LaunchEnv {
 
     pub(super) fn for_drain() -> Arc<Self> {
         let source = registration();
-        let path = source.effective();
+        let path = source.policy.effective();
         let policy = PolicySnapshot::capture().unwrap_or(PolicySnapshot {
             source,
             path,
@@ -304,6 +393,9 @@ impl LaunchEnv {
 
     pub(super) fn cli(&self, home: &Path, runtime: &Path, locks: &Path) -> Vec<(String, String)> {
         let mut env = managed_gateway_cli_env(home, runtime, locks);
+        if self.policy.isolated().is_some() {
+            env.push(("GATEWAY_MULTIPLEX_PROFILES".into(), "0".into()));
+        }
         // The CLI bridge accepts only key/value pairs. Empty means no
         // override to Core, shielding it from the inherited parent value.
         if let Some((key, dir)) = self.policy.entry() {
@@ -401,14 +493,14 @@ pub(super) fn bundled_env() -> impl Iterator<Item = (&'static str, Option<PathBu
 }
 
 #[cfg(test)]
-pub(super) struct TestReset;
+pub(crate) struct TestReset;
 
 #[cfg(test)]
 impl Drop for TestReset {
     fn drop(&mut self) {
         *MANAGED_POLICY_DIR
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = Registration::Unconfigured;
+            .unwrap_or_else(|e| e.into_inner()) = INITIAL;
     }
 }
 

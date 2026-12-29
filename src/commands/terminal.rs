@@ -347,10 +347,15 @@ fn resolve_cwd(requested: Option<&str>, context: &TerminalContext) -> Result<Pat
         return Err(format!("目录不存在：{value}"));
     }
 
+    if let Some(home) =
+        crate::process::managed_env::isolated_home().map_err(|err| err.to_string())?
+    {
+        return Ok(home);
+    }
     let candidates = [
         PathBuf::from(&context.hermes_home),
         PathBuf::from(&context.hermes_home_base),
-        runtime::hermes_home_dir(),
+        crate::process::managed_env::fallback_home().map_err(|err| err.to_string())?,
     ];
 
     for path in candidates {

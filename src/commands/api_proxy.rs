@@ -16,6 +16,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+mod profile_guard;
+pub(crate) use profile_guard::check_ws_frame;
+
 use crate::cron_runs;
 use crate::error::AppError;
 use crate::process::dashboard::fetch_session_token;
@@ -201,6 +204,11 @@ fn percent_decode_once(input: &str, strict: bool) -> Option<String> {
 /// lowercase ASCII, and trim trailing slashes. Returns `None` on malformed
 /// input so callers fail closed.
 pub(crate) fn normalize_api_path_for_guard(raw_path: &str) -> Option<String> {
+    normalized_path(raw_path).map(|path| path.to_ascii_lowercase())
+}
+
+// Profile names are case-sensitive even when matching route prefixes.
+fn normalized_path(raw_path: &str) -> Option<String> {
     let stripped = if raw_path.starts_with("http://") || raw_path.starts_with("https://") {
         url::Url::parse(raw_path).ok()?.path().to_string()
     } else {
@@ -232,7 +240,7 @@ pub(crate) fn normalize_api_path_for_guard(raw_path: &str) -> Option<String> {
             ".." => {
                 segments.pop();
             }
-            other => segments.push(other.to_ascii_lowercase()),
+            other => segments.push(other.to_owned()),
         }
     }
 
@@ -1038,10 +1046,15 @@ pub async fn api_request_from_state_for_caller(
         ));
     }
 
-    let mut owner = {
+    let (mut owner, isolated) = {
         let inner = state.inner.lock()?;
-        BackendSnapshot::capture(&inner)
+        let isolated = inner.connection_mode == crate::connection::ConnectionMode::Managed
+            && !super::profiles::allows_named_profiles(&inner);
+        (BackendSnapshot::capture(&inner), isolated)
     };
+    if isolated {
+        profile_guard::check(&input)?;
+    }
     let mode = owner.mode;
     let api_base_url = owner.base_url.clone();
     let hermes_home = owner.home.clone();
@@ -1672,6 +1685,16 @@ pub async fn upload_file(
 ) -> Result<ApiRequestResult, AppError> {
     let owner = {
         let inner = state.inner.lock()?;
+        if inner.connection_mode == crate::connection::ConnectionMode::Managed {
+            if let Some(profile) = input
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                super::profiles::require_profile(&inner, profile)?;
+            }
+        }
         BackendSnapshot::capture(&inner)
     };
     let client = proxy_client(owner.mode == crate::connection::ConnectionMode::Remote);

@@ -46,6 +46,11 @@ pub(crate) fn resolve_profile_home(
     current_profile: &str,
     profile: &str,
 ) -> AppResult<PathBuf> {
+    if profile != "default"
+        && crate::process::managed_env::is_isolated_base(Path::new(hermes_home_base))
+    {
+        return Err(AppError::InvalidRequest("隔离网关仅支持默认档案".into()));
+    }
     if !is_valid_profile_name(profile) {
         return Err(AppError::InvalidRequest(format!("无效的档案名：{profile}")));
     }
@@ -122,6 +127,7 @@ pub(crate) fn remove_entry(profile_home: &Path, name: &str) -> AppResult<()> {
 fn profile_home_for(state: &State<'_, AppState>, profile: &str) -> AppResult<PathBuf> {
     let inner = state.inner.lock()?;
     require_local_filesystem(inner.connection_mode, "人格版本与预设")?;
+    super::profiles::require_profile(&inner, profile)?;
     resolve_profile_home(
         &inner.hermes_home,
         &inner.hermes_home_base,

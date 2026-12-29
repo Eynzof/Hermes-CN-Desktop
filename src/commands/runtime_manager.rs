@@ -462,7 +462,10 @@ pub async fn managed_runtime_restart(
     };
     match outcome {
         Ok(()) => {
-            crate::app::seed_managed_homes(&app, runtime::hermes_home_dir());
+            crate::app::seed_managed_homes(
+                &app,
+                crate::process::managed_env::PolicySnapshot::capture()?.gateway_home(),
+            );
             let _ = app.emit("managed-runtime-changed", ());
             crate::tray::sync_menu_from_runtime(&app);
             runtime_control_snapshot(&state, None)
@@ -564,7 +567,10 @@ pub async fn managed_runtime_reinstall(
         })?;
         if was_managed {
             crate::supervisor::ensure_managed_background_tasks_started(&app);
-            crate::app::seed_managed_homes(&app, runtime::hermes_home_dir());
+            crate::app::seed_managed_homes(
+                &app,
+                crate::process::managed_env::PolicySnapshot::capture()?.gateway_home(),
+            );
             crate::tray::sync_menu_from_runtime(&app);
         }
     }

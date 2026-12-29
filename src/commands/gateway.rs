@@ -76,7 +76,7 @@ pub async fn start_managed_gateway(
 pub(crate) async fn start_group_gateway(
     state: &AppState,
 ) -> Result<StartManagedGatewayResult, AppError> {
-    let (home, base, recover) = {
+    let recover = {
         let inner = state.inner.lock()?;
         if inner.connection_mode != crate::connection::ConnectionMode::Managed {
             return Ok(StartManagedGatewayResult { handled: false });
@@ -84,16 +84,25 @@ pub(crate) async fn start_group_gateway(
         if inner.dashboard_restart_in_flight || inner.app_update_in_flight {
             return Err(AppError::ProfileSwitchInFlight);
         }
-        (
-            inner.hermes_home.clone(),
-            inner.hermes_home_base.clone(),
-            inner.dashboard_handle.is_none() || crate::supervisor::is_paused(),
-        )
+        inner.dashboard_handle.is_none() || crate::supervisor::is_paused()
     };
     if recover {
         // A paused supervisor ignores wake events. The guarded restart
         // resumes supervision only after the new owner has been admitted.
         crate::commands::runtime_manager::restart_dashboard(state).await?;
+    }
+    // Recovery may have published a different default profile root.
+    let (home, base) = {
+        let inner = state.inner.lock()?;
+        if inner.connection_mode != crate::connection::ConnectionMode::Managed
+            || inner.dashboard_restart_in_flight
+            || inner.app_update_in_flight
+        {
+            return Err(AppError::ProfileSwitchInFlight);
+        }
+        (inner.hermes_home.clone(), inner.hermes_home_base.clone())
+    };
+    if recover {
         if let Some(app) = state.desktop.get() {
             use tauri::Emitter;
             crate::supervisor::ensure_managed_background_tasks_started(app);

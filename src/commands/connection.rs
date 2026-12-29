@@ -23,7 +23,6 @@ use crate::commands::restart;
 use crate::connection::{self, ConnectionConfig, ConnectionMode, SanitizedConnectionConfig};
 use crate::error::{AppError, AppResult};
 use crate::process::dashboard;
-use crate::process::runtime;
 use crate::state::{AppState, DashboardHandle};
 
 static CONNECTION_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -686,23 +685,19 @@ where
     >,
 {
     crate::desktop_control::require_explicit_switch_allowed()?;
-    let hermes_home_base = runtime::hermes_home_dir().to_string_lossy().to_string();
-    let current_profile = crate::commands::profiles::read_active_profile_sticky(&hermes_home_base);
-    let mut hermes_home = if current_profile == "default" {
-        runtime::hermes_home_dir()
-    } else {
-        runtime::hermes_home_dir()
-            .join("profiles")
-            .join(&current_profile)
-    };
+    let policy = crate::process::managed_env::PolicySnapshot::capture()?;
+    let base = policy.gateway_home();
+    let current_profile = policy.selected_profile(&base.to_string_lossy());
+    let mut hermes_home =
+        crate::commands::profiles::profile_hermes_home(&base.to_string_lossy(), &current_profile);
     if current_profile != "default" && !hermes_home.exists() {
         log::warn!(
             "saved managed profile {} points to missing {}; falling back to default",
             current_profile,
             hermes_home.display()
         );
-        hermes_home = runtime::hermes_home_dir();
-        let _ = std::fs::remove_file(runtime::hermes_home_dir().join("active_profile"));
+        let _ = std::fs::remove_file(base.join("active_profile"));
+        hermes_home = base;
     }
     let hermes_home = hermes_home.to_string_lossy().to_string();
 
@@ -1098,6 +1093,13 @@ pub(crate) async fn apply_managed(
 ) -> Result<ApplyConnectionResult, AppError> {
     let (already_managed, api_base_url, gateway_url, session_token) = {
         let inner = state.inner.lock()?;
+        if let Some(meta) = inner
+            .dashboard_handle
+            .as_ref()
+            .and_then(|h| h.managed_gateway.as_ref())
+        {
+            meta.policy.check()?;
+        }
         (
             inner.connection_mode == ConnectionMode::Managed && inner.dashboard_handle.is_some(),
             inner.api_base_url.clone(),
@@ -1108,7 +1110,10 @@ pub(crate) async fn apply_managed(
     if already_managed {
         crate::desktop_control::commit_explicit_switch()?;
         crate::supervisor::ensure_managed_background_tasks_started(app);
-        crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
+        crate::app::seed_managed_homes(
+            app,
+            crate::process::managed_env::PolicySnapshot::capture()?.gateway_home(),
+        );
         crate::supervisor::resume_after_manual_restart();
         return Ok(ApplyConnectionResult {
             ok: true,
@@ -1130,7 +1135,10 @@ pub(crate) async fn apply_managed(
     }
     log::info!("Connection switched back to desktop managed runtime");
     crate::supervisor::ensure_managed_background_tasks_started(app);
-    crate::app::seed_managed_homes(app, runtime::hermes_home_dir());
+    crate::app::seed_managed_homes(
+        app,
+        crate::process::managed_env::PolicySnapshot::capture()?.gateway_home(),
+    );
     crate::supervisor::resume_after_manual_restart();
     Ok(result)
 }

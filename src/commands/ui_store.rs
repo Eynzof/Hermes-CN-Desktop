@@ -11,8 +11,7 @@ use crate::ui_store::{
 };
 
 fn hermes_home(state: &State<'_, AppState>) -> AppResult<String> {
-    let inner = state.inner.lock()?;
-    Ok(inner.hermes_home.clone())
+    resolve_kv_home(state, None)
 }
 
 async fn run_blocking<T, F>(f: F) -> AppResult<T>
@@ -31,15 +30,20 @@ where
 /// soft-switch, route it back to that profile's own `desktop-ui.sqlite`
 /// instead of silently writing it into the newly active profile (#2).
 fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResult<String> {
+    let requested_profile = requested_profile.map(str::trim).filter(|p| !p.is_empty());
     let (active_home, home_base, active_profile) = {
         let inner = state.inner.lock()?;
+        super::profiles::require_profile(
+            &inner,
+            requested_profile.unwrap_or(&inner.current_profile),
+        )?;
         (
             inner.hermes_home.clone(),
             inner.hermes_home_base.clone(),
             inner.current_profile.clone(),
         )
     };
-    let Some(profile) = requested_profile.map(str::trim).filter(|p| !p.is_empty()) else {
+    let Some(profile) = requested_profile else {
         return Ok(active_home);
     };
     if profile == active_profile {
@@ -67,6 +71,18 @@ fn resolve_kv_home(state: &AppState, requested_profile: Option<&str>) -> AppResu
         )));
     }
     Ok(target.to_string_lossy().into_owned())
+}
+
+fn kv_target(state: &AppState, key: &str, profile: Option<&str>) -> AppResult<String> {
+    if ui_store::is_global_telemetry_key(key) {
+        let inner = state.inner.lock()?;
+        if let Some(profile) = profile {
+            super::profiles::require_profile(&inner, profile)?;
+        }
+        Ok(inner.hermes_home.clone())
+    } else {
+        resolve_kv_home(state, profile)
+    }
 }
 
 fn ui_store_snapshot_context(state: &AppState) -> AppResult<(String, Option<String>, String, u64)> {
@@ -99,11 +115,7 @@ pub async fn ui_store_set_kv(
     state: State<'_, AppState>,
     input: UiStoreSetKvInput,
 ) -> AppResult<bool> {
-    let target_home = if ui_store::is_global_telemetry_key(&input.key) {
-        hermes_home(&state)?
-    } else {
-        resolve_kv_home(&state, input.profile.as_deref())?
-    };
+    let target_home = kv_target(&state, &input.key, input.profile.as_deref())?;
     let prefs_path = ui_store::global_telemetry_prefs_path();
     run_blocking(move || {
         ui_store::set_kv_with_global_prefs(&target_home, &prefs_path, input)?;
@@ -117,11 +129,7 @@ pub async fn ui_store_remove_kv(
     state: State<'_, AppState>,
     input: UiStoreRemoveKvInput,
 ) -> AppResult<bool> {
-    let target_home = if ui_store::is_global_telemetry_key(&input.key) {
-        hermes_home(&state)?
-    } else {
-        resolve_kv_home(&state, input.profile.as_deref())?
-    };
+    let target_home = kv_target(&state, &input.key, input.profile.as_deref())?;
     let prefs_path = ui_store::global_telemetry_prefs_path();
     run_blocking(move || {
         ui_store::remove_kv_with_global_prefs(&target_home, &prefs_path, input)?;
@@ -187,6 +195,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    #[serial_test::serial]
     fn resolve_kv_home_routes_late_profile_writes_to_origin_profile_and_rejects_traversal() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().to_string_lossy().to_string();

@@ -53,6 +53,11 @@ pub(super) async fn spawn_for_admission(
             return Err(process_util::app_exiting_error());
         }
         env.validate()?;
+        if let Some(home) = env.policy.isolated() {
+            lock.remember_home(home)?;
+        } else {
+            lock.forget_home()?;
+        }
         let child = spawn_detached(&mut cmd)
             .map_err(|e| AppError::DashboardStartup(crate::spawn_error::describe(&cmd, &e)))?;
         PendingChild {
@@ -70,6 +75,9 @@ pub(super) async fn spawn_for_admission(
         // delegated to another process. Never signal the discovered PID.
         if let Some(ready) = lock.ready().await? {
             env.validate()?;
+            if ready.home != env.policy.gateway_home() {
+                return Err(AppError::ProfileNotOwner);
+            }
             let child = pending.child.as_mut().unwrap();
             let ours = child.id() == ready.peer.pid && child.try_wait()?.is_none();
             let launched = ours.then(|| Launched {
