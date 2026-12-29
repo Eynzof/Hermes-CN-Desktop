@@ -1,3 +1,5 @@
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { useState } from "react";
 import { DebugRoute } from "./debug";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
@@ -57,6 +59,9 @@ function ManagedStartupRecovery() {
           <Button variant="solid" tone="accent" disabled={restarting} onClick={() => void restart()}>
             {restarting ? "正在启动内核…" : "重新启动内核"}
           </Button>
+          {canGiveFeedback() && (
+            <Button onClick={() => openFeedback({ category: "startup_failure", description: "应用启动时无法连接内置内核。" })}>一键反馈</Button>
+          )}
           <Link to="/debug">查看诊断日志</Link>
         </div>
         {error && <p role="alert">{error}</p>}
@@ -134,6 +139,12 @@ function OfflineAbout() {
   return (
     <OfflinePage title="关于与帮助" sub="离线时也可以访问社区和使用文档。">
       <div className={s.cards}>
+        {canGiveFeedback() && (
+          <article>
+            <ImDriveIcon size={20} /><h2>反馈与诊断</h2><p>内核离线时也能提交反馈或导出诊断包。</p>
+            <Button variant="solid" tone="accent" onClick={() => openFeedback({ category: "startup_failure" })}>一键反馈</Button>
+          </article>
+        )}
         <article><ImNetworkIcon size={20} /><h2>中文社区官网</h2><p>查看最新文档、安装说明和社区联系方式。</p><Button variant="outline" onClick={() => void openExternalUrl("https://hermesagent.org.cn")}><NavExternalIcon size={12} />打开官网</Button></article>
         <article><NavGuideIcon size={20} /><h2>重新选择开始方式</h2><p>选择开箱即用，或者连接你已经部署好的 Hermes。</p><Button variant="outline" onClick={() => { window.location.hash = "#/guide"; }}>打开引导</Button></article>
       </div>

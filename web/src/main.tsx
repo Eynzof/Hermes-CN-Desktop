@@ -1,3 +1,4 @@
+import { FeedbackHost } from "./components/feedback/feedback-modal";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, HashRouter } from "react-router-dom";
@@ -96,6 +97,7 @@ async function bootstrap() {
 
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
+      <FeedbackHost />
       <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
           <JotaiProvider store={jotaiStore}>
@@ -142,6 +144,29 @@ function renderBootstrapError(error: unknown): void {
     "height:32px;padding:0 16px;border-radius:6px;border:none;background:var(--h-accent,#171716);color:var(--h-accent-contrast,#fff);font-size:12px;cursor:pointer;";
   btn.addEventListener("click", () => window.location.reload());
   card.append(title, msg, btn);
+  if (window.__TAURI_INTERNALS__) {
+    const local = document.createElement("button");
+    local.type = "button";
+    local.style.cssText = btn.style.cssText;
+    local.style.marginInlineStart = "8px";
+    local.textContent = "导出诊断信息";
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    status.style.overflowWrap = "anywhere";
+    local.addEventListener("click", async () => {
+      local.disabled = true;
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const result = await invoke<{ zipPath: string }>("export_debug_bundle", { input: null });
+        status.textContent = "诊断包已保存到 " + result.zipPath;
+      } catch {
+        status.textContent = "导出失败，请重试或重新加载。";
+      } finally {
+        local.disabled = false;
+      }
+    });
+    card.append(local, status);
+  }
   wrapper.append(card);
   root.append(wrapper);
 }

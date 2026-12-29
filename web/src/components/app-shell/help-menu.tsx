@@ -1,3 +1,5 @@
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback, openMyFeedback } from "@/stores/feedback";
 import { useNavigate } from "react-router-dom";
 import {
   ChatSearchIcon,
@@ -91,6 +93,18 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
 
           <DropdownMenu.Separator />
 
+          {canGiveFeedback() && (
+            <>
+              <DropdownMenu.Item className={s.menuItem} onSelect={() => openFeedback()}>
+                <ImChatTextIcon size={16} aria-hidden="true" />
+                <span className={s.menuItemLabel}>反馈问题</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className={s.menuItem} onSelect={openMyFeedback}>
+                <DocChecklistIcon size={16} aria-hidden="true" />
+                <span className={s.menuItemLabel}>查看进度 · 我的反馈</span>
+              </DropdownMenu.Item>
+            </>
+          )}
           {bugFeedbackUrl ? (
             <DropdownMenu.Item
               className={s.menuItem}
@@ -98,7 +112,7 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
               onSelect={() => void openExternalUrl(bugFeedbackUrl)}
             >
               <ImChatTextIcon size={16} aria-hidden="true" />
-              <span className={s.menuItemLabel}>问题反馈</span>
+              <span className={s.menuItemLabel}>{canGiveFeedback() ? "其他反馈渠道" : "问题反馈"}</span>
               <NavExternalIcon size={12} className={s.externalIcon} aria-hidden="true" />
             </DropdownMenu.Item>
           ) : null}

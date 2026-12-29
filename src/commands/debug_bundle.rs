@@ -1,3 +1,5 @@
+pub(super) mod cloud;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::Regex;
 use serde::{Deserialize, Serialize};

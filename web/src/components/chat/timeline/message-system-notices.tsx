@@ -1,3 +1,5 @@
+import { canGiveFeedback } from "@/lib/feedback";
+import { openFeedback } from "@/stores/feedback";
 import { useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { CtrlArrowRightIcon, ImResetIcon, NavExternalIcon } from "@hermes/icons";
@@ -267,6 +269,14 @@ export function ErrorNotice({
     >
       <div className={ns.titleRow}>
         <div className={s.systemNoticeTitle}>{shown.title}</div>
+        {!isSettled && canGiveFeedback() && (
+          <button type="button" className={ns.secondaryLink} onClick={() => openFeedback({
+            category: "model_connection",
+            // Generic signatures include normalized raw text. Never forward it.
+            description: "模型连接异常，" + shown.title + "（" +
+              (shown.signature.startsWith("generic:") ? "generic" : shown.signature) + "）",
+          })}>一键反馈</button>
+        )}
         {repeatCount > 1 ? (
           <span
             className={ns.repeatBadge}
