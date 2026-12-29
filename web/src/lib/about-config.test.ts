@@ -42,7 +42,7 @@ describe("about-config", () => {
     ).toBe(true);
     expect(JSON.stringify(BUNDLED_ABOUT_CONFIG)).not.toContain("IM 集成与 FDE 定制落地");
     expect(resolveBugFeedbackUrl(BUNDLED_ABOUT_CONFIG)).toBe(
-      "https://github.com/Eynzof/hermes-agent-cn-desktop/issues",
+      "https://github.com/Eynzof/Hermes-CN-Desktop/issues",
     );
   });
 
@@ -167,4 +167,13 @@ describe("about-config", () => {
     transport.fetchExternalJSON.mockResolvedValue({ schemaVersion: 99 });
     await expect(fetchAboutConfig()).rejects.toThrow("关于页云端配置格式无效");
   });
+});
+
+it("links the desktop and core repositories and their issue trackers", () => {
+  const { links, feedbackLinks } = BUNDLED_ABOUT_CONFIG.community;
+  for (const repo of ["Hermes-CN-Desktop", "Hermes-CN-Core"]) {
+    const text = "github.com/Eynzof/" + repo;
+    expect(links).toContainEqual(expect.objectContaining({ text, href: "https://" + text }));
+    expect(feedbackLinks.map((link) => link.href)).toContain("https://" + text + "/issues");
+  }
 });

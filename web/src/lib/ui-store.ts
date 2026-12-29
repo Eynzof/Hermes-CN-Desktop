@@ -1,4 +1,5 @@
-import type { HermesMessageMetadata } from "@hermes/protocol";
+import type { UiTurnStats, UiTurnStatsWindowQuery } from "./runtime";
+export type { UiTurnStats, UiTurnStatsWindowQuery } from "./runtime";
 import {
   isProfileGenerationSupersededByLock,
   setReconciliationMinProfileGeneration,
@@ -11,38 +12,6 @@ export interface UiStoreSnapshot {
   profile?: string;
   /** Authoritative monotonic `profile_generation` stamped by Rust `AppState` (R5 P0). */
   profileGeneration?: number;
-}
-
-export interface UiTurnStats {
-  id: string;
-  sessionId: string;
-  gatewaySessionId?: string;
-  clientMessageId?: string;
-  backendMessageId?: number;
-  turnIndex?: number;
-  contentHash?: string;
-  metadata?: HermesMessageMetadata;
-  model?: string;
-  provider?: string;
-  startedAt?: number;
-  firstTokenAt?: number;
-  completedAt?: number;
-  ttftMs?: number;
-  durationMs?: number;
-  tokensInput?: number;
-  tokensOutput?: number;
-  tokensTotal?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  reasoningTokens?: number;
-  contextUsed?: number;
-  contextMax?: number;
-  apiCalls?: number;
-  costUsd?: number;
-  costStatus?: string;
-  finishReason?: string;
-  status?: string;
-  createdAt?: number;
 }
 
 export interface UiEventInput {
@@ -234,6 +203,19 @@ function canMutateUiStore(): boolean {
   return typeof bridge()?.uiStoreSnapshot !== "function";
 }
 
+// Native KV commands run on separate blocking tasks. Keep consent, floor and
+// progress writes ordered across rapid toggles and profile snapshot reloads.
+let telemetryWrite: Promise<unknown> | undefined;
+
+function persistKey(key: string, send: () => Promise<boolean>): void {
+  if (!key.startsWith("hermes.telemetry-")) return trackWrite(send());
+  const write = telemetryWrite ? telemetryWrite.then(send, send) : send();
+  telemetryWrite = write;
+  trackWrite(write);
+  const clear = () => { if (telemetryWrite === write) telemetryWrite = undefined; };
+  void write.then(clear, clear);
+}
+
 function commitPersistedKey(
   key: string,
   op: "set" | "remove",
@@ -249,12 +231,12 @@ function commitPersistedKey(
   const native = bridge();
   if (op === "set" && typeof native?.uiStoreSetKv === "function") {
     const payload = ownerProfile ? { key, value, profile: ownerProfile } : { key, value };
-    trackWrite(native.uiStoreSetKv(payload));
+    persistKey(key, () => native.uiStoreSetKv!(payload));
     return;
   }
   if (op === "remove" && typeof native?.uiStoreRemoveKv === "function") {
     const payload = ownerProfile ? { key, profile: ownerProfile } : { key };
-    trackWrite(native.uiStoreRemoveKv(payload));
+    persistKey(key, () => native.uiStoreRemoveKv!(payload));
     return;
   }
   if (isCurrentGeneration) {
@@ -350,6 +332,7 @@ function loadUiStoreInternal(options?: LoadUiStoreOptions): Promise<UiStoreLoadR
     try {
       const native = bridge();
       if (typeof native?.uiStoreSnapshot === "function") {
+        if (telemetryWrite) await telemetryWrite;
         const snapshot = await native.uiStoreSnapshot();
         if (snapshot && typeof snapshot === "object") {
           snapshotProfile =
@@ -702,6 +685,7 @@ export function __resetUiStoreForTests(
   debouncedWrites.forEach((entry) => clearTimeout(entry.timer));
   debouncedWrites.clear();
   pendingWrites.clear();
+  telemetryWrite = undefined;
   lastWriteError = undefined;
   kvCache = clone(seed);
   initialized = options.initialized ?? true;
@@ -735,10 +719,14 @@ export async function getUiTurnStats(sessionId: string | undefined): Promise<UiT
   }
 }
 
-export async function getUiTurnStatsWindow(input: { sinceMs?: number; limit?: number } = {}): Promise<UiTurnStats[]> {
+export async function getUiTurnStatsWindow(input: UiTurnStatsWindowQuery = {}): Promise<UiTurnStats[]> {
   try {
-    return await bridge()?.uiStoreGetTurnStatsWindow?.(input) ?? [];
-  } catch {
+    const rows = await bridge()?.uiStoreGetTurnStatsWindow?.(input);
+    if (!Array.isArray(rows)) throw new Error("Turn statistics unavailable");
+    return rows;
+  } catch (error) {
+    // A missing page must abort the entire upload, never look like end-of-data.
+    if (input.allProfiles) throw error;
     return [];
   }
 }

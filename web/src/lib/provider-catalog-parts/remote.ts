@@ -1,6 +1,8 @@
+import { BUILTIN_PROVIDER_CATALOG } from "./builtin";
 import { fetchExternalJSON } from "../transport";
 import {
   isCodingPlanProvider,
+  isPublicProviderId,
   type ProviderApiMode,
   type ProviderCatalog,
   type ProviderCatalogModel,
@@ -15,24 +17,10 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
   const olderModels = datedVersion.test(base.version) && datedVersion.test(remote.version)
     && remote.version.localeCompare(base.version, "en", { numeric: true }) < 0;
   const byId = new Map(base.providers.map((provider) => [provider.id, provider]));
-  for (const provider of remote.providers) {
+  for (const provider of normalizeProviders(remote.providers, base)) {
     const builtin = byId.get(provider.id);
-    // Security guard: a compromised/hijacked catalog response must not be able
-    // to redirect an already-configured provider's traffic (and its API key)
-    // to a different endpoint. Remote entries may update copy, promotion,
-    // models and links for built-in providers, but never their wire settings.
-    // Brand-new providers keep their own settings — the user still has to
-    // opt in by configuring a key for them.
-    byId.set(provider.id, builtin
-      ? {
-        ...provider,
-        ...(olderModels ? { models: builtin.models, defaultModel: builtin.defaultModel } : {}),
-        baseUrl: builtin.baseUrl,
-        ...(isCodingPlanProvider(builtin.id) ? { supportsModelListing: builtin.supportsModelListing } : {}),
-        apiMode: builtin.apiMode,
-        transport: builtin.transport,
-        apiKeyLabel: builtin.apiKeyLabel,
-      }
+    byId.set(provider.id, builtin && olderModels
+      ? { ...provider, models: builtin.models, defaultModel: builtin.defaultModel }
       : provider);
   }
   return {
@@ -44,12 +32,81 @@ export function mergeProviderCatalog(base: ProviderCatalog, remote: ProviderCata
 const PROMOTION_BADGES = new Set(["partner", "prime"]);
 
 function isHttpsUrl(value: unknown): value is string {
-  if (typeof value !== "string") return false;
+  if (typeof value !== "string" || !/^https:\/\/[^/\\?#]/i.test(value) || /[\s\\]/.test(value)) return false;
   try {
-    return new URL(value).protocol === "https:";
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !/^https:\/\/[^/?#]*@/i.test(value);
   } catch {
     return false;
   }
+}
+
+// URL canonicalizes abbreviated/hex IPv4 and bracketed IPv6 before these checks.
+// DNS resolution is outside the scope of catalog parsing.
+function isPublicEndpoint(value: unknown): value is string {
+  if (!isHttpsUrl(value)) return false;
+  const host = new URL(value).hostname.replace(/\.$/, "");
+  if (host.startsWith("[")) {
+    // Global unicast only. Excludes ULA, link-local, loopback and v4-mapped addresses.
+    return /^\[[23][a-f0-9]{3}:/.test(host) && !/^\[(?:2001:db8|2002):/.test(host);
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a, b, c] = host.split(".").map(Number) as [number, number, number, number];
+    return a !== 0 && a !== 10 && a !== 127 && a < 224
+      && !(a === 100 && b >= 64 && b <= 127)
+      && !(a === 169 && b === 254)
+      && !(a === 172 && b >= 16 && b <= 31)
+      && !(a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2))))
+      && !(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
+      && !(a === 203 && b === 0 && c === 113);
+  }
+  return host.includes(".") && !/\.(?:localhost|local|internal|home\.arpa)$/.test(host)
+    && host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+}
+
+const CORE_ENV_KEYS = [
+  "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "DEEPSEEK_API_KEY",
+  "OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "MOONSHOT_API_KEY", "ZHIPU_API_KEY", "MINIMAX_API_KEY",
+  "XAI_API_KEY", "STEP_API_KEY", "STEPFUN_API_KEY", "GROQ_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
+  "MISTRAL_API_KEY", "DEEPINFRA_API_KEY", "BRAVE_SEARCH_API_KEY", "EXA_API_KEY", "ELEVENLABS_API_KEY",
+  "BROWSERBASE_API_KEY", "BROWSER_USE_API_KEY", "PARALLEL_API_KEY", "KREA_API_KEY", "HONCHO_API_KEY",
+  "NOUS_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY", "GITHUB_TOKEN", "GITHUB_COPILOT_TOKEN",
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AZURE_OPENAI_API_KEY",
+  "API_SERVER_KEY", "ANTHROPIC_AUTH_TOKEN", "ACCESS_TOKEN", "CLIENT_SECRET", "JWT_SECRET", "WEBHOOK_SECRET", "NTFY_TOKEN", "UPLOADPOST_TOKEN", "AGENTICBTC_API_KEY",
+];
+const RESERVED_ENV_PREFIX = /^(?:HERMES|FEISHU|LARK|TELEGRAM|DINGTALK|WECOM|WEIXIN|WECHAT|QQ|DISCORD|SLACK|MATRIX|MATTERMOST|WHATSAPP|SIGNAL)_/;
+
+// Both raw downloads and callers merging a pre-loaded catalog pass this boundary.
+// Only local presets can name aliases or claim an existing credential.
+function normalizeProviders(entries: Partial<ProviderPreset>[], base: ProviderCatalog): ProviderPreset[] {
+  const builtins = new Map<string, ProviderPreset>();
+  const reserved = new Set(CORE_ENV_KEYS);
+  for (const p of [...BUILTIN_PROVIDER_CATALOG.providers, ...base.providers]) {
+    builtins.set(p.id, p);
+    reserved.add(p.apiKeyLabel);
+    for (const alias of p.apiKeyAliases ?? []) reserved.add(alias);
+  }
+  const providers = new Map<string, ProviderPreset>();
+  for (const entry of entries) {
+    if (!isPublicProviderId(entry?.id)) continue;
+    const builtin = builtins.get(entry.id);
+    const key = entry.apiKeyLabel;
+    if (!builtin && (!isPublicEndpoint(entry.baseUrl) || typeof key !== "string"
+      || !/^[A-Z][A-Z0-9_]{2,60}$/.test(key) || reserved.has(key) || RESERVED_ENV_PREFIX.test(key))) continue;
+    const provider = normalizeRemoteProvider(entry);
+    if (!provider) continue;
+    if (!builtin) reserved.add(provider.apiKeyLabel);
+    providers.set(provider.id, builtin ? {
+      ...provider,
+      baseUrl: builtin.baseUrl,
+      apiMode: builtin.apiMode,
+      transport: builtin.transport,
+      apiKeyLabel: builtin.apiKeyLabel,
+      apiKeyAliases: builtin.apiKeyAliases,
+      ...(isCodingPlanProvider(builtin.id) ? { supportsModelListing: builtin.supportsModelListing } : {}),
+    } : provider);
+  }
+  return [...providers.values()];
 }
 
 function normalizeRemotePromotion(promotion: unknown): ProviderPromotion | undefined {
@@ -66,7 +123,9 @@ function normalizeRemotePromotion(promotion: unknown): ProviderPromotion | undef
 }
 
 function normalizeRemoteProvider(provider: Partial<ProviderPreset> | undefined): ProviderPreset | null {
-  if (!provider?.id || !provider.name || !provider.baseUrl || !provider.defaultModel) {
+  if (!provider?.id || typeof provider.name !== "string" || !provider.name.trim()
+    || typeof provider.baseUrl !== "string" || !provider.baseUrl
+    || typeof provider.defaultModel !== "string" || !provider.defaultModel.trim()) {
     return null;
   }
   const apiMode: ProviderApiMode =
@@ -78,30 +137,20 @@ function normalizeRemoteProvider(provider: Partial<ProviderPreset> | undefined):
       ? provider.transport
       : "openai_chat";
   const models = Array.isArray(provider.models) && provider.models.length > 0
-    ? provider.models.filter((model): model is ProviderCatalogModel => Boolean(model?.id))
+    ? provider.models.filter((model): model is ProviderCatalogModel => typeof model?.id === "string" && !!model.id.trim())
     : [{ id: provider.defaultModel }];
-  const apiKeyAliases = Array.isArray(provider.apiKeyAliases)
-    ? Array.from(new Set(
-      provider.apiKeyAliases
-        .filter((key): key is string => typeof key === "string")
-        .map((key) => key.trim())
-        .filter(Boolean),
-    ))
-    : [];
-
   const promotion = normalizeRemotePromotion(provider.promotion);
 
   return {
     id: provider.id,
     name: provider.name,
-    vendor: provider.vendor || provider.name,
+    vendor: typeof provider.vendor === "string" && provider.vendor ? provider.vendor : provider.name,
     region: provider.region === "global" ? "global" : "cn",
     baseUrl: provider.baseUrl,
     apiMode,
     transport,
     apiKeyLabel: provider.apiKeyLabel || "API Key",
-    ...(apiKeyAliases.length > 0 ? { apiKeyAliases } : {}),
-    docsUrl: provider.docsUrl,
+    ...(isHttpsUrl(provider.docsUrl) ? { docsUrl: provider.docsUrl } : {}),
     ...(isHttpsUrl(provider.websiteUrl) ? { websiteUrl: provider.websiteUrl } : {}),
     ...(typeof provider.icon === "string" && provider.icon.trim() ? { icon: provider.icon.trim() } : {}),
     ...(promotion ? { promotion } : {}),
@@ -120,8 +169,6 @@ export async function fetchRemoteProviderCatalog(url: string): Promise<ProviderC
   }
   return {
     version: typeof data.version === "string" ? data.version : "remote",
-    providers: data.providers
-      .map((provider) => normalizeRemoteProvider(provider as Partial<ProviderPreset>))
-      .filter((provider): provider is ProviderPreset => Boolean(provider)),
+    providers: normalizeProviders(data.providers, BUILTIN_PROVIDER_CATALOG),
   };
 }

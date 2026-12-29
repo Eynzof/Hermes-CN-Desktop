@@ -3,6 +3,7 @@ import type { AnalyticsResponse } from "@hermes/protocol";
 import {
   analyticsContractErrorMessage,
   buildAnalyticsViewModel,
+  buildAnalyticsPerformanceViewModel,
   describeAnalyticsError,
 } from "./analytics";
 import { EXPECTED_BACKEND_VERSION } from "./build-info";
@@ -282,4 +283,15 @@ describe("buildAnalyticsViewModel", () => {
     expect(view.message).toBe("Session store is corrupt.");
     expect(view.showKernelManagementAction).toBe(false);
   });
+});
+
+it("keeps zero output and excludes both cache buckets from estimated speed", () => {
+  const stats = [0, undefined, -1, NaN, Infinity, 4].map((tokensOutput, index) => ({
+    id: String(index), sessionId: String(index), tokensInput: 20, tokensTotal: 110,
+    cacheRead: 70, cacheWrite: 10, durationMs: 1000, tokensOutput,
+  }));
+  const result = buildAnalyticsPerformanceViewModel(buildAnalyticsViewModel(response()), stats);
+  expect(result.sessions.map((s) => s.outputTokens)).toEqual([10, 10, 10, 10, 4, 0]);
+  expect(result.sessions.at(-1)?.tokPerSec).toBeNull();
+  expect(result.speedSamples).toBe(5);
 });

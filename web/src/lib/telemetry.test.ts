@@ -14,6 +14,7 @@ import {
   TELEMETRY_ENABLED_KEY,
   TELEMETRY_PRIVACY_URL,
   TOKEN_USAGE_LAST_REPORTED_KEY,
+  setTelemetryEnabledPreference,
   TELEMETRY_SCHEMA_VERSION,
   clearTelemetryLocalState,
   telemetryMonth,
@@ -203,7 +204,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
       period_end_ms: 2_000,
       totals: {
         input_tokens: 22,
-        output_tokens: 15,
+        output_tokens: 14,
         total_tokens: 37,
         cache_read_tokens: 3,
         cache_write_tokens: 1,
@@ -226,7 +227,7 @@ describe("buildTokenUsageTelemetryPayload", () => {
         provider: "unknown",
         model: "claude-sonnet-4",
         input_tokens: 8,
-        output_tokens: 4,
+        output_tokens: 3,
         total_tokens: 12,
         turns: 1,
       }),
@@ -296,6 +297,7 @@ describe("sendTokenUsageTelemetryIfDue", () => {
 
   it("sends daily token usage and records the successful report timestamp", async () => {
     const now = PING_INTERVAL_MS + 5_000_000;
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 5_000_000);
     mockedGetTurnStatsWindow.mockResolvedValue([
       {
         id: "row-1",
@@ -312,7 +314,7 @@ describe("sendTokenUsageTelemetryIfDue", () => {
 
     const sent = await sendTokenUsageTelemetryIfDue(now);
     expect(sent).toBe(true);
-    expect(mockedGetTurnStatsWindow).toHaveBeenCalledWith({ sinceMs: 5_000_000, limit: 20_000 });
+    expect(mockedGetTurnStatsWindow).toHaveBeenCalledWith({ sinceMs: 5_000_000, untilMs: now, minAllowedMs: 5_000_000, allProfiles: true, limit: 20_000 });
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const payload = JSON.parse(String(mockedFetch.mock.calls[0]![1]?.body));
     expect(payload).toMatchObject({
@@ -332,7 +334,8 @@ describe("sendTokenUsageTelemetryIfDue", () => {
       { id: "row-1", sessionId: "s1", model: "gpt-5", tokensTotal: 0 },
     ]);
 
-    expect(await sendTokenUsageTelemetryIfDue(5_000_000)).toBe(false);
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 5_000_000);
+    expect(await sendTokenUsageTelemetryIfDue(5_000_000 + PING_INTERVAL_MS)).toBe(false);
     expect(mockedGetTurnStatsWindow).toHaveBeenCalledTimes(1);
     expect(mockedFetch).not.toHaveBeenCalled();
   });
@@ -474,7 +477,7 @@ describe("P0-1 telemetry privacy contracts", () => {
       // 24 hours after re-enabling: queries strictly from tReenable, never before.
       expect(await sendTokenUsageTelemetryIfDue(tReenable + PING_INTERVAL_MS)).toBe(true);
       expect(mockedGetTurnStatsWindow).toHaveBeenCalledWith({
-        sinceMs: tReenable,
+        sinceMs: tReenable, untilMs: tReenable + PING_INTERVAL_MS, minAllowedMs: tReenable, allProfiles: true,
         limit: 20_000,
       });
     } finally {
@@ -492,6 +495,7 @@ describe("P0-1 telemetry privacy contracts", () => {
     );
 
     const now = PING_INTERVAL_MS + 10_000_000;
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 10_000_000);
     const pending = sendTokenUsageTelemetryIfDue(now);
     // User disables telemetry while SQLite read is in flight.
     store.set(telemetryEnabledAtom, false);
@@ -548,5 +552,113 @@ describe("P0-1 telemetry privacy contracts", () => {
     } finally {
       unsub();
     }
+  });
+});
+
+describe("usage window and consent", () => {
+  const floorKey = "hermes.telemetry-usage-min-allowed-at";
+  const start = 10_000_000;
+  const end = start + PING_INTERVAL_MS;
+  const row = { id: "row", sessionId: "private", tokensTotal: 110, tokensInput: 20, cacheRead: 70, cacheWrite: 10,
+    metadata: { turnUsage: TURN }, model: "vendor/gpt-Project-Acme-20261101" };
+
+  it("anchors the first enabled run after onboarding even without an active backend", async () => {
+    vi.stubGlobal("window", { __HERMES_RUNTIME__: { guideState: "pending" } });
+    try {
+      await sendTelemetryPingIfDue(start - 1000);
+      expect(readUiValue(floorKey, null)).toBeNull();
+      vi.stubGlobal("window", { __HERMES_RUNTIME__: { guideState: "completed" } });
+      await sendTelemetryPingIfDue(start);
+      expect(readUiValue(floorKey, 0)).toBe(start);
+      expect(await sendTokenUsageTelemetryIfDue(end - 1)).toBe(false);
+      expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
+      await sendTokenUsageTelemetryIfDue(end);
+      mockedGetTurnStatsWindow.mockResolvedValue([row]);
+      expect(await sendTokenUsageTelemetryIfDue(end + PING_INTERVAL_MS)).toBe(true);
+      expect(mockedGetTurnStatsWindow).toHaveBeenLastCalledWith(expect.objectContaining({ sinceMs: start }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects cached consent while the store is unreadable", async () => {
+    __resetUiStoreForTests({ [TELEMETRY_ENABLED_KEY]: true, [floorKey]: start }, { readable: false });
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
+    expect(mockedGetTurnStatsWindow).not.toHaveBeenCalled();
+  });
+
+  it("preserves the original start across failed delivery and retry", async () => {
+    writeUiValue(floorKey, start);
+    mockedGetTurnStatsWindow.mockResolvedValue([row]);
+    mockedFetch.mockRejectedValueOnce(new Error("offline"));
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
+    expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, null)).toBeNull();
+    expect(await sendTokenUsageTelemetryIfDue(end + 1)).toBe(true);
+    expect(mockedGetTurnStatsWindow).toHaveBeenLastCalledWith(expect.objectContaining({ sinceMs: start, untilMs: end + 1 }));
+  });
+
+  it("does not backfill an unanchored first window or use a cursor older than consent", async () => {
+    mockedGetTurnStatsWindow.mockResolvedValue([row]);
+    expect(await sendTokenUsageTelemetryIfDue(start)).toBe(false);
+    expect(readUiValue(floorKey, 0)).toBe(start);
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, start - 100);
+    await sendTokenUsageTelemetryIfDue(end);
+    expect(mockedGetTurnStatsWindow).toHaveBeenCalledWith(expect.objectContaining({ sinceMs: start, untilMs: end }));
+  });
+
+  it.each(["re-enabled", "epoch-only", "newer cursor", "disabled"])("ignores stale POST cursor writes after %s", async (change) => {
+    writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, start);
+    mockedGetTurnStatsWindow.mockResolvedValue([row]);
+    let release!: () => void;
+    const reply = new Promise<void>((resolve) => { release = resolve; });
+    mockedFetch.mockReturnValueOnce(reply);
+    const sending = sendTokenUsageTelemetryIfDue(end);
+    await vi.waitFor(() => expect(mockedFetch).toHaveBeenCalledTimes(1));
+    if (change === "newer cursor") writeUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, end + 30);
+    else if (change === "epoch-only") setTelemetryEnabledPreference(true, end + 30);
+    else {
+      setTelemetryEnabledPreference(false, end + 10);
+      if (change === "re-enabled") setTelemetryEnabledPreference(true, end + 30);
+    }
+    release();
+    await sending;
+    const expected = change === "disabled" ? null : change === "epoch-only" ? start : end + 30;
+    expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, null)).toBe(expected);
+    if (change === "re-enabled") {
+      expect(readUiValue(floorKey, 0)).toBe(end + 30);
+      await sendTokenUsageTelemetryIfDue(end + 30 + PING_INTERVAL_MS);
+      expect(mockedGetTurnStatsWindow).toHaveBeenLastCalledWith(expect.objectContaining({ sinceMs: end + 30 }));
+    }
+  });
+
+  it("pages the same half-open window by id and advances only after a complete successful POST", async () => {
+    writeUiValue(floorKey, start);
+    const full = Array.from({ length: 20_000 }, (_, i) => ({ ...row, id: String(i).padStart(5, "0") }));
+    mockedGetTurnStatsWindow.mockResolvedValueOnce(full).mockRejectedValueOnce(new Error("profile unavailable"));
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(false);
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, null)).toBeNull();
+    mockedGetTurnStatsWindow.mockResolvedValueOnce(full).mockResolvedValueOnce([row]);
+    expect(await sendTokenUsageTelemetryIfDue(end)).toBe(true);
+    expect(mockedGetTurnStatsWindow).toHaveBeenLastCalledWith({
+      sinceMs: start, untilMs: end, minAllowedMs: start, allProfiles: true, limit: 20_000, afterId: "19999",
+    });
+    const body = String(mockedFetch.mock.calls[0]![1]?.body);
+    expect(body).not.toMatch(/acme|private/i);
+    expect(JSON.parse(body)).toMatchObject({ period_start_ms: start, period_end_ms: end, totals: { turns: 20_001 } });
+    expect(readUiValue(TOKEN_USAGE_LAST_REPORTED_KEY, 0)).toBe(end);
+  });
+
+  it("keeps an explicit zero output and excludes caches when output is unavailable", () => {
+    for (const tokensOutput of [0, undefined, -1, Infinity, NaN, 4]) {
+      const payload = buildTokenUsageTelemetryPayload([{ ...row, tokensOutput }],
+        { deviceId: "test", periodStartMs: start, periodEndMs: end });
+      expect(payload?.totals.output_tokens).toBe(tokensOutput === 0 || tokensOutput === 4 ? tokensOutput : 10);
+    }
+  });
+
+  it("sends the public partner id for AgentKey clicks", () => {
+    reportPromoClick("agentkey");
+    expect(JSON.parse(String(mockedFetch.mock.calls[0]?.[1]?.body))).toMatchObject({ provider_id: "agentkey" });
   });
 });

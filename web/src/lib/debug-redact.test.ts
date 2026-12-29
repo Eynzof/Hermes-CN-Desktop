@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redact, redactSummary } from "./debug-redact";
+import { redact, redactSummary, redactUserPaths } from "./debug-redact";
 
 describe("redact", () => {
   it("masks nested webapp and gateway credentials without replacing status flags", () => {
@@ -149,5 +149,29 @@ describe("redactSummary", () => {
     expect(out).toBe('console marker {"api_key":"***","password":"***","token":***,"safe":"visible"}');
     expect(out).not.toContain("e2e-debug-panel-secret");
     expect(out).not.toContain("two words");
+  });
+});
+
+describe("cloud diagnostics", () => {
+  it.each([
+    "sk-ant-0123456789ABCDE-",
+    "AIza" + "X".repeat(34) + "-",
+    "AKIA1234567890ABCDEF",
+    "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
+    "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
+    "https://oapi.dingtalk.com/robot/send?access_token=private&timestamp=123&sign=private",
+    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
+  ])("masks standalone secrets and webhooks in text, object keys and values (%#)", (secret) => {
+    expect(redactSummary("error " + secret + " failed")).toBe("error *** failed");
+    expect(redact({ [secret]: secret })).toEqual({ "***": "***" });
+  });
+
+  it("masks exact homes and user components without matching a partial username", () => {
+    const paths = "/Users/alice/x /Users/alice2/y /home/bob/file C:\\Users\\carol\\log";
+    const safe = "<HOME>/x /Users/<USER>/y /home/<USER>/file C:\\Users\\<USER>\\log";
+    expect(redactUserPaths(paths, "/Users/alice")).toBe(safe);
+    expect(redactUserPaths(safe, "/Users/alice")).toBe(safe);
+    expect(redactSummary(paths)).not.toMatch(/alice|bob|carol/);
+    expect(redactSummary("C:\\\\Users\\\\carol\\\\log")).not.toContain("carol");
   });
 });

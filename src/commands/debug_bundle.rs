@@ -47,11 +47,38 @@ static BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(Basic[ \t]+)([A-Za-z0-9+/]+=*)").expect("valid Basic regex")
 });
 static LONG_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\b(sk-[A-Za-z0-9_\-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,})\b",
-    )
-    .expect("valid token redaction regex")
+    Regex::new(concat!(
+        r"sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|xox[abprsu]-[A-Za-z0-9-]{10,}",
+        r"|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+    )).expect("valid token redaction regex")
 });
+static BOT_WEBHOOK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:https?://)?(?:open\.feishu\.cn/open-apis/bot/v2/hook/|oapi\.dingtalk\.com/robot/send\?|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?)[^\s"'<>]+"#)
+        .expect("valid bot webhook regex")
+});
+static USER_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(/Users/|/home/|[a-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>,;:]+(?:(?: [^\\/\s"'<>,;:]+)*([\\/]|$))?"#)
+        .expect("valid user path regex")
+});
+static HOME_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let home = dirs::home_dir()?;
+    home_pattern(home.to_str()?)
+});
+
+fn home_pattern(home: &str) -> Option<Regex> {
+    if home.len() <= 1 {
+        return None;
+    }
+    Regex::new(&format!(r#"{}([\\/\s"',;:]|$)"#, regex::escape(home))).ok()
+}
+
+fn redact_user_paths(input: &str, home: Option<&Regex>) -> String {
+    let text = home.map_or(std::borrow::Cow::Borrowed(input), |re| {
+        re.replace_all(input, "<HOME>$1")
+    });
+    USER_PATH_RE.replace_all(&text, "$1<USER>$2").into_owned()
+}
+
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([a-zA-Z0-9_.%-]+)["']?[ \t]*[:=][ \t]*|(--[a-zA-Z0-9_.-]+)[ \t]+"#)
         .expect("valid assignment regex")
@@ -855,7 +882,8 @@ fn redact_assignments(text: &str) -> String {
 }
 
 pub(crate) fn redact_text(input: &str) -> String {
-    let text = USERINFO_RE.replace_all(input, "${1}***@");
+    let text = BOT_WEBHOOK_RE.replace_all(input, "***");
+    let text = USERINFO_RE.replace_all(&text, "${1}***@");
     let text = redact_assignments(&text);
     let text = WS_TICKET_RE.replace_all(&text, "${1}***");
     let text = BEARER_RE.replace_all(&text, "${1}***");
@@ -871,7 +899,7 @@ pub(crate) fn redact_text(input: &str) -> String {
             captures[0].to_string()
         }
     });
-    LONG_TOKEN_RE.replace_all(&text, "***").into_owned()
+    redact_user_paths(&LONG_TOKEN_RE.replace_all(&text, "***"), HOME_RE.as_ref())
 }
 
 fn is_sensitive_key(key: &str) -> bool {
@@ -928,6 +956,43 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
+
+    #[test]
+    fn redacts_bare_keys_jwts_and_bot_webhooks() {
+        for secret in [
+            "sk-ant-0123456789ABCDE-",
+            "AIzaXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX-",
+            "AKIA1234567890ABCDEF",
+            "eyJ0123456789.aBcDeFGhIJ.kLMnoPqrS-",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/private-code",
+            "https://oapi.dingtalk.com/robot/send?access_token=private&timestamp=123&sign=private",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private",
+        ] {
+            assert_eq!(
+                redact_text(&format!("error {secret} failed")),
+                "error *** failed"
+            );
+            assert_eq!(
+                redact_json(&json!({(secret): secret})),
+                json!({"***": "***"})
+            );
+        }
+    }
+
+    #[test]
+    fn masks_usernames_in_diagnostics() {
+        let paths = r"/Users/alice/x /Users/alice2/y /home/bob/file C:\Users\carol\log C:\\Users\\carol\\log";
+        let home = home_pattern("/Users/alice");
+        assert_eq!(
+            redact_user_paths(paths, home.as_ref()),
+            r"<HOME>/x /Users/<USER>/y /home/<USER>/file C:\Users\<USER>\log C:\\Users\\<USER>\\log"
+        );
+        let out = redact_text(paths);
+        for name in ["alice", "bob", "carol"] {
+            assert!(!out.contains(name), "{out}");
+        }
+        assert_eq!(redact_text(&out), out);
+    }
 
     #[test]
     fn redacts_tokens_in_text() {

@@ -37,6 +37,7 @@ vi.mock("./lib/ui-store", () => ({
   subscribeUiStore: () => () => {},
 }));
 vi.mock("./lib/telemetry", () => ({
+  PING_INTERVAL_MS: 86_400_000,
   sendTelemetryPingIfDue: vi.fn(), sendTokenUsageTelemetryIfDue: vi.fn(),
 }));
 vi.mock("./components/app-shell/app-shell", () => ({ AppShell: ({ children }: { children: ReactNode }) => children }));

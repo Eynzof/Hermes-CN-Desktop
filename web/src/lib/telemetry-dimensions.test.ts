@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeModelName, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
+import { normalizeModelName, registerRemoteTelemetryProviderIds, telemetryLocale, telemetryProvider } from "./telemetry-dimensions";
 import { diffSessionUsage, turnUsageFromCore } from "./turn-usage";
 
 describe("telemetryProvider", () => {
@@ -15,6 +15,15 @@ describe("telemetryProvider", () => {
 
 describe("normalizeModelName", () => {
   it.each([
+    ["vendor/gpt-Project-Acme-20261101", "gpt"],
+    ["claude-3-5-client-foo:latest", "claude"],
+    ["deepseek-private-01", "deepseek"],
+    ["qwen3-my-internal", "qwen"],
+    ["qwen-2.5-72b-instruct", "qwen-2.5-72b-instruct"],
+    ["mimo-v2.6-pro-ultraspeed", "mimo-v2.6-pro-ultraspeed"],
+    ["gemini-4-neon", "gemini-4-neon"],
+    ["gpt-6.3-astra", "gpt-6.3-astra"],
+    ["gpt-5.2-company-" + "3".repeat(100), "gpt"],
     ["openai/gpt-4o", "gpt-4o"],
     ["gpt-4o-2024-08-06", "gpt-4o"],
     ["[官转]claude-3-5-sonnet", "claude-3-5-sonnet"],
@@ -22,6 +31,7 @@ describe("normalizeModelName", () => {
     ["Claude-Opus-5-5", "claude-opus-5-5"],
     ["qwen3-coder:latest", "qwen3-coder"],
     ["my-company-secret-model", "other"],
+    ["项目内部模型", "other"],
     ["", "unknown"],
   ])("%s → %s", (raw, expected) => {
     expect(normalizeModelName(raw)).toBe(expected);
@@ -51,9 +61,29 @@ describe("turn usage", () => {
     expect(diffSessionUsage({ ...base, total: 40 }, null, true)).toMatchObject({ total: 40, scope: "first" });
     expect(diffSessionUsage({ ...base, total: 40 }, null, false)).toBeNull();
   });
+  it("distinguishes missing output from measured zero in gateway counters", () => {
+    const usage = { total: 110, input: 20, cache_read: 70, cache_write: 10 };
+    expect(turnUsageFromCore(usage)?.output).toBe(10);
+    expect(turnUsageFromCore({ ...usage, output: 0 })?.output).toBe(0);
+    expect(turnUsageFromCore({ ...usage, total: undefined, output: 1 })?.total).toBe(101);
+  });
   it("reads core turn_usage with provider", () => {
     expect(turnUsageFromCore({ input: 3, output: 2, calls: 1, provider: "zai" }))
       .toMatchObject({ input: 3, output: 2, total: 5, calls: 1, provider: "zai", scope: "core" });
     expect(turnUsageFromCore(undefined)).toBeNull();
   });
+});
+
+it("registers only explicit public provider slugs and can replace the registry", () => {
+  expect(telemetryProvider("agentkey")).toBe("agentkey");
+  registerRemoteTelemetryProviderIds(["safe-partner", "custom:acme", "My-Org", "x/y", "a".repeat(49)]);
+  try {
+    expect(telemetryProvider("safe-partner")).toBe("safe-partner");
+    expect(telemetryProvider("custom:safe-partner")).toBe("safe-partner");
+    expect(telemetryProvider("custom:acme")).toBe("custom");
+    for (const raw of ["my-org", "x/y", "a".repeat(49)]) expect(telemetryProvider(raw)).toBe("other");
+  } finally {
+    registerRemoteTelemetryProviderIds([]);
+  }
+  expect(telemetryProvider("safe-partner")).toBe("other");
 });

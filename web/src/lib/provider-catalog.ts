@@ -1,7 +1,5 @@
-import { BUILTIN_CN_PROVIDERS } from "./provider-catalog-parts/builtin-cn";
-import { BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS } from "./provider-catalog-parts/builtin-global";
 import { asRecord, normalizeCustomProviderId } from "./provider-catalog-parts/config-updates";
-import type { ProviderApiMode, ProviderCatalog, ProviderPreset } from "./provider-catalog-parts/types";
+import type { ProviderApiMode, ProviderPreset } from "./provider-catalog-parts/types";
 
 export type {
   CurrentEndpoint,
@@ -284,18 +282,10 @@ export function buildCustomProviderDeleteUpdate(
   return nextConfig;
 }
 
-export const BUILTIN_PROVIDER_CATALOG_VERSION = "2026.12.29.1";
+export { BUILTIN_PROVIDER_CATALOG, BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog-parts/builtin";
 
 /**
  * 官方文档写明「所有套餐均支持」的型号（2026-12-03：docs.bigmodel.cn/cn/coding-plan/overview、
  * docs.z.ai/devpack/overview）。厂商 /models 可能晚于新型号上线，刷新结果里缺了也照样列出。
  */
 export const GLM_CODING_PLAN_INCLUDED_MODELS: readonly string[] = ["glm-5.4", "glm-5.3", "glm-5.3-flash"];
-
-export const BUILTIN_PROVIDER_CATALOG: ProviderCatalog = {
-  version: BUILTIN_PROVIDER_CATALOG_VERSION,
-  providers: [
-    ...BUILTIN_CN_PROVIDERS,
-    ...BUILTIN_GLOBAL_AND_PARTNER_PROVIDERS,
-  ],
-};

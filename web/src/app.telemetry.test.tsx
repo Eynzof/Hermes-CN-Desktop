@@ -2,6 +2,8 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setNativeWindowHidden } from "./lib/app-visibility";
+import { PING_INTERVAL_MS } from "./lib/telemetry";
 import { App } from "./app";
 
 let navigateFromGuide: ((to: string) => void) | null = null;
@@ -97,4 +99,29 @@ describe("App telemetry first-run gate (P0-1)", () => {
     expect(telemetryMocks.sendTelemetryPingIfDue).toHaveBeenCalledTimes(1);
     expect(telemetryMocks.sendTokenUsageTelemetryIfDue).toHaveBeenCalledTimes(1);
   });
+});
+
+it("rechecks every day while visible and on foreground wake, and cleans up on unmount", async () => {
+  vi.useFakeTimers();
+  try {
+    window.__HERMES_RUNTIME__!.guideState = "completed";
+    const view = render(<MemoryRouter><App /></MemoryRouter>);
+    expect(telemetryMocks.sendTelemetryPingIfDue).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(PING_INTERVAL_MS));
+    expect(telemetryMocks.sendTokenUsageTelemetryIfDue).toHaveBeenCalledTimes(2);
+    act(() => setNativeWindowHidden(true));
+    act(() => vi.advanceTimersByTime(PING_INTERVAL_MS));
+    expect(telemetryMocks.sendTelemetryPingIfDue).toHaveBeenCalledTimes(2);
+    act(() => setNativeWindowHidden(false));
+    expect(telemetryMocks.sendTelemetryPingIfDue).toHaveBeenCalledTimes(3);
+    expect(telemetryMocks.sendTokenUsageTelemetryIfDue).toHaveBeenCalledTimes(3);
+    view.unmount();
+    setNativeWindowHidden(true);
+    setNativeWindowHidden(false);
+    vi.advanceTimersByTime(PING_INTERVAL_MS);
+    expect(telemetryMocks.sendTelemetryPingIfDue).toHaveBeenCalledTimes(3);
+  } finally {
+    setNativeWindowHidden(false);
+    vi.useRealTimers();
+  }
 });

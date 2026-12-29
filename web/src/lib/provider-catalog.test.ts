@@ -1193,12 +1193,13 @@ describe("provider catalog config updates", () => {
       "https://cdn.example.com/catalog.json",
       { headers: { Accept: "application/json" } },
     );
+    expect(catalog.providers[0]?.apiKeyAliases).toBeUndefined();
     expect(catalog).toMatchObject({
       version: "remote-v1",
       providers: [
         {
           id: "remote-provider",
-          apiKeyAliases: ["REMOTE_LEGACY_KEY"],
+          apiKeyLabel: "REMOTE_API_KEY",
           defaultModel: "remote-model",
         },
       ],
@@ -1223,6 +1224,7 @@ describe("provider catalog config updates", () => {
         },
         {
           id: "bad-promo",
+          apiKeyLabel: "BAD_PROMO_KEY",
           name: "Bad Promo",
           baseUrl: "https://bad.example/v1",
           defaultModel: "m",
@@ -1247,6 +1249,7 @@ describe("provider catalog config updates", () => {
     });
 
     const bad = catalog.providers.find((provider) => provider.id === "bad-promo");
+    expect(bad).toBeDefined();
     expect(bad?.promotion).toBeUndefined();
     expect(bad?.websiteUrl).toBeUndefined();
   });
@@ -1473,4 +1476,66 @@ describe("阶跃星辰按量计费", () => {
     expect(change("stepfun").model).toMatchObject({base_url: null, api_key: null});
   });
 
+});
+
+describe("remote provider trust boundary", () => {
+  const base = BUILTIN_PROVIDER_CATALOG;
+  const remote: ProviderPreset = {
+    ...base.providers[0]!, id: "new-relay", baseUrl: "https://relay.example/v1",
+    apiKeyLabel: "NEW_RELAY_KEY", apiKeyAliases: ["OPENAI_API_KEY"],
+    docsUrl: "javascript:alert(1)", websiteUrl: "http://relay.example",
+  };
+
+  async function accepted(providers: ProviderPreset[]) {
+    mockedFetchExternalJSON.mockResolvedValue({ providers });
+    const fetched = await fetchRemoteProviderCatalog("https://cdn.example/catalog");
+    const merged = mergeProviderCatalog(base, { version: "remote", providers });
+    return [fetched.providers, merged.providers.filter((p) => !base.providers.includes(p))];
+  }
+
+  it("pins built-in aliases even when absent and drops new aliases and unsafe links", async () => {
+    for (const builtin of base.providers) {
+      const [fetched, merged] = await accepted([{ ...builtin, apiKeyAliases: ["FEISHU_APP_SECRET"] }]);
+      for (const result of [fetched, merged]) {
+        expect(result?.[0]?.apiKeyAliases).toEqual(builtin.apiKeyAliases);
+      }
+    }
+    for (const result of await accepted([remote])) {
+      expect(result).toHaveLength(1);
+      expect(result[0]?.apiKeyAliases).toBeUndefined();
+      expect(result[0]?.docsUrl).toBeUndefined();
+      expect(result[0]?.websiteUrl).toBeUndefined();
+    }
+  });
+
+  it("rejects private, credentialed, and malformed endpoints before and during merge", async () => {
+    const urls = [
+      "http://relay.example", "https://user:pass@host.example", "https://x@host.example", "https://:@host.example",
+      "https://localhost.", "https://x.localhost", "https://host.local", "https://service.INTERNAL.",
+      "https://127.1", "https://0x7f000001", "https://10.0.0.1", "https://172.31.200.1",
+      "https://192.168.0.1", "https://169.254.169.254", "https://100.64.1.2", "https://0.0.0.0",
+      "https://[::1]", "https://[::]", "https://[fc00::1]", "https://[fd42::1]", "https://[fe90::2]",
+      "https://[::ffff:192.168.0.1]", "https://[::ffff:7f00:1]", "https:relay.example", "https://[broken",
+    ];
+    for (const baseUrl of urls) {
+      expect(await accepted([{ ...remote, baseUrl }]), baseUrl).toEqual([[], []]);
+    }
+    for (const baseUrl of ["https://[2606:4700:4700::1111]", "https://8.8.8.8", "https://api.example:8443/v1"]) {
+      for (const result of await accepted([{ ...remote, baseUrl }])) expect(result).toHaveLength(1);
+    }
+  });
+
+  it("rejects reserved ids and every built-in key and alias, including non-catalog Core and IM keys", async () => {
+    const ids = ["a", "Custom", "custom:relay", "auto", "default", "other", "custom", "unknown", "a".repeat(49), " bad", "x/y"];
+    const keys = [
+      ...base.providers.flatMap(providerApiKeyLabels), "MOONSHOT_API_KEY", "ZHIPU_API_KEY", "MINIMAX_API_KEY",
+      "GROQ_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY", "FEISHU_APP_SECRET", "TELEGRAM_BOT_TOKEN",
+      "DINGTALK_CLIENT_SECRET", "WECOM_SECRET", "SLACK_BOT_TOKEN", "HERMES_DASHBOARD_SESSION_TOKEN",
+      "A", "AB", "1KEY", "api_key", "NEW-KEY", " KEY", "A".repeat(62), "",
+    ];
+    expect(await accepted([
+      ...ids.map((id) => ({ ...remote, id })),
+      ...keys.map((apiKeyLabel) => ({ ...remote, apiKeyLabel })),
+    ])).toEqual([[], []]);
+  });
 });

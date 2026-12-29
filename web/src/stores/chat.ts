@@ -617,12 +617,6 @@ function textForStatsHash(message: HermesUIMessage): string {
     .join("\n");
 }
 
-function latestCompletedAssistant(runtime: ChatSessionRuntime): HermesUIMessage | undefined {
-  return [...runtime.messages].reverse().find(
-    (message) => message.role === "assistant" && message.status !== "streaming" && message.metadata,
-  );
-}
-
 function assistantTurnIndex(runtime: ChatSessionRuntime, id: string): number | undefined {
   let index = 0;
   for (const message of runtime.messages) {
@@ -670,6 +664,7 @@ async function resolveTurnUsage(
 ): Promise<{ turn: TurnUsage | null; current: UsageCounters | null }> {
   const current = countersFromGatewayUsage(rawUsage);
   const fromCore = turnUsageFromCore(rawTurnUsage);
+  if (!fromCore && !current) return { turn: null, current: null };
   let entry = sessionUsageBaselines.get(sessionId);
   if (!entry || entry.messageId !== messageId) {
     let baseline = entry?.current ?? null;
@@ -711,9 +706,12 @@ function resolveTurnProvider(sessionIds: string[], model: string | undefined): s
   return matches(readLastUsedModel());
 }
 
-function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEvent): void {
-  if (event.type !== "message.complete" || !event.session_id) return;
-  const message = latestCompletedAssistant(runtime);
+function persistCompletedTurnStats(before: ChatSessionRuntime, runtime: ChatSessionRuntime, event: GatewayEvent): void {
+  if (event.type !== "message.complete" || !event.session_id || before.messages === runtime.messages) return;
+  // A dropped frame or an empty reply may leave an older assistant at the tail.
+  // Only account for a message that this reduction actually settled.
+  const settled = new Set(before.messages.filter((m) => m.role === "assistant" && m.status !== "streaming").map((m) => m.id));
+  const message = runtime.messages.find((m) => m.role === "assistant" && m.status !== "streaming" && !settled.has(m.id));
   const metadata = message?.metadata;
   if (!message || !metadata) return;
 
@@ -730,7 +728,15 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
       payload.usage,
       payload.turn_usage,
     ).catch(() => ({ turn: null, current: null }));
-    const provider = turn?.provider ?? resolveTurnProvider([persistentSessionId, gatewaySessionId], metadata.model);
+    if (!turn && !current) return;
+    // Older gateways may supply only one field. Full routes also survive
+    // message.start → message.complete via the reducer's metadata.
+    const route = payload.executed_route as Record<string, unknown> | undefined;
+    const executedModel = typeof route?.model === "string" ? route.model.trim() : "";
+    const executedProvider = typeof route?.provider === "string" ? route.provider.trim() : "";
+    const model = turn?.model ?? (executedModel || metadata.executedRoute?.model.trim() || metadata.model);
+    const provider = turn?.provider ?? (executedProvider || metadata.executedRoute?.provider.trim()
+      || resolveTurnProvider([persistentSessionId, gatewaySessionId], model));
     await recordUiTurnStats({
       id: `${persistentSessionId}:${message.id}`,
       sessionId: persistentSessionId,
@@ -742,10 +748,11 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
       // 留给下一轮算差值。
       metadata: {
         ...metadata,
+        ...(model ? { model } : {}),
         ...(turn ? { turnUsage: turn } : {}),
         ...(current ? { sessionUsage: current } : {}),
       },
-      model: metadata.model,
+      model,
       provider,
       startedAt: timing?.startedAt,
       firstTokenAt: timing?.firstTokenAt,
@@ -764,7 +771,6 @@ function persistCompletedTurnStats(runtime: ChatSessionRuntime, event: GatewayEv
       costStatus: metadata.costStatus,
       finishReason: metadata.finishReason,
       status: message.status,
-      createdAt: Date.now(),
     });
   })().catch(() => {});
 }
@@ -786,7 +792,7 @@ export const applyGatewayEventAtom = atom(null, (get, set, event: GatewayEvent, 
   set(chatRuntimeBySessionAtom, (state) => {
     const updated = updateSessionRuntime(state, event.session_id!, (runtime) => {
       const next = reduceGatewayEvent(owner && !runtime.ownerProfile ? { ...runtime, ownerProfile: owner } : runtime, event);
-      persistCompletedTurnStats(next, event);
+      persistCompletedTurnStats(runtime, next, event);
       return preserveRoute && next.route !== runtime.route ? { ...next, route: runtime.route } : next;
     });
     return updated === state
