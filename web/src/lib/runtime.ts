@@ -490,6 +490,7 @@ declare global {
       imOnboardingBegin?(input: ImOnboardingBeginInput): Promise<ImOnboardingBeginResult>;
       imOnboardingPoll?(input: ImOnboardingPollInput): Promise<ImOnboardingPollResult>;
       imOnboardingApply?(input: ImOnboardingApplyInput): Promise<ImOnboardingApplyResult>;
+      externalMemory?: import("./tauri-bridge-parts/external-memory").ExternalMemoryBridge;
       readMemory?(): Promise<MemoryInfo>;
       addMemoryEntry?(content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<MemoryMutationResult>;
       updateMemoryEntry?(index: number, content: string, guard?: { expectedProfile?: string; expectedProfileGeneration?: number }): Promise<MemoryMutationResult>;

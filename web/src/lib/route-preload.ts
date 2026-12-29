@@ -37,6 +37,7 @@ export const routeLoaders = {
   profiles: () => import("@/routes/profiles"),
   profileBuilder: () => import("@/routes/profile-builder"),
   memory: () => import("@/routes/memory"),
+  memoryBridge: () => import("@/routes/memory-bridge"),
   externalMemory: () => import("@/routes/external-memory"),
   soul: () => import("@/routes/soul"),
   cron: () => import("@/routes/cron"),
@@ -128,6 +129,7 @@ export function routeKeyForPath(rawPath: string): RouteLoaderKey | null {
   if (path === "/mcp") return "mcp";
   if (path === "/profiles/new") return "profileBuilder";
   if (path === "/profiles") return "profiles";
+  if (path === "/memory/bridge") return "memoryBridge";
   if (path === "/memory") return "memory";
   if (path === "/memconfig" || path === "/openviking" || path === "/hindsight") return "externalMemory";
   if (path === "/soul") return "soul";

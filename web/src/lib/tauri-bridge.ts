@@ -6,6 +6,7 @@
 // work without any changes.
 
 import { detectHostOS, runtime } from "./runtime";
+import { externalMemory } from "./tauri-bridge-parts/external-memory";
 import { tauriRuntimeBridge } from "./tauri-bridge-parts/runtime-bridge";
 import type {
   ApiRequestInput,
@@ -254,6 +255,7 @@ const tauriBridge = {
   },
 
   ...tauriRuntimeBridge,
+  externalMemory,
 
   async readMemory() {
     return invokeCommand("read_memory");

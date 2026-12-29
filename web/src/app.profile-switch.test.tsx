@@ -15,6 +15,7 @@ import {
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/hooks/use-cron-results", () => ({ CronResultNotifier: () => null }));
+vi.mock("@/components/memory/memory-bridge-hint", () => ({ MemoryBridgeSync: () => null }));
 vi.mock("@/components/kanban/runtime", () => ({ KanbanRuntime: () => null }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));

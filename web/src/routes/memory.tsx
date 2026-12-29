@@ -29,6 +29,7 @@ import {
 import hub from "@/components/settings/capability-hub.module.css";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { Alert, Button, Input, LoadingState } from "@hermes/shared-ui";
+import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
 import { MemoryLimitControl } from "@/components/memory/memory-limit-control";
 import { MemorySystemTabs } from "@/components/memory/memory-system-tabs";
 import { PendingMemoryBanner } from "@/components/memory/pending-memory-dialog";
@@ -597,6 +598,7 @@ function LocalMemoryRoute({ profile }: { profile: string }) {
           </>
         ) : (
           <>
+            {!data.memory.entries.length && !data.user.content.trim() && <MemoryBridgeHint />}
             <PendingMemoryBanner pendingCount={pendingCount} onOpen={() => openPendingDialog()} />
 
             <div className={s.capacityGrid}>

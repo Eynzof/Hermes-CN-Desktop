@@ -8,6 +8,7 @@ import {
   CtrlCloseIcon,
 } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
+import { MemoryBridgeHint } from "@/components/memory/memory-bridge-hint";
 import { AgentBlobAvatar } from "@/components/bots/agent-avatar";
 import { useAgents, useProvisionChiefOfStaff } from "@/hooks/use-agents";
 import { useModelInfo } from "@/hooks/use-config";
@@ -162,6 +163,7 @@ export function FirstRunChecklist({
         </button>
       </header>
 
+      {!sessionsCount && <MemoryBridgeHint />}
       <div className={s.steps}>
         {/* Step 1: Connect a model */}
         <div

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   pendingCount: 0,
 }));
 
+vi.mock("@/lib/runtime", () => ({ runtime: { platform: "tauri" } }));
+
 vi.mock("@/hooks/use-memory-provider-support", () => ({
   useSupportedMemoryProviders: () => mocks.supported,
 }));
@@ -40,6 +42,10 @@ describe("MemorySystemTabs", () => {
         </Routes>
       </MemoryRouter>,
     );
+
+    expect(screen.getAllByRole("tab")[2].textContent).toContain("跨工具记忆");
+    fireEvent.click(screen.getByRole("tab", { name: "跨工具记忆" }));
+    expect(screen.getByTestId("location").textContent).toBe("/memory/bridge");
 
     const builtinTab = screen.getByRole("tab", { name: /内置记忆/ });
     expect(builtinTab.getAttribute("aria-selected")).toBe("true");

@@ -4,14 +4,16 @@ import {
   AiDatabaseIcon,
   AiMemoryExtIcon,
   AiMemoryIcon,
+  ImConnectIcon,
   UiSlidersIcon,
   type HermesIconComponent,
 } from "@hermes/icons";
 import { PageTabs, type PageTabItem } from "@hermes/shared-ui";
+import { runtime } from "@/lib/runtime";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useSupportedMemoryProviders } from "@/hooks/use-memory-provider-support";
 
-export type MemorySystemTabId = "memory" | "config" | "openviking" | "hindsight";
+export type MemorySystemTabId = "memory" | "config" | "bridge" | "openviking" | "hindsight";
 
 export interface MemorySystemTabMeta {
   value: MemorySystemTabId;
@@ -24,6 +26,9 @@ export interface MemorySystemTabMeta {
 export const MEMORY_SYSTEM_TABS: readonly MemorySystemTabMeta[] = [
   { value: "memory", label: "内置记忆", path: "/memory", icon: AiMemoryIcon },
   { value: "config", label: "外置记忆", path: "/memconfig", icon: UiSlidersIcon },
+  ...(runtime.platform === "tauri" ? [
+    { value: "bridge" as const, label: "跨工具记忆", path: "/memory/bridge", icon: ImConnectIcon },
+  ] : []),
   { value: "openviking", label: "OpenViking", path: "/openviking", icon: AiDatabaseIcon, provider: "openviking" },
   { value: "hindsight", label: "Hindsight", path: "/hindsight", icon: AiMemoryExtIcon, provider: "hindsight" },
 ];
@@ -31,6 +36,7 @@ export const MEMORY_SYSTEM_TABS: readonly MemorySystemTabMeta[] = [
 const PATH_BY_TAB: Record<MemorySystemTabId, string> = {
   memory: "/memory",
   config: "/memconfig",
+  bridge: "/memory/bridge",
   openviking: "/openviking",
   hindsight: "/hindsight",
 };
