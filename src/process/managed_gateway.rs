@@ -378,13 +378,13 @@ pub(crate) fn check_release(version: &str) -> Result<(), AppError> {
         .or_else(|| version.strip_prefix('v'))
         .unwrap_or(version);
     let release = semver::Version::parse(release_tag).map_err(|_| incompatible(version))?;
-    if !release
+    let cn_rev: u64 = release
         .pre
         .as_str()
         .strip_prefix("cn.")
-        .is_some_and(|n| n.parse::<u64>().is_ok())
-        || release < semver::Version::parse(FLOOR).expect("valid runtime floor")
-    {
+        .and_then(|t| t.split(['-', '.']).next()?.parse().ok())
+        .ok_or_else(|| incompatible(version))?;
+    if (release.major, release.minor, release.patch, cn_rev) < (1, 0, 3, 15) {
         return Err(incompatible(version));
     }
     Ok(())

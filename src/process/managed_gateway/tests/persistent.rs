@@ -1006,3 +1006,17 @@ async fn detached_quit_switch_relaunch_cancel_and_verified_drain() {
         assert!(!lower.contains("authorization:") && !lower.contains("origin:"));
     }
 }
+
+#[test]
+fn check_release_accepts_preview_suffix_at_or_above_floor_and_rejects_pre_floor_preview() {
+    assert!(check_release("1.0.3-cn.15").is_ok());
+    assert!(check_release("1.0.3-cn.18-preview").is_ok());
+    assert!(check_release("runtime-v1.0.3-cn.18-preview").is_ok());
+    assert!(check_release("1.0.4-cn.1-preview").is_ok());
+    assert!(check_release("dev-local-20261229").is_ok());
+    assert!(check_release("1.0.3-cn.14").is_err());
+    assert!(check_release("1.0.3-cn.14-preview").is_err());
+    assert!(check_release("runtime-v1.0.3-cn.14-preview").is_err());
+    assert!(check_release("runtime-vdev-local-20261229").is_err());
+    assert!(check_release("1.0.3-beta.1").is_err());
+}
