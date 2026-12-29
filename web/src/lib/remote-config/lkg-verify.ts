@@ -187,6 +187,48 @@ export async function reverifyCachedModuleBytes(
   }
 }
 
+/**
+ * Re-verifies a carried-over module from a previous manifest revision (e.g. preserved
+ * after a newer manifest hit 503 on this module) against its OWN recorded wire digest
+ * `(verifiedSha256 ?? sha256, verifiedBytes ?? bytes)` for Tier 2 read-only fallback ONLY.
+ * NEVER grants Tier 1 and NEVER trusts `cached.data` without matching `rawBase64`!
+ */
+export async function reverifyCarriedOverModuleBytes(
+  name: RemoteConfigModuleName,
+  cachedMod: CachedRemoteModuleEntry | undefined,
+): Promise<{
+  data: unknown;
+  rawBase64: string;
+  verifiedSha256: string;
+  verifiedBytes: number;
+} | null> {
+  if (!cachedMod || typeof cachedMod.rawBase64 !== "string" || cachedMod.rawBase64.length === 0) {
+    return null;
+  }
+  const ownSha = cachedMod.verifiedSha256 ?? cachedMod.sha256;
+  const ownBytes = cachedMod.verifiedBytes ?? cachedMod.bytes;
+  if (!ownSha || !Number.isFinite(ownBytes) || ownBytes <= 0) {
+    return null;
+  }
+  try {
+    const rawBytes = base64ToBytes(cachedMod.rawBase64);
+    const check = await verifyModuleRawBytes(rawBytes, { sha256: ownSha, bytes: ownBytes });
+    if (!check.ok) return null;
+    const rawJson = JSON.parse(decodeStrictUtf8(rawBytes));
+    // Carried-over modules are ALWAYS parsed as Tier 2 (`verified = false`).
+    const validated = validateParsedModuleSync(name, rawJson, false, cachedMod.data);
+    if (validated === null) return null;
+    return {
+      data: validated,
+      rawBase64: cachedMod.rawBase64,
+      verifiedSha256: ownSha,
+      verifiedBytes: ownBytes,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface EvaluatedLkgCache {
   trust: VerifiedLkgTrust;
   sanitizedLkg: RemoteConfigLkgCache;
@@ -197,34 +239,30 @@ export interface EvaluatedLkgCache {
 /**
  * Re-verifies and sanitizes a cached LKG snapshot across BOTH signed (Tier 1) and
  * unsigned (Tier 2) manifests:
- * - Always re-parses EVERY module from its digest-verified `rawBase64` wire bytes.
- * - Drops any module whose `rawBase64` is missing/tampered or fails strict schema parsing.
- * - Drops `etag` whenever cached data was corrupted, missing, or failed re-verification
- *   so the next sync recovers cleanly from origin.
+ * - If manifest signature verification is REJECTED (or manifest schema/channel/URL is
+ *   invalid), drops ALL unverified module entries (`modules: {}`) and clears ETag so
+ *   tampered `localStorage` data can NEVER be displayed or persisted (R3 P1-3).
+ * - Otherwise, re-parses EVERY module strictly from its digest-verified `rawBase64`:
+ *   - Modules matching the current manifest's `(sha256, bytes)` contribute toward Tier 1
+ *     (Tier 1 activates ONLY when `manifestVerified === true` AND all 6 modules match).
+ *   - Modules carried over from an earlier revision after a partial 503 failure are
+ *     verified against their own recorded `(verifiedSha256, verifiedBytes)` and preserved
+ *     as Tier 2 read-only offline fallback (overall trust still downgrades to Tier 2 and
+ *     ETag stays cleared for clean retry) (R3 P1-2).
+ *   - Any module with missing/mismatched `rawBase64` or invalid schema is dropped.
  */
 export async function evaluateLkgCacheForSync(
   lkg: RemoteConfigLkgCache,
   expectedChannel: RemoteConfigChannel,
   expectedManifestUrl: string,
 ): Promise<EvaluatedLkgCache> {
-  const dropAllCorruptModules = (): Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> => {
-    const clean: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
-    for (const name of REMOTE_CONFIG_MODULE_NAMES) {
-      const mod = lkg.modules[name];
-      if (mod && isCachedModuleDataStructurallyValid(name, mod.data)) {
-        clean[name] = { ...mod, verified: false };
-      }
-    }
-    return clean;
-  };
-
   const invalidResult = (): EvaluatedLkgCache => ({
     trust: UNVERIFIED_LKG_TRUST,
     sanitizedLkg: {
       ...lkg,
       etag: undefined,
       manifestVerified: false,
-      modules: dropAllCorruptModules(),
+      modules: {},
     },
     dropEtag: true,
     mutatedCache: true,
@@ -249,7 +287,8 @@ export async function evaluateLkgCacheForSync(
   const refreshedModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
   const verifiedModules = new Set<RemoteConfigModuleName>();
   const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
-  let anyModuleFailed = false;
+  let anyModuleFailedCurrentManifest = false;
+  let anyModuleDroppedOrHealed = false;
   let anyCorruptDataDetected = false;
 
   for (const name of REMOTE_CONFIG_MODULE_NAMES) {
@@ -261,26 +300,63 @@ export async function evaluateLkgCacheForSync(
     }
 
     const reverified = await reverifyCachedModuleBytes(name, cachedMod, modMeta, manifestVerified);
-    if (!reverified) {
-      anyModuleFailed = true;
+    if (reverified) {
+      refreshedModules[name] = {
+        sha256: modMeta.sha256,
+        version: modMeta.version,
+        bytes: modMeta.bytes,
+        rawBase64: reverified.rawBase64,
+        verifiedSha256: modMeta.sha256,
+        verifiedBytes: modMeta.bytes,
+        sourceManifestRevision: manifest.revision,
+        verified: false,
+        data: reverified.data,
+      };
+      verifiedModules.add(name);
+      verifiedData[name] = reverified.data;
       continue;
     }
 
-    refreshedModules[name] = {
-      sha256: modMeta.sha256,
-      version: modMeta.version,
-      bytes: modMeta.bytes,
-      rawBase64: reverified.rawBase64,
-      verified: false,
-      data: reverified.data,
-    };
-    verifiedModules.add(name);
-    verifiedData[name] = reverified.data;
+    anyModuleFailedCurrentManifest = true;
+
+    // R3 P1-2: Check if this entry is a valid carried-over offline fallback module from a
+    // prior revision (different digest from current manifest after a partial 503 failure).
+    const ownSha = cachedMod?.verifiedSha256 ?? cachedMod?.sha256;
+    const ownBytes = cachedMod?.verifiedBytes ?? cachedMod?.bytes;
+    const isCarriedOverFromPriorDigest = Boolean(
+      cachedMod &&
+        ownSha &&
+        typeof ownBytes === "number" &&
+        (ownSha !== modMeta.sha256 || ownBytes !== modMeta.bytes),
+    );
+    if (isCarriedOverFromPriorDigest) {
+      const carriedOver = await reverifyCarriedOverModuleBytes(name, cachedMod);
+      if (carriedOver) {
+        refreshedModules[name] = {
+          sha256: carriedOver.verifiedSha256,
+          version: cachedMod!.version,
+          bytes: carriedOver.verifiedBytes,
+          rawBase64: carriedOver.rawBase64,
+          verifiedSha256: carriedOver.verifiedSha256,
+          verifiedBytes: carriedOver.verifiedBytes,
+          ...(cachedMod!.sourceManifestRevision
+            ? { sourceManifestRevision: cachedMod!.sourceManifestRevision }
+            : {}),
+          verified: false,
+          data: carriedOver.data,
+        };
+        if (!dataWasValid) anyModuleDroppedOrHealed = true;
+        continue;
+      }
+    }
+
+    // Missing/tampered rawBase64 or invalid schema -> drop module entry completely.
+    anyModuleDroppedOrHealed = true;
   }
 
   const effectiveVerified =
     manifestVerified &&
-    !anyModuleFailed &&
+    !anyModuleFailedCurrentManifest &&
     verifiedModules.size === REMOTE_CONFIG_MODULE_NAMES.length;
 
   for (const name of REMOTE_CONFIG_MODULE_NAMES) {
@@ -290,7 +366,10 @@ export async function evaluateLkgCacheForSync(
   }
 
   const dropEtag =
-    anyModuleFailed || anyCorruptDataDetected || (lkg.manifestVerified && !effectiveVerified);
+    anyModuleFailedCurrentManifest ||
+    anyCorruptDataDetected ||
+    anyModuleDroppedOrHealed ||
+    (lkg.manifestVerified && !effectiveVerified);
 
   const trust: VerifiedLkgTrust = effectiveVerified
     ? { manifestVerified: true, verifiedModules, verifiedData }
@@ -305,6 +384,10 @@ export async function evaluateLkgCacheForSync(
       modules: refreshedModules,
     },
     dropEtag,
-    mutatedCache: dropEtag || anyCorruptDataDetected || anyModuleFailed,
+    mutatedCache:
+      dropEtag ||
+      anyCorruptDataDetected ||
+      anyModuleDroppedOrHealed ||
+      (lkg.manifestVerified && !effectiveVerified),
   };
 }

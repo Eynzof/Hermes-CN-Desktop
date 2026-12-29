@@ -26,12 +26,12 @@ import {
   evaluateLkgCacheForSync,
   parseAndValidateModulePayload,
   reverifyCachedModuleBytes,
+  reverifyCarriedOverModuleBytes,
 } from "./lkg-verify";
 import {
   buildBundledRemoteConfigState,
   buildStateFromLkgCache,
   getRemoteConfigGeneration,
-  isCachedModuleDataStructurallyValid,
   setRemoteConfigState,
   UNVERIFIED_LKG_TRUST,
   type VerifiedLkgTrust,
@@ -191,13 +191,6 @@ async function runRefresh(
     const manifestVerified = verification.verified;
 
     const nextModules: Partial<Record<RemoteConfigModuleName, CachedRemoteModuleEntry>> = {};
-    for (const name of REMOTE_CONFIG_MODULE_NAMES) {
-      const prevMod = sameChannelLkg?.modules[name];
-      if (prevMod && isCachedModuleDataStructurallyValid(name, prevMod.data)) {
-        nextModules[name] = { ...prevMod, verified: false };
-      }
-    }
-
     const fetchedModules: RemoteConfigModuleName[] = [];
     const verifiedModules = new Set<RemoteConfigModuleName>();
     const verifiedData: Partial<Record<RemoteConfigModuleName, unknown>> = {};
@@ -205,6 +198,24 @@ async function runRefresh(
     let providersFailed = false;
     let providersUpdated = false;
     let providersRolledBack = false;
+
+    const carryOverPriorModule = async (name: RemoteConfigModuleName) => {
+      const prevMod = sameChannelLkg?.modules[name];
+      const carried = await reverifyCarriedOverModuleBytes(name, prevMod);
+      if (carried && prevMod) {
+        nextModules[name] = {
+          sha256: carried.verifiedSha256,
+          version: prevMod.version,
+          bytes: carried.verifiedBytes,
+          rawBase64: carried.rawBase64,
+          verifiedSha256: carried.verifiedSha256,
+          verifiedBytes: carried.verifiedBytes,
+          sourceManifestRevision: prevMod.sourceManifestRevision ?? sameChannelLkg?.revision,
+          verified: false,
+          data: carried.data,
+        };
+      }
+    };
 
     for (const name of REMOTE_CONFIG_MODULE_NAMES) {
       const modMeta = manifest.modules[name];
@@ -222,6 +233,9 @@ async function runRefresh(
           version: modMeta.version,
           bytes: modMeta.bytes,
           rawBase64: reverifiedCache.rawBase64,
+          verifiedSha256: modMeta.sha256,
+          verifiedBytes: modMeta.bytes,
+          sourceManifestRevision: manifest.revision,
           verified: manifestVerified,
           data: reverifiedCache.data,
         };
@@ -247,12 +261,14 @@ async function runRefresh(
         if (modRes.status !== 200) {
           anyModuleFailed = true;
           if (name === "providers") providersFailed = true;
+          await carryOverPriorModule(name);
           continue;
         }
         const validated = await parseAndValidateModulePayload(name, modRes.data, manifestVerified);
         if (validated === null) {
           anyModuleFailed = true;
           if (name === "providers") providersFailed = true;
+          await carryOverPriorModule(name);
           continue;
         }
         nextModules[name] = {
@@ -260,6 +276,9 @@ async function runRefresh(
           version: modMeta.version,
           bytes: modMeta.bytes,
           rawBase64: modRes.rawBase64,
+          verifiedSha256: modMeta.sha256,
+          verifiedBytes: modMeta.bytes,
+          sourceManifestRevision: manifest.revision,
           verified: manifestVerified,
           data: validated,
         };
@@ -281,6 +300,7 @@ async function runRefresh(
       } catch {
         anyModuleFailed = true;
         if (name === "providers") providersFailed = true;
+        await carryOverPriorModule(name);
       }
     }
 

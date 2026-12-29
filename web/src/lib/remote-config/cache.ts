@@ -8,6 +8,11 @@ export interface CachedRemoteModuleEntry {
   bytes: number;
   /** Exact wire bytes in base64 so cache hits & 304/startup hydration can re-verify SHA-256. */
   rawBase64?: string;
+  /** Verified wire digest recorded when this module was originally fetched (preserved across 503 fallback). */
+  verifiedSha256?: string;
+  verifiedBytes?: number;
+  /** Manifest revision under which this module was originally fetched & verified. */
+  sourceManifestRevision?: string;
   verified: boolean;
   data: unknown;
 }
@@ -137,6 +142,16 @@ export function readRemoteConfigLkgCache(
             bytes: entry.bytes,
             ...(typeof entry.rawBase64 === "string" && entry.rawBase64.length > 0
               ? { rawBase64: entry.rawBase64 }
+              : {}),
+            ...(typeof entry.verifiedSha256 === "string" && entry.verifiedSha256.length > 0
+              ? { verifiedSha256: entry.verifiedSha256 }
+              : {}),
+            ...(typeof entry.verifiedBytes === "number" && Number.isFinite(entry.verifiedBytes)
+              ? { verifiedBytes: entry.verifiedBytes }
+              : {}),
+            ...(typeof entry.sourceManifestRevision === "string" &&
+            entry.sourceManifestRevision.trim().length > 0
+              ? { sourceManifestRevision: entry.sourceManifestRevision.trim() }
               : {}),
             verified: entry.verified === true,
             data: entry.data,

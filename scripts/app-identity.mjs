@@ -42,7 +42,18 @@ function checkedUrl(value, field) {
 
 function normalizeIdentitySourceValue(field, value) {
   const raw = (value || "").trim();
-  return urlFields.includes(field) ? raw.replace(/\/+$/, "") : raw;
+  if (!raw) return "";
+  if (urlFields.includes(field)) {
+    try {
+      return new URL(raw).toString().replace(/\/+$/, "");
+    } catch {
+      return raw.replace(/\/+$/, "");
+    }
+  }
+  if (field === "control_hosts" || field === "download_hosts") {
+    return raw.toLowerCase();
+  }
+  return raw;
 }
 
 function isSeparateSourceField(field, value) {
@@ -51,8 +62,12 @@ function isSeparateSourceField(field, value) {
   if (normalized === expected) return false;
   if (field === "shell_update_endpoint" && normalized) {
     try {
-      const host = checkedUrl(normalized, field).hostname;
-      if (community.control_hosts.split(",").includes(host)) return false;
+      const host = checkedUrl(normalized, field).hostname.toLowerCase();
+      const allowedHosts = community.control_hosts
+        .split(",")
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+      if (allowedHosts.includes(host)) return false;
     } catch {
       return true;
     }
@@ -130,9 +145,8 @@ export function resolveAppIdentity(env = process.env) {
   // Official builds may select the staging control plane. A different trust
   // domain starts empty, including verification keys and the GitHub fallback.
   const separate = custom || sourceFields.some((field) => {
-    if (!input[field] || input[field] === community[field]) return false;
-    return field !== "shell_update_endpoint" ||
-      !community.control_hosts.split(",").includes(checkedUrl(input[field], field).hostname);
+    if (!input[field]) return false;
+    return isSeparateSourceField(field, input[field]);
   });
   for (const field of updateFields) {
     identity[field] = input[field] ?? (separate ? "" : community[field]);
@@ -177,7 +191,7 @@ export function resolveAppIdentity(env = process.env) {
 // Only expose fields needed by the renderer. Changing the distribution site
 // must never implicitly redirect usage reports to the new host.
 export function webIdentity(identity, env = process.env) {
-  const site = identity.site_base_url.replace(/\/+$/, "");
+  const site = normalizeIdentitySourceValue("site_base_url", identity.site_base_url);
   const promosDisabled = isCommunityPromosDisabled(env);
   const isolated = isCommunityBuildIsolated(identity, env);
   const communityFeaturesEnabled = !isolated;

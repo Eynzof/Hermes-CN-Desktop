@@ -1069,4 +1069,133 @@ describe("unified remote-config client", () => {
     expect(stableHydrated.channel).toBe("stable");
     expect(stableHydrated.about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
   });
+
+  it("preserves valid carried-over offline modules across restart after a partial 503 failure for BOTH signed and unsigned sources while keeping Tier 2 downgrade (R3 P1-2)", async () => {
+    for (const signedMode of [true, false] as const) {
+      clearRemoteConfigLkgCache();
+      __resetRemoteConfigClientForTests();
+
+      const fixtureA = await buildSignedTestFixture({
+        revision: "2026.12.31.1",
+        providersVersion: "2026.12.31.1",
+        extraRemoteProvider: true,
+        includeVoiceApplyPreset: true,
+        criticalAnnouncement: true,
+        includeSignature: signedMode,
+      });
+      // Give A a distinct About title so we can prove A's carried-over About survives restart!
+      const aboutAObj = JSON.parse(fixtureA.moduleBodies.about!);
+      aboutAObj.brand.title = signedMode ? "版本 A 已签名关于页" : "版本 A 无签名关于页";
+      const aboutABody = JSON.stringify(aboutAObj);
+      const aboutABytes = new TextEncoder().encode(aboutABody);
+      fixtureA.moduleBodies.about = aboutABody;
+      (fixtureA.manifest.modules as any).about = {
+        path: "/config/v1/about.json",
+        version: "2026.12.31.1",
+        sha256: await sha256HexBytes(aboutABytes),
+        bytes: aboutABytes.byteLength,
+        signedRequired: false,
+      };
+
+      const verifyRes = signedMode
+        ? { verified: true, configured: true }
+        : { verified: false, configured: false };
+      wireProbeResponses(fixtureA, { etag: '"rev-A"', verifyResult: verifyRes });
+      expect(await refreshRemoteConfig()).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.1",
+        verified: signedMode,
+      });
+
+      // Version B changes about + providers, but BOTH return 503 -> client carries over A's modules!
+      const fixtureB = await buildSignedTestFixture({
+        revision: "2026.12.31.2",
+        providersVersion: "2026.12.31.2",
+        extraRemoteProvider: false,
+        includeSignature: signedMode,
+      });
+      wireProbeResponses(fixtureB, {
+        etag: '"rev-B"',
+        failModuleStatus: { about: 503, providers: 503 },
+        verifyResult: verifyRes,
+      });
+      expect(await refreshRemoteConfig({ force: true })).toMatchObject({
+        status: "updated",
+        revision: "2026.12.31.2",
+        verified: false,
+      });
+
+      // Simulate offline restart: cold sync + async LKG verification
+      rehydrateRemoteConfigStoreFromLkg();
+      const promotedTier1 = await hydrateVerifiedRemoteConfigFromLkg();
+      expect(promotedTier1).toBe(false);
+
+      const state = getRemoteConfigState();
+      // Carried-over valid About & Tier-2 built-in provider update from A MUST survive in memory AND disk!
+      expect(state.about.brand.title).toBe(signedMode ? "版本 A 已签名关于页" : "版本 A 无签名关于页");
+      expect(state.providers.providers.find((p) => p.id === "deepseek")?.defaultModel).toBe("deepseek-v5-pro");
+      // Overall trust MUST remain Tier 2 (no brand-new remote provider, telemetry revoked, ETag cleared)
+      expect(state.manifestVerified).toBe(false);
+      expect(state.providers.providers.some((p) => p.id === "new-relay-cn")).toBe(false);
+      expect(telemetryProvider("new-relay-cn")).toBe("other");
+
+      const persisted = readRemoteConfigLkgCache()!;
+      expect(persisted.etag).toBeUndefined();
+      expect(persisted.modules.about?.rawBase64).toBeTruthy();
+      expect(persisted.modules.about?.sourceManifestRevision).toBe("2026.12.31.1");
+      expect(persisted.modules.providers?.rawBase64).toBeTruthy();
+      expect(persisted.modules.providers?.sourceManifestRevision).toBe("2026.12.31.1");
+    }
+  });
+
+  it("drops unverified/tampered cached modules completely on 304 when cached manifest signature is rejected and rawBase64 is missing (R3 P1-3)", async () => {
+    const fixture = await buildSignedTestFixture({ includeSignature: true });
+    wireProbeResponses(fixture, {
+      etag: '"bad-sig-1"',
+      verifyResult: {
+        verified: false,
+        configured: true,
+        reason: "signature_verification_failed",
+      },
+    });
+
+    // Seed localStorage with invalid-signature manifest, missing about.rawBase64, and tampered about.data.brand.title
+    writeRemoteConfigLkgCache({
+      schemaVersion: 1,
+      channel: "stable",
+      manifestUrl: "https://desktop.hermesagent.org.cn/config/v1/manifest.json",
+      etag: '"bad-sig-1"',
+      fetchedAt: Date.now(),
+      revision: "2026.12.31.1",
+      manifest: fixture.manifest as any,
+      manifestVerified: true,
+      modules: {
+        about: {
+          sha256: (fixture.manifest.modules as any).about.sha256,
+          version: "2026.12.31.1",
+          bytes: (fixture.manifest.modules as any).about.bytes,
+          verified: true,
+          // rawBase64 intentionally omitted; title tampered!
+          data: {
+            ...BUNDLED_ABOUT_CONFIG,
+            updatedAt: "2026-12-31",
+            brand: { ...BUNDLED_ABOUT_CONFIG.brand, title: "被篡改的恶意标题" },
+          },
+        },
+      },
+    });
+
+    const on304 = await refreshRemoteConfig();
+    expect(on304).toMatchObject({ status: "not-modified", verified: false });
+
+    // Tampered title MUST NOT be displayed or persisted; falls back cleanly to bundled defaults!
+    const state = getRemoteConfigState();
+    expect(state.manifestVerified).toBe(false);
+    expect(state.about.brand.title).toBe(BUNDLED_ABOUT_CONFIG.brand.title);
+
+    const persisted = readRemoteConfigLkgCache()!;
+    expect(persisted.etag).toBeUndefined();
+    expect(persisted.manifestVerified).toBe(false);
+    expect(Object.keys(persisted.modules)).toEqual([]);
+  });
 });

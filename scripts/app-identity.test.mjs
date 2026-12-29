@@ -136,6 +136,21 @@ test("the renderer sends no implicit requests to the Community distribution host
     "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
   );
   assert.equal(webIdentity(officialWithKey, {}).communityFeaturesEnabled, true);
+
+  // Uppercase official URL host/scheme normalizes cleanly (R3 P2-4 parity with build.rs).
+  const upperOfficialEnv = {
+    HERMES_DESKTOP_SITE_BASE_URL: "HTTPS://DESKTOP.HERMESAGENT.ORG.CN/",
+    HERMES_DESKTOP_UI_BASE_URL: "https://DESKTOP.HERMESAGENT.ORG.CN/ui",
+    HERMES_DESKTOP_REMOTE_CONFIG_PUBLIC_KEY_PEM: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  };
+  const upperOfficial = resolveAppIdentity(upperOfficialEnv);
+  assert.equal(
+    upperOfficial.remote_config_public_key_pem,
+    "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
+  );
+  const upperWeb = webIdentity(upperOfficial, upperOfficialEnv);
+  assert.equal(upperWeb.communityFeaturesEnabled, true);
+  assert.equal(upperWeb.remoteConfigManifestUrl, "https://desktop.hermesagent.org.cn/config/v1/manifest.json");
 });
 
 test("explicit build choices reach their own channels and OS integrations", () => {
