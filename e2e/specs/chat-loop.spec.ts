@@ -46,7 +46,7 @@ test("new chat → streamed reply → navigate to history → continue", async (
   await expect(assistantRows).toHaveCount(2);
 });
 
-test("streamed reply keeps following the latest message at the bottom", async ({ page }) => {
+test("long streamed reply anchors opening via CapAtTop without smooth scroll and jumps to bottom on demand", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
   // Model the slower smooth-scroll progress seen in Tauri/WebKit. Routine
   // streaming follow must avoid this path entirely and anchor synchronously.
@@ -90,12 +90,6 @@ test("streamed reply keeps following the latest message at the bottom", async ({
 
   const timeline = page.getByRole("log");
   await expect(timeline).toBeVisible();
-  await expect.poll(() => timeline.evaluate((element) => (
-    Math.max(
-      0,
-      element.scrollHeight - element.scrollTop - element.clientHeight,
-    )
-  ))).toBeLessThanOrEqual(8);
   await page.evaluate(() => {
     Object.assign(window, { __smoothScrollCalls: 0 });
   });
@@ -105,15 +99,36 @@ test("streamed reply keeps following the latest message at the bottom", async ({
 
   const result = await timeline.evaluate((element) => {
     const runtime = window as Window & { __smoothScrollCalls?: number };
+    const assistant = Array.from(element.querySelectorAll('[data-role="assistant"]')).at(-1);
+    const viewportRect = element.getBoundingClientRect();
+    const assistantRect = assistant?.getBoundingClientRect();
     return {
+      clientHeight: element.clientHeight,
       finalDistance: Math.max(
         0,
         element.scrollHeight - element.scrollTop - element.clientHeight,
       ),
+      assistantTopOffset: assistantRect ? assistantRect.top - viewportRect.top : null,
       smoothScrollCalls: runtime.__smoothScrollCalls ?? 0,
     };
   });
 
-  expect(result.finalDistance).toBeLessThanOrEqual(8);
+  // H250 CapAtTop: a multi-screen streamed reply holds its opening lines inside
+  // the viewport instead of pulling them off-screen, using zero smooth-scroll calls.
   expect(result.smoothScrollCalls).toBe(0);
+  expect(result.finalDistance).toBeGreaterThan(200);
+  expect(result.assistantTopOffset).not.toBeNull();
+  expect(result.assistantTopOffset!).toBeGreaterThanOrEqual(-8);
+  expect(result.assistantTopOffset!).toBeLessThan(result.clientHeight * 0.65);
+
+  // Clicking the jump-to-bottom button brings the user cleanly to the bottom.
+  const jumpButton = page.getByRole("button", { name: "回到底部" });
+  await expect(jumpButton).toBeVisible({ timeout: 5_000 });
+  await jumpButton.click();
+  await expect.poll(() => timeline.evaluate((element) => (
+    Math.max(
+      0,
+      element.scrollHeight - element.scrollTop - element.clientHeight,
+    )
+  )), { timeout: 5_000 }).toBeLessThanOrEqual(8);
 });
