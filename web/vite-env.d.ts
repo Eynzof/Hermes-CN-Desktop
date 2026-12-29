@@ -15,5 +15,6 @@ declare const __DESKTOP_IDENTITY__: {
   readonly aboutUrl: string;
   readonly changelogUrl: string;
   readonly providerCatalogUrl: string;
+  readonly communityFeedUrl: string;
   readonly telemetryUrl: string;
 };

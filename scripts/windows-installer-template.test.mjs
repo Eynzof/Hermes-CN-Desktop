@@ -700,14 +700,35 @@ test("the bundle uses only its own hooks, process helper, Run key and launch env
   assert.ok(hooks.includes('"${__FILEDIR__}\\install-process.ps1"'));
   assert.equal(hooks.match(/"ExampleReader"/g)?.length, 3);
   assert.equal(hooks.match(/\$INSTDIR\\reader-data/g)?.length, 6);
-  assert.ok(hooks.indexOf('RMDir /r "$APPDATA\\org.example.reader.state\\runtime"') <
-    hooks.indexOf('IfFileExists "$INSTDIR\\reader-data\\*.*"'));
+  const cleanupLine = 'RMDir /r "$APPDATA\\org.example.reader.state\\runtime"';
   assert.equal(hooks.match(/RMDir \/r "\$APPDATA\\org\.example\.reader\.state\\runtime"/g)?.length, 2);
+  // Both custom AppData cleanups must run under SetShellVarContext current.
+  const wipeMacro = hooks.slice(
+    hooks.indexOf("!macro WipeHermesUserDataIfConfirmed"),
+    hooks.indexOf("!macro NSIS_HOOK_PREINSTALL"),
+  );
+  assert.ok(
+    wipeMacro.indexOf("SetShellVarContext current") !== -1 &&
+      wipeMacro.indexOf("SetShellVarContext current") < wipeMacro.indexOf(cleanupLine) &&
+      wipeMacro.indexOf(cleanupLine) < wipeMacro.indexOf("!insertmacro SetContext"),
+  );
+  const preuninstallMacro = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL"));
+  assert.ok(
+    preuninstallMacro.indexOf("SetShellVarContext current") !== -1 &&
+      preuninstallMacro.indexOf("SetShellVarContext current") < preuninstallMacro.indexOf(cleanupLine) &&
+      preuninstallMacro.indexOf(cleanupLine) < preuninstallMacro.indexOf("!insertmacro SetContext"),
+  );
   assert.equal(helper.match(/'org\.example\.reader\.state\\runtime'/g)?.length, 2);
   assert.equal(helper.match(/'reader-data'/g)?.length, 2);
   assert.doesNotMatch(helper, /'data'/);
   assert.ok(launch.includes("$env:EXAMPLE_READER_ROOT = $runtime"));
   assert.ok(launch.includes("StartsWith($runtime.TrimEnd('\\') + '\\',"));
+  // A custom product name mentioning the legacy Run value must not break template counts.
+  const tricky = renderWindowsScripts(resolveAppIdentity({
+    ...customBuild,
+    HERMES_DESKTOP_PRODUCT_NAME: "Example HermesAgentCNDesktop",
+  }));
+  assert.equal(tricky["hooks.nsh"].match(/"ExampleReader"/g)?.length, 3);
 });
 
 test("a custom drain and quit leave initialized sibling roots untouched", (t) => {

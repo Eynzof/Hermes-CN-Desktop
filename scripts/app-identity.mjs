@@ -20,13 +20,17 @@ const sourceFields = [...urlFields, "control_hosts", "download_hosts", "update_r
 const updateFields = [...sourceFields, "updater_pubkey", "runtime_public_key_pem", "ui_public_key_pem"];
 const digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
+const CONTROL_CHARS = /[\x00-\x1f\x7f\u2028\u2029]/;
+const PEM_CONTROL_CHARS = /[\x00-\x09\x0b-\x1f\x7f\u2028\u2029]/;
+
 function check(valid, field) {
   if (!valid) throw new Error("Invalid desktop identity field: " + field);
 }
 
 function checkedUrl(value, field) {
+  check(!CONTROL_CHARS.test(value), field);
   const url = new URL(value);
-  check(url.protocol === "https:" && !url.username && !url.password && !/[\r\n]/.test(value), field);
+  check(url.protocol === "https:" && !url.username && !url.password, field);
   return url;
 }
 
@@ -75,10 +79,10 @@ export function resolveAppIdentity(env = process.env) {
   }
   check(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(id), "app_identifier");
   check(/^[a-z][a-z0-9-]{1,62}$/.test(identity.ui_scheme) &&
-    !["http", "https", "file", "tauri", "ipc", "asset", "data", "javascript"].includes(identity.ui_scheme), "ui_scheme");
+    !["http", "https", "file", "tauri", "ipc", "asset", "data", "javascript", "blob", "about", "ws", "wss", "vbscript", "ftp", "mailto"].includes(identity.ui_scheme), "ui_scheme");
   check(/^[A-Za-z_][A-Za-z0-9_]*$/.test(identity.runtime_root_env), "runtime_root_env");
   check(/^[\p{L}\p{N} _.-]+$/u.test(identity.product_name) && !identity.product_name.endsWith("."), "product_name");
-  check(!/[\r\n]/.test(identity.window_title), "window_title");
+  check(!CONTROL_CHARS.test(identity.window_title), "window_title");
 
   // Official builds may select the staging control plane. A different trust
   // domain starts empty, including verification keys and the GitHub fallback.
@@ -102,7 +106,17 @@ export function resolveAppIdentity(env = process.env) {
       check(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host), field);
     }
   }
-  check(!identity.update_repository || /^[\w.-]+\/[\w.-]+$/.test(identity.update_repository), "update_repository");
+  if (identity.update_repository) {
+    const parts = identity.update_repository.split("/");
+    check(
+      parts.length === 2 &&
+        parts.every((part) => /^[\w.-]+$/.test(part) && part !== "." && part !== ".."),
+      "update_repository",
+    );
+  }
+  check(!CONTROL_CHARS.test(identity.updater_pubkey), "updater_pubkey");
+  check(!PEM_CONTROL_CHARS.test(identity.runtime_public_key_pem), "runtime_public_key_pem");
+  check(!PEM_CONTROL_CHARS.test(identity.ui_public_key_pem), "ui_public_key_pem");
   return identity;
 }
 
@@ -110,6 +124,8 @@ export function resolveAppIdentity(env = process.env) {
 // must never implicitly redirect usage reports to the new host.
 export function webIdentity(identity) {
   const site = identity.site_base_url.replace(/\/+$/, "");
+  const isOfficialSite =
+    identity.app_identifier === community.app_identifier && site === community.site_base_url;
   return {
     releaseManifestUrl: identity.release_manifest_url,
     runtimeBaseUrl: identity.runtime_base_url,
@@ -119,8 +135,8 @@ export function webIdentity(identity) {
     aboutUrl: site && site + "/config/about.json",
     changelogUrl: site && site + "/config/changelog.json",
     providerCatalogUrl: site && site + "/api/provider-catalog.json",
-    telemetryUrl: identity.app_identifier === community.app_identifier && site === community.site_base_url
-      ? site + "/api/telemetry" : "",
+    communityFeedUrl: isOfficialSite ? "https://hermesagent.org.cn/api/community.json" : "",
+    telemetryUrl: isOfficialSite ? site + "/api/telemetry" : "",
   };
 }
 
@@ -137,17 +153,36 @@ export function renderWindowsScripts(identity) {
   let launch = read("scripts/templates/windows-hot-update-launch.ps1");
   helper = substitute(helper, community.runtime_dir_name + "\\runtime", identity.runtime_dir_name + "\\runtime", 2);
   helper = substitute(helper, "'data'", "'" + identity.install_data_dir + "'", 2);
-  hooks = substitute(hooks, community.product_name, identity.product_name, 1);
-  hooks = substitute(hooks, "$INSTDIR\\data", "$INSTDIR\\" + identity.install_data_dir, 6);
+  // Replace Run value and install-data paths before product_name so a custom
+  // display name containing the legacy Run key cannot perturb later counts.
   hooks = substitute(hooks, community.windows_run_value, identity.windows_run_value, 3);
+  hooks = substitute(hooks, "$INSTDIR\\data", "$INSTDIR\\" + identity.install_data_dir, 6);
+  hooks = substitute(hooks, community.product_name, identity.product_name, 1);
   launch = substitute(launch, "$env:" + community.runtime_root_env, "$env:" + identity.runtime_root_env, 1);
   if (identity.runtime_dir_name !== identity.app_identifier) {
-    // Both wipe actions already require explicit confirmation. The normal
-    // bundle cleanup only reaches the identifier, not a separate runtime.
-    const probe = 'IfFileExists "$INSTDIR\\' + identity.install_data_dir + '\\*.*"';
+    // Both wipe actions already require explicit confirmation. Always run
+    // under SetShellVarContext current so per-machine installs clean %APPDATA%.
     const eol = hooks.includes("\r\n") ? "\r\n" : "\n";
     const cleanup = 'RMDir /r "$APPDATA\\' + identity.runtime_dir_name + '\\runtime"';
-    hooks = substitute(hooks, probe, cleanup + eol + "    " + probe, 2);
+    hooks = substitute(
+      hooks,
+      'RMDir /r "$APPDATA\\${BUNDLEID}"',
+      'RMDir /r "$APPDATA\\${BUNDLEID}"' + eol + "    " + cleanup,
+      1,
+    );
+    hooks = substitute(
+      hooks,
+      "hermes_keep_userdata:",
+      "hermes_keep_userdata:" +
+        eol +
+        "    SetShellVarContext current" +
+        eol +
+        "    " +
+        cleanup +
+        eol +
+        "    !insertmacro SetContext",
+      1,
+    );
   }
   if (identity.runtime_root_env !== community.runtime_root_env) {
     // A prefix alone also matches a sibling such as "data-two" for "data".

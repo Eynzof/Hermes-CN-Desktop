@@ -25,7 +25,7 @@ fn compile_identity() {
         ])
     {
         println!("cargo:rerun-if-env-changed={name}");
-        custom |= env::var_os(name).is_some();
+        custom |= env::var_os(&name).is_some_and(|v| !v.to_string_lossy().trim().is_empty());
     }
     if custom {
         let output = Command::new("node")

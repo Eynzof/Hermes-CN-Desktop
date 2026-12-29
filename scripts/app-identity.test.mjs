@@ -53,15 +53,18 @@ test("the renderer sends no implicit requests to the Community distribution host
   assert.equal(standard.aboutUrl, "https://desktop.hermesagent.org.cn/config/about.json");
   assert.equal(standard.changelogUrl, "https://desktop.hermesagent.org.cn/config/changelog.json");
   assert.equal(standard.providerCatalogUrl, "https://desktop.hermesagent.org.cn/api/provider-catalog.json");
+  assert.equal(standard.communityFeedUrl, "https://hermesagent.org.cn/api/community.json");
   assert.equal(standard.telemetryUrl, "https://desktop.hermesagent.org.cn/api/telemetry");
   for (const env of [example, { HERMES_DESKTOP_UI_BASE_URL: "https://cdn.example.test/ui" }]) {
     const web = webIdentity(resolveAppIdentity(env));
     assert.doesNotMatch(JSON.stringify(web), /hermesagent\.org\.cn/);
+    assert.equal(web.communityFeedUrl, "");
     assert.equal(web.telemetryUrl, "");
     assert.equal(web.changelogUrl, "");
   }
   const site = webIdentity(resolveAppIdentity({ ...example, HERMES_DESKTOP_SITE_BASE_URL: "https://example.test/" }));
   assert.equal(site.changelogUrl, "https://example.test/config/changelog.json");
+  assert.equal(site.communityFeedUrl, "");
   assert.equal(site.telemetryUrl, "");
 });
 
@@ -107,8 +110,26 @@ test("reject colliding names and unsafe path, scheme and script substitutions", 
     ["RUNTIME_DIR_NAME", "..\\other"],
     ["WINDOWS_RUN_VALUE", "entry\" $0"],
     ["UI_SCHEME", "https"],
+    ["UI_SCHEME", "blob"],
+    ["UI_SCHEME", "about"],
+    ["UI_SCHEME", "ws"],
+    ["UI_SCHEME", "wss"],
+    ["UI_SCHEME", "vbscript"],
+    ["UI_SCHEME", "ftp"],
+    ["UI_SCHEME", "mailto"],
     ["UI_SCHEME", "app; script-src"],
     ["UI_BASE_URL", "http://example.test"],
+    ["UI_BASE_URL", "https://example.test/\u0000bad"],
+    ["SITE_BASE_URL", "https://example.test/\u2028bad"],
+    ["WINDOW_TITLE", "Bad\u0000Title"],
+    ["WINDOW_TITLE", "Bad\u2028Title"],
+    ["UPDATER_PUBKEY", "line1\nline2"],
+    ["UPDATER_PUBKEY", "key\u0000bad"],
+    ["RUNTIME_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\r\nAAAA\r\n-----END PUBLIC KEY-----"],
+    ["UI_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
+    ["UPDATE_REPOSITORY", "../.."],
+    ["UPDATE_REPOSITORY", "./repo"],
+    ["UPDATE_REPOSITORY", "org/.."],
     ["SHELL_UPDATE_ENDPOINT", "https://user:pass@example.test/check"],
   ]) {
     assert.throws(() => resolveAppIdentity({ ...example, ["HERMES_DESKTOP_" + key]: value }), /Invalid desktop identity/);

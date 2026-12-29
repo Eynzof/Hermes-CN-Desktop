@@ -531,6 +531,9 @@ fn validate_github_fallback_url(metadata: &ShellUpdateMetadata) -> Result<Url, S
         && !segments[5].is_empty()
         && !segments[5].contains('%');
     if !valid {
+        if APP_IDENTITY.update_repository.is_empty() {
+            return Err("当前构建未配置 GitHub 回退发布仓库".to_string());
+        }
         return Err(format!(
             "githubFallbackUrl 必须指向 {} 的固定 tag 单层资产",
             APP_IDENTITY.update_repository

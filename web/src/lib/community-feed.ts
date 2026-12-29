@@ -11,7 +11,7 @@ import { downloadExternalImageFile, fetchExternalJSON } from "./transport";
 
 export const COMMUNITY_SITE_URL = "https://hermesagent.org.cn";
 export const COMMUNITY_GROUPS_URL = `${COMMUNITY_SITE_URL}/groups`;
-export const COMMUNITY_FEED_URL = `${COMMUNITY_SITE_URL}/api/community.json`;
+export const COMMUNITY_FEED_URL = __DESKTOP_IDENTITY__.communityFeedUrl;
 
 const MAX_CHANNELS = 6;
 
@@ -152,6 +152,7 @@ async function loadImage(url: string): Promise<string | undefined> {
  * bundled image of the same entry; a new entry without one shows its text only.
  */
 export async function fetchCommunityFeed(url = COMMUNITY_FEED_URL): Promise<CommunityFeed> {
+  if (!url) return BUNDLED_COMMUNITY_FEED;
   const parsed = parseCommunityFeed(await fetchExternalJSON<unknown>(url, { headers: { Accept: "application/json" } }));
   if (!parsed) throw new Error("社群入口数据无效");
   const bundled = new Map(BUNDLED_COMMUNITY_FEED.channels.map((channel) => [channel.id, channel.image]));
