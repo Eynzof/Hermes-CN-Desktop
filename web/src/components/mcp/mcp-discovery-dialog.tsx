@@ -80,14 +80,29 @@ export function McpDiscoveryImportDialog({
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedCount = selectedIds.size;
+  // Derive valid selection from current candidates & existingSet so live refreshes
+  // never leave already-configured or removed IDs selected or submittable.
+  const effectiveSelectedIds = useMemo(() => {
+    const valid = new Set<string>();
+    const claimedNames = new Set<string>();
+    for (const item of candidates) {
+      if (existingSet.has(item.name)) continue;
+      if (!selectedIds.has(item.id)) continue;
+      if (claimedNames.has(item.name)) continue;
+      valid.add(item.id);
+      claimedNames.add(item.name);
+    }
+    return valid;
+  }, [candidates, existingSet, selectedIds]);
+
+  const selectedCount = effectiveSelectedIds.size;
   const allImportableSelected =
     importableNamesCount > 0 && selectedCount >= importableNamesCount;
 
   const toggleItem = (item: DiscoveredMcpServerPreview) => {
     if (existingSet.has(item.name) || importing) return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
+    setSelectedIds(() => {
+      const next = new Set(effectiveSelectedIds);
       if (next.has(item.id)) {
         next.delete(item.id);
       } else {
@@ -113,7 +128,7 @@ export function McpDiscoveryImportDialog({
   };
 
   const handleImport = async () => {
-    const ids = candidates.filter((c) => selectedIds.has(c.id)).map((c) => c.id);
+    const ids = candidates.filter((c) => effectiveSelectedIds.has(c.id)).map((c) => c.id);
     if (ids.length === 0) return;
 
     const bridge = window.hermesDesktop?.mcpDiscovery;
@@ -226,10 +241,19 @@ export function McpDiscoveryImportDialog({
       <div className={s.discoveryList}>
         {candidates.map((item) => {
           const isExisting = existingSet.has(item.name);
-          const isChecked = !isExisting && selectedIds.has(item.id);
+          const isChecked = !isExisting && effectiveSelectedIds.has(item.id);
           const isVariant = !isExisting && duplicateNames.has(item.name);
           const sources = item.sourceTools?.length ? item.sourceTools : [item.sourceTool];
-          const kvBadges = [...(item.envKeys ?? []), ...(item.headerKeys ?? [])];
+          const kvBadges = [
+            ...(item.envKeys ?? []).map((entry, idx) => ({
+              uid: `env:${idx}:${entry.key}`,
+              entry,
+            })),
+            ...(item.headerKeys ?? []).map((entry, idx) => ({
+              uid: `hdr:${idx}:${entry.key}`,
+              entry,
+            })),
+          ];
 
           return (
             <label
@@ -268,9 +292,9 @@ export function McpDiscoveryImportDialog({
 
                 {kvBadges.length > 0 && (
                   <div className={s.discoveryEnvRow}>
-                    {kvBadges.map((entry) => (
+                    {kvBadges.map(({ uid, entry }) => (
                       <span
-                        key={`${entry.key}:${entry.sensitive}`}
+                        key={uid}
                         className={s.discoveryEnvChip}
                         data-sensitive={entry.sensitive ? "true" : undefined}
                       >

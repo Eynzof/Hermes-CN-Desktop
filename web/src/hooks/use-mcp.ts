@@ -42,9 +42,14 @@ export function buildMcpCreatePayload(
       name,
       url: resolved.url?.trim(),
     };
-    if (resolved.auth) body.auth = resolved.auth;
-    if (resolved.auth === "header" && resolved.bearerToken) {
-      body.bearer_token = resolved.bearerToken;
+    const token = resolved.bearerToken?.trim();
+    if (resolved.auth === "header") {
+      if (token && token.toLowerCase() !== "bearer") {
+        body.auth = "header";
+        body.bearer_token = token;
+      }
+    } else if (resolved.auth) {
+      body.auth = resolved.auth;
     }
     return body;
   }
@@ -132,7 +137,7 @@ export function useLocalMcpDiscovery() {
     }
   }, [profile, qc]);
 
-  const enabled = supported && query.data?.enabled !== false;
+  const enabled = supported && query.data?.enabled === true;
 
   return {
     supported,

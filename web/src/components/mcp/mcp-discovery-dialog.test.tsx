@@ -117,6 +117,37 @@ describe("buildMcpCreatePayload", () => {
     });
   });
 
+  it("drops auth=header when bearerToken is missing or literal 'Bearer'", () => {
+    expect(
+      buildMcpCreatePayload({
+        id: "codex:no-tok",
+        name: "no-tok",
+        sourceTool: "Codex",
+        transport: "http",
+        url: "https://mcp.example/sse",
+        auth: "header",
+      }),
+    ).toEqual({
+      name: "no-tok",
+      url: "https://mcp.example/sse",
+    });
+
+    expect(
+      buildMcpCreatePayload({
+        id: "codex:lit-bearer",
+        name: "lit-bearer",
+        sourceTool: "Codex",
+        transport: "http",
+        url: "https://mcp.example/sse",
+        auth: "header",
+        bearerToken: "Bearer",
+      }),
+    ).toEqual({
+      name: "lit-bearer",
+      url: "https://mcp.example/sse",
+    });
+  });
+
   it("builds stdio payload with args and env and omits url/auth", () => {
     const body = buildMcpCreatePayload({
       id: "claude-code:github",
@@ -306,5 +337,59 @@ describe("McpDiscoveryImportDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "全选可导入" }));
     expect(checkboxes[0].checked).toBe(true);
     expect(checkboxes[1].checked).toBe(false);
+  });
+
+  it("filters out stale selected IDs when existingNames updates while dialog is open", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onImported = vi.fn();
+    mocks.resolve.mockResolvedValue({
+      servers: [
+        {
+          id: "codex:linear",
+          name: "linear",
+          sourceTool: "Codex",
+          transport: "http",
+          url: "https://mcp.linear.app/sse",
+        },
+      ],
+      missingIds: [],
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <McpDiscoveryImportDialog
+          candidates={SAMPLE_CANDIDATES}
+          existingNames={["existing-srv"]}
+          profile="default"
+          isScopeActive={() => true}
+          onClose={vi.fn()}
+          onImported={onImported}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "导入所选（2 个）" })).toBeTruthy();
+
+    // Background refetch discovers that "github" now exists on the active profile.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <McpDiscoveryImportDialog
+          candidates={SAMPLE_CANDIDATES}
+          existingNames={["existing-srv", "github"]}
+          profile="default"
+          isScopeActive={() => true}
+          onClose={vi.fn()}
+          onImported={onImported}
+        />
+      </QueryClientProvider>,
+    );
+
+    // Count must drop immediately from 2 to 1, and submitting must NEVER include github.
+    const importBtn = screen.getByRole("button", { name: "导入所选（1 个）" });
+    fireEvent.click(importBtn);
+
+    await waitFor(() => {
+      expect(mocks.resolve).toHaveBeenCalledWith(["codex:linear"]);
+    });
   });
 });

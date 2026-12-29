@@ -136,7 +136,7 @@ function McpRouteInner({ profile }: { profile: string }) {
         if (r?.status === "confirm_required") {
           setNotice({
             tone: "warn",
-            text: "配置已保存，将在重启内核或开始新对话后生效。",
+            text: `${okText}。配置已保存，将在重启内核或开始新对话后生效。`,
           });
         } else {
           setNotice({ tone: okTone, text: okText });
@@ -145,7 +145,7 @@ function McpRouteInner({ profile }: { profile: string }) {
         if (!isScopeActive(startGen)) return;
         setNotice({
           tone: "warn",
-          text: "配置已保存，但没能立即生效，重启内核或开始新对话后会生效。",
+          text: `${okText}。配置已保存，但没能立即生效，重启内核或开始新对话后会生效。`,
         });
       } finally {
         if (isScopeActive(startGen)) setReloading(false);

@@ -329,4 +329,115 @@ describe("McpRoute local MCP auto-discovery & checkbox import (H240)", () => {
     expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
     expect(screen.queryByText(/在本机发现/)).toBeNull();
   });
+
+  it("preserves partial import failures when reloadMcp degrades and never flashes scan button in isolated mode", async () => {
+    routeMocks.serversByProfile.default = [];
+    // Verify no button flicker while isolated discovery is still loading or resolved as disabled.
+    let resolveIsolated!: (val: DiscoverLocalMcpResult) => void;
+    routeMocks.discover.mockReturnValue(
+      new Promise<DiscoverLocalMcpResult>((resolve) => {
+        resolveIsolated = resolve;
+      }),
+    );
+    Object.defineProperty(window, "hermesDesktop", {
+      configurable: true,
+      value: {
+        windowType: "tauri",
+        mcpDiscovery: {
+          discover: routeMocks.discover,
+          resolve: routeMocks.resolve,
+        },
+      },
+    });
+    window.__HERMES_RUNTIME__ = { platform: "tauri", connectionMode: "managed" };
+
+    renderMcpRoute("default");
+    expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
+
+    await act(async () => {
+      resolveIsolated({
+        enabled: false,
+        isolated: true,
+        generatedAtMs: 1,
+        servers: [],
+        warnings: [],
+      });
+    });
+    expect(screen.queryByRole("button", { name: /扫描本机|重新扫描/ })).toBeNull();
+    cleanup();
+
+    // Now verify partial failure details survive reloadMcp failure/confirm_required.
+    routeMocks.discover.mockResolvedValue({
+      enabled: true,
+      isolated: false,
+      generatedAtMs: 1234,
+      warnings: [],
+      servers: [
+        {
+          id: "claude-code:ok-srv",
+          name: "ok-srv",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "ok"],
+          envKeys: [],
+          headerKeys: [],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          sourceTools: ["Claude Code"],
+          sourcePath: "~/.claude.json",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "bad"],
+          envKeys: [],
+          headerKeys: [],
+        },
+      ],
+    });
+    routeMocks.resolve.mockResolvedValue({
+      servers: [
+        {
+          id: "claude-code:ok-srv",
+          name: "ok-srv",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "ok"],
+        },
+        {
+          id: "claude-code:bad-srv",
+          name: "bad-srv",
+          sourceTool: "Claude Code",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "bad"],
+        },
+      ],
+      missingIds: [],
+    });
+    routeMocks.createMcpServer.mockImplementation(async (body: { name: string }) => {
+      if (body.name === "bad-srv") throw new Error("配置被安全规则拦截");
+      return {
+        name: body.name,
+        transport: "stdio",
+        args: [],
+        env: {},
+        enabled: true,
+      };
+    });
+    routeMocks.reloadMcp.mockRejectedValue(new Error("ws closed"));
+
+    renderMcpRoute("default");
+    fireEvent.click(await screen.findByRole("button", { name: "选择导入…" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入所选（2 个）" }));
+
+    const noticeText = await screen.findByText(/bad-srv（配置被安全规则拦截）/);
+    expect(noticeText.textContent).toContain("已导入 1 个服务（ok-srv）");
+    expect(noticeText.textContent).toContain("没能立即生效");
+  });
 });

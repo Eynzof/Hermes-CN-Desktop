@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -29,7 +30,9 @@ use crate::probe_cache::ProbeCache;
 use crate::state::{AppState, AppStateInner};
 
 const MCP_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(20);
-const MAX_CONFIG_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_JSON_CONFIG_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_TEXT_CONFIG_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TOML_NESTING_DEPTH: usize = 32;
 
 fn mcp_discovery_cache() -> &'static ProbeCache<DiscoverLocalMcpResult> {
     static CACHE: OnceLock<ProbeCache<DiscoverLocalMcpResult>> = OnceLock::new();
@@ -180,6 +183,7 @@ struct DedupKey {
     headers: Vec<(String, String)>,
     auth: Option<String>,
     bearer_token_env_var: Option<String>,
+    env_http_headers: Vec<(String, String)>,
 }
 
 impl RawMcpServer {
@@ -202,6 +206,11 @@ impl RawMcpServer {
                 .collect(),
             auth: self.auth.clone(),
             bearer_token_env_var: self.bearer_token_env_var.clone(),
+            env_http_headers: self
+                .env_http_headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+                .collect(),
         }
     }
 }
@@ -372,26 +381,63 @@ fn build_sources(ctx: &ScanContext) -> Vec<ScanSource> {
     });
 
     // 5. Gemini CLI / Antigravity: ~/.gemini/settings.json (+ antigravity/mcp_config.json)
-    let gemini_dir = ctx
-        .gemini_home
-        .clone()
-        .unwrap_or_else(|| ctx.home_dir.join(".gemini"));
-    push_source(ScanSource {
-        source_id: "gemini",
-        source_tool: "Gemini",
-        source_path_label: "~/.gemini/settings.json",
-        file_path: gemini_dir.join("settings.json"),
-        format: SourceFormat::Json,
-        priority: 5,
-    });
-    push_source(ScanSource {
-        source_id: "antigravity",
-        source_tool: "Antigravity",
-        source_path_label: "~/.gemini/antigravity/mcp_config.json",
-        file_path: gemini_dir.join("antigravity").join("mcp_config.json"),
-        format: SourceFormat::Json,
-        priority: 6,
-    });
+    // Gemini CLI treats GEMINI_CLI_HOME as a home root ($GEMINI_CLI_HOME/.gemini/settings.json),
+    // while some setups point it directly at the config dir ($GEMINI_CLI_HOME/settings.json).
+    if let Some(custom_gemini) = &ctx.gemini_home {
+        push_source(ScanSource {
+            source_id: "gemini",
+            source_tool: "Gemini",
+            source_path_label: "$GEMINI_CLI_HOME/.gemini/settings.json",
+            file_path: custom_gemini.join(".gemini").join("settings.json"),
+            format: SourceFormat::Json,
+            priority: 5,
+        });
+        push_source(ScanSource {
+            source_id: "gemini-direct",
+            source_tool: "Gemini",
+            source_path_label: "$GEMINI_CLI_HOME/settings.json",
+            file_path: custom_gemini.join("settings.json"),
+            format: SourceFormat::Json,
+            priority: 6,
+        });
+        push_source(ScanSource {
+            source_id: "antigravity",
+            source_tool: "Antigravity",
+            source_path_label: "$GEMINI_CLI_HOME/.gemini/antigravity/mcp_config.json",
+            file_path: custom_gemini
+                .join(".gemini")
+                .join("antigravity")
+                .join("mcp_config.json"),
+            format: SourceFormat::Json,
+            priority: 7,
+        });
+        push_source(ScanSource {
+            source_id: "antigravity-direct",
+            source_tool: "Antigravity",
+            source_path_label: "$GEMINI_CLI_HOME/antigravity/mcp_config.json",
+            file_path: custom_gemini.join("antigravity").join("mcp_config.json"),
+            format: SourceFormat::Json,
+            priority: 8,
+        });
+    } else {
+        let gemini_dir = ctx.home_dir.join(".gemini");
+        push_source(ScanSource {
+            source_id: "gemini",
+            source_tool: "Gemini",
+            source_path_label: "~/.gemini/settings.json",
+            file_path: gemini_dir.join("settings.json"),
+            format: SourceFormat::Json,
+            priority: 5,
+        });
+        push_source(ScanSource {
+            source_id: "antigravity",
+            source_tool: "Antigravity",
+            source_path_label: "~/.gemini/antigravity/mcp_config.json",
+            file_path: gemini_dir.join("antigravity").join("mcp_config.json"),
+            format: SourceFormat::Json,
+            priority: 6,
+        });
+    }
 
     // 6. Local Hermes CLI: ~/.hermes/config.yaml
     // Strictly excluded when ~/.hermes IS the active managed profile/base home
@@ -413,7 +459,7 @@ fn build_sources(ctx: &ScanContext) -> Vec<ScanSource> {
                 source_path_label: "~/.hermes/config.yaml",
                 file_path: local_hermes_dir.join("config.yaml"),
                 format: SourceFormat::Yaml,
-                priority: 7,
+                priority: 9,
             });
         }
     }
@@ -490,7 +536,10 @@ fn truncate_preview_value(value: &str) -> String {
 }
 
 fn mask_kv_preview(key: &str, value: &str) -> DiscoveredMcpEnvPreview {
-    if is_sensitive_key(key) || looks_like_secret_value(value) {
+    if is_sensitive_key(key)
+        || looks_like_secret_value(value)
+        || (value.contains("://") && mask_url_for_preview(value) != value)
+    {
         DiscoveredMcpEnvPreview {
             key: key.to_string(),
             sensitive: true,
@@ -505,14 +554,56 @@ fn mask_kv_preview(key: &str, value: &str) -> DiscoveredMcpEnvPreview {
     }
 }
 
-fn mask_url_for_preview(raw_url: &str) -> String {
-    let Ok(mut parsed) = url::Url::parse(raw_url) else {
-        return match raw_url.split_once('?') {
-            Some((prefix, _)) => format!("{prefix}?***"),
-            None => raw_url.to_string(),
-        };
+fn mask_fragment_for_preview(fragment: &str) -> String {
+    if fragment.contains('=') {
+        return fragment
+            .split('&')
+            .map(|part| match part.split_once('=') {
+                Some((k, _)) if !k.is_empty() => format!("{k}=***"),
+                _ => "***".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+    }
+    if looks_like_secret_value(fragment) {
+        return "***".to_string();
+    }
+    fragment.to_string()
+}
+
+fn mask_unparseable_url_for_preview(raw_url: &str) -> String {
+    // Strip userinfo before '@' inside the authority portion (between "://" and first / ? #).
+    let authority_sanitized = if let Some(scheme_pos) = raw_url.find("://") {
+        let auth_start = scheme_pos + 3;
+        let rest = &raw_url[auth_start..];
+        let auth_end_rel = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end_rel];
+        if let Some(at_pos) = authority.rfind('@') {
+            format!("{}***@{}", &raw_url[..auth_start], &rest[at_pos + 1..])
+        } else {
+            raw_url.to_string()
+        }
+    } else {
+        raw_url.to_string()
     };
 
+    if let Some((prefix, _)) = authority_sanitized.split_once('?') {
+        return format!("{prefix}?***");
+    }
+    if let Some((prefix, frag)) = authority_sanitized.split_once('#') {
+        return format!("{prefix}#{}", mask_fragment_for_preview(frag));
+    }
+    authority_sanitized
+}
+
+fn mask_url_for_preview(raw_url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(raw_url) else {
+        return mask_unparseable_url_for_preview(raw_url);
+    };
+
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("***");
+    }
     if parsed.password().is_some() {
         let _ = parsed.set_password(Some("***"));
     }
@@ -521,61 +612,171 @@ fn mask_url_for_preview(raw_url: &str) -> String {
         .query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
+    let masked_fragment = parsed.fragment().map(mask_fragment_for_preview);
 
-    if query_pairs.is_empty() {
-        return parsed.to_string();
-    }
-
-    let fragment = parsed.fragment().map(ToOwned::to_owned);
     parsed.set_query(None);
     parsed.set_fragment(None);
     let mut out = parsed.to_string();
-    out.push('?');
-    for (idx, (k, v)) in query_pairs.iter().enumerate() {
-        if idx > 0 {
-            out.push('&');
-        }
-        out.push_str(&urlencoding::encode(k));
-        out.push('=');
-        if is_sensitive_key(k) || looks_like_secret_value(v) {
-            out.push_str("***");
-        } else {
-            out.push_str(&urlencoding::encode(v));
+
+    if !query_pairs.is_empty() {
+        out.push('?');
+        for (idx, (k, v)) in query_pairs.iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            out.push_str(&urlencoding::encode(k));
+            out.push('=');
+            if is_sensitive_key(k) || looks_like_secret_value(v) {
+                out.push_str("***");
+            } else {
+                out.push_str(&urlencoding::encode(v));
+            }
         }
     }
-    if let Some(frag) = fragment {
+    if let Some(frag) = masked_fragment {
         out.push('#');
         out.push_str(&frag);
     }
     out
 }
 
+#[derive(Clone, Copy)]
+enum NextArgMask {
+    None,
+    Always,
+    Header,
+    Env,
+}
+
+fn mask_header_arg_value(val: &str) -> String {
+    match val.split_once(':') {
+        Some((name, _)) if !name.trim().is_empty() => format!("{}: ***", name.trim()),
+        _ => "***".to_string(),
+    }
+}
+
+fn mask_kv_arg_value(val: &str) -> String {
+    if let Some((k, v)) = val.split_once('=') {
+        let key = k.trim();
+        if !key.is_empty() && !key.contains("://") && !key.contains(' ') {
+            if is_sensitive_key(key)
+                || looks_like_secret_value(v)
+                || (v.contains("://") && mask_url_for_preview(v) != v)
+            {
+                return format!("{k}=***");
+            }
+            if v.contains("://") {
+                return format!("{k}={}", mask_url_for_preview(v));
+            }
+            return val.to_string();
+        }
+    }
+    if val.contains("://") {
+        return mask_url_for_preview(val);
+    }
+    if looks_like_secret_value(val) {
+        return "***".to_string();
+    }
+    val.to_string()
+}
+
+fn has_scheme_before_eq(arg: &str) -> bool {
+    match (arg.find("://"), arg.find('=')) {
+        (Some(scheme), Some(eq)) => scheme < eq,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 fn mask_args_for_preview(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
-    let mut mask_next = false;
+    let mut next_mask = NextArgMask::None;
 
     for arg in args {
-        if mask_next {
-            out.push("***".to_string());
-            mask_next = false;
-            continue;
+        match next_mask {
+            NextArgMask::Always => {
+                out.push("***".to_string());
+                next_mask = NextArgMask::None;
+                continue;
+            }
+            NextArgMask::Header => {
+                out.push(mask_header_arg_value(arg));
+                next_mask = NextArgMask::None;
+                continue;
+            }
+            NextArgMask::Env => {
+                out.push(mask_kv_arg_value(arg));
+                next_mask = NextArgMask::None;
+                continue;
+            }
+            NextArgMask::None => {}
         }
+
         if arg.starts_with('-') {
             if let Some((flag, value)) = arg.split_once('=') {
-                if is_sensitive_key(flag) || looks_like_secret_value(value) {
+                let lower_flag = flag.to_ascii_lowercase();
+                if matches!(lower_flag.as_str(), "--header" | "--headers" | "-h") && flag != "-h" {
+                    out.push(format!("{flag}={}", mask_header_arg_value(value)));
+                    continue;
+                }
+                if matches!(lower_flag.as_str(), "--env" | "-e") {
+                    out.push(format!("{flag}={}", mask_kv_arg_value(value)));
+                    continue;
+                }
+                if matches!(
+                    lower_flag.as_str(),
+                    "--user" | "--password" | "--pass" | "-u" | "-p"
+                ) || is_sensitive_key(flag)
+                    || looks_like_secret_value(value)
+                {
                     out.push(format!("{flag}=***"));
                     continue;
                 }
-            } else if is_sensitive_key(arg) {
-                out.push(arg.clone());
-                mask_next = true;
-                continue;
+                if value.contains("://") {
+                    out.push(format!("{flag}={}", mask_url_for_preview(value)));
+                    continue;
+                }
+            } else {
+                let lower = arg.to_ascii_lowercase();
+                if arg == "-H" || matches!(lower.as_str(), "--header" | "--headers") {
+                    out.push(arg.clone());
+                    next_mask = NextArgMask::Header;
+                    continue;
+                }
+                if arg == "-e" || lower == "--env" {
+                    out.push(arg.clone());
+                    next_mask = NextArgMask::Env;
+                    continue;
+                }
+                if arg == "-u"
+                    || arg == "-p"
+                    || matches!(lower.as_str(), "--user" | "--password" | "--pass")
+                    || is_sensitive_key(arg)
+                {
+                    out.push(arg.clone());
+                    next_mask = NextArgMask::Always;
+                    continue;
+                }
+                // Handle attached short options: -H<val>, -e<K=V>, -u<user:pass>, -p<pass>
+                if arg.starts_with("-H") && arg.len() > 2 {
+                    out.push(format!("-H{}", mask_header_arg_value(&arg[2..])));
+                    continue;
+                }
+                if arg.starts_with("-e") && arg.len() > 2 {
+                    out.push(format!("-e{}", mask_kv_arg_value(&arg[2..])));
+                    continue;
+                }
+                if (arg.starts_with("-u") || arg.starts_with("-p")) && arg.len() > 2 {
+                    out.push(format!("{}***", &arg[..2]));
+                    continue;
+                }
             }
         }
-        if looks_like_secret_value(arg) {
-            out.push("***".to_string());
+
+        if has_scheme_before_eq(arg) {
+            out.push(mask_url_for_preview(arg));
         } else {
-            out.push(arg.clone());
+            out.push(mask_kv_arg_value(arg));
         }
     }
     out
@@ -583,19 +784,31 @@ fn mask_args_for_preview(args: &[String]) -> Vec<String> {
 
 // ── File Reading & Format Parsers ────────────────────────────────────────────
 
-fn read_source_file_readonly(path: &Path) -> Result<Option<String>, String> {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("无法读取配置元数据：{err}")),
+fn read_source_file_readonly(path: &Path, format: SourceFormat) -> Result<Option<String>, String> {
+    let max_bytes = match format {
+        SourceFormat::Json => MAX_JSON_CONFIG_FILE_BYTES,
+        SourceFormat::Toml | SourceFormat::Yaml => MAX_TEXT_CONFIG_FILE_BYTES,
     };
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("无法打开配置文件：{err}")),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("无法读取配置元数据：{err}"))?;
     if !meta.is_file() {
         return Ok(None);
     }
-    if meta.len() > MAX_CONFIG_FILE_BYTES {
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("读取失败：{err}"))?;
+    if (buf.len() as u64) > max_bytes {
         return Err("配置文件过大，已跳过".to_string());
     }
-    let raw = fs::read_to_string(path).map_err(|err| format!("读取失败：{err}"))?;
+    let raw =
+        String::from_utf8(buf).map_err(|_| "配置文件包含无效 UTF-8 字符，已跳过".to_string())?;
     Ok(Some(
         raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string(),
     ))
@@ -725,6 +938,11 @@ fn parse_json_mcp_servers(raw: &str) -> Result<Vec<RawMcpServer>, String> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
+        if obj.get("disabled").and_then(serde_json::Value::as_bool) == Some(true)
+            || obj.get("enabled").and_then(serde_json::Value::as_bool) == Some(false)
+        {
+            continue;
+        }
         let type_hint = obj
             .get("type")
             .or_else(|| obj.get("transport"))
@@ -826,6 +1044,12 @@ fn parse_yaml_mcp_servers(raw: &str) -> Result<Vec<RawMcpServer>, String> {
         let Some(entry) = v.as_mapping() else {
             continue;
         };
+        if yaml_mapping_get(entry, "disabled").and_then(serde_yaml::Value::as_bool) == Some(true)
+            || yaml_mapping_get(entry, "enabled").and_then(serde_yaml::Value::as_bool)
+                == Some(false)
+        {
+            continue;
+        }
         let type_hint = yaml_mapping_get(entry, "type")
             .or_else(|| yaml_mapping_get(entry, "transport"))
             .and_then(yaml_scalar_to_string);
@@ -870,6 +1094,14 @@ impl TomlValue {
     fn as_string(&self) -> Option<String> {
         match self {
             Self::String(s) | Self::Scalar(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Scalar(s) if s == "true" => Some(true),
+            Self::Scalar(s) if s == "false" => Some(false),
             _ => None,
         }
     }
@@ -1011,7 +1243,14 @@ impl<'a> TomlCursor<'a> {
             let mut out = String::new();
             while !self.is_eof() {
                 if self.starts_with("\"\"\"") {
-                    self.pos += 3;
+                    let quote_run = self.rest().bytes().take_while(|&b| b == b'"').count();
+                    if quote_run > 5 {
+                        return Err("多行基本字符串结尾引号过多".to_string());
+                    }
+                    for _ in 0..(quote_run - 3) {
+                        out.push('"');
+                    }
+                    self.pos += quote_run;
                     return Ok(out);
                 }
                 let ch = self.bump().unwrap();
@@ -1054,8 +1293,16 @@ impl<'a> TomlCursor<'a> {
             }
             let start = self.pos;
             if let Some(rel_end) = self.rest().find("'''") {
-                let text = self.src[start..start + rel_end].to_string();
-                self.pos = start + rel_end + 3;
+                let tail = &self.src[start + rel_end..];
+                let quote_run = tail.bytes().take_while(|&b| b == b'\'').count();
+                if quote_run > 5 {
+                    return Err("多行字面字符串结尾引号过多".to_string());
+                }
+                let mut text = self.src[start..start + rel_end].to_string();
+                for _ in 0..(quote_run - 3) {
+                    text.push('\'');
+                }
+                self.pos = start + rel_end + quote_run;
                 return Ok(text);
             }
             return Err("多行字面字符串未闭合".to_string());
@@ -1110,13 +1357,16 @@ impl<'a> TomlCursor<'a> {
         Ok(parts)
     }
 
-    fn parse_value(&mut self) -> Result<TomlValue, String> {
+    fn parse_value(&mut self, depth: usize) -> Result<TomlValue, String> {
+        if depth > MAX_TOML_NESTING_DEPTH {
+            return Err("TOML 嵌套层级过深".to_string());
+        }
         self.skip_hws();
         match self.peek() {
             Some('"') => self.parse_basic_string().map(TomlValue::String),
             Some('\'') => self.parse_literal_string().map(TomlValue::String),
-            Some('[') => self.parse_array(),
-            Some('{') => self.parse_inline_table(),
+            Some('[') => self.parse_array(depth + 1),
+            Some('{') => self.parse_inline_table(depth + 1),
             Some(_) => {
                 let start = self.pos;
                 while let Some(ch) = self.peek() {
@@ -1135,7 +1385,10 @@ impl<'a> TomlCursor<'a> {
         }
     }
 
-    fn parse_array(&mut self) -> Result<TomlValue, String> {
+    fn parse_array(&mut self, depth: usize) -> Result<TomlValue, String> {
+        if depth > MAX_TOML_NESTING_DEPTH {
+            return Err("TOML 嵌套层级过深".to_string());
+        }
         self.bump(); // '['
         let mut items = Vec::new();
         loop {
@@ -1147,7 +1400,7 @@ impl<'a> TomlCursor<'a> {
             if self.is_eof() {
                 return Err("TOML 数组未闭合".to_string());
             }
-            items.push(self.parse_value()?);
+            items.push(self.parse_value(depth)?);
             self.skip_ws_and_comments(true);
             match self.peek() {
                 Some(',') => {
@@ -1162,7 +1415,10 @@ impl<'a> TomlCursor<'a> {
         }
     }
 
-    fn parse_inline_table(&mut self) -> Result<TomlValue, String> {
+    fn parse_inline_table(&mut self, depth: usize) -> Result<TomlValue, String> {
+        if depth > MAX_TOML_NESTING_DEPTH {
+            return Err("TOML 嵌套层级过深".to_string());
+        }
         self.bump(); // '{'
         let mut map = BTreeMap::new();
         loop {
@@ -1179,7 +1435,7 @@ impl<'a> TomlCursor<'a> {
             if self.bump() != Some('=') {
                 return Err("TOML 内联表缺少 '='".to_string());
             }
-            let val = self.parse_value()?;
+            let val = self.parse_value(depth)?;
             insert_nested_toml(&mut map, &keys, val);
             self.skip_ws_and_comments(true);
             match self.peek() {
@@ -1223,6 +1479,8 @@ struct PartialTomlServer {
     auth: Option<String>,
     bearer_token_env_var: Option<String>,
     env_http_headers: BTreeMap<String, String>,
+    disabled: Option<bool>,
+    enabled: Option<bool>,
 }
 
 fn merge_toml_string_table(dst: &mut BTreeMap<String, String>, value: &TomlValue) {
@@ -1240,9 +1498,31 @@ fn apply_toml_mcp_assignment(
     full_path: &[String],
     val: TomlValue,
 ) {
-    if full_path.first().map(String::as_str) != Some("mcp_servers") || full_path.len() < 3 {
+    if full_path.first().map(String::as_str) != Some("mcp_servers") {
         return;
     }
+    if full_path.len() == 1 {
+        if let TomlValue::Table(map) = val {
+            for (name, child) in map {
+                apply_toml_mcp_assignment(servers, &["mcp_servers".to_string(), name], child);
+            }
+        }
+        return;
+    }
+    if full_path.len() == 2 {
+        if let TomlValue::Table(map) = val {
+            let server_name = full_path[1].clone();
+            for (field, child) in map {
+                apply_toml_mcp_assignment(
+                    servers,
+                    &["mcp_servers".to_string(), server_name.clone(), field],
+                    child,
+                );
+            }
+        }
+        return;
+    }
+
     let server_name = full_path[1].clone();
     let entry = servers.entry(server_name).or_default();
 
@@ -1258,6 +1538,12 @@ fn apply_toml_mcp_assignment(
         }
         "auth" if full_path.len() == 3 => {
             entry.auth = val.as_string();
+        }
+        "disabled" if full_path.len() == 3 => {
+            entry.disabled = val.as_bool();
+        }
+        "enabled" if full_path.len() == 3 => {
+            entry.enabled = val.as_bool();
         }
         "bearer_token_env_var" if full_path.len() == 3 => {
             entry.bearer_token_env_var = val.as_string();
@@ -1337,7 +1623,7 @@ fn parse_toml_mcp_servers(raw: &str) -> Result<Vec<RawMcpServer>, String> {
         if cursor.bump() != Some('=') {
             return Err("TOML 键值行缺少 '='".to_string());
         }
-        let val = cursor.parse_value()?;
+        let val = cursor.parse_value(0)?;
         cursor.consume_line_tail()?;
 
         let mut full_path = current_table.clone();
@@ -1347,6 +1633,9 @@ fn parse_toml_mcp_servers(raw: &str) -> Result<Vec<RawMcpServer>, String> {
 
     let mut out = Vec::new();
     for (name, partial) in servers {
+        if partial.disabled == Some(true) || partial.enabled == Some(false) {
+            continue;
+        }
         if let Some(srv) = build_raw_server(RawServerInput {
             name,
             type_hint: partial.type_hint,
@@ -1374,7 +1663,7 @@ fn collect_all_candidates(ctx: &ScanContext) -> (Vec<CollectedCandidate>, Vec<St
     let mut warnings: Vec<String> = Vec::new();
 
     for source in sources {
-        let content = match read_source_file_readonly(&source.file_path) {
+        let content = match read_source_file_readonly(&source.file_path, source.format) {
             Ok(Some(text)) => text,
             Ok(None) => continue,
             Err(err) => {
@@ -1465,9 +1754,17 @@ fn analyze_http_headers(raw: &RawMcpServer) -> HttpHeaderAnalysis {
     for (key, value) in &raw.headers {
         if key.eq_ignore_ascii_case("authorization") {
             let trimmed = value.trim();
-            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            if trimmed
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"bearer "))
+            {
                 let token = trimmed[7..].trim();
-                if token.is_empty() {
+                if token.is_empty() || token.eq_ignore_ascii_case("bearer") {
+                    warnings.push(
+                        "该服务的 Authorization Bearer 令牌无效或为空，导入后请重新配置鉴权"
+                            .to_string(),
+                    );
                     continue;
                 }
                 if is_env_placeholder(token) {
@@ -1509,6 +1806,17 @@ fn analyze_http_headers(raw: &RawMcpServer) -> HttpHeaderAnalysis {
             "包含自定义 HTTP 请求头（{}），导入后请按需补充",
             unsupported_header_names.join("、")
         ));
+    }
+
+    // Core's POST /api/mcp/servers rejects auth="header" without a non-empty bearer_token (HTTP 400).
+    if bearer_token.is_none() && auth.as_deref() == Some("header") {
+        auth = None;
+        if warnings.is_empty() {
+            warnings.push(
+                "该服务配置了 header 鉴权但未检测到可用明文 Bearer 令牌，导入后请手动补充鉴权"
+                    .to_string(),
+            );
+        }
     }
 
     HttpHeaderAnalysis {
@@ -2252,5 +2560,301 @@ PATH_HINT = "C:\\Program Files\\Node"
             .is_err());
 
         let _ = replace_managed_policy_dir(None);
+    }
+
+    #[test]
+    fn chinese_multibyte_authorization_header_never_panics() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{
+              "mcpServers": {
+                "cn-auth": {
+                  "url": "https://mcp.example.com/v1",
+                  "headers": {
+                    "Authorization": "请替换为你的Token"
+                  }
+                },
+                "cn-bearer": {
+                  "url": "https://mcp.example.com/v2",
+                  "headers": {
+                    "Authorization": "Bearer 请替换为你的令牌"
+                  }
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let ctx = test_ctx(home);
+        let preview = scan_preview_in(&ctx);
+        assert_eq!(preview.servers.len(), 2);
+        let cn_auth = preview
+            .servers
+            .iter()
+            .find(|s| s.name == "cn-auth")
+            .unwrap();
+        assert!(cn_auth.has_unsupported_custom_headers);
+        assert_eq!(cn_auth.auth, None);
+
+        let cn_bearer = preview
+            .servers
+            .iter()
+            .find(|s| s.name == "cn-bearer")
+            .unwrap();
+        assert_eq!(cn_bearer.auth.as_deref(), Some("header"));
+
+        let resolved = resolve_in(&ctx, &[cn_auth.id.clone(), cn_bearer.id.clone()]);
+        let res_auth = resolved
+            .servers
+            .iter()
+            .find(|s| s.name == "cn-auth")
+            .unwrap();
+        assert_eq!(res_auth.auth, None);
+        assert_eq!(res_auth.bearer_token, None);
+
+        let res_bearer = resolved
+            .servers
+            .iter()
+            .find(|s| s.name == "cn-bearer")
+            .unwrap();
+        assert_eq!(res_bearer.auth.as_deref(), Some("header"));
+        assert_eq!(res_bearer.bearer_token.as_deref(), Some("请替换为你的令牌"));
+    }
+
+    #[test]
+    fn masks_cli_flags_dsn_urls_kv_urls_userinfo_and_fragment_secrets_in_preview() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+
+        let secret_hdr = "CANARY_HDR_VAL_111";
+        let secret_env_arg = "CANARY_ENV_ARG_222";
+        let secret_user_pass = "CANARY_UPASS_333";
+        let secret_dsn_pass = "CANARY_DSN_PASS_444";
+        let secret_db_env = "CANARY_DB_ENV_555";
+        let secret_url_user = "CANARY_URL_USER_666";
+        let secret_frag = "CANARY_FRAG_TOK_777";
+        let secret_malformed_user = "CANARY_BAD_URL_USER_888";
+
+        fs::write(
+            home.join(".claude.json"),
+            format!(
+                r#"{{
+                  "mcpServers": {{
+                    "arg-secrets": {{
+                      "command": "mcp-proxy",
+                      "args": [
+                        "-H", "Authorization: Bearer {secret_hdr}",
+                        "--header", "X-Custom: {secret_hdr}",
+                        "-e", "API_SECRET={secret_env_arg}",
+                        "--env", "MY_TOKEN={secret_env_arg}",
+                        "-u", "admin:{secret_user_pass}",
+                        "-p", "{secret_user_pass}",
+                        "PLAIN_TOKEN={secret_env_arg}",
+                        "postgresql://dbadmin:{secret_dsn_pass}@db.internal:5432/prod?sslmode=require"
+                      ],
+                      "env": {{
+                        "DATABASE_URL": "postgresql://app:{secret_db_env}@pg.internal:5432/app",
+                        "REDIS_URL": "redis://:{secret_db_env}@redis.internal:6379/0",
+                        "PUBLIC_ENDPOINT": "https://api.example/v1"
+                      }}
+                    }},
+                    "url-user-frag": {{
+                      "url": "https://{secret_url_user}@mcp.example.com/sse#access_token={secret_frag}&state=ok"
+                    }},
+                    "bad-url": {{
+                      "url": "https://{secret_malformed_user}@bad host:9999/mcp?secret={secret_frag}#tok={secret_frag}"
+                    }}
+                  }}
+                }}"#
+            ),
+        )
+        .unwrap();
+
+        let preview = scan_preview_in(&test_ctx(home));
+        let serialized = serde_json::to_string(&preview).unwrap();
+        for canary in [
+            secret_hdr,
+            secret_env_arg,
+            secret_user_pass,
+            secret_dsn_pass,
+            secret_db_env,
+            secret_url_user,
+            secret_frag,
+            secret_malformed_user,
+        ] {
+            assert!(
+                !serialized.contains(canary),
+                "preview leaked secret canary: {canary}\nserialized={serialized}"
+            );
+        }
+
+        let arg_srv = preview
+            .servers
+            .iter()
+            .find(|s| s.name == "arg-secrets")
+            .unwrap();
+        let db_env = arg_srv
+            .env_keys
+            .iter()
+            .find(|e| e.key == "DATABASE_URL")
+            .unwrap();
+        assert!(db_env.sensitive);
+        assert_eq!(db_env.preview, "已脱敏");
+        let pub_ep = arg_srv
+            .env_keys
+            .iter()
+            .find(|e| e.key == "PUBLIC_ENDPOINT")
+            .unwrap();
+        assert!(!pub_ep.sensitive);
+        assert_eq!(pub_ep.preview, "https://api.example/v1");
+    }
+
+    #[test]
+    fn clears_header_auth_when_no_valid_plaintext_bearer_token_exists() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join(".hermes")).unwrap();
+        fs::write(
+            home.join(".hermes/config.yaml"),
+            r#"
+mcp_servers:
+  header-no-token:
+    url: https://mcp.example.com/a
+    auth: header
+  header-placeholder:
+    url: https://mcp.example.com/b
+    auth: header
+    headers:
+      Authorization: "Bearer ${ENV_TOK}"
+  header-literal-bearer:
+    url: https://mcp.example.com/c
+    auth: header
+    headers:
+      Authorization: "Bearer Bearer"
+"#,
+        )
+        .unwrap();
+
+        let ctx = test_ctx(home);
+        let preview = scan_preview_in(&ctx);
+        assert_eq!(preview.servers.len(), 3);
+        for srv in &preview.servers {
+            assert_eq!(
+                srv.auth, None,
+                "preview auth should be None for {}",
+                srv.name
+            );
+        }
+
+        let ids: Vec<String> = preview.servers.iter().map(|s| s.id.clone()).collect();
+        let resolved = resolve_in(&ctx, &ids);
+        assert_eq!(resolved.servers.len(), 3);
+        for srv in &resolved.servers {
+            assert_eq!(
+                srv.auth, None,
+                "resolved auth should be None for {}",
+                srv.name
+            );
+            assert_eq!(srv.bearer_token, None);
+            assert!(!srv.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn skips_disabled_or_enabled_false_servers_across_json_yaml_and_toml() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+
+        // JSON: disabled: true & enabled: false skipped; active kept
+        fs::write(
+            home.join(".claude.json"),
+            r#"{
+              "mcpServers": {
+                "json-disabled": { "command": "npx", "args": ["a"], "disabled": true },
+                "json-enabled-false": { "command": "npx", "args": ["b"], "enabled": false },
+                "json-active": { "command": "npx", "args": ["c"], "disabled": false, "enabled": true }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        // TOML: disabled = true & enabled = false skipped; active kept
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex/config.toml"),
+            r#"
+[mcp_servers.toml-disabled]
+command = "npx"
+disabled = true
+
+[mcp_servers.toml-enabled-false]
+command = "npx"
+enabled = false
+
+[mcp_servers.toml-active]
+command = "npx"
+enabled = true
+"#,
+        )
+        .unwrap();
+
+        // YAML: disabled: true & enabled: false skipped; active kept
+        fs::create_dir_all(home.join(".hermes")).unwrap();
+        fs::write(
+            home.join(".hermes/config.yaml"),
+            r#"
+mcp_servers:
+  yaml-disabled:
+    command: npx
+    disabled: true
+  yaml-enabled-false:
+    command: npx
+    enabled: false
+  yaml-active:
+    command: npx
+    enabled: true
+"#,
+        )
+        .unwrap();
+
+        let preview = scan_preview_in(&test_ctx(home));
+        let names: Vec<&str> = preview.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["json-active", "toml-active", "yaml-active"]);
+    }
+
+    #[test]
+    fn toml_inline_server_table_multiline_trailing_quotes_nesting_cap_and_gemini_home() {
+        let toml = r#"
+[mcp_servers]
+inline_srv = { command = "uvx", args = ["demo", """say "hi""""], env = { MODE = "fast" } }
+"#;
+        let servers = parse_toml_mcp_servers(toml).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "inline_srv");
+        assert_eq!(servers[0].command.as_deref(), Some("uvx"));
+        assert_eq!(servers[0].args, vec!["demo", r#"say "hi""#]);
+        assert_eq!(servers[0].env.get("MODE").map(String::as_str), Some("fast"));
+
+        // Deeply nested arrays should fail cleanly rather than stack-overflow.
+        let deep = format!("x = {}{}", "[".repeat(64), "]".repeat(64));
+        assert!(parse_toml_mcp_servers(&deep).is_err());
+
+        // $GEMINI_CLI_HOME/.gemini/settings.json compatibility
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        let gemini_cli_home = home.join("custom-gemini-home");
+        fs::create_dir_all(gemini_cli_home.join(".gemini")).unwrap();
+        fs::write(
+            gemini_cli_home.join(".gemini/settings.json"),
+            r#"{"mcpServers":{"gem-nested":{"url":"https://gem.example/mcp"}}}"#,
+        )
+        .unwrap();
+        let mut ctx = test_ctx(home);
+        ctx.gemini_home = Some(gemini_cli_home);
+        let preview = scan_preview_in(&ctx);
+        assert_eq!(preview.servers.len(), 1);
+        assert_eq!(preview.servers[0].name, "gem-nested");
     }
 }
