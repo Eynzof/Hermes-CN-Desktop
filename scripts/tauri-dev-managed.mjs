@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
 import { prepareLocalDevResources } from "./prepare-local-dev-resources.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -24,19 +24,6 @@ const sourceRoot = resolve(
   repoRoot,
   argValue("--source") ?? process.env.HERMES_AGENT_CN_SOURCE ?? defaultSourceRoot(),
 );
-
-function devRuntimeRoot() {
-  if (process.env.HERMES_DESKTOP_RUNTIME_ROOT) {
-    return resolve(process.env.HERMES_DESKTOP_RUNTIME_ROOT);
-  }
-  const base =
-    process.platform === "darwin"
-      ? join(homedir(), "Library", "Application Support")
-      : process.platform === "win32"
-        ? process.env.APPDATA ?? join(homedir(), "AppData", "Roaming")
-        : process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share");
-  return join(base, "cn.org.hermesagent.desktop", "dev-runtime");
-}
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: pnpm tauri:dev[:managed] [--source ../Hermes-CN-Core] [--force]
@@ -71,6 +58,7 @@ function envDefault(name, fallback) {
   return process.env[name] ?? fallback;
 }
 
+const rootKey = runtimeRootEnv();
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const child = spawn(pnpm, ["exec", "tauri", "dev"], {
   cwd: repoRoot,
@@ -82,7 +70,7 @@ const child = spawn(pnpm, ["exec", "tauri", "dev"], {
     ...process.env,
     // Dev kernels live under dev-runtime/ so they never overwrite the packaged
     // app's production runtime/current.json.
-    HERMES_DESKTOP_RUNTIME_ROOT: envDefault("HERMES_DESKTOP_RUNTIME_ROOT", devRuntimeRoot()),
+    [rootKey]: envDefault(rootKey, devRuntimeRoot()),
     HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME: envDefault("HERMES_DESKTOP_PRESERVE_LOCAL_RUNTIME", "1"),
     HERMES_DESKTOP_DASHBOARD_WEB_DIST_DIR: envDefault(
       "HERMES_DESKTOP_DASHBOARD_WEB_DIST_DIR",

@@ -9,6 +9,7 @@
 // tokio-tungstenite client added for wss:// remotes) against a live handshake.
 
 use hermes_agent_cn::commands::connection::{test_connection_config, ConnectionConfigInput};
+use hermes_agent_cn::process::runtime::RUNTIME_ROOT_ENV;
 use serial_test::serial;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,7 +53,7 @@ async fn serve_one(stream: TcpStream) {
 async fn test_connection_succeeds_against_a_live_http_plus_ws_server() {
     // Isolate from a dev machine's saved connection.json / env override.
     let runtime_root = tempfile::tempdir().unwrap();
-    std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", runtime_root.path());
+    std::env::set_var(RUNTIME_ROOT_ENV, runtime_root.path());
     std::env::remove_var("HERMES_DESKTOP_REMOTE_URL");
     std::env::remove_var("HERMES_DESKTOP_REMOTE_TOKEN");
 

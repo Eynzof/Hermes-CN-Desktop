@@ -1934,7 +1934,7 @@ mod auth_retry_tests {
     #[serial_test::serial]
     async fn rotated_cookie_is_persisted_across_main_link_cycles_but_not_backend_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let _root = Env::set("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let _root = Env::set(crate::process::runtime::RUNTIME_ROOT_ENV, dir.path());
         let app = tauri::test::mock_app();
         let server = MockServer::start().await;
         let state = Arc::new(AppState::new());

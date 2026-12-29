@@ -10,7 +10,9 @@ Hermes Agent CN 桌面端 — 用 Tauri v2 + React 构建的独立桌面应用�
 ```
 Hermes-CN-Desktop/
 ├── src/                    Rust Tauri 后端（~24,000 行，crate lib 名 hermes_agent_cn）
-│   ├── main.rs               入口：解析 HERMES_HOME、接入托管网关或外部服务、注册 60 个命令（generate_handler!）、系统托盘
+│   ├── main.rs               二进制入口，传入 Tauri 上下文和默认构建器
+│   ├── app.rs                共用启动流程、插件扩展、后端连接、命令注册和系统托盘
+│   ├── app/startup.rs        平台窗口、资源加载、HERMES_HOME 解析和退出处理
 │   ├── lib.rs / state.rs     库入口（声明 18 个 module）+ AppState（Mutex<AppStateInner>）
 │   ├── gateway_link.rs        桌面端 /api/ws 连接、有界队列与轮询确认
 │   ├── gateway_telemetry.rs   托盘和后台共享的状态轮询、唤醒、消息平台配置同步
@@ -19,7 +21,7 @@ Hermes-CN-Desktop/
 │   ├── environment.rs / bootstrap.rs / connection.rs / path_resolver.rs / env_file.rs
 │   ├── supervisor.rs / prevent_sleep.rs / cron_runs.rs / update_stage.rs / util.rs / ui_store.rs
 │   ├── session_archive.rs / session_log.rs   会话归档与日志读取
-│   ├── commands/             60 个 #[tauri::command]（22 个模块，列表见 main.rs 的 generate_handler!）
+│   ├── commands/             #[tauri::command] 实现（注册列表见 app.rs 的 generate_handler!）
 │   │   ├── api_proxy.rs         HTTP 代理（api_request / external_request / upload_file）
 │   │   ├── gateway.rs           runtime config + gateway URL 刷新
 │   │   ├── runtime_manager.rs   managed runtime 下载/更新/回滚

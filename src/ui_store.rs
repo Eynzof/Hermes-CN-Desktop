@@ -1176,8 +1176,8 @@ mod tests {
     #[serial_test::serial]
     fn outbox_survives_reopen_at_runtime_root() {
         let dir = TempDir::new().unwrap();
-        let old = std::env::var_os("HERMES_DESKTOP_RUNTIME_ROOT");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        let old = std::env::var_os(crate::process::runtime::RUNTIME_ROOT_ENV);
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, dir.path());
         let envelope = serde_json::json!({
             "owner_key": "[1,2,3,4]", "submission_id": "send-1", "rewind_request_id": "rewind-1",
             "version": 0, "frozen_payload": {"attachments": [], "expected_route": "r"}
@@ -1187,9 +1187,9 @@ mod tests {
         });
         let read = desktop_outbox(OutboxOperation::List);
         if let Some(value) = old {
-            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", value);
+            std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, value);
         } else {
-            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+            std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV);
         }
         write.unwrap();
         assert_eq!(read.unwrap(), vec![envelope]);

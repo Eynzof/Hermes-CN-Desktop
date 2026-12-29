@@ -441,7 +441,7 @@ fn build_terminal_env(
     vars.insert("HERMES_HOME".to_string(), context.hermes_home.clone());
     vars.insert("HERMES_PROFILE".to_string(), context.profile.clone());
     vars.insert(
-        "HERMES_DESKTOP_RUNTIME_ROOT".to_string(),
+        runtime::RUNTIME_ROOT_ENV.to_string(),
         runtime::runtime_root().to_string_lossy().to_string(),
     );
     vars.insert(
@@ -1185,6 +1185,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn build_terminal_env_contains_managed_runtime_context() {
         let context = TerminalContext {
             hermes_home: "/tmp/hermes-home/default".to_string(),
@@ -1200,6 +1201,10 @@ mod tests {
 
         let env_vars = build_terminal_env(&context, Some(&runtime), "/bin/zsh");
 
+        assert_eq!(
+            env_vars.get(runtime::RUNTIME_ROOT_ENV).map(String::as_str),
+            Some(runtime::runtime_root().to_string_lossy().as_ref())
+        );
         assert_eq!(
             env_vars.get("HERMES_HOME").map(String::as_str),
             Some("/tmp/hermes-home/default")

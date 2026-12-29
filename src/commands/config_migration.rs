@@ -1646,7 +1646,7 @@ mod tests {
         write(&source.join("config.yaml"), "model:\n  default: migrated\n");
         write(&source.join(".env"), "OPENAI_API_KEY=sk-test\n");
 
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(crate::process::runtime::RUNTIME_ROOT_ENV, tmp.path());
         crate::process::process_util::mark_app_exiting();
 
         let state = AppState::new();
@@ -1670,7 +1670,7 @@ mod tests {
         .unwrap();
 
         crate::process::process_util::reset_app_exiting_for_tests();
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(crate::process::runtime::RUNTIME_ROOT_ENV);
 
         assert!(!res.ok);
         assert!(res.imported_entries.is_empty());

@@ -58,7 +58,9 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 
 | File | Purpose |
 |------|---------|
-| `main.rs` | Entry point: resolves `HERMES_HOME`, attaches to the backend, registers **60 commands** (`generate_handler!`), system tray |
+| `main.rs` | Binary entry point, supplies the Tauri context and identity builder hook |
+| `app.rs` | Shared `run_with_extensions` startup, plugin registration, backend connection, `generate_handler!` and system tray |
+| `app/startup.rs` | Platform window helpers, UI assets, `HERMES_HOME` resolution and shutdown |
 | `lib.rs` | Library root: declares **18 public modules** |
 | `state.rs` | `AppState` (`Mutex<AppStateInner>`) — shared state injected into every Tauri command |
 | `error.rs` | `AppError` unified domain error type (thiserror + Serialize) |
@@ -111,7 +113,7 @@ The Rust crate `hermes_agent_cn` is the Tauri backend. All source lives under `s
 | `ui_store.rs` | UI state persistence |
 | `util.rs` | Shared utilities |
 
-### Commands (`src/commands/`) — 60 Tauri IPC Commands
+### Tauri IPC Commands (`src/commands/`)
 
 | Module | Purpose |
 |--------|---------|

@@ -204,7 +204,7 @@ mod tests {
     #[serial]
     fn clean_install_opens_guide_while_prewarming_managed_runtime() {
         let root = TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
         let state = initialize().expect("initialize");
         assert_eq!(state.guide_state, GuideState::Pending);
         assert_eq!(
@@ -213,14 +213,14 @@ mod tests {
         );
         assert!(control_path().is_file());
         assert!(should_start_managed_runtime(&state));
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
     #[serial]
     fn pending_stopped_first_run_migrates_to_pending_running() {
         let root = TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
         write(&DesktopControlState {
             schema_version: CONTROL_SCHEMA_VERSION,
             guide_state: GuideState::Pending,
@@ -236,14 +236,14 @@ mod tests {
             ManagedRuntimeDesiredState::Running
         );
         assert!(should_start_managed_runtime(&state));
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
     #[serial]
     fn saved_connection_migrates_existing_user_without_forced_guide() {
         let root = TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
         connection::write_config(&connection::ConnectionConfig::default())
             .expect("write connection config");
         let state = initialize().expect("initialize");
@@ -253,14 +253,14 @@ mod tests {
             ManagedRuntimeDesiredState::Running
         );
         assert!(should_start_managed_runtime(&state));
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
     #[serial]
     fn existing_completed_and_explicit_stop_states_are_preserved() {
         let root = TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
         write(&DesktopControlState {
             schema_version: CONTROL_SCHEMA_VERSION,
             guide_state: GuideState::Completed,
@@ -289,14 +289,14 @@ mod tests {
             deferred.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Running
         );
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]
     #[serial]
     fn guide_and_runtime_intent_round_trip() {
         let root = TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root.path());
         initialize().expect("initialize");
         set_guide_state(GuideState::Deferred).expect("defer guide");
         set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Uninstalled)
@@ -307,7 +307,7 @@ mod tests {
             state.managed_runtime_desired_state,
             ManagedRuntimeDesiredState::Uninstalled
         );
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 
     #[test]

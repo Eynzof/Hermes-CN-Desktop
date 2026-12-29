@@ -1,0 +1,675 @@
+//! Platform integration, window resources and early startup helpers.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_os = "macos")]
+use crate::background::{self, CloseWindowBehavior};
+use crate::process::{process_util, runtime, ui_update};
+use crate::state::AppState;
+#[cfg(target_os = "macos")]
+use crate::{commands, tray};
+
+static RUNTIME_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn shutdown_owned_runtime(app: &tauri::AppHandle, reason: &str) {
+    use tauri::Manager;
+
+    if RUNTIME_SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        log::debug!("Skipping duplicate runtime shutdown ({reason})");
+        return;
+    }
+
+    process_util::mark_app_exiting();
+    app.state::<AppState>().detach_for_exit();
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_MENU_CMD_Q: &str = "hermes-app-cmd-q";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_FORCE_QUIT: &str = "hermes-app-force-quit";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_BACKGROUND: &str = "hermes-app-background";
+#[cfg(target_os = "macos")]
+const MACOS_MENU_PREFERENCES: &str = "hermes-app-preferences";
+
+/// Configure macOS unified-compact toolbar chrome on the main window so the
+/// native traffic-light controls keep their standard circular Liquid Glass form
+/// and sit vertically centered inside the 44px left top strip.
+#[cfg(target_os = "macos")]
+pub(super) fn configure_macos_titlebar(window: &tauri::WebviewWindow) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowToolbarStyle};
+    use objc2_foundation::ns_string;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        log::warn!("Skipping macOS titlebar configuration off main thread");
+        return;
+    };
+    let ns_window_ptr = match window.ns_window() {
+        Ok(ptr) if !ptr.is_null() => ptr,
+        Ok(_) => {
+            log::warn!("Main window returned null NSWindow pointer");
+            return;
+        }
+        Err(err) => {
+            log::warn!("Failed to access NSWindow for titlebar styling: {err}");
+            return;
+        }
+    };
+
+    // SAFETY: `ns_window_ptr` is a valid `NSWindow` pointer owned by the live
+    // Tauri window and we verified we are executing on the AppKit main thread.
+    unsafe {
+        let ns_window = &*(ns_window_ptr as *const NSWindow);
+        let toolbar = NSToolbar::initWithIdentifier(
+            mtm.alloc(),
+            ns_string!("cn.org.hermesagent.desktop.titlebar"),
+        );
+        ns_window.setToolbar(Some(&toolbar));
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+        ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+const WK_PREFER_NEAR_60FPS_FEATURE_KEY: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+
+#[cfg(target_os = "macos")]
+unsafe fn disable_wk_feature_in_array(
+    preferences: &objc2::runtime::AnyObject,
+    features: *const objc2_foundation::NSArray<objc2::runtime::AnyObject>,
+    target_key: &str,
+    use_experimental_setter: bool,
+) -> bool {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSString;
+
+    if features.is_null() {
+        return false;
+    }
+    let array = &*features;
+    let count = array.count();
+    for idx in 0..count {
+        let feature: *const AnyObject = msg_send![array, objectAtIndex: idx];
+        if feature.is_null() {
+            continue;
+        }
+        let has_key: Bool = msg_send![feature, respondsToSelector: sel!(key)];
+        if !has_key.as_bool() {
+            continue;
+        }
+        let key_ptr: *const NSString = msg_send![feature, key];
+        if key_ptr.is_null() {
+            continue;
+        }
+        if (&*key_ptr).to_string() == target_key {
+            if use_experimental_setter {
+                let _: () =
+                    msg_send![preferences, _setEnabled: Bool::NO, forExperimentalFeature: feature];
+            } else {
+                let _: () = msg_send![preferences, _setEnabled: Bool::NO, forFeature: feature];
+            }
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn disable_prefer_60fps_on_wk_preferences(
+    preferences: *const objc2::runtime::AnyObject,
+) -> bool {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSArray;
+
+    if preferences.is_null() {
+        return false;
+    }
+    let prefs = &*preferences;
+    let prefs_cls = prefs.class();
+
+    let has_features: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_features)];
+    let has_set_feature: Bool = msg_send![prefs, respondsToSelector: sel!(_setEnabled:forFeature:)];
+    if has_features.as_bool() && has_set_feature.as_bool() {
+        let features: *const NSArray<AnyObject> = msg_send![prefs_cls, _features];
+        if disable_wk_feature_in_array(prefs, features, WK_PREFER_NEAR_60FPS_FEATURE_KEY, false) {
+            return true;
+        }
+    }
+
+    let has_exp: Bool = msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)];
+    let has_set_exp: Bool =
+        msg_send![prefs, respondsToSelector: sel!(_setEnabled:forExperimentalFeature:)];
+    if has_exp.as_bool() && has_set_exp.as_bool() {
+        let features: *const NSArray<AnyObject> = msg_send![prefs_cls, _experimentalFeatures];
+        if disable_wk_feature_in_array(prefs, features, WK_PREFER_NEAR_60FPS_FEATURE_KEY, true) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Unlock 120Hz ProMotion rendering in macOS 13–15 `WKWebView` by disabling
+/// WebKit's private `PreferPageRenderingUpdatesNear60FPSEnabled` flag.
+/// On macOS 26+ (or whenever the flag is absent), skips safely without panic.
+#[cfg(target_os = "macos")]
+pub(super) fn configure_macos_high_refresh_rate(window: &tauri::WebviewWindow) {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, MainThreadMarker};
+
+    if MainThreadMarker::new().is_none() {
+        log::warn!("Skipping macOS 120Hz unlock off main thread");
+        return;
+    }
+
+    if let Err(err) = window.with_webview(|webview| {
+        autoreleasepool(|_| {
+            let wk_webview = webview.inner().cast::<AnyObject>();
+            if wk_webview.is_null() {
+                log::debug!("Skipping macOS 120Hz unlock: null WKWebView pointer");
+                return;
+            }
+            // SAFETY: `wk_webview` is a live `WKWebView` owned by Tauri on the
+            // AppKit main thread inside `with_webview`, and every private
+            // selector is checked via `respondsToSelector:` before invocation.
+            unsafe {
+                let config: *const AnyObject = msg_send![wk_webview, configuration];
+                if config.is_null() {
+                    return;
+                }
+                let preferences: *const AnyObject = msg_send![config, preferences];
+                if disable_prefer_60fps_on_wk_preferences(preferences) {
+                    log::debug!(
+                        "Disabled WKWebView {WK_PREFER_NEAR_60FPS_FEATURE_KEY} for 120Hz ProMotion"
+                    );
+                } else {
+                    log::debug!(
+                        "WKWebView {WK_PREFER_NEAR_60FPS_FEATURE_KEY} not present; keeping default refresh rate"
+                    );
+                }
+            }
+        });
+    }) {
+        log::warn!("Failed to access WKWebView for macOS high-refresh-rate unlock: {err}");
+    }
+}
+
+/// Install a custom macOS application menu that preserves standard Edit/Window
+/// shortcuts while routing `⌘Q` through Hermes's always-on background policy.
+#[cfg(target_os = "macos")]
+pub(super) fn install_macos_app_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+
+    let open_background = MenuItem::with_id(
+        app,
+        MACOS_MENU_BACKGROUND,
+        "后台服务与任务…",
+        true,
+        Some("Cmd+Shift+B"),
+    )?;
+    let open_preferences = MenuItem::with_id(
+        app,
+        MACOS_MENU_PREFERENCES,
+        "偏好设置…",
+        true,
+        Some("Cmd+,"),
+    )?;
+    let cmd_q_item = MenuItem::with_id(
+        app,
+        MACOS_MENU_CMD_Q,
+        "退出主界面（保持后台运行）",
+        true,
+        Some("Cmd+Q"),
+    )?;
+    let force_quit_item = MenuItem::with_id(
+        app,
+        MACOS_MENU_FORCE_QUIT,
+        "停止后台服务并完全退出",
+        true,
+        Some("Cmd+Alt+Q"),
+    )?;
+
+    let app_submenu = SubmenuBuilder::new(app, "Hermes Agent CN Desktop")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some("关于 Hermes Agent CN Desktop"),
+            None,
+        )?)
+        .separator()
+        .item(&open_background)
+        .item(&open_preferences)
+        .separator()
+        .item(&PredefinedMenuItem::services(app, Some("服务"))?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Hermes"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+        .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+        .separator()
+        .item(&cmd_q_item)
+        .item(&force_quit_item)
+        .build()?;
+
+    let edit_submenu = SubmenuBuilder::new(app, "编辑")
+        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, "窗口")
+        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, Some("切换全屏"))?)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()?;
+
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| {
+        use tauri::Manager;
+        match event.id().as_ref() {
+            MACOS_MENU_CMD_Q => {
+                let hermes_home = app_handle
+                    .state::<AppState>()
+                    .inner
+                    .lock()
+                    .map(|inner| inner.hermes_home.clone())
+                    .unwrap_or_default();
+                let settings = background::read_settings(&hermes_home);
+                if settings.close_behavior == CloseWindowBehavior::KeepBackground
+                    && tray::is_installed()
+                {
+                    if let Some(window) = app_handle.get_webview_window(tray::MAIN_WINDOW_LABEL) {
+                        tray::hide_webview_window_to_tray(&window);
+                    }
+                    if background::claim_one_shot_hint(&hermes_home, background::KV_CMD_Q_HINT_SHOWN)
+                    {
+                        commands::notify::notify_background_system(
+                            app_handle,
+                            "Hermes 已转入菜单栏后台",
+                            "Hermes 已转入菜单栏后台继续守护定时任务与消息网关，如需彻底退出请点击状态栏图标 → 停止后台并完全退出。",
+                            false,
+                        );
+                    }
+                } else {
+                    background::request_explicit_quit(app_handle);
+                }
+            }
+            MACOS_MENU_FORCE_QUIT => {
+                background::request_explicit_quit(app_handle);
+            }
+            MACOS_MENU_BACKGROUND => {
+                tray::navigate_from_tray(app_handle, "/background");
+            }
+            MACOS_MENU_PREFERENCES => {
+                tray::navigate_from_tray(app_handle, "/common");
+            }
+            _ => {}
+        }
+    });
+    Ok(())
+}
+
+/// Windows OS shutdown / logoff handler: intercept `WM_QUERYENDSESSION` and
+/// `WM_ENDSESSION` on the main window so Hermes completes a fast (<= 3.5s)
+/// graceful shutdown inside Windows's 5-second grace window instead of being
+/// killed by CSRSS mid-write.
+///
+/// Uses `user32.dll`'s `SetWindowLongPtrW(GWLP_WNDPROC)` + `CallWindowProcW`
+/// instead of `comctl32.dll`'s `SetWindowSubclass` because `SetWindowSubclass`
+/// requires a ComCtl32 v6 side-by-side manifest that `cargo test` binaries do
+/// not embed (failing at loader time with `STATUS_ENTRYPOINT_NOT_FOUND`).
+#[cfg(target_os = "windows")]
+pub(super) mod win_end_session {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::OnceLock;
+    use tauri::Manager;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ENDSESSION,
+        WM_NCDESTROY, WM_QUERYENDSESSION, WNDPROC,
+    };
+
+    static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+    static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe fn call_prev(
+        prev: isize,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if prev != 0 {
+            // SAFETY: `prev` was returned by `SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ...)`
+            // as the window's original `WNDPROC` function pointer.
+            let prev_fn: WNDPROC =
+                unsafe { std::mem::transmute::<*const (), WNDPROC>(prev as *const ()) };
+            unsafe { CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam) }
+        } else {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    if let Some(app) = APP_HANDLE.get() {
+                        crate::background::mark_explicit_quit_requested();
+                        super::shutdown_owned_runtime(app, "WM_ENDSESSION");
+                    }
+                    0
+                } else {
+                    let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                    unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_NCDESTROY => {
+                let prev = PREV_WNDPROC.swap(0, Ordering::AcqRel);
+                if prev != 0 {
+                    // SAFETY: restoring the original window procedure before teardown.
+                    unsafe {
+                        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+                    }
+                }
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
+            _ => {
+                let prev = PREV_WNDPROC.load(Ordering::Acquire);
+                unsafe { call_prev(prev, hwnd, msg, wparam, lparam) }
+            }
+        }
+    }
+
+    pub fn install(app: &tauri::App) {
+        let Some(window) = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) else {
+            return;
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            log::warn!("Failed to read main window HWND for WM_ENDSESSION hook");
+            return;
+        };
+        let _ = APP_HANDLE.set(app.handle().clone());
+        let new_proc = wnd_proc as *const () as isize;
+        // SAFETY: `hwnd.0` is a live top-level Win32 HWND created on the main
+        // thread in Tauri `setup`, and `wnd_proc` restores `PREV_WNDPROC` on `WM_NCDESTROY`.
+        let prev = unsafe { SetWindowLongPtrW(hwnd.0 as HWND, GWLP_WNDPROC, new_proc) };
+        if prev == 0 {
+            log::warn!("SetWindowLongPtrW(GWLP_WNDPROC) failed for WM_ENDSESSION handler");
+            return;
+        }
+        PREV_WNDPROC.store(prev, Ordering::Release);
+    }
+}
+
+pub(super) fn close_to_tray_hint_body() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Hermes 已转入后台继续守护定时任务与消息网关，可在右下角系统托盘或 ^ 折叠图标中找回；如需彻底停止请右键托盘选择「停止后台服务并完全退出」。"
+    } else if cfg!(target_os = "macos") {
+        "Hermes 已转入顶部菜单栏继续守护定时任务与消息网关，点击状态栏图标可随时找回；如需彻底停止请点击「停止后台服务并完全退出」。"
+    } else {
+        "Hermes 已转入系统托盘继续守护定时任务与消息网关，如需彻底停止请在托盘菜单选择「停止后台服务并完全退出」。"
+    }
+}
+
+fn create_and_return(path: PathBuf) -> PathBuf {
+    let _ = fs::create_dir_all(&path);
+    path
+}
+
+pub(super) fn resolve_hermes_home() -> PathBuf {
+    if std::env::var_os("HERMES_DESKTOP_HERMES_HOME").is_some()
+        || std::env::var_os("HERMES_HOME").is_some()
+    {
+        log::warn!(
+            "Ignoring external HERMES_HOME overrides; desktop uses isolated managed runtime home"
+        );
+    }
+
+    create_and_return(runtime::hermes_home_dir())
+}
+
+pub(super) fn profile_hermes_home(base: &Path, profile: &str) -> PathBuf {
+    if profile == "default" {
+        base.to_path_buf()
+    } else {
+        base.join("profiles").join(profile)
+    }
+}
+
+/// Resolve the Vite dev-server URL when the desktop runs against it: the
+/// explicit `HERMES_DESKTOP_DEV_URL` override wins, otherwise any debug build
+/// (tauri dev / cargo run) assumes the standard 9545 dev server. `None` in
+/// release builds — the window then loads the `hermesui:` scheme.
+pub(super) fn resolve_dev_url() -> Option<String> {
+    if let Ok(url) = std::env::var("HERMES_DESKTOP_DEV_URL") {
+        let trimmed = url.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if cfg!(debug_assertions) {
+        return Some("http://localhost:9545".to_string());
+    }
+    None
+}
+
+/// MIME type for a served `hermesui:` asset, keyed by extension. Vite emits a
+/// known set (html/js/css + hashed images/fonts); anything unknown falls back
+/// to octet-stream.
+fn hermesui_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()).unwrap_or("") {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "txt" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn empty_hermesui_response(status: u16) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .body(Vec::new())
+        .unwrap()
+}
+
+/// Build the response for a `hermesui:` request.
+///
+/// 1. DEV bypass: while the Vite dev server owns the window the handler is
+///    dormant (HMR untouched) — nothing is served from the hot-update tree.
+/// 2. When `ui/current.json` exists, `index.html` is on disk and the signed
+///    `appVersionFloor` gate passes, serve from `ui/versions/<v>/` with
+///    `index.html` `no-cache` and hashed assets immutable.
+/// 3. Otherwise fall back to the embedded `frontendDist` — the window can
+///    never brick, even after a bad package installs.
+pub(super) fn build_hermesui_response(
+    app: &tauri::AppHandle,
+    request_path: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    if resolve_dev_url().is_some() {
+        return empty_hermesui_response(404);
+    }
+
+    if let Some(version_dir) = ui_update::ui_serving_version_dir() {
+        if let Some(asset_path) = ui_update::resolve_ui_asset(&version_dir, request_path) {
+            match std::fs::read(&asset_path) {
+                Ok(bytes) => {
+                    let is_index = asset_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.eq_ignore_ascii_case("index.html"));
+                    let cache = if is_index {
+                        "no-cache"
+                    } else {
+                        "public, max-age=31536000, immutable"
+                    };
+                    return tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", hermesui_content_type(&asset_path))
+                        .header("Cache-Control", cache)
+                        .body(bytes)
+                        .unwrap_or_else(|_| empty_hermesui_response(500));
+                }
+                Err(_) => return empty_hermesui_response(404),
+            }
+        }
+    }
+
+    // Embedded frontendDist fallback (tauri:// scheme assets), so a clean
+    // install / first launch / bad package still renders the app.
+    let relative = request_path.trim_start_matches('/');
+    let asset_key = if relative.is_empty() {
+        "index.html".to_string()
+    } else {
+        relative.to_string()
+    };
+    let is_index = asset_key.eq_ignore_ascii_case("index.html");
+    if let Some(asset) = app.asset_resolver().get(asset_key) {
+        let cache = if is_index {
+            "no-cache"
+        } else {
+            "public, max-age=31536000, immutable"
+        };
+        let mut builder = tauri::http::Response::builder().status(200);
+        builder = builder
+            .header("Content-Type", asset.mime_type())
+            .header("Cache-Control", cache);
+        if let Some(csp) = asset.csp_header() {
+            builder = builder.header("Content-Security-Policy", csp);
+        }
+        return builder
+            .body(asset.bytes)
+            .unwrap_or_else(|_| empty_hermesui_response(500));
+    }
+    empty_hermesui_response(404)
+}
+
+/// Record Rust panics before the default hook runs (#196, Core #136). A panic
+/// that crosses the WebView/FFI boundary aborts the process with 0xC0000409 and
+/// no dialog; without this file users and maintainers have nothing to go on.
+/// The path is resolved once here so the hook itself cannot panic again.
+pub(super) fn install_panic_log() {
+    let path = runtime::runtime_root()
+        .join("logs")
+        .join("desktop-panic.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = write_panic_record(&path, info);
+        default_hook(info);
+    }));
+}
+
+fn write_panic_record(
+    path: &std::path::Path,
+    info: &std::panic::PanicHookInfo<'_>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if fs::metadata(path)
+        .map(|m| m.len() > 1_048_576)
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(path);
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let thread = std::thread::current();
+    writeln!(
+        file,
+        "[{secs}] desktop {} thread '{}' panicked: {info}",
+        env!("CARGO_PKG_VERSION"),
+        thread.name().unwrap_or("<unnamed>"),
+    )?;
+    writeln!(file, "{}", std::backtrace::Backtrace::force_capture())?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_high_refresh_tests {
+    use super::*;
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, sel};
+
+    #[test]
+    fn null_preferences_pointer_is_safely_ignored() {
+        // SAFETY: Passing null is explicitly guarded inside the helper.
+        assert!(!unsafe { disable_prefer_60fps_on_wk_preferences(std::ptr::null()) });
+    }
+
+    #[test]
+    fn object_without_wk_private_selectors_is_safely_skipped() {
+        autoreleasepool(|_| {
+            let ns_object_cls = AnyClass::get(c"NSObject").expect("NSObject class exists");
+            // SAFETY: Standard ObjC alloc/init on `NSObject`, released below.
+            // Verifies `respondsToSelector:` guards never invoke missing private
+            // selectors (e.g. if a future macOS removes `_features`).
+            unsafe {
+                let obj: *mut AnyObject = msg_send![ns_object_cls, new];
+                assert!(!obj.is_null());
+                assert!(!disable_prefer_60fps_on_wk_preferences(obj.cast_const()));
+                let _: () = msg_send![obj, release];
+            }
+        });
+    }
+
+    #[test]
+    fn wk_preferences_class_responds_to_feature_selectors() {
+        autoreleasepool(|_| {
+            let Some(cls) = AnyClass::get(c"WKPreferences") else {
+                return;
+            };
+            // SAFETY: Querying class selector metadata is thread-safe and does
+            // not initialize WebKit2's main-thread runtime.
+            unsafe {
+                let has_features: Bool = msg_send![cls, respondsToSelector: sel!(_features)];
+                let has_experimental: Bool =
+                    msg_send![cls, respondsToSelector: sel!(_experimentalFeatures)];
+                assert!(has_features.as_bool() || has_experimental.as_bool());
+            }
+        });
+    }
+}

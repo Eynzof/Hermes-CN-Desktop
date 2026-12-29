@@ -347,9 +347,9 @@ mod tests {
 
     fn with_runtime_root<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
         let dir = tempfile::TempDir::new().expect("tempdir");
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, dir.path());
         let out = f(dir.path());
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
         out
     }
 

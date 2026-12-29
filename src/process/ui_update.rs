@@ -6,7 +6,7 @@
 // dedicated UI public key — decoupled from Core's runtime signing key),
 // extracted into the writable app-data tree under `runtime_root()/ui/versions/<v>/`,
 // smoke-checked, and activated atomically by rewriting `ui/current.json`. The custom
-// `hermesui:` URI scheme handler (src/main.rs) serves that tree to the window,
+// `hermesui:` URI scheme handler (src/app/startup.rs) serves that tree to the window,
 // guarded by the signed `appVersionFloor` gate and falling back to the embedded bundle.
 //
 // The kernel track (runtime.rs) is untouched; ~90% of the primitives
@@ -1138,8 +1138,8 @@ mod tests {
     fn ui_serving_version_dir_respects_floor_gate() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", root);
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, root);
 
         let versions = ui_versions_root();
         let dir = versions.join("2.0.0");
@@ -1172,9 +1172,9 @@ mod tests {
         assert!(ui_serving_version_dir().is_none());
 
         if old_root.is_empty() {
-            std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+            std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
         } else {
-            std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", old_root);
+            std::env::set_var(runtime::RUNTIME_ROOT_ENV, old_root);
         }
     }
 
@@ -1398,10 +1398,10 @@ mod tests {
     #[serial]
     async fn install_ui_update_downloads_verifies_and_activates() {
         let tmp = TempDir::new().unwrap();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
         let old_key = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM").unwrap_or_default();
         let old_http = std::env::var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
         std::env::set_var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", "1");
 
@@ -1454,7 +1454,7 @@ mod tests {
         assert_eq!(ui_current_record().unwrap().previous_ui_version, None);
         assert!(!check_ui_update().await.update_available);
 
-        restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
         restore_env("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", &old_key);
         restore_env("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", &old_http);
     }
@@ -1463,10 +1463,10 @@ mod tests {
     #[serial]
     async fn install_ui_update_rejects_sha256_mismatch() {
         let tmp = TempDir::new().unwrap();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
         let old_key = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM").unwrap_or_default();
         let old_http = std::env::var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
         std::env::set_var("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", "1");
 
@@ -1502,7 +1502,7 @@ mod tests {
         assert!(result.error.unwrap().contains("SHA-256"));
         assert!(ui_current_record().is_none());
 
-        restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
         restore_env("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", &old_key);
         restore_env("HERMES_UI_UPDATE_ALLOW_HTTP_ARTIFACT", &old_http);
     }
@@ -1513,8 +1513,8 @@ mod tests {
     #[serial]
     fn rollback_ui_update_single_step_to_previous() {
         let tmp = TempDir::new().unwrap();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
 
         let versions = ui_versions_root();
         let v1 = versions.join("1.0.0");
@@ -1547,15 +1547,15 @@ mod tests {
             Some("1.0.0")
         );
 
-        restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
     }
 
     #[test]
     #[serial]
     fn rollback_ui_update_fails_when_previous_missing_on_disk() {
         let tmp = TempDir::new().unwrap();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
 
         let versions = ui_versions_root();
         let v2 = versions.join("2.0.0");
@@ -1579,15 +1579,15 @@ mod tests {
         assert!(!result.ok);
         assert!(result.error.unwrap().contains("not found on disk"));
 
-        restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
     }
 
     #[test]
     #[serial]
     fn first_ui_update_rolls_back_to_embedded_interface() {
         let tmp = TempDir::new().unwrap();
-        let old_root = std::env::var("HERMES_DESKTOP_RUNTIME_ROOT").unwrap_or_default();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        let old_root = std::env::var(runtime::RUNTIME_ROOT_ENV).unwrap_or_default();
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
 
         let versions = ui_versions_root();
         let v1 = versions.join("1.0.0");
@@ -1611,7 +1611,7 @@ mod tests {
         assert!(ui_current_record().is_none());
         assert!(ui_serving_version_dir().is_none());
 
-        restore_env("HERMES_DESKTOP_RUNTIME_ROOT", &old_root);
+        restore_env(runtime::RUNTIME_ROOT_ENV, &old_root);
     }
 
     // ── misc ─────────────────────────────────────────────────────────────────

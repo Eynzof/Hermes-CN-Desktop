@@ -3,6 +3,7 @@ pub mod gateway_control;
 pub mod gateway_control_windows;
 pub mod instance;
 pub(crate) mod lifecycle;
+pub mod managed_env;
 pub mod managed_gateway;
 pub mod process_util;
 pub mod runtime;

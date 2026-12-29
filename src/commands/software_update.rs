@@ -841,7 +841,7 @@ mod tests {
     #[serial_test::serial]
     fn sync_webapp_dist_after_ui_change_materializes_active_ui_bundle() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", tmp.path());
+        std::env::set_var(runtime::RUNTIME_ROOT_ENV, tmp.path());
         std::env::remove_var("HERMES_DESKTOP_WEBAPP_DIST_DIR");
 
         let version_dir = tmp.path().join("ui").join("versions").join("9.9.9-ui.1");
@@ -880,6 +880,6 @@ mod tests {
         );
         assert!(active.join("assets/main-999.js").is_file());
 
-        std::env::remove_var("HERMES_DESKTOP_RUNTIME_ROOT");
+        std::env::remove_var(runtime::RUNTIME_ROOT_ENV);
     }
 }

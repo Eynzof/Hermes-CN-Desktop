@@ -1,3 +1,6 @@
+mod app;
+pub use app::run_with_extensions;
+
 pub mod autostart;
 pub mod background;
 pub mod bootstrap;

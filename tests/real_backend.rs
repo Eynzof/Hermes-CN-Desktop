@@ -58,6 +58,7 @@ use hermes_agent_cn::commands::connection::{
 use hermes_agent_cn::error::AppError;
 use hermes_agent_cn::process::dashboard::{fetch_session_token, probe_dashboard};
 use hermes_agent_cn::process::runtime::check_runtime_update;
+use hermes_agent_cn::process::runtime::RUNTIME_ROOT_ENV;
 use serial_test::serial;
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -159,7 +160,7 @@ fn free_port() -> Result<u16, String> {
 /// config / env from a dev machine (or a sibling test) cannot leak in.
 fn isolate_runtime_root() -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().expect("create temp runtime root");
-    std::env::set_var("HERMES_DESKTOP_RUNTIME_ROOT", dir.path());
+    std::env::set_var(RUNTIME_ROOT_ENV, dir.path());
     std::env::remove_var("HERMES_DESKTOP_REMOTE_URL");
     std::env::remove_var("HERMES_DESKTOP_REMOTE_TOKEN");
     dir
