@@ -1,23 +1,49 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
+import { useEffect } from "react";
+import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { deleteJSON, fetchJSON, postJSON, putJSON } from "@/lib/transport";
 import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { useActiveProfileName } from "@/hooks/use-profiles";
-import { wireProfile, withProfileQuery } from "@/lib/session-profile";
+import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import {
   BundledSkillsStatus,
   MutationOkResponse,
+  OfficialSkillInstallResponse,
+  OfficialSkillsCatalogResponse,
   SkillContentResponse,
+  SkillDeleteResponse,
   SkillWriteResponse,
   SkillsHubSearchResponse,
   SkillsResponse,
   type BundledSkillsAction,
+  type OfficialSkillItem,
   type SkillInfo,
 } from "@hermes/protocol";
+
+export const SKILLS_FOCUS_REFETCH_MIN_GAP_MS = 2_000;
 
 export interface CopyBuiltinSkillInput {
   sourceName: string;
   name: string;
   category?: string | null;
+}
+
+export interface OfficialOfflineCatalogState {
+  supported: boolean;
+  skills: OfficialSkillItem[];
+}
+
+export interface InstallOfficialSkillInput {
+  identifier: string;
+  profile?: string;
+}
+
+export interface DeleteSkillInput {
+  name: string;
+  profile?: string;
+}
+
+export function isUnsupportedSkillEndpointError(error: unknown): boolean {
+  return error instanceof Error && /^HTTP (404|405|501):/.test(error.message);
 }
 
 export function replaceSkillFrontmatterName(content: string, name: string): string {
@@ -44,17 +70,56 @@ function scopedPath(path: string, effectiveProfile: string, override?: string | 
   return withProfileQuery(path, override || effectiveProfile);
 }
 
+// P-215 离线官方技能库与删除接口始终显式携带 ?profile=（即使为 default），兼容多档案 multiplex 校验。
+function explicitProfilePath(path: string, profile: string): string {
+  const clean = explicitProfile(profile);
+  return `${path}${path.includes("?") ? "&" : "?"}profile=${encodeURIComponent(clean)}`;
+}
+
+/**
+ * TanStack Query v5 default focusManager only listens to `visibilitychange`,
+ * which does not fire on desktop window switch when the app stays visible behind
+ * Finder/Terminal. Subscribe to `window` `focus` with a minimum gap so external
+ * skill edits refresh cleanly without thrashing.
+ */
+function useFocusRefreshQuery(
+  qc: QueryClient,
+  queryKey: QueryKey,
+  enabled = true,
+): void {
+  const keySignature = JSON.stringify(queryKey);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    const onFocus = () => {
+      const state = qc.getQueryState(queryKey);
+      if (!state || state.fetchStatus === "fetching") return;
+      if (Date.now() - state.dataUpdatedAt < SKILLS_FOCUS_REFETCH_MIN_GAP_MS) return;
+      void qc.invalidateQueries({ queryKey, refetchType: "active" });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, keySignature, qc]);
+}
+
 // profileOverride 不传（默认）= 活跃档案，行为与历史完全一致（聊天/面板等沿用）。
 // 技能页传入「管理范围」即可就地查看/编辑任意档案的技能，不切换 dashboard。
 export function useSkills(profileOverride?: string | null) {
+  const qc = useQueryClient();
   const active = useActiveProfileName();
   const eff = profileOverride || active;
+  const queryKey = ["skills", eff] as const;
+
+  useFocusRefreshQuery(qc, queryKey, true);
+
   return useQuery<SkillInfo[]>({
-    queryKey: ["skills", eff],
+    queryKey,
     queryFn: ({ signal }) =>
       fetchJSON(scopedPath("/api/skills", eff, profileOverride), { signal }, SkillsResponse),
     staleTime: 30_000,
     gcTime: CONFIG_GC_TIME_MS,
+    refetchOnWindowFocus: (query) =>
+      Date.now() - query.state.dataUpdatedAt >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
   });
 }
 
@@ -118,6 +183,101 @@ export function useSwitchBundledSkills(profileOverride?: string | null) {
   });
 }
 
+/**
+ * 离线官方可选技能目录（Core P-215：`GET /api/skills/hub/official?offline_only=true&profile=<p>`）。
+ * 严格只暴露 `offline_available === true` 的本地打包官方可选技能；不暴露联网 GitHub stub。
+ * 旧内核（cn.16 及更早：返回 404/405/501 或条目缺失 offline_available 字段）优雅降级为 supported=false。
+ */
+export function useOfficialOfflineSkills(
+  profileOverride?: string | null,
+  options?: { enabled?: boolean },
+) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = explicitProfile(profileOverride || active);
+  const enabled = options?.enabled ?? true;
+  const queryKey = ["skills", eff, "official-offline"] as const;
+
+  useFocusRefreshQuery(qc, queryKey, enabled);
+
+  return useQuery<OfficialOfflineCatalogState>({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      try {
+        const data = await fetchJSON(
+          explicitProfilePath("/api/skills/hub/official?offline_only=true", eff),
+          { signal },
+          OfficialSkillsCatalogResponse,
+        );
+        // Core cn.16 already exposed GET /api/skills/hub/official without offline_available or POST .../install.
+        if (
+          data.skills.length > 0 &&
+          data.skills.every((item) => item.offline_available === undefined)
+        ) {
+          return { supported: false, skills: [] };
+        }
+        return {
+          supported: true,
+          skills: data.skills.filter((item) => item.offline_available === true),
+        };
+      } catch (error) {
+        if (isUnsupportedSkillEndpointError(error)) {
+          return { supported: false, skills: [] };
+        }
+        throw error;
+      }
+    },
+    enabled,
+    retry: false,
+    staleTime: 30_000,
+    gcTime: CONFIG_GC_TIME_MS,
+    refetchOnWindowFocus: (query) =>
+      Date.now() - query.state.dataUpdatedAt >= SKILLS_FOCUS_REFETCH_MIN_GAP_MS,
+  });
+}
+
+/** 零联网同步安装单个离线官方可选技能（Core P-215：`POST /api/skills/hub/official/install`）。 */
+export function useInstallOfficialSkill(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = explicitProfile(profileOverride || active);
+  return useMutation<OfficialSkillInstallResponse, Error, InstallOfficialSkillInput>({
+    mutationFn: ({ identifier, profile }) => {
+      const targetProfile = explicitProfile(profile || eff);
+      return postJSON(
+        explicitProfilePath("/api/skills/hub/official/install", targetProfile),
+        { identifier, profile: targetProfile },
+        OfficialSkillInstallResponse,
+      );
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["skills"] }),
+  });
+}
+
+/** 安全删除用户自建或 Hub 安装的技能（Core P-215：`DELETE /api/skills?name=&profile=`）。 */
+export function useDeleteSkill(profileOverride?: string | null) {
+  const qc = useQueryClient();
+  const active = useActiveProfileName();
+  const eff = explicitProfile(profileOverride || active);
+  return useMutation<SkillDeleteResponse, Error, DeleteSkillInput>({
+    mutationFn: ({ name, profile }) => {
+      const targetProfile = explicitProfile(profile || eff);
+      return deleteJSON(
+        explicitProfilePath(`/api/skills?name=${encodeURIComponent(name)}`, targetProfile),
+        undefined,
+        SkillDeleteResponse,
+      );
+    },
+    onSuccess: (_result, input) => {
+      const targetProfile = explicitProfile(input.profile || eff);
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: ["skills"] }),
+        qc.invalidateQueries({ queryKey: ["skill-markdown", targetProfile, input.name] }),
+      ]);
+    },
+  });
+}
+
 export function useCopyBuiltinSkill(profileOverride?: string | null) {
   const qc = useQueryClient();
   const active = useActiveProfileName();
@@ -147,7 +307,6 @@ export function useCopyBuiltinSkill(profileOverride?: string | null) {
     ]),
   });
 }
-
 
 export interface SkillsHubSearchInput {
   q: string;

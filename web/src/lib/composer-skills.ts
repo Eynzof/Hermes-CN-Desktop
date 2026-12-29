@@ -1,5 +1,5 @@
 import type { SkillInfo } from "@hermes/protocol";
-import { resolveSkillOrigin } from "@/lib/skill-origin";
+import { isUserSkill, resolveSkillOrigin } from "@/lib/skill-origin";
 import { translateCategory, translateSkill } from "@/lib/skill-translations";
 
 /**
@@ -243,4 +243,28 @@ export function filterComposerSkills(
       originLabel: skillOriginLabel(skill),
     };
   });
+}
+
+/**
+ * Filter enabled skills for top-level `/` slash discovery (#770).
+ * On an empty `/` query, prioritize user/hub-installed skills first and cap the
+ * preview list so newly imported custom skills are immediately discoverable
+ * without flooding the slash command menu.
+ */
+export function filterTopLevelSlashSkills(
+  skills: readonly SkillInfo[] | null | undefined,
+  query: string,
+  limit = 12,
+): ComposerSkillCandidate[] {
+  if (!skills?.length) return [];
+  const trimmed = query.trim();
+  if (trimmed) {
+    return filterComposerSkills(skills, trimmed, Math.max(limit, 20));
+  }
+  const prioritized = [...skills].sort((a, b) => {
+    const aUser = isUserSkill(a) ? 0 : 1;
+    const bUser = isUserSkill(b) ? 0 : 1;
+    return aUser - bUser;
+  });
+  return filterComposerSkills(prioritized, "", limit);
 }

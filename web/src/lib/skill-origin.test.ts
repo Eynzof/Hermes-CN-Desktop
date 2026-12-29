@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillInfo } from "@hermes/protocol";
-import { isUserSkill, resolveSkillOrigin, skillDirectory } from "./skill-origin";
+import { isSkillDeletable, isUserSkill, resolveSkillOrigin, skillDirectory } from "./skill-origin";
 
 function skill(overrides: Partial<SkillInfo>): SkillInfo {
   return {
@@ -36,5 +36,22 @@ describe("skill origin", () => {
     expect(skillDirectory("C:\\Users\\hermes\\demo\\SKILL.md")).toBe(
       "C:\\Users\\hermes\\demo",
     );
+  });
+
+  it("maps external provenance and gates deletion strictly to removable agent/hub skills", () => {
+    expect(resolveSkillOrigin(skill({ provenance: "external" }))).toBe("external");
+    expect(isUserSkill(skill({ provenance: "external" }))).toBe(true);
+
+    expect(isSkillDeletable(skill({ provenance: "agent" }))).toBe(true);
+    expect(isSkillDeletable(skill({ provenance: "hub" }))).toBe(true);
+    expect(isSkillDeletable(skill({ provenance: "bundled" }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "external" }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "agent", required: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "agent", locked: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ provenance: "hub", pinned: true }))).toBe(false);
+    expect(isSkillDeletable(skill({ name: "hermes-agent", provenance: "agent" }))).toBe(false);
+    expect(isSkillDeletable(skill({ origin: "user" }))).toBe(true);
+    expect(isSkillDeletable(skill({ origin: "builtin" }))).toBe(false);
+    expect(isSkillDeletable(skill({ origin: "external" }))).toBe(false);
   });
 });

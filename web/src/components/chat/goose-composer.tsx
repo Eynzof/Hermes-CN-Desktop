@@ -23,6 +23,7 @@ import {
   buildSkillCommandText,
   extractBodyAfterLeadingSlashToken,
   filterComposerSkills,
+  filterTopLevelSlashSkills,
   getLeadingSlashToken,
   getSkillNamespaceToken,
   replaceLeadingSlashToken,
@@ -542,12 +543,16 @@ export function GooseComposer({
     [showCompressCommand, slashToken],
   );
   const skillsAvailable = Boolean(skillPicker && !skillPicker.disabled);
-  const skillCandidates = useMemo(
-    () => skillToken && skillPicker
-      ? filterComposerSkills(skillPicker.skills, skillToken.query)
-      : [],
-    [skillPicker, skillToken],
-  );
+  const skillCandidates = useMemo(() => {
+    if (!skillsAvailable || !skillPicker) return [];
+    if (skillToken) {
+      return filterComposerSkills(skillPicker.skills, skillToken.query);
+    }
+    if (slashToken && !builtinSlash) {
+      return filterTopLevelSlashSkills(skillPicker.skills, slashToken.query);
+    }
+    return [];
+  }, [builtinSlash, skillPicker, skillToken, skillsAvailable, slashToken]);
   // Command mode only: rank top-level commands (from Core's commands.catalog when
   // wired, else built-in fallback). A fully-typed "/compress" sets builtinSlash,
   // the panel closes, and Enter runs the command immediately.
@@ -571,7 +576,7 @@ export function GooseComposer({
     !builtinSlash &&
     !controlsDisabled &&
     dismissedSlashToken !== activeToken.token &&
-    (commandCandidates.length > 0 || (skillToken && skillsAvailable)),
+    (commandCandidates.length > 0 || skillCandidates.length > 0 || (skillToken && skillsAvailable)),
   );
 
   // `@` inline references (files / folders / url / past sessions). The token may
@@ -1607,8 +1612,19 @@ export function GooseComposer({
               </span>
               <small>Enter / Tab 选择，Esc 关闭</small>
             </div>
-            {commandCandidates.length > 0 ? (
+            {skillToken && skillPicker?.loading && totalCandidates === 0 ? (
+              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用的技能…" />
+            ) : skillToken && skillPicker?.error && totalCandidates === 0 ? (
+              <div className={s.skillPanelState} data-tone="error">
+                {skillPicker.error}
+              </div>
+            ) : skillToken && totalCandidates === 0 ? (
+              <div className={s.skillPanelState}>没有匹配的技能</div>
+            ) : totalCandidates > 0 ? (
               <div ref={slashListRef} className={s.skillList}>
+                {commandCandidates.length > 0 && skillCandidates.length > 0 && !skillToken ? (
+                  <div className={s.skillGroupHead} role="presentation">命令</div>
+                ) : null}
                 {commandCandidates.map((candidate, index) => (
                   <button
                     key={`cmd-${candidate.token}`}
@@ -1635,18 +1651,9 @@ export function GooseComposer({
                     </span>
                   </button>
                 ))}
-              </div>
-            ) : null}
-            {skillToken && skillPicker?.loading && totalCandidates === 0 ? (
-              <LoadingState className={s.skillPanelState} variant="inline" label="正在读取已启用的技能…" />
-            ) : skillToken && skillPicker?.error && totalCandidates === 0 ? (
-              <div className={s.skillPanelState} data-tone="error">
-                {skillPicker.error}
-              </div>
-            ) : skillToken && totalCandidates === 0 ? (
-              <div className={s.skillPanelState}>没有匹配的技能</div>
-            ) : skillCandidates.length > 0 ? (
-              <div className={s.skillList}>
+                {skillCandidates.length > 0 && !skillToken ? (
+                  <div className={s.skillGroupHead} role="presentation">技能</div>
+                ) : null}
                 {skillCandidates.map((candidate, index) => {
                   const combinedIndex = commandCandidates.length + index;
                   return (
@@ -1655,6 +1662,7 @@ export function GooseComposer({
                       type="button"
                       className={s.skillOption}
                       data-active={combinedIndex === skillActiveIndex}
+                      data-kind="skill"
                       role="option"
                       aria-selected={combinedIndex === skillActiveIndex}
                       onMouseEnter={() => setSkillActiveIndex(combinedIndex)}

@@ -4,6 +4,7 @@ import {
   buildSkillCommandText,
   extractBodyAfterLeadingSlashToken,
   filterComposerSkills,
+  filterTopLevelSlashSkills,
   getLeadingSlashToken,
   getSkillNamespaceToken,
   parseLeadingSlashCommand,
@@ -138,5 +139,23 @@ describe("composer skill slash helpers", () => {
     expect(resolveComposerSkillCommand("/skill unknown 修复", ["codex"])).toBeNull();
     // bare /<name> is no longer a skill invocation
     expect(resolveComposerSkillCommand("/codex 修复", ["codex"])).toBeNull();
+  });
+
+  it("prioritizes user/hub skills on empty top-level `/` query and filters enabled skills on `/<query>` (#770)", () => {
+    const skills = [
+      skill({ name: "maps", provenance: "bundled", description: "Maps" }),
+      skill({ name: "my-custom", provenance: "agent", description: "Custom skill" }),
+      skill({ name: "hub-opt", provenance: "hub", description: "Official optional skill" }),
+      skill({ name: "disabled-custom", provenance: "agent", enabled: false }),
+    ];
+
+    expect(filterTopLevelSlashSkills(skills, "").map((item) => item.skill.name)).toEqual([
+      "my-custom",
+      "hub-opt",
+      "maps",
+    ]);
+    expect(filterTopLevelSlashSkills(skills, "custom").map((item) => item.skill.name)).toEqual([
+      "my-custom",
+    ]);
   });
 });

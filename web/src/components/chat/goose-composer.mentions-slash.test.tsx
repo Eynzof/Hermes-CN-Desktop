@@ -91,4 +91,71 @@ describe("GooseComposer Slash Catalog & @ Mention completion", () => {
     fireEvent.keyDown(textarea, { key: "Tab" });
     expect(textarea.value).toBe("请审查 @diff ");
   });
+
+  it("discovers installed custom skills directly from `/` slash menu and commits to `/skill <name>` chip without shadowing built-ins (#770)", async () => {
+    const commands = buildSlashCatalog(null, {
+      skillsAvailable: true,
+      includeSessionCommands: true,
+    });
+    const onSend = vi.fn();
+    render(
+      <MemoryRouter>
+        <GooseComposer
+          slashCatalog={{ commands }}
+          skillPicker={{
+            skills: [
+              {
+                name: "maps",
+                description: "Maps lookup",
+                category: "productivity",
+                enabled: true,
+                provenance: "bundled",
+              },
+              {
+                name: "novel-splitter",
+                description: "Split chapters automatically",
+                category: "creative",
+                enabled: true,
+                provenance: "agent",
+              },
+              {
+                name: "disabled-custom",
+                description: "Disabled skill",
+                category: "other",
+                enabled: false,
+                provenance: "agent",
+              },
+            ],
+          }}
+          onSend={onSend}
+        />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "输入消息" });
+
+    // Bare `/` lists commands AND a dedicated 「技能」 group showing enabled custom skills
+    fireEvent.change(textarea, { target: { value: "/", selectionStart: 1, selectionEnd: 1 } });
+    const listbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(listbox.textContent).toContain("/compress");
+    expect(listbox.textContent).toContain("技能");
+    expect(listbox.textContent).toContain("novel-splitter");
+    expect(listbox.textContent).not.toContain("disabled-custom");
+
+    // Typing `/novel` filters straight to the custom skill even though no slash command matches
+    fireEvent.change(textarea, { target: { value: "/novel", selectionStart: 6, selectionEnd: 6 } });
+    const skillListbox = screen.getByRole("listbox", { name: "斜杠命令" });
+    expect(skillListbox.textContent).toContain("/skill novel-splitter");
+
+    // Pressing Enter commits the skill chip and submits canonical `/skill novel-splitter <body...>`
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(screen.getByText("novel-splitter")).toBeTruthy();
+    expect(textarea.value).toBe("");
+
+    fireEvent.change(textarea, { target: { value: "拆分第一章", selectionStart: 5, selectionEnd: 5 } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]?.text).toBe("/skill novel-splitter 拆分第一章");
+  });
 });

@@ -948,77 +948,7 @@ export const RevealEnvResponse = z.object({
 export type RevealEnvResponse = z.infer<typeof RevealEnvResponse>;
 
 // ── Skills (/api/skills) ──────────────────────────────────────────────
-
-export const SkillInfo = z.object({
-  name: z.string(),
-  description: z.string(),
-  category: z.string().nullable(),
-  enabled: z.boolean(),
-  required: z.boolean().optional(),
-  provenance: z.enum(["bundled", "hub", "agent"]).optional(),
-  usage: z.number().int().nonnegative().optional(),
-  // Legacy CN Desktop fields. Current Core reports provenance and exposes
-  // the authenticated /api/skills/content endpoint for source + markdown.
-  origin: z.enum(["builtin", "user", "external"]).optional(),
-  source_path: z.string().optional(),
-  skill_file: z.string().optional(),
-});
-export type SkillInfo = z.infer<typeof SkillInfo>;
-
-/** GET/PUT /api/skills/bundled（Core P-150）：内置技能的总开关。旧内核没有这个接口（404）。 */
-export const BundledSkillsStatus = z.object({
-  /** 处于「全部关闭」：以后同步进来的新内置技能也保持关闭。 */
-  off: z.boolean(),
-  total: z.number().int().nonnegative(),
-  enabled: z.number().int().nonnegative(),
-  /** 关闭之前用户自己关掉的，恢复后仍然是关的。 */
-  restore_disabled: z.array(z.string()),
-  /** 内核必需、不能关闭的。 */
-  essential: z.array(z.string()),
-});
-export type BundledSkillsStatus = z.infer<typeof BundledSkillsStatus>;
-
-export type BundledSkillsAction = "off" | "restore" | "on" | "enable" | "disable";
-
-export const SkillsResponse = z.array(SkillInfo);
-export type SkillsResponse = z.infer<typeof SkillsResponse>;
-
-export const SkillContentResponse = z.object({
-  name: z.string(),
-  content: z.string(),
-  path: z.string(),
-});
-export type SkillContentResponse = z.infer<typeof SkillContentResponse>;
-
-export const SkillWriteResponse = z.object({
-  success: z.boolean(),
-  message: z.string().optional(),
-  path: z.string().optional(),
-  skill_md: z.string().optional(),
-  category: z.string().optional(),
-}).passthrough();
-export type SkillWriteResponse = z.infer<typeof SkillWriteResponse>;
-
-// 技能 hub 搜索（GET /api/skills/hub/search?q=&source=&limit=&profile=）。
-// profile builder 的「从 hub 添加」用它；identifier 是安装时的唯一键。
-export const SkillHubResult = z.object({
-  name: z.string(),
-  description: z.string().optional().default(""),
-  source: z.string(),
-  identifier: z.string(),
-  trust_level: z.string().optional().default(""),
-  repo: z.string().nullable().optional().default(null),
-  tags: z.array(z.string()).optional().default([]),
-});
-export type SkillHubResult = z.infer<typeof SkillHubResult>;
-
-export const SkillsHubSearchResponse = z.object({
-  results: z.array(SkillHubResult).optional().default([]),
-  source_counts: z.record(z.number()).optional().default({}),
-  timed_out: z.array(z.string()).optional().default([]),
-  installed: z.record(z.unknown()).optional().default({}),
-});
-export type SkillsHubSearchResponse = z.infer<typeof SkillsHubSearchResponse>;
+export * from "./skills";
 
 // ── Toolsets (/api/tools/toolsets) ────────────────────────────────────
 
