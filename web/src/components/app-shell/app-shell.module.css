@@ -19,6 +19,20 @@
   cursor: col-resize;
 }
 
+.shell[data-sidebar-visible="false"] {
+  grid-template-columns: 0px minmax(0, 1fr);
+}
+
+.edgePeekZone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 12px;
+  z-index: var(--h-z-popover);
+  background: transparent;
+}
+
 .sidebarSlot {
   grid-column: 1;
   grid-row: 1;
@@ -30,6 +44,43 @@
   position: relative;
   z-index: 40;
   background: var(--h-bg-rail-pane);
+}
+
+.sidebarSlot[data-collapsed="true"] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--h-workbench-sidebar-w);
+  transform: translateX(-100%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: var(--h-z-popover);
+  border-right: 1px solid var(--h-line-strong);
+  box-shadow: var(--h-shadow-float);
+  transition:
+    transform var(--h-duration-normal) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard),
+    visibility 0s linear var(--h-duration-normal);
+}
+
+.sidebarSlot[data-collapsed="true"][data-peeking="true"] {
+  transform: translateX(0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform var(--h-duration-normal) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard),
+    visibility 0s linear 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebarSlot[data-collapsed="true"],
+  .sidebarSlot[data-collapsed="true"][data-peeking="true"] {
+    transition: none;
+  }
 }
 
 .sidebarResizeHandle {
@@ -131,6 +182,32 @@
   display: flex;
   flex-direction: column;
   background: var(--h-bg-canvas);
+}
+
+.shell[data-sidebar-visible="false"] .mainSlot {
+  border-left: none;
+}
+
+/* macOS Tauri overlay titlebar: when the sidebar collapses and mainSlot shifts to x=0,
+   keep the left-edge peek hotzone below the 44px traffic-light strip and reserve 80px
+   left clearance on top window-drag headers so traffic lights never overlap page titles. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"] {
+  --h-window-control-safe-left: 80px;
+}
+
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"]
+  .edgePeekZone {
+  top: var(--h-shell-top-strip-h);
+}
+
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"]
+  .mainSlot
+  [data-window-drag] {
+  padding-left: var(--h-window-control-safe-left);
+  box-sizing: border-box;
 }
 
 .mainSlot:focus,

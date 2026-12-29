@@ -14,6 +14,7 @@ import { ConnectionSection } from "./settings-connection-section";
 import { WebappAccessSection } from "./settings-webapp-access-section";
 import { EnvironmentSection } from "./environment";
 import { EnvVarsSection } from "./env-vars";
+import { ExperimentalSection } from "./settings-sections/experimental-section";
 
 type AdvancedSection =
   | "general"
@@ -138,7 +139,12 @@ export function AdvancedRoute() {
   const meta = SECTION_META[section];
   return (
     <SectionShell title={meta.title} sub={meta.sub}>
-      {section === "general" && <GeneralSection showHeading={false} />}
+      {section === "general" && (
+        <>
+          <GeneralSection showHeading={false} />
+          <ExperimentalSection />
+        </>
+      )}
       {section === "notifications" && (
         <NotificationEnhancedSettings>
           <NotificationSection showHeading={false} />

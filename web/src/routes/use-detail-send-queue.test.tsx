@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
@@ -16,7 +17,7 @@ import {
   removeQueuedPrompt,
 } from "@/stores/composer-queue";
 import { promptNoticeKey, promptNoticesAtom } from "@/stores/prompt-recovery";
-import { useDetailSendQueue } from "./use-detail-send-queue";
+import { isSessionArchivedInCache, useDetailSendQueue } from "./use-detail-send-queue";
 
 const QUEUE_KEY = "test-profile:sess-q";
 const trackedIds: string[] = [];
@@ -501,5 +502,236 @@ describe("useDetailSendQueue (H192 queue governance)", () => {
     expect(redirectSession).not.toHaveBeenCalled();
     expect(result.current.queuedPrompts).toHaveLength(1);
     expect(result.current.drainError).toContain("尚未确认");
+  });
+
+  it("1.12c: automatically unarchives archived sessions on direct idle send, queued drain, and steer while keeping active sessions untouched", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["session", "work", "sess-arch"], {
+      id: "sess-arch",
+      title: "归档旧对话",
+      archived: true,
+    });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const unarchiveSession = vi.fn().mockResolvedValue(undefined);
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const redirectSession = vi.fn().mockResolvedValue("redirected");
+
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    type Props = { busy: boolean; taskId: string };
+    const { result, rerender } = renderHook(
+      ({ busy, taskId }: Props) =>
+        useDetailSendQueue({
+          queueKey: `work:${taskId}`,
+          taskId,
+          ownerProfile: "work",
+          runtimeSessionId: `gw-${taskId}`,
+          runtimeIsBusy: busy,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          unarchiveSession,
+          submitPayload,
+          redirectSession,
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      { initialProps: { busy: false, taskId: "sess-arch" }, wrapper },
+    );
+
+    expect(result.current.isArchived).toBe(true);
+    expect(unarchiveSession).not.toHaveBeenCalled();
+
+    // Direct idle send starts a turn (busy: false -> true) -> auto-unarchive fires once
+    await act(async () => {
+      rerender({ busy: true, taskId: "sess-arch" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(1);
+    expect(unarchiveSession).toHaveBeenCalledWith({ id: "sess-arch", profile: "work" });
+    expect(result.current.isArchived).toBe(false);
+    expect((qc.getQueryData(["session", "work", "sess-arch"]) as { archived?: boolean })?.archived).toBe(false);
+    expect(invalidateSpy).toHaveBeenCalled();
+
+    // Switching to an active (non-archived) session must never call unarchive
+    qc.setQueryData(["session", "work", "sess-live"], {
+      id: "sess-live",
+      title: "活跃对话",
+      archived: false,
+    });
+    await act(async () => {
+      rerender({ busy: false, taskId: "sess-live" });
+    });
+    await act(async () => {
+      rerender({ busy: true, taskId: "sess-live" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("1.12c: auto-unarchives on queued drain and surfaces unarchive error without blocking message submission", async () => {
+    const unarchiveSession = vi.fn().mockRejectedValue(new Error("archive api timeout"));
+    const submitPayload = vi.fn().mockResolvedValue(undefined);
+    const entry = enqueueQueuedPrompt(
+      QUEUE_KEY,
+      {
+        text: "reply to archived session",
+        attachments: [],
+        ownerProfile: "test-profile",
+        routeToken: "rt1:11111111111111111111111111111111",
+      },
+      7000,
+    )!;
+    trackedIds.push(entry.id);
+
+    const { result } = renderHook(() =>
+      useDetailSendQueue({
+        queueKey: QUEUE_KEY,
+        taskId: "sess-q",
+        ownerProfile: "test-profile",
+        runtimeSessionId: "gw-q",
+        runtimeIsBusy: false,
+        normalCompletions: 0,
+        enabledSkillNames: [],
+        currentRouteToken: "rt1:11111111111111111111111111111111",
+        isArchived: true,
+        unarchiveSession,
+        submitPayload,
+        redirectSession: vi.fn().mockResolvedValue("rejected"),
+        timelineRef: { current: null },
+        onPrefillQueuedEntry: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      result.current.onQueueSendNow(entry.id);
+    });
+
+    expect(unarchiveSession).toHaveBeenCalledWith({ id: "sess-q", profile: "test-profile" });
+    expect(submitPayload).toHaveBeenCalledTimes(1);
+    expect(result.current.queuedPrompts).toHaveLength(0);
+    expect(result.current.unarchiveError).toContain("恢复已归档对话失败");
+  });
+
+  it("P0-4: isSessionArchivedInCache stays strictly profile-scoped and never mistakes active sessions for archived sibling-profile duplicates", () => {
+    const prevRuntime = (window as any).__HERMES_RUNTIME__;
+    (window as any).__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      currentProfile: "default",
+    };
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      // Sibling profile "work" has an archived session with the same id "dup-1"
+      qc.setQueryData(["sessions", "work", 50, 0, "all"], {
+        sessions: [{ id: "dup-1", profile: "work", archived: true }],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      });
+      // Active profile "default" has no archived marker for "dup-1"
+      expect(isSessionArchivedInCache(qc, "dup-1", "default")).toBe(false);
+      expect(isSessionArchivedInCache(qc, "dup-1", "work")).toBe(true);
+
+      // Even if a stale "all" cache in "work" says archived:true, presence in "work" active list proves live
+      qc.setQueryData(["sessions", "work", 50, 0, "active"], {
+        sessions: [{ id: "dup-1", profile: "work", archived: false }],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      });
+      expect(isSessionArchivedInCache(qc, "dup-1", "work")).toBe(false);
+    } finally {
+      (window as any).__HERMES_RUNTIME__ = prevRuntime;
+    }
+  });
+
+  it("P1-2: reactively tracks re-archiving via query cache subscription and guards stale cross-session unarchive settlement", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["session", "work", "sess-re"], {
+      id: "sess-re",
+      title: "可二次归档对话",
+      archived: false,
+    });
+    let rejectSlowUnarchive!: (err: Error) => void;
+    const unarchiveSession = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectSlowUnarchive = reject;
+          }),
+      );
+
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    type Props = { busy: boolean; taskId: string };
+    const { result, rerender } = renderHook(
+      ({ busy, taskId }: Props) =>
+        useDetailSendQueue({
+          queueKey: `work:${taskId}`,
+          taskId,
+          ownerProfile: "work",
+          runtimeSessionId: `gw-${taskId}`,
+          runtimeIsBusy: busy,
+          normalCompletions: 0,
+          enabledSkillNames: [],
+          unarchiveSession,
+          submitPayload: vi.fn().mockResolvedValue(undefined),
+          redirectSession: vi.fn().mockResolvedValue("redirected"),
+          timelineRef: { current: null },
+          onPrefillQueuedEntry: vi.fn(),
+        }),
+      { initialProps: { busy: false, taskId: "sess-re" }, wrapper },
+    );
+
+    expect(result.current.isArchived).toBe(false);
+
+    // 1. Archive cache updates after mount -> isArchived flips reactively to true, send restores it
+    act(() => {
+      qc.setQueryData(["session", "work", "sess-re"], {
+        id: "sess-re",
+        title: "可二次归档对话",
+        archived: true,
+      });
+    });
+    expect(result.current.isArchived).toBe(true);
+
+    await act(async () => {
+      rerender({ busy: true, taskId: "sess-re" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(1);
+    expect(result.current.isArchived).toBe(false);
+
+    // 2. Session settles and gets archived a second time -> next send auto-unarchives again;
+    //    if user switches to sess-other before the slow failure settles, sess-other stays clean!
+    rerender({ busy: false, taskId: "sess-re" });
+    act(() => {
+      qc.setQueryData(["session", "work", "sess-re"], {
+        id: "sess-re",
+        title: "可二次归档对话",
+        archived: true,
+      });
+    });
+    expect(result.current.isArchived).toBe(true);
+
+    act(() => {
+      rerender({ busy: true, taskId: "sess-re" });
+    });
+    expect(unarchiveSession).toHaveBeenCalledTimes(2);
+
+    // Switch to another session while sess-re's unarchive is still pending
+    rerender({ busy: false, taskId: "sess-other" });
+    expect(result.current.isUnarchiving).toBe(false);
+
+    await act(async () => {
+      rejectSlowUnarchive(new Error("late failure for sess-re"));
+      await Promise.resolve();
+    });
+    expect(result.current.unarchiveError).toBeUndefined();
+    expect(result.current.isUnarchiving).toBe(false);
   });
 });
