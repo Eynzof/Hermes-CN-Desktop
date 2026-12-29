@@ -450,6 +450,12 @@ function resolveLocalLicenseBuffer(k, entriesDir, existingFiles) {
   );
 }
 
+function parseOptionalBool(val, context) {
+  if (val === undefined) return false;
+  if (typeof val === "boolean") return val;
+  throw new Error(`${context}: expected boolean for "local", got ${JSON.stringify(val)}`);
+}
+
 function parseManifestStrict(manifestPath) {
   assertNotSymlink(manifestPath, manifestPath);
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -469,6 +475,7 @@ function parseManifestStrict(manifestPath) {
     if (!s || typeof s !== "object" || !validSkillName(s.name)) {
       throw new Error(`manifest.json contains invalid skill name "${String(s?.name)}"`);
     }
+    parseOptionalBool(s.local, `manifest.json skill "${s.name}"`);
     const lower = s.name.toLowerCase();
     if (seenLower.has(lower)) {
       throw new Error(`manifest.json contains duplicate skill name "${s.name}"`);
@@ -489,7 +496,11 @@ export function readSources(options = {}) {
   const skills = [];
   for (const s of src.sources) {
     assertAllowedLicense(s.license, s.repo || "<unknown repo>");
+    const isLocalSource = parseOptionalBool(s.local, `sources.json source "${s.repo || "<unknown>"}"`);
     for (const k of s.skills || []) {
+      if (k.local !== undefined) {
+        parseOptionalBool(k.local, `sources.json skill "${k.name || "<unknown>"}"`);
+      }
       skills.push({
         repo: s.repo,
         commit: s.commit,
@@ -508,8 +519,8 @@ export function readSources(options = {}) {
             }
           : {}),
         ...(Array.isArray(s.license?.notice) ? { notice: s.license.notice } : {}),
-        ...(s.local ? { local: true } : {}),
-        ...(s.local && k.url ? { url: k.url } : {}),
+        ...(isLocalSource ? { local: true } : {}),
+        ...(isLocalSource && k.url ? { url: k.url } : {}),
       });
     }
   }
@@ -978,7 +989,7 @@ export function checkBundle(options = {}) {
       problems.push(`${k.name}: present in sources.json but missing from manifest.json`);
       continue;
     }
-    if (Boolean(m.local) !== Boolean(k.local)) {
+    if (parseOptionalBool(m.local, `${k.name}.local`) !== parseOptionalBool(k.local, `${k.name}.local`)) {
       problems.push(`${k.name}.local: sources.json and manifest.json disagree`);
     }
     for (const f of ["repo", "commit", "dir", "category", "hint"]) {
@@ -1066,8 +1077,9 @@ export function checkBundle(options = {}) {
         problems.push(`${k.name}: declared notice file ${noticePath} missing from manifest`);
       }
       const absNotice = join(vendorDir, k.name, ...noticePath.split("/"));
-      if (!existsSync(absNotice)) {
-        problems.push(`${k.name}: declared notice file ${noticePath} missing on disk`);
+      const st = lstatOrNull(absNotice);
+      if (!st || !st.isFile() || st.isSymbolicLink() || st.size === 0) {
+        problems.push(`${k.name}: declared notice file ${noticePath} missing or empty on disk`);
       }
     }
   }
@@ -1167,9 +1179,17 @@ export function checkBundle(options = {}) {
       files.push({ path: f.path, data });
     }
 
-    if (!listedSet.has("SKILL.md")) problems.push(`${m.name}: missing SKILL.md`);
-    if (!listedSet.has(m.licenseFile)) {
-      problems.push(`${m.name}: missing license file ${m.licenseFile}`);
+    try {
+      assertCompleteSkillFiles(
+        {
+          name: m.name,
+          license: { file: m.licenseFile },
+          notice: Array.isArray(m.notice) ? m.notice : [],
+        },
+        files,
+      );
+    } catch (e) {
+      problems.push(e.message);
     }
     if (contentHash(files) !== m.hash) {
       problems.push(`${m.name}: contentHash mismatch`);
@@ -1184,7 +1204,7 @@ export function checkBundle(options = {}) {
 }
 
 function assertUpstreamPinUnchanged(k, m) {
-  if (Boolean(m.local) !== Boolean(k.local)) {
+  if (parseOptionalBool(m.local, `${k.name}.local`) !== parseOptionalBool(k.local, `${k.name}.local`)) {
     throw new Error(`${k.name}: local flag changed; run full vendor instead of --sync-local`);
   }
   const checks = [
@@ -1228,6 +1248,18 @@ export function syncLocalBundle(options = {}) {
 
   if (only && !sources.some((k) => k.name === only && (k.local || k.entry))) {
     throw new Error(`no local or composite entry skill named "${only}"`);
+  }
+
+  // Pre-check that every non-local skill already exists in manifest.json before touching disk.
+  for (const k of sources) {
+    if (!k.local && (!only || k.name === only)) {
+      if (!byName.has(k.name)) {
+        throw new Error(
+          `${k.name}: remote skill not yet vendored; run full 'node scripts/vendor-curated-skills.mjs' before --sync-local`,
+        );
+      }
+      assertUpstreamPinUnchanged(k, byName.get(k.name));
+    }
   }
 
   for (const name of byName.keys()) {
@@ -1400,11 +1432,19 @@ export function syncLocalBundle(options = {}) {
         preserveTxnRoot = true;
       }
     }
-    if (prevManifestRaw !== null && existsSync(manifestPath)) {
-      try {
-        if (readFileSync(manifestPath, "utf8") !== prevManifestRaw) {
-          writeFileAtomicExclusive(manifestPath, prevManifestRaw);
+    if (prevManifestRaw !== null) {
+      if (existsSync(manifestPath)) {
+        try {
+          if (readFileSync(manifestPath, "utf8") !== prevManifestRaw) {
+            writeFileAtomicExclusive(manifestPath, prevManifestRaw);
+          }
+        } catch {
+          preserveTxnRoot = true;
         }
+      }
+    } else if (lstatOrNull(manifestPath) !== null) {
+      try {
+        rmSync(manifestPath, { force: true });
       } catch {
         preserveTxnRoot = true;
       }

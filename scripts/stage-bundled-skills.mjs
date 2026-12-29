@@ -79,11 +79,27 @@ function isDirectory(path) {
   }
 }
 
-function isSymlink(path) {
+function lstatOrNull(path) {
   try {
-    return lstatSync(path).isSymbolicLink();
+    return lstatSync(path);
   } catch {
-    return false;
+    return null;
+  }
+}
+
+function isSymlink(path) {
+  const st = lstatOrNull(path);
+  return Boolean(st && st.isSymbolicLink());
+}
+
+function assertMissingOrRealDirectory(path, label) {
+  const st = lstatOrNull(path);
+  if (!st) return;
+  if (st.isSymbolicLink()) {
+    throw new Error(`${label} must not be a symlink: ${path}`);
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`${label} exists and is not a directory: ${path}`);
   }
 }
 
@@ -242,11 +258,28 @@ function copyFilteredDir(srcDir, dstDir) {
   });
 }
 
-function swapDirAtomic(stagedDir, outDir, backupDir) {
-  if (isSymlink(outDir)) {
-    throw new Error(`output directory must not be a symlink: ${outDir}`);
+function copyCoreNoSymlinks(srcDir, dstDir) {
+  cpSync(srcDir, dstDir, {
+    recursive: true,
+    filter: (src) => {
+      if (isSymlink(src)) {
+        throw new Error(`refusing to stage symlink in core skills source: ${src}`);
+      }
+      return true;
+    },
+  });
+}
+
+function writeExclusiveGeneratedFile(path, content, rootDir) {
+  if (lstatOrNull(path) !== null) {
+    throw new Error(`refusing to overwrite existing path at ${relative(rootDir, path)}`);
   }
-  if (existsSync(outDir)) {
+  writeFileSync(path, content, { flag: "wx" });
+}
+
+function swapDirAtomic(stagedDir, outDir, backupDir) {
+  assertMissingOrRealDirectory(outDir, "output directory");
+  if (lstatOrNull(outDir) !== null) {
     renameSync(outDir, backupDir);
     try {
       renameSync(stagedDir, outDir);
@@ -285,9 +318,7 @@ export function stageBundledSkills(options = {}) {
   if (isSymlink(sourceSkills)) {
     throw new Error(`core skills source must not be a symlink: ${sourceSkills}`);
   }
-  if (isSymlink(outDir)) {
-    throw new Error(`output directory must not be a symlink: ${outDir}`);
-  }
+  assertMissingOrRealDirectory(outDir, "output directory");
   if (pathsOverlap(sourceSkills, outDir)) {
     throw new Error(`source skills and output directory overlap: ${sourceSkills} vs ${outDir}`);
   }
@@ -328,9 +359,7 @@ export function stageBundledSkills(options = {}) {
   }
 
   const outParent = dirname(outDir);
-  if (isSymlink(outParent)) {
-    throw new Error(`output parent directory must not be a symlink: ${outParent}`);
-  }
+  assertMissingOrRealDirectory(outParent, "output parent directory");
   mkdirSync(outParent, { recursive: true });
 
   // Build the entire staged tree in a private sibling temp dir and validate all conflicts
@@ -341,7 +370,7 @@ export function stageBundledSkills(options = {}) {
   let preserveTxn = false;
 
   try {
-    cpSync(sourceSkills, stagedOut, { recursive: true });
+    copyCoreNoSymlinks(sourceSkills, stagedOut);
 
     const coreIndex = indexSkillsTree(stagedOut);
     const stagedCurated = [];
@@ -353,11 +382,9 @@ export function stageBundledSkills(options = {}) {
       const vendorDir = join(curatedDir, "vendor");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       const curatedOutRoot = join(stagedOut, curatedSubdir);
-      if (isSymlink(curatedOutRoot)) {
-        throw new Error(`curated target directory is a symlink: ${curatedOutRoot}`);
-      }
+      assertMissingOrRealDirectory(curatedOutRoot, "curated target directory");
       const outManifestPath = join(curatedOutRoot, "manifest.json");
-      if (existsSync(outManifestPath)) {
+      if (lstatOrNull(outManifestPath) !== null) {
         throw new Error(
           `refusing to overwrite existing Core file at ${relative(stagedOut, outManifestPath)}`,
         );
@@ -381,7 +408,7 @@ export function stageBundledSkills(options = {}) {
         const conflictByFm = lowerFm ? coreIndex.byLowerName.get(lowerFm) : undefined;
         const dstSkillDir = join(curatedOutRoot, skill.name);
 
-        if (conflictByName || conflictByFm || existsSync(dstSkillDir)) {
+        if (conflictByName || conflictByFm || lstatOrNull(dstSkillDir) !== null) {
           const corePath = conflictByName || conflictByFm || relative(stagedOut, dstSkillDir);
           skippedConflicts.push({
             name: skill.name,
@@ -414,9 +441,10 @@ export function stageBundledSkills(options = {}) {
         });
       }
 
-      writeFileSync(
+      writeExclusiveGeneratedFile(
         outManifestPath,
         `${JSON.stringify({ version: manifest.version ?? 1, skills: stagedManifestSkills }, null, 2)}\n`,
+        stagedOut,
       );
       curatedManifestWritten = `${curatedSubdir}/manifest.json`;
     }
@@ -444,12 +472,13 @@ export function stageBundledSkills(options = {}) {
       },
     };
 
-    writeFileSync(
+    writeExclusiveGeneratedFile(
       join(stagedOut, "staged-sources.json"),
       `${JSON.stringify(provenance, null, 2)}\n`,
+      stagedOut,
     );
 
-    writeFileSync(
+    writeExclusiveGeneratedFile(
       join(stagedOut, "README.generated.txt"),
       [
         "Generated by scripts/stage-bundled-skills.mjs.",
@@ -465,6 +494,7 @@ export function stageBundledSkills(options = {}) {
       ]
         .filter(Boolean)
         .join("\n"),
+      stagedOut,
     );
 
     try {

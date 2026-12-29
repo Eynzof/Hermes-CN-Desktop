@@ -52,6 +52,8 @@ pub const TXN_ROOT_DIR: &str = ".skills-bundled-txn";
 const BACKUPS_SUBDIR: &str = "backups";
 const INTENTS_SUBDIR: &str = "intents";
 const MAX_FILE_BYTES: usize = 300_000;
+/// Maximum allowed `manifest.json` size (2 MiB) to prevent unbounded memory reads.
+pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum total size across all skills in a curated bundle (6 MB), matching vendor script.
 pub const MAX_TOTAL_BYTES: usize = 6_000_000;
 /// Streaming read ceiling per on-disk file while computing `hash_dir` (prevents OOM on huge user files).
@@ -153,6 +155,10 @@ struct BackupMeta {
     expected_hash: String,
     #[serde(default)]
     new_hash: String,
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    reclaimed: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -162,6 +168,8 @@ struct RetireIntent {
     skill: String,
     expected_hash: String,
     trash_path: String,
+    #[serde(default)]
+    backup_dir: String,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize)]
@@ -461,11 +469,21 @@ pub fn load_bundle_from_dir(
         }
     }
 
-    let raw = match std::fs::read_to_string(manifest_path) {
-        Ok(text) => text,
+    let raw_bytes = match read_file_bounded(manifest_path, MAX_MANIFEST_BYTES) {
+        Ok(bytes) => bytes,
         Err(err) => {
             errors.push(format!(
                 "failed to read manifest {}: {err}",
+                manifest_path.display()
+            ));
+            return Err(errors);
+        }
+    };
+    let raw = match String::from_utf8(raw_bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            errors.push(format!(
+                "manifest {} is not valid UTF-8: {err}",
                 manifest_path.display()
             ));
             return Err(errors);
@@ -618,6 +636,14 @@ pub fn load_bundle_from_dir(
                 skill_ok = false;
                 break;
             }
+            let remaining_budget = MAX_TOTAL_BYTES.saturating_sub(total_bytes);
+            if f.bytes > remaining_budget {
+                errors.push(format!(
+                    "total curated bundle size would exceed limit {MAX_TOTAL_BYTES} at {}/{}",
+                    m.name, f.path
+                ));
+                return Err(errors);
+            }
             let abs = match assert_no_symlink_components(&skill_dir, &f.path) {
                 Ok(p) => p,
                 Err(err) => {
@@ -639,9 +665,17 @@ pub fn load_bundle_from_dir(
                     break;
                 }
             }
-            let data = match read_file_bounded(&abs, MAX_FILE_BYTES) {
+            let read_cap = MAX_FILE_BYTES.min(remaining_budget);
+            let data = match read_file_bounded(&abs, read_cap) {
                 Ok(bytes) => bytes,
                 Err(err) => {
+                    if read_cap < MAX_FILE_BYTES && err.contains("byte file cap") {
+                        errors.push(format!(
+                            "total curated bundle size exceeds limit {MAX_TOTAL_BYTES} while reading {}/{}",
+                            m.name, f.path
+                        ));
+                        return Err(errors);
+                    }
                     errors.push(format!("skill {}/{}: {err}", m.name, f.path));
                     skill_ok = false;
                     break;
@@ -1025,26 +1059,54 @@ fn meta_json(skill: &BundledSkill, now_ms: u64) -> String {
     .unwrap_or_default()
 }
 
-/// Returns `true` ONLY when `dest` carries valid `.hermes-bundled-skill.json` proving it was
-/// originally installed by us for THIS exact `(name, repo)` and matches `disk_hash`.
-fn untouched_bundled_meta(dest: &Path, skill: &BundledSkill, disk_hash: &str) -> bool {
+enum BundledMetaMatch {
+    Matched,
+    Foreign,
+    IoError(String),
+}
+
+/// Checks whether `dest` carries valid `.hermes-bundled-skill.json` proving it was originally
+/// installed by us for THIS exact `(name, repo)` and matches `disk_hash`.
+///
+/// Distinguishes transient I/O errors from genuine absence/mismatch so an unreadable metadata
+/// file defers reconciliation rather than permanently marking a managed skill `released`.
+fn check_bundled_meta(dest: &Path, skill: &BundledSkill, disk_hash: &str) -> BundledMetaMatch {
     let meta_path = dest.join(META_FILE);
-    let Ok(meta_stat) = std::fs::symlink_metadata(&meta_path) else {
-        return false;
+    let meta_stat = match std::fs::symlink_metadata(&meta_path) {
+        Ok(st) => st,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return BundledMetaMatch::Foreign,
+        Err(err) => {
+            return BundledMetaMatch::IoError(format!(
+                "failed to inspect {}: {err}",
+                meta_path.display()
+            ));
+        }
     };
     if meta_stat.file_type().is_symlink() || !meta_stat.is_file() {
-        return false;
+        return BundledMetaMatch::Foreign;
     }
-    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
-        return false;
+    let raw = match std::fs::read_to_string(&meta_path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return BundledMetaMatch::Foreign,
+        Err(err) => {
+            return BundledMetaMatch::IoError(format!(
+                "failed to read {}: {err}",
+                meta_path.display()
+            ));
+        }
     };
     let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
+        return BundledMetaMatch::Foreign;
     };
-    meta.get("source").and_then(|v| v.as_str()) == Some("bundled")
+    if meta.get("source").and_then(|v| v.as_str()) == Some("bundled")
         && meta.get("name").and_then(|v| v.as_str()) == Some(skill.name.as_str())
         && meta.get("repo").and_then(|v| v.as_str()) == Some(skill.repo.as_str())
         && meta.get("bundledHash").and_then(|v| v.as_str()) == Some(disk_hash)
+    {
+        BundledMetaMatch::Matched
+    } else {
+        BundledMetaMatch::Foreign
+    }
 }
 
 fn refresh_meta_if_stale(
@@ -1054,9 +1116,13 @@ fn refresh_meta_if_stale(
 ) -> Result<bool, String> {
     let path = skills_root.join(&skill.name).join(META_FILE);
     assert_not_symlink(&path)?;
-    let old: Option<serde_json::Value> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok());
+    let old: Option<serde_json::Value> = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(format!("failed to read {}: {err}", path.display()));
+        }
+    };
     let strip_ts = |v: &serde_json::Value| {
         let mut cloned = v.clone();
         if let Some(obj) = cloned.as_object_mut() {
@@ -1083,256 +1149,727 @@ fn txn_root_for(skills_root: &Path, state_dir: &Path) -> PathBuf {
     skills_root.parent().unwrap_or(state_dir).join(TXN_ROOT_DIR)
 }
 
-struct ParsedBackup {
+struct PendingBackupCleanup {
     skill: String,
-    new_hash: String,
+    expected_hash: String,
     payload_path: PathBuf,
     container_path: PathBuf,
 }
 
-/// Parses either a structured backup (`<backups_root>/<txn>/meta.json` + `payload/`) or a legacy
-/// `<skill_name>.old.<token>` backup (split from the RIGHT so skill names like `demo.old` work).
-fn parse_backup_entry(entry_path: &Path) -> Result<ParsedBackup, String> {
+enum BackupEntryKind {
+    /// Empty or metadata-only unstarted/finished structured backup shell safe to remove.
+    EmptyShell(PathBuf),
+    Payload {
+        kind: String,
+        skill: String,
+        expected_hash: String,
+        new_hash: String,
+        repo: String,
+        reclaimed: bool,
+        payload_path: PathBuf,
+        container_path: PathBuf,
+    },
+}
+
+/// Parses an entry under `<txn_root>/backups/` by filename convention first so a legacy
+/// `<skill>.old.<token>` directory containing its own `meta.json` is never misparsed as a
+/// structured transaction container, and empty/unstarted transaction shells are cleaned safely.
+fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
     assert_not_symlink(entry_path)?;
-    let meta_path = entry_path.join("meta.json");
-    let payload_path = entry_path.join("payload");
-    if std::fs::symlink_metadata(&meta_path).is_ok() {
-        assert_not_symlink(&meta_path)?;
-        assert_not_symlink(&payload_path)?;
-        let raw = std::fs::read_to_string(&meta_path)
-            .map_err(|e| format!("failed to read backup meta {}: {e}", meta_path.display()))?;
-        let parsed: BackupMeta = serde_json::from_str(&raw)
-            .map_err(|e| format!("invalid backup meta {}: {e}", meta_path.display()))?;
-        if !valid_skill_name(&parsed.skill) || !payload_path.is_dir() {
-            return Err(format!(
-                "invalid backup container {}; preserving untouched",
-                entry_path.display()
-            ));
-        }
-        return Ok(ParsedBackup {
-            skill: parsed.skill,
-            new_hash: parsed.new_hash,
-            payload_path,
-            container_path: entry_path.to_path_buf(),
-        });
-    }
     let fname = entry_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or_else(|| format!("invalid backup path {}", entry_path.display()))?;
-    let Some((skill_name, _token)) = fname.rsplit_once(".old.") else {
+
+    // 1. Legacy `<skill_name>.old.<token>` (split from RIGHT so names like `demo.old` work).
+    if let Some((skill_name, _token)) = fname.rsplit_once(".old.") {
+        if !valid_skill_name(skill_name) || !entry_path.is_dir() {
+            return Err(format!(
+                "invalid legacy backup entry {}; preserving untouched",
+                entry_path.display()
+            ));
+        }
+        return Ok(BackupEntryKind::Payload {
+            kind: "upgrade".to_string(),
+            skill: skill_name.to_string(),
+            expected_hash: String::new(),
+            new_hash: String::new(),
+            repo: String::new(),
+            reclaimed: false,
+            payload_path: entry_path.to_path_buf(),
+            container_path: entry_path.to_path_buf(),
+        });
+    }
+
+    // 2. Structured `<backups_root>/{upgrade,retire}-<token>/`.
+    if !fname.starts_with("upgrade-") && !fname.starts_with("retire-") {
         return Err(format!(
             "unrecognized backup entry {}; preserving untouched",
             entry_path.display()
         ));
-    };
-    if !valid_skill_name(skill_name) || !entry_path.is_dir() {
+    }
+    if !entry_path.is_dir() {
         return Err(format!(
-            "invalid legacy backup entry {}; preserving untouched",
+            "backup entry {} is not a directory; preserving untouched",
             entry_path.display()
         ));
     }
-    Ok(ParsedBackup {
-        skill: skill_name.to_string(),
-        new_hash: String::new(),
-        payload_path: entry_path.to_path_buf(),
+
+    let mut child_names: Vec<String> = Vec::new();
+    let rd = std::fs::read_dir(entry_path)
+        .map_err(|e| format!("failed to read backup dir {}: {e}", entry_path.display()))?;
+    for item in rd {
+        let item = item
+            .map_err(|e| format!("failed to inspect backup dir {}: {e}", entry_path.display()))?;
+        child_names.push(item.file_name().to_string_lossy().into_owned());
+    }
+
+    // Crashed immediately after `create_dir` (or mid-temp write of `meta.json`) before moving `payload`.
+    if child_names.is_empty() || child_names.iter().all(|n| n.starts_with(".tmp-")) {
+        return Ok(BackupEntryKind::EmptyShell(entry_path.to_path_buf()));
+    }
+
+    let meta_path = entry_path.join("meta.json");
+    let payload_path = entry_path.join("payload");
+    assert_not_symlink(&meta_path)?;
+    let raw = std::fs::read_to_string(&meta_path)
+        .map_err(|e| format!("failed to read backup meta {}: {e}", meta_path.display()))?;
+    let parsed: BackupMeta = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid backup meta {}: {e}", meta_path.display()))?;
+    if (parsed.kind != "upgrade" && parsed.kind != "retire") || !valid_skill_name(&parsed.skill) {
+        return Err(format!(
+            "invalid backup metadata in {}; preserving untouched",
+            entry_path.display()
+        ));
+    }
+
+    // Metadata-only shell (crashed right before quarantine rename or right after payload moved away).
+    if child_names.len() == 1 && child_names[0] == "meta.json" {
+        return Ok(BackupEntryKind::EmptyShell(entry_path.to_path_buf()));
+    }
+
+    assert_not_symlink(&payload_path)?;
+    if !payload_path.is_dir() {
+        return Err(format!(
+            "backup container {} missing payload directory; preserving untouched",
+            entry_path.display()
+        ));
+    }
+
+    Ok(BackupEntryKind::Payload {
+        kind: parsed.kind,
+        skill: parsed.skill,
+        expected_hash: parsed.expected_hash,
+        new_hash: parsed.new_hash,
+        repo: parsed.repo,
+        reclaimed: parsed.reclaimed,
+        payload_path,
         container_path: entry_path.to_path_buf(),
     })
 }
 
-/// Recovers interrupted retirement intents and interrupted upgrade backups BEFORE classifying
-/// any skills. Returns the set of skill names whose recovery could not be safely resolved so
-/// `seed_at` skips them instead of miswriting `deleted` or overwriting user data.
+/// Safely disposes of an obsolete backup container.
+///
+/// Invariant: NEVER calls `remove_dir_all` on a backup payload unless `hash_dir(payload)` still
+/// equals `expected_hash` at disposal time. Any payload whose content differs (e.g. a late write
+/// via an open file descriptor) or is unreadable is preserved under
+/// `<state_dir>/.trash/<skill>-recovered-<ts>` instead of being discarded.
+fn dispose_backup_safely(
+    cleanup: &PendingBackupCleanup,
+    state_dir: &Path,
+    now_ms: u64,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(&cleanup.payload_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if cleanup.container_path != cleanup.payload_path
+                && std::fs::symlink_metadata(&cleanup.container_path).is_ok()
+            {
+                std::fs::remove_dir_all(&cleanup.container_path).map_err(|e| {
+                    format!(
+                        "failed to clean empty backup container {}: {e}",
+                        cleanup.container_path.display()
+                    )
+                })?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(format!(
+            "failed to inspect backup payload {}: {err}",
+            cleanup.payload_path.display()
+        )),
+        Ok(meta) => {
+            let matches_expected = !meta.file_type().is_symlink()
+                && meta.is_dir()
+                && is_valid_hex(&cleanup.expected_hash, 64)
+                && hash_dir(&cleanup.payload_path).as_deref()
+                    == Some(cleanup.expected_hash.as_str());
+            if matches_expected {
+                std::fs::remove_dir_all(&cleanup.container_path).map_err(|e| {
+                    format!(
+                        "failed to remove verified backup {}: {e}",
+                        cleanup.container_path.display()
+                    )
+                })?;
+                return Ok(());
+            }
+
+            // Payload differs from expected_hash (or hash unavailable) -> preserve in .trash!
+            let candidate =
+                pick_trash_destination(state_dir, &format!("{}-recovered", cleanup.skill), now_ms)?;
+            preserve_payload_to_trash(&cleanup.payload_path, &candidate)?;
+            log::warn!(
+                "[bundled-skills-ledger] preserved modified backup payload for {} at {}",
+                cleanup.skill,
+                candidate.display()
+            );
+            if cleanup.container_path != cleanup.payload_path {
+                let _ = std::fs::remove_dir_all(&cleanup.container_path);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn preserve_payload_to_trash(payload_path: &Path, candidate: &Path) -> Result<(), String> {
+    let trash_root = candidate
+        .parent()
+        .ok_or_else(|| format!("invalid trash destination {}", candidate.display()))?;
+    match std::fs::rename(payload_path, candidate) {
+        Ok(()) => Ok(()),
+        Err(err) if is_cross_device_error(&err) => {
+            verify_tree_has_no_special_or_symlinks(payload_path)?;
+            let src_hash = hash_dir(payload_path);
+            let tmp_copy = create_unique_dir(trash_root, ".copy-recover")?;
+            if let Err(copy_err) = copy_dir_regular_files(payload_path, &tmp_copy) {
+                let _ = std::fs::remove_dir_all(&tmp_copy);
+                return Err(format!(
+                    "cross-device backup preserve copy failed: {copy_err}"
+                ));
+            }
+            if src_hash.is_some() && hash_dir(&tmp_copy) != src_hash {
+                let _ = std::fs::remove_dir_all(&tmp_copy);
+                return Err("cross-device backup preserve hash mismatch".to_string());
+            }
+            if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
+                let _ = std::fs::remove_dir_all(&tmp_copy);
+                return Err(format!(
+                    "failed to finalize preserved backup {}: {ren_err}",
+                    candidate.display()
+                ));
+            }
+            std::fs::remove_dir_all(payload_path).map_err(|e| {
+                format!(
+                    "preserved backup at {} but failed to remove quarantine: {e}",
+                    candidate.display()
+                )
+            })?;
+            Ok(())
+        }
+        Err(err) => Err(format!(
+            "failed to preserve backup payload {} into {}: {err}",
+            payload_path.display(),
+            candidate.display()
+        )),
+    }
+}
+
+enum RecoveryOutcome {
+    Ready(HashSet<String>),
+    /// An unattributable recovery error occurred (we cannot safely determine which skills were
+    /// affected), so the caller MUST abort this reconciliation round without classifying missing
+    /// or retired skills.
+    AbortRound,
+}
+
+enum TrashCheck {
+    Present,
+    Missing,
+    Invalid,
+}
+
+fn inspect_trash_target(trash_root: &Path, trash_target: &Path) -> Result<TrashCheck, String> {
+    if trash_target.parent() != Some(trash_root) {
+        return Ok(TrashCheck::Invalid);
+    }
+    match std::fs::symlink_metadata(trash_target) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => Ok(TrashCheck::Present),
+        Ok(_) => Ok(TrashCheck::Invalid),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(TrashCheck::Missing),
+        Err(err) => Err(format!(
+            "failed to inspect trash target {}: {err}",
+            trash_target.display()
+        )),
+    }
+}
+
+/// Recovers interrupted retirement intents and interrupted upgrade/retire backups BEFORE
+/// classifying any skills.
+///
+/// Guarantees:
+/// - Never swallows directory/file/stat errors: unattributable errors return `AbortRound`;
+///   skill-attributable errors add the skill to `unresolved` so it is never misclassified `deleted`.
+/// - Never resurrects retired, deleted, released, or already-upgraded skills from stale backups.
+/// - Never deletes a backup payload unless its hash still matches `expected_hash` (otherwise
+///   preserves it in `.trash/<skill>-recovered-<ts>`).
+#[allow(clippy::too_many_arguments)]
 fn recover_pending_transactions(
     skills_root: &Path,
     state_dir: &Path,
     txn_root: &Path,
+    now_ms: u64,
     ledger: &mut Ledger,
     report: &mut SeedReport,
     completed_retire_intents: &mut Vec<PathBuf>,
-    completed_upgrade_backups: &mut Vec<PathBuf>,
-) -> HashSet<String> {
+    completed_upgrade_backups: &mut Vec<PendingBackupCleanup>,
+) -> RecoveryOutcome {
     let mut unresolved = HashSet::new();
+    let mut handled_backups: HashSet<PathBuf> = HashSet::new();
     let trash_root = state_dir.join(TRASH_DIR);
+    let backups_root = txn_root.join(BACKUPS_SUBDIR);
 
-    // Phase 1: Reconcile durable retirement intents (`<txn_root>/intents/*.json`).
-    let intents_root = txn_root.join(INTENTS_SUBDIR);
-    if let Ok(Some(meta)) = assert_not_symlink(&intents_root) {
-        if meta.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(&intents_root) {
-                let mut intent_paths: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-                    .collect();
-                intent_paths.sort();
-
-                for intent_path in intent_paths {
-                    if let Err(err) = assert_not_symlink(&intent_path) {
-                        report.errors.push(err);
-                        continue;
+    // Phase 0: Clean unswapped `stage-*` directories left by crashes (always newly staged bundle
+    // copies, never user data). Surface any read_dir error instead of swallowing.
+    match assert_not_symlink(txn_root) {
+        Ok(Some(meta)) if meta.is_dir() => {
+            let rd = match std::fs::read_dir(txn_root) {
+                Ok(r) => r,
+                Err(err) => {
+                    report.errors.push(format!(
+                        "failed to inspect txn dir {}: {err}; aborting round",
+                        txn_root.display()
+                    ));
+                    return RecoveryOutcome::AbortRound;
+                }
+            };
+            for item in rd {
+                let entry = match item {
+                    Ok(e) => e,
+                    Err(err) => {
+                        report.errors.push(format!(
+                            "failed to read txn dir entry under {}: {err}; aborting round",
+                            txn_root.display()
+                        ));
+                        return RecoveryOutcome::AbortRound;
                     }
-                    let raw = match std::fs::read_to_string(&intent_path) {
-                        Ok(s) => s,
+                };
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("stage-") {
+                    match assert_not_symlink(&p) {
+                        Ok(Some(m)) if m.is_dir() => {
+                            let _ = std::fs::remove_dir_all(&p);
+                        }
+                        Ok(_) => {}
                         Err(err) => {
-                            report.errors.push(format!(
-                                "failed to read retire intent {}: {err}",
-                                intent_path.display()
-                            ));
-                            continue;
-                        }
-                    };
-                    let intent: RetireIntent = match serde_json::from_str::<RetireIntent>(&raw) {
-                        Ok(v)
-                            if v.kind == "retire"
-                                && valid_skill_name(&v.skill)
-                                && is_valid_hex(&v.expected_hash, 64) =>
-                        {
-                            v
-                        }
-                        _ => {
-                            report.errors.push(format!(
-                                "invalid retire intent {}; leaving untouched",
-                                intent_path.display()
-                            ));
-                            continue;
-                        }
-                    };
-
-                    let dest = skills_root.join(&intent.skill);
-                    let trash_target = PathBuf::from(&intent.trash_path);
-                    let trash_in_root = trash_target.parent() == Some(trash_root.as_path());
-                    let dest_kind = inspect_target(&dest);
-                    let trash_exists = trash_in_root
-                        && std::fs::symlink_metadata(&trash_target)
-                            .map(|m| !m.file_type().is_symlink() && m.is_dir())
-                            .unwrap_or(false);
-
-                    match (dest_kind, trash_exists) {
-                        (Ok(TargetKind::Missing), true) => {
-                            // Interrupted after move_to_trash succeeded and before ledger commit:
-                            // finalize retirement cleanly instead of marking `deleted`, and defer
-                            // deleting the intent file until AFTER the ledger commits cleanly.
-                            if ledger
-                                .skills
-                                .get(&intent.skill)
-                                .is_some_and(|e| e.state == "managed")
-                            {
-                                ledger.skills.remove(&intent.skill);
-                                report.trashed.push(intent.skill.clone());
-                            }
-                            completed_retire_intents.push(intent_path);
-                        }
-                        (Ok(TargetKind::Dir | TargetKind::NonDir), _) => {
-                            // Crashed before moving dest out; remove stale intent file.
-                            let _ = std::fs::remove_file(&intent_path);
-                        }
-                        (Ok(TargetKind::Missing), false) => {
-                            // Neither dest nor valid trash exists yet; backup recovery below may restore quarantine.
-                            let _ = std::fs::remove_file(&intent_path);
-                        }
-                        (Err(err), _) => {
-                            report.errors.push(format!("{}: {err}", intent.skill));
-                            unresolved.insert(intent.skill);
+                            report.errors.push(err);
+                            return RecoveryOutcome::AbortRound;
                         }
                     }
                 }
             }
         }
+        Ok(Some(_)) => {
+            report.errors.push(format!(
+                "txn path {} is not a directory; aborting round",
+                txn_root.display()
+            ));
+            return RecoveryOutcome::AbortRound;
+        }
+        Ok(None) => return RecoveryOutcome::Ready(unresolved),
+        Err(err) => {
+            report.errors.push(err);
+            return RecoveryOutcome::AbortRound;
+        }
     }
 
-    // Phase 2: Reconcile interrupted upgrade/quarantine backups (`<txn_root>/backups/*`).
-    let backups_root = txn_root.join(BACKUPS_SUBDIR);
-    let Ok(Some(meta)) = assert_not_symlink(&backups_root) else {
-        return unresolved;
-    };
-    if !meta.is_dir() {
-        return unresolved;
+    // Phase 1: Reconcile durable retirement intents (`<txn_root>/intents/*.json`).
+    let intents_root = txn_root.join(INTENTS_SUBDIR);
+    match assert_not_symlink(&intents_root) {
+        Ok(Some(meta)) if meta.is_dir() => {
+            let rd = match std::fs::read_dir(&intents_root) {
+                Ok(r) => r,
+                Err(err) => {
+                    report.errors.push(format!(
+                        "failed to inspect retire intents {}: {err}; aborting round",
+                        intents_root.display()
+                    ));
+                    return RecoveryOutcome::AbortRound;
+                }
+            };
+            let mut intent_paths: Vec<PathBuf> = Vec::new();
+            for item in rd {
+                let entry = match item {
+                    Ok(e) => e,
+                    Err(err) => {
+                        report.errors.push(format!(
+                            "failed to read retire intent entry under {}: {err}; aborting round",
+                            intents_root.display()
+                        ));
+                        return RecoveryOutcome::AbortRound;
+                    }
+                };
+                let p = entry.path();
+                if let Err(err) = assert_not_symlink(&p) {
+                    report.errors.push(err);
+                    return RecoveryOutcome::AbortRound;
+                }
+                if p.extension().and_then(|s| s.to_str()) == Some("json") {
+                    intent_paths.push(p);
+                }
+            }
+            intent_paths.sort();
+
+            for intent_path in intent_paths {
+                let raw = match std::fs::read_to_string(&intent_path) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        report.errors.push(format!(
+                            "failed to read retire intent {}: {err}; aborting round",
+                            intent_path.display()
+                        ));
+                        return RecoveryOutcome::AbortRound;
+                    }
+                };
+                let intent: RetireIntent = match serde_json::from_str::<RetireIntent>(&raw) {
+                    Ok(v)
+                        if v.kind == "retire"
+                            && valid_skill_name(&v.skill)
+                            && is_valid_hex(&v.expected_hash, 64) =>
+                    {
+                        v
+                    }
+                    _ => {
+                        report.errors.push(format!(
+                            "invalid retire intent {}; aborting round",
+                            intent_path.display()
+                        ));
+                        return RecoveryOutcome::AbortRound;
+                    }
+                };
+
+                let dest = skills_root.join(&intent.skill);
+                let dest_kind = match inspect_target(&dest) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        report.errors.push(format!("{}: {err}", intent.skill));
+                        unresolved.insert(intent.skill);
+                        continue;
+                    }
+                };
+                let trash_target = PathBuf::from(&intent.trash_path);
+                let trash_state = match inspect_trash_target(&trash_root, &trash_target) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        // Never swallow stat errors on trash_target: preserve intent & mark unresolved.
+                        report.errors.push(format!("{}: {err}", intent.skill));
+                        unresolved.insert(intent.skill);
+                        continue;
+                    }
+                };
+                let linked_backup = if !intent.backup_dir.is_empty()
+                    && !intent.backup_dir.contains('/')
+                    && !intent.backup_dir.contains('\\')
+                    && intent.backup_dir.starts_with("retire-")
+                {
+                    Some(backups_root.join(&intent.backup_dir))
+                } else {
+                    None
+                };
+
+                match (dest_kind, trash_state) {
+                    (TargetKind::Missing, TrashCheck::Present) => {
+                        // Verify trash copy is complete before finalizing retirement.
+                        if hash_dir(&trash_target).as_deref() != Some(intent.expected_hash.as_str())
+                        {
+                            report.errors.push(format!(
+                                "{}: trash target {} incomplete or modified; preserving retire intent",
+                                intent.skill,
+                                trash_target.display()
+                            ));
+                            unresolved.insert(intent.skill);
+                            continue;
+                        }
+
+                        // If a linked quarantine copy survived (e.g. crashed after cross-device
+                        // publish before removing quarantine), clean it safely now so Phase 2
+                        // never resurrects the retired skill.
+                        if let Some(ref backup_container) = linked_backup {
+                            if std::fs::symlink_metadata(backup_container).is_ok() {
+                                let cleanup = PendingBackupCleanup {
+                                    skill: intent.skill.clone(),
+                                    expected_hash: intent.expected_hash.clone(),
+                                    payload_path: backup_container.join("payload"),
+                                    container_path: backup_container.clone(),
+                                };
+                                if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms)
+                                {
+                                    report.errors.push(format!("{}: {err}", intent.skill));
+                                    unresolved.insert(intent.skill);
+                                    continue;
+                                }
+                                handled_backups.insert(backup_container.clone());
+                            }
+                        }
+
+                        if ledger
+                            .skills
+                            .get(&intent.skill)
+                            .is_some_and(|e| e.state == "managed")
+                        {
+                            ledger.skills.remove(&intent.skill);
+                            report.trashed.push(intent.skill.clone());
+                        }
+                        completed_retire_intents.push(intent_path);
+                    }
+                    (TargetKind::Dir | TargetKind::NonDir, _) => {
+                        // Skill is still present at `dest`; remove stale intent file.
+                        let _ = std::fs::remove_file(&intent_path);
+                    }
+                    (TargetKind::Missing, TrashCheck::Missing) => {
+                        // Crashed before trash move completed: if linked backup payload exists and
+                        // ledger is still `managed(expected_hash)`, Phase 2 restores it; remove
+                        // stale intent so it doesn't linger.
+                        let _ = std::fs::remove_file(&intent_path);
+                    }
+                    (_, TrashCheck::Invalid) => {
+                        report.errors.push(format!(
+                            "{}: retire intent points to invalid trash path {}; preserving intent",
+                            intent.skill, intent.trash_path
+                        ));
+                        unresolved.insert(intent.skill);
+                    }
+                }
+            }
+        }
+        Ok(Some(_)) => {
+            report.errors.push(format!(
+                "retire intents path {} is not a directory; aborting round",
+                intents_root.display()
+            ));
+            return RecoveryOutcome::AbortRound;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            report.errors.push(err);
+            return RecoveryOutcome::AbortRound;
+        }
     }
+
+    // Phase 2: Reconcile interrupted upgrade/retire backups (`<txn_root>/backups/*`).
+    match assert_not_symlink(&backups_root) {
+        Ok(Some(meta)) if meta.is_dir() => {}
+        Ok(Some(_)) => {
+            report.errors.push(format!(
+                "backups path {} is not a directory; aborting round",
+                backups_root.display()
+            ));
+            return RecoveryOutcome::AbortRound;
+        }
+        Ok(None) => return RecoveryOutcome::Ready(unresolved),
+        Err(err) => {
+            report.errors.push(err);
+            return RecoveryOutcome::AbortRound;
+        }
+    }
+
     let entries = match std::fs::read_dir(&backups_root) {
         Ok(rd) => rd,
         Err(err) => {
             report.errors.push(format!(
-                "failed to inspect upgrade backups {}: {err}",
+                "failed to inspect upgrade backups {}: {err}; aborting round",
                 backups_root.display()
             ));
-            return unresolved;
+            return RecoveryOutcome::AbortRound;
         }
     };
 
-    let mut backups: Vec<ParsedBackup> = Vec::new();
-    for entry in entries.flatten() {
+    let mut backups: Vec<BackupEntryKind> = Vec::new();
+    for item in entries {
+        let entry = match item {
+            Ok(e) => e,
+            Err(err) => {
+                report.errors.push(format!(
+                    "failed to read backup entry under {}: {err}; aborting round",
+                    backups_root.display()
+                ));
+                return RecoveryOutcome::AbortRound;
+            }
+        };
         let p = entry.path();
+        if handled_backups.contains(&p) {
+            continue;
+        }
         match parse_backup_entry(&p) {
             Ok(parsed) => backups.push(parsed),
-            Err(err) => report.errors.push(err),
+            Err(err) => {
+                // Unparseable/corrupt backup whose target skill cannot be determined -> abort round
+                // so no missing/retired classification can write a false `deleted` tombstone.
+                report.errors.push(format!("{err}; aborting round"));
+                return RecoveryOutcome::AbortRound;
+            }
         }
     }
-    backups.sort_by(|a, b| {
-        a.skill
-            .cmp(&b.skill)
-            .then_with(|| a.container_path.cmp(&b.container_path))
-    });
 
-    for backup in backups {
-        let ParsedBackup {
-            skill: skill_name,
-            new_hash,
-            payload_path,
-            container_path,
-        } = backup;
-        let dest = skills_root.join(&skill_name);
-        match inspect_target(&dest) {
-            Ok(TargetKind::Missing) => match std::fs::rename(&payload_path, &dest) {
-                Ok(()) => {
-                    if container_path != payload_path {
-                        let _ = std::fs::remove_dir_all(&container_path);
-                    }
-                    report.recovered.push(skill_name);
-                }
-                Err(err) => {
+    let mut payloads = Vec::new();
+    for item in backups {
+        match item {
+            BackupEntryKind::EmptyShell(shell) => {
+                if let Err(err) = std::fs::remove_dir_all(&shell) {
                     report.errors.push(format!(
-                        "{skill_name}: failed to recover interrupted backup {}: {err}",
-                        container_path.display()
+                        "failed to clean empty backup shell {}: {err}",
+                        shell.display()
                     ));
-                    unresolved.insert(skill_name);
                 }
-            },
+            }
+            BackupEntryKind::Payload {
+                kind,
+                skill,
+                expected_hash,
+                new_hash,
+                repo,
+                reclaimed,
+                payload_path,
+                container_path,
+            } => {
+                payloads.push((
+                    kind,
+                    skill,
+                    expected_hash,
+                    new_hash,
+                    repo,
+                    reclaimed,
+                    payload_path,
+                    container_path,
+                ));
+            }
+        }
+    }
+    payloads.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.7.cmp(&b.7)));
+
+    for (
+        kind,
+        skill_name,
+        expected_hash,
+        new_hash,
+        repo,
+        reclaimed,
+        payload_path,
+        container_path,
+    ) in payloads
+    {
+        if unresolved.contains(&skill_name) {
+            continue;
+        }
+        let dest = skills_root.join(&skill_name);
+        let cleanup = PendingBackupCleanup {
+            skill: skill_name.clone(),
+            expected_hash: expected_hash.clone(),
+            payload_path: payload_path.clone(),
+            container_path: container_path.clone(),
+        };
+        let ledger_entry = ledger.skills.get(&skill_name).cloned();
+
+        match inspect_target(&dest) {
+            Ok(TargetKind::Missing) => {
+                // Only restore to `skills_root` if the ledger proves this transaction was still
+                // active on `expected_hash` (or an unrecorded lost-ledger reclaim upgrade).
+                // Never resurrect skills that are `deleted`, `released`, retired, or already upgraded!
+                let may_restore = match &ledger_entry {
+                    Some(e) if e.state == "managed" => {
+                        expected_hash.is_empty() || e.hash == expected_hash
+                    }
+                    None if reclaimed => true,
+                    _ => false,
+                };
+                if !may_restore {
+                    if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
+                        report.errors.push(format!("{skill_name}: {err}"));
+                        unresolved.insert(skill_name);
+                    }
+                    continue;
+                }
+                match std::fs::rename(&payload_path, &dest) {
+                    Ok(()) => {
+                        if container_path != payload_path {
+                            let _ = std::fs::remove_dir_all(&container_path);
+                        }
+                        report.recovered.push(skill_name);
+                    }
+                    Err(err) => {
+                        report.errors.push(format!(
+                            "{skill_name}: failed to recover interrupted backup {}: {err}",
+                            container_path.display()
+                        ));
+                        unresolved.insert(skill_name);
+                    }
+                }
+            }
             Ok(TargetKind::Dir) => {
-                // Clean a leftover pre-upgrade backup ONLY if `dest` is proven to match either:
-                // (a) the currently committed managed ledger hash (upgrade already committed or rolled back), or
-                // (b) the recorded `new_hash` of an upgrade whose swap succeeded right before ledger commit.
-                let committed_entry = ledger
-                    .skills
-                    .get(&skill_name)
-                    .filter(|e| e.state == "managed")
-                    .cloned();
                 let dest_hash = if dest.join("SKILL.md").is_file() {
                     hash_dir(&dest)
                 } else {
                     None
                 };
-                if let Some(ref entry) = committed_entry {
-                    if dest_hash.as_deref() == Some(entry.hash.as_str()) {
-                        completed_upgrade_backups.push(container_path);
-                        continue;
+
+                // Case A: Ledger already committed this exact dest hash -> backup is obsolete;
+                // dispose ONLY if payload still matches expected_hash (else preserve in .trash).
+                if ledger_entry.as_ref().is_some_and(|e| {
+                    e.state == "managed" && dest_hash.as_deref() == Some(e.hash.as_str())
+                }) {
+                    if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
+                        report.errors.push(format!("{skill_name}: {err}"));
+                        unresolved.insert(skill_name);
                     }
-                    if is_valid_hex(&new_hash, 64)
-                        && dest_hash.as_deref() == Some(new_hash.as_str())
-                        && dest.join(META_FILE).is_file()
-                    {
-                        ledger.skills.insert(
-                            skill_name.clone(),
-                            LedgerEntry {
-                                state: "managed".into(),
-                                hash: new_hash,
-                                repo: entry.repo.clone(),
-                            },
-                        );
-                        completed_upgrade_backups.push(container_path);
-                        continue;
-                    }
+                    continue;
                 }
+
+                // Case B: Upgrade swap placed `new_hash` into `dest` right before ledger commit
+                // (covering both managed upgrades and lost-ledger reclaim upgrades).
+                let can_finalize_upgrade = kind == "upgrade"
+                    && is_valid_hex(&new_hash, 64)
+                    && dest_hash.as_deref() == Some(new_hash.as_str())
+                    && dest.join(META_FILE).is_file()
+                    && match &ledger_entry {
+                        Some(e) if e.state == "managed" => {
+                            expected_hash.is_empty() || e.hash == expected_hash
+                        }
+                        None if reclaimed => true,
+                        _ => false,
+                    };
+                if can_finalize_upgrade {
+                    let effective_repo = ledger_entry
+                        .as_ref()
+                        .map(|e| e.repo.clone())
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or(repo);
+                    ledger.skills.insert(
+                        skill_name.clone(),
+                        LedgerEntry {
+                            state: "managed".into(),
+                            hash: new_hash,
+                            repo: effective_repo,
+                        },
+                    );
+                    completed_upgrade_backups.push(cleanup);
+                    continue;
+                }
+
+                // Case C: Ledger marks skill `deleted`, `removed`, `released`, or already retired ->
+                // backup is superseded; safely dispose/preserve without touching `dest`.
+                let superseded = matches!(
+                    ledger_entry.as_ref().map(|e| e.state.as_str()),
+                    Some("deleted" | "removed" | "released")
+                ) || (ledger_entry.is_none() && !reclaimed);
+                if superseded {
+                    if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
+                        report.errors.push(format!("{skill_name}: {err}"));
+                        unresolved.insert(skill_name);
+                    }
+                    continue;
+                }
+
+                // Otherwise `dest` does not match committed hash or `new_hash` -> preserve backup
+                // untouched and keep skill unresolved so it is never overwritten or marked deleted.
                 report.errors.push(format!(
                     "{skill_name}: destination {} differs from committed ledger beside backup {}; preserving backup",
                     dest.display(),
@@ -1355,21 +1892,23 @@ fn recover_pending_transactions(
         }
     }
 
-    unresolved
+    RecoveryOutcome::Ready(unresolved)
 }
 
-#[derive(Debug, PartialEq, Eq)]
 enum UpgradeOutcome {
-    Swapped { backup_container: Option<PathBuf> },
+    Swapped {
+        backup: Option<PendingBackupCleanup>,
+    },
     UserModifiedLate,
 }
 
 /// Atomically installs a new skill (`replace = false`) or upgrades an existing skill (`replace = true`).
 ///
-/// For upgrades, `dest` is first atomically quarantined into `<backups_root>/<token>/payload` and
-/// re-hashed while static against `expected_old_hash`. If a late user edit is detected after the
+/// For upgrades, `dest` is first atomically quarantined into `<backups_root>/upgrade-<token>/payload`
+/// and re-hashed while static against `expected_old_hash`. If a late user edit is detected after the
 /// initial scan, `payload` is immediately restored to `dest` and `UpgradeOutcome::UserModifiedLate`
 /// is returned so zero user edits are ever overwritten.
+#[allow(clippy::too_many_arguments)]
 fn install_atomic(
     skills_root: &Path,
     txn_root: &Path,
@@ -1378,6 +1917,7 @@ fn install_atomic(
     now_ms: u64,
     replace: bool,
     expected_old_hash: Option<&str>,
+    reclaimed: bool,
 ) -> Result<UpgradeOutcome, String> {
     if !valid_skill_name(&skill.name) {
         return Err(format!("invalid skill name: {}", skill.name));
@@ -1402,17 +1942,20 @@ fn install_atomic(
     }
 
     let dest = skills_root.join(&skill.name);
-    let mut deferred_backup: Option<PathBuf> = None;
+    let mut deferred_backup: Option<PendingBackupCleanup> = None;
     if replace {
         assert_not_symlink(backups_root)?;
         let backup_container = create_unique_dir(backups_root, "upgrade")?;
         let backup_meta_path = backup_container.join("meta.json");
         let backup_payload = backup_container.join("payload");
+        let expected_hash_str = expected_old_hash.unwrap_or_default().to_string();
         let backup_meta = BackupMeta {
             kind: "upgrade".to_string(),
             skill: skill.name.clone(),
-            expected_hash: expected_old_hash.unwrap_or_default().to_string(),
+            expected_hash: expected_hash_str.clone(),
             new_hash: skill.hash.clone(),
+            repo: skill.repo.clone(),
+            reclaimed,
         };
         let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
         if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -1450,9 +1993,14 @@ fn install_atomic(
                 None => {
                     let restore_res = std::fs::rename(&backup_payload, &dest);
                     let _ = std::fs::remove_dir_all(&txn_stage_parent);
-                    if restore_res.is_ok() {
-                        let _ = std::fs::remove_dir_all(&backup_container);
+                    if let Err(restore_err) = restore_res {
+                        return Err(format!(
+                            "{}: quarantined copy unreadable AND restore failed: {restore_err}; backup preserved at {}",
+                            skill.name,
+                            backup_container.display()
+                        ));
                     }
+                    let _ = std::fs::remove_dir_all(&backup_container);
                     return Err(format!(
                         "{}: quarantined copy unreadable during upgrade; restored previous copy",
                         skill.name
@@ -1478,8 +2026,13 @@ fn install_atomic(
             ));
         }
 
-        // Keep backup until caller commits the updated ledger on disk.
-        deferred_backup = Some(backup_container);
+        // Keep backup until caller commits the updated ledger on disk, then re-verify hash before removing.
+        deferred_backup = Some(PendingBackupCleanup {
+            skill: skill.name.clone(),
+            expected_hash: expected_hash_str,
+            payload_path: backup_payload,
+            container_path: backup_container,
+        });
     } else if let Err(err) = std::fs::rename(&stage, &dest) {
         let _ = std::fs::remove_dir_all(&txn_stage_parent);
         return Err(format!(
@@ -1490,7 +2043,7 @@ fn install_atomic(
 
     let _ = std::fs::remove_dir_all(&txn_stage_parent);
     Ok(UpgradeOutcome::Swapped {
-        backup_container: deferred_backup,
+        backup: deferred_backup,
     })
 }
 
@@ -1579,6 +2132,14 @@ fn pick_trash_destination(state_dir: &Path, name: &str, now_ms: u64) -> Result<P
     Ok(candidate)
 }
 
+enum TrashMoveError {
+    /// Failed before `candidate` was finalized in `.trash`; caller may safely restore quarantine.
+    PreCommit(String),
+    /// `candidate` was finalized in `.trash`, but removing quarantine failed; caller MUST keep
+    /// the retire intent and MUST NOT restore quarantine back to `skills_root`.
+    PostCommitCleanup(String),
+}
+
 /// Moves a static quarantined directory into `candidate` under `<state_dir>/.trash/`.
 ///
 /// Copy-and-delete fallback runs ONLY on true cross-device errors (`EXDEV` / `ERROR_NOT_SAME_DEVICE`)
@@ -1588,42 +2149,49 @@ fn move_quarantined_to_trash(
     quarantined_payload: &Path,
     candidate: &Path,
     expected_hash: &str,
-) -> Result<(), String> {
-    let trash_root = candidate
-        .parent()
-        .ok_or_else(|| format!("invalid trash candidate {}", candidate.display()))?;
+) -> Result<(), TrashMoveError> {
+    let trash_root = candidate.parent().ok_or_else(|| {
+        TrashMoveError::PreCommit(format!("invalid trash candidate {}", candidate.display()))
+    })?;
     match std::fs::rename(quarantined_payload, candidate) {
         Ok(()) => Ok(()),
         Err(err) if is_cross_device_error(&err) => {
-            verify_tree_has_no_special_or_symlinks(quarantined_payload)?;
-            let tmp_copy = create_unique_dir(trash_root, ".copy-retire")?;
+            verify_tree_has_no_special_or_symlinks(quarantined_payload)
+                .map_err(TrashMoveError::PreCommit)?;
+            let tmp_copy =
+                create_unique_dir(trash_root, ".copy-retire").map_err(TrashMoveError::PreCommit)?;
             if let Err(copy_err) = copy_dir_regular_files(quarantined_payload, &tmp_copy) {
                 let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(format!("cross-device trash copy failed: {copy_err}"));
+                return Err(TrashMoveError::PreCommit(format!(
+                    "cross-device trash copy failed: {copy_err}"
+                )));
             }
             if hash_dir(&tmp_copy).as_deref() != Some(expected_hash) {
                 let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err("cross-device trash copy hash verification mismatch".to_string());
+                return Err(TrashMoveError::PreCommit(
+                    "cross-device trash copy hash verification mismatch".to_string(),
+                ));
             }
             if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
                 let _ = std::fs::remove_dir_all(&tmp_copy);
-                return Err(format!(
+                return Err(TrashMoveError::PreCommit(format!(
                     "failed to finalize cross-device trash {}: {ren_err}",
                     candidate.display()
-                ));
+                )));
             }
             std::fs::remove_dir_all(quarantined_payload).map_err(|e| {
-                format!(
-                    "copied to {} but failed to remove quarantine: {e}",
-                    candidate.display()
-                )
+                TrashMoveError::PostCommitCleanup(format!(
+                    "copied to {} but failed to remove quarantine {}: {e}",
+                    candidate.display(),
+                    quarantined_payload.display()
+                ))
             })?;
             Ok(())
         }
-        Err(err) => Err(format!(
+        Err(err) => Err(TrashMoveError::PreCommit(format!(
             "failed to move retired copy to trash {}: {err}",
             candidate.display()
-        )),
+        ))),
     }
 }
 
@@ -1633,21 +2201,36 @@ enum RetireOutcome {
 }
 
 /// Quarantines a retired `managed` skill on the same volume, re-hashes the static copy against
-/// `expected_hash` (restoring immediately if modified late), writes a durable intent record, and
-/// moves the static copy into `<state_dir>/.trash/<name>-<ts>`.
+/// `expected_hash` (restoring immediately if modified late), writes a durable intent record bound
+/// to the backup container, and moves the static copy into `<state_dir>/.trash/<name>-<ts>`.
+#[allow(clippy::too_many_arguments)]
 fn retire_managed_atomic(
     dest: &Path,
     state_dir: &Path,
     txn_root: &Path,
     backups_root: &Path,
     name: &str,
+    repo: &str,
     expected_hash: &str,
     now_ms: u64,
 ) -> Result<RetireOutcome, String> {
     assert_not_symlink(dest)?;
+    // Validate & prepare BOTH trash destination and intents directory BEFORE quarantining `dest`.
     let candidate = pick_trash_destination(state_dir, name, now_ms)?;
+    let intents_root = txn_root.join(INTENTS_SUBDIR);
+    assert_not_symlink(&intents_root)?;
+    std::fs::create_dir_all(&intents_root).map_err(|e| {
+        format!(
+            "failed to create intents dir {}: {e}",
+            intents_root.display()
+        )
+    })?;
 
     let backup_container = create_unique_dir(backups_root, "retire")?;
+    let backup_dir_name = backup_container
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let backup_meta_path = backup_container.join("meta.json");
     let backup_payload = backup_container.join("payload");
     let backup_meta = BackupMeta {
@@ -1655,6 +2238,8 @@ fn retire_managed_atomic(
         skill: name.to_string(),
         expected_hash: expected_hash.to_string(),
         new_hash: String::new(),
+        repo: repo.to_string(),
+        reclaimed: false,
     };
     let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -1681,50 +2266,62 @@ fn retire_managed_atomic(
             return Ok(RetireOutcome::UserModifiedLate);
         }
         None => {
-            if std::fs::rename(&backup_payload, dest).is_ok() {
-                let _ = std::fs::remove_dir_all(&backup_container);
+            if let Err(restore_err) = std::fs::rename(&backup_payload, dest) {
+                return Err(format!(
+                    "{name}: quarantined retired directory unreadable AND restore failed: {restore_err}; backup preserved at {}",
+                    backup_container.display()
+                ));
             }
+            let _ = std::fs::remove_dir_all(&backup_container);
             return Err(format!(
                 "{name}: quarantined retired directory unreadable; restored original"
             ));
         }
     }
 
-    // Persist durable retirement intent BEFORE moving into .trash so a crash before ledger write
-    // completes retirement on restart rather than recording a permanent user `deleted` tombstone.
-    let intents_root = txn_root.join(INTENTS_SUBDIR);
-    assert_not_symlink(&intents_root)?;
-    std::fs::create_dir_all(&intents_root).map_err(|e| {
-        format!(
-            "failed to create intents dir {}: {e}",
-            intents_root.display()
-        )
-    })?;
+    // Persist durable retirement intent bound to `backup_dir_name` BEFORE moving into .trash.
     let intent_path = intents_root.join(format!("retire-{}.json", next_unique_token()));
     let intent = RetireIntent {
         kind: "retire".to_string(),
         skill: name.to_string(),
         expected_hash: expected_hash.to_string(),
         trash_path: candidate.to_string_lossy().into_owned(),
+        backup_dir: backup_dir_name,
     };
     let intent_bytes = serde_json::to_vec_pretty(&intent).map_err(|e| e.to_string())?;
     if let Err(err) = write_file_atomic_exclusive(&intent_path, &intent_bytes) {
-        if std::fs::rename(&backup_payload, dest).is_ok() {
-            let _ = std::fs::remove_dir_all(&backup_container);
+        if let Err(restore_err) = std::fs::rename(&backup_payload, dest) {
+            return Err(format!(
+                "{name}: failed to persist retire intent ({err}) AND restore failed ({restore_err}); backup preserved at {}",
+                backup_container.display()
+            ));
         }
+        let _ = std::fs::remove_dir_all(&backup_container);
         return Err(err);
     }
 
-    if let Err(err) = move_quarantined_to_trash(&backup_payload, &candidate, expected_hash) {
-        let _ = std::fs::remove_file(&intent_path);
-        if std::fs::rename(&backup_payload, dest).is_ok() {
+    match move_quarantined_to_trash(&backup_payload, &candidate, expected_hash) {
+        Ok(()) => {
             let _ = std::fs::remove_dir_all(&backup_container);
+            Ok(RetireOutcome::Trashed { intent_path })
         }
-        return Err(err);
+        Err(TrashMoveError::PreCommit(err)) => {
+            let _ = std::fs::remove_file(&intent_path);
+            if let Err(restore_err) = std::fs::rename(&backup_payload, dest) {
+                return Err(format!(
+                    "{name}: {err}; rollback ALSO failed ({restore_err}); backup preserved at {}",
+                    backup_container.display()
+                ));
+            }
+            let _ = std::fs::remove_dir_all(&backup_container);
+            Err(err)
+        }
+        Err(TrashMoveError::PostCommitCleanup(err)) => {
+            // Trash copy is already committed; keep `intent_path` and `backup_container` so next
+            // boot's Phase 1 completes cleanup and ledger removal without rolling back a partial tree.
+            Err(err)
+        }
     }
-
-    let _ = std::fs::remove_dir_all(&backup_container);
-    Ok(RetireOutcome::Trashed { intent_path })
 }
 
 struct StateLockGuard {
@@ -1854,16 +2451,39 @@ pub fn seed_at(
 
     // Recover interrupted retire intents & interrupted upgrade backups BEFORE classification.
     let mut completed_retire_intents: Vec<PathBuf> = Vec::new();
-    let mut completed_upgrade_backups: Vec<PathBuf> = Vec::new();
-    let unresolved = recover_pending_transactions(
+    let mut completed_upgrade_backups: Vec<PendingBackupCleanup> = Vec::new();
+    let unresolved = match recover_pending_transactions(
         skills_root,
         state_dir,
         &txn_root,
+        now_ms,
         &mut ledger,
         &mut report,
         &mut completed_retire_intents,
         &mut completed_upgrade_backups,
-    );
+    ) {
+        RecoveryOutcome::Ready(set) => set,
+        RecoveryOutcome::AbortRound => {
+            // Persist any recovery-phase ledger updates only if needed, then abort before running
+            // any missing/retirement classification so unattributable errors never create tombstones.
+            let ledger_changed = serde_json::to_string(&ledger).unwrap_or_default() != before;
+            if ledger_changed {
+                if let Err(err) = write_ledger(&ledger_path, &ledger) {
+                    report.errors.push(err);
+                } else {
+                    for intent_path in completed_retire_intents {
+                        let _ = std::fs::remove_file(intent_path);
+                    }
+                    for cleanup in completed_upgrade_backups {
+                        if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
+                            report.errors.push(err);
+                        }
+                    }
+                }
+            }
+            return report;
+        }
+    };
 
     for skill in bundle {
         if unresolved.contains(&skill.name) {
@@ -1897,6 +2517,7 @@ pub fn seed_at(
                     now_ms,
                     false,
                     None,
+                    false,
                 ) {
                     Ok(_) => {
                         ledger
@@ -1920,6 +2541,7 @@ pub fn seed_at(
             }
             // Existing directory with no ledger entry:
             // - Reclaim ONLY when `.hermes-bundled-skill.json` proves exact `(source, name, repo, hash)`.
+            // - Transient I/O error reading metadata defers without marking `released`.
             // - Otherwise State 5: foreign same-named directory -> leave untouched & mark released.
             None => match hash_dir(&dest) {
                 None => report.errors.push(format!(
@@ -1927,63 +2549,72 @@ pub fn seed_at(
                     skill.name,
                     dest.display()
                 )),
-                Some(disk) if untouched_bundled_meta(&dest, skill, &disk) => {
-                    if disk == skill.hash {
-                        ledger
-                            .skills
-                            .insert(skill.name.clone(), make_managed(&skill.hash));
-                        report.reclaimed.push(skill.name.clone());
-                        match refresh_meta_if_stale(skills_root, skill, now_ms) {
-                            Ok(true) => report.meta_refreshed.push(skill.name.clone()),
-                            Ok(false) => {}
-                            Err(err) => report.errors.push(format!("{}: {err}", skill.name)),
-                        }
-                    } else {
-                        match install_atomic(
-                            skills_root,
-                            &txn_root,
-                            &backups_root,
-                            skill,
-                            now_ms,
-                            true,
-                            Some(&disk),
-                        ) {
-                            Ok(UpgradeOutcome::Swapped { backup_container }) => {
-                                if let Some(b) = backup_container {
-                                    completed_upgrade_backups.push(b);
+                Some(disk) => match check_bundled_meta(&dest, skill, &disk) {
+                    BundledMetaMatch::Matched => {
+                        if disk == skill.hash {
+                            ledger
+                                .skills
+                                .insert(skill.name.clone(), make_managed(&skill.hash));
+                            report.reclaimed.push(skill.name.clone());
+                            match refresh_meta_if_stale(skills_root, skill, now_ms) {
+                                Ok(true) => report.meta_refreshed.push(skill.name.clone()),
+                                Ok(false) => {}
+                                Err(err) => report.errors.push(format!("{}: {err}", skill.name)),
+                            }
+                        } else {
+                            match install_atomic(
+                                skills_root,
+                                &txn_root,
+                                &backups_root,
+                                skill,
+                                now_ms,
+                                true,
+                                Some(&disk),
+                                true,
+                            ) {
+                                Ok(UpgradeOutcome::Swapped { backup }) => {
+                                    if let Some(b) = backup {
+                                        completed_upgrade_backups.push(b);
+                                    }
+                                    ledger
+                                        .skills
+                                        .insert(skill.name.clone(), make_managed(&skill.hash));
+                                    report.reclaimed.push(skill.name.clone());
+                                    report.updated.push(skill.name.clone());
                                 }
-                                ledger
-                                    .skills
-                                    .insert(skill.name.clone(), make_managed(&skill.hash));
-                                report.reclaimed.push(skill.name.clone());
-                                report.updated.push(skill.name.clone());
+                                Ok(UpgradeOutcome::UserModifiedLate) => {
+                                    ledger.skills.insert(
+                                        skill.name.clone(),
+                                        LedgerEntry {
+                                            state: "released".into(),
+                                            hash: String::new(),
+                                            repo: skill.repo.clone(),
+                                        },
+                                    );
+                                    report.kept_user_copy.push(skill.name.clone());
+                                }
+                                Err(err) => report.errors.push(format!("{}: {err}", skill.name)),
                             }
-                            Ok(UpgradeOutcome::UserModifiedLate) => {
-                                ledger.skills.insert(
-                                    skill.name.clone(),
-                                    LedgerEntry {
-                                        state: "released".into(),
-                                        hash: String::new(),
-                                        repo: skill.repo.clone(),
-                                    },
-                                );
-                                report.kept_user_copy.push(skill.name.clone());
-                            }
-                            Err(err) => report.errors.push(format!("{}: {err}", skill.name)),
                         }
                     }
-                }
-                Some(_) => {
-                    ledger.skills.insert(
-                        skill.name.clone(),
-                        LedgerEntry {
-                            state: "released".into(),
-                            hash: String::new(),
-                            repo: skill.repo.clone(),
-                        },
-                    );
-                    report.kept_user_copy.push(skill.name.clone());
-                }
+                    BundledMetaMatch::IoError(err) => {
+                        report.errors.push(format!(
+                            "{}: {err}; deferring reclaim without releasing",
+                            skill.name
+                        ));
+                    }
+                    BundledMetaMatch::Foreign => {
+                        ledger.skills.insert(
+                            skill.name.clone(),
+                            LedgerEntry {
+                                state: "released".into(),
+                                hash: String::new(),
+                                repo: skill.repo.clone(),
+                            },
+                        );
+                        report.kept_user_copy.push(skill.name.clone());
+                    }
+                },
             },
             Some("managed") => {
                 let installed_hash = entry.map(|e| e.hash).unwrap_or_default();
@@ -2039,9 +2670,10 @@ pub fn seed_at(
                                 now_ms,
                                 true,
                                 Some(&installed_hash),
+                                false,
                             ) {
-                                Ok(UpgradeOutcome::Swapped { backup_container }) => {
-                                    if let Some(b) = backup_container {
+                                Ok(UpgradeOutcome::Swapped { backup }) => {
+                                    if let Some(b) = backup {
                                         completed_upgrade_backups.push(b);
                                     }
                                     ledger
@@ -2153,6 +2785,7 @@ pub fn seed_at(
                         &txn_root,
                         &backups_root,
                         &name,
+                        &entry.repo,
                         &entry.hash,
                         now_ms,
                     ) {
@@ -2198,17 +2831,18 @@ pub fn seed_at(
             ledger_commit_ok = false;
         }
     }
-    // Remove retirement intents & upgrade backups ONLY after the updated ledger is durably committed on disk.
+    // Remove retirement intents & safely dispose upgrade backups ONLY after ledger commits cleanly.
     if ledger_commit_ok {
         for intent_path in completed_retire_intents {
             let _ = std::fs::remove_file(intent_path);
         }
-        for backup_path in completed_upgrade_backups {
-            if let Err(err) = std::fs::remove_dir_all(&backup_path) {
+        for cleanup in completed_upgrade_backups {
+            if let Err(err) = dispose_backup_safely(&cleanup, state_dir, now_ms) {
                 log::warn!(
-                    "[bundled-skills-ledger] failed to clean committed backup {}: {err}",
-                    backup_path.display()
+                    "[bundled-skills-ledger] failed to dispose committed backup {}: {err}",
+                    cleanup.container_path.display()
                 );
+                report.errors.push(err);
             }
         }
     }

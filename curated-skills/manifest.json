@@ -325,11 +325,11 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4977,
-          "sha256": "528d2e3eb15c28bf2ecc87510927604b3ad76f5c7479a2a0722aae8609a75645"
+          "bytes": 5595,
+          "sha256": "9489bcca6556b34ca8774c39b71333f806e38618d44e8045294352b83d73ea75"
         }
       ],
-      "hash": "7e7b6a412b9cb9d953a1097ca1cda29e26b13a07ee15b22a101e31edea9a890a"
+      "hash": "620eefa061225ecb5a941ae4718f31e8f665b712a9f436ce0a9d658b6ca41933"
     },
     {
       "name": "gh-fix-ci",

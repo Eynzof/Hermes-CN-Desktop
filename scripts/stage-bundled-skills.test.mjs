@@ -325,3 +325,85 @@ test("R3 P0 #1 & P2 #3 regression: detects case-alias/symlink overlap, preserves
     "previous valid output",
   );
 });
+
+test("R4 P1 #1 & #2 regression: rejects Core symlinks, exclusive-write collisions, and regular file --out", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "hermes-stage-r4-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const outsideSecret = join(tmp, "outside-secret.txt");
+  writeFileSync(outsideSecret, "do-not-overwrite\n");
+
+  // P1 #1a: Core dir containing a symlink at staged-sources.json must fail without touching external target
+  const coreWithSymlink = join(tmp, "core-sym/skills");
+  writeTree(coreWithSymlink, {
+    "productivity/alpha/SKILL.md": "---\nname: alpha\n---\n# Alpha\n",
+  });
+  symlinkSync(outsideSecret, join(coreWithSymlink, "staged-sources.json"));
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-sym"),
+        sourceSkills: coreWithSymlink,
+        outDir: join(tmp, "out-sym"),
+        quiet: true,
+      }),
+    /refusing to stage symlink/,
+  );
+  assert.equal(readFileSync(outsideSecret, "utf8"), "do-not-overwrite\n");
+
+  // P1 #1b: Core dir containing a dangling symlink at curated/manifest.json must fail
+  const coreWithDangling = join(tmp, "core-dangling/skills");
+  writeTree(coreWithDangling, {
+    "productivity/alpha/SKILL.md": "---\nname: alpha\n---\n# Alpha\n",
+    "curated/.keep": "",
+  });
+  symlinkSync(join(tmp, "nonexistent-target.json"), join(coreWithDangling, "curated/manifest.json"));
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-dangling"),
+        sourceSkills: coreWithDangling,
+        curatedDir: DEFAULT_CURATED_DIR,
+        includeCurated: true,
+        outDir: join(tmp, "out-dangling"),
+        quiet: true,
+      }),
+    /refusing to stage symlink/,
+  );
+
+  // P1 #1c: Core dir containing a regular file at staged-sources.json must fail exclusive write
+  const coreWithReserved = join(tmp, "core-reserved/skills");
+  writeTree(coreWithReserved, {
+    "productivity/alpha/SKILL.md": "---\nname: alpha\n---\n# Alpha\n",
+    "staged-sources.json": '{"coreOwned":true}\n',
+  });
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-reserved"),
+        sourceSkills: coreWithReserved,
+        outDir: join(tmp, "out-reserved"),
+        quiet: true,
+      }),
+    /refusing to overwrite existing path/,
+  );
+
+  // P1 #2: passing an existing regular file as --out must fail and preserve that file intact
+  const cleanCore = join(tmp, "core-clean/skills");
+  writeTree(cleanCore, {
+    "productivity/alpha/SKILL.md": "---\nname: alpha\n---\n# Alpha\n",
+  });
+  const regularFileOut = join(tmp, "important-file.txt");
+  writeFileSync(regularFileOut, "precious user file\n");
+  assert.throws(
+    () =>
+      stageBundledSkills({
+        sourceRoot: join(tmp, "core-clean"),
+        sourceSkills: cleanCore,
+        outDir: regularFileOut,
+        quiet: true,
+      }),
+    /exists and is not a directory/,
+  );
+  assert.equal(readFileSync(regularFileOut, "utf8"), "precious user file\n");
+});

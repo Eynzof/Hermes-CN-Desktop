@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -691,4 +692,148 @@ test("R3 P1 #2/#8/#9 & P2 regressions: standalone licenseFile, oversized SKILL.m
     () => syncLocalBundle({ curatedDir: workDir }),
     /upstream field "commit" changed.*run full/,
   );
+});
+
+test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, strict boolean local, and first-time --sync-local rollback", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hermes-vendor-r4-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const commit = "c".repeat(40);
+  const sha256Hex = (buf) => createHash("sha256").update(buf).digest("hex");
+
+  // Helper to build a valid vendored Apache skill with NOTICE, then zero out one chosen file + update hashes
+  async function assertZeroByteRejected(targetFile) {
+    const sub = join(dir, `zero-${targetFile.replace(/[^a-z0-9]/gi, "_")}`);
+    writeFiles(sub, {
+      "entries/LICENSE": "MIT\n",
+      "sources.json": JSON.stringify({
+        sources: [
+          {
+            repo: "upstream/zero-kit",
+            commit,
+            license: { spdx: "Apache-2.0", file: "LICENSE", notice: ["NOTICE"] },
+            skills: [
+              {
+                dir: "skills/zk",
+                name: "zero-kit",
+                category: "productivity",
+                hint: "zero byte check",
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const httpGet = makeFakeGitHub({
+      [`upstream/zero-kit@${commit}`]: {
+        LICENSE: "Apache 2.0\n",
+        NOTICE: "Copyright Notice\n",
+        "skills/zk/SKILL.md": "---\nname: zero-kit\n---\n# Body\n",
+      },
+    });
+    await vendorBundle({ curatedDir: sub, httpGet, quiet: true });
+    assert.deepEqual(checkBundle({ curatedDir: sub }), []);
+
+    // Truncate targetFile to 0 bytes AND rewrite manifest sha256/bytes/contentHash so only non-empty check catches it
+    writeFileSync(join(sub, "vendor/zero-kit", targetFile), Buffer.alloc(0));
+    const manifestPath = join(sub, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const skill = manifest.skills[0];
+    const buffers = skill.files.map((f) => {
+      const data = readFileSync(join(sub, "vendor/zero-kit", f.path));
+      f.bytes = data.length;
+      f.sha256 = sha256Hex(data);
+      return { path: f.path, data };
+    });
+    skill.hash = contentHash(buffers);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const problems = checkBundle({ curatedDir: sub });
+    assert.ok(
+      problems.some((p) => p.includes("missing non-empty") || p.includes("missing or empty")),
+      `expected 0-byte rejection for ${targetFile}, got: ${JSON.stringify(problems)}`,
+    );
+  }
+
+  await assertZeroByteRejected("SKILL.md");
+  await assertZeroByteRejected("LICENSE");
+  await assertZeroByteRejected("NOTICE");
+
+  // P2 #1: non-boolean `local` values ("false", null) MUST be rejected in sources.json and manifest.json
+  for (const badLocal of ["false", null, 1]) {
+    const badSrcDir = join(dir, `bad-local-src-${String(badLocal)}`);
+    writeFiles(badSrcDir, {
+      "entries/a/SKILL.md": "---\nname: a\n---\n# A\n",
+      "entries/LICENSE": "MIT\n",
+      "sources.json": JSON.stringify({
+        sources: [
+          {
+            repo: "hermes-cn",
+            commit: "local",
+            local: badLocal,
+            license: { spdx: "MIT", file: "LICENSE" },
+            skills: [{ dir: "a", name: "a", category: "productivity", hint: "bad" }],
+          },
+        ],
+      }),
+    });
+    assert.throws(() => readSources({ curatedDir: badSrcDir }), /expected boolean for "local"/);
+  }
+
+  // P2 #3: first-time --sync-local failure leaves NO half-written manifest.json behind
+  const freshDir = join(dir, "fresh-rollback");
+  writeFiles(freshDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# Loc\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+        {
+          repo: "upstream/unvendored",
+          commit,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "skills/u", name: "unvendored", category: "productivity", hint: "u" }],
+        },
+      ],
+    }),
+  });
+  assert.throws(() => syncLocalBundle({ curatedDir: freshDir }), /remote skill not yet vendored/);
+  assert.equal(existsSync(join(freshDir, "manifest.json")), false);
+
+  // Also test post-write failure when manifest did NOT exist before syncLocalBundle
+  const freshLocalOnly = join(dir, "fresh-local-fail");
+  writeFiles(freshLocalOnly, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# Loc\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  assert.throws(
+    () =>
+      syncLocalBundle({
+        curatedDir: freshLocalOnly,
+        writeManifest: (p) => {
+          writeFileSync(p, "{corrupt-partial");
+          throw new Error("simulated crash mid-manifest");
+        },
+      }),
+    /simulated crash mid-manifest/,
+  );
+  assert.equal(existsSync(join(freshLocalOnly, "manifest.json")), false);
+  assert.equal(existsSync(join(freshLocalOnly, "vendor/loc")), false);
 });

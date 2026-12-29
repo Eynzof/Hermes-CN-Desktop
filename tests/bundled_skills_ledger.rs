@@ -7,16 +7,19 @@
 mod bundled_skills_ledger;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
 
 use bundled_skills_ledger::{
     content_hash, ensure_seeded_from_dir, hash_dir, load_bundle_from_dir, read_ledger, seed_at,
     valid_license_file, valid_rel_path, valid_skill_name, BundledSkill, ALLOWED_LICENSES,
-    LEDGER_FILE, LOCK_FILE, MANIFEST_VERSION, META_FILE, TRASH_DIR, TXN_ROOT_DIR,
+    LEDGER_FILE, LOCK_FILE, MANIFEST_VERSION, MAX_MANIFEST_BYTES, MAX_TOTAL_BYTES, META_FILE,
+    TRASH_DIR, TXN_ROOT_DIR,
 };
 use fs2::FileExt;
 use pretty_assertions::assert_eq;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 struct Sandbox {
@@ -525,13 +528,14 @@ fn r3_p1_4_backup_recovery_handles_dot_old_skill_names_and_preserves_uncommitted
     );
 
     // Case 3: Crash AFTER swap (dest already holds v3 + meta) and BEFORE ledger commit (ledger still v2).
-    // Recovery sees `newHash == hash_dir(dest)` -> advances ledger cleanly and removes backup!
+    // Payload matches `expectedHash` (complete v2 with SKILL.md + LICENSE) -> advances ledger and cleans backup.
     std::fs::remove_dir_all(&mismatch_backup).unwrap();
     let v3_ready = make_skill("demo.old", &[("SKILL.md", "v3"), ("LICENSE", "MIT")]);
     std::fs::write(sb.skills_root().join("demo.old/SKILL.md"), "v3").unwrap();
     let post_swap_backup = backups_dir.join("upgrade-post-swap");
     std::fs::create_dir_all(post_swap_backup.join("payload")).unwrap();
     std::fs::write(post_swap_backup.join("payload/SKILL.md"), "v2").unwrap();
+    std::fs::write(post_swap_backup.join("payload/LICENSE"), "MIT").unwrap();
     std::fs::write(
         post_swap_backup.join("meta.json"),
         serde_json::json!({
@@ -550,6 +554,37 @@ fn r3_p1_4_backup_recovery_handles_dot_old_skill_names_and_preserves_uncommitted
     let ledger_after = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
     assert_eq!(ledger_after.skills["demo.old"].state, "managed");
     assert_eq!(ledger_after.skills["demo.old"].hash, v3_ready.hash);
+
+    // Case 4 (R4 P1 #6): Destination already matches committed v3, BUT backup payload contains a
+    // unique modification (e.g. external editor flushed open fd) so hash(payload) != expectedHash.
+    // Recovery MUST NOT delete payload; it must preserve it under `.trash/demo.old-recovered-<ts>`.
+    let unique_backup = backups_dir.join("upgrade-unique-edit");
+    std::fs::create_dir_all(unique_backup.join("payload")).unwrap();
+    std::fs::write(unique_backup.join("payload/SKILL.md"), "user unsaved edit").unwrap();
+    std::fs::write(unique_backup.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        unique_backup.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "demo.old",
+            "expectedHash": v2.hash,
+            "newHash": v3_ready.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_preserve = sb.seed(std::slice::from_ref(&v3_ready), 450);
+    assert!(r_preserve.errors.is_empty(), "{:?}", r_preserve.errors);
+    assert!(!unique_backup.exists());
+    let recovered_trash = sb
+        .state_dir()
+        .join(TRASH_DIR)
+        .join("demo.old-recovered-450");
+    assert_eq!(
+        std::fs::read_to_string(recovered_trash.join("SKILL.md")).unwrap(),
+        "user unsaved edit"
+    );
 }
 
 #[test]
@@ -601,7 +636,7 @@ fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
     let sb = Sandbox::new();
     let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
 
-    // Hold the cross-process lock externally on `.skills-bundled.lock`; `seed_at` must block until released.
+    // Hold the cross-process lock externally on `.skills-bundled.lock` via an independent FD.
     let lock_path = sb.state_dir().join(LOCK_FILE);
     let ext_lock = std::fs::OpenOptions::new()
         .read(true)
@@ -612,20 +647,44 @@ fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
         .unwrap();
     ext_lock.lock_exclusive().unwrap();
 
+    // Verify independent FD observes kernel lock contention immediately (non-blocking probe).
+    let probe_fd = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    assert!(
+        probe_fd.try_lock_exclusive().is_err(),
+        "second file handle must contend on fs2 exclusive lock"
+    );
+    drop(probe_fd);
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let finished = Arc::new(AtomicBool::new(false));
+    let finished_clone = finished.clone();
     let skills_root = sb.skills_root();
     let state_dir = sb.state_dir().to_path_buf();
     let skill_clone = v1.clone();
-    let handle = thread::spawn(move || seed_at(&skills_root, &state_dir, &[skill_clone], 100));
+    let handle = thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let report = seed_at(&skills_root, &state_dir, &[skill_clone], 100);
+        finished_clone.store(true, Ordering::SeqCst);
+        report
+    });
 
-    // Brief yield while holding lock: skill must not be installed yet.
-    thread::sleep(std::time::Duration::from_millis(60));
+    started_rx.recv().unwrap();
+    for _ in 0..8 {
+        thread::yield_now();
+    }
+    assert!(!finished.load(Ordering::SeqCst));
     assert!(!sb.skills_root().join("code-map/SKILL.md").exists());
 
-    // Release external lock -> `seed_at` proceeds and installs cleanly.
+    // Release external lock -> `seed_at` acquires lock, installs cleanly, and signals completion.
     ext_lock.unlock().unwrap();
     drop(ext_lock);
 
     let report = handle.join().unwrap();
+    assert!(finished.load(Ordering::SeqCst));
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(report.installed, vec!["code-map".to_string()]);
     assert!(sb.skills_root().join("code-map/SKILL.md").is_file());
@@ -644,19 +703,29 @@ fn r3_p1_9_and_p2_reject_skill_md_as_license_file_junk_paths_and_oversized_files
     let vendor_dir = tmp.path().join("vendor");
     let manifest_path = tmp.path().join("manifest.json");
 
-    // Skill trying to pass SKILL.md as licenseFile + junk path component in manifest
+    // Decoupled Case 1: invalid standalone licenseFile (`SKILL.md`)
     let dir_a = vendor_dir.join("self-lic");
-    std::fs::create_dir_all(dir_a.join("__pycache__")).unwrap();
+    std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::write(dir_a.join("SKILL.md"), "# self").unwrap();
-    std::fs::write(dir_a.join("__pycache__/x.py"), "x = 1").unwrap();
 
-    // Skill with file > 300 KB (tests bounded `take(MAX_FILE_BYTES + 1)` rejection)
+    // Decoupled Case 2 (R4 P2 #7): valid LICENSE and real sha256 on SKILL.md/LICENSE so junk path `__pycache__/x.py` is specifically hit
+    let dir_junk = vendor_dir.join("junk-skill");
+    std::fs::create_dir_all(dir_junk.join("__pycache__")).unwrap();
+    let junk_skill_md = b"# junk";
+    let junk_lic = b"MIT";
+    std::fs::write(dir_junk.join("SKILL.md"), junk_skill_md).unwrap();
+    std::fs::write(dir_junk.join("LICENSE"), junk_lic).unwrap();
+    std::fs::write(dir_junk.join("__pycache__/x.py"), "x = 1").unwrap();
+    let sha_junk_md = format!("{:x}", Sha256::digest(junk_skill_md));
+    let sha_junk_lic = format!("{:x}", Sha256::digest(junk_lic));
+
+    // Decoupled Case 3: file > 300 KB (tests bounded `take(MAX_FILE_BYTES + 1)` rejection)
     let dir_b = vendor_dir.join("too-big");
     std::fs::create_dir_all(&dir_b).unwrap();
     std::fs::write(dir_b.join("SKILL.md"), vec![b'a'; 300_500]).unwrap();
     std::fs::write(dir_b.join("LICENSE"), "MIT").unwrap();
 
-    // Skill with local flag mismatch (`local: false` + `commit: "local"`) + overlapping notice
+    // Decoupled Case 4: local flag mismatch (`local: false` + `commit: "local"`) + overlapping notice
     let dir_c = vendor_dir.join("bad-local");
     std::fs::create_dir_all(&dir_c).unwrap();
     std::fs::write(dir_c.join("SKILL.md"), "# local").unwrap();
@@ -677,7 +746,24 @@ fn r3_p1_9_and_p2_reject_skill_md_as_license_file_junk_paths_and_oversized_files
                 "hint": "bad",
                 "local": true,
                 "files": [
-                    { "path": "SKILL.md", "bytes": 6, "sha256": "0".repeat(64) },
+                    { "path": "SKILL.md", "bytes": 6, "sha256": "0".repeat(64) }
+                ],
+                "hash": "0".repeat(64)
+            },
+            {
+                "name": "junk-skill",
+                "repo": "hermes-cn",
+                "commit": "local",
+                "dir": "junk-skill",
+                "category": "productivity",
+                "url": "",
+                "license": "MIT",
+                "licenseFile": "LICENSE",
+                "hint": "junk path",
+                "local": true,
+                "files": [
+                    { "path": "SKILL.md", "bytes": 6, "sha256": sha_junk_md },
+                    { "path": "LICENSE", "bytes": 3, "sha256": sha_junk_lic },
                     { "path": "__pycache__/x.py", "bytes": 5, "sha256": "0".repeat(64) }
                 ],
                 "hash": "0".repeat(64)
@@ -750,6 +836,11 @@ fn r3_p1_9_and_p2_reject_skill_md_as_license_file_junk_paths_and_oversized_files
     );
     assert!(
         errs.iter()
+            .any(|e| e.contains("junk-skill") && e.contains("invalid or junk file path")),
+        "expected dedicated junk file path error in {errs:?}"
+    );
+    assert!(
+        errs.iter()
             .any(|e| e.contains("exceeds 300000 byte file cap")),
         "expected bounded read cap error in {errs:?}"
     );
@@ -763,6 +854,324 @@ fn r3_p1_9_and_p2_reject_skill_md_as_license_file_junk_paths_and_oversized_files
             .any(|e| e.contains("invalid or overlapping notice")),
         "expected overlapping notice error in {errs:?}"
     );
+}
+
+#[test]
+fn r4_p1_4_unattributable_recovery_error_aborts_round_and_legacy_meta_json_does_not_confuse_parser()
+{
+    let sb = Sandbox::new();
+    let v1 = make_skill("alpha", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let v2 = make_skill("beta", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1.clone(), v2.clone()], 100);
+
+    // Case 1: Corrupt structured backup whose skill cannot be identified + missing `alpha` dir.
+    // Must abort round WITHOUT recording permanent `deleted` tombstone for `alpha`!
+    std::fs::remove_dir_all(sb.skills_root().join("alpha")).unwrap();
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let corrupt = backups_dir.join("upgrade-corrupt");
+    std::fs::create_dir_all(&corrupt).unwrap();
+    std::fs::write(corrupt.join("meta.json"), "{ not valid json").unwrap();
+
+    let r_abort = sb.seed(&[v1.clone(), v2.clone()], 200);
+    assert!(!r_abort.errors.is_empty());
+    assert!(
+        r_abort.kept_deleted.is_empty(),
+        "unattributable recovery failure must abort before writing deleted tombstones"
+    );
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["alpha"].state, "managed");
+
+    std::fs::remove_dir_all(&corrupt).unwrap();
+
+    // Case 2: Legacy backup `<skill>.old.<token>` that contains its own `meta.json` inside the skill
+    // MUST still be parsed by filename as legacy (NOT structured container) and recover cleanly.
+    let legacy = backups_dir.join("alpha.old.999");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("SKILL.md"), "v1").unwrap();
+    std::fs::write(legacy.join("LICENSE"), "MIT").unwrap();
+    std::fs::write(legacy.join("meta.json"), "not-a-backup-meta").unwrap();
+
+    let r_legacy = sb.seed(&[v1, v2], 300);
+    assert!(r_legacy.errors.is_empty(), "{:?}", r_legacy.errors);
+    assert_eq!(r_legacy.recovered, vec!["alpha".to_string()]);
+    assert!(sb.skills_root().join("alpha/meta.json").is_file());
+}
+
+#[test]
+fn r4_p1_5_recovery_never_resurrects_retired_or_deleted_skills_and_cleans_linked_retire_quarantine()
+{
+    let sb = Sandbox::new();
+    let v1 = make_skill("mysql", &[("SKILL.md", "mysql v1"), ("LICENSE", "MIT")]);
+    let v2 = make_skill("wizard", &[("SKILL.md", "wizard v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1.clone(), v2.clone()], 100);
+
+    // Case 1: Simulated cross-device retire crash AFTER `.trash/mysql-500` was finalized and
+    // BEFORE quarantine `backups/retire-crashed/payload` and ledger entry were removed.
+    let trash_dest = sb.state_dir().join(TRASH_DIR).join("mysql-500");
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let intents_dir = sb.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(sb.state_dir().join(TRASH_DIR)).unwrap();
+    std::fs::create_dir_all(backups_dir.join("retire-crashed/payload")).unwrap();
+    std::fs::create_dir_all(&intents_dir).unwrap();
+
+    std::fs::rename(sb.skills_root().join("mysql"), &trash_dest).unwrap();
+    std::fs::write(
+        backups_dir.join("retire-crashed/payload/SKILL.md"),
+        "mysql v1",
+    )
+    .unwrap();
+    std::fs::write(backups_dir.join("retire-crashed/payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        backups_dir.join("retire-crashed/meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "newHash": "",
+            "repo": "hermes-cn",
+            "reclaimed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        intents_dir.join("retire-crashed.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": trash_dest.to_string_lossy(),
+            "backupDir": "retire-crashed"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_retire = sb.seed(std::slice::from_ref(&v2), 600);
+    assert!(r_retire.errors.is_empty(), "{:?}", r_retire.errors);
+    assert_eq!(r_retire.trashed, vec!["mysql".to_string()]);
+    assert!(
+        !sb.skills_root().join("mysql").exists(),
+        "retired skill must NOT be resurrected into skills/"
+    );
+    assert!(!backups_dir.join("retire-crashed").exists());
+    assert!(!intents_dir.join("retire-crashed.json").exists());
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert!(!ledger.skills.contains_key("mysql"));
+
+    // Case 2: User deleted `wizard` (tombstone recorded), and a stale upgrade backup lingers.
+    // Recovery MUST NOT resurrect `wizard` back into skills/!
+    std::fs::remove_dir_all(sb.skills_root().join("wizard")).unwrap();
+    sb.seed(std::slice::from_ref(&v2), 700);
+    let stale_upgrade = backups_dir.join("upgrade-stale");
+    std::fs::create_dir_all(stale_upgrade.join("payload")).unwrap();
+    std::fs::write(stale_upgrade.join("payload/SKILL.md"), "wizard v1").unwrap();
+    std::fs::write(stale_upgrade.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        stale_upgrade.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "wizard",
+            "expectedHash": v2.hash,
+            "newHash": v2.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_no_resurrect = sb.seed(std::slice::from_ref(&v2), 800);
+    assert!(
+        r_no_resurrect.errors.is_empty(),
+        "{:?}",
+        r_no_resurrect.errors
+    );
+    assert!(!sb.skills_root().join("wizard").exists());
+    assert!(!stale_upgrade.exists());
+    assert_eq!(r_no_resurrect.kept_deleted, vec!["wizard".to_string()]);
+}
+
+#[test]
+fn r4_p1_7_intents_init_failure_does_not_strand_live_retired_skill() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("mysql", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(&[v1], 100);
+
+    // Block `<txn_root>/intents` with a regular file so creating intents dir fails BEFORE quarantine
+    let txn_root = sb.state_dir().join(TXN_ROOT_DIR);
+    std::fs::create_dir_all(&txn_root).unwrap();
+    std::fs::write(txn_root.join("intents"), "blocker file").unwrap();
+
+    let report = sb.seed(&[], 200);
+    assert!(!report.errors.is_empty());
+    assert!(
+        sb.skills_root().join("mysql/SKILL.md").is_file(),
+        "live skill must remain intact in skills/ when intents initialization fails"
+    );
+}
+
+#[test]
+fn r4_p2_2_manifest_cap_and_pre_read_total_bundle_budget_enforced() {
+    let tmp = TempDir::new().unwrap();
+    let vendor_dir = tmp.path().join("vendor");
+    std::fs::create_dir_all(&vendor_dir).unwrap();
+    let manifest_path = tmp.path().join("manifest.json");
+
+    // Oversized manifest.json (> MAX_MANIFEST_BYTES) is rejected without reading unbounded memory
+    std::fs::write(&manifest_path, vec![b' '; MAX_MANIFEST_BYTES + 64]).unwrap();
+    let err_manifest = load_bundle_from_dir(&vendor_dir, &manifest_path).unwrap_err();
+    assert!(
+        err_manifest.iter().any(|e| e.contains("byte file cap")),
+        "expected manifest cap error: {err_manifest:?}"
+    );
+
+    // Pre-read 6 MB total bundle budget rejects manifest whose cumulative declared bytes exceed MAX_TOTAL_BYTES
+    let mut skills_json = Vec::new();
+    let per_skill = 250_000usize;
+    let count = (MAX_TOTAL_BYTES / per_skill) + 2; // 26 * 250KB = 6.5MB > 6MB
+    let body = vec![b'x'; per_skill];
+    let lic = b"MIT".to_vec();
+    let sha_body = format!("{:x}", Sha256::digest(&body));
+    let sha_lic = format!("{:x}", Sha256::digest(&lic));
+    let skill_hash = content_hash([("LICENSE", lic.as_slice()), ("SKILL.md", body.as_slice())]);
+    for i in 0..count {
+        let name = format!("bulk-{i:02}");
+        let dir = vendor_dir.join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), &body).unwrap();
+        std::fs::write(dir.join("LICENSE"), &lic).unwrap();
+        skills_json.push(serde_json::json!({
+            "name": name,
+            "repo": "hermes-cn",
+            "commit": "local",
+            "dir": name,
+            "category": "productivity",
+            "url": "",
+            "license": "MIT",
+            "licenseFile": "LICENSE",
+            "hint": "bulk",
+            "local": true,
+            "files": [
+                { "path": "SKILL.md", "bytes": per_skill, "sha256": sha_body },
+                { "path": "LICENSE", "bytes": lic.len(), "sha256": sha_lic }
+            ],
+            "hash": skill_hash
+        }));
+    }
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string(&serde_json::json!({
+            "version": MANIFEST_VERSION,
+            "skills": skills_json
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let err_budget = load_bundle_from_dir(&vendor_dir, &manifest_path).unwrap_err();
+    assert!(
+        err_budget
+            .iter()
+            .any(|e| e.contains("total curated bundle size") && e.contains("6000000")),
+        "expected 6MB pre-read budget error: {err_budget:?}"
+    );
+}
+
+#[test]
+fn r4_p2_4_empty_txn_shells_clean_silently_and_lost_ledger_reclaim_upgrade_recovers() {
+    let sb = Sandbox::new();
+    let v1 = make_skill("handoff", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let v2 = make_skill("handoff", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 100);
+
+    // Leave empty crash shells (empty dir, meta-only dir, stale stage dir) -> must clean with 0 errors
+    let txn_root = sb.state_dir().join(TXN_ROOT_DIR);
+    let backups_dir = txn_root.join("backups");
+    std::fs::create_dir_all(txn_root.join("stage-handoff-1")).unwrap();
+    std::fs::create_dir_all(backups_dir.join("upgrade-empty-1")).unwrap();
+    std::fs::create_dir_all(backups_dir.join("upgrade-meta-only-2")).unwrap();
+    std::fs::write(
+        backups_dir.join("upgrade-meta-only-2/meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "handoff",
+            "expectedHash": v1.hash,
+            "newHash": v2.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_clean = sb.seed(std::slice::from_ref(&v1), 150);
+    assert!(r_clean.errors.is_empty(), "{:?}", r_clean.errors);
+    assert!(!txn_root.join("stage-handoff-1").exists());
+    assert!(!backups_dir.join("upgrade-empty-1").exists());
+    assert!(!backups_dir.join("upgrade-meta-only-2").exists());
+
+    // Lost-ledger reclaim upgrade crash AFTER swap before ledger commit:
+    // Ledger is deleted, dest holds v2, backup records `reclaimed: true` -> recovery commits managed(v2)!
+    std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
+    let reclaim_backup = backups_dir.join("upgrade-reclaim-3");
+    std::fs::create_dir_all(reclaim_backup.join("payload")).unwrap();
+    std::fs::write(reclaim_backup.join("payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(reclaim_backup.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(sb.skills_root().join("handoff/SKILL.md"), "v2").unwrap();
+    std::fs::write(
+        reclaim_backup.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "handoff",
+            "expectedHash": v1.hash,
+            "newHash": v2.hash,
+            "repo": "hermes-cn",
+            "reclaimed": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_reclaim = sb.seed(std::slice::from_ref(&v2), 200);
+    assert!(r_reclaim.errors.is_empty(), "{:?}", r_reclaim.errors);
+    assert!(!reclaim_backup.exists());
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["handoff"].state, "managed");
+    assert_eq!(ledger.skills["handoff"].hash, v2.hash);
+}
+
+#[cfg(unix)]
+#[test]
+fn r4_p2_5_unreadable_claim_metadata_defers_instead_of_releasing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = Sandbox::new();
+    let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 100);
+
+    // Lose ledger AND make `.hermes-bundled-skill.json` temporarily unreadable (mode 0o000)
+    std::fs::remove_file(sb.state_dir().join(LEDGER_FILE)).unwrap();
+    let meta_path = sb.skills_root().join("code-map").join(META_FILE);
+    std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&meta_path).is_ok() {
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return; // Running as root bypasses 0o000
+    }
+
+    let v2 = make_skill("code-map", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    let blocked = sb.seed(std::slice::from_ref(&v2), 200);
+    std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !blocked.errors.is_empty(),
+        "unreadable metadata must report error"
+    );
+    assert!(
+        blocked.kept_user_copy.is_empty(),
+        "unreadable metadata must NOT permanently release skill"
+    );
+
+    // Once readable again, reclaim & upgrade succeeds cleanly!
+    let recovered = sb.seed(&[v2], 300);
+    assert!(recovered.errors.is_empty(), "{:?}", recovered.errors);
+    assert_eq!(recovered.reclaimed, vec!["code-map".to_string()]);
+    assert_eq!(recovered.updated, vec!["code-map".to_string()]);
 }
 
 #[test]
