@@ -741,14 +741,82 @@ function swapDirStage(stageDir, targetDir, backupDir, { keepBackup = false } = {
   return { hadBackup: false };
 }
 
-function rollbackSwappedDir(targetDir, backupDir, revertStagingDir, hadBackup) {
+const CURATED_LOCK_FILE = ".curated-skills.lock";
+
+function acquireCuratedLock(curatedDir) {
+  mkdirSync(curatedDir, { recursive: true });
+  const lockPath = join(curatedDir, CURATED_LOCK_FILE);
+  assertNotSymlink(lockPath, lockPath);
+  const lockToken = `${process.pid}-${Date.now()}-${randomBytes(8).toString("hex")}\n`;
+  try {
+    writeFileSync(lockPath, lockToken, { flag: "wx" });
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      throw new Error(
+        `another vendor/sync transaction holds lock ${lockPath}; refusing concurrent mutation`,
+      );
+    }
+    throw err;
+  }
+  return () => {
+    try {
+      const st = lstatOrNull(lockPath);
+      if (st && !st.isSymbolicLink() && st.isFile() && readFileSync(lockPath, "utf8") === lockToken) {
+        rmSync(lockPath, { force: true });
+      }
+    } catch {
+      // Never mask primary transaction result on lock cleanup error.
+    }
+  };
+}
+
+function hashDirOnDisk(dir) {
+  const st = lstatOrNull(dir);
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
+  const rels = listFiles(dir).sort();
+  return contentHash(
+    rels.map((rel) => ({
+      path: rel,
+      data: readFileSync(join(dir, ...rel.split("/"))),
+    })),
+  );
+}
+
+function rollbackSwappedDir(
+  targetDir,
+  backupDir,
+  revertStagingDir,
+  hadBackup,
+  expectedCommittedHash,
+) {
+  if (expectedCommittedHash === null) {
+    if (lstatOrNull(targetDir) !== null) {
+      throw new Error(
+        `refusing to rollback removed directory ${targetDir}: path was recreated concurrently`,
+      );
+    }
+    if (hadBackup) {
+      renameSync(backupDir, targetDir);
+    }
+    return;
+  }
+
+  if (typeof expectedCommittedHash === "string") {
+    const actualHash = hashDirOnDisk(targetDir);
+    if (actualHash !== expectedCommittedHash) {
+      throw new Error(
+        `refusing to rollback ${targetDir}: on-disk hash changed since commit (concurrent writer?)`,
+      );
+    }
+  }
+
   if (hadBackup) {
-    if (existsSync(targetDir)) {
+    if (lstatOrNull(targetDir) !== null) {
       renameSync(targetDir, revertStagingDir);
     }
     renameSync(backupDir, targetDir);
     rmSync(revertStagingDir, { recursive: true, force: true });
-  } else if (existsSync(targetDir)) {
+  } else if (lstatOrNull(targetDir) !== null) {
     rmSync(targetDir, { recursive: true, force: true });
   }
 }
@@ -763,22 +831,23 @@ export async function vendorBundle(options = {}) {
 
   assertNoSymlinkPath(curatedDir);
   assertNoSymlinkPath(vendorDir);
-  const skills = readSources({ curatedDir });
-  const auth = options.auth ?? githubToken();
-
-  mkdirSync(curatedDir, { recursive: true });
-  const txnRoot = mkdtempSync(join(curatedDir, ".vendor-txn-"));
-  const stagedVendor = join(txnRoot, "vendor");
-  const backupVendor = join(txnRoot, "vendor.old");
-  const revertVendor = join(txnRoot, "vendor.reverted");
-  mkdirSync(stagedVendor, { recursive: true });
-
-  const trees = new Map();
-  const manifest = { version: MANIFEST_VERSION, skills: [] };
-  let total = 0;
+  const releaseLock = acquireCuratedLock(curatedDir);
+  let txnRoot = null;
   let preserveTxnRoot = false;
 
   try {
+    const skills = readSources({ curatedDir });
+    const auth = options.auth ?? githubToken();
+
+    txnRoot = mkdtempSync(join(curatedDir, ".vendor-txn-"));
+    const stagedVendor = join(txnRoot, "vendor");
+    const backupVendor = join(txnRoot, "vendor.old");
+    const revertVendor = join(txnRoot, "vendor.reverted");
+    mkdirSync(stagedVendor, { recursive: true });
+
+    const trees = new Map();
+    const manifest = { version: MANIFEST_VERSION, skills: [] };
+    let total = 0;
     for (const k of skills) {
       if (k.local) {
         const files = buildLocalSkillFiles(k, entriesDir, maxFileBytes);
@@ -916,6 +985,7 @@ export async function vendorBundle(options = {}) {
 
     manifest.skills.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
+    const stagedVendorHash = hashDirOnDisk(stagedVendor);
 
     // Swap vendorDir keeping backupVendor alive until manifest.json is ALSO committed.
     let hadBackup = false;
@@ -930,7 +1000,7 @@ export async function vendorBundle(options = {}) {
       writeManifestFn(manifestPath, manifestJson);
     } catch (manifestErr) {
       try {
-        rollbackSwappedDir(vendorDir, backupVendor, revertVendor, hadBackup);
+        rollbackSwappedDir(vendorDir, backupVendor, revertVendor, hadBackup, stagedVendorHash);
       } catch (rollbackErr) {
         preserveTxnRoot = true;
         throw new Error(
@@ -951,9 +1021,10 @@ export async function vendorBundle(options = {}) {
     );
     return { manifest, totalBytes: total };
   } finally {
-    if (!preserveTxnRoot) {
+    if (txnRoot && !preserveTxnRoot) {
       rmSync(txnRoot, { recursive: true, force: true });
     }
+    releaseLock();
   }
 }
 
@@ -1244,49 +1315,53 @@ export function syncLocalBundle(options = {}) {
   assertNoSymlinkPath(entriesDir);
   assertNoSymlinkPath(vendorDir);
 
-  const manifestStat = assertNotSymlink(manifestPath, manifestPath);
-  if (manifestStat && !manifestStat.isFile()) {
-    throw new Error(`manifest.json exists and is not a regular file: ${manifestPath}`);
-  }
-  const manifestExistedBefore = manifestStat !== null;
-  const prevManifestRaw = manifestExistedBefore ? readFileSync(manifestPath, "utf8") : null;
-  const manifest = manifestExistedBefore
-    ? parseManifestStrict(manifestPath)
-    : { version: MANIFEST_VERSION, skills: [] };
-  const byName = new Map(manifest.skills.map((s) => [s.name, s]));
-  const sources = readSources({ curatedDir });
-
-  if (only && !sources.some((k) => k.name === only && (k.local || k.entry))) {
-    throw new Error(`no local or composite entry skill named "${only}"`);
-  }
-
-  // Pre-check that every non-local skill already exists in manifest.json before touching disk.
-  for (const k of sources) {
-    if (!k.local && (!only || k.name === only)) {
-      if (!byName.has(k.name)) {
-        throw new Error(
-          `${k.name}: remote skill not yet vendored; run full 'node scripts/vendor-curated-skills.mjs' before --sync-local`,
-        );
-      }
-      assertUpstreamPinUnchanged(k, byName.get(k.name));
-    }
-  }
-
-  for (const name of byName.keys()) {
-    if (!validSkillName(name)) {
-      throw new Error(`refusing to sync with invalid skill name in existing manifest: "${name}"`);
-    }
-    assertNoSymlinkPath(vendorDir, [name]);
-  }
-
-  mkdirSync(vendorDir, { recursive: true });
-  const txnRoot = mkdtempSync(join(curatedDir, ".vendor-sync-"));
+  const releaseLock = acquireCuratedLock(curatedDir);
+  let txnRoot = null;
   let preserveTxnRoot = false;
+  let manifestExistedBefore = false;
+  let prevManifestRaw = null;
   let createdManifestThisTxn = false;
   let wroteManifestRaw = null;
   const appliedSwaps = [];
 
   try {
+    const manifestStat = assertNotSymlink(manifestPath, manifestPath);
+    if (manifestStat && !manifestStat.isFile()) {
+      throw new Error(`manifest.json exists and is not a regular file: ${manifestPath}`);
+    }
+    manifestExistedBefore = manifestStat !== null;
+    prevManifestRaw = manifestExistedBefore ? readFileSync(manifestPath, "utf8") : null;
+    const manifest = manifestExistedBefore
+      ? parseManifestStrict(manifestPath)
+      : { version: MANIFEST_VERSION, skills: [] };
+    const byName = new Map(manifest.skills.map((s) => [s.name, s]));
+    const sources = readSources({ curatedDir });
+
+    if (only && !sources.some((k) => k.name === only && (k.local || k.entry))) {
+      throw new Error(`no local or composite entry skill named "${only}"`);
+    }
+
+    // Pre-check that every non-local skill already exists in manifest.json before touching disk.
+    for (const k of sources) {
+      if (!k.local && (!only || k.name === only)) {
+        if (!byName.has(k.name)) {
+          throw new Error(
+            `${k.name}: remote skill not yet vendored; run full 'node scripts/vendor-curated-skills.mjs' before --sync-local`,
+          );
+        }
+        assertUpstreamPinUnchanged(k, byName.get(k.name));
+      }
+    }
+
+    for (const name of byName.keys()) {
+      if (!validSkillName(name)) {
+        throw new Error(`refusing to sync with invalid skill name in existing manifest: "${name}"`);
+      }
+      assertNoSymlinkPath(vendorDir, [name]);
+    }
+
+    mkdirSync(vendorDir, { recursive: true });
+    txnRoot = mkdtempSync(join(curatedDir, ".vendor-sync-"));
     for (const k of sources) {
       if (only && k.name !== only) continue;
       if (k.local) {
@@ -1320,7 +1395,13 @@ export function syncLocalBundle(options = {}) {
             writeFileSync(dst, f.data);
           }
           const { hadBackup } = swapDirStage(stageDir, outDir, backupDir, { keepBackup: true });
-          appliedSwaps.push({ targetDir: outDir, backupDir, revertDir, hadBackup });
+          appliedSwaps.push({
+            targetDir: outDir,
+            backupDir,
+            revertDir,
+            hadBackup,
+            expectedCommittedHash: nextHash,
+          });
         }
         byName.set(k.name, manifestSkillRecord(k, files, k.url || ""));
       } else if (k.entry) {
@@ -1386,7 +1467,13 @@ export function syncLocalBundle(options = {}) {
             writeFileSync(dst, f.data);
           }
           const { hadBackup } = swapDirStage(stageDir, outDir, backupDir, { keepBackup: true });
-          appliedSwaps.push({ targetDir: outDir, backupDir, revertDir, hadBackup });
+          appliedSwaps.push({
+            targetDir: outDir,
+            backupDir,
+            revertDir,
+            hadBackup,
+            expectedCommittedHash: nextHash,
+          });
         }
 
         byName.set(k.name, manifestSkillRecord(k, combined, expectedRemoteUrl(k)));
@@ -1409,7 +1496,13 @@ export function syncLocalBundle(options = {}) {
           const revertDir = join(txnRoot, `revert-removed-${name}`);
           if (existsSync(victim)) {
             renameSync(victim, backupDir);
-            appliedSwaps.push({ targetDir: victim, backupDir, revertDir, hadBackup: true });
+            appliedSwaps.push({
+              targetDir: victim,
+              backupDir,
+              revertDir,
+              hadBackup: true,
+              expectedCommittedHash: null,
+            });
           }
           byName.delete(name);
         }
@@ -1441,11 +1534,19 @@ export function syncLocalBundle(options = {}) {
     return { manifest, totalBytes: total };
   } catch (err) {
     if (err.rollbackFailed) preserveTxnRoot = true;
+    const rollbackErrors = [];
     for (const swap of [...appliedSwaps].reverse()) {
       try {
-        rollbackSwappedDir(swap.targetDir, swap.backupDir, swap.revertDir, swap.hadBackup);
-      } catch {
+        rollbackSwappedDir(
+          swap.targetDir,
+          swap.backupDir,
+          swap.revertDir,
+          swap.hadBackup,
+          swap.expectedCommittedHash,
+        );
+      } catch (rbErr) {
         preserveTxnRoot = true;
+        rollbackErrors.push(rbErr.message);
       }
     }
     if (manifestExistedBefore) {
@@ -1456,12 +1557,16 @@ export function syncLocalBundle(options = {}) {
             curStat &&
             !curStat.isSymbolicLink() &&
             curStat.isFile() &&
-            readFileSync(manifestPath, "utf8") !== prevManifestRaw
+            readFileSync(manifestPath, "utf8") === wroteManifestRaw
           ) {
             writeFileAtomicExclusive(manifestPath, prevManifestRaw);
+          } else if (curStat && !curStat.isSymbolicLink() && curStat.isFile()) {
+            preserveTxnRoot = true;
+            rollbackErrors.push(`refusing to restore manifest.json: modified concurrently`);
           }
-        } catch {
+        } catch (rbErr) {
           preserveTxnRoot = true;
+          rollbackErrors.push(rbErr.message);
         }
       }
     } else if (createdManifestThisTxn && wroteManifestRaw !== null) {
@@ -1474,16 +1579,24 @@ export function syncLocalBundle(options = {}) {
           readFileSync(manifestPath, "utf8") === wroteManifestRaw
         ) {
           rmSync(manifestPath, { force: true });
+        } else if (curStat) {
+          preserveTxnRoot = true;
+          rollbackErrors.push(`refusing to remove manifest.json: modified concurrently`);
         }
-      } catch {
+      } catch (rbErr) {
         preserveTxnRoot = true;
+        rollbackErrors.push(rbErr.message);
       }
+    }
+    if (rollbackErrors.length > 0) {
+      throw new Error(`${err.message} (rollback warnings: ${rollbackErrors.join("; ")})`);
     }
     throw err;
   } finally {
-    if (!preserveTxnRoot) {
+    if (txnRoot && !preserveTxnRoot) {
       rmSync(txnRoot, { recursive: true, force: true });
     }
+    releaseLock();
   }
 }
 

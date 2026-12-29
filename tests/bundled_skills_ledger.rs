@@ -646,70 +646,99 @@ fn r3_p1_5_interrupted_retirement_intent_finalizes_without_writing_deleted_tombs
 
 #[test]
 fn r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock() {
-    // R5 P2 #4: Real OS child-process entrypoint triggered via env vars to verify true cross-process
-    // kernel file locking on `<state_dir>/.skills-bundled.lock` without scheduler-guesswork sleeps.
+    // R6 P2 #3: Deterministic real-OS child-process lock test with zero scheduler-guesswork sleeps:
+    // the child acquires the kernel `fs2` exclusive lock FIRST, signals `child-locked.flag`, and
+    // holds the lock until parent writes `release-lock.flag`.
     if let Ok(child_state) = std::env::var("HERMES_LEDGER_LOCK_CHILD_STATE_DIR") {
         let state_dir = PathBuf::from(child_state);
-        let skills_root = state_dir.join("skills");
-        let ready_file = PathBuf::from(
-            std::env::var("HERMES_LEDGER_LOCK_CHILD_READY_FILE").expect("ready file env"),
+        let lock_path = state_dir.join(LOCK_FILE);
+        let locked_flag = PathBuf::from(
+            std::env::var("HERMES_LEDGER_LOCK_CHILD_LOCKED_FILE").expect("locked flag env"),
         );
-        std::fs::write(&ready_file, b"ready").expect("signal ready");
-        let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
-        let report = seed_at(&skills_root, &state_dir, &[v1], 100);
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert_eq!(report.installed, vec!["code-map".to_string()]);
+        let release_flag = PathBuf::from(
+            std::env::var("HERMES_LEDGER_LOCK_CHILD_RELEASE_FILE").expect("release flag env"),
+        );
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("child open lock");
+        file.lock_exclusive().expect("child acquire exclusive lock");
+        std::fs::write(&locked_flag, b"locked").expect("signal child holds lock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !release_flag.exists() {
+            assert!(Instant::now() < deadline, "child timed out waiting release");
+            thread::sleep(Duration::from_millis(10));
+        }
+        file.unlock().expect("child unlock");
         return;
     }
 
     let sb = Sandbox::new();
     let lock_path = sb.state_dir().join(LOCK_FILE);
-    let ready_file = sb.state_dir().join("child-ready.flag");
+    let locked_flag = sb.state_dir().join("child-locked.flag");
+    let release_flag = sb.state_dir().join("release-lock.flag");
 
-    // Hold the OS exclusive lock in the parent process.
-    let ext_lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .unwrap();
-    ext_lock.lock_exclusive().unwrap();
-
-    // Spawn a real separate OS child process that runs `seed_at` against the same `state_dir`.
     let exe = std::env::current_exe().expect("test binary path");
     let mut child = Command::new(exe)
         .arg("--exact")
         .arg("r3_p1_6_seed_at_serializes_with_cross_process_fs2_lock")
         .arg("--nocapture")
         .env("HERMES_LEDGER_LOCK_CHILD_STATE_DIR", sb.state_dir())
-        .env("HERMES_LEDGER_LOCK_CHILD_READY_FILE", &ready_file)
+        .env("HERMES_LEDGER_LOCK_CHILD_LOCKED_FILE", &locked_flag)
+        .env("HERMES_LEDGER_LOCK_CHILD_RELEASE_FILE", &release_flag)
         .spawn()
         .expect("spawn child process");
 
-    // Wait deterministically until child signals it is right at `seed_at`.
+    // Wait deterministically until the child OS process ACTUALLY holds the kernel exclusive lock.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready_file.exists() {
+    while !locked_flag.exists() {
         assert!(
             Instant::now() < deadline,
-            "child did not signal ready before timeout"
+            "child did not acquire lock before timeout"
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // Give the child a brief window to reach `lock_exclusive()`, then confirm it stays blocked.
-    thread::sleep(Duration::from_millis(80));
+
+    // Confirm parent process observes true OS-level cross-process contention immediately.
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
     assert!(
-        child.try_wait().unwrap().is_none(),
-        "child process must remain blocked on OS fs2 lock while parent holds it"
+        probe.try_lock_exclusive().is_err(),
+        "parent must observe OS fs2 contention while child holds lock"
     );
+    drop(probe);
+
+    // Start `seed_at` in a parent thread while child holds the kernel lock.
+    let v1 = make_skill("code-map", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    let skills_root = sb.skills_root();
+    let state_dir = sb.state_dir().to_path_buf();
+    let worker = thread::spawn(move || seed_at(&skills_root, &state_dir, &[v1], 100));
+
+    // Confirm child is still running and skill is not installed while child holds the lock.
+    assert!(child.try_wait().unwrap().is_none());
     assert!(!sb.skills_root().join("code-map/SKILL.md").exists());
 
-    // Release parent lock -> child acquires lock, completes `seed_at`, and exits 0.
-    ext_lock.unlock().unwrap();
-    drop(ext_lock);
-
-    let status = child.wait().expect("wait child");
+    // Signal child to release its OS lock and wait with bounded timeout for clean exit.
+    std::fs::write(&release_flag, b"go").unwrap();
+    let exit_deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(st) = child.try_wait().expect("poll child") {
+            break st;
+        }
+        assert!(Instant::now() < exit_deadline, "child did not exit in time");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert!(status.success(), "child process failed: {status}");
+
+    let report = worker.join().unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.installed, vec!["code-map".to_string()]);
     assert!(sb.skills_root().join("code-map/SKILL.md").is_file());
     let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
     assert_eq!(ledger.skills["code-map"].state, "managed");
@@ -1471,6 +1500,239 @@ fn r5_p1_6_rejects_empty_expected_hash_and_never_restores_wrong_version_from_leg
         std::fs::read_to_string(preserved.join("SKILL.md")).unwrap(),
         "v1"
     );
+}
+
+#[test]
+fn r6_p1_2_and_p1_3_strict_txn_token_and_partial_quarantine_guard() {
+    // R6 P1 #2: Single-sided missing `txnToken` MUST NOT match a container that carries `txnToken`!
+    let sb = Sandbox::new();
+    let v1 = make_skill("mysql", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 100);
+
+    let trash_dest = sb.state_dir().join(TRASH_DIR).join("mysql-500");
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let intents_dir = sb.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(sb.state_dir().join(TRASH_DIR)).unwrap();
+    std::fs::create_dir_all(backups_dir.join("retire-tok1/payload")).unwrap();
+    std::fs::create_dir_all(&intents_dir).unwrap();
+    std::fs::rename(sb.skills_root().join("mysql"), &trash_dest).unwrap();
+    std::fs::write(backups_dir.join("retire-tok1/payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(backups_dir.join("retire-tok1/payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        backups_dir.join("retire-tok1/meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "txnToken": "tok1"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Intent omits `txnToken` while backup carries `txnToken: "tok1"` -> MUST refuse to match!
+    let intent_missing_tok = intents_dir.join("retire-tok1.json");
+    std::fs::write(
+        &intent_missing_tok,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": trash_dest.to_string_lossy(),
+            "backupDir": "retire-tok1"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_tok = sb.seed(&[], 600);
+    assert!(!r_tok.errors.is_empty());
+    assert!(
+        backups_dir.join("retire-tok1/payload/SKILL.md").is_file(),
+        "single-sided missing txnToken must not touch linked backup"
+    );
+    assert!(intent_missing_tok.is_file());
+
+    // R6 P1 #3: Missing `.trash` + PARTIAL quarantine payload (missing `SKILL.md`) MUST preserve
+    // intent, mark unresolved, and NEVER restore the partial directory into `skills/`!
+    let sb2 = Sandbox::new();
+    sb2.seed(std::slice::from_ref(&v1), 100);
+    std::fs::remove_dir_all(sb2.skills_root().join("mysql")).unwrap();
+    let b2 = sb2.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let i2 = sb2.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(b2.join("retire-part/payload")).unwrap();
+    std::fs::create_dir_all(&i2).unwrap();
+    // Partial payload: LICENSE only, SKILL.md already gone!
+    std::fs::write(b2.join("retire-part/payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        b2.join("retire-part/meta.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "txnToken": "part"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let intent_part = i2.join("retire-part.json");
+    std::fs::write(
+        &intent_part,
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": v1.hash,
+            "trashPath": sb2.state_dir().join(TRASH_DIR).join("mysql-999").to_string_lossy(),
+            "backupDir": "retire-part",
+            "txnToken": "part"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_part = sb2.seed(&[v1], 700);
+    assert!(!r_part.errors.is_empty());
+    assert!(
+        !sb2.skills_root().join("mysql").exists(),
+        "partial quarantine payload must NEVER be restored to skills/"
+    );
+    assert!(intent_part.is_file());
+    assert!(r_part.kept_deleted.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn r6_p1_4_unreadable_legacy_backup_defers_instead_of_marking_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = Sandbox::new();
+    let v1 = make_skill("alpha", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    sb.seed(std::slice::from_ref(&v1), 100);
+
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    std::fs::create_dir_all(&backups_dir).unwrap();
+    let legacy = backups_dir.join("alpha.old.unreadable1");
+    std::fs::rename(sb.skills_root().join("alpha"), &legacy).unwrap();
+
+    let locked_file = legacy.join("SKILL.md");
+    std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked_file).is_ok() {
+        std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return; // Running as root bypasses 0o000
+    }
+
+    let r_blocked = sb.seed(std::slice::from_ref(&v1), 200);
+    std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!r_blocked.errors.is_empty());
+    assert!(
+        r_blocked.kept_deleted.is_empty(),
+        "unreadable legacy backup must NOT be treated as stale and cause permanent deleted"
+    );
+    assert!(
+        legacy.is_dir(),
+        "unreadable legacy backup must remain in place for retry"
+    );
+
+    // Once readable again, recovery restores `alpha` cleanly!
+    let r_ok = sb.seed(&[v1], 300);
+    assert!(r_ok.errors.is_empty(), "{:?}", r_ok.errors);
+    assert_eq!(r_ok.recovered, vec!["alpha".to_string()]);
+    assert!(sb.skills_root().join("alpha/SKILL.md").is_file());
+}
+
+#[test]
+fn r6_p2_1_repo_migration_upgrade_recovery_and_p2_2_same_process_reconverge() {
+    // R6 P2 #1: Skill migrated upstream repo (`old-org/skill` -> `new-org/skill`) and crashed
+    // after swap before ledger commit -> recovery prefers `BackupMeta.repo` and commits it!
+    let sb = Sandbox::new();
+    let mut v1 = make_skill("migrated", &[("SKILL.md", "v1"), ("LICENSE", "MIT")]);
+    v1.repo = "old-org/skill".to_string();
+    sb.seed(std::slice::from_ref(&v1), 100);
+
+    let mut v2 = make_skill("migrated", &[("SKILL.md", "v2"), ("LICENSE", "MIT")]);
+    v2.repo = "new-org/skill".to_string();
+    std::fs::write(sb.skills_root().join("migrated/SKILL.md"), "v2").unwrap();
+    std::fs::write(
+        sb.skills_root().join("migrated").join(META_FILE),
+        serde_json::json!({
+            "source": "bundled",
+            "name": "migrated",
+            "repo": "new-org/skill",
+            "bundledHash": v2.hash
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let backups_dir = sb.state_dir().join(TXN_ROOT_DIR).join("backups");
+    let mig_backup = backups_dir.join("upgrade-mig1");
+    std::fs::create_dir_all(mig_backup.join("payload")).unwrap();
+    std::fs::write(mig_backup.join("payload/SKILL.md"), "v1").unwrap();
+    std::fs::write(mig_backup.join("payload/LICENSE"), "MIT").unwrap();
+    std::fs::write(
+        mig_backup.join("meta.json"),
+        serde_json::json!({
+            "kind": "upgrade",
+            "skill": "migrated",
+            "expectedHash": v1.hash,
+            "newHash": v2.hash,
+            "repo": "new-org/skill",
+            "txnToken": "mig1"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let r_mig = sb.seed(std::slice::from_ref(&v2), 200);
+    assert!(r_mig.errors.is_empty(), "{:?}", r_mig.errors);
+    let ledger = read_ledger(&sb.state_dir().join(LEDGER_FILE)).unwrap();
+    assert_eq!(ledger.skills["migrated"].repo, "new-org/skill");
+    assert_eq!(ledger.skills["migrated"].hash, v2.hash);
+
+    // R6 P2 #2: `ensure_seeded_from_dir` finishes an interrupted retirement AND re-installs a
+    // returned skill in the bundle in a SINGLE call without permanently caching an incomplete state.
+    let sb2 = Sandbox::new();
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vendor_dir = repo_root.join("curated-skills/vendor");
+    let manifest_path = repo_root.join("curated-skills/manifest.json");
+    let bundle = load_bundle_from_dir(&vendor_dir, &manifest_path).unwrap();
+    let mysql = bundle.iter().find(|s| s.name == "mysql").unwrap().clone();
+
+    // Seed mysql once, then simulate interrupted retirement of mysql before ledger commit.
+    seed_at(
+        &sb2.skills_root(),
+        sb2.state_dir(),
+        std::slice::from_ref(&mysql),
+        100,
+    );
+    let trash_dest = sb2.state_dir().join(TRASH_DIR).join("mysql-500");
+    std::fs::create_dir_all(sb2.state_dir().join(TRASH_DIR)).unwrap();
+    std::fs::rename(sb2.skills_root().join("mysql"), &trash_dest).unwrap();
+    let intents_dir = sb2.state_dir().join(TXN_ROOT_DIR).join("intents");
+    std::fs::create_dir_all(&intents_dir).unwrap();
+    std::fs::write(
+        intents_dir.join("retire-reconv.json"),
+        serde_json::json!({
+            "kind": "retire",
+            "skill": "mysql",
+            "expectedHash": mysql.hash,
+            "trashPath": trash_dest.to_string_lossy(),
+            "txnToken": "reconv"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Single `ensure_seeded_from_dir` call must finalize retirement AND re-install `mysql`!
+    let r_once = ensure_seeded_from_dir(
+        &sb2.skills_root(),
+        sb2.state_dir(),
+        &vendor_dir,
+        &manifest_path,
+    )
+    .expect("runs seeding");
+    assert!(r_once.errors.is_empty(), "{:?}", r_once.errors);
+    assert!(r_once.trashed.contains(&"mysql".to_string()));
+    assert!(r_once.installed.contains(&"mysql".to_string()));
+    assert!(sb2.skills_root().join("mysql/SKILL.md").is_file());
 }
 
 #[cfg(unix)]

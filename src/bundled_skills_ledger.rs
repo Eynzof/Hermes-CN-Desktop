@@ -1348,12 +1348,17 @@ fn parse_backup_entry(entry_path: &Path) -> Result<BackupEntryKind, String> {
         .map_err(|e| format!("failed to read backup meta {}: {e}", meta_path.display()))?;
     let parsed: BackupMeta = serde_json::from_str(&raw)
         .map_err(|e| format!("invalid backup meta {}: {e}", meta_path.display()))?;
+    let dir_suffix = fname
+        .strip_prefix(&format!("{expected_kind}-"))
+        .unwrap_or("");
+    let token_valid = parsed.txn_token.is_empty() || parsed.txn_token == dir_suffix;
     if parsed.kind != expected_kind
         || !valid_skill_name(&parsed.skill)
         || !is_valid_hex(&parsed.expected_hash, 64)
+        || !token_valid
     {
         return Err(format!(
-            "invalid backup metadata in {} (kind/skill/expectedHash); preserving untouched",
+            "invalid backup metadata in {} (kind/skill/expectedHash/txnToken); preserving untouched",
             entry_path.display()
         ));
     }
@@ -1447,9 +1452,73 @@ fn dispose_backup_safely(
     }
 }
 
+/// Exact streaming SHA-256 over EVERY regular file in a directory tree with NO 16 MiB shortcut
+/// (constant 64 KiB buffer, O(1) memory). Used on EXDEV cross-device copy/preservation paths so
+/// same-length late writes inside files larger than 16 MiB are always detected before deleting src.
+fn exact_tree_hash(dir: &Path) -> Option<String> {
+    let root_meta = std::fs::symlink_metadata(dir).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, u64)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::other("symlink in exact tree hash"));
+            }
+            let rel = path
+                .strip_prefix(base)
+                .map_err(|_| std::io::Error::other("path escaped root"))?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if meta.is_dir() {
+                walk(&path, base, out)?;
+            } else if meta.is_file() {
+                out.push((rel, path, meta.len()));
+            } else {
+                return Err(std::io::Error::other("special file in exact tree hash"));
+            }
+        }
+        Ok(())
+    }
+
+    let mut entries = Vec::new();
+    walk(dir, dir, &mut entries).ok()?;
+    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; HASH_CHUNK_BYTES];
+    for (rel, path, len) in entries {
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(len.to_string().as_bytes());
+        hasher.update([0u8]);
+        let mut file = File::open(&path).ok()?;
+        let mut remaining = len;
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(buf.len() as u64)).ok()?;
+            let read_n = file.read(&mut buf[..want]).ok()?;
+            if read_n == 0 {
+                return None;
+            }
+            hasher.update(&buf[..read_n]);
+            remaining -= read_n as u64;
+        }
+        let mut extra = [0u8; 1];
+        if file.read(&mut extra).ok()? != 0 {
+            return None;
+        }
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
 /// Cross-device copy-verify-recheck helper: copies `src` into `candidate` under `trash_root`,
-/// verifies BOTH the copied destination hash AND a final re-hash of `src` immediately before
-/// deleting `src`. Refuses to delete `src` if `src` changed or became unreadable after copy.
+/// verifies both optional skill `required_hash` and an exact full-byte streaming hash (`exact_tree_hash`,
+/// with no 16 MiB cap) on destination AND on `src` immediately before deleting `src`.
 fn copy_verify_and_remove_cross_device_with_hook<F: FnOnce()>(
     src: &Path,
     candidate: &Path,
@@ -1461,15 +1530,19 @@ fn copy_verify_and_remove_cross_device_with_hook<F: FnOnce()>(
         TrashMoveError::PreCommit(format!("invalid trash destination {}", candidate.display()))
     })?;
     verify_tree_has_no_special_or_symlinks(src).map_err(TrashMoveError::PreCommit)?;
-    let expected_hash = match required_hash {
-        Some(h) => h.to_string(),
-        None => hash_dir(src).ok_or_else(|| {
-            TrashMoveError::PreCommit(format!(
-                "source {} unreadable before cross-device copy",
-                src.display()
-            ))
-        })?,
-    };
+    if let Some(req) = required_hash {
+        if hash_dir(src).as_deref() != Some(req) {
+            return Err(TrashMoveError::PreCommit(
+                "source hash mismatch before cross-device copy".to_string(),
+            ));
+        }
+    }
+    let exact_src_hash = exact_tree_hash(src).ok_or_else(|| {
+        TrashMoveError::PreCommit(format!(
+            "source {} unreadable before cross-device copy",
+            src.display()
+        ))
+    })?;
     let tmp_copy = create_unique_dir(trash_root, tmp_prefix).map_err(TrashMoveError::PreCommit)?;
     if let Err(copy_err) = copy_dir_regular_files(src, &tmp_copy) {
         let _ = std::fs::remove_dir_all(&tmp_copy);
@@ -1477,10 +1550,18 @@ fn copy_verify_and_remove_cross_device_with_hook<F: FnOnce()>(
             "cross-device copy failed: {copy_err}"
         )));
     }
-    if hash_dir(&tmp_copy).as_deref() != Some(expected_hash.as_str()) {
+    if let Some(req) = required_hash {
+        if hash_dir(&tmp_copy).as_deref() != Some(req) {
+            let _ = std::fs::remove_dir_all(&tmp_copy);
+            return Err(TrashMoveError::PreCommit(
+                "cross-device copy skill hash verification mismatch".to_string(),
+            ));
+        }
+    }
+    if exact_tree_hash(&tmp_copy).as_deref() != Some(exact_src_hash.as_str()) {
         let _ = std::fs::remove_dir_all(&tmp_copy);
         return Err(TrashMoveError::PreCommit(
-            "cross-device copy hash verification mismatch".to_string(),
+            "cross-device copy exact byte verification mismatch".to_string(),
         ));
     }
     if let Err(ren_err) = std::fs::rename(&tmp_copy, candidate) {
@@ -1491,9 +1572,10 @@ fn copy_verify_and_remove_cross_device_with_hook<F: FnOnce()>(
         )));
     }
     before_final_recheck();
-    // Re-hash `src` IMMEDIATELY before deleting it so a late write via an open fd is never lost.
-    match hash_dir(src) {
-        Some(final_src_hash) if final_src_hash == expected_hash => {}
+    // Re-hash EVERY byte of `src` IMMEDIATELY before deleting it so late writes (even same-length
+    // edits inside files > 16 MiB) are never discarded.
+    match exact_tree_hash(src) {
+        Some(final_exact_hash) if final_exact_hash == exact_src_hash => {}
         Some(_) => {
             return Err(TrashMoveError::PostCommitCleanup(format!(
                 "source {} changed after cross-device copy to {}; preserving source untouched",
@@ -1557,6 +1639,42 @@ enum TrashCheck {
     Present,
     Missing,
     Invalid,
+}
+
+/// Strictly pairs a retire intent with its linked backup container (NO single-sided empty-token
+/// wildcard). Current-format pairs require matching non-empty `txn_token` equal to both filename
+/// suffixes (`retire-<token>.json` and `retire-<token>`). Legacy pairs (where BOTH sides omit
+/// `txn_token`) are accepted ONLY when both filename suffixes are non-empty and identical.
+fn retire_tokens_match_strict(
+    intent_path: &Path,
+    intent_token: &str,
+    backup_container: &Path,
+    backup_token: &str,
+) -> bool {
+    let intent_suffix = intent_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|n| n.strip_prefix("retire-"))
+        .and_then(|n| n.strip_suffix(".json"));
+    let backup_suffix = backup_container
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|n| n.strip_prefix("retire-"));
+
+    match (intent_token.is_empty(), backup_token.is_empty()) {
+        // Explicit legacy compatibility path: BOTH sides omitted `txn_token` and share exact suffix.
+        (true, true) => {
+            matches!((intent_suffix, backup_suffix), (Some(a), Some(b)) if !a.is_empty() && a == b)
+        }
+        // Current format: BOTH sides carry matching non-empty `txn_token` matching both filenames.
+        (false, false) => {
+            intent_token == backup_token
+                && intent_suffix == Some(intent_token)
+                && backup_suffix == Some(backup_token)
+        }
+        // Single-sided omission is NEVER allowed as a wildcard.
+        (true, false) | (false, true) => false,
+    }
 }
 
 fn inspect_trash_target(trash_root: &Path, trash_target: &Path) -> Result<TrashCheck, String> {
@@ -1718,11 +1836,18 @@ fn recover_pending_transactions(
                         return RecoveryOutcome::AbortRound;
                     }
                 };
+                let intent_suffix = intent_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|n| n.strip_prefix("retire-"))
+                    .and_then(|n| n.strip_suffix(".json"));
                 let intent: RetireIntent = match serde_json::from_str::<RetireIntent>(&raw) {
                     Ok(v)
                         if v.kind == "retire"
                             && valid_skill_name(&v.skill)
-                            && is_valid_hex(&v.expected_hash, 64) =>
+                            && is_valid_hex(&v.expected_hash, 64)
+                            && (v.txn_token.is_empty()
+                                || intent_suffix == Some(v.txn_token.as_str())) =>
                     {
                         v
                     }
@@ -1817,9 +1942,12 @@ fn recover_pending_transactions(
                                         container_path,
                                         ..
                                     }) => {
-                                        let token_ok = intent.txn_token.is_empty()
-                                            || txn_token.is_empty()
-                                            || intent.txn_token == txn_token;
+                                        let token_ok = retire_tokens_match_strict(
+                                            &intent_path,
+                                            &intent.txn_token,
+                                            backup_container,
+                                            &txn_token,
+                                        );
                                         if is_legacy
                                             || kind != "retire"
                                             || skill != intent.skill
@@ -1896,10 +2024,12 @@ fn recover_pending_transactions(
                         }
                     }
                     (TargetKind::Missing, TrashCheck::Missing) => {
-                        // Check if a verified linked quarantine payload exists (crashed BEFORE
-                        // moving to .trash -> Phase 2 can safely restore it). If `.trash` was
-                        // emptied AND no quarantine payload exists, preserve the intent and mark
-                        // `unresolved` so the main loop NEVER writes a false permanent `deleted`!
+                        // Check if a verified linked quarantine payload exists AND its full
+                        // content hash STILL equals `intent.expected_hash` (crashed BEFORE moving
+                        // to .trash -> Phase 2 can safely restore it). If `.trash` was emptied AND
+                        // quarantine is missing, partial, mismatched, or unreadable, preserve the
+                        // intent and mark `unresolved` so nothing partial is restored and no false
+                        // `deleted` tombstone is written.
                         let has_recoverable_quarantine = match linked_backup {
                             Some(ref backup_container) => {
                                 match assert_not_symlink(backup_container) {
@@ -1910,16 +2040,22 @@ fn recover_pending_transactions(
                                             expected_hash,
                                             txn_token,
                                             is_legacy,
+                                            payload_path,
                                             ..
                                         }) => {
-                                            let token_ok = intent.txn_token.is_empty()
-                                                || txn_token.is_empty()
-                                                || intent.txn_token == txn_token;
+                                            let token_ok = retire_tokens_match_strict(
+                                                &intent_path,
+                                                &intent.txn_token,
+                                                backup_container,
+                                                &txn_token,
+                                            );
                                             !is_legacy
                                                 && kind == "retire"
                                                 && skill == intent.skill
                                                 && expected_hash == intent.expected_hash
                                                 && token_ok
+                                                && hash_dir(&payload_path).as_deref()
+                                                    == Some(intent.expected_hash.as_str())
                                         }
                                         _ => false,
                                     },
@@ -1939,7 +2075,7 @@ fn recover_pending_transactions(
                             }
                         } else {
                             report.errors.push(format!(
-                                "{}: retire intent {} has missing trash copy and no recoverable quarantine backup; preserving intent",
+                                "{}: retire intent {} has missing trash copy and no complete recoverable quarantine backup; preserving intent",
                                 intent.skill,
                                 intent_path.display()
                             ));
@@ -2094,15 +2230,27 @@ fn recover_pending_transactions(
             Ok(TargetKind::Missing) => {
                 // Only restore to `skills_root` when the backup provably matches the exact active
                 // transaction version (no empty-hash wildcards):
-                // - Legacy `<skill>.old.<token>`: payload hash (or its bundled metadata) MUST match
-                //   the current ledger `managed.hash`; otherwise preserve in `.trash`, never restore.
+                // - Legacy `<skill>.old.<token>`:
+                //   * `None` (unreadable / transient I/O) on a managed skill -> keep backup in place,
+                //     report error, and mark `unresolved` (NEVER move away and cause `deleted`!).
+                //   * `Some(h)` matching `ledger.managed.hash` -> restore to `skills_root`.
+                //   * Readable mismatch or non-managed ledger -> preserve in `.trash`, never restore.
                 // - Structured container: `expected_hash` is verified 64-hex and MUST equal
                 //   `ledger.managed.hash` (or be an unrecorded lost-ledger `reclaimed` upgrade).
                 let may_restore = if is_legacy {
                     match &ledger_entry {
-                        Some(e) if e.state == "managed" => {
-                            hash_dir(&payload_path).as_deref() == Some(e.hash.as_str())
-                        }
+                        Some(e) if e.state == "managed" => match hash_dir(&payload_path) {
+                            Some(h) if h == e.hash => true,
+                            Some(_) => false,
+                            None => {
+                                report.errors.push(format!(
+                                    "{skill_name}: legacy backup {} unreadable; preserving in place and deferring",
+                                    payload_path.display()
+                                ));
+                                unresolved.insert(skill_name);
+                                continue;
+                            }
+                        },
                         _ => false,
                     }
                 } else {
@@ -2161,11 +2309,16 @@ fn recover_pending_transactions(
                 // (covering both managed upgrades and lost-ledger reclaim upgrades).
                 // Requires strict `expected_hash` match AND full `.hermes-bundled-skill.json`
                 // provenance match (`source`/`name`/`repo`/`bundledHash`).
-                let effective_repo = ledger_entry
-                    .as_ref()
-                    .map(|e| e.repo.clone())
-                    .filter(|r| !r.is_empty())
-                    .unwrap_or(repo);
+                // Prefer the new target `repo` recorded in `BackupMeta` (supports upstream repo
+                // migrations), falling back to the ledger's previous `repo` when empty.
+                let effective_repo = if !repo.is_empty() {
+                    repo
+                } else {
+                    ledger_entry
+                        .as_ref()
+                        .map(|e| e.repo.clone())
+                        .unwrap_or_default()
+                };
                 let eligible_for_finalize = !is_legacy
                     && kind == "upgrade"
                     && is_valid_hex(&expected_hash, 64)
@@ -2305,6 +2458,14 @@ fn install_atomic(
         let backup_meta_path = backup_container.join("meta.json");
         let backup_payload = backup_container.join("payload");
         let expected_hash_str = expected_old_hash.unwrap_or_default().to_string();
+        let upgrade_dir_name = backup_container
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let upgrade_token = upgrade_dir_name
+            .strip_prefix("upgrade-")
+            .unwrap_or(&upgrade_dir_name)
+            .to_string();
         let backup_meta = BackupMeta {
             kind: "upgrade".to_string(),
             skill: skill.name.clone(),
@@ -2312,10 +2473,7 @@ fn install_atomic(
             new_hash: skill.hash.clone(),
             repo: skill.repo.clone(),
             reclaimed,
-            txn_token: backup_container
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            txn_token: upgrade_token,
         };
         let meta_bytes = serde_json::to_vec_pretty(&backup_meta).map_err(|e| e.to_string())?;
         if let Err(err) = write_file_atomic_exclusive(&backup_meta_path, &meta_bytes) {
@@ -3275,7 +3433,28 @@ pub fn ensure_seeded_from_dir(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let report = seed_at(skills_root, state_dir, &bundle, now_ms);
+    let mut report = seed_at(skills_root, state_dir, &bundle, now_ms);
+
+    // If Phase 1 finalized an interrupted retirement for a skill that has since returned in
+    // `bundle`, it was intentionally deferred for that first round until the ledger and intent
+    // file cleared. Run one immediate convergence round so re-install finishes in this process.
+    let needs_reconverge = report.errors.is_empty()
+        && report
+            .trashed
+            .iter()
+            .any(|name| bundle.iter().any(|s| s.name == *name));
+    if needs_reconverge {
+        let follow_up = seed_at(skills_root, state_dir, &bundle, now_ms.saturating_add(1));
+        report.installed.extend(follow_up.installed);
+        report.updated.extend(follow_up.updated);
+        report.trashed.extend(follow_up.trashed);
+        report.recovered.extend(follow_up.recovered);
+        report.kept_deleted.extend(follow_up.kept_deleted);
+        report.kept_user_copy.extend(follow_up.kept_user_copy);
+        report.meta_refreshed.extend(follow_up.meta_refreshed);
+        report.reclaimed.extend(follow_up.reclaimed);
+        report.errors.extend(follow_up.errors);
+    }
 
     if report.errors.is_empty() {
         state.seeded = true;
@@ -3369,6 +3548,35 @@ mod r5_internal_tests {
             "flushed-after-copy",
             "source modified after EXDEV copy must never be deleted"
         );
+
+        // R6 P1 #5: >16 MiB file with a SAME-LENGTH 1-byte late edit after copy MUST be caught
+        // by full-byte `exact_tree_hash` (no 16 MiB shortcut) and source MUST NOT be deleted!
+        let src_big = tmp.path().join("quarantine-big");
+        std::fs::create_dir_all(&src_big).unwrap();
+        let big_len = 17 * 1024 * 1024usize;
+        let big_path = src_big.join("large.bin");
+        std::fs::write(&big_path, vec![b'A'; big_len]).unwrap();
+        let cand_big = trash_root.join("big-5");
+        let big_res = copy_verify_and_remove_cross_device_with_hook(
+            &src_big,
+            &cand_big,
+            ".copy-test",
+            None,
+            || {
+                // Flip 1 byte in place preserving exact 17 MiB file size!
+                use std::io::{Seek, SeekFrom};
+                let mut f = OpenOptions::new().write(true).open(&big_path).unwrap();
+                f.seek(SeekFrom::Start(16 * 1024 * 1024 + 123)).unwrap();
+                f.write_all(b"Z").unwrap();
+                f.sync_all().unwrap();
+            },
+        );
+        assert!(matches!(big_res, Err(TrashMoveError::PostCommitCleanup(_))));
+        assert!(
+            big_path.is_file(),
+            "modified >16 MiB source must not be deleted"
+        );
+        assert_eq!(std::fs::metadata(&big_path).unwrap().len(), big_len as u64);
     }
 
     #[test]

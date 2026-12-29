@@ -886,8 +886,8 @@ test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, st
     '{"version":1,"skills":[],"concurrentOwner":true}\n',
   );
 
-  // P2 #3 & R5 P1 #2c: when THIS transaction commits manifest.json and post-write checkBundle fails,
-  // rollback cleans ONLY the manifest this transaction created AND rolls back vendor/.
+  // P2 #3 & R5 P1 #2c: when THIS transaction commits manifest.json and post-write checkBundle fails
+  // (e.g. entries drifted), rollback cleans ONLY the manifest this transaction created AND rolls back vendor/.
   const freshLocalOnly = join(dir, "fresh-local-fail");
   writeFiles(freshLocalOnly, {
     "entries/LICENSE": "MIT\n",
@@ -910,12 +910,72 @@ test("R4 P1 #3 & P2 #1/#3 regressions: --check rejects 0-byte required files, st
         curatedDir: freshLocalOnly,
         writeManifest: (p, data) => {
           writeFileSync(p, data);
-          // Corrupt vendor file right after manifest write so post-write checkBundle fails
-          writeFileSync(join(freshLocalOnly, "vendor/loc/SKILL.md"), "# tampered-after-write\n");
+          // Edit entries/ right after manifest write so post-write checkBundle fails while vendor/loc still matches this txn
+          writeFileSync(join(freshLocalOnly, "entries/loc/SKILL.md"), "---\nname: loc\n---\n# Drifted\n");
         },
       }),
-    /sha256 mismatch/,
+    /differs from vendor\/loc\/SKILL\.md/,
   );
   assert.equal(existsSync(join(freshLocalOnly, "manifest.json")), false);
   assert.equal(existsSync(join(freshLocalOnly, "vendor/loc")), false);
+
+  // R6 P1 #1a: exclusive `.curated-skills.lock` rejects concurrent vendor/sync without touching holder's lock
+  const lockedDir = join(dir, "locked-curated");
+  writeFiles(lockedDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# Loc\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  const lockFile = join(lockedDir, ".curated-skills.lock");
+  writeFileSync(lockFile, "other-holder-token\n");
+  assert.throws(() => syncLocalBundle({ curatedDir: lockedDir }), /holds lock/);
+  await assert.rejects(() => vendorBundle({ curatedDir: lockedDir, quiet: true }), /holds lock/);
+  assert.equal(readFileSync(lockFile, "utf8"), "other-holder-token\n");
+  assert.equal(existsSync(join(lockedDir, "manifest.json")), false);
+
+  // R6 P1 #1b: rollback refuses to overwrite/delete a skill directory modified concurrently to v3
+  const raceDir = join(dir, "race-rollback");
+  writeFiles(raceDir, {
+    "entries/LICENSE": "MIT\n",
+    "entries/loc/SKILL.md": "---\nname: loc\n---\n# v1\n",
+    "sources.json": JSON.stringify({
+      sources: [
+        {
+          repo: "hermes-cn",
+          commit: "local",
+          local: true,
+          license: { spdx: "MIT", file: "LICENSE" },
+          skills: [{ dir: "loc", name: "loc", category: "productivity", hint: "loc" }],
+        },
+      ],
+    }),
+  });
+  syncLocalBundle({ curatedDir: raceDir });
+  writeFileSync(join(raceDir, "entries/loc/SKILL.md"), "---\nname: loc\n---\n# v2\n");
+  assert.throws(
+    () =>
+      syncLocalBundle({
+        curatedDir: raceDir,
+        writeManifest: () => {
+          // Simulate another writer publishing v3 into vendor/loc before our rollback runs
+          writeFileSync(join(raceDir, "vendor/loc/SKILL.md"), "---\nname: loc\n---\n# v3-winner\n");
+          throw new Error("writer A failed on manifest");
+        },
+      }),
+    /on-disk hash changed since commit/,
+  );
+  assert.equal(
+    readFileSync(join(raceDir, "vendor/loc/SKILL.md"), "utf8"),
+    "---\nname: loc\n---\n# v3-winner\n",
+  );
 });
