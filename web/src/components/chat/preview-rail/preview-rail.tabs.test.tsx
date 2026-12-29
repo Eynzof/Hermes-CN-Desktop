@@ -11,7 +11,7 @@ import { MessageTimeline } from "../message-timeline";
 import { SubagentChatContext } from "../subagent-panel";
 import { CliDelegationCard } from "../cli-delegation-card";
 import { ToolActivity } from "../tool-trace";
-import { clampRailWidth, PreviewRail } from "./preview-rail";
+import { clampRailWidth, PreviewRail, safeWideRailWidth } from "./preview-rail";
 
 afterEach(() => {
   cleanup();
@@ -207,13 +207,101 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     expect(handle.getAttribute("data-resizing")).toBeNull();
   });
 
-  it("UI-01 & P0-1: clamps rail width to keep chat column >= 360px and closes on Escape while respecting IME, editable inputs, and modals", () => {
-    // 1120px viewport with 412px sidebar -> 708px workArea -> rail clamps to 348px so chat stays >= 360px
-    expect(clampRailWidth(480, 708)).toBe(348);
-    expect(clampRailWidth(480, 1028)).toBe(480);
-    expect(clampRailWidth(920, 1028)).toBe(668);
+  it("UI-01 & P0-1: clamps default open width on 1120px, preserves 1280px drag/wide headroom, avoids narrow drag dead-zone & frame-0 jump, and blocks Esc on overlays", () => {
+    // 1120x760 (hostWidth=708): default open keeps chat >= 360px (rail=348); expanded allows up to 448px
+    expect(clampRailWidth(480, 708, "default")).toBe(348);
+    expect(clampRailWidth(480, 708, "expanded")).toBe(448);
+    expect(safeWideRailWidth(708)).toBe(448);
+
+    // 1280x800 (hostWidth=868): default open=480, drag +80px reaches 560 (>530), wide reaches 608 (>560)
+    expect(clampRailWidth(480, 868, "default")).toBe(480);
+    expect(clampRailWidth(560, 868, "expanded")).toBe(560);
+    expect(safeWideRailWidth(868)).toBe(608);
+
+    // 1440x900 (hostWidth=1028): default=480, wide=668 (chat >= 360px)
+    expect(clampRailWidth(480, 1028, "default")).toBe(480);
+    expect(clampRailWidth(920, 1028, "expanded")).toBe(668);
+    expect(safeWideRailWidth(1028)).toBe(668);
     expect(clampRailWidth(480, 0)).toBe(480);
 
+    // Verify continuous hostWidth observation while closed (no frame-0 jump) + narrow drag without dead zone
+    const qcNarrow = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function NarrowHarness({ parentWidth }: { parentWidth: number }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <QueryClientProvider client={qcNarrow}>
+          <MemoryRouter>
+            <ConfirmProvider>
+              <div
+                data-testid="rail-host"
+                ref={(node) => {
+                  if (node) {
+                    Object.defineProperty(node, "clientWidth", {
+                      configurable: true,
+                      value: parentWidth,
+                    });
+                  }
+                }}
+              >
+                <button type="button" data-testid="open-rail-btn" onClick={() => setOpen(true)}>
+                  open
+                </button>
+                <PreviewRail
+                  sessionId="sess-narrow"
+                  workspaceRoot=""
+                  open={open}
+                  active={open ? "subagents" : null}
+                  onSelect={vi.fn()}
+                  onClose={() => setOpen(false)}
+                  subagentTab={{
+                    gatewaySessionId: "gw-1",
+                    subagents: [],
+                    cliDelegations: [],
+                    activeCount: 0,
+                  }}
+                />
+              </div>
+            </ConfirmProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    }
+
+    const dispatchPointer = (target: Element | Window, type: string, clientX: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
+      fireEvent(target, event);
+    };
+
+    // 1120x760 hostWidth=708: opening from closed starts directly at 348px (no 480px jump) and drags narrower past 360px
+    const narrowRender = render(<NarrowHarness parentWidth={708} />);
+    fireEvent.click(screen.getByTestId("open-rail-btn"));
+    const narrowShell = screen.getByTestId("preview-rail-shell");
+    expect(narrowShell.style.width).toBe("348px");
+
+    const narrowHandle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+    dispatchPointer(narrowHandle, "pointerdown", 500);
+    dispatchPointer(window, "pointermove", 548);
+    dispatchPointer(window, "pointerup", 548);
+    expect(narrowShell.style.width).toBe("300px");
+    narrowRender.unmount();
+
+    // 1280x800 hostWidth=868: default=480px, drag left 80px -> 560px (>530), wide toggle -> 608px (>560)
+    const laptopRender = render(<NarrowHarness parentWidth={868} />);
+    fireEvent.click(screen.getByTestId("open-rail-btn"));
+    const laptopShell = screen.getByTestId("preview-rail-shell");
+    expect(laptopShell.style.width).toBe("480px");
+
+    const laptopHandle = screen.getByRole("separator", { name: "调整预览面板宽度" });
+    dispatchPointer(laptopHandle, "pointerdown", 600);
+    dispatchPointer(window, "pointermove", 520);
+    dispatchPointer(window, "pointerup", 520);
+    expect(laptopShell.style.width).toBe("560px");
+
+    fireEvent.click(screen.getByTestId("preview-rail-wide-toggle"));
+    expect(laptopShell.style.width).toBe("608px");
+    laptopRender.unmount();
+
+    // Escape close & overlay blocking checks
     const onClose = vi.fn();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -257,16 +345,42 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
     expect(onClose).not.toHaveBeenCalled();
     input.blur();
 
-    // 3. Open modal dialog must claim Escape first
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    document.body.appendChild(dialog);
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(onClose).not.toHaveBeenCalled();
-    dialog.remove();
+    // 3. Open modal dialog, aria-modal, open <dialog>, or [role="menu"] must claim Escape first
+    for (const makeOverlay of [
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "dialog");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "menu");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("aria-modal", "true");
+        return el;
+      },
+      () => {
+        const el = document.createElement("dialog");
+        el.setAttribute("open", "");
+        return el;
+      },
+    ]) {
+      const overlay = makeOverlay();
+      document.body.appendChild(overlay);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+      overlay.remove();
+    }
 
-    // 4. Plain Escape outside inputs/modals closes PreviewRail
+    // 4. Always-mounted [role="listbox"] (e.g. FindTab results) must NOT block Escape
+    const listbox = document.createElement("div");
+    listbox.setAttribute("role", "listbox");
+    document.body.appendChild(listbox);
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+    listbox.remove();
   });
 });

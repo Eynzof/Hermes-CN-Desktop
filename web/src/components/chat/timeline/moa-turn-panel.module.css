@@ -391,7 +391,7 @@
 .modeBtn[data-active="true"] {
   background: var(--h-fill-selected);
   color: var(--h-color-fg-default);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .expandToggleBtn {
@@ -473,6 +473,7 @@
   color: var(--h-color-fg-subtle);
   font-family: var(--h-font-mono);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -485,7 +486,7 @@
   border-color: var(--h-color-border-default);
   background: var(--h-color-bg-surface);
   color: var(--h-color-fg-default);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .seatPaneHeader {

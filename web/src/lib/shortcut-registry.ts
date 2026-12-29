@@ -53,6 +53,9 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
+  '[role="menu"]',
+  '[aria-modal="true"]',
+  "dialog[open]",
   "[data-radix-popper-content-wrapper]",
   '[data-testid="artifact-slides-renderer"][data-fullscreen="true"]',
 ].join(", ");

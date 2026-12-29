@@ -2101,6 +2101,9 @@
 .link {
   color: var(--h-accent);
   cursor: pointer;
+}
+
+.linkNowrap {
   white-space: nowrap;
 }
 
@@ -2208,7 +2211,7 @@
   padding: 0 12px;
   font-family: var(--h-font-ui);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
   transition: background 0.12s, color 0.12s, box-shadow 0.12s;
 }
 .apiModeToggle button:hover {
@@ -2246,7 +2249,7 @@
   color: var(--h-text);
   background: var(--h-bg-thumb);
   box-shadow: var(--h-shadow-thumb);
-  font-weight: 600;
+  font-weight: 500;
 }
 .modelTopTab span {
   max-width: 220px;
@@ -2605,7 +2608,7 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--h-bg-canvas);
+  background: var(--catalog-sticky-bg, var(--h-bg-canvas));
   padding: 4px 0;
   font-size: 12px;
   font-weight: 500;

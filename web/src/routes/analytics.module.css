@@ -449,6 +449,7 @@
   cursor: pointer;
   font-family: var(--h-font-cn);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   padding: 8px 8px;
 }
@@ -462,7 +463,7 @@
   border-color: var(--h-line-strong);
   background: var(--h-fill-selected);
   color: var(--h-text);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .paginationButtons button:disabled {

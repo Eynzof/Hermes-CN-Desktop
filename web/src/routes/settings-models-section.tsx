@@ -1702,7 +1702,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 {envPending ? "正在读取密钥状态…" : `已配置 ${configuredCount} 个`}
                 ，自定义 {customProviders.length} 个
                 {" · "}
-                使用账号订阅？<Link to="/subscriptions" className={s.link}>前往「订阅」→</Link>
+                使用账号订阅？<Link to="/subscriptions" className={`${s.link} ${s.linkNowrap}`}>前往「订阅」→</Link>
               </p>
             </div>
             {catalogMessage ? (

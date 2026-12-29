@@ -338,7 +338,7 @@ function AuxiliarySlotEditorInner({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div className={s.stack}>
       {def.supportsEnabledToggle ? (
         <div className={s.row}>
           <div className={s.rowText}>

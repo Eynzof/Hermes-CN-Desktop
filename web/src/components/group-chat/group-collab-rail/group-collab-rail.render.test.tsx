@@ -574,13 +574,35 @@ describe("GroupCollabRail 三 Tab 协作面板", () => {
     expect(onClose).not.toHaveBeenCalled();
     input.blur();
 
-    // 3. Open modal dialog ignored
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    document.body.appendChild(dialog);
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(onClose).not.toHaveBeenCalled();
-    dialog.remove();
+    // 3. Open modal dialog, [role="menu"], [aria-modal="true"], or dialog[open] ignored
+    for (const makeOverlay of [
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "dialog");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("role", "menu");
+        return el;
+      },
+      () => {
+        const el = document.createElement("div");
+        el.setAttribute("aria-modal", "true");
+        return el;
+      },
+      () => {
+        const el = document.createElement("dialog");
+        el.setAttribute("open", "");
+        return el;
+      },
+    ]) {
+      const overlay = makeOverlay();
+      document.body.appendChild(overlay);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(onClose).not.toHaveBeenCalled();
+      overlay.remove();
+    }
 
     // 4. Plain Escape closes GroupCollabRail
     fireEvent.keyDown(document.body, { key: "Escape" });

@@ -96,23 +96,40 @@ interface PreviewRailProps {
 const DEFAULT_RAIL_WIDTH = 480;
 const WIDE_RAIL_TARGET = 920;
 const MIN_CHAT_COLUMN_WIDTH = 360;
+const MIN_EXPANDED_CHAT_COLUMN_WIDTH = 260;
+const WIDE_EXPANDED_THRESHOLD = 1000;
 const MIN_CLAMPED_RAIL_WIDTH = 240;
 
-export function clampRailWidth(desiredWidth: number, hostWidth?: number): number {
+export type RailClampMode = "default" | "expanded";
+
+export function clampRailWidth(
+  desiredWidth: number,
+  hostWidth?: number,
+  mode: RailClampMode = "default",
+): number {
   if (typeof hostWidth !== "number" || !Number.isFinite(hostWidth) || hostWidth <= 0) {
     return desiredWidth;
   }
-  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, hostWidth - MIN_CHAT_COLUMN_WIDTH);
+  const minChatWidth =
+    mode === "expanded" && hostWidth < WIDE_EXPANDED_THRESHOLD
+      ? MIN_EXPANDED_CHAT_COLUMN_WIDTH
+      : MIN_CHAT_COLUMN_WIDTH;
+  const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, hostWidth - minChatWidth);
   return Math.min(desiredWidth, maxAllowed);
 }
 
-function safeWideRailWidth(hostWidth?: number): number {
+export function safeWideRailWidth(hostWidth?: number): number {
   if (typeof hostWidth === "number" && Number.isFinite(hostWidth) && hostWidth > 0) {
-    return clampRailWidth(WIDE_RAIL_TARGET, hostWidth);
+    return clampRailWidth(WIDE_RAIL_TARGET, hostWidth, "expanded");
   }
   const containerWidth =
     typeof window !== "undefined" ? window.innerWidth : WIDE_RAIL_TARGET;
-  const minChatWidth = containerWidth >= 1260 ? MIN_CHAT_COLUMN_WIDTH : containerWidth >= 1000 ? 300 : 260;
+  const minChatWidth =
+    containerWidth >= 1260
+      ? MIN_CHAT_COLUMN_WIDTH
+      : containerWidth >= WIDE_EXPANDED_THRESHOLD
+        ? 300
+        : MIN_EXPANDED_CHAT_COLUMN_WIDTH;
   const maxAllowed = Math.max(MIN_CLAMPED_RAIL_WIDTH, containerWidth - minChatWidth);
   return Math.min(WIDE_RAIL_TARGET, maxAllowed);
 }
@@ -154,11 +171,18 @@ export function PreviewRail({
   const shellRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
 
-  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(DEFAULT_RAIL_WIDTH, 360, 840);
   const [isWide, setIsWide] = useState(false);
+  const [hasUserDragged, setHasUserDragged] = useState(false);
   const [hostWidth, setHostWidth] = useState<number | undefined>(undefined);
   const [wideWidth, setWideWidth] = useState(() => safeWideRailWidth());
-  const targetWidth = clampRailWidth(isWide ? wideWidth : draggedWidth, hostWidth);
+  const maxDragWidth = clampRailWidth(840, hostWidth, "expanded");
+  const { width: draggedWidth, resizing, onResizeStart } = usePanelWidth(
+    DEFAULT_RAIL_WIDTH,
+    MIN_CLAMPED_RAIL_WIDTH,
+    maxDragWidth,
+  );
+  const clampMode: RailClampMode = isWide || hasUserDragged ? "expanded" : "default";
+  const targetWidth = clampRailWidth(isWide ? wideWidth : draggedWidth, hostWidth, clampMode);
 
   const [motionState, setMotionState] = useState(() =>
     createInitialRailMotionState({
@@ -229,7 +253,7 @@ export function PreviewRail({
   };
 
   useEffect(() => {
-    if (!isOpen || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     const sync = () => {
       const parentWidth = shellRef.current?.parentElement?.clientWidth;
       if (parentWidth && parentWidth > 0) {
@@ -249,7 +273,7 @@ export function PreviewRail({
       window.removeEventListener("resize", sync);
       ro?.disconnect();
     };
-  }, [isOpen, isWide]);
+  }, [isWide]);
 
   useEffect(() => {
     if (!isOpen || !onClose) return;
@@ -308,26 +332,30 @@ export function PreviewRail({
 
   const handleWideToggle = useCallback(() => {
     const nextWide = !isWide;
-    const nextWideWidth = nextWide
-      ? safeWideRailWidth(shellRef.current?.parentElement?.clientWidth)
-      : wideWidth;
-    const nextWidth = nextWide ? nextWideWidth : draggedWidth;
+    const currentHostWidth = shellRef.current?.parentElement?.clientWidth || hostWidth;
+    const nextWideWidth = nextWide ? safeWideRailWidth(currentHostWidth) : wideWidth;
+    const collapsedWidth = clampRailWidth(
+      draggedWidth,
+      currentHostWidth,
+      hasUserDragged ? "expanded" : "default",
+    );
+    const nextWidth = nextWide ? nextWideWidth : collapsedWidth;
     const durationMs = railMoveDurationMs(Math.abs(nextWidth - targetWidth));
     if (nextWide) setWideWidth(nextWideWidth);
     setIsWide(nextWide);
     setMotionState((current) => ({ ...current, durationMs }));
-  }, [draggedWidth, isWide, targetWidth, wideWidth]);
+  }, [draggedWidth, hasUserDragged, hostWidth, isWide, targetWidth, wideWidth]);
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent) => {
-      const startOverride = isWide ? wideWidth : undefined;
       if (isWide) setIsWide(false);
+      setHasUserDragged(true);
       setMotionState((current) =>
         current.phase === "opening" ? settleRailMotionState(current) : current,
       );
-      onResizeStart(event, startOverride);
+      onResizeStart(event, targetWidth);
     },
-    [isWide, onResizeStart, wideWidth],
+    [isWide, onResizeStart, targetWidth],
   );
 
   const innerWidth = activeMotion.lockedWidth ?? targetWidth;

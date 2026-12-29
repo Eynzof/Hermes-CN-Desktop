@@ -69,8 +69,15 @@
   padding-bottom: 0;
 }
 
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--h-space-3);
+}
+
 .card > .row,
-.collapseBody > .row {
+.collapseBody > .row,
+.stack > .row {
   padding-bottom: 0;
 }
 

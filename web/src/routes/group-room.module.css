@@ -481,9 +481,20 @@
   right: 0;
   bottom: 0;
   pointer-events: none;
-  background: linear-gradient(
+  background: var(--h-bg-canvas);
+  -webkit-mask-image: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--h-bg-canvas) 0%, transparent) 0px,
+    transparent 0px,
+    color-mix(in srgb, var(--h-bg-canvas) 18%, transparent) 12px,
+    color-mix(in srgb, var(--h-bg-canvas) 54%, transparent) 24px,
+    color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 32px,
+    color-mix(in srgb, var(--h-bg-canvas) 96%, transparent) 40px,
+    var(--h-bg-canvas) 48px,
+    var(--h-bg-canvas) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
     color-mix(in srgb, var(--h-bg-canvas) 18%, transparent) 12px,
     color-mix(in srgb, var(--h-bg-canvas) 54%, transparent) 24px,
     color-mix(in srgb, var(--h-bg-canvas) 82%, transparent) 32px,
